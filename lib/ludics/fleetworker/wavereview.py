@@ -75,6 +75,24 @@ WHAT IT DOES, in this order:
    nothing. A raise is quoted whatever its file is at the head: a link, or a path git's tree lookup
    does not reach (one under a linked directory), carries its delta with its count marked unread. A path that spells a
    placeholder (``@@NAME@@``) is refused by the render, as any value carrying one is.
+   MEASURED INPUTS (ludics#1761): committing a measurement's results makes a new head, so the
+   measurement itself ran at an earlier commit. ``measurement.md`` therefore carries one computed
+   line per measurement of this worker's (``measured_lines``): what changed between the commit it
+   measured and ``<sha>`` in the paths its request declared as ``inputs``. The reviewer accepts an
+   earlier commit on that line, never on the PR's word; the checkpoint still names and clears
+   ``<sha>`` alone. The boundary, a fail-closed allowlist. Read: the registry's records of this wave,
+   this repository (letter case aside) and the worker of the prep manifest's launch record, of
+   ``kind`` ``measurement``, ``concluded`` with the verdict ``pass``; of each its ``observed_sha``,
+   ``inputs``, box and id; and the two commits' trees, compared whole (a rebased head's sibling
+   merges included), both names of a rename counting, by prreview/measurement.py's path grammar. A
+   line says an input is unchanged only when the request declared inputs, every declared pattern
+   names a file at the measured commit (``src`` for ``src/`` names none) and no changed path matches
+   one. Everything else leaves the exact-head rule: no launch record (the registry is not read), no
+   such record, no ``inputs``, a pattern naming no file, a measured commit that cannot be fetched.
+   Not read: whether the measured tree was clean, whether the declared inputs are complete (the line
+   lists the other changed paths for the reviewer to judge that), what a symbolic link points to, and
+   what the base changed after ``<sha>``. A registry that does not answer, or a comparison git does
+   not answer, refuses the review (exit 4); a path that spells a placeholder is refused by the render.
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
 
@@ -162,6 +180,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import tempfile
@@ -172,6 +191,7 @@ from typing import Any, cast
 from ludics import agy, claude, cli, proc
 from ludics.checkprompts.ceilings import CEILINGS, ceiling_raises, words
 from ludics.fleetworker.config import Config
+from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.takeover import gh_json
@@ -186,6 +206,7 @@ from ludics.prreview.checkpoint import (
     ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
 from ludics.prreview.core import shell_quote
+from ludics.prreview.measurement import hits, matches, measures
 
 KINDS = ("at-open", "confirm")
 SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "confirm.md",
@@ -201,13 +222,15 @@ PART_NAMES: dict[str, frozenset[str]] = {
     "source.md": COMMON_NAMES | {"SOURCE", "BRIEF"},
     "scope.md": COMMON_NAMES | {"SCOPE_HEADING", "SCOPE_ISSUE", "SCOPE_DECISIONS"},
     "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS", "CONFIRM_SUMMARY", "CONFIRM_ROUND"},
-    "measurement.md": COMMON_NAMES,
+    "measurement.md": COMMON_NAMES | {"MEASURED_INPUTS_DIFF"},
     "verdict.md": COMMON_NAMES | {"HEADING"},
 }
 # The confirm round from which a blocking confirm's message steers a recurring invariant to a simpler enforcement,
 # a stuck parser to accepting less (ludics#1447).
 STEER_ROUND = 3
 FETCH_TIMEOUT = 300.0
+LISTING_TIMEOUT = 60.0  # the registry's read for MEASURED INPUTS
+SHOWN_PATHS = 60  # a MEASURED INPUTS line names this many paths of a list, and counts the rest
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
 
 
@@ -329,6 +352,7 @@ class Call:
     again: bool = False  # --again: a new round on a head already reviewed and posted
     task_section: str = ""
     acceptance: str = ""  # "" or "measurement" (ludics#1412)
+    worker: str = ""  # the prep manifest's launch record's worker, "" without one (MEASURED INPUTS)
     clone: str = ""  # a gemini reviewer's clone, its working directory (step 7)
     fork: str = ""  # the merge base of the PR's baseRefOid and <sha>, named to a gemini or codex reviewer
     pr_file: str = ""  # a codex reviewer's snapshotted PR metadata JSON
@@ -444,7 +468,7 @@ def parse(args: list[str]) -> Call:
         die(f"wave review: the subject {issue_ref or source_ref!r} differs from prep for {task!r}; review the prepared subject")
     acceptance = manifest_acceptance or (acceptance_opt or "")
     return Call(wave, selected, task, pr.lstrip("#"), sha, opts["--kind"], issue_ref, source_ref, number, dry_run,
-                opts["--posted"], again, task_section, acceptance)
+                opts["--posted"], again, task_section, acceptance, launch.worker if launch is not None else "")
 
 
 # --- the record -----------------------------------------------------------------------------------
@@ -927,6 +951,79 @@ def scope_decisions(cfg: Config, call: Call) -> str:
     return "\n\n---\n\n".join(quoted)
 
 
+def changed_paths(call: Call, measured: str) -> list[str] | None:
+    """Every path that differs between the measured commit and the head, both names of a rename
+    (mergebuild.py's diff); None when the measured commit cannot be had. A failed diff refuses (exit 4)."""
+    if git(call, "cat-file", "-e", f"{measured}^{{commit}}").rc != 0 and \
+            git(call, "fetch", "-q", "origin", measured, timeout=FETCH_TIMEOUT).rc != 0:
+        return None
+    diff = git(call, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
+               measured, call.sha, "--")
+    if diff.rc != 0 or (diff.stdout and not diff.stdout.endswith("\0")):
+        raise call.refused(f"the paths changed between the measured {measured[:12]} and {call.sha[:12]} could not be read in"
+                           f" {call.wave.checkout} ({diff.stderr.strip()[-200:]}); nothing reviewed", 4)
+    return diff.stdout.split("\0")[:-1]
+
+
+def unmatched_patterns(call: Call, measured: str, inputs: list[str]) -> list[str]:
+    """The declared patterns that name no file of the measured commit: nothing they say is unchanged."""
+    tree = git(call, "ls-tree", "-r", "-z", "--name-only", measured)
+    if tree.rc != 0:
+        raise call.refused(f"the files of the measured {measured[:12]} could not be listed in {call.wave.checkout}"
+                           f" ({tree.stderr.strip()[-200:]}); nothing reviewed", 4)
+    names = tree.stdout.split("\0")[:-1]
+    return [pattern for pattern in inputs if not any(matches(name, pattern) for name in names)]
+
+
+def capped(shown: list[str]) -> str:
+    more = len(shown) - SHOWN_PATHS
+    return ", ".join(shown[:SHOWN_PATHS]) + (f" and {more} more" if more > 0 else "")
+
+
+def measured_lines(cfg: Config, call: Call) -> str:
+    """Step 6's MEASURED INPUTS: one line per measurement of this worker's, its status first."""
+    if not call.worker:
+        return "- EXACT HEAD ONLY: no launch record names this task's worker, so no measurement record was looked up."
+    done = listing(cfg, options={"compact": True}, timeout=LISTING_TIMEOUT)
+    records = records_of(done.out) if done.rc == 0 else None
+    if records is None:
+        raise call.refused(f"the execution registry could not be read for this task's measurements (exit {done.rc});"
+                           " nothing reviewed", 4)
+    changes: dict[str, list[str] | None] = {}  # per measured commit, so two boxes at one commit are one read
+
+    def status(measured: str, inputs: list[str]) -> str:
+        if measured == call.sha:
+            return "AT HEAD: it measured the reviewed head"
+        if not inputs:
+            return "EXACT HEAD ONLY: its request declared no inputs, so nothing bounds what it depended on"
+        if measured not in changes:
+            changes[measured] = changed_paths(call, measured)
+        changed = changes[measured]
+        if changed is None:
+            return "EXACT HEAD ONLY: the measured commit could not be fetched, so nothing was compared"
+        declared = f"declared inputs {', '.join(shlex.quote(p) for p in inputs)}"
+        touched = hits([(path,) for path in changed], inputs)
+        if touched:
+            return (f"CHANGED: {len(touched)} path(s) among its {declared} changed since:"
+                    f" {capped([f'{shell_quote(path)} ({shlex.quote(pattern)})' for path, pattern, _ in touched])}")
+        unmatched = unmatched_patterns(call, measured, inputs)
+        if unmatched:
+            return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in unmatched)} among its {declared} names no file at the"
+                    " measured commit, so it bounds nothing (a directory is written with a trailing `/`)")
+        others = capped([shell_quote(path) for path in changed]) or "none"
+        return f"UNCHANGED: no declared input changed; {declared}. Other paths changed since: {others}"
+
+    lines: list[str] = []
+    for record in records:
+        if (measures(record, call.wave.repository) and record.get("state") == "concluded" and record.get("verdict") == "pass"
+                and field(record, "request", "wave") == call.wave.wave and field(record, "request", "worker") == call.worker):
+            measured = str(record.get("observed_sha"))
+            lines.append(f"- `{record.get('request_id')}` on {field(record, 'request', 'execution_host')}, measured at"
+                         f" `{measured}`: {status(measured, cast(list[str], record.get('inputs') or []))}.")
+    return "\n".join(lines) or (f"- EXACT HEAD ONLY: the registry holds no concluded, passing measurement of worker"
+                                f" `{call.worker}` in this wave.")
+
+
 def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
     """Step 6: the rendered prompt."""
     brief = call.path("briefs", f"brief-{call.task}.md")
@@ -973,6 +1070,7 @@ def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
     if project is not None:
         parts.append(project)
     if call.acceptance == "measurement":
+        values["MEASURED_INPUTS_DIFF"] = measured_lines(cfg, call)
         parts.append(read_part(call, "measurement.md"))
     if earlier is not None:
         if not os.path.isfile(str(earlier.get("review", ""))):
@@ -1044,8 +1142,9 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
             body = (f"The verdict is not blocking, and this task has measurement acceptance: head {call.sha} is cleared."
                     " Answer its findings with the reviewer's round in your ship-pr loop (fix or rebut each, and reply"
                     " on the PR), and merge when the loop ends with no CONFIRM_REQUEST if the head does not move."
-                    f" If you push any commit after {call.sha}, re-run the required measurement on the new head and"
-                    f" before merging {ask}.")
+                    f" If you push any commit after {call.sha}, a measurement you have still counts for the new head only"
+                    " when no input its request declared changed between the commit it ran at and that head; re-run any"
+                    f" other on the new head. Either way, before merging {ask}.")
         else:
             body = ("The verdict is not blocking. Answer its findings with the reviewer's round in your ship-pr loop (fix or"
                     " rebut each, and reply on the PR), and merge when the loop ends, with no CONFIRM_REQUEST.")

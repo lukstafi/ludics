@@ -45,9 +45,11 @@ SHA> @@SHA@@` nor the same diff between the two bases lists one of the run's inp
 diffs; when the checkout lacks the run's SHA, the first diff's path list the record gives stands
 in for it (never the PR's commit list, which a rebase rewrites). Block a carried green only when a diff lists one of its inputs (a path the run may read
 counts), the record lacks one of its parts, or the brief says that run never carries (a
-repository-wide guard, a measurement). Predating the rebase alone is no finding.
+repository-wide guard). Predating the rebase alone is no finding.
 A negative control counts by the same rule, read at the pre-rebase head whose test it ran: the code
 it undoes is an input, and undoing it (a base tree, a revert, a mutation) leaves the tree clean.
+A measurement never carries on such a record: only *Measurement acceptance* below, when this prompt
+has it, accepts one at an earlier commit.
 
 A finding is **blocking** when it is a real defect or it invalidates a claim the PR makes.
 Anything else is a **suggestion**. Do not pad: when the PR is good, say so in two lines. For a
