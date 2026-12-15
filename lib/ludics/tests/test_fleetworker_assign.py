@@ -1650,7 +1650,9 @@ class SharedClone(AssignHarness):
         home = self.record("mac", "/srv/mac/r-worktrees/w-1694-2")
         use = "this worker's worktree there, by the convention /srv/tuf/r-worktrees/{} (none is recorded for it on that box)"
         self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[home]), use.format("w-1694-2"))
-        self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r")), use.format(WORKER))
+        for spelled in ("/srv/tuf/r", "/srv/tuf/r/.", "//srv/tuf/x/../r/"):
+            with self.subTest(spelled):
+                self.refused(self.ask(block("a", host="tuf", checkout=spelled)), use.format(WORKER))
 
     def test_without_a_wave_file_the_blocks_clone_and_the_registrys_worktrees_say_it(self) -> None:
         own = block("a", host="tuf", runner="check", clone="/srv/tuf/r", checkout="/srv/tuf/r")
@@ -1682,6 +1684,15 @@ class SharedClone(AssignHarness):
         rc, _, err = self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), records=[held])
         self.assertEqual((rc, self.calls), (0, []), err)
         self.assertIn("ASSIGN ALREADY a", err)
+
+    def test_a_runners_clone_naming_the_workers_own_worktree_is_refused(self) -> None:
+        mine = f"/srv/tuf/r-worktrees/{WORKER}"
+        swapped = block("a", host="tuf", runner="check", clone=mine + "/", checkout=mine)
+        rc, out, err = self.ask(swapped, records=[self.record("tuf", mine)])
+        self.assertEqual((rc, out, self.calls), (5, "", []))
+        self.assertIn("is its checkout, this worker's own on tuf: give as clone the box's shared clone", err)
+        rc, _, err = self.ask({**swapped, "clone": "/srv/tuf/r"}, records=[self.record("tuf", mine)])
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]), err)
 
     def test_it_comes_before_any_wake(self) -> None:
         reach, rouse = self.sleepers({"tuf": ["asleep"]}, {})

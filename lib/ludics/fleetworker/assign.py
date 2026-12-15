@@ -256,7 +256,7 @@ closed list of what says a path is the clone on the block's ``execution_host``: 
 a standing record of this wave and worker holds there (a standing record, since an earlier request's
 may repeat the mistake), else ``<clone>-worktrees/<name>``, said to be the convention's, ``<name>`` that of
 the worker's worktree on another box or else the worker's. Admitted: a checkout that is itself this
-worker's standing one; a path nothing above calls a clone, a wrong one included (the leg refuses it); a
+worker's standing one (but a ``clone`` equal to it is refused, as the leg refuses it); a path nothing above calls a clone, a wrong one included (the leg refuses it); a
 block the registry already holds past ``reserved`` (ALREADY). The command's text is not read for paths.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
@@ -1110,9 +1110,13 @@ def shared_clone(block: dict[str, Any], base: dict[str, Any], records: list[dict
                 and all(execution.field(record, "request", key) == base[key] for key in ("wave", "worker"))]
     standing.sort(key=lambda pair: pair[0].get("state") == "concluded")  # an outstanding one first
     here = [path for record, path in standing if execution.field(record, "request", "execution_host") == box]
+    own_clone = checkout_key(block["clone"]) if "clone" in block else ""
     if any(checkout_key(path) == asked for path in here):
-        return ""
-    clones = {checkout_key(path) for path in (*named, *([block["clone"]] if "clone" in block else []))}
+        # Its own checkout, whatever else calls the path a clone; but no leg runs in the clone it is given.
+        return "" if own_clone != asked else (
+            f"its clone {execution.shown(block['clone'])} is its checkout, this worker's own on {execution.shown(box)}: give as clone"
+            " the box's shared clone, which a leg never runs in")
+    clones = {own_clone, *(checkout_key(path) for path in named)} - {""}
     clones |= {worktree_clone(path) for record, path in placed if execution.field(record, "request", "execution_host") == box}
     if asked not in clones:
         return ""
@@ -1121,7 +1125,8 @@ def shared_clone(block: dict[str, Any], base: dict[str, Any], records: list[dict
     else:
         name = next((os.path.basename(path.rstrip("/")) for _, path in standing if worktree_clone(path)),
                     placement.worker_word(base["worker"]))
-        use = (f"this worker's worktree there, by the convention {execution.shown(block['checkout'].rstrip('/') + '-worktrees/' + name)}"
+        clone = os.path.normpath("/" + block["checkout"].lstrip("/")) if block["checkout"].startswith("/") else block["checkout"].rstrip("/")
+        use = (f"this worker's worktree there, by the convention {execution.shown(clone + '-worktrees/' + name)}"
                " (none is recorded for it on that box)")
     return (f"its checkout {execution.shown(block['checkout'])} is the shared clone on {execution.shown(box)}, not a worktree:"
             f" give as checkout, and as the leg's --worktree, {use}")
