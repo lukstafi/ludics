@@ -38,7 +38,7 @@ BOUNDARY:
   (absent, a symlink, a directory, a FIFO, a device) is refused. It is rewritten in place there,
   never in the live tree.
 - ``from`` takes back, or removes, every tracked file its pathspecs select, one carried in by the
-  suite form or ``--also`` included: exclude the tests.
+  suite form or ``--also`` included: exclude the tests. Each pathspec must select a difference.
 - A batch first runs the tree with no mutant. Every mutant is checked against that tree before its
   command starts, and that run must pass. A red line it printed too is never a mutant's.
 - A mutant is ``killed`` when its run fails and each string of ``red`` stands in some red line (a
@@ -210,11 +210,13 @@ def mutated(mutant: Mutant, tree: str) -> dict[Path, bytes]:
         if not real or not path.is_file():
             raise Refused(f"{edit.file} is not the path, from the checkout's root, of a regular file")
         before = content[path] if path in content else path.read_bytes()
-        times = before.count(edit.old.encode())
+        times = len(re.findall(b"(?=" + re.escape(edit.old.encode()) + b")", before))
         if times != 1:
             first = edit.old.strip().splitlines()[0]
             raise Refused(f"old text found {times} times in {edit.file}, not once: {first!r}")
         content[path] = before.replace(edit.old.encode(), edit.new.encode())
+    if mutant.edits and all(path.read_bytes() == after for path, after in content.items()):
+        raise Refused("its edits undo each other: that is not a mutant")
     return content
 
 
@@ -222,11 +224,13 @@ def check(mutant: Mutant, tree: str) -> None:
     if not mutant.rev:
         mutated(mutant, tree)
         return
-    diff = git(tree, "diff", "--quiet", "--no-ext-diff", mutant.rev, "--", *mutant.paths)
-    if diff.returncode == 0:
-        raise Refused(f"{' '.join(mutant.paths)} is as it was at {mutant.rev[:12]}: that is not a mutant")
-    if diff.returncode != 1:
-        raise Refused(f"git diff refused {' '.join(mutant.paths)}: {diff.stderr.strip()}")
+    exclude = [path for path in mutant.paths if path.startswith((":(exclude)", ":!", ":^"))]
+    for path in [path for path in mutant.paths if path not in exclude] or ["."]:
+        diff = git(tree, "diff", "--quiet", "--no-ext-diff", mutant.rev, "--", path, *exclude)
+        if diff.returncode == 0:
+            raise Refused(f"{path} selects nothing that differs from {mutant.rev[:12]}")
+        if diff.returncode != 1:
+            raise Refused(f"git diff refused {path}: {diff.stderr.strip()}")
 
 
 def apply(mutant: Mutant, tree: str) -> None:

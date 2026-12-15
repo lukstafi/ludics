@@ -121,16 +121,21 @@ class Tree(Case):
             mutants.apply(Mutant("m", ["t"], edits), str(self.repo))
         self.assertEqual((self.repo / "lib/added").read_text(), "added\n")
 
+    def test_edits_that_undo_each_other_are_no_mutant(self) -> None:
+        edits = [Edit("lib/code", "new", "x"), Edit("lib/code", "x", "new")]
+        with self.refused("its edits undo each other"):
+            mutants.check(Mutant("m", ["t"], edits), str(self.repo))
+
     def test_an_anchor_stands_exactly_once_and_every_stale_one_is_named(self) -> None:
-        self.code.write_text("new code\nnew code\n")
-        bad = [Mutant("twice", ["t"], [Edit("lib/code", "new", "x")])]
+        self.code.write_text("new code\naaa\n")
+        bad = [Mutant("twice, overlapping", ["t"], [Edit("lib/code", "aa", "x")])]
         bad.append(Mutant("good", ["t"], [Edit("lib/added", "added", "x")]))
         bad.append(Mutant("gone", ["t"], [Edit("lib/code", "\n  old\nx", "x")]))
         with self.assertRaises(Refused) as caught:
             mutants.check_all(bad, str(self.repo))
         self.assertEqual(
             str(caught.exception),
-            "[1] twice: old text found 2 times in lib/code, not once: 'new'\n"
+            "[1] twice, overlapping: old text found 2 times in lib/code, not once: 'aa'\n"
             "[3] gone: old text found 0 times in lib/code, not once: 'old'",
         )
 
@@ -154,8 +159,10 @@ class Tree(Case):
 
     def test_old_code_that_is_no_other_code(self) -> None:
         head = self.git(self.repo, "rev-parse", "HEAD")
-        with self.refused(f"lib is as it was at {head[:12]}: that is not a mutant"):
+        with self.refused(f"lib selects nothing that differs from {head[:12]}"):
             mutants.check(Mutant("m", ["t"], rev=head, paths=["lib"]), str(self.repo))
+        with self.refused("typo selects nothing that differs"):
+            mutants.check(Mutant("m", ["t"], rev=head + "^", paths=["lib/code", "typo"]), str(self.repo))
 
 
 class Report(Case):

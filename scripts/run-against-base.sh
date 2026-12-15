@@ -225,14 +225,14 @@ shell_join() {
 SELF=${RUN_AGAINST_BASE_SELF:-$0}
 # A --mutants spec's run: which mutant of the batch's plan this one is (0: none, the unmutated run),
 # and the interpreter; the plan and mutants.py are beside the batch's copy of this helper, $0.
-MUTANT=${RUN_AGAINST_BASE_MUTANT:-}
-PYTHON=${RUN_AGAINST_BASE_PYTHON:-}
+MUTANT_K=${RUN_AGAINST_BASE_MUTANT:-}
+MUTANTS_PY=${RUN_AGAINST_BASE_PYTHON:-}
 unset RUN_AGAINST_BASE_SELF RUN_AGAINST_BASE_MUTANT RUN_AGAINST_BASE_PYTHON
 # mutants <dir> <verb> [args...]: the batch's mutants.py on the plan in <dir> (its `main`).
 mutants() {
   local dir=$1 verb=$2
   shift 2
-  "$PYTHON" -I -B -X utf8 "$dir/mutants.py" "$verb" "$dir" "$@"
+  "$MUTANTS_PY" -I -B -X utf8 "$dir/mutants.py" "$verb" "$dir" "$@"
 }
 
 [ $# -ge 1 ] || die "usage: run-against-base.sh [options] <suite-path> [--base <ref>] [--also <path>]... [--mutate <file> <sed-expr>]... [--revert <commit> <path>]... [--timeout <s>] [--tally <ERE>] [--mutants <file> [--red <ERE>]] [suite args...]
@@ -722,6 +722,13 @@ else
     esac
   fi
 fi
+# tree_state: the checkout's commit in full, and whether anything in it is uncommitted. A batch
+# reads it before its snapshot and after its last run, so an edit in between is in its report.
+tree_state() {
+  printf '%s' "HEAD $(git -C "$TOP" rev-parse HEAD)"
+  if [ -z "$(git -C "$TOP" status --porcelain 2>&1)" ]; then printf ', clean'; else printf ' with uncommitted changes'; fi
+}
+[ -z "$MUTANTS_FILE" ] || state=$(tree_state)
 SNAPSHOT=
 SNAP_NOTE=
 if [ -z "$base" ] && { [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -gt 0 ] || [ -n "$MUTANTS_FILE" ]; }; then
@@ -837,7 +844,7 @@ fi
 # working tree against the merge base, and untracked files that are not ignored. The first change
 # not carried ends the check; no merge base, or no change at all, warns of nothing.
 CARRIED_WARN=
-if [ -z "$SNAPSHOT" ] && [ -z "$MUTANTS_FILE$MUTANT" ] && [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -eq 0 ] \
+if [ -z "$SNAPSHOT" ] && [ -z "$MUTANTS_FILE$MUTANT_K" ] && [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -eq 0 ] \
   && mb=$(git -C "$TOP" merge-base "$sha" HEAD 2>/dev/null); then
   carried() { # <path>: is it the suite or an --also file?
     local j=0
@@ -1047,12 +1054,6 @@ SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") \
 [ -x "$SCRATCH" ] || die "cannot enter the directory just made under $(printf '%q' "$TMP_ROOT") (umask $(umask))"
 WT="$SCRATCH/base"
 
-# tree_state: the checkout's commit in full, and whether anything in it is uncommitted.
-tree_state() {
-  printf '%s' "HEAD $(git -C "$TOP" rev-parse HEAD)"
-  if [ -z "$(git -C "$TOP" status --porcelain 2>&1)" ]; then printf ', clean'; else printf ' with uncommitted changes'; fi
-}
-
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
 # from the one commit resolved above, with the --revert commits as resolved above too (a moving
 # ref or a later commit reaches none of them; the carried files are each run's, see the header). Its output is shown live and kept for the report; the report is the header's BOUNDARY
@@ -1089,7 +1090,7 @@ if [ -n "$MUTANTS_FILE" ]; then
   here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) || die "cannot find the directory of $0"
   { cp -p "$0" "$SCRATCH/helper" && cp "$here/../lib/ludics/mutants.py" "$SCRATCH/mutants.py"; } \
     || die "cannot copy $0 and its lib/ludics/mutants.py for the batch's runs"
-  PYTHON=$("$here/py" -c 'import sys; print(sys.executable)') \
+  MUTANTS_PY=$("$here/py" -c 'import sys; print(sys.executable)') \
     || die "a batch needs the Python that $here/py looks for (see above)"
   first=1
   if [ -n "$BM_SPEC" ]; then
@@ -1101,7 +1102,6 @@ if [ -n "$MUTANTS_FILE" ]; then
     mutants "$SCRATCH" lines "${BM_NAME[@]}" || die "cannot write the batch's plan"
   fi
   nm=${#BM_NAME[@]}
-  state=$(tree_state)
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
   BM_RC=()
@@ -1127,7 +1127,7 @@ if [ -n "$MUTANTS_FILE" ]; then
     # would run its suite with INT ignored -- and a case that signals a child of its own would go
     # red on every mutant alike, hiding the survivors (it did, in this helper's own batch).
     set -m
-    RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$k} RUN_AGAINST_BASE_PYTHON="$PYTHON" "$BASH" "$SCRATCH/helper" "${run[@]}" >"$SCRATCH/fifo" 2>&1 </dev/null &
+    RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$k} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" "$BASH" "$SCRATCH/helper" "${run[@]}" >"$SCRATCH/fifo" 2>&1 </dev/null &
     inner_pid=$!
     set +m
     trap 'exit 130' INT
@@ -1250,12 +1250,12 @@ while [ "$i" -lt "${#MUT_REL[@]}" ]; do
   i=$((i + 1))
 done
 # A spec's mutant goes last; its unmutated run checks them all against this same tree instead.
-if [ -n "$MUTANT" ]; then
+if [ -n "$MUTANT_K" ]; then
   dir=${0%/*}
-  if [ "$MUTANT" -eq 0 ]; then
+  if [ "$MUTANT_K" -eq 0 ]; then
     why=$(mutants "$dir" check "$WT") || die "not every mutant applies to this tree:"$'\n'"$why"
   else
-    why=$(mutants "$dir" apply "$MUTANT" "$WT") || die "$why"
+    why=$(mutants "$dir" apply "$MUTANT_K" "$WT") || die "$why"
   fi
 fi
 # A command-mode program with a `/` runs as the run tree's copy, which is checked here, after the
