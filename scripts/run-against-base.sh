@@ -131,9 +131,9 @@
 # MUTANT BATCH (#779): `--mutants <file>` runs one mutant run per line of <file> (read whole, and
 # every line checked, before any run), each exactly the run `--mutate <file> <sed-expr>` would make
 # with the other options given, and then reports which output lines each one turned red. A
-# `*.toml` file is a SPEC instead (#1622): exact `old` and `new` text in place of sed, over several
-# lines or several edits, or paths as an earlier commit had them, each mutant with the test it must
-# turn red; its form and its boundary are the head of lib/ludics/mutants.py. A spec's batch first
+# `*.toml` file is a SPEC instead (#1622): exact `old` and `new` text in place of sed, in one file or
+# several, or paths as an earlier commit had them, each mutant with the test it must turn red. Its
+# closed list of forms and its boundary are the head of lib/ludics/mutants.py. A spec's batch first
 # runs the tree with no mutant, where each mutant is checked to apply and the command must pass. In
 # the other form a line is
 # `<file> <sed-expr>`: the file is the first word (a path with no blank in it; name one that has
@@ -159,15 +159,14 @@
 #   run-against-base: batch: [<k>]   <red line>          (at most 10, then `... <n> more red lines`)
 #   run-against-base: batch: <a> killed, <b> survived, <c> refused, of <n>[; survived: [k]...][; refused: [k]...]
 #   a Markdown table of the same verdicts for a PR body, between blank lines, under a line naming
-#   the tree (HEAD's full commit, and whether anything was uncommitted or changed meanwhile) and,
+#   the tree as the batch started (HEAD's full commit, and whether anything was uncommitted) and,
 #   under bg-run.sh, the run directory
 # where <verdict> is `killed, exit <rc>, <r> red` (`exit 124 (timed out)` for a hang), `killed,
 # exit <rc>, nothing red` (the run failed but no line matched --red: a crash or a build failure,
 # not a case, may have caught it -- read its run), `SURVIVED, exit 0` (no case saw the mutation:
 # that is the finding), or `refused, exit 125: <the run's refusal>` (it never ran as a mutant: a
 # mutation that changed nothing, say). A spec's mutant goes by its name, and is `MISSED, exit <rc>,
-# <r> red, no red line names <test>` when its run failed without the red line it must turn. The
-# batch exits 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the
+# <r> red...` when its run failed without the red line it must turn, or timed out. The batch exits 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the
 # reverse sense of a single run, where the base failing is the
 # expected result. The batch's own refusals are 125 before any run, like a single run's.
 # A suite that is not a `*.py` file runs as itself (it must be executable). A `*.py` suite is run
@@ -722,13 +721,20 @@ else
     esac
   fi
 fi
-# tree_state: the checkout's commit in full, and whether anything in it is uncommitted. A batch
-# reads it before its snapshot and after its last run, so an edit in between is in its report.
-tree_state() {
-  printf '%s' "HEAD $(git -C "$TOP" rev-parse HEAD)"
-  if [ -z "$(git -C "$TOP" status --porcelain 2>&1)" ]; then printf ', clean'; else printf ' with uncommitted changes'; fi
-}
-[ -z "$MUTANTS_FILE" ] || tree=$(tree_state)
+# A batch's heading names the checkout's commit in full, and whether everything in it was committed as
+# the batch started: untracked files count, whatever status.showUntrackedFiles says, and a status git
+# cannot read is never called clean. An edit made while the batch runs is the caller's own affair.
+if [ -n "$MUTANTS_FILE" ]; then
+  tree="HEAD $(git -C "$TOP" rev-parse HEAD)"
+  if ! dirt=$(git -C "$TOP" status --porcelain --untracked-files=all --ignore-submodules=none); then
+    tree="$tree, its status unreadable"
+  elif [ -n "$dirt" ]; then
+    tree="$tree with uncommitted changes"
+  else
+    tree="$tree, clean"
+  fi
+  tree="$tree as the batch started"
+fi
 SNAPSHOT=
 SNAP_NOTE=
 if [ -z "$base" ] && { [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -gt 0 ] || [ -n "$MUTANTS_FILE" ]; }; then
@@ -1154,8 +1160,6 @@ if [ -n "$MUTANTS_FILE" ]; then
     k=$((k + 1))
   done
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
-  end=$(tree_state)
-  [ "$end" = "$tree" ] || tree="$tree, CHANGED to $end while the batch ran, so it is evidence for neither"
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
   mutants "$SCRATCH" report "$RED" "$TIMEOUT" \
     "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"

@@ -2175,12 +2175,32 @@ out=$(cd "$R/scripts" && env -u RUN_AGAINST_BASE_DIR BG_RUN_DIR=/runs/run-7 XDG_
 rc=$?
 # shellcheck disable=SC2016 # literal backticks
 if [ "$rc" -eq 0 ] \
-  && grep -qxF 'Mutants of `scripts/test-toy.sh` at HEAD '"$head_sha"' with uncommitted changes, run `/runs/run-7`: 1 killed, 0 survived, 0 refused, of 1.' <<<"$out" \
-  && grep -qxF '| 1 | `scripts/lib.sh: s/+/-/` |  | killed, exit 1, 1 red | `FAIL: add 2 3` |' <<<"$out"; then
+  && grep -qxF 'Mutants of `scripts/test-toy.sh` at HEAD '"$head_sha"' with uncommitted changes as the batch started, run `/runs/run-7`: 1 killed, 0 survived, 0 refused, of 1.' <<<"$out" \
+  && grep -qxF '| 1 | `scripts/lib.sh: s/+/-/` |  |  | killed, exit 1, 1 red | `FAIL: add 2 3` |' <<<"$out"; then
   ok "a batch prints its PR-body table, with the commit, the dirty state and the run directory"
 else
   ko "batch table: rc=$rc -- $out"
 fi
+# "clean" is asked of git with the options spelled out, and is never said of a status it cannot read.
+T="$TMP/table"
+g clone -q "$TMP/origin.git" "$T"
+g -C "$T" config status.showUntrackedFiles no
+printf '%s\n' 'scripts/lib.sh s/-/+/' >"$BM"
+table_says() { # WANT ARGS...: the heading's state, for a batch in that checkout
+  local want=$1
+  shift
+  out=$(cd "$T" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --mutants "$BM" "$@" -- true 2>&1)
+  if grep -qF "HEAD $(git -C "$T" rev-parse HEAD)$want as the batch started: 0 killed" <<<"$out"; then
+    ok "the table's heading says:$want"
+  else
+    ko "the table's heading, want$want: $out"
+  fi
+}
+table_says ', clean'
+: >"$T/untracked"
+table_says ' with uncommitted changes'
+printf 'x' >"$T/.git/index"
+table_says ', its status unreadable' --base origin/main
 
 # ---- --mutants <spec>.toml: exact text, and the test each mutant must turn red (#1622) ---------
 # The spec's own rules are lib/ludics/tests/test_mutants.py's; here, what the helper does with it.

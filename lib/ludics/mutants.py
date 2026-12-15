@@ -14,7 +14,7 @@ THE SPEC: a ``*.toml`` file of ``[[mutant]]`` tables. Single-quoted TOML strings
     new = '''
                 pass'''
 
-    [[mutant]]                              # one mutant of several edits, applied in order
+    [[mutant]]                              # one mutant of several edits, each in its own file
     name = "both readers drop the mark"
     red = ["test_one", "test_two"]
     edits = [
@@ -25,32 +25,44 @@ THE SPEC: a ``*.toml`` file of ``[[mutant]]`` tables. Single-quoted TOML strings
     [[mutant]]                              # old code, this head's tests
     name = "the code the first review read"
     red = "test_the_finding"
-    from = "f7f9440c"                       # these git pathspecs, as they were at this commit
-    paths = ["lib/ludics", ":(exclude)lib/ludics/tests"]
+    from = "f7f9440c"                       # these files and directories, as this commit has them
+    paths = ["lib/ludics/fleetworker", "lib/ludics/proc.py"]
 
 Files and paths are spelled from the root of the checkout. One command runs for the whole batch, so
 it selects the union of the tests the mutants name.
 
+THE RULE: a spec's mutant counts as killed only when the tested code really changed and the named
+test really failed. In any doubt it is refused or ``MISSED``.
+
+RECOGNISED FORMS (closed; anything else is refused):
+- The keys above, with ``name`` and ``red`` required, in the three shapes above.
+- ``old`` is exact text, found exactly once in its file. ``file`` is a regular file of the run's
+  tree, reached through no symlink; every other kind (absent, a symlink, a directory, a FIFO, a
+  device) is refused. It is rewritten in place there, never in the live tree. A mutant names a file
+  once: two edits that reach one file, by device and inode, are refused.
+- ``paths`` are plain paths, files or directories, read literally: no glob, and one that starts with
+  ``:`` (git's pathspec magic) is refused. Each must differ from the commit. Every tracked file
+  under them is taken back, or removed, a test or an ``--also`` file there included.
+- A mutant that leaves the files it names as they were is refused.
+
 BOUNDARY:
-- The keys above are all there are, and ``name`` and ``red`` are required; anything else is refused.
-- An ``old`` is exact text, found exactly once in its file as the earlier edits of its mutant left
-  it. A ``file`` is a regular file of the run's tree, reached through no symlink; every other kind
-  (absent, a symlink, a directory, a FIFO, a device) is refused. It is rewritten in place there,
-  never in the live tree.
-- ``from`` takes back, or removes, every tracked file its pathspecs select, one carried in by the
-  suite form or ``--also`` included: exclude the tests. Each pathspec must select a difference.
-- A batch first runs the tree with no mutant. Every mutant is checked against that tree before its
-  command starts, and that run must pass. A red line it printed too is never a mutant's.
+- A batch first runs the tree with no mutant. Before its command starts, every mutant is checked
+  against that tree, and each bad mutant is named with the first thing wrong in it. That run must
+  pass. A red line it printed too is never a mutant's.
 - A mutant is ``killed`` when its run fails and each string of ``red`` stands in some red line (a
   line ``--red`` matches) as whole words: ``test_a`` is not named by ``test_a_b``. A run that fails
-  otherwise is ``MISSED``: a build error, a filter that selected no test, another test, or a hang
-  stopped by ``--timeout`` before it printed the line. Whether the red line came of the reason the
+  otherwise is ``MISSED``: a build error, a filter that selected no test, another test. So is a run
+  that ``--timeout`` stopped, whatever it printed first. Whether the red line came of the reason the
   author has in mind is the reader's to judge.
+- The table names each mutant, path and required test in full; only a quoted log line is clipped.
+- A line of the ``sed`` form names no test, so any failure kills its mutant, a timeout included.
 
 The helper runs this file as a script, from the copy it takes when a batch starts, so it imports
-the standard library alone.
+the standard library alone: its ``git`` does not go through ``ludics.proc.run_tool``, but decodes as
+that does.
 """
 
+import io
 import json
 import os
 import re
@@ -87,7 +99,8 @@ class Mutant:
 
 
 def git(tree: str, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", tree, *args], capture_output=True, text=True, check=False)
+    command = ["git", "--literal-pathspecs", "-C", tree, *args]
+    return subprocess.run(command, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
 
 
 # ---- the spec -----------------------------------------------------------------------------------
@@ -128,6 +141,9 @@ def mutant_of(table: dict[str, object], top: str) -> Mutant:
     if "from" in table:
         only(table, "name", "red", "from", "paths")
         mutant.paths = texts(table, "paths")
+        for path in mutant.paths:
+            if path.startswith(":"):
+                raise Refused(f"{path} starts with a colon: paths are plain, with no pathspec magic")
         rev = text(table, "from")
         found = git(top, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}")
         if found.returncode != 0:
@@ -202,6 +218,7 @@ def mutated(mutant: Mutant, tree: str) -> dict[Path, bytes]:
     """Each file the mutant's edits rewrite, with its new content."""
     root = Path(os.path.realpath(tree))
     content: dict[Path, bytes] = {}
+    seen: set[tuple[int, int]] = set()
     for edit in mutant.edits:
         path = root / edit.file
         if not os.path.lexists(path):
@@ -209,38 +226,51 @@ def mutated(mutant: Mutant, tree: str) -> dict[Path, bytes]:
         real = os.path.realpath(path) == str(path) and path.is_relative_to(root) and path.name != ".git"
         if not real or not path.is_file():
             raise Refused(f"{edit.file} is not the path, from the checkout's root, of a regular file")
-        before = content[path] if path in content else path.read_bytes()
-        times = len(re.findall(b"(?=" + re.escape(edit.old.encode()) + b")", before))
+        inode = (path.stat().st_dev, path.stat().st_ino)
+        if inode in seen:
+            raise Refused(f"{edit.file} is a file an earlier edit names: give one edit a file")
+        seen.add(inode)
+        old, before = edit.old.encode(), path.read_bytes()
+        times = len(re.findall(b"(?=" + re.escape(old) + b")", before))
         if times != 1:
             first = edit.old.strip().splitlines()[0]
             raise Refused(f"old text found {times} times in {edit.file}, not once: {first!r}")
-        content[path] = before.replace(edit.old.encode(), edit.new.encode())
-    if mutant.edits and all(path.read_bytes() == after for path, after in content.items()):
-        raise Refused("its edits undo each other: that is not a mutant")
+        content[path] = before.replace(old, edit.new.encode())
     return content
 
 
-def check(mutant: Mutant, tree: str) -> None:
-    if not mutant.rev:
-        mutated(mutant, tree)
-        return
-    exclude = [path for path in mutant.paths if path.startswith((":(exclude)", ":!", ":^"))]
-    for path in [path for path in mutant.paths if path not in exclude] or ["."]:
-        diff = git(tree, "diff", "--quiet", "--no-ext-diff", mutant.rev, "--", path, *exclude)
-        if diff.returncode == 0:
-            raise Refused(f"{path} selects nothing that differs from {mutant.rev[:12]}")
-        if diff.returncode != 1:
-            raise Refused(f"git diff refused {path}: {diff.stderr.strip()}")
+def differing(tree: str, rev: str, path: str) -> list[Path]:
+    """The tracked files under the path that are not as the commit has them."""
+    diff = git(tree, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", rev, "--", path)
+    if diff.returncode != 0:
+        raise Refused(f"git diff refused {path}: {diff.stderr.strip()}")
+    if not diff.stdout:
+        raise Refused(f"{path} holds nothing that differs from {rev[:12]}")
+    return [Path(tree, name) for name in diff.stdout.split("\0")[:-1]]
+
+
+def check(mutant: Mutant, tree: str) -> list[Path]:
+    """The files the mutant changes, or why it cannot be applied."""
+    return [*mutated(mutant, tree), *(file for path in mutant.paths for file in differing(tree, mutant.rev, path))]
+
+
+def state(path: Path) -> tuple[int, bytes] | None:
+    """A file's mode and content; None for one that is absent, or a directory."""
+    if path.is_symlink():
+        return 0, os.fsencode(os.readlink(path))
+    return (path.stat().st_mode, path.read_bytes()) if path.is_file() else None
 
 
 def apply(mutant: Mutant, tree: str) -> None:
-    check(mutant, tree)
+    before = {path: state(path) for path in check(mutant, tree)}
     for path, content in mutated(mutant, tree).items():
         path.write_bytes(content)
     if mutant.rev:
         restore = git(tree, "restore", f"--source={mutant.rev}", "--worktree", "--", *mutant.paths)
         if restore.returncode != 0:
             raise Refused(f"git restore refused {' '.join(mutant.paths)}: {restore.stderr.strip()}")
+    if all(state(path) == was for path, was in before.items()):
+        raise Refused("it leaves the run's tree as it was: that is not a mutant")
 
 
 def check_all(mutants: list[Mutant], tree: str) -> None:
@@ -257,13 +287,18 @@ def check_all(mutants: list[Mutant], tree: str) -> None:
 # ---- the report ---------------------------------------------------------------------------------
 
 
+def shown(line: bytes) -> str:
+    return line.decode("utf-8", "surrogateescape")  # printed back byte for byte
+
+
 def red_lines(log: bytes, pattern: str) -> list[str]:
-    """The lines ``grep -E`` finds red, read as bytes: no NUL, and none of the helper's own."""
-    lines = [line for line in log.replace(b"\0", b"").split(b"\n") if not line.startswith(OWN)]
+    """The lines ``grep -E`` finds red: no NUL, none of the helper's own, no blank ones at the end."""
+    lines = [line for line in io.BytesIO(log.replace(b"\0", b"")) if not line.startswith(OWN)]
     grep = subprocess.run(
-        ["grep", "-a", "-E", "-e", pattern], input=b"\n".join(lines) + b"\n", capture_output=True, check=False
+        ["grep", "-a", "-E", "-e", pattern], input=b"".join(lines), capture_output=True, check=False
     )
-    return grep.stdout.decode(errors="replace").split("\n")[:-1]
+    found = grep.stdout.rstrip(b"\n")
+    return [shown(line) for line in found.split(b"\n")] if found else []
 
 
 def names(line: str, want: str) -> bool:
@@ -278,7 +313,7 @@ class Verdict:
     kind: str  # killed, survived, missed, refused
     text: str
     red: list[str]  # the lines to list
-    shown: list[str]  # the lines the table quotes
+    quoted: list[str]  # the lines the table quotes
 
 
 def judge(mutant: Mutant, status: int, red: list[str], own: list[str], timed: bool) -> Verdict:
@@ -290,11 +325,13 @@ def judge(mutant: Mutant, status: int, red: list[str], own: list[str], timed: bo
     # 124 is the timeout's only while one is armed: without one it is the suite's own status.
     how = f"exit {status}{' (timed out)' if status == 124 and timed else ''}, {len(red) or 'nothing'} red"
     naming = {want: [line for line in red if names(line, want)] for want in mutant.red}
+    if mutant.red and status == 124 and timed:
+        return Verdict("missed", f"MISSED, {how}: a hang is no kill", red, red[:1])
     absent = [want for want, lines in naming.items() if not lines]
     if absent:
         return Verdict("missed", f"MISSED, {how}, no red line names {', '.join(absent)}", red, red[:1])
-    shown = [lines[0] for lines in naming.values()] if mutant.red else red[:1]
-    return Verdict("killed", f"killed, {how}", red, list(dict.fromkeys(shown)))
+    quoted = [lines[0] for lines in naming.values()] if mutant.red else red[:1]
+    return Verdict("killed", f"killed, {how}", red, list(dict.fromkeys(quoted)))
 
 
 def tally(verdicts: list[Verdict], kinds: list[str]) -> str:
@@ -305,12 +342,15 @@ def tally(verdicts: list[Verdict], kinds: list[str]) -> str:
 
 
 def code(value: str) -> str:
-    """A table cell's code span, whatever the text holds."""
-    value = " ".join(value.split())
-    value = (value[:CELL] + "...") if len(value) > CELL else value
+    """A table cell's code span, whatever the one line of text holds."""
     ticks = "`" * (max((len(run) for run in re.findall("`+", value)), default=0) + 1)
     pad = " " if value.startswith("`") or value.endswith("`") else ""
     return f"{ticks}{pad}{value}{pad}{ticks}".replace("|", "\\|")
+
+
+def clipped(line: str) -> str:
+    line = " ".join(line.split())
+    return (line[:CELL] + "...") if len(line) > CELL else line
 
 
 def prose(value: str) -> str:
@@ -320,16 +360,17 @@ def prose(value: str) -> str:
 def target(mutant: Mutant) -> str:
     if mutant.rev:
         return f"{', '.join(map(code, mutant.paths))} at {code(mutant.rev[:12])}"
-    return ", ".join(code(file) for file in dict.fromkeys(edit.file for edit in mutant.edits))
+    return ", ".join(code(edit.file) for edit in mutant.edits)
 
 
 def table(mutants: list[Mutant], verdicts: list[Verdict], heading: str) -> list[str]:
-    rows = [heading, "", "| # | mutant | in | verdict | red line |", "|---|---|---|---|---|"]
+    rows = [heading, "", "| # | mutant | in | must fail | verdict | red line |", "|---|---|---|---|---|---|"]
     for k, (mutant, verdict) in enumerate(zip(mutants, verdicts, strict=True), 1):
         # A sed line's mutant is its `<file>: <expression>`, which is code; a spec's name is prose.
         name = prose(mutant.name) if mutant.red else code(mutant.name)
-        shown = "<br>".join(map(code, verdict.shown))
-        rows.append(f"| {k} | {name} | {target(mutant)} | {prose(verdict.text)} | {shown} |")
+        red = "<br>".join(map(code, mutant.red))
+        quoted = "<br>".join(code(clipped(line)) for line in verdict.quoted)
+        rows.append(f"| {k} | {name} | {target(mutant)} | {red} | {prose(verdict.text)} | {quoted} |")
     return rows
 
 
@@ -342,7 +383,7 @@ def report(directory: Path, pattern: str, timed: bool, heading: str, statuses: l
     verdicts: list[Verdict] = []
     for k, (mutant, status) in enumerate(zip(mutants, statuses, strict=True), 1):
         log = (directory / f"mutant.{k}").read_bytes()
-        own = [line[len(OWN) :].decode(errors="replace") for line in log.split(b"\n") if line.startswith(OWN)]
+        own = [shown(line[len(OWN) :]) for line in log.split(b"\n") if line.startswith(OWN)]
         red = [line for line in red_lines(log, pattern) if line not in unmutated]
         verdict = judge(mutant, status, red, own, timed)
         verdicts.append(verdict)
@@ -366,6 +407,7 @@ def main(argv: list[str]) -> int:
     """``spec <dir> <file> <checkout>``, ``lines <dir> <label>...``: write the plan; ``spec``
     prints the names. ``check <dir> <tree>``, ``apply <dir> <k> <tree>``. ``report <dir> <red ERE>
     <timeout> <heading> <status>...``. A refusal is printed on stdout, exit 3."""
+    cast(io.TextIOWrapper, sys.stdout).reconfigure(errors="surrogateescape")
     verb, directory, rest = argv[0], Path(argv[1]), argv[2:]
     try:
         match verb:
