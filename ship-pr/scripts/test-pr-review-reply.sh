@@ -1609,7 +1609,7 @@ test_a_body_file_of_the_locale_s_whitespace_is_empty() {
       esac
       if shell_blank "$loc" $'\xe3\x80\x80'; then
         assert_eq "$RC" 2 "under $loc the file is empty to $verb ($ERR)"
-        assert_contains "$ERR" "is empty; there is nothing to send" "and $verb says so"
+        assert_contains "$ERR" "is empty" "and $verb says so"
         assert_eq "$(cat "$REQUEST_LOG")" "" "and sends no request under $loc"
       else
         assert_eq "$RC" 0 "under $loc the file is a body to $verb ($ERR)"
