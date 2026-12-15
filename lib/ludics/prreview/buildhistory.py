@@ -63,7 +63,8 @@ rebuild is always acceptable, a wrong reuse never is. Removing the ``log_dir`` f
 known here: an attempt whose own receipt could not be written. The key names neither commit ids of
 the base nor what the command reads outside the tree (its environment, the box's toolchain, a
 service), which the age bounds; and a pass is this box's and this command's, so a ``recheck`` pass
-never stands for ``command``. Dry runs (``merge-build``) and THE BASE ALONE name no candidate.
+never stands for ``command``. A CI run that stands in for a build (mergebuild.py, THE MERGE REF)
+leaves no row: it has no attempt on this box. Dry runs (``merge-build``) and THE BASE ALONE name no candidate.
 """
 
 import hashlib
