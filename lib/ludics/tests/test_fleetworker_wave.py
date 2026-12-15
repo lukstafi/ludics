@@ -6094,6 +6094,32 @@ class Drive(DriveCase):
         self.assertIn("--no-wait", gate_call, "the tick must never enter the base polling wait")
         self.assertFalse(any(c[:2] == ["wave", "prep"] for c in self.calls))
 
+    def test_a_long_windows_request_is_attention_on_the_first_tick_naming_the_workers(self) -> None:
+        """ludics#1715's first case: assign's own answer, through the driver."""
+        self.message = "EXECUTION_REQUEST\n" + json.dumps({
+            "request_id": "wv-t42-m-1", "execution_host": "far", "kind": "measurement", "requested_revision": A,
+            "purpose": "the table", "command": "bench", "deadline": 18000}) + "\nEND_EXECUTION_REQUEST\n"
+        asked, base = os.path.join(self.dir, "asked.txt"), os.path.join(self.dir, "base.json")
+        with open(asked, "w") as f:
+            f.write(self.message)
+        with open(base, "w") as f:
+            json.dump({"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far", "repository": "o/staging"}, f)
+        standing = [{"request_id": f"wv-{w}-iterate", "state": "launching", "request": {
+            "wave": "wv", "worker": w, "transport": "cli", "execution_host": "far", "standing": True}} for w in ("w1-42", "w1-7", "w1-8")]
+        with mock.patch.object(execution, "listing", return_value=Done(0, json.dumps(standing))):
+            rc, out, err = captured(assign.cmd_assign, self.cfg, [
+                base, asked, "--wave", self.path, "--message", os.path.join(self.dir, "m.md"), "--unstick", "far", "w1-42"])
+        self.assertEqual((rc, out), (5, ""), err)
+        self.rc["execution assign"], self.out["execution assign stderr"] = rc, err
+        with self.world():
+            self.once()
+            [said] = self.attention()
+            self.assertIn("wv-t42-m-1: its measurement window on far, deadline 18000s", said)
+            self.assertIn("w1-7 of wv (wv-w1-7-iterate), w1-8 of wv (wv-w1-8-iterate)", said)
+            self.assertEqual(self.ledger(), [(0, "request", "attention")], "no retry is spent on it")
+            [call] = [c for c in self.calls if c[:2] == ["execution", "assign"]]
+            self.assertNotIn("--allow-suspend", call)
+
     def test_windows_witness_goes_to_coordinator_on_first_tick_without_assignment(self) -> None:
         self.message = 'WINDOWS_WITNESS_REQUEST\n{"request_id":"win-1"}\nEND_WINDOWS_WITNESS_REQUEST\n'
         self.rc["execution assign"] = 1
@@ -8140,6 +8166,14 @@ class DriveStall(DriveCase):
                 wave.parse_wave(self.path, wave_data(self.dir, cli_cpu_stall_seconds=bad))
         self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir)).cli_cpu_stall, 900, "the shorter default: 15 minutes")
         self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir, cli_cpu_stall_seconds=1800)).cli_cpu_stall, 1800)
+
+    def test_the_window_attention_key(self) -> None:
+        self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir)).window_attention, 1800, "the default: 30 minutes")
+        for good in (1, 7200, registry.WINDOW_DEADLINE_MAX):
+            self.assertEqual(wave.parse_wave(self.path, wave_data(self.dir, window_attention_seconds=good)).window_attention, good)
+        for bad in (0, -1, True, 1800.0, "1800", None, registry.WINDOW_DEADLINE_MAX + 1):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "window_attention_seconds must be a whole number"):
+                wave.parse_wave(self.path, wave_data(self.dir, window_attention_seconds=bad))
 
 
 class Places(WaveDirCase):

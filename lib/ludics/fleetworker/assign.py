@@ -6,8 +6,8 @@ a window the registry had REFUSED, since nothing tied the message to the step's 
 those steps, in that order, with the message printed only for a request whose step exited 0:
 
     execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <s>]
-                     [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>] [--unstick <box> <name>]
-                     [--status <file>]
+                     [--allow-suspend <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]
+                     [--unstick <box> <name>] [--status <file>]
 
 It composes the existing ``execution run`` and ``execution window`` calls, each a fleet-worker.sh
 of this checkout invoked as the coordinator invokes it, so every check they make (the lease, the
@@ -276,6 +276,21 @@ the worker's worktree on its agent host or else the worker's. Admitted: a checko
 worker's standing one (but a ``clone`` equal to it is refused, as the leg refuses it); a path nothing above calls a clone, a wrong one included (the leg refuses it); a
 block the registry already holds past ``reserved`` (ALREADY). The command's text is not read for paths.
 
+THE LONG WINDOW (ludics#1715). A measurement window suspends every standing reservation on its box
+until it concludes; a 5 h one, assigned as a routine turn, stopped four workers and no line said so.
+So a measurement whose deadline is past ``window_attention_seconds`` (the ``--wave`` file's, else
+``wave.WINDOW_ATTENTION``, 1800 s) is action required (exit 5) while other workers hold standing
+reservations on its box, before any reservation or wake, the whole call held as for a request that
+cannot be placed; the line names the deadline and each such worker. The coordinator moves them or
+waits, and the same call assigns it, or approves that one request with ``--allow-suspend <id>``, which
+wave drive never passes and no block can carry. The deadline judged is the one to be recorded (THE
+MEASUREMENT'S DEADLINE) or, where it is longer, the block's ``leg_options --deadline`` (doubled with
+``--control``), which the leg's release raises the record to. The boundary: who is displaced is
+registry.py's ``displaced_workers`` over the listing the call read (again after a wake); a worker
+launched after it is queued into the window as one launched after the opening is, and a
+``command``'s text, a ``runner`` and the ``purpose`` are not read. A block the registry already
+holds past ``reserved`` (ALREADY) is not judged, and ``execution window`` by hand is not gated.
+
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
 the unique row whose worker matches the base, as one of its structured placements (boardstore's THE
@@ -368,14 +383,15 @@ from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as O
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, checkout_key,
-                                         deadline_ok, inputs_problem, ref_name_ok)
+                                         deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
 from ludics.fleetworker.tally import said_lines
-from ludics.fleetworker.wave import load_wave
+from ludics.fleetworker.wave import WINDOW_ATTENTION, load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
                                           run_on)
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
-         " [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>] [--unstick <box> <name>] [--status <file>]")
+         " [--allow-suspend <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
+         " [--unstick <box> <name>] [--status <file>]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
 BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
@@ -436,6 +452,7 @@ class AssignArgs:
     wake: bool = False
     wave: str = ""
     skip: list[str] = field(default_factory=lambda: list[str]())
+    allow: list[str] = field(default_factory=lambda: list[str]())  # THE LONG WINDOW's approved requests
 
 
 def parse(args: list[str]) -> AssignArgs:
@@ -443,13 +460,14 @@ def parse(args: list[str]) -> AssignArgs:
     positional: list[str] = []
     only: list[str] = []
     skip: list[str] = []
+    allow: list[str] = []
     no_gap = wake = False
     deadline = message = status = wave = ""
     unstick: tuple[str, str] | None = None
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--request", "--deadline", "--message", "--status", "--wave", "--skip"):
+        if arg in ("--request", "--deadline", "--message", "--status", "--wave", "--skip", "--allow-suspend"):
             if i + 1 >= len(args) or not args[i + 1]:
                 die(f"execution assign: expected a value for {arg} ({USAGE})")
             value = args[i + 1]
@@ -457,6 +475,8 @@ def parse(args: list[str]) -> AssignArgs:
                 only.append(value)
             elif arg == "--skip":
                 skip.append(value)
+            elif arg == "--allow-suspend":
+                allow.append(value)
             elif arg == "--deadline":
                 if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
                     die("execution assign: --deadline takes a positive whole number of seconds")
@@ -493,7 +513,7 @@ def parse(args: list[str]) -> AssignArgs:
     if wave and os.path.realpath(wave) in {os.path.realpath(p) for p in (message, status) if p}:
         die("execution assign: --wave is read, never written: name another --message or --status file")
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
-                      wave, skip)
+                      wave, skip, list(dict.fromkeys(allow)))
 
 
 def read_text(path: str, what: str) -> str:
@@ -797,6 +817,25 @@ def measurement_deadline(given: str, block: dict[str, Any]) -> int:
     if "deadline" in block:
         return cast(int, block["deadline"])
     return MEASUREMENT_DEADLINE
+
+
+def long_window(block: dict[str, Any], base: dict[str, Any], records: list[dict[str, Any]], given: str, bound: int) -> str:
+    """THE LONG WINDOW (see the header) for one measurement block: why it goes to the coordinator, or ''.
+    One line: the block's fields and the registry's are both escaped."""
+    options = cast(list[str], block.get("leg_options", []))
+    runs = int(options[options.index("--deadline") + 1]) if "--deadline" in options else 0
+    deadline = max(measurement_deadline(given, block), runs * (2 if "--control" in options else 1))
+    if deadline <= bound:
+        return ""
+    box = block["execution_host"]
+    displaced = displaced_workers(records, box, base["wave"], base["worker"])
+    if not displaced:
+        return ""
+    who = ", ".join(one_line(f"{r['request'].get('worker')} of {r['request'].get('wave')} ({r.get('request_id')})") for r in displaced)
+    return one_line(f"its measurement window on {execution.shown(box)}, deadline {deadline}s, is past the {bound}s this wave"
+                    f" assigns without asking, and suspends {len(displaced)} other worker{'s' if len(displaced) > 1 else ''}"
+                    f" there until it concludes: {who}; move them to another box or wait for them and assign it again, or"
+                    f" approve it with --allow-suspend {execution.shown(block['request_id'])}")
 
 
 def assigned_revision(stdout: str, block: dict[str, Any]) -> str | None:
@@ -1120,6 +1159,7 @@ class Facts:
     order: placement.Order
     within: list[str] | None
     shared: dict[str, list[str]]  # THE SHARED CLONE: every checkout the wave file gives a box
+    window_attention: int  # THE LONG WINDOW's bound
 
 
 def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
@@ -1135,7 +1175,7 @@ def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
         for box, entry in named.items():
             shared.setdefault(box, []).append(entry.checkout)
     return Facts({box: place.needs for box, place in wave.places.items()},
-                 {box: place.checkout for box, place in wave.places.items()}, order, within, shared)
+                 {box: place.checkout for box, place in wave.places.items()}, order, within, shared, wave.window_attention)
 
 
 def worktree_clone(path: str) -> str:
@@ -1260,6 +1300,10 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     if missing:
         die(f"execution assign: --request {', '.join(missing)} names no block; nothing assigned")
     selected = [block for block in blocks if not parsed.only or block["request_id"] in parsed.only]
+    unasked = [i for i in parsed.allow if not any(b["request_id"] == i and b["kind"] == "measurement" for b in selected)]
+    if unasked:
+        die(f"execution assign: --allow-suspend {', '.join(map(execution.shown, unasked))} names no measurement this call assigns;"
+            " nothing assigned")
     base_fields = cast(dict[str, Any], base)
     # THE PLACEMENT's facts: the wave's places and, when a block names a need, the project's order.
     facts: Facts | None = load_facts(parsed.wave, base_fields, any("needs" in block for block in selected)) if parsed.wave else None
@@ -1337,7 +1381,27 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 refused.append(f"{shown_id}: {why}")
         return refused
 
-    held_back = unplaceable(records) + in_clone(records)
+    def too_long(listed: list[dict[str, Any]]) -> list[str]:
+        """THE LONG WINDOW over the measurements this call would ask: each refused one, said."""
+        refused: list[str] = []
+        bound = facts.window_attention if facts is not None else WINDOW_ATTENTION
+        for block in selected:
+            own = execution.record_of(listed, block["request_id"])
+            if (block["kind"] != "measurement" or block["request_id"] in parsed.allow
+                    or (own is not None and own.get("state") != "reserved")):
+                continue
+            why = long_window(block, base_fields, listed, parsed.deadline, bound)
+            if why:
+                shown_id = one_line(execution.shown(block["request_id"]))
+                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+                refused.append(f"{shown_id}: {why}")
+        return refused
+
+    def held_call(listed: list[dict[str, Any]]) -> list[str]:
+        """What holds the whole call for the coordinator, judged before anything is asked or woken."""
+        return unplaceable(listed) + in_clone(listed) + too_long(listed)
+
+    held_back = held_call(records)
     if held_back:
         return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(held_back))
     for block in selected:
@@ -1389,7 +1453,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             # THE PLACEMENT after a wake: the listing changed under the first checks, so they run again, and this
             # call places nothing (each named block keeps its box; a box-less one waits for the next call).
             refreshed = True
-            held_back = unplaceable(records) + in_clone(records)
+            held_back = held_call(records)
             if held_back:
                 return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(held_back))
             # The second probe's observation stands, but only its "up" clears a host the first probe found

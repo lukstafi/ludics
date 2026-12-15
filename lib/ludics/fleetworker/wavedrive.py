@@ -138,7 +138,10 @@ THE ANSWERS:
               without the required lab lock configuration, or an outstanding record on a host
               no longer in the roster
             - a reserved id whose assignment or window definition differs, or whose reservation
-              was adopted and needs reconciliation.
+              was adopted and needs reconciliation
+            - a measurement past ``window_attention_seconds`` that would suspend other workers
+              (assign.py's THE LONG WINDOW): the note names them, and the coordinator moves them or
+              approves it with ``--allow-suspend``, which this driver never passes.
             The code sources are ``registry.AssignmentInput``, ``execution.cmd_execution`` (the
             endpoint map and revision refusals through ``execution.fail(..., refusal_status=...)``),
             and assign's usage exits.

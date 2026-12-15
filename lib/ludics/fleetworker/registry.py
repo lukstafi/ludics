@@ -568,6 +568,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NoReturn, cast
@@ -1516,6 +1517,22 @@ def slot_holders(outstanding: list[Record], counted: list[Record], reserved: Rec
     return tail
 
 
+def standing_on_host(records: Iterable[Record], host: str) -> list[Record]:
+    """The unconcluded standing reservations on ``host``, whoever's: what a measurement window there
+    suspends (those already suspended are another window's, or this one's on a retry) and restores."""
+    return [r for r in records if r.get("state") != "concluded" and (request := as_object(r.get("request"))) is not None
+            and request.get("execution_host") == host and request.get("standing") is True]
+
+
+def displaced_workers(records: Iterable[Record], host: str, wave: Any, worker: Any) -> list[Record]:
+    """Of ``standing_on_host``, the reservations of workers other than the one a measurement on ``host``
+    is for (its ``wave`` and ``worker``, together): a worker's transport only, so never the integration
+    loop's slot reservation, a ``coordinator`` record. A standing reservation is a live claim until it
+    is concluded; no process and no board is read."""
+    return [r for r in standing_on_host(records, host) if r["request"].get("transport") in WORKER_TRANSPORTS
+            and (r["request"].get("wave"), r["request"].get("worker")) != (wave, worker)]
+
+
 def suspend(record: Record, window: str, now: str, coordinator: str) -> None:
     """Move a standing record into the window's suspension (see the header)."""
     record["suspended_from"] = record["state"]
@@ -2221,9 +2238,8 @@ def main(argv: list[str]) -> None:
             # records outstanding beside it (refused at run time all the same), which a retried
             # window finishes, never a record suspended by a measurement that does not exist.
             host = request["execution_host"]
-            for other in records.values():
-                if (other["request_id"] != identity and other["state"] not in {"concluded", "suspended"}
-                        and other["request"]["execution_host"] == host and other["request"].get("standing")):
+            for other in standing_on_host(records.values(), host):
+                if other["request_id"] != identity and other["state"] != "suspended":
                     suspend(other, identity, now, coordinator)
                     after.append(other)
     else:

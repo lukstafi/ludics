@@ -111,7 +111,13 @@ not; reserves and dispatches the measurement as `run` does; and suspends each st
 reservation there. Concluding the measurement, whatever the verdict, restores them under the
 same request ids. `--deadline` (at most a week) is the measurement's budget, counted from the
 moment its `hold --request` opens; a longer one there raises it. It bounds only batches'
-waits and `wave drive`'s stall exemption. While the window is opening or open:
+waits and `wave drive`'s stall exemption.
+
+`execution assign` opens no window past 30 minutes (the wave file's `window_attention_seconds`)
+over other workers' reservations: it exits 5 naming them. Move them to another box, or approve it
+with `--allow-suspend <request_id>`.
+
+While the window is opening or open:
 
 - **Pending.** A window that non-standing correctness records on the box (a worker's leg, a loop
   run) keep from opening is answered *pending*, exit 3, leaving a mark a loop run's next start
@@ -119,10 +125,9 @@ waits and `wave drive`'s stall exemption. While the window is opening or open:
   `--deadline`, asks again by itself until the window opens or that bound runs out. A gap it
   meets on the way (below) is waited out on its own budget, past that bound.
 - **A batch on the box** is refused with `EXECUTION SLOT REFUSED <box>: measurement window <id>
-  is open on <box> ...`: nothing is wrong and nothing is to be requested, so retry after it
-  closes. `execution slot --wait-window[=<seconds>]` waits for the measurement instead, a window
-  or not, and then for a slot as `--wait` says. Bare, it waits to the window's deadline, or an
-  hour where the record holds none.
+  is open on <box> ...`: retry after it closes. `execution slot --wait-window[=<seconds>]` waits
+  for the measurement instead, a window or not, and then for a slot as `--wait` says. Bare, it
+  waits to the window's deadline, or an hour where the record holds none.
 - **A standing reservation taken on the box** is queued into the window and restored with the
   others, so a worker's launch never waits for a window. Its
   [refresh](#reserve-launch-observe-conclude) of the box is deferred: `REFRESH DEFERRED <box>`
@@ -156,10 +161,8 @@ header.
 hold standing reservations, gather every pending measurement request for that box first (the
 requests already queued, and any a worker has said is about to follow) and run them back to back
 in arrival order: open a window with the first, and when its result line comes in, conclude it and
-open the next one's window in the same turn. The conclusion restores the standing reservations and
-the next window suspends them again, two registry calls with no message to the workers, whose
-batches and legs under `--wait-window` wait through both. A request arriving while a window is
-open joins the queue. In a regular wave a requester whose window will not open within the hour is
+open the next one's window in the same turn. The workers get no message: their batches and legs
+under `--wait-window` wait through both. A request arriving while a window is open joins the queue. In a regular wave a requester whose window will not open within the hour is
 offered another box that runs the same backend, which only the worker can accept with a request
 rebuilt for that box, or keeps its place in the queue (SKILL.md, *Wave mode*).
 
