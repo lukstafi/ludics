@@ -1191,10 +1191,11 @@ class SlotsReport(unittest.TestCase):
 
     def test_each_box_names_its_short_lane_beside_its_gpu_tokens(self) -> None:
         # slot.py's lane_slot with no reservation outstanding (#1780): N-1 from three slots, slot 2 of
-        # two, none of one; a box whose tokens bind names both.
-        out, err = report({"FLEET_BOXES": "three two one tok", "FLEET_BOX_CORRECTNESS_SLOTS": "three=3 two=2 one=1 tok=4",
-                           "FLEET_BOX_GPU_TOKENS": "tok=2"})
-        self.assertEqual(out, "PREFLIGHT SLOTS three=3(lane=2) two=2(lane=2) one=1 tok=4(gpu=2,lane=3)"
+        # two, none of one; a box whose tokens bind names both, but no lane on a --cpu batch's only slot (#1750).
+        out, err = report({"FLEET_BOXES": "three two one tok duo",
+                           "FLEET_BOX_CORRECTNESS_SLOTS": "three=3 two=2 one=1 tok=4 duo=2",
+                           "FLEET_BOX_GPU_TOKENS": "tok=2 duo=1"})
+        self.assertEqual(out, "PREFLIGHT SLOTS three=3(lane=2) two=2(lane=2) one=1 tok=4(gpu=2,lane=3) duo=2(gpu=1)"
                               " (FLEET_BOX_CORRECTNESS_SLOTS; FLEET_BOX_GPU_TOKENS)\n")
         self.assertEqual(err, "")
 

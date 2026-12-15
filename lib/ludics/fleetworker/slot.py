@@ -14,7 +14,7 @@ brief:
   disk.
 - THE GPU TOKENS (ludics-lite#391): where a box has T tokens, fewer than its slots, the first T
   slot files are the tokens. Fail-closed: a batch is a GPU batch unless it declares ``--cpu``, and
-  a ``--cpu`` batch takes the highest free slot, reaching the tokens last.
+  a ``--cpu`` batch takes the highest free slot past the tokens, never a token (ludics#1750).
 - THE NESTED SLOT (ahrefs/ocannl#1004) and THE MEASUREMENT'S OWN RUN (ludics-lite#480): an
   enclosing slot's ``FLEET_SLOT_HELD`` marker, or an enclosing ``hold --request``'s
   ``FLEET_MEASUREMENT_HELD``, is JUDGED, never trusted -- it must name this box and a lock held
@@ -73,7 +73,9 @@ brief:
   were refused after their whole wait. So one slot of a box of N >= 3 slots, slot N-1, is a lane
   that only a batch declaring ``--short`` takes (``lane_slot``); slot N stays THE RESERVED SLOT's. A
   box of two has its slot 2 as the lane while no slot reservation is outstanding there, and no lane
-  while one is (its one other slot is the workers' pool); a box of one has none. The lane is a slot
+  while one is (its one other slot is the workers' pool); a box of one has none. Where tokens bind,
+  a lane past them yields the same way when it would leave an ordinary ``--cpu`` batch no slot: on a
+  box of four with two tokens, while a slot reservation is outstanding (ludics#1750). The lane is a slot
   index, not a count of long holders, so the slot's own flock is the whole admission (no box-wide
   lock), THE QUEUE needs nothing new (an ordinary waiter's published ``order`` never names the lane,
   so no ordinary waiter ahead is allotted it), and no holder record is read to decide it. An
@@ -162,7 +164,7 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # three concurrent cuda batches ran out of device memory, while two ran clean beside two cc
 # batches. So where FLEET_BOX_GPU_TOKENS gives a box T tokens, fewer than its slots, the first T
 # slot files are its GPU tokens: a GPU batch may take only slot.1..slot.T, and a batch declared
-# `--cpu` takes the highest free slot, reaching the GPU ones last. Two properties follow, and both
+# `--cpu` only the slots past them, the highest free one first. Two properties follow, and both
 # are why this is not a second lock pool beside the slots:
 #   - fail-closed: a batch is a GPU batch unless it declares `--cpu` (`--gpu` says the default),
 #     so one whose caller forgot to declare it is still held to T, and a CPU batch that forgot
@@ -172,8 +174,13 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 #     a token. A separate token pool would have seen two free tokens beside two such batches and
 #     let four cuda batches onto the GPU while the box's checkout moved from one version to the
 #     other.
-# The cost is fragmentation: a CPU batch that fell back into a GPU slot keeps it until it ends,
-# even after a higher slot frees. A GPU batch waiting on a token holds no slot meanwhile. Where a
+# Until ludics#1750 a `--cpu` batch that found the higher slots held fell back into a token and kept
+# it until it ended: on rog-nv-linux, with THE SHORT LANE out of an ordinary batch's order, the
+# second ordinary CPU batch on the box took a token, and two of them starved every CUDA batch. The
+# cost of refusing it is that a token's slot stands empty while CPU batches wait: rog-nv-linux runs
+# one ordinary CPU batch and one short one at a time, however idle its GPU. A refusal says so. A
+# batch started by a fleet-worker older than that may still hold a token until it ends.
+# A GPU batch waiting on a token holds no slot meanwhile. Where a
 # box has as many tokens as slots nothing binds, and every batch takes the first free slot as
 # before, so every box but the one the token spec narrows is unchanged.
 #
@@ -190,9 +197,9 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # by hand, or outliving its batch, is said so and ignored and a slot is taken as usual. Whether
 # the slot may hold the GPU is judged from the current token spec, not from the marker's own word,
 # and a GPU batch is refused only inside a slot past the token count (one only a --cpu batch can
-# take): the enclosing declaration was wrong, and running would put a GPU batch past the tokens. A
-# --cpu enclosing batch in a slot that is a token -- every slot, on a box with as many tokens as
-# slots -- admits a GPU batch inside it.
+# take): the enclosing declaration was wrong, and running would put a GPU batch past the tokens.
+# On a box with as many tokens as slots every slot is a token, and a --cpu enclosing batch admits a
+# GPU batch inside it.
 #
 # The measurement check is a point-in-time gate read from the anchor's registry, exactly as
 # `execution dispatch` is: it refuses to start a batch beside an outstanding measurement, and
@@ -1081,12 +1088,21 @@ def finite(value: object) -> bool:
         return False
 
 
-def lane_slot(cap: int, reservation: "Reservation | None") -> int | None:
-    """THE SHORT LANE's slot on a box of ``cap`` slots, given the slot reservation outstanding there
-    (THE RESERVED SLOT, any batch's), or None for no lane."""
-    if cap >= 3:
-        return cap - 1
-    return 2 if cap == 2 and reservation is None else None
+def lane_slot(cap: int, tokens: int, reservation: "Reservation | None") -> int | None:
+    """THE SHORT LANE's slot on a box of ``cap`` slots and ``tokens`` GPU tokens, given the slot
+    reservation outstanding there (THE RESERVED SLOT, any batch's), or None for no lane."""
+    lane = cap - 1 if cap >= 3 else 2 if cap == 2 and reservation is None else None
+    if lane is None or lane <= tokens:
+        return lane
+    # A lane past the tokens leaves an ordinary --cpu batch a slot of its own, or yields to it.
+    kept = {lane} if reservation is None else {lane, reservation.index}
+    return lane if set(range(tokens + 1, cap + 1)) - kept else None
+
+
+def slots_text(cap: int, tokens: int) -> str:
+    """A box's slots, and its tokens where they bind, as a line that says why it has no lane counts them."""
+    held = f", {tokens} of them GPU token{'s' if tokens != 1 else ''}" if 0 < tokens < cap else ""
+    return f"{cap} slot{'s' if cap != 1 else ''}{held}"
 
 
 def slot_order(cap: int, tokens: int, cpu: bool, reservation: "Reservation | None", lane: int | None,
@@ -1094,7 +1110,10 @@ def slot_order(cap: int, tokens: int, cpu: bool, reservation: "Reservation | Non
     """The slots a batch tries, in the order it tries them: THE GPU TOKENS' order, THE RESERVED
     SLOT's filter, then THE SHORT LANE's: an ordinary batch never the lane, a short one the lane first
     when its legal order has it."""
-    order = list(range(1, cap + 1)) if not tokens else list(range(cap, 0, -1)) if cpu else list(range(1, tokens + 1))
+    if not tokens:
+        order = list(range(1, cap + 1))
+    else:
+        order = list(range(cap, tokens, -1)) if cpu else list(range(1, tokens + 1))
     if reservation is not None:
         # THE RESERVED SLOT: the reservation's batch takes its slot alone, every other batch the rest.
         if reservation.mine:
@@ -1106,16 +1125,18 @@ def slot_order(cap: int, tokens: int, cpu: bool, reservation: "Reservation | Non
     return [lane, *rest] if short and lane in order else rest
 
 
-def lane_text(box: str, cap: int, lane: int | None, short: bool, order: Sequence[int],
+def lane_text(box: str, cap: int, tokens: int, lane: int | None, short: bool, order: Sequence[int],
               reservation: "Reservation | None", kept_out: bool) -> str:
     """THE SHORT LANE's clause in a refusal: the class that takes the lane, and whether this batch was it."""
     if lane is None:
         if not short:
             return ""
-        why = f"{cap} slot{'s' if cap != 1 else ''}" + (", one reserved for the integration loop" if reservation else "")
+        why = slots_text(cap, tokens) + (", one reserved for the integration loop" if reservation else "")
         return f"; {box} has no short-batch lane ({why})"
     if short and lane in order:
         return f", the short-batch lane (slot {lane}) included"
+    if short and lane <= tokens:
+        return f"; the short-batch lane, slot {lane} of {cap}, is a GPU token"
     if short:
         return (f"; the short-batch lane, slot {lane} of {cap}, is no GPU token: a short batch that holds no GPU"
                 " declares --cpu")
@@ -1177,8 +1198,14 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
                     f" busy after {wait}s{tail}")
             raise cli.Exit(1)
         # THE SHORT LANE: the slots counted are this batch's own order; the clause says the class.
-        may = f" an ordinary batch may take ({', '.join(str(i) for i in sorted(order))} of {cap})" if kept_out else ""
-        lane_clause = lane_text(box, cap, lane, short, order, reservation, kept_out)
+        # A --cpu batch beside binding tokens says they are not its, so a token standing free is no surprise.
+        no_token = cpu and tokens > 0
+        who = f"{'an ordinary' if kept_out else 'a'}{' --cpu' if no_token else ''} batch"
+        may = f" {who} may take ({', '.join(str(i) for i in sorted(order))} of {cap})" if kept_out or no_token else ""
+        lane_clause = lane_text(box, cap, tokens, lane, short, order, reservation, kept_out)
+        if no_token:
+            lane_clause += (f"; {f'slots 1-{tokens} are GPU tokens' if tokens > 1 else 'slot 1 is a GPU token'},"
+                            " which no --cpu batch takes")
         if reservation is not None and not (tokens and not cpu):
             cli.say(f"{SLOT_PREFIX} REFUSED {box}: all {len(order)} run-time correctness slots{may} busy after {wait}s"
                     f" (slot {reservation.index} of {cap} is reserved for the integration loop by {reservation.holder})"
@@ -2032,13 +2059,17 @@ def slot_reservations(records: list[dict[str, Any]], box: str) -> list[dict[str,
 def reserved_slot(box: str, cap: int, tokens: int, cpu: bool, records: list[dict[str, Any]],
                   named: str) -> Reservation | Refused | None:
     """THE RESERVED SLOT (see the header) off the registry read: the reservation, or None, or the refusal
-    of a ``--reserved`` batch that is not the reservation's."""
+    of a ``--reserved`` batch that is not the reservation's, or of a ``--cpu`` batch it leaves no slot."""
     held = slot_reservations(records, box)
     ids = ", ".join(str(r.get("request_id")) for r in held)
     if held and cap < 2:
         errline(f"{SLOT_PREFIX} NOTE {box}: {ids} reserves a slot, but {box} has one; nothing is reserved")
         held = []
     if not named:
+        if held and cpu and tokens == cap - 1:
+            # Read once, at the batch's start, the reservation leaves this batch no slot to wait for.
+            return Refused(f"{SLOT_PREFIX} REFUSED {box}: slot {cap} of {cap}, the only one that is no GPU token, is"
+                           f" reserved for the integration loop by {ids}, and no --cpu batch takes a token; nothing ran")
         return Reservation(cap, str(held[0].get("request_id")), False) if held else None
     mine = next((r for r in held if str(r.get("request_id")).lower() == named.lower()), None)
     if mine is None:
@@ -2298,7 +2329,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
               lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
               measuring=None if inside else measuring_now, own_checkout=os.path.realpath(own) if own else "",
-              lane=lane_slot(cap, reservation), short=parsed.short)
+              lane=lane_slot(cap, tokens, reservation), short=parsed.short)
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:

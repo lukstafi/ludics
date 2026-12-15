@@ -161,7 +161,8 @@
 #                          # lane (slot N-1 of N >= 3; slot 2 of 2 without a slot reservation), no
 #                          # other batch's, and is ended at 1800 s (ludics#1749, slot.py THE SHORT LANE)
 #                          # hold one of THIS box's run-time correctness slots around a suite or
-#                          # batch (no lease needed), plus a GPU token unless it declares --cpu;
+#                          # batch (no lease needed), a GPU token unless it declares --cpu, which
+#                          # never takes one;
 #                          # inside a slot already held (FLEET_SLOT_HELD) it runs under that one;
 #                          # --wait-window waits out a measurement on this box (bare: to the
 #                          # window's recorded deadline, else 3600 s) instead of refusing, then waits for a slot as --wait says. The batch
@@ -501,7 +502,7 @@
 #     slots, so the pool binds nowhere else. "rog-nv-linux=2" whenever the roster is the default
 #     one; set, even to empty, it overrides that. Fail-closed: every batch takes a token except
 #     one that declares `execution slot --cpu`, so a GPU batch whose caller forgot to say so is
-#     still counted. `preflight` prints the tokens beside the slots wherever they are fewer.
+#     still counted; a `--cpu` batch takes only the box's other slots, never a token (ludics#1750). `preflight` prints the tokens beside the slots wherever they are fewer.
 #   FLEET_SKILLS_REPO: skills checkout on each box; ~/ludics.
 #   FLEET_SKILLS_REPOSITORY: the skills checkout's GitHub owner/repo, which `gate` and `launch` keep to
 #     one coordinator per machine (THE ONE-MACHINE RULE in lib/ludics/fleetworker/lease.py); lukstafi/ludics.

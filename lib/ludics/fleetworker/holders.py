@@ -15,8 +15,9 @@ One line per held slot file, its fields:
 - ``kind``: ``gpu`` or ``cpu``, the slot's kind under the current token spec, as
   ``FLEET_SLOT_HELD``'s last word says it: ``gpu`` for a GPU token (and for every slot of a box
   whose tokens do not bind, where any slot may hold the GPU), ``cpu`` past the tokens. It is the
-  slot's kind, not the batch's declaration: a ``--cpu`` batch that fell back into a token slot is
-  listed ``gpu``, which is what it holds;
+  slot's kind, not the batch's declaration: a ``--cpu`` batch holds a token slot only where the
+  tokens do not bind, or when a fleet-worker older than ludics#1750 started it, and is listed
+  ``gpu`` there, which is what it holds;
 - ``pid``, ``user``, ``command``, ``cwd``: the lock's holder, its user and ``ps``'s ``args`` (cut to
   300 characters, as the co-tenant records cut them), and its working directory; ``null`` where not
   known, and then named in ``unknown``;

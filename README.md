@@ -177,7 +177,7 @@ Linux box also holds a logind block inhibitor on sleep for as long as it runs - 
 hold --request <id>`, inside which its runner's own slot runs (ludics-lite#480) - so another
 session's `wake-lab.sh sleep` is refused by the OS (ludics-lite#317). The native GPU boxes take
 measured counts: four on rog-nv-linux, of which two may hold its GPU (`FLEET_BOX_GPU_TOKENS`; a
-batch declared `execution slot --cpu` takes a slot alone), four on minix-amd-linux, three on
+batch declared `execution slot --cpu` takes only the other slots, #1750), four on minix-amd-linux, three on
 tuf-amd-linux (ludics-lite#316, #344, #391). One slot of a box of three or more is the
 short-batch lane, which only a batch declaring `execution slot --short` (ended at 1800 s) takes, so
 full-suite legs never hold every slot (#1749). The

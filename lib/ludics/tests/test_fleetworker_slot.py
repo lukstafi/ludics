@@ -1380,6 +1380,12 @@ class ReservedSlot(unittest.TestCase):
                 refused = slot.reserved_slot("testbox", 4, tokens, cpu, held, named)
                 assert isinstance(refused, slot.Refused)
                 self.assertIn(why, refused.line)
+        # The reserved slot the only one past the tokens: no --cpu batch has a slot to wait for (#1750).
+        refused = slot.reserved_slot("testbox", 4, 3, True, records, "")
+        assert isinstance(refused, slot.Refused)
+        self.assertIn("slot 4 of 4, the only one that is no GPU token, is reserved for the integration loop by"
+                      " w-cc-slot-testbox-1, and no --cpu batch takes a token; nothing ran", refused.line)
+        self.assertEqual(slot.reserved_slot("testbox", 4, 3, False, records, ""), slot.Reservation(4, "w-cc-slot-testbox-1", False))
         # A suspended reservation still reserves the slot for every other batch.
         self.assertEqual(slot.reserved_slot("testbox", 4, 0, True, [reservation_record(state="suspended")], ""),
                          slot.Reservation(4, "w-cc-slot-testbox-1", False))
@@ -1716,7 +1722,7 @@ class ShortLane(unittest.TestCase):
         """One take; the slot it took stays held only with ``keep`` (its descriptor, which the command
         would have inherited, is otherwise closed)."""
         out, err = io.StringIO(), io.StringIO()
-        lane = slot.lane_slot(cap, reservation)
+        lane = slot.lane_slot(cap, tokens, reservation)
         taken: list[int] = []  # the descriptor a take leaves open for its command: the one made inheritable
 
         def inheritable(descriptor: int, _: bool) -> None:
@@ -1737,25 +1743,32 @@ class ShortLane(unittest.TestCase):
 
     def test_where_the_lane_is(self) -> None:
         loop = slot.Reservation(4, "w-cc-slot-testbox-1", False)
-        self.assertEqual([slot.lane_slot(cap, None) for cap in (1, 2, 3, 4, 6)], [None, 2, 2, 3, 5])
-        self.assertEqual(slot.lane_slot(4, loop), 3, "the lane stays put beside the loop's slot")
-        self.assertIsNone(slot.lane_slot(2, slot.Reservation(2, "w-cc-slot-testbox-1", False)),
+        self.assertEqual([slot.lane_slot(cap, 0, None) for cap in (1, 2, 3, 4, 6)], [None, 2, 2, 3, 5])
+        self.assertEqual(slot.lane_slot(4, 0, loop), 3, "the lane stays put beside the loop's slot")
+        self.assertIsNone(slot.lane_slot(2, 0, slot.Reservation(2, "w-cc-slot-testbox-1", False)),
                           "a box of two under a reservation keeps its one other slot for every batch")
+        # Where tokens bind, a lane past them yields to an ordinary --cpu batch's only slot (#1750).
+        self.assertEqual([slot.lane_slot(4, tokens, None) for tokens in (1, 2, 3, 4)], [3, 3, 3, 3])
+        self.assertEqual([slot.lane_slot(4, tokens, loop) for tokens in (1, 2, 3, 4)], [3, None, 3, 3])
+        self.assertIsNone(slot.lane_slot(2, 1, None))
 
     def test_orders(self) -> None:
         order = slot.slot_order
         self.assertEqual(order(3, 0, True, None, 2, False), [1, 3])
         self.assertEqual(order(3, 0, True, None, 2, True), [2, 1, 3])
         # Tokens bind (2 of 4): the lane is slot 3, past them; no GPU batch reaches it.
-        self.assertEqual(order(4, 2, True, None, 3, False), [4, 2, 1])
-        self.assertEqual(order(4, 2, True, None, 3, True), [3, 4, 2, 1])
+        # No --cpu batch reaches a token (#1750).
+        self.assertEqual(order(4, 2, True, None, 3, False), [4])
+        self.assertEqual(order(4, 2, True, None, 3, True), [3, 4])
         self.assertEqual(order(4, 2, False, None, 3, True), [1, 2])
         # A lane that is a token (2 of 3) leaves token 1 to ordinary GPU batches.
         self.assertEqual(order(3, 2, False, None, 2, False), [1])
         self.assertEqual(order(3, 2, False, None, 2, True), [2, 1])
+        self.assertEqual(order(3, 2, True, None, 2, True), [3])
         loop = slot.Reservation(4, "w-cc-slot-testbox-1", False)
         self.assertEqual(order(4, 0, True, loop, 3, False), [1, 2])
         self.assertEqual(order(4, 0, True, loop, 3, True), [3, 1, 2])
+        self.assertEqual(order(4, 2, True, loop, slot.lane_slot(4, 2, loop), False), [3])
         self.assertEqual(order(4, 0, True, slot.Reservation(4, "w-cc-slot-testbox-1", True), 3, False), [4])
 
     def test_long_holders_keep_the_lane_for_a_short_batch_and_an_ordinary_one_is_refused_naming_it(self) -> None:
@@ -1875,6 +1888,42 @@ class ShortLane(unittest.TestCase):
         self.assertNotIn("lane", out, "the lane was never an ordinary GPU batch's slot")
         rc, _, err = self.take(4, short=True, tokens=2)
         self.assertIn("slot 3 of 4, the short-batch lane, held for", err)
+
+    def test_a_cpu_batch_waits_beside_free_tokens(self) -> None:
+        # ludics#1750: on rog-nv-linux's shape a --cpu batch fell back into a free token.
+        tokens = "; slots 1-2 are GPU tokens, which no --cpu batch takes; holders"
+        self.hold(4)
+        rc, out, _ = self.take(4, short=False, tokens=2)
+        self.assertEqual(rc, 1, "slots 1-3 are free, and none is an ordinary --cpu batch's")
+        self.assertIn("all 1 run-time correctness slots an ordinary --cpu batch may take (4 of 4) busy after 0s; slot 3"
+                      f" of 4 is the short-batch lane, which only a batch declaring --short (bounded {slot.SHORT_BOUND}s)"
+                      f" takes{tokens}", out)
+        self.hold(3)
+        rc, out, _ = self.take(4, short=True, tokens=2)
+        self.assertEqual(rc, 1)
+        self.assertIn("all 2 run-time correctness slots a --cpu batch may take (3, 4 of 4) busy after 0s, the short-batch"
+                      f" lane (slot 3) included{tokens}", out)
+        rc, _, err = self.take(4, short=False, cpu=False, tokens=2)
+        self.assertIn("slot 1 of 4, GPU token 1 of 2 held for", err)
+
+    def test_beside_the_loops_reservation_the_lane_yields_to_cpu_batches_where_tokens_bind(self) -> None:
+        loop = slot.Reservation(4, "w-cc-slot-testbox-1", False)
+        rc, _, err = self.take(4, short=False, tokens=2, reservation=loop)
+        self.assertIn("slot 3 of 4 held for", err)
+        self.hold(3)
+        rc, out, _ = self.take(4, short=True, tokens=2, reservation=loop)
+        self.assertEqual(rc, 1)
+        self.assertIn("all 1 run-time correctness slots a --cpu batch may take (3 of 4) busy after 0s (slot 4 of 4 is"
+                      " reserved for the integration loop by w-cc-slot-testbox-1); testbox has no short-batch lane (4"
+                      " slots, 2 of them GPU tokens, one reserved for the integration loop); slots 1-2 are GPU tokens",
+                      out)
+
+    def test_a_short_cpu_batch_is_told_a_lane_that_is_a_token_is_not_its(self) -> None:
+        self.hold(3)
+        rc, out, _ = self.take(3, short=True, tokens=2)
+        self.assertEqual(rc, 1)
+        self.assertIn("a --cpu batch may take (3 of 3) busy after 0s; the short-batch lane, slot 2 of 3, is a GPU token;"
+                      " slots 1-2 are GPU tokens, which no --cpu batch takes", out)
 
     def test_a_lane_that_is_a_token_leaves_token_one_to_ordinary_gpu_batches(self) -> None:
         self.hold(1)
