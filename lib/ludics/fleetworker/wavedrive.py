@@ -372,7 +372,7 @@ A LONG WINDOW (ludics#1715). A measurement window suspends its box's workers unt
 the registry's ``EXECUTION WINDOW ... suspended ...`` line reaches only whoever opened it: a 5 h one
 stopped four workers, and the stall clock, held off by design while a window explains a wait, said
 nothing either. So each full round ends by reading the round's listing (the one EXPLAINED WAITS read,
-at most one a round) for open windows, whoever opened them, whose recorded ``deadline`` is past
+one a round, read again after an assignment, a conclusion, a close or a launch of the driver's own) for open windows, whoever opened them, whose recorded ``deadline`` is past
 ``window_attention_seconds`` (the wave file) or absent. One that suspends workers is an attention line,
 ``DRIVE ATTENTION <box> window: <its facts>, suspends <worker> of <wave> (<reservation>), ...``, which
 ends the heartbeat's sleep as every attention record does. Who is suspended is registry.py's
@@ -1186,7 +1186,7 @@ class Driver:
         self.busy_path = self.path("logs", "drive.busy")
         self.busy: dict[str, dict[str, Any]] = {}  # A STALL's CPU samples (stalltree.py), loaded each round
         self.tree: Tree | None = None  # the last ``status --tree`` reading's tree (None: unread)
-        self.listed: tuple[list[dict[str, Any]] | None] | None = None  # the registry read of A STALL and A LONG WINDOW, once a round
+        self.listed: tuple[list[dict[str, Any]] | None] | None = None  # the round's registry read (``outstanding``)
         self.relay_guard: list[str] = []  # the --expect-* guards of the worker reading this tick (PAIRED PLANNING)
 
     def path(self, *parts: str) -> str:
@@ -1260,7 +1260,8 @@ class Driver:
     def attention_records(self) -> Iterator[dict[str, Any]]:
         """Every record of ``logs/attention.jsonl``; a torn line is skipped, as every reader skips it."""
         try:
-            with open(self.path("logs", "attention.jsonl"), encoding="utf-8") as f:
+            # errors="replace", as the heartbeat reads it: a line torn inside a character is skipped too.
+            with open(self.path("logs", "attention.jsonl"), encoding="utf-8", errors="replace") as f:
                 for line in f:
                     try:
                         record: Any = json.loads(line)
@@ -1305,6 +1306,8 @@ class Driver:
 
     def call(self, *args: str, timeout: float | None = None, gated: bool = False) -> Done:
         """Run a fleet verb, requesting the distinct lease status only for gated calls."""
+        if args[0] in ("execution", "board", "wave"):
+            self.listed = None  # an assignment, a conclusion, a close or a launch moves the registry past the round's listing
         command = self.gated_shim if gated else [self.script]
         rc, out, self.err = execute([*command, *args], timeout)
         if gated and rc == LEASE_LOST_STATUS:
@@ -1565,8 +1568,9 @@ class Driver:
         return any(r.get("task") == worker.task and r.get("stall") == identity for r in self.attention_records())
 
     def outstanding(self) -> list[dict[str, Any]] | None:
-        """The registry's outstanding records, from one ``execution list --active --compact`` a round
-        (``listing``'s bounded read, whose timeout reaps its whole process group); None unread."""
+        """The registry's outstanding records, from one ``execution list --active --compact`` a round, and
+        one more after each call of the driver's own that may have moved it (``call``). ``listing``'s
+        bounded read, whose timeout reaps its whole process group; None unread."""
         if self.listed is None:
             done = listing(self.cfg, None, {"active": True, "compact": True}, timeout=REGISTRY_WAIT)
             self.listed = (records_of(done.out) if done.rc == 0 else None,)

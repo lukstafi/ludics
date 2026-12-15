@@ -7579,6 +7579,34 @@ class DriveWindows(DriveCase):
         self.assertEqual((self.poll(), self.poll()), ("", ""))
         self.assertIn("suspends t665", self.poll())
 
+    def test_a_window_the_driver_concluded_this_round_is_not_told(self) -> None:
+        """Local review: a listing read for a stall before another worker's result was concluded still held the window."""
+        self.worker("t665")
+        self.window("m1", 18000)
+        self.rows = [row("t41", worker="w1-41"), row("t42")]
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        for directory in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, directory), exist_ok=True)
+
+        def tick(worker: wavedrive.Worker) -> None:
+            if worker.task == "t41":
+                self.assertEqual(len(driver.outstanding() or []), 2)  # A STALL's read
+            else:
+                self.anchor("conclude", {"request_id": "m1", "verdict": "not-launched", "evidence": "done", "log": "l"})
+                driver.call("execution", "conclude", "m1")
+
+        with self.world(), mock.patch.object(driver, "tick", side_effect=tick):
+            self.assertEqual(captured(lambda: driver.round())[1], "")
+        self.assertEqual(self.attention(), [])
+
+    def test_a_record_torn_inside_a_character_is_skipped(self) -> None:
+        self.worker("t665")
+        self.window("m1", 18000)
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        with open(os.path.join(self.wavedir, "logs", "attention.jsonl"), "wb") as f:
+            f.write('{"task": "t1", "why": "\u00e9'.encode()[:-1] + b"\n")
+        self.assertIn("suspends t665", self.poll())
+
     def test_the_workers_turn_is_still_answered_and_wave_turn_does_not_look(self) -> None:
         self.worker("t665")
         self.window("m1", 18000)
