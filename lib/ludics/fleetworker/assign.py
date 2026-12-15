@@ -215,8 +215,8 @@ nothing for; any other outcome is the block's, as for any block. Every box full 
 REFUSED`` (exit 1, the driver's retry). An alternate is probed when it is reached, once per call,
 and asked only when it answers (or is this box): one that does not is skipped with an ``ASSIGN
 NOTE``, never a hold and never woken by this call, ``--wake`` included; so is, unprobed, one that
-``--skip <box>`` names (the caller's word that it is not ready; a block's own box is asked all the
-same). When no box took the block, its alternates the probe found asleep join THE STATUS's
+``--skip <box>`` names (the caller's word that it is not known ready; a block's own box is asked all
+the same). When no box took the block, its alternates the probe found asleep join THE STATUS's
 ``asleep``, marked ``alternates`` (ludics#1743; an unprobed one does not): the box most likely to be
 free is the one the idle policy put to sleep, so the caller may wake one and ask again, as wave drive
 does (wavedrive.py, AN ALTERNATE'S WAKE). On another box than its own
