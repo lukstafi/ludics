@@ -121,6 +121,7 @@ class Readers(unittest.TestCase):
                                                          "--base", "main", "--control", "local patch"]}))
         self.assertIsNone(block_problem({**leg, "kind": "measurement",
                                          "leg_options": ["--reads-no-config", "--deadline", "20"]}))
+        self.assertIsNone(block_problem({**leg, "kind": "measurement", "leg_options": ["--deadline", "604800"]}))
         for options, problem in [
             ("--cpu", "array of argv words"), ([1], "array of nonempty strings"),
             (["--file", "x\0y"], "without NUL"), (["--file", "\ud800"], "encodable as UTF-8"),
@@ -132,6 +133,7 @@ class Readers(unittest.TestCase):
             (["--base", "release..candidate"], "must be a branch name"),
             (["--wait-window=no"], "whole number of seconds"), (["--wait", "-1"], "whole number of seconds"),
             (["--deadline", "0"], "positive whole number"),
+            (["--deadline", "604801"], "at most 604800 seconds"), (["--deadline", "9" * 4301], "at most 604800 seconds"),
             (["--wait-window", "--wait-window=1"], "gives --wait-window twice"),
             (["--cpu", "--gpu"], "exclusive"),
         ]:
@@ -1857,6 +1859,11 @@ class LongWindow(AssignHarness):
                 asked = block("m", host="tuf", kind="measurement", deadline=60, runner=["bench"], clone="/srv/tuf/r",
                               checkout=f"/srv/tuf/r-worktrees/{WORKER}", leg_options=options)
                 self.held(self.ask(asked, records=[self.standing("t1")]), f"deadline {runs}s")
+        # Both runs together are capped at the registry's week, as the release caps them: no window is longer.
+        week, capped = 7 * 24 * 3600, {**asked, "leg_options": ["--deadline", "400000", "--control", "p.patch"]}
+        self.held(self.ask(capped, records=[self.standing("t1")]), f"deadline {week}s")
+        wave = self.write("wave.json", json.dumps(wave_file({}, window_attention_seconds=week)))
+        self.assigned(self.ask(capped, records=[self.standing("t1")], extra=["--wave", wave]))
         self.placements.clear()
         self.assigned(self.ask({**asked, "leg_options": ["--deadline", "1000"]}, records=[self.standing("t1")]))
         self.assertEqual(self.calls[0][2:4], ["--deadline", "60"], "what is recorded stays the request's")

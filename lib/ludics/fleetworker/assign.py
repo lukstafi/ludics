@@ -69,7 +69,7 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   ``RUNNER_LEG_FLAGS`` are derived (options outside ``leg.CLI_OPTIONS`` are neither accepted in
   ``leg_options`` nor classified as leg flags in ``runner``). The closed ``leg_options`` allowlist
   (an array of argv words): ``--remote <name>``, ``--base <branch>``, ``--control <patch>``,
-  ``--file <local file>``, ``--reads-no-config``, ``--deadline <positive seconds>``; correctness also
+  ``--file <local file>``, ``--reads-no-config``, ``--deadline <positive seconds, at most a week>``; correctness also
   takes ``--cpu`` or ``--gpu``, ``--wait <seconds>`` and ``--wait-window[=<seconds>]``. Each option
   occurs at most once. A supplied window bound replaces the default. The reservation and the shorthand
   fields own ``--box``, ``--request``, ``--rev``, ``--checkout`` and ``--worktree`` (``SetByAssign``).
@@ -284,8 +284,9 @@ reservations on its box, before any reservation or wake, the whole call held as 
 cannot be placed; the line names the deadline and each such worker. The coordinator moves them or
 waits, and the same call assigns it, or approves that one request with ``--allow-suspend <id>``, which
 wave drive never passes and no block can carry. The deadline judged is the one to be recorded (THE
-MEASUREMENT'S DEADLINE) or, where it is longer, the block's ``leg_options --deadline`` (doubled with
-``--control``), which the leg's release raises the record to. The boundary: who is displaced is
+MEASUREMENT'S DEADLINE) or, where it is longer, what the leg's release raises the record to for the
+block's ``leg_options --deadline`` (``execution.leg_budget``, the release's own: doubled with
+``--control``, at most a week). The boundary: who is displaced is
 registry.py's ``displaced_workers`` over the listing the call read (again after a wake); a worker
 launched after it is queued into the window as one launched after the opening is, and a
 ``command``'s text, a ``runner`` and the ``purpose`` are not read. A block the registry already
@@ -383,7 +384,7 @@ from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as O
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, checkout_key,
-                                         deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
+                                         WINDOW_DEADLINE_MAX, deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
 from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.wave import WINDOW_ATTENTION, load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
@@ -636,6 +637,9 @@ def leg_options_problem(options: Any, kind: str, runner: str | list[str]) -> str
                 return f"leg_options {flag} takes a whole number of seconds"
             if spec.value == "positive" and not leg.SECONDS.fullmatch(value):
                 return f"leg_options {flag} takes a positive whole number of seconds"
+            # Its length first: a number of thousands of digits converts to no int at all.
+            if spec.value == "positive" and (len(value) > len(str(WINDOW_DEADLINE_MAX)) or int(value) > WINDOW_DEADLINE_MAX):
+                return f"leg_options {flag} takes at most {WINDOW_DEADLINE_MAX} seconds, a week"
             if flag == "--remote" and not leg.remote_name_ok(value):
                 return "leg_options --remote must be a remote's name"
             if flag == "--base" and not leg.base_branch_ok(value):
@@ -823,8 +827,8 @@ def long_window(block: dict[str, Any], base: dict[str, Any], records: list[dict[
     """THE LONG WINDOW (see the header) for one measurement block: why it goes to the coordinator, or ''.
     One line: the block's fields and the registry's are both escaped."""
     options = cast(list[str], block.get("leg_options", []))
-    runs = int(options[options.index("--deadline") + 1]) if "--deadline" in options else 0
-    deadline = max(measurement_deadline(given, block), runs * (2 if "--control" in options else 1))
+    runs = execution.leg_budget(int(options[options.index("--deadline") + 1]), "--control" in options) if "--deadline" in options else 0
+    deadline = max(measurement_deadline(given, block), runs)
     if deadline <= bound:
         return ""
     box = block["execution_host"]

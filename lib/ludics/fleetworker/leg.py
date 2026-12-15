@@ -2148,7 +2148,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     if "--deadline" in slot_flags:
         at = slot_flags.index("--deadline")
         if kind == "measurement":
-            budget = int(deadline) * (2 if control else 1)  # it bounds each run on its own
+            budget = execution.leg_budget(int(deadline), bool(control))
         slot_flags = slot_flags[:at] + slot_flags[at + 2 :]
     if kind == "measurement":
         wrap = ["execution", "hold", "--request", request, *slot_flags]
