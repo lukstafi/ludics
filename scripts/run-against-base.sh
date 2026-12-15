@@ -193,7 +193,7 @@
 #     the suite starts.
 # Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 125 when the helper could not
 # run it at all, could not start it (exec failed: it never ran), a `lib/` unittest suite ran 0
-# tests (exit 5), or cleanup failed (the `git bisect run` convention for "cannot test"), so a refusal is never read as the suite's
+# tests (exit 5), unittest could not load a test the command names (#1622), or cleanup failed (the `git bisect run` convention for "cannot test"), so a refusal is never read as the suite's
 # failure -- and a suite's own 125 is reported as 1, as is its own 124 when a timeout is armed.
 # Whatever the suite left running is stopped with it: its process group gets TERM, then KILL
 # after RUN_AGAINST_BASE_GRACE whole seconds (default 5). A capture of its output that never ends
@@ -728,7 +728,7 @@ tree_state() {
   printf '%s' "HEAD $(git -C "$TOP" rev-parse HEAD)"
   if [ -z "$(git -C "$TOP" status --porcelain 2>&1)" ]; then printf ', clean'; else printf ' with uncommitted changes'; fi
 }
-[ -z "$MUTANTS_FILE" ] || state=$(tree_state)
+[ -z "$MUTANTS_FILE" ] || tree=$(tree_state)
 SNAPSHOT=
 SNAP_NOTE=
 if [ -z "$base" ] && { [ $((${#MUT_REL[@]} + ${#REV_ARGS[@]})) -gt 0 ] || [ -n "$MUTANTS_FILE" ]; }; then
@@ -1155,10 +1155,10 @@ if [ -n "$MUTANTS_FILE" ]; then
   done
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
   end=$(tree_state)
-  [ "$end" = "$state" ] || state="$state, CHANGED to $end while the batch ran, so it is evidence for neither"
-  [ -n "$SNAPSHOT" ] || state="$base ($sha), with the files carried in from $state"
+  [ "$end" = "$tree" ] || tree="$tree, CHANGED to $end while the batch ran, so it is evidence for neither"
+  [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
   mutants "$SCRATCH" report "$RED" "$TIMEOUT" \
-    "Mutants of \`$what\` at $state${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
+    "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
 
@@ -1537,6 +1537,36 @@ refuse_unittest_no_tests() {
 # falling back to plain `python3 ./<file>` keeps its own exit 5.
 if [ -n "$started" ] && [ -z "$timed_out" ] && [ "$rc" -eq 5 ]; then
   refuse_unittest_no_tests "$@"
+fi
+
+# A test the caller names that unittest cannot load is a failed test to it (`_FailedTest`), so a
+# misspelled name, or a module the run's tree does not hold, would read as the base failing (#1622).
+# BOUNDARY, of either form: refused when a `_FailedTest` block says that the very thing a word of
+# the command names is missing -- `has no attribute '<a dotted part of the word>'`, or `No module
+# named '<the word, or a dotted head of it>'`. A named module that is there and fails to import
+# says another reason, and that is the base's own failure.
+unloaded() { # <word>...: the first word named by such a block
+  local kind name word
+  while IFS=' ' read -r kind name; do
+    for word in "$@"; do
+      case "$kind:.$word." in
+      part:*".$name."*) ;;
+      head:".$name."*) ;;
+      *) continue ;;
+      esac
+      printf '%s' "$word"
+      return 0
+    done
+  done < <(tr -d '\000' <"$LOG" | awk -F "'" '
+    /^=====/ || /^Ran [0-9]/ { part = "" }
+    /^ERROR: [^ ]+ \(unittest\.loader\._FailedTest/ { split($0, w, " "); part = w[2] }
+    part == "" { next }
+    index($0, "has no attribute \047" part "\047") { print "part " part }
+    /^ModuleNotFoundError: No module named / { print "head " $2 }')
+  return 1
+}
+if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && word=$(unloaded ${@+"$@"}); then
+  die "unittest could not load $(printf '%q' "$word") in $base (_FailedTest, see above): that test never ran, so this is not a negative control -- name a test in full (<package>.<module>.<Class>.<test>) or pick it with -k, and carry a test file the run's tree lacks with --also"
 fi
 
 # -a: a NUL byte in the output would otherwise make grep call the log binary and print no line.

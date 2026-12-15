@@ -51,7 +51,8 @@
 #     scripts/py that cannot run; a base without one falls back to python3 and says so; a lib/ path CI's discovery never runs (no
 #     module name, not test_*.py, outside a package) is refused; unittest's exit 5 (NO TESTS RAN,
 #     e.g. a pytest-style `-k "a or b"` or unmatched `-k`) exits 125 with the corrected command,
-#     never a suite exit (#1338); a *.py outside lib/ runs under python3; any suite (shell or *.py)
+#     never a suite exit (#1338), and so does a test name unittest cannot load, unless the module
+#     is there and its own import fails (#1622); a *.py outside lib/ runs under python3; any suite (shell or *.py)
 #     whose first suite argument is a bare `--` exits 125 with the corrected command without `--`
 #     and the `--command` verbatim form (#1296, #1338);
 #   - the options may come before the suite path or --command as well as after (#1449): leading
@@ -1470,6 +1471,24 @@ if [ "$rc" -eq 5 ] && grep -qF 'run-against-base: exit 5 on old:' <<<"$out" \
 else
   ko "lib/ plain python3 exit 5: rc=$rc -- $out"
 fi
+# A test name unittest cannot load is its failed test, never the base's failure (#1622).
+for name in TestAdd.test_add_zero toy.tests.test_calc.Add toy.tests.test_calc.TestAdd.test_no_such toy.tests.test_calk; do
+  run_py lib/toy/tests/test_calc.py "$name"
+  if [ "$rc" -eq 125 ] && grep -qF "unittest could not load $name in origin/main" <<<"$out"; then
+    ok "a suite-form test name unittest cannot load is refused: $name"
+  else
+    ko "unloadable name $name: rc=$rc -- $out"
+  fi
+done
+# ...while a named module that is there and fails to import what the base lacks is the base failing.
+printf '%s\n' 'import unittest' 'import toy.fresh' 'class T(unittest.TestCase):' '    def test_x(self): pass' >"$P/lib/toy/tests/test_fresh.py"
+run_py lib/toy/tests/test_fresh.py toy.tests.test_fresh.T.test_x
+rm -f "$P/lib/toy/tests/test_fresh.py"
+if [ "$rc" -eq 1 ] && grep -qF '_FailedTest.test_fresh)' <<<"$out" && grep -qF "No module named 'toy.fresh'" <<<"$out"; then
+  ok "...and a named module whose own import fails on the base is the base's failure, exit 1"
+else
+  ko "a module that fails to import on the base: rc=$rc -- $out"
+fi
 # Inside --mutants, the child's exit-5 refusal names the caller's helper path, not $SCRATCH/helper.
 printf '%s\n' 'lib/toy/calc.py s/+/-/' >"$TMP/py.mutants"
 q_rab=$(printf '%q' "$RAB")
@@ -2151,7 +2170,8 @@ done
 # The report ends in a table for the PR body, whose heading names the tree and the run directory.
 printf '%s\n' 'lib.sh s/+/-/' >"$BM"
 head_sha=$(git -C "$R" rev-parse HEAD)
-out=$(cd "$R/scripts" && BG_RUN_DIR=/runs/run-7 RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" test-toy.sh --mutants "$BM" 2>&1)
+# In the default directory, as callers run it.
+out=$(cd "$R/scripts" && env -u RUN_AGAINST_BASE_DIR BG_RUN_DIR=/runs/run-7 XDG_STATE_HOME="$TMP/bm-state" RUN_AGAINST_BASE_GRACE=1 "$RAB" test-toy.sh --mutants "$BM" 2>&1)
 rc=$?
 # shellcheck disable=SC2016 # literal backticks
 if [ "$rc" -eq 0 ] \
