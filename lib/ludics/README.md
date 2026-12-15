@@ -393,6 +393,10 @@ checkprompts/ceilings.py
 fleetworker/__main__.py fleetworker/config.py fleetworker/identity.py fleetworker/transport.py
     issue-wave/scripts/test-fleet-worker.sh
     issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_fleetworker_stream.py
+    lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
+    lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/__main__.py:VERBS fleetworker/__main__.py:run_verb
     issue-wave/scripts/test-fleet-worker.sh usage
@@ -403,6 +407,7 @@ fleetworker/farside.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
     scripts/test-py.sh
+    lib/ludics/tests/test_peerplan.py
 
 fleetworker/farside.py:REFRESH
     issue-wave/scripts/test-fleet-worker.sh refresh "execution run and conclude --from-run" "execution tip-run"
@@ -460,9 +465,17 @@ fleetworker/handoff.py
     lib/ludics/tests/test_fleetworker_assign.py
     lib/ludics/tests/test_peerplan.py
 
-fleetworker/execution.py fleetworker/registry.py
+fleetworker/execution.py
     issue-wave/scripts/test-fleet-worker.sh execution "prs (" refresh "base gate" "launch /" "wave kit" board
     issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+
+fleetworker/registry.py
+    issue-wave/scripts/test-fleet-worker.sh execution "prs (" refresh "base gate" "launch /" "wave kit" board
+    issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_prreview_measurement.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/execution.py:from_run_payload
 fleetworker/execution.py:conclude_from_run
@@ -508,10 +521,12 @@ fleetworker/execution.py:with_resolution
 fleetworker/revision.py fleetworker/cotenants.py
     issue-wave/scripts/test-fleet-worker.sh execution refresh
     issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_peerplan.py
 
 fleetworker/lease.py
     issue-wave/scripts/test-fleet-worker.sh "coordinator lease" halt "base gate" "the real checkout" "launch /" board execution
     issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_peerplan.py
 
 fleetworker/preflight.py
     issue-wave/scripts/test-fleet-worker.sh preflight refresh "the real checkout" "launch /" execution "wave kit"
@@ -522,6 +537,7 @@ fleetworker/preflight.py
 
 fleetworker/gate.py
     issue-wave/scripts/test-fleet-worker.sh "base gate" halt "execution run and conclude" "the real checkout" "coordinator lease" "launch /" "failure verdicts" unstick "codex workers" usage
+    lib/ludics/tests/test_checkprompts_cli_checks.py
 
 fleetworker/workers.py
     issue-wave/scripts/test-fleet-worker.sh "the real checkout" "base gate" "coordinator lease" halt "launch /" "failure verdicts" unstick "codex workers" "log --last-result" "wave kit" usage
@@ -559,6 +575,7 @@ fleetworker/suitecalls.py
 fleetworker/supervision.py
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan
     lib/ludics/tests/test_fleetworker_supervision.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
 
 fleetworker/siblingscan.py
     issue-wave/scripts/test-fleet-worker.sh sibling-scan
@@ -567,6 +584,7 @@ fleetworker/siblingscan.py
 fleetworker/board.py fleetworker/boardstore.py fleetworker/takeover.py
     issue-wave/scripts/test-fleet-worker.sh board "execution assign" "wave kit"
     lib/ludics/tests/test_fleetworker_status.py
+    lib/ludics/tests/test_peerplan.py
 
 fleetworker/tally.py
     issue-wave/scripts/test-fleet-worker.sh board unstick "execution assign"
@@ -588,6 +606,7 @@ fleetworker/stalltree.py
 fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
 fleetworker/graces.py fleetworker/leg.py fleetworker/idleleg.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run
+    lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/holdrecord.py
     issue-wave/scripts/test-fleet-worker.sh "execution run and conclude --from-run"
@@ -599,6 +618,7 @@ fleetworker/farsideclose.py
 fleetworker/tiprun.py
     issue-wave/scripts/test-fleet-worker.sh "launch /" tip-run
     lib/ludics/tests/test_fleetworker_tiprun.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
 
 fleetworker/assign.py fleetworker/placement.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
@@ -621,6 +641,7 @@ fleetworker/wave.py fleetworker/wavebrief.py fleetworker/waveprep.py fleetworker
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_peerplan.py
 
 fleetworker/loopstatement.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
@@ -654,11 +675,22 @@ peerplan/__main__.py peerplan/plan.py peerplan/transcript.py
 postmergecleanup/__main__.py postmergecleanup/cleanup.py postmergecleanup/options.py
 postmergecleanup/shellquote.py postmergecleanup/system.py postmergecleanup/transaction.py
     ship-pr/scripts/test-post-merge-cleanup.sh
+    lib/ludics/tests/test_postmergecleanup.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
 
 prreview/__main__.py
     ship-pr/scripts/test-pr-review-*.sh
     scripts/test-py.sh
     lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_base.py
+    lib/ludics/tests/test_prreview_body.py
+    lib/ludics/tests/test_prreview_localreview.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_scan.py
+    lib/ludics/tests/test_prreview_watch.py
+    lib/ludics/tests/test_prreview_writers.py
 
 prreview/core.py prreview/jqsem.py
     ship-pr/scripts/test-pr-review-*.sh
@@ -715,6 +747,7 @@ prreview/retry.py prreview/runwatch.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-lib.sh
+    lib/ludics/tests/test_prreview_watch.py
 
 prreview/poll.py prreview/rounds.py
     ship-pr/scripts/test-pr-review-watch.sh
@@ -815,6 +848,7 @@ prreview/scratchspace.py
 prreview/mergelease.py fleetworker/mergelease.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_mergelease.py
+    lib/ludics/tests/test_prreview_merge.py
 
 prreview/measurement.py
     lib/ludics/tests/test_prreview_measurement.py
