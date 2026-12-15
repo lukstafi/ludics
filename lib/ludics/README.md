@@ -21,9 +21,10 @@ porters: where code goes, how a subcommand is forwarded, and how to check it.
 - **The command line is fixed.** Subcommands, flags, stdout lines, stderr wording that a suite
   or a skill reads, and exit codes stay exactly what the script did. The shell suites are the
   conformance suite: a port lands only when the script's existing suites pass unchanged against
-  it, under `bash` 5 and `/bin/bash` 3.2. Once a script has no shell left, its suite ports to a
-  `unittest` module here that still runs the entry point as a subprocess, case for case, in its
-  own PR: `check-prompts.sh`'s first, as `tests/test_checkprompts_cli.py`.
+  it, under Bash 3.2 and Bash 5 (*Which suites drive each module* says where each runs). Once a
+  script has no shell left, its suite ports to a `unittest` module here that still runs the entry
+  point as a subprocess, case for case, in its own PR: `check-prompts.sh`'s first, as
+  `tests/test_checkprompts_cli.py`.
 - **External tools are binaries.** `gh` and `git` run through `ludics.proc.run_tool`, resolved
   on PATH, never replaced by an HTTP client, so the suites' fixtures drive the Python as they
   drove the shell.
@@ -146,8 +147,9 @@ A new subcommand is a module `lib/ludics/prreview/<name>.py` with `run(session: 
 list[str]) -> int` (the core: `session.retry`, `pr_arg`, `fail`/`die`, `cli.emit`; `fail(rc, ...)`
 ends the command from any depth with `pr-review.sh: <message>` on stderr), its `case` and its
 `PORTED` entry in `__main__.py`, its name in `main`'s case in `pr-review.sh` with a `cmd_<name>`
-stub, and any new knob in `PY_FORWARD_VARS`. Run its suites under `bash` and `/bin/bash`, and the
-hostile pass (`ship-pr/scripts/run-pr-review-hostile.sh`, which needs `en_US.UTF-8`).
+stub, and any new knob in `PY_FORWARD_VARS`. Run its suites as *Which suites drive each
+module* says, and the hostile pass (`ship-pr/scripts/run-pr-review-hostile.sh`, which needs
+`en_US.UTF-8`).
 
 ### The shell bridge, and what it does not cover
 
@@ -228,10 +230,13 @@ prints, and that suite is the one that goes red only in CI when nobody knew it d
 `issue-wave/scripts/test-fleet-execution.py` pinned `execution window`'s usage line, so adding
 `[--no-gap]` went red there (ludics-lite#667). A new `execution` action broke the usage pin in
 `test-fleet-worker.sh`'s "execution run and conclude --from-run" section, not in "usage" (#811). So
-before a push, run the suites listed under each module the diff changes, slot-wrapped, under
-`bash` and `/bin/bash`. Each suite line below is a command: the arguments on a
-`test-fleet-worker.sh` line are its section selection, a `lib/ludics/tests/` path runs as `scripts/py
--m unittest ludics.tests.<name>`, and a glob stands for each suite it matches.
+before a push, run the suites listed under each module the diff changes, slot-wrapped, through
+`scripts/run-bash32.sh` (Bash 3.2, on a Mac). Their Bash 5 run is CI's Ubuntu jobs, which the PR
+cites (the top-level `README.md`, *Tests*; #754). Each suite line below is a command: the arguments
+on a `test-fleet-worker.sh` line are its section selection, a `.py` suite outside `lib/` runs as `python3
+<path>` (`scripts/run-bash32.sh python3 issue-wave/scripts/test-fleet-execution.py`), a
+`lib/ludics/tests/` path runs as `scripts/py -m unittest ludics.tests.<name>`, and a glob stands for
+each suite it matches.
 
 A line is the map author's reading of the module's call paths: the verbs it serves, and the modules
 that import it. It may name more than strictly drives the module, and it cannot prove that no other

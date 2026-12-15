@@ -720,7 +720,20 @@ every suite its change reaches (`.github/wave-brief.md`; issue-wave's SKILL.md, 
 or at the merged tip until local per-tip runs become a base-gate source (ludics#964); the weekly
 run is what catches image drift and a suite a change reached unnoticed, and a red there opens an
 issue, since `base` reads push runs only. When a PR dispatches that workflow, and that `merge` does
-not wait for it, is in its header's *WHEN TO DISPATCH*. This repository also declares a merge build
+not wait for it, is in its header's *WHEN TO DISPATCH*.
+
+**The Bash 5 record is CI's Ubuntu jobs** (#754): each suite's job in `skill-scripts.yml` runs it
+under the Ubuntu image's Bash 5. So a PR cites, for each suite its change reaches, the job that runs
+it: by name when the PR opens, with the run's link once that job is green at the head. A skipped job
+ran nothing and is no record: a PR whose only changes are Markdown files other than this README
+skips the suite jobs, so where its change reaches one, dispatch `gh workflow run skill-scripts.yml
+--ref <branch>`, which runs them all, and cite that run's job at the head. `pr-review.sh rerun <pr>` lists the head's runs and `rerun <pr> jobs
+<run-id>` a run's jobs; `test-fleet-worker.sh --list --shard I/N`, under the workflow's
+`FLEET_WORKER_TEST_CUTS`, names the sections of one launcher shard. No local Bash 5 run is asked
+for: where `/bin/bash` is the only bash, a run under plain `bash` is a second 3.2 run. A local run
+counts as Bash 5 only with `env bash --version` from the same environment showing 5.
+
+This repository also declares a merge build
 (`.github/ship-pr-merge-build`, ludics-lite#721): when `main` has moved since a PR's head and both
 sides changed a `lib/*.py` path, `pr-review.sh merge` runs the package's unit tests on the PR
 merged with `main`'s tip and refuses the merge when they fail, as the merge of #700 and #698 would
