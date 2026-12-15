@@ -35,13 +35,15 @@
 #           server         run as <home>/.claude/remote/srv/<hex>/server, its first argument
 #                          --bridge or --serve (later arguments are not read)
 #         Any other process keeps the session counted, a `claude` under the server included, and so
-#         does one that does not read while the scope still lists it, and a scope that cannot be
-#         read or has a child cgroup. An ssh tunnel or an sftp transfer with no app server is counted;
+#         does one that does not read, and a scope that cannot be read, has a child cgroup, or whose
+#         process list changed during each of three looks. An ssh tunnel or an sftp transfer with no app server is counted;
 #         a file the app itself is copying is not seen;
-#       - a closing one, unless its scope holds the app's `server --serve` and a process outside the
-#         list, or it or a process in it cannot be read. The app's first connection leaves that server behind in its own,
-#         now closing, scope, and later connections reach it through a --bridge, so that is where a
-#         Code session's `claude` runs.
+#       - a closing one, unless its scope or a process in it cannot be read, or the scope holds a
+#         `claude` (its comm or its program's file name, or a program under .claude/remote/ccd-cli/),
+#         or the app's `server --serve` and any process outside the list. The app's first connection
+#         leaves that server behind in its own, now closing, scope, and later connections reach it
+#         through a --bridge, so that is where a Code session's `claude` runs. Anything else a
+#         closed login left running is not counted, a command a dead `claude` started included.
 # A WSL box:
 #   - its status line carries exactly os=windows, lan=UP or win=UP, lane-lock=free,
 #     hold-lock=free and reservations=0. os=wsl is busy: a guest answered;
@@ -88,8 +90,8 @@
 #     remote     true | false
 #     since      when it started, as 2026-12-13T11:49:05Z
 #     leader     the name of its leader process
-#     process    the name of the first process outside the recognised plumbing forms; null also when
-#                every process is plumbing
+#     process    the name of a process outside the recognised plumbing forms, `claude` for one in a
+#                closing session; null also when every process is plumbing
 #     counted    true when it keeps the box awake; false for idle app plumbing
 #
 # Exit status: 0 every box was handled (a refused or failed sleep or power-down included: it is
@@ -155,44 +157,57 @@ publish() {
 
 # The probe run on the box itself: the 5-minute load average, how many other user sessions count
 # (the header's rule), and one word per session read, its fields joined by commas:
-#   <id>,<remote|local>,<since>,<leader>,<first process outside the plumbing forms>,<counted|app-only>
+#   <id>,<remote|local>,<since>,<leader>,<a process outside the plumbing forms>,<counted|app-only>
 # A field that did not read is `?`, and `-` is no such process. A failed listing prints nothing the
 # caller accepts.
 IFS= read -r -d '' PROBE <<'SH'
 own=${XDG_SESSION_ID:-}; n=0; words=
+nl='
+'
 name() { c=$(cat "/proc/$1/comm" 2>/dev/null | tr -cd 'A-Za-z0-9._:@()-'); case "$c" in ''|-) c='?' ;; esac; printf '%s' "$c"; }
 # plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
-# --serve; 1 for another process, 2 for one that does not read.
+# --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
 plumbing() {
   args=$(cat "/proc/$1/cmdline" 2>/dev/null | tr '\0' '\n'); comm=$(cat "/proc/$1/comm" 2>/dev/null)
   [ -n "$args" ] && [ -n "$comm" ] || return 2
+  exe=${args%%"$nl"*}; rest=${args#*"$nl"}
   case "$comm" in
     sshd-session) case "$args" in "sshd-session: "*" [priv]"|"sshd-session: "*"@notty") return 0 ;; esac ;;
     sftp-server) [ "$args" = /usr/lib/openssh/sftp-server ] && return 0 ;;
     server)
-      exe=$(printf '%s\n' "$args" | sed -n 1p); role=$(printf '%s\n' "$args" | sed -n 2p)
       printf '%s\n' "$exe" | grep -Eq '^/.+/\.claude/remote/srv/[0-9a-f]+/server$' || return 1
-      case "$role" in --bridge) app=1; return 0 ;; --serve) app=1; serve=1; return 0 ;; esac ;;
+      case "${rest%%"$nl"*}" in --bridge) app=1; return 0 ;; --serve) app=1; serve=1; return 0 ;; esac ;;
+    claude) claude=1 ;;
   esac
+  case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
   return 1
 }
-# scan <scope directory>: sets app, serve, unread (1: something in the scope did not read) and
-# other, the first process that is not plumbing.
+# scan <scope directory>: sets app, serve, claude, unread (1: something in the scope did not read)
+# and other, a process that is not plumbing. A look counts when the process list is the same after
+# it as before, so one that ended or took another's place meanwhile is looked for again. One
+# process that is not plumbing settles a live session, and a claude a closing one.
 scan() {
-  app=0; serve=0; unread=1; other='?'
-  pids=$(cat "$1/cgroup.procs" 2>/dev/null) || return
-  grep -qx 'nr_descendants 0' "$1/cgroup.stat" 2>/dev/null || return
-  unread=0; other=-
-  for p in $pids; do
-    plumbing "$p"
-    case $? in
-      0) continue ;;
-      2) # It ended since the list was read, or it cannot be inspected: the list says which.
-        left=$(cat "$1/cgroup.procs" 2>/dev/null) && ! printf '%s\n' "$left" | grep -qx "$p" && continue
-        unread=1 ;;
-    esac
-    [ "$other" != - ] || other=$(name "$p")
+  for look in 1 2 3; do
+    app=0; serve=0; claude=0; unread=1; other='?'
+    pids=$(cat "$1/cgroup.procs" 2>/dev/null) || return
+    grep -qx 'nr_descendants 0' "$1/cgroup.stat" 2>/dev/null || return
+    unread=0; other=-
+    for p in $pids; do
+      plumbing "$p"
+      case $? in
+        1)
+          [ "$other" != - ] || other=$(name "$p")
+          [ "$claude" = 0 ] || { other=claude; return; }
+          [ "$state" = closing ] || return ;;
+        2) unread=1 ;;
+      esac
+    done
+    if [ "$(cat "$1/cgroup.procs" 2>/dev/null)" = "$pids" ]; then
+      [ "$unread" = 0 ] || [ "$other" != - ] || other='?'
+      return
+    fi
   done
+  unread=1; [ "$other" != - ] || other='?'
 }
 ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
 for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
@@ -205,9 +220,9 @@ for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
   scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
   scan "$scope"
   if [ "$state" = closing ]; then
-    # With no scope directory left there is no process left either.
-    [ -z "$uid" ] || [ -d "$scope" ] || continue
-    [ "$unread" = 1 ] || { [ "$serve" = 1 ] && [ "$other" != - ]; } || continue
+    # A scope that is gone, not merely out of reach, has no process left either.
+    [ -n "$uid" ] && [ -x "${scope%/*}" ] && [ ! -e "$scope" ] && continue
+    [ "$unread" = 1 ] || [ "$claude" = 1 ] || { [ "$serve" = 1 ] && [ "$other" != - ]; } || continue
   fi
   where=$(printf '%s\n' "$about" | sed -n 's/^Remote=yes$/remote/p; s/^Remote=no$/local/p')
   since=$(printf '%s\n' "$about" | sed -n 's/^Timestamp=[A-Z][a-z]* \([0-9-]*\) \([0-9:]*\) UTC$/\1T\2Z/p')

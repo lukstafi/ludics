@@ -19,9 +19,10 @@
 #     classes as the controls that are not counted;
 #   - an ssh session holding only the Claude app's idle plumbing is not counted, and the same one is
 #     with a `claude` or any other process beside it, a near miss of each recognised form, no app
-#     server, a child cgroup, or a process or scope that does not read; a closing session is
-#     counted for a process under the app's detached server, or when its scope or a process in it
-#     does not read; the busy line names each counted session;
+#     server, a child cgroup, a process or scope that does not read, or a process list that does
+#     not settle; a closing session is counted for a claude, for any process under the app's
+#     detached server, or when its scope or a process in it does not read, and not when its scope
+#     is gone; the busy line names each counted session;
 #   - <box>.json: parseable, its fields for a quiet, busy, not-up, parked and refused run, and its
 #     sessions, null when the probe was not read;
 #   - a box not up on native Linux is left alone and its clock cleared;
@@ -134,18 +135,23 @@ cat >"$tmp/bin/powershell" <<'POWERSHELL'
 cat >"$FAKE_PS_STDIN"
 printf '%s\r\n' 'some banner a profile printed' "${FAKE_WIN_PROBE-IDLE_PROBE load=0.34 users=0 ssh=0 guests=0}"
 POWERSHELL
-# The fake cat: the real one, after which the pid in FAKE_ENDS has left the process list just read.
+# The fake cat: the real one, after which the process list just read has changed: FAKE_STARTS (or
+# nothing) has taken the place of the pid in FAKE_ENDS, and FAKE_CHURN=1 adds a line every time.
 cat >"$tmp/bin/cat" <<'CAT'
 #!/usr/bin/env bash
 /bin/cat "$@" || exit
-case "${FAKE_ENDS:+${1:-}}" in
-  */cgroup.procs) left=$(grep -vx "$FAKE_ENDS" "$1"); printf '%s\n' "$left" >"$1" ;;
+case "${FAKE_ENDS:-}${FAKE_CHURN:-}:${1:-}" in
+  :*) ;;
+  *:*/cgroup.procs)
+    list=$(while read -r p; do if [ "$p" = "${FAKE_ENDS:-}" ]; then echo "${FAKE_STARTS:-}"; else echo "$p"; fi; done <"$1")
+    { printf '%s\n' "$list" | grep .; [ -z "${FAKE_CHURN:-}" ] || echo 101; } >"$1" ;;
 esac
 CAT
 chmod +x "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl" "$tmp/bin/powershell" "$tmp/bin/cat"
 
 QUIET_STATUS='router-active=0  os=linux  linux=UP  sleep-blocks=0  lane-lock=free  hold-lock=free  reservations=0'
 state=$tmp/state
+mkdir -p "$tmp/root/cgroup/user.slice/user-1000.slice" # a session with no scope in it is a gone one
 export FAKE_CALLS=$tmp/calls FAKE_SSH_CALLS=$tmp/ssh-calls FAKE_LOADAVG=$tmp/loadavg FAKE_PS_STDIN=$tmp/ps-stdin FAKE_ROOT=$tmp/root
 printf '0.05 0.10 0.12 1/700 4242\n' >"$FAKE_LOADAVG"
 BASE_SESSIONS='7:user:active 1:manager-early:active 8:manager:active 9:user:closing c1:greeter:active'
@@ -251,6 +257,8 @@ proc 102 server "$server" --bridge --socket /home/lukstafi/.claude/remote/run/3b
 proc 103 sftp-server /usr/lib/openssh/sftp-server
 proc 104 server "$server" --serve --socket /home/lukstafi/.claude/remote/run/3b6cafdc/rpc.sock --token-file /x/token
 proc 105 claude /home/lukstafi/.claude/remote/ccd-cli/2.1.335 --output-format stream-json
+proc 114 2.1.345-0cb6427 /home/lukstafi/.claude/remote/ccd-cli/2.1.345-0cb6427fc088 --output-format stream-json
+proc 115 2.1.346 /home/lukstafi/.local/bin/claude -p
 proc 106 sshd-session 'sshd-session: lukstafi@pts/0'
 proc 107 sftp-server /usr/lib/openssh/sftp-server -R
 proc 108 server "$server" --exec
@@ -291,7 +299,13 @@ near_miss "a process that does not read" '?' 999
 scope 17149 100 101 102 999
 app_quiet "control: the same process, ended since the scope was listed" "$APP" FAKE_ENDS=999
 proc 113 server; : >"$FAKE_ROOT/proc/113/cmdline"
-near_miss "a server whose command line does not read" server 113
+near_miss "a server whose command line does not read" '?' 113
+near_replaced() { # near_replaced <label> <expected process> [env assignments...]
+  scope 17149 100 101 102 999
+  busy_case "app plumbing $1" "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs $2))" "FAKE_SESSIONS=$APP" "${@:3}"
+}
+near_replaced "and a claude that took an ended process's place" claude FAKE_ENDS=999 FAKE_STARTS=105
+near_replaced "whose process list never settles" '?' FAKE_ENDS=999 FAKE_CHURN=1
 scope 17149 100 101 103
 busy_case "an sftp connection with no app server" \
   "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session))" "FAKE_SESSIONS=$APP"
@@ -313,10 +327,24 @@ scope 4 104 105
 printf '7612\n' >"$FAKE_ROOT/leader-4"
 busy_case "a claude under the app's detached server in a closing session" \
   "1 other user session(s): 4 (remote, since 2026-12-13T11:49:05Z, leader ?, runs claude))" "FAKE_SESSIONS=$APP 4:user:closing"
-scope 4 113 105
+scope 4 104 999
+busy_case "a claude that took an ended process's place under the detached server" "1 other user session(s): 4 (" \
+  "FAKE_SESSIONS=$APP 4:user:closing" FAKE_ENDS=999 FAKE_STARTS=105
+for pid in 105 114 115; do
+  scope 4 111 "$pid"
+  busy_case "a claude (pid $pid) that outlived the app's server, behind another leftover, in a closing session" \
+    "1 other user session(s): 4 (remote, since 2026-12-13T11:49:05Z, leader sleep, runs claude))" "FAKE_SESSIONS=$APP 4:user:closing"
+done
+scope 4 113 111
 busy_case "a closing session with a process that does not read" "1 other user session(s): 4 (" "FAKE_SESSIONS=$APP 4:user:closing"
-scope 4 105
+scope 4 111
 app_quiet "control: a closing session with a leftover process and no app server" "$BASE_SESSIONS 4:user:closing"
+# Out of reach: with the directory above it missing too, the scope's absence says nothing. (A mode
+# that denies the lookup would not deny it to root.)
+mv "$FAKE_ROOT/cgroup/user.slice/user-1000.slice" "$tmp/slice"
+busy_case "a closing session whose scope is out of reach" "1 other user session(s): 9 (" "FAKE_SESSIONS=$BASE_SESSIONS"
+mv "$tmp/slice" "$FAKE_ROOT/cgroup/user.slice/user-1000.slice"
+app_quiet "control: the same session, its scope gone from a directory that reads" "$BASE_SESSIONS"
 scope 17149 100 101 111
 scope 12 106
 busy_case "two counted sessions, both named" \
