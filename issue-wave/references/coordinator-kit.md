@@ -485,8 +485,7 @@ driver hands you as an attention line.
    a dependent starts from the base its prerequisite merged into, and launches it. A prep that
    refuses (a rival PR, say) is an attention line and that task is yours; a launch its own gates
    refuse (a preflight) is told once and tried again every five minutes. A task you prepared
-   yourself is launched where and at what its prep recorded: on another host than its queue
-   entry's, or with the main branch moved since, it is an attention line and yours. A launch
+   yourself on another host than its queue entry's is an attention line and yours. A launch
    that ended in doubt (a NOTE, an unknown outcome, a driver stopped inside it) is an attention
    line too, and keeps its host's slot until you set its row `launched` or close it. An entry's
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
