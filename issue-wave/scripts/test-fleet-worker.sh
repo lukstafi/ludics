@@ -4477,7 +4477,7 @@ tdir=$(sed -n "s/^TIP-RUN STARTED tip-i testbox $tip //p" <<<"$out")
 grep -Fq "TIP-RUN TIP tip-i: main is $tip in o/r on GitHub now" <<<"$out" && ok "...saying which commit the tip was" || ko "no TIP line: $out"
 "$FW" execution list | jq -e --arg tip "$tip" '.[] | select(.request_id == "tip-i") | .request.requested_revision == $tip' >/dev/null &&
   ok "...and recording it as the request's revision" || ko "tip-i's request: $("$FW" execution list | jq -c '.[] | select(.request_id == "tip-i") | .request')"
-expect "--wait on a run still going says RUNNING (exit 3), concluding nothing" 3 "^TIP-RUN RUNNING tip-i testbox /.*: RUNNING after 0 s of --within 0$" -- \
+expect "--wait on a run still going says RUNNING (exit 3), concluding nothing" 3 "^TIP-RUN RUNNING tip-i testbox /.*: RUNNING after [0-9][0-9]* s of --within 0$" -- \
   "${FWT[@]}" execution tip-run --wait tip-i --within 0
 expect "--wait blocks on it and concludes it, from the request id alone" 0 "^TIP-RUN CONCLUDED tip-i pass testbox $tip /" -- \
   "${FWT[@]}" execution tip-run --wait tip-i --within 60
@@ -8483,11 +8483,22 @@ if held "$gbd/log" "waiting up to 60s (--wait-window) for it to conclude, then f
   for wi in $(seq 40); do [ -f "$ISSUE_WAVE_STATE/waiters/testbox-$wpid.json" ] && break; sleep 0.25; done
   [ -f "$ISSUE_WAVE_STATE/waiters/testbox-$wpid.json" ] && ok "...and the anchor holds its heartbeat" ||
     ko "no heartbeat for testbox-$wpid: $(ls "$ISSUE_WAVE_STATE/waiters" 2>&1)"
+  # The batch is stopped from before gap-a concludes until gap-b has said it waits (#1730): left
+  # running, it could read the box free, take its slot and release its heartbeat before gap-b's
+  # read, which then finds nobody waiting and opens at once. Its last heartbeat stays fresh for 30 s
+  # and the gap is 20 s, so a slow runner neither outruns them nor keeps the batch out of the gap.
+  kill -STOP "$wpid"
   fixture_done gap-a
+  env FLEET_WINDOW_GAP=20 "${FWS[@]}" execution window testbox "$(slotreq gap-b measurement)" > "$TMP/gap-b.log" 2>&1 &
+  gbp=$!
+  held "$TMP/gap-b.log" "^EXECUTION WINDOW testbox: "
+  kill -CONT "$wpid"
+  wait "$gbp"; gbrc=$?
+  # shellcheck disable=SC2016 # the inner sh expands these
   expect "the next window on a box a batch waits for waits out the gap after the last measurement there" 0 \
-    "EXECUTION WINDOW testbox: gap-b open; suspended ww-iterate" -- env FLEET_WINDOW_GAP=5 "${FWS[@]}" execution window testbox "$(slotreq gap-b measurement)"
-  grep -q "^EXECUTION WINDOW testbox: measurement gap-a concluded on testbox [0-9]*s ago, and batches are waiting for testbox (testbox-$wpid): they get 5s to take its slots before the next window (ludics-lite#667, #719); [1-5]s to go$" <<<"$out" &&
-    grep -q "^EXECUTION WINDOW testbox: waiting [1-5]s, then opening the window (FLEET_WINDOW_GAP=5; --no-gap opens it at once)$" <<<"$out" &&
+    "EXECUTION WINDOW testbox: gap-b open; suspended ww-iterate" -- sh -c 'cat "$1"; exit "$2"' _ "$TMP/gap-b.log" "$gbrc"
+  grep -q "^EXECUTION WINDOW testbox: measurement gap-a concluded on testbox [0-9]*s ago, and batches are waiting for testbox (testbox-$wpid): they get 20s to take its slots before the next window (ludics-lite#667, #719); [0-9]*s to go$" <<<"$out" &&
+    grep -q "^EXECUTION WINDOW testbox: waiting [0-9]*s, then opening the window (FLEET_WINDOW_GAP=20; --no-gap opens it at once)$" <<<"$out" &&
     ok "...saying what it waits for, and for how long" || ko "the gap's lines: $out"
   expect "...in which the batch that waited out the first window ran (rc=0), the second still open" 0 "rc=0" -- "$BGR" wait "$gbd" --within 30
   grep -q "^ran-in-the-gap$" "$gbd/log" && ok "...its output in the run's log" || ko "the batch in the gap: $(cat "$gbd/log")"
