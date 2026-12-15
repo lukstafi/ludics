@@ -2831,6 +2831,9 @@ class Review(WaveDirCase):
         self.scope = Answer(stdout=json.dumps({"comments": []}))
         self.registry = Done(0, "[]")  # the execution registry MEASURED INPUTS reads, never this box's
 
+    def read_registry(self, *_: Any, **__: Any) -> Done:
+        return self.registry
+
     def helper_run(self, argv: list[str], **_: Any) -> Done:
         """The verb's two outside writes: pr-review.sh comment (its stdout the URL) and board set."""
         self.shim_calls.append([os.path.basename(argv[0]), *argv[1:]])
@@ -2844,7 +2847,7 @@ class Review(WaveDirCase):
         said = REVIEW_TEXT.format(sha8=self.base[:8], verdict=verdict)
         with (FakeTool("gh") as gh, FakeTool("claude") as claude,
               mock.patch.object(wavereview, "anchor_gate", return_value=gate) as gated,
-              mock.patch.object(wavereview, "listing", side_effect=lambda *_, **__: self.registry) as self.listed,
+              mock.patch.object(wavereview, "listing", side_effect=self.read_registry) as self.listed,
               mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
             gh.route((When(prefix=("issue", "view"), has=("comments",)), self.scope),
                      (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": state, "headRefOid": head or self.base}))))
