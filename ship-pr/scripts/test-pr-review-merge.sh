@@ -4515,8 +4515,9 @@ merge_ref_fixture() { # <rest>
 }
 
 test_a_merge_the_prs_own_run_tested_is_not_built_again() {
+  local state="$TEST_ROOT/merge ref state"
   merge_ref_fixture nothing
-  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  BUDGET_DIR=$state FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
     assert_posix_only_refusal "reading the merge ref" "trigger always: every merge of this repository is built"
     return 0
@@ -4529,7 +4530,7 @@ test_a_merge_the_prs_own_run_tested_is_not_built_again() {
   assert_clone_untouched
   # The same evidence with the job skipped covers nothing: the command runs.
   RUN_JOBS=${RUN_JOBS/success/skipped}
-  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  BUDGET_DIR=$state FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   assert_eq "$MERGE_RC" 0 "a skipped job leaves the build to run ($MERGE_OUTPUT)"
   assert_contains "$MERGE_STDOUT" "does not stand in for the build: unit in run 100 of ci.yml is completed/skipped" "saying why"
   assert_eq "$(cat "$BUILD_PROBE_LOG")" "full $BUILD_TIP $BUILD_HEAD" "the full command ran"
@@ -4538,7 +4539,7 @@ test_a_merge_the_prs_own_run_tested_is_not_built_again() {
 test_a_checkpoint_holds_a_merge_the_prs_own_run_tested() {
   merge_ref_fixture nothing
   CHECKPOINT_COMMENTS="[$CHECKPOINT_BLOCKING]"
-  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  BUDGET_DIR="$TEST_ROOT/merge ref hold state" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   [ "$MERGE_BUILD_RUNS" -ne 0 ] || return 0
   assert_eq "$MERGE_RC" 1 "the review checkpoint still holds it ($MERGE_OUTPUT)"
   assert_contains "$MERGE_STDOUT" "$MERGE_REF_SAID" "the build was not repeated"
@@ -4548,7 +4549,7 @@ test_a_checkpoint_holds_a_merge_the_prs_own_run_tested() {
 
 test_a_base_that_moves_after_the_merge_ref_stood_in_is_rebuilt() {
   merge_ref_fixture 'sh "$BUILD_PROBE" rest'
-  BUILD_PROBE_MOVES="$BUILD_TIP $BUILD_LATER" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  BUDGET_DIR="$TEST_ROOT/merge ref move state" BUILD_PROBE_MOVES="$BUILD_TIP $BUILD_LATER" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   [ "$MERGE_BUILD_RUNS" -ne 0 ] || return 0
   assert_eq "$MERGE_RC" 0 "the refreshed candidate passes ($MERGE_OUTPUT)"
   assert_contains "$MERGE_STDOUT" "$MERGE_REF_SAID left to run: sh \"\$BUILD_PROBE\" rest" "the first build ran the rest alone"

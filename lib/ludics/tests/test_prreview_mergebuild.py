@@ -34,7 +34,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
-from ludics.prreview import buildhistory, drift, mergebuild, mergeref, scratchspace
+from ludics.prreview import budget, buildhistory, drift, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
@@ -2778,7 +2778,7 @@ class _Actions:
 
     def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
         assert name == "gh", name
-        path = next(word for word in args if word.startswith("repos/")).removeprefix("repos/owner/repo/")
+        path = next(word for word in args if word.startswith("repos/")).lower().removeprefix("repos/owner/repo/")
         if path.startswith("contents/"):
             return proc.Completed(0, self.config, "")
         if path.endswith("/logs") and self.old_gh and "--allow-escape-sequences" in args:
@@ -2833,7 +2833,7 @@ class MergeRef(Repo):
     def command(self, case: str) -> str:
         return f"echo full >> {shlex.quote(self.seen)} # {case}"
 
-    def merge(self, actions: _Actions, *, override: str = "") -> tuple[int, str, mergebuild.BuildVerdict | None]:
+    def merge(self, actions: _Actions, *, override: str = "", repo: str = "owner/repo") -> tuple[int, str, mergebuild.BuildVerdict | None]:
         """``merge_build``, the command's runs left in ``self.ran()``."""
         refs = self.refs()
         Path(self.seen).write_text("")
@@ -2843,7 +2843,7 @@ class MergeRef(Repo):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
                 verdict = mergebuild.merge_build(
-                    session, "owner/repo", "7", self.head, drift.Drift(0, "main", self.head, self.tip), 100,
+                    session, repo, "7", self.head, drift.Drift(0, "main", self.head, self.tip), 100,
                     override=override, clock=FuncClock(time=lambda: self.NOW),
                 )
             except cli.Exit as exc:
@@ -3115,6 +3115,78 @@ class MergeRef(Repo):
         os.unlink(red)
         rc, out, _ = self.merge(actions)
         self.assertEqual((rc, self.ran()), (0, ["full"]), out)
+
+    def failed_here(self, case: str, repo: str = "owner/repo") -> _Actions:
+        """A build this box recorded as failed, with the PR's green readable again and the command
+        passing from now on."""
+        red = os.path.join(self.dir, "red")
+        Path(red).touch()
+        actions = self.actions(case)
+        actions.config = actions.config.replace(f" # {case}", f"; test ! -e {shlex.quote(red)} # {case}")
+        actions.refuse = {"/logs": "gh: Bad Gateway (HTTP 502)"}
+        rc, out, _ = self.merge(actions, repo=repo)
+        self.assertEqual((rc, self.ran()), (1, ["full", "full"]), out)
+        actions.refuse = {}
+        os.unlink(red)
+        return actions
+
+    def test_a_failure_past_the_tail_of_the_history_still_builds(self) -> None:
+        actions = self.failed_here("truncated")
+        receipts = os.path.join(self.dir, "state", "merge-builds", "owner--repo.jsonl")
+        while os.path.getsize(receipts) < 2 * buildhistory.READ_BYTES:
+            buildhistory.record("owner/repo", "another command", "passed", 7, 60, log_dir="/x" * 1000)
+        self.assert_builds("truncated", actions, "this box's latest build of this very merge is recorded as failed")
+
+    def test_a_history_that_could_not_be_read_builds(self) -> None:
+        receipts = os.path.join(self.dir, "state", "merge-builds", "owner--repo.jsonl")
+        actions = self.failed_here("unread")
+        real: Any = open
+
+        def unreadable(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if path == receipts and args[:1] == ("rb",):
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(buildhistory, "open", unreadable, create=True):
+            self.assert_builds("unread", actions, f"this box's build history could not be read ({receipts}: Permission denied)")
+        # Nor does a box that keeps none know of no failure.
+        with mock.patch.dict(os.environ, {"SHIP_PR_STATE_DIR": "", budget.ENV_BUDGET_DIR: ""}):
+            self.assert_builds("no state", self.actions("no state"), "this box keeps no build history")
+
+    def test_a_failure_under_another_spelling_of_the_repository_builds(self) -> None:
+        actions = self.failed_here("spelled", "Owner/Repo")
+        self.assertEqual([n for n in os.listdir(os.path.join(self.dir, "state", "merge-builds")) if n.endswith(".jsonl")],
+                         ["owner--repo.jsonl"], "one name, whatever file system")
+        self.assert_builds("spelled", actions, "this box's latest build of this very merge is recorded as failed")
+
+    def test_the_same_trees_from_another_merge_base_build(self) -> None:
+        """The base takes an empty commit of the PR's: both trees stay, the PR's side of a diff moves."""
+        git(self.work, "checkout", "-q", "--detach", f"{self.base}~1")
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "shared")
+        shared = git(self.work, "rev-parse", "HEAD")
+        self.write([*API, "keep"])
+        git(self.work, "commit", "-q", "-a", "-m", "pr")
+        self.head = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "push", "-q", "-f", self.remote, "HEAD:refs/pull/7/head")
+        actions = self.actions("merge base")
+        git(self.work, "checkout", "-q", "--detach", self.base)
+        git(self.work, "merge", "-q", "--no-ff", "-m", "takes it", shared)
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        trees = [git(self.work, "rev-parse", f"{rev}^{{tree}}") for rev in (self.base, self.tip)]
+        merged = [git(self.work, "merge-tree", "--write-tree", rev, self.head) for rev in (self.base, self.tip)]
+        self.assertEqual((trees[0], merged[0]), (trees[1], merged[1]), "the fixture: equal trees")
+        self.assert_builds("merge base", actions, "tested another merge")
+
+    def test_a_dry_run_runs_the_command(self) -> None:
+        """It names no PR, so there is no merge ref to read, and it says nothing of one."""
+        Path(self.seen).write_text("")
+        config = BuildConfig(self.command("dry"), (), 60, "always", merge_ref_jobs=(mergeref.Job("ci.yml", "unit"),))
+        with (contextlib.redirect_stdout(io.StringIO()) as out,
+              mock.patch.object(mergeref, "tested", side_effect=AssertionError("CI was read"))):
+            mergebuild.dry_build("owner/repo", self.head, "main", self.tip, config, "test", self.work)
+        self.assertEqual(self.ran(), ["full"], out.getvalue())
+        self.assertNotIn("merge ref", out.getvalue())
 
     def test_an_attempt_that_never_started_is_no_failure(self) -> None:
         actions = self.actions("unstarted")
