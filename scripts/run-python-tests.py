@@ -19,6 +19,16 @@ module list, so each shard receives a fresh LUDICS_TEST_WATCHDOG timer and a
 mid-run edit to cuts or lib/ cannot drop a module. All shards run to completion
 even when an early shard fails, returning nonzero if any shard failed.
 
+--modules names are resolved by resolve_modules before anything is loaded (#1733): a name is the
+dotted path of a module under lib/ as --shard --list prints it (ludics.tests.test_x), or the bare
+last component of exactly one module (test_x, which runs as that module), either one optionally
+followed by a .Class or .Class.test_method. Any other name, and a bare one two modules share (one
+of them may be lib/test_x.py itself, which then only --shard and --all run), exits 2 with no
+unittest run. A repeated --modules adds its names to the earlier ones. Whether the class or
+method exists is not checked: that takes the import, so a wrong one is an error inside the run.
+With --token (--all's children) the names are the list --all validated and froze, and are run as
+given, without reading lib/ again.
+
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
 runner ratio measured in #1336), and refuses when any shard leaves less than
@@ -401,13 +411,33 @@ def resolve_cuts(
     return load_cuts(DEFAULT_CUTS_FILE if cuts_file is None else cuts_file)
 
 
-def _validate_module_names(names: list[str]) -> list[str]:
+def resolve_modules(names: list[str], all_modules: list[str]) -> list[str]:
+    """Each name as the importable one unittest loads, or ValueError (the module docstring's grammar)."""
     if not names:
         raise ValueError("--modules requires at least one module name")
+    resolved: list[str] = []
     for name in names:
-        if not name or not all(part.isidentifier() for part in name.split(".")):
+        parts = name.split(".")
+        if not all(part.isidentifier() for part in parts):
             raise ValueError(f"invalid module name: {shlex.quote(name)}")
-    return names
+        # A module directly beneath lib/ has no dotted path: its name is a bare one like any other.
+        matches = [module for module in all_modules if "." in module and f"{name}.".startswith(f"{module}.")]
+        if matches:
+            selector = parts[len(matches[0].split(".")):]
+        else:
+            matches = [module for module in all_modules if module.rpartition(".")[2] == parts[0]]
+            selector = parts[1:]
+        if len(matches) > 1:
+            raise ValueError(f"ambiguous module name: {shlex.quote(name)} (one of {', '.join(matches)})")
+        if not matches:
+            raise ValueError(
+                f"no such test module beneath lib/: {shlex.quote(name)} (want a full name such as "
+                f"{all_modules[0]}, or its last component)"
+            )
+        if len(selector) > 2:
+            raise ValueError(f"more than .Class.test_method after the module: {shlex.quote(name)}")
+        resolved.append(".".join([matches[0], *selector]))
+    return resolved
 
 
 def run_all_shards(
@@ -458,9 +488,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     mode.add_argument(
         "--modules",
+        action="extend",
         nargs="+",
         metavar="MODULE",
-        help="run an explicit list of fully qualified test modules in this process",
+        help="run these test modules in this process: ludics.tests.test_x or test_x, optionally with .Class.test_method",
     )
     mode.add_argument(
         "--check-headroom",
@@ -475,7 +506,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--token",
-        help="with --modules: the run's report token, 16 lowercase hex digits (--all names each child's)",
+        help="with --modules, whose names are then run as given: the run's report token, 16 lowercase hex digits "
+        "(--all names each child's)",
     )
     args = parser.parse_args(argv)
     if args.token is not None and (args.modules is None or not re.fullmatch(r"[0-9a-f]{16}", args.token)):
@@ -488,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parent.parent / "lib"
     if args.modules is not None:
         try:
-            selected = _validate_module_names(args.modules)
+            selected = args.modules if args.token is not None else resolve_modules(args.modules, modules(root))
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
