@@ -172,37 +172,41 @@ def body_file_arg(command: str, args: list[str], i: int, seen: str | None) -> tu
     return path, end
 
 
-def read_body_file(command: str, path: str) -> str:
-    """The body ``--body-file`` names, read whole once, before any request, and posted verbatim
-    (its trailing newline included; the marker follows it as it follows an argument). A retry
-    re-sends the text read here, never re-reads the file.
+def read_body_file(command: str, path: str, option: str = "--body-file ") -> str:
+    """The text of a file that holds a body: the one reader of ``reply`` and ``comment``'s
+    ``--body-file`` and of ``body``'s positional file (#1781), so the refusals cannot drift apart.
+    Read whole once, before any request, and sent verbatim, its trailing newline included. A retry
+    re-sends the text read here, never re-reads the file. The decoding is strict, so the text
+    encoded as UTF-8 is the file's bytes again. ``option`` is what stands before the path in a
+    refusal: empty for a positional one.
 
     Boundary, as a fail-closed allowlist: a regular file this process can read, holding UTF-8 text
-    with no NUL byte (an argument can carry none, and gh's ``-f`` takes the body as one) and
-    something besides whitespace (as ``blank`` classes it). Everything else refuses with exit 2
-    and nothing posted: '-' (stdin is not read: a body goes through a file, as ``body``'s does), a
-    missing, unreadable or non-regular path, bytes that are not UTF-8, a NUL, an empty or blank
-    file. Not read: Markdown, the file's line endings (sent as they stand), or its size."""
-    shown = shell_quote(path)
+    with no NUL byte (an argument can carry none, and gh's ``-f`` takes the body as one; GitHub
+    stores a PR description without it, behind a 2xx) and something besides whitespace (as
+    ``blank`` classes it). Everything else refuses with exit 2 and nothing sent: '-' (stdin is not
+    read: a body goes through a file), a missing, unreadable or non-regular path, bytes that are
+    not UTF-8, a NUL, an empty or blank file. Not read: Markdown, the file's line endings (sent as
+    they stand), or its size."""
+    shown = option + shell_quote(path)
     if path == "-":
-        die(f"{command}: --body-file - (stdin) is not read; write the body to a file. Nothing was posted.")
+        die(f"{command}: {option}- (stdin) is not read; write the body to a file. Nothing was sent.")
     if not os.path.exists(path):
-        die(f"{command}: --body-file {shown} does not exist. Nothing was posted.")
+        die(f"{command}: {shown} does not exist. Nothing was sent.")
     if not os.path.isfile(path):
-        die(f"{command}: --body-file {shown} is not a regular file. Nothing was posted.")
+        die(f"{command}: {shown} is not a regular file. Nothing was sent.")
     try:
         with open(path, "rb") as handle:
             data = handle.read()
     except OSError as error:
-        die(f"{command}: --body-file {shown} cannot be read ({error.strerror}). Nothing was posted.")
+        die(f"{command}: {shown} cannot be read ({error.strerror}). Nothing was sent.")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        die(f"{command}: --body-file {shown} is not UTF-8 text. Nothing was posted.")
+        die(f"{command}: {shown} is not UTF-8 text. Nothing was sent.")
     if "\0" in text:
-        die(f"{command}: --body-file {shown} holds a NUL byte, which no body can carry. Nothing was posted.")
+        die(f"{command}: {shown} holds a NUL byte, which no body can carry. Nothing was sent.")
     if blank(text):
-        die(f"{command}: --body-file {shown} is empty; there is nothing to post")
+        die(f"{command}: {shown} is empty; there is nothing to send")
     return text
 
 

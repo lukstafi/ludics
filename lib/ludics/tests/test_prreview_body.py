@@ -85,16 +85,17 @@ class Body(unittest.TestCase):
             (Answer(1, "", "gh: Not Found (HTTP 404)\n"), 1, "was REJECTED, not dropped", 1),
             (Answer(1, "", "gh: HTTP 503: Service Unavailable\n"), 3, "Nothing was changed, so retry", 2),
             # Ambiguous: repeated, since the PATCH sets the body whole, and still 3 once spent.
-            (Answer(1, "", "gh: Internal Server Error (HTTP 500)\n"), 3, "repeating the same command is safe", 2),
+            # Each open outcome then spends as many attempts on the read that could settle it (#1781).
+            (Answer(1, "", "gh: Internal Server Error (HTTP 500)\n"), 3, "repeating the same command is safe", 4),
             # A 504 may have landed too (#708): repeated as the 500 is, never "nothing was changed".
-            (Answer(1, "", "gh: HTTP 504: Gateway Timeout\n"), 3, "repeating the same command is safe", 2),
-            (Answer(1, "", "unexpected end of JSON input\n"), 3, "GitHub sent no readable answer", 2),
+            (Answer(1, "", "gh: HTTP 504: Gateway Timeout\n"), 3, "repeating the same command is safe", 4),
+            (Answer(1, "", "unexpected end of JSON input\n"), 3, "GitHub sent no readable answer", 4),
             # The same complaint with the status line --include keeps (ludics-lite#612): a
             # gateway's refusal changed nothing, a 2xx may have landed.
             (Answer(1, "HTTP/2.0 503 Service Unavailable\r\n\r\n", "unexpected end of JSON input\n"),
              3, "Nothing was changed, so retry", 2),
             (Answer(1, "HTTP/2.0 200 OK\r\n\r\n", "unexpected end of JSON input\n"),
-             3, "(HTTP 200) -- gh's JSON decoder: GitHub's answer had no readable body", 2),
+             3, "(HTTP 200) -- gh's JSON decoder: GitHub's answer had no readable body", 4),
             (Answer(1, "HTTP/2.0 404 Not Found\r\n\r\n", "unexpected end of JSON input\n"),
              1, "was REJECTED, not dropped", 1),
         )
@@ -129,22 +130,63 @@ class Body(unittest.TestCase):
                 self.assertEqual(done.returncode, 3, done.stderr)
                 self.assertIn("may or may not have landed", done.stderr)
                 self.assertNotIn("REJECTED", done.stderr)
-                self.assertEqual(len(gh.calls()), 2)
+                self.assertEqual(len(gh.calls()), 3)
+
+    def test_an_open_outcome_is_settled_by_one_read_of_the_pr(self) -> None:
+        # #1781: the PATCH is left open three ways -- every attempt ambiguous, a rejection after an
+        # ambiguous attempt, an answer without the stored body -- and each is settled by one GET
+        # that shows the file's text (exit 0), and by nothing else (exit 3, as before).
+        lost = Answer(1, "", "gh: HTTP 504: Gateway Timeout\n")
+        refused = Answer(1, "", "gh: Resource not accessible by integration (HTTP 403)\n")
+        opens = ((lost, lost), (lost, refused), (Answer(0, '{"html_url": "u"}\n'),))
+        get = ["api", "repos/o/r/pulls/7", "--jq", ".", "--include"]
+        reads = (
+            (stored(TEXT.rstrip("\n").replace("\n", "\r\n"), head="HTTP/2.0 200 OK\r\n\r\n"), 0, "shows the file's text"),
+            (stored("The old body.\n"), 3, "at line 1, column 1: the file has '## Summary', GitHub stored 'The old body.'"),
+            (stored(None), 3, "GitHub stored an EMPTY body"),
+            (Answer(0, json.dumps({"html_url": "u"}) + "\n"), 3, "did not show the stored body (its answer held none)"),
+            (Answer(1, "", "gh: Not Found (HTTP 404)\n"), 3, "did not show the stored body (gh: Not Found (HTTP 404))"),
+        )
+        for entry in self.entries():
+            for patches in opens:
+                for read, rc, says in reads:
+                    with self.subTest(entry=entry[0], patches=patches, says=says), FakeTool("gh") as gh:
+                        gh.script(*patches, read)
+                        done = self.run_cmd(entry, "o/r#7", self.file)
+                        self.assertEqual(done.returncode, rc, done.stderr)
+                        self.assertIn(says, done.stderr)
+                        self.assertEqual(done.stdout, "https://github.com/o/r/pull/7\n" if rc == 0 else "")
+                        calls = gh.calls()
+                        self.assertEqual([c == get for c in calls], [False] * len(patches) + [True])
+                        if rc:
+                            self.assertIn("may or may not have landed", done.stderr)
+                            self.assertIn("repeating the same command is safe", done.stderr)
+                            self.assertNotIn("REJECTED", done.stderr)
 
     def test_invocation_errors_send_nothing(self) -> None:
         blank = os.path.join(self.dir, "blank.md")
         with open(blank, "w", encoding="utf-8") as f:
             f.write(" \n\t\n")
+        empty = os.path.join(self.dir, "empty.md")
+        with open(empty, "wb"):
+            pass
         # Bytes gh would send as U+FFFD: the stored body could never be confirmed as the file's.
         latin1 = os.path.join(self.dir, "latin1.md")
         with open(latin1, "wb") as f:
             f.write("na\u00efve\n".encode("latin-1"))
+        # GitHub answers 2xx to a NUL and stores the text without it (#1771's live witness).
+        nul = os.path.join(self.dir, "nul.md")
+        with open(nul, "wb") as f:
+            f.write(b"a\x00b\n")
         cases = (
             ((), "", "got 0 argument(s)"),
             (("o/r#7", "-"), "", "stdin"),
-            (("o/r#7", os.path.join(self.dir, "missing")), "", "is not a readable file"),
+            (("o/r#7", os.path.join(self.dir, "missing")), "", "does not exist"),
+            (("o/r#7", self.dir), "", "is not a regular file"),
             (("o/r#7", blank), "", "is empty"),
+            (("o/r#7", empty), "", "is empty"),
             (("o/r#7", latin1), "", "is not UTF-8 text"),
+            (("o/r#7", nul), "", "holds a NUL byte"),
             (("o/r#7", self.file, "extra"), "", "got 3 argument(s)"),
             (("7", self.file), "", "Pass it as owner/name#7"),
             (("o/r#x", self.file), "o/r", "PR must be a number or owner/name#number"),
@@ -155,6 +197,7 @@ class Body(unittest.TestCase):
                     done = self.run_cmd(entry, *args, repo=repo)
                     self.assertEqual(done.returncode, 2, done.stderr)
                     self.assertIn(says, done.stderr)
+                    self.assertNotIn("--body-file", done.stderr)
                     self.assertEqual(gh.calls(), [])
 
     def test_the_skills_symlink_reaches_the_checkouts_python(self) -> None:

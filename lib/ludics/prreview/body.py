@@ -32,11 +32,22 @@ same round trip, where a separate GET could be served by a replica that has not 
 and report a difference that is not there. The comparison forgives exactly two things, which a
 store may change without changing the text: CRLF against LF line endings, and trailing newlines.
 Anything else -- a byte dropped, a line cut, a different body altogether -- is a mismatch. The
-file is read once, before the PATCH, and must be UTF-8: gh would send other bytes as U+FFFD, and a
-body GitHub stores altered is no body this command can confirm. What gh sends, on every attempt,
-is a private snapshot of the bytes read and checked then, removed when the command ends: gh opens
-its ``@file`` afresh on each attempt, and a caller rewriting its scratch file during a backoff
-(truncating it first) would otherwise have the retry send other text, or none.
+file is read once, before the PATCH, by the reader ``reply --body-file`` uses
+(``reply.read_body_file``, which states what it refuses, exit 2 with nothing sent): gh would send
+bytes that are not UTF-8 as U+FFFD, and GitHub accepts a NUL and stores the text without it, so
+either would replace the description with altered text before the comparison could say so (#1781).
+What gh sends, on every attempt, is a private snapshot of the bytes read and checked then, removed
+when the command ends: gh opens its ``@file`` afresh on each attempt, and a caller rewriting its
+scratch file during a backoff (truncating it first) would otherwise have the retry send other text,
+or none.
+
+An outcome the PATCH leaves open (#1781) -- an attempt failed ambiguously and none confirmed it, or
+the answer held no stored body -- is settled by ONE read of the pull request, under the read policy:
+a body that is the file's, by the comparison above, is done, exit 0. Any other answer, or none,
+settles nothing and stays exit 3: a replica that has not seen the write shows the old text, so its
+lag costs a false 3. The read says what the PR holds, not which edit put it there. A 4xx with no
+unclear attempt before it, and a gateway or quota refusal on every attempt, changed nothing and are
+not read back.
 
 The closing-keyword gate (ludics#390): before anything is sent, the file is read with
 ``closekw.scan``, the reading ``merge`` warns with (``scan.py``'s header states its boundary), and
@@ -49,11 +60,11 @@ body binds then. ``--allow-close`` sends the file as it is, for a body whose eve
 meant to close; a lone ``Closes #N`` is no finding and needs no flag.
 
 Stdout: the PR's URL, and nothing else, printed only once the stored body is the file's. Exit: 0
-done; 1 the API rejected it (a 4xx), or GitHub stored a body that is not the file's (the message
-names the first line and column that differ), or the closing-keyword gate refused the file
-(nothing was sent); 2 usage; 3 not done (a gateway or quota refusal on
-every attempt) or ambiguous (an attempt failed in a way that does not say whether it landed, and
-none confirmed it; or the PATCH answered without a stored body to compare).
+done, by the PATCH's own answer or by the read that settled it; 1 the API rejected it (a 4xx), or
+the PATCH's answer holds a body that is not the file's (the message names the first line and column
+that differ), or the closing-keyword gate refused the file (nothing was sent); 2 usage, or a file
+the reader refuses; 3 not done (a gateway or quota refusal on every attempt) or ambiguous (the PATCH
+left the outcome open, and the read after it did not show the file's text).
 """
 
 import json
@@ -74,9 +85,10 @@ from ludics.prreview.core import (
     gh_unreadable_answer,
     fail,
     pr_arg,
+    warn,
 )
+from ludics.prreview.reply import read_body_file
 
-_SPACE_BYTES = frozenset(b" \t\n\r\f\v")
 
 def _why(session: GhSession) -> str:
     """The last failure, and what it means when gh could not read GitHub's answer's body: its
@@ -94,11 +106,6 @@ def _why(session: GhSession) -> str:
             " is unknown"
         )
     return err_line
-
-
-def _has_content(data: bytes) -> bool:
-    """``grep -q '[^[:space:]]' <file>``: a byte that is not whitespace."""
-    return any(byte not in _SPACE_BYTES for byte in data)
 
 
 def _normalised(text: str) -> str:
@@ -145,9 +152,9 @@ def _difference(sent: str, stored: str) -> str | None:
 
 
 def _stored(answer: str) -> tuple[str, str] | None:
-    """The PATCH's answer, the pull request as stored, as (url, body); None when it is not an
-    object with a url and a ``body`` field. A null body is an empty one, as GitHub serves a PR with
-    no description; an absent one says nothing, and is None."""
+    """A PATCH's or a GET's answer, the pull request as stored, as (url, body); None when it is not
+    an object with a url and a ``body`` field. A null body is an empty one, as GitHub serves a PR
+    with no description; an absent one says nothing, and is None."""
     try:
         doc: object = json.loads(answer)
     except ValueError:
@@ -213,32 +220,42 @@ def run(session: GhSession, args: list[str]) -> int:
             "the file, whole; write it there first.",
         )
     pr, path = args
-    if path == "-":
-        die(
-            "body: '-' (stdin) is refused — a retry after a gateway refusal would",
-            "read stdin again and find it spent. Write the body to a file.",
-        )
-    if not (os.path.isfile(path) and os.access(path, os.R_OK)):
-        die(f"body: '{path}' is not a readable file")
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        die(f"body: '{path}' is not a readable file")
-    if not _has_content(data):
-        die(f"body: '{path}' is empty; a PR body is not cleared through this command")
-    try:
-        sent = data.decode("utf-8")
-    except UnicodeDecodeError:
-        die(f"body: '{path}' is not UTF-8 text, which gh would send altered; nothing was sent")
+    sent = read_body_file("body", path, option="")
     target = pr_arg(pr, session.config.repo, session)
     if not allow_close:
         _refuse_closing_keywords(target.repo, target.num, path, sent)
-    snapshot = _snapshot(data)
+    snapshot = _snapshot(sent.encode("utf-8"))
     try:
         return _patch(session, target.repo, target.num, path, snapshot, sent)
     finally:
         _remove(snapshot)
+
+
+def _settle(session: GhSession, repo: str, num: str, path: str, sent: str, unsettled: str) -> int:
+    """The one read that settles an outcome the PATCH left open (see the header): 0 when it shows
+    the file's text, and otherwise ``unsettled`` with what it showed, exit 3. ``unsettled`` is
+    written before the read, which starts the session's last-failure record again."""
+    result = session.retry("read", ["api", f"repos/{repo}/pulls/{num}", "--jq", "."], include=True)
+    stored = _stored(result.stdout) if isinstance(result, GhOk) else None
+    if stored is None:
+        why = "its answer held none" if isinstance(result, GhOk) else session.err_line()
+        seen = f"A read of the PR after it did not show the stored body ({why})."
+    else:
+        url, kept = stored
+        difference = _difference(sent, kept)
+        if difference is None:
+            warn(f"body of PR {repo}#{num}: the PATCH's outcome was unclear, and a read of the PR shows the file's text")
+            cli.emit(url)
+            return 0
+        seen = (
+            f"A read of the PR after it shows a body that differs from {shlex.quote(path)} {difference}"
+            " (a read can lag an edit)."
+        )
+    fail(
+        3,
+        f"{unsettled} {seen} The edit may or may not have landed;",
+        "it sets the body whole, so repeating the same command is safe.",
+    )
 
 
 def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, sent: str) -> int:
@@ -251,11 +268,9 @@ def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, se
         case GhOk(stdout=answer):
             stored = _stored(answer)
             if stored is None:
-                fail(
-                    3,
-                    f"body of PR {repo}#{num}: the PATCH was answered, but not with the stored body, so",
-                    "whether GitHub kept the file's text is unknown. It sets the body whole, so repeating",
-                    "the same command is safe.",
+                return _settle(
+                    session, repo, num, path, sent,
+                    f"body of PR {repo}#{num}: the PATCH was answered, but not with the stored body.",
                 )
             url, kept = stored
             difference = _difference(sent, kept)
@@ -270,11 +285,10 @@ def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, se
             return 0
         case GhUnanswered():
             if session.unclear_attempts() > 0:
-                fail(
-                    3,
+                return _settle(
+                    session, repo, num, path, sent,
                     f"body of PR {repo}#{num} failed AMBIGUOUSLY on all {session.config.api_attempts}"
-                    f" attempts (last: {_why(session)}). The edit may or may not have landed;",
-                    "it sets the body whole, so repeating the same command is safe.",
+                    f" attempts (last: {_why(session)}).",
                 )
             fail(
                 3,
@@ -285,11 +299,10 @@ def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, se
             # A rejection answers only the attempt it ended: an earlier one that failed unclearly
             # may have set the body, so the outcome is still open, and still safe to repeat.
             if session.unclear_attempts() > 0:
-                fail(
-                    3,
-                    f"body of PR {repo}#{num} failed AMBIGUOUSLY: an earlier attempt's outcome is unknown",
-                    f"and the last was refused ({session.err_line()}). The edit may or may not have landed;",
-                    "it sets the body whole, so repeating the same command is safe.",
+                return _settle(
+                    session, repo, num, path, sent,
+                    f"body of PR {repo}#{num} failed AMBIGUOUSLY: an earlier attempt's outcome is unknown"
+                    f" and the last was refused ({session.err_line()}).",
                 )
             if api_rejection(session.err_line()):
                 fail(
@@ -297,10 +310,9 @@ def _patch(session: GhSession, repo: str, num: str, path: str, snapshot: str, se
                     f"body of PR {repo}#{num} was REJECTED, not dropped: {session.err_line()}.",
                     "Retrying prints the same thing — check the PR number, the repo and the token's access.",
                 )
-            fail(
-                3,
-                f"body of PR {repo}#{num} failed AMBIGUOUSLY: {_why(session)}. The edit may or may not",
-                "have landed; it sets the body whole, so repeating the same command is safe.",
+            return _settle(
+                session, repo, num, path, sent,
+                f"body of PR {repo}#{num} failed AMBIGUOUSLY: {_why(session)}.",
             )
         case _:
             assert_never(result)
