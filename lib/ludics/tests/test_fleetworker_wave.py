@@ -2829,6 +2829,10 @@ class Review(WaveDirCase):
                                 review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"}), f)
         self.comment_rc = 0
         self.scope = Answer(stdout=json.dumps({"comments": []}))
+        self.registry = Done(0, "[]")  # the execution registry MEASURED INPUTS reads, never this box's
+
+    def read_registry(self, *_: Any, **__: Any) -> Done:
+        return self.registry
 
     def helper_run(self, argv: list[str], **_: Any) -> Done:
         """The verb's two outside writes: pr-review.sh comment (its stdout the URL) and board set."""
@@ -2843,6 +2847,7 @@ class Review(WaveDirCase):
         said = REVIEW_TEXT.format(sha8=self.base[:8], verdict=verdict)
         with (FakeTool("gh") as gh, FakeTool("claude") as claude,
               mock.patch.object(wavereview, "anchor_gate", return_value=gate) as gated,
+              mock.patch.object(wavereview, "listing", side_effect=self.read_registry) as self.listed,
               mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
             gh.route((When(prefix=("issue", "view"), has=("comments",)), self.scope),
                      (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": state, "headRefOid": head or self.base}))))
@@ -3237,7 +3242,9 @@ class Review(WaveDirCase):
         self.assertEqual(rec.get("acceptance"), "measurement")
         msg = self.read(self.stem() + ".message.md")
         self.assertIn("this task has measurement acceptance", msg)
-        self.assertIn(f"If you push any commit after {self.base}", msg)
+        self.assertIn(f"If you push any commit after {self.base}, a measurement you have still counts for the new head only"
+                      " when no input its request declared changed", msg)
+        self.assertNotIn("re-run the required measurement on the new head", msg)
         self.assertIn("CONFIRM_REQUEST 7 <head sha>", msg)
         # Moving head after a CLEAN measurement at-open MUST invoke the peer reviewer on confirm!
         git("-C", os.path.join(self.dir, "repo"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "fix")
@@ -3266,6 +3273,208 @@ class Review(WaveDirCase):
 
     def path_of(self, rel: str) -> str:
         return os.path.join(self.wavedir, rel)
+
+    # --- MEASURED INPUTS (ludics#1761) ---
+
+    def commit(self, files: dict[str, str | None]) -> str:
+        """A commit of the checkout with these files written (None: removed), its SHA."""
+        repo = os.path.join(self.dir, "repo")
+        for rel, text in files.items():
+            path = os.path.join(repo, rel)
+            if text is None:
+                os.remove(path)
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+        git("-C", repo, "add", "-A")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c")
+        return git("-C", repo, "rev-parse", "HEAD")
+
+    def measured(self) -> str:
+        """The measured commit: a compiler, its benchmark and its committed results."""
+        return self.commit({"src/a.ml": "a\n", "src/sub/b.ml": "b\n", "bench/run.py": "run\n", "bench/results/t.csv": "old\n"})
+
+    @staticmethod
+    def execution_record(sha: str, request_id: str = "m-1", inputs: list[str] | None = None, state: str = "concluded",
+                         verdict: str = "pass", **request: str) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "request_id": request_id, "state": state, "verdict": verdict, "observed_sha": sha,
+            "request": {"wave": "wv", "worker": "w1-42", "repository": "O/Staging", "kind": "measurement",
+                        "execution_host": "gpu-box", "requested_revision": "head-of:claude/w1-42", **request}}
+        return record if inputs is None else {**record, "inputs": inputs}
+
+    def prompt_at(self, head: str, *records: dict[str, Any], kind: str = "at-open") -> str:
+        """The prompt of a measurement review at ``head``, the registry holding ``records``."""
+        manifest = self.path_of("prep/t42.json")
+        if not os.path.exists(manifest):
+            prep = waveprep.build(self.cfg, *waveprep.parse([self.path, "t42", "--base", self.base, "--acceptance", "measurement"]))
+            waveprep.brief_text(prep)
+            waveprep.record(prep, waveprep.READY)
+            self.assertEqual(json.loads(self.read(manifest))["launch"]["worker"], "w1-42")
+        self.registry = Done(0, json.dumps(records))
+        with self.world(head=head, verdict="VERDICT: clean"):
+            rc, out, err = self.review(kind=kind, sha=head)
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out + err)
+            self.assertEqual([call.kwargs["options"] for call in self.listed.call_args_list], [{"compact": True}],
+                             "one read, the concluded records included")
+        self.assertTrue(self.read(self.path_of(f"reviews/7-{kind}-{head[:12]}.md")).startswith(
+            f"### Review checkpoint ({kind}, measurement): head {head}\n"), "the checkpoint names the head, never the measured commit")
+        return self.read(self.path_of(f"reviews/7-{kind}-{head[:12]}.prompt.md"))
+
+    def test_a_measurement_at_an_earlier_commit_is_said_unchanged_when_no_declared_input_changed(self) -> None:
+        measured = self.measured()
+        head = self.commit({"bench/results/t.csv": "new\n", "doc/odd\nname.md": "x\n"})
+        prompt = self.prompt_at(head, self.execution_record(measured, inputs=["src/", "bench/*.py"]))
+        self.assertIn(f"- `m-1` on gpu-box, measured at `{measured}`: UNCHANGED: no declared input changed;"
+                      " declared inputs src/, 'bench/*.py'. Other paths changed since: bench/results/t.csv, $'doc/odd\\nname.md'.\n", prompt)
+        self.assertIn("`UNCHANGED`: evidence for `" + head, prompt)
+        self.assertNotIn("actually ran on the exact reviewed head", prompt)
+
+    def test_a_changed_input_is_named_and_still_blocks(self) -> None:
+        measured = self.measured()
+        head = self.commit({"bench/results/t.csv": "new\n", "src/sub/b.ml": "B\n"})
+        prompt = self.prompt_at(head, self.execution_record(measured, inputs=["src/*.ml", "bench/*.py"]))
+        self.assertIn(f"measured at `{measured}`: CHANGED: 1 path(s) among its declared inputs 'src/*.ml', 'bench/*.py' changed since:"
+                      " src/sub/b.ml ('src/*.ml').\n", prompt)
+        self.assertIn("`CHANGED`: relying on it is **blocking**, also where you find that the benchmark never reaches", prompt)
+        self.assertIn("`--over-checkpoint`, which a parity run at", prompt)
+        self.assertNotIn("no declared input changed", prompt)
+
+    def test_a_request_with_no_inputs_keeps_the_exact_head_rule(self) -> None:
+        measured = self.measured()
+        head = self.commit({"bench/results/t.csv": "new\n"})
+        prompt = self.prompt_at(head, self.execution_record(measured))
+        self.assertIn(f"measured at `{measured}`: EXACT HEAD ONLY: its request declared no inputs", prompt)
+        self.assertIn("`EXACT HEAD ONLY`, or no line: only a run at exactly `" + head + "` counts", prompt)
+        self.assertNotIn("no declared input changed", prompt)
+
+    def test_a_measurement_at_the_head_needs_no_inputs(self) -> None:
+        head = self.measured()
+        prompt = self.prompt_at(head, self.execution_record(head, "bare"), self.execution_record(head, "dead", inputs=["nothing"]))
+        for name in ("bare", "dead"):
+            self.assertIn(f"- `{name}` on gpu-box, measured at `{head}`: AT HEAD: it measured the reviewed head.\n", prompt)
+
+    def test_a_pattern_naming_no_file_bounds_nothing_and_never_hides_a_changed_input(self) -> None:
+        measured = self.measured()
+        head = self.commit({"src/a.ml": "A\n"})
+        prompt = self.prompt_at(head, self.execution_record(measured, "dead", inputs=["bench/", "src"]),
+                                self.execution_record(measured, "both", inputs=["src", "src/a.ml"]))
+        self.assertIn("`dead` on gpu-box, measured at `" + measured + "`: EXACT HEAD ONLY: src among its declared inputs bench/, src"
+                      " names no file at the measured commit", prompt)
+        self.assertIn("`both` on gpu-box, measured at `" + measured + "`: CHANGED: 1 path(s) among its declared inputs src, src/a.ml"
+                      " changed since: src/a.ml (src/a.ml).", prompt)
+
+    def test_an_input_renamed_away_and_one_added_are_changes(self) -> None:
+        measured = self.measured()
+        head = self.commit({"src/a.ml": None, "lib/a.ml": "a\n", "new/x.ml": "x\n"})
+        prompt = self.prompt_at(head, self.execution_record(measured, "gone", inputs=["src/"]),
+                                self.execution_record(measured, "added", inputs=["new/"]))
+        self.assertIn("changed since: src/a.ml (src/).", prompt)
+        self.assertIn("changed since: new/x.ml (new/).", prompt)
+
+    def test_each_run_has_its_own_line_and_one_commit_is_read_once(self) -> None:
+        measured = self.measured()
+        head = self.commit({"src/a.ml": "A\n"})
+        ran = wavereview.git
+        with mock.patch.object(wavereview, "git", side_effect=ran) as called:
+            prompt = self.prompt_at(head, self.execution_record(measured, "old", inputs=["src/"]),
+                                    self.execution_record(measured, "other-box", inputs=["bench/"], execution_host="mac"),
+                                    self.execution_record(measured, "third-box", inputs=["bench/run.py"], execution_host="rog"),
+                                    self.execution_record(head, "redone", inputs=["src/"]))
+            for verb in ("diff", "ls-tree"):
+                self.assertEqual(sum(measured in call.args and call.args[1] == verb for call in called.call_args_list), 1, verb)
+        self.assertIn("`old` on gpu-box, measured at `" + measured + "`: CHANGED", prompt)
+        self.assertIn("`other-box` on mac, measured at `" + measured + "`: UNCHANGED", prompt)
+        self.assertIn("`third-box` on rog, measured at `" + measured + "`: UNCHANGED", prompt)
+        self.assertIn("`redone` on gpu-box, measured at `" + head + "`: AT HEAD", prompt)
+        self.assertIn("a run that a later one replaces does not\n  block", prompt)
+
+    def test_a_rebased_head_is_compared_across_the_siblings_merged_meanwhile(self) -> None:
+        # ludics#1765: the measured commit is no ancestor of the head, and the comparison spans main's merges.
+        repo = os.path.join(self.dir, "repo")
+        fork = self.measured()
+        for sibling, said in (("doc/b.md", "UNCHANGED: no declared input changed"), ("src/a.ml", "changed since: src/a.ml (src/).")):
+            with self.subTest(sibling):
+                shutil.rmtree(self.path_of("reviews"), ignore_errors=True)
+                git("-C", repo, "checkout", "-q", "-B", "task", fork)
+                measured = self.commit({"bench/run.py": f"run for {sibling}\n"})
+                self.prompt_at(measured, self.execution_record(measured, inputs=["src/", "bench/run.py"]))
+                git("-C", repo, "checkout", "-q", "-B", "advanced", fork)
+                self.commit({sibling: "sibling\n"})
+                git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", measured)
+                head = self.commit({"bench/results/t.csv": "new\n"})
+                self.assertNotEqual(git("-C", repo, "merge-base", measured, head), measured)
+                prompt = self.prompt_at(head, self.execution_record(measured, inputs=["src/", "bench/run.py"]), kind="confirm")
+                self.assertIn(said, prompt)
+                self.assertIn("a measurement as *Measurement acceptance* above says", prompt)
+
+    def test_a_list_of_changed_paths_cut_short_names_the_file_that_holds_it_whole(self) -> None:
+        measured = self.measured()
+        paths = [f"doc/{n:02}.md" for n in range(5)]
+        head = self.commit({path: "x\n" for path in paths})
+        with mock.patch.object(wavereview, "SHOWN_PATHS", 3):
+            prompt = self.prompt_at(head, self.execution_record(measured, "others", inputs=["src/"]),
+                                    self.execution_record(measured, "inputs", inputs=["src/", "doc/*.md"]))
+        for number, said, rows in (
+                (1, "doc/00.md, doc/01.md, doc/02.md", [[path] for path in paths]),
+                (2, "doc/00.md ('doc/*.md'), doc/01.md ('doc/*.md'), doc/02.md ('doc/*.md')", [[path, "doc/*.md"] for path in paths])):
+            whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-{number}.txt")
+            self.assertIn(f" changed since: {said} and 2 more (all 5, one JSON array a line: `{whole}`).", prompt)
+            self.assertEqual([json.loads(line) for line in self.read(whole).splitlines()], rows)
+
+    def test_a_cut_list_under_the_longest_request_id_survives_another_round(self) -> None:
+        # The registry keeps a record as <request id>.json, so an id may nearly fill a file name by itself.
+        request, measured = "m" * 250, self.measured()
+        head = self.commit({f"src/{n}.ml": "x\n" for n in range(3)})
+        whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-1.txt")
+        with mock.patch.object(wavereview, "SHOWN_PATHS", 1):
+            prompt = self.prompt_at(head, self.execution_record(measured, request, inputs=["src/"]))
+            rows = self.read(whole)
+            self.assertEqual(len(rows.splitlines()), 3)
+            with self.world(head=head, verdict="VERDICT: clean"):
+                rc, out, err = self.review("--again", sha=head)
+            self.assertEqual(rc, 0, out + err)
+        for text in (prompt, self.read(self.path_of(f"reviews/7-at-open-{head[:12]}.prompt.md"))):
+            self.assertIn(f"- `{request}` on gpu-box", text)
+            self.assertIn(f"`{whole}`", text)
+        self.assertEqual((self.read(whole), self.read(whole.replace(".changed-", ".r1.changed-"))), (rows, rows))
+
+    def test_a_measured_commit_that_cannot_be_fetched_is_never_unchanged(self) -> None:
+        gone = "f" * 40
+        prompt = self.prompt_at(self.base, self.execution_record(gone, inputs=["src/"]))
+        self.assertIn(f"measured at `{gone}`: EXACT HEAD ONLY: the measured commit could not be fetched", prompt)
+
+    def test_only_this_workers_concluded_passing_measurements_are_lines(self) -> None:
+        measured, inputs = self.measured(), ["src/"]
+        prompt = self.prompt_at(
+            measured,
+            *(self.execution_record(measured, f"not-{key}", inputs, **{key: value}) for key, value in (
+                ("wave", "wv2"), ("worker", "w1-43"), ("repository", "o/other"), ("kind", "correctness"),
+                ("state", "running"), ("verdict", "fail"))))
+        self.assertNotIn("`not-", prompt)
+        self.assertIn("- EXACT HEAD ONLY: the registry holds no concluded, passing measurement of worker `w1-42` in this wave.", prompt)
+
+    def test_an_unread_registry_refuses_and_a_task_without_a_worker_or_acceptance_never_asks_it(self) -> None:
+        for args, said in (((), None), (("--acceptance", "measurement"), "no launch record names this task's worker")):
+            with self.subTest(args), self.world(verdict="VERDICT: clean"):
+                shutil.rmtree(self.path_of("reviews"), ignore_errors=True)
+                self.assertEqual(self.review(*args)[0], 0)
+                self.listed.assert_not_called()
+                prompt = self.read(self.stem() + ".prompt.md")
+                self.assertEqual("## Measurement acceptance" in prompt, said is not None)
+                self.assertIn(said or "", prompt)
+        shutil.rmtree(self.path_of("reviews"))
+        self.prompt_at(self.base)
+        for answer in (Done(4, ""), Done(0, "{}")):
+            with self.subTest(answer):
+                shutil.rmtree(self.path_of("reviews"))
+                self.registry = answer
+                self.shim_calls.clear()
+                with self.world():
+                    rc, out, _ = self.review()
+                    self.assertEqual((rc, self.claude.calls(), self.shim_calls), (4, [], []), out)
+                self.assertIn("the execution registry could not be read for this task's measurements", out)
 
     def test_measurement_replay_binding_refuses_ordinary_record_and_preserves_on_recovery(self) -> None:
         # An ordinary (non-measurement) confirm record cannot be replayed as a measurement confirm.

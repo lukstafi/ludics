@@ -50,6 +50,10 @@ unparsed, cut, moved during the read); merge refuses with exit 3 -- unknown is n
 NOT COVERED: web merges and direct pushes; a window opening between the last read and GitHub's
 write; a PR merged after the record concludes but before the measuring PR merges; a record with no
 ``owner_branch`` (a coordinator's hand payload), whose own PR goes over it with ``--over-measurement``.
+
+THE OTHER READER. ``wave review`` (wavereview.py's MEASURED INPUTS, ludics#1761) asks of a CONCLUDED
+measurement whether its declared inputs changed up to the reviewed head, with this module's
+``measures``, ``matches`` and ``hits``, so a pattern means one thing to both.
 """
 
 import fnmatch
@@ -172,20 +176,20 @@ def read_records(env: Mapping[str, str]) -> list[dict[str, Any]] | NotRead:
     return cast(list[dict[str, Any]], decoded)
 
 
+def measures(record: dict[str, Any], repo: str) -> bool:
+    """Is it a measurement of ``repo``, letter case aside."""
+    request = record.get("request")
+    if not isinstance(request, dict):
+        return False
+    fields = cast(dict[str, Any], request)
+    repository = fields.get("repository")
+    return fields.get("kind") == "measurement" and isinstance(repository, str) and repository.lower() == repo.lower()
+
+
 def candidates(records: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
     """The records whose inputs a PR to ``repo`` must not change (WHAT IS READ)."""
-    out: list[dict[str, Any]] = []
-    for record in records:
-        request = record.get("request")
-        if not isinstance(request, dict):
-            continue
-        fields = cast(dict[str, Any], request)
-        inputs = record.get("inputs")
-        if (fields.get("kind") == "measurement" and record.get("state") != "concluded"
-                and isinstance(inputs, list) and inputs
-                and isinstance(fields.get("repository"), str) and fields["repository"].lower() == repo.lower()):
-            out.append(record)
-    return out
+    return [record for record in records if measures(record, repo) and record.get("state") != "concluded"
+            and isinstance(record.get("inputs"), list) and record["inputs"]]
 
 
 def matches(name: str, pattern: str) -> bool:

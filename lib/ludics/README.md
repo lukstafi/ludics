@@ -784,6 +784,7 @@ prreview/mergelease.py fleetworker/mergelease.py
 prreview/measurement.py
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_fleetworker_wave.py
 
 prreview/leasepreflight.py
     lib/ludics/tests/test_prreview_mergelease.py

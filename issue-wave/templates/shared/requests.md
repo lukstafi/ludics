@@ -18,8 +18,11 @@ Use the full commit SHA for a head whose branch has not been pushed. The commit 
 already be visible to GitHub. Use `head-of:@@BR@@` only once that branch exists on GitHub.
 
 A measurement also declares its inputs: add `"inputs":["<path pattern>",...]`, the paths whose
-change on the base would make your numbers describe a tree that is no longer the base (`bench/`, a
+change on the base would make your numbers describe a tree that is no longer the base (`bench/programs/`, a
 directory and everything below it; `src/*.ml`, `*` crossing `/`; `tools/evaluate.py`, one file).
+Declare everything the measurement reads, and no file it writes or your PR commits as its results:
+the review checkpoint accepts your numbers at a later head only while no declared input changed,
+and only when every pattern names a file at the measured commit.
 Until the coordinator concludes the measurement, `pr-review.sh merge` refuses any other PR to this
 repository that changes one of them; your own PR on @@BR@@ is not held. A retry of the request
 repeats the same list.

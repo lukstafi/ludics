@@ -84,6 +84,12 @@ class Candidates(unittest.TestCase):
         for state in ("reserved", "launching", "running", "uncertain", "suspended"):
             self.assertEqual(len(m.candidates([record(state=state, inputs=["x"])], "o/r")), 1, state)
 
+    def test_measures_reads_kind_and_repository_alone(self) -> None:
+        self.assertTrue(m.measures(record(state="concluded"), "O/R"))
+        self.assertFalse(m.measures(record(kind="correctness"), "o/r"))
+        self.assertFalse(m.measures(record(repo="o/other"), "o/r"))
+        self.assertFalse(m.measures({"request": None}, "o/r"))
+
     def test_a_pattern_matches_the_whole_path_and_a_slash_is_a_directory(self) -> None:
         self.assertTrue(m.matches("bench/a/x.ml", "bench/"))
         self.assertFalse(m.matches("benchmark/x.ml", "bench/"))

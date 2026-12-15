@@ -42,7 +42,8 @@ to `@@MAIN@@`.
   the files it reads: a unit-test run's package and runner, a suite's own file and the scripts and
   modules it drives. A repository-wide guard (a lint, a prompt check, a suite that runs one) reads
   every file, so it runs
-  again, and so does a measurement; a path you are unsure of is an input. A negative control
+  again, and so does a measurement (one a measurement-accepted task relies on: *The review
+  checkpoint* says when it still counts); a path you are unsure of is an input. A negative control
   carries by the same rule, record included, read at the pre-rebase head whose test it ran: the
   code it undoes is an input, and undoing it (a base tree, a revert, a mutation) is no uncommitted
   edit. The PR body names each

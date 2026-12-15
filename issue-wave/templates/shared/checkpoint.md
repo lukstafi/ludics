@@ -7,7 +7,7 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
 `measurement`, whenever a newer commit is pushed past the last clearing checkpoint.
 
 1. **Right after you open the PR** (rebased, pushed, the PR body written — and when task acceptance
-   mode is `measurement`, with the exact-head measurement evidence already published in the PR body
+   mode is `measurement`, with the measurement evidence already published in the PR body
    or comments), and before you start
    the review watch, end your turn. The LAST line of your final message is
    `REVIEW_REQUEST <PR number> <head sha>`, with the full 40-character SHA and nothing after it.
@@ -36,11 +36,15 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    cleared, naming this step.
 4. **Measurement-accepted tasks (`acceptance: measurement`):** the peer review checkpoint owns
    measurement acceptance (there is no separate synchronous coordinator `MEASUREMENT_ACCEPTED`
-   reply). Put the full measurement evidence on the PR (exact reviewed head SHA, target hardware
+   reply). Put the full measurement evidence on the PR (the full measured SHA, target hardware
    and memory model, execution receipts/run directories, baselines/controls, and measured results)
    so a read-only reviewer can verify it directly. A non-blocking `at-open` clears only the exact
-   head it reviewed; any later push requires re-running the required measurement on the new head
-   and clearing it with `CONFIRM_REQUEST <PR number> <head sha>` before merging. Escalate to the
+   head it reviewed; clear any later push with `CONFIRM_REQUEST <PR number> <head sha>` before
+   merging. A measurement at an earlier commit, as when the PR commits its results or was rebased,
+   counts for a head when no input its request declared differs between the two (`git diff
+   --name-only --no-renames <measured sha> <head sha>`), and the PR and the results it commits name
+   the measured SHA. The reviewer is given that comparison. With a changed input, none declared, or
+   a pattern that names no file there, re-run the measurement on the head. Escalate to the
    coordinator only for direction changes, reverts, or an intentional `--over-checkpoint` override.
 
 On a standard task, after a verdict that is not blocking you merge when the ship-pr loop ends,
