@@ -339,28 +339,27 @@ theory that rebasing will sort it out.
 ## Decision gate (before launch, batched, fatigue-aware)
 
 Scan the scoped issues for open design decisions: plan entries or issue bodies that say
-"decide X vs Y", plus the plan's design-questions section when present.
+"decide X vs Y" or "fix or document", plus the plan's design-questions section when present. A
+"fix or document" decision also says whether any warning is a detector (it claims the defect
+happened, so every miss is a finding) or an environment condition (it says only that the defect is
+possible here) (#1767).
 
 **Read each issue's comments before triaging its question**, as `gh issue view N --repo O/R
 --json number,title,body,comments` (the brief's read form, `templates/shared/task.md`). The plan's entry can be older than
 the issue, and a question the maintainer already decided there is no question: the decision is
 binding, the gate posts no tier-2 comment and asks no tier-3 question for it, and the brief names
-that comment, by URL, as binding (wave-20261110-ocannl posted a tier-2 "refuse" on
-ahrefs/ocannl#2087 over the maintainer's "Decision: define all three specs" and had to retract it,
-ludics#1046). The coordinator posts from the maintainer's account, so the author does not tell
-them apart; the comment's own text does. A maintainer decision is a comment that records a call
-the maintainer made: their own, stating it (`## Decision: <the call>`, or plain prose settling the
+that comment, by URL, as binding (ludics#1046). The coordinator posts from the maintainer's
+account, so the author does not tell them apart; the comment's own text does. A maintainer
+decision is a comment that records a call the maintainer made: their own, stating it (`## Decision: <the call>`, or plain prose settling the
 question), or one posted on their behalf that says so (`## Decision update (maintainer, via the
 wave coordinator)`, as a tier-3 answer is posted); a later one supersedes an earlier one on the
 same question. Not one: anything a wave posted on its own judgment - a tier-2 recommendation, an
 earlier wave's included, a retraction, a reconciled plan, a landing note, an evidence comment -
 which ends `(Posted by the wave coordinator ...)` or carries a wave or task in its heading. A
-comment you cannot place on either side moves the question to tier 3. So the footer is the
-script's, not your typing: post every issue comment of the wave's own (a tier-2 recommendation, an
+comment you cannot place on either side moves the question to tier 3. So post every issue comment of the wave's own (a tier-2 recommendation, an
 evidence or close-out comment) with `~/.claude/skills/ship-pr/scripts/pr-review.sh comment
 <owner/name#N> --body-file <path> --coordinator '<your model>'`, which appends `(Posted by the wave
-coordinator, <your model>)` and refuses a body that already carries a footer line (#1069). A tier-3
-answer posted for the maintainer is theirs by its `## Decision update (maintainer, ...)` heading.
+coordinator, <your model>)` and refuses a body that already carries a footer line (#1069).
 
 Then triage into three tiers - the point is to ask the user as little as possible while never
 burying a decision they own:
@@ -863,11 +862,13 @@ fixes for one red are a third red.
 An automated reviewer keeps finding members of any open-ended artifact (a scanner, a property
 table, a multi-step or recovery procedure), so the brief has it state its boundary on its first
 push, and a finding past it is rebutted or deferred. The policy is the brief's, applied by the
-worker itself, since your note lands only when a heartbeat is read (`templates/shared/landing.md`:
-from round 3 when round 1 had five or more findings, else from round 5; **silent vs loud**, a
-silent defect must-fix through round six and a loud one deferred to ONE follow-up issue; the
-review's own machinery the worker's to fix; from the seventh round with findings ship-pr's
-*When the loop ends*). What stays yours:
+worker itself, since your note lands only when a heartbeat is read (`templates/shared/landing.md`,
+*Convergence*: a **silent** defect is must-fix through round six, a **loud** one deferred). What
+stays yours:
+- **Decide a recurring invariant once.** A worker blocked twice on one ends its turn with
+  `NEEDS_DESIGN` and its class (`templates/shared/checkpoint.md`). Settle the class, not the
+  instance, in a scope decision, which later confirms quote
+  ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 10).
 - **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>` for
   EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl wave),
   not the tracker. It lists each open PR's review and peer-confirm rounds, CI, head age, a

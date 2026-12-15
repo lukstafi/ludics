@@ -129,8 +129,9 @@ THE DECISION, and the message the worker is resumed with (``<wave dir>/reviews/<
   at-open  merge       not blocking: answer the findings in the ship-pr loop, merge when it ends
            confirm     blocking: before merging, end the turn with ``CONFIRM_REQUEST <pr> <head>``
   confirm  cleared     ``MERGE CLEARED <pr> <sha>``
-           findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again; from
-                       confirm round ``STEER_ROUND`` on, a steer to enforce a recurring invariant more simply
+           findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again, or
+                       ``NEEDS_DESIGN <pr> <class>`` for an invariant an earlier verdict blocked on (#1767);
+                       from confirm round ``STEER_ROUND`` on, a steer to enforce it more simply
   either   unreadable  as ``confirm`` / ``findings``, saying no verdict line was read
 
 THE RECOVERY BOUNDARY. A re-run of the same call is the recovery. The record
@@ -1052,12 +1053,14 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
         return f"REVIEW_POSTED {call.pr} {call.sha}\n{said}\n\n{where}\n\n{body}\n"
     if verdict.blocks:
         steer = "" if call.confirm_round < STEER_ROUND else (
-            f" This was confirm round {call.confirm_round} on this PR: where a finding still blocking is one more failure of"
-            " an invariant earlier confirms also held, enforce it more simply instead of adding another case, or rebut on"
-            " the module's stated boundary; for a parser or scrubber, narrow what it accepts to what its producers emit"
-            " and refuse the rest.")
+            f" This was confirm round {call.confirm_round} on this PR: settle such a class by enforcing the invariant more"
+            " simply, never by another case, or rebut on the module's stated boundary; for a parser or scrubber, narrow"
+            " what it accepts to what its producers emit and refuse the rest.")
         return (f"MERGE NOT CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nBlocking findings remain. Fix or rebut each and"
-                f" reply on the PR, then {ask}.{steer}\n")
+                f" reply on the PR, then {ask}. But where one you cannot rebut breaks an invariant an earlier verdict"
+                " already blocked on, and no scope decision has settled it, do not fix that instance: end your turn with"
+                " the ways to settle the whole class, your recommendation, and the last line"
+                f" `NEEDS_DESIGN {call.pr} <the invariant's class>`.{steer}\n")
     return (f"MERGE CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nMerge this head as ship-pr says. A push after this"
             " message is a new head: ask again before merging it.\n")
 

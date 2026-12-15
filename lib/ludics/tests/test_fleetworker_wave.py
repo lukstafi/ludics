@@ -3169,6 +3169,8 @@ class Review(WaveDirCase):
                 self.assertIn(f"This is confirm round {n} of this PR", self.read(self.stem("confirm") + ".prompt.md"))
                 message = self.read(self.stem("confirm") + ".message.md")
                 self.assertTrue(message.startswith(f"MERGE NOT CLEARED 7 {self.base}\n"), message)
+                # ludics#1767: from the first blocking confirm, a recurring invariant goes to the coordinator.
+                self.assertIn("the last line `NEEDS_DESIGN 7 <the invariant's class>`", message)
                 if n < 3:
                     self.assertNotIn(steer, message)
                 else:
