@@ -456,9 +456,9 @@ def slots_report(cfg: Config) -> None:
     the same kind of warning. A box with a short-batch lane (slot.py's THE SHORT LANE, ``lane_slot``
     with no reservation outstanding) names the lane's slot, ``<box>=<slots>(lane=<slot>)`` or
     ``<box>=<slots>(gpu=<tokens>,lane=<slot>)``: only a ``--short`` batch takes that slot, so the box
-    runs one ordinary batch fewer than its count (#1780). A two-slot box's lane yields to an
-    outstanding slot reservation, which this line does not read (``fleet-worker.sh status <box>``
-    does). Never changes the preflight's verdict."""
+    runs one ordinary batch fewer than its count (#1780). The lane of a two-slot box, or of one with
+    two slots past its GPU tokens, yields to an outstanding slot reservation, which this line does not
+    read (``fleet-worker.sh status <box>`` does). Never changes the preflight's verdict."""
     from ludics.fleetworker.slot import lane_slot  # slot.py imports execution.py, which imports this module
 
     out = ""
@@ -475,7 +475,7 @@ def slots_report(cfg: Config) -> None:
             return
         # The GPU tokens only where they bind (ludics-lite#391): fewer than the slots. The lane
         # wherever the box has one.
-        lane = lane_slot(int(n), None)
+        lane = lane_slot(int(n), int(t), None)
         notes = ([f"gpu={t}"] if int(t) < int(n) else []) + ([f"lane={lane}"] if lane is not None else [])
         out += f" {b}={n}({','.join(notes)})" if notes else f" {b}={n}"
     env = cfg.env

@@ -43,7 +43,8 @@ cannot be read. A busy one names each recorded holder, its liveness, age and `--
 What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
-  OCANNL's cc, or a repository with no GPU work). A batch that forgot it only waits longer.
+  OCANNL's cc, or a repository without GPU work), which takes no GPU token: rog-nv-linux runs one
+  ordinary `--cpu` batch and one `--short` one at a time. A batch that forgot it only waits longer.
 - **`--short` or not.** A batch of minutes (a type check, one alias, a formatter, a merge build)
   declares `--short`: it may take the box's short-batch lane, which no full-suite leg takes, and
   is ended at 1800 s (`slot.py`'s THE SHORT LANE).

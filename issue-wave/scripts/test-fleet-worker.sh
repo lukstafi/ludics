@@ -6987,19 +6987,26 @@ else
   ko "the planned leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi
 fixture_done leg-wy3; fixture_done leg-y3
+# fill_box: hold testbox's four slots, one batch each, until $TMP/leg-full-go exists; their pids in $fill.
+# The first holds the GPU token, which no --cpu batch takes (#1750), the fourth the short-batch lane,
+# slot 3 of 4 (#1749).
+fill_box() {
+  local i kind
+  rm -f "$TMP"/leg-full-*
+  fill=()
+  for i in 1 2 3 4; do
+    kind=--cpu; [ "$i" = 1 ] && kind=--gpu; [ "$i" = 4 ] && kind="--cpu --short"
+    "${FWL[@]}" execution slot $kind --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+    fill+=($!)
+  done
+  for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
+  [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
+}
 # A window that opens while the leg queues for a slot on a full box: its gate, after the queue,
 # refuses it, naming the window, nothing run.
 jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"
 setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" execution run "$TMP/leg-y2.json"
-rm -f "$TMP"/leg-full-*
-fill=()
-for i in 1 2 3 4; do
-  lane=; [ "$i" = 4 ] && lane=--short  # the fourth fills the short-batch lane, slot 3 of 4 (#1749)
-  "${FWL[@]}" execution slot --cpu $lane --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
-  fill+=($!)
-done
-for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
-[ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
+fill_box
 n=$(marks)
 "${FWL[@]}" execution leg --request leg-y2 --rev "$lb" --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
 lww=$!
@@ -7014,15 +7021,7 @@ fixture_done leg-wy2; fixture_done leg-y2
 # THE GATE after the slot's own wait (ludics#1620): a record rebound while its leg queues for a slot is
 # refused there, nothing run, rather than running the commit the registry no longer holds it to.
 lreq leg-rb testbox correctness "$la"
-rm -f "$TMP"/leg-full-*
-fill=()
-for i in 1 2 3 4; do
-  lane=; [ "$i" = 4 ] && lane=--short  # the fourth fills the short-batch lane, slot 3 of 4 (#1749)
-  "${FWL[@]}" execution slot --cpu $lane --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
-  fill+=($!)
-done
-for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
-[ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
+fill_box
 n=$(marks)
 leg --request leg-rb --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-rb.out" 2>&1 &
 lrb=$!
@@ -7725,6 +7724,27 @@ if held "$TMP/slot-g1.log" "slot 1 of 3, GPU token 1 of 1 held"; then
   kill -9 "$c1" 2>/dev/null; wait "$c1" 2>/dev/null
 fi
 kill -9 "$g1" 2>/dev/null; wait "$g1" 2>/dev/null
+# A --cpu batch never takes a token, however it is launched (ludics#1750): in rog-nv-linux's shape,
+# with the one ordinary slot past the tokens held and both tokens free, it waits, and is refused.
+FWR=(env FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=4" FLEET_BOX_GPU_TOKENS="testbox=2" "$FW")
+"${FWR[@]}" execution slot --cpu -- sleep 60 > "$TMP/slot-r1.log" 2>&1 &
+r1=$!
+if held "$TMP/slot-r1.log" "slot 4 of 4 held"; then
+  cpu_refusal="EXECUTION SLOT REFUSED testbox: all 1 run-time correctness slots an ordinary --cpu batch may take (4 of 4) busy after 0s; slot 3 of 4 is the short-batch lane, which only a batch declaring --short (bounded 1800s) takes; slots 1-2 are GPU tokens, which no --cpu batch takes"
+  expect "a --cpu batch is refused beside two free tokens, not given one" 1 "$cpu_refusal" -- \
+    "${FWR[@]}" execution slot --wait 0 --cpu -- echo token-taken
+  expect "...and so is one with --own-checkout" 1 "$cpu_refusal" -- \
+    "${FWR[@]}" execution slot --wait 0 --cpu --own-checkout "$TMP" -- echo token-taken
+  rdir=$("${FWR[@]}" execution slot --bg "$TMP/slot-r-runs" --wait 0 --cpu -- echo token-taken)
+  expect "...and one detached under --bg, in its log" 0 "^rc=1" -- bash "$HERE/bg-run.sh" wait "$rdir" --within 30
+  grep -Fq "$cpu_refusal" "$rdir/log" && ! grep -q "^token-taken$" "$rdir/log" && ok "...with the same refusal, the command never run" \
+    || ko "the --bg --cpu batch: $(cat "$rdir/log")"
+  expect "...while a short --cpu batch takes the lane, no token" 0 "slot 3 of 4, the short-batch lane, held for: echo cpu-short" -- \
+    "${FWR[@]}" execution slot --wait 0 --cpu --short -- echo cpu-short
+  expect "...and a GPU batch takes a token" 0 "slot 1 of 4, GPU token 1 of 2 held for: echo gpu-beside" -- \
+    "${FWR[@]}" execution slot --wait 0 -- echo gpu-beside
+fi
+kill -9 "$r1" 2>/dev/null; wait "$r1" 2>/dev/null
 # Safe across the switch: a batch started by the version before the tokens took the first free of
 # the box's slots, which is a token slot now, so it is counted without knowing it. Here the old
 # script's shape is a one-slot spec on the same directory.

@@ -292,8 +292,11 @@ stderr, and only an exit 0 whose last nonblank stdout line is ``cpu`` makes both
 (``slot plan <path> ...: cpu``). ``gpu``, another line, a nonzero exit or a path that is no
 executable file leave the slot as given, the fail-closed default, said (a WARNING for anything but
 ``gpu``). A plan that moved HEAD or left the worktree not clean refuses the leg, since the runs would
-not be at the commit. The plan is the project's: what it reads (OCANNL's runner has ``plan``, which
-names the slot its ``run`` would take) is outside this verb. The boundary: it decides the leg's
+not be at the commit. The plan asks as an ordinary ``--cpu`` batch, so on a box whose GPU tokens bind it
+takes no token (slot.py, THE GPU TOKENS; ludics#1750): it waits for a CPU slot though a token is free, and
+a plan refused its slot refuses the leg. A leg declared ``--gpu`` asks no plan and waits for a token
+alone. The plan is the project's: what it reads (OCANNL's runner has ``plan``, which names the slot its
+``run`` would take) is outside this verb. The boundary: it decides the leg's
 slot kind only; the backend pin is judged before it on the leg's own flags, so a leg the plan makes
 ``--cpu`` was still asked for its pin. A wrong ``cpu`` cannot put a GPU batch past the tokens: a
 runner that takes its own slot inside the leg's is refused a GPU batch in a ``--cpu`` slot that is no

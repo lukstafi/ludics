@@ -710,24 +710,33 @@ class BoxWindow(Anchor):
         loop = {"request_id": "w-cc-slot-local-1", "state": "launching", "slot_reservation": True,
                 "request": {"execution_host": "local", "kind": "correctness", "standing": True}}
         free = "STATUS local: no measurement holds local, and no window is pending there\n"
-        for slots, records, lane in (
-                ("local=3", [], "short-batch lane slot 2 of 3 (only a batch declaring --short, bounded 1800s, takes it)"),
-                ("local=4", [loop], "short-batch lane slot 3 of 4 (only a batch declaring --short, bounded 1800s, takes it)"),
-                ("local=2", [], "short-batch lane slot 2 of 2 (only a batch declaring --short, bounded 1800s, takes it)"),
-                ("local=2", [loop], "no short-batch lane (2 slots, one reserved for the integration loop by"
-                                    " w-cc-slot-local-1)"),
-                ("local=1", [loop], "no short-batch lane (1 slot)")):
-            with self.subTest(slots=slots, records=len(records)):
-                self.cfg = load_config(SCRIPT, self.env | {"FLEET_BOX_CORRECTNESS_SLOTS": slots}, host="testbox")
+        for slots, tokens, records, lane in (
+                ("local=3", "", [], "short-batch lane slot 2 of 3 (only a batch declaring --short, bounded 1800s, takes it)"),
+                ("local=4", "", [loop], "short-batch lane slot 3 of 4 (only a batch declaring --short, bounded 1800s, takes it)"),
+                ("local=2", "", [], "short-batch lane slot 2 of 2 (only a batch declaring --short, bounded 1800s, takes it)"),
+                ("local=2", "", [loop], "no short-batch lane (2 slots, one reserved for the integration loop by"
+                                        " w-cc-slot-local-1)"),
+                # Where GPU tokens bind, the lane never takes an ordinary --cpu batch's only slot (#1750).
+                ("local=4", "local=2", [], "short-batch lane slot 3 of 4 (only a batch declaring --short, bounded"
+                                           " 1800s, takes it)"),
+                ("local=4", "local=2", [loop], "no short-batch lane (4 slots, 2 of them GPU tokens, one reserved for"
+                                               " the integration loop by w-cc-slot-local-1)"),
+                ("local=1", "", [loop], "no short-batch lane (1 slot)")):
+            with self.subTest(slots=slots, tokens=tokens, records=len(records)):
+                self.cfg = load_config(SCRIPT, self.env | {"FLEET_BOX_CORRECTNESS_SLOTS": slots,
+                                                           "FLEET_BOX_GPU_TOKENS": tokens}, host="testbox")
                 with mock.patch.object(status, "listing", return_value=Done(0, json.dumps(records))), \
                         mock.patch.object(status, "pending_windows", return_value=Done(0, "[]")):
                     self.assertEqual(self.box(lane=f"STATUS local: {lane}\n"), (0, free))
-        self.cfg = load_config(SCRIPT, self.env | {"FLEET_BOX_CORRECTNESS_SLOTS": "local=2"}, host="testbox")
-        with mock.patch.object(status, "listing", return_value=Done(1, "")), \
-                mock.patch.object(status, "pending_windows", return_value=Done(0, "[]")):
-            rc, _ = self.box(lane="STATUS local: the short-batch lane is unknown: a slot reservation would take it, and"
-                                  " the registry was not read\n")
-        self.assertEqual(rc, 1)
+        for slots, tokens in (("local=2", ""), ("local=4", "local=2")):
+            self.cfg = load_config(SCRIPT, self.env | {"FLEET_BOX_CORRECTNESS_SLOTS": slots,
+                                                       "FLEET_BOX_GPU_TOKENS": tokens}, host="testbox")
+            with self.subTest(slots=slots, tokens=tokens), \
+                    mock.patch.object(status, "listing", return_value=Done(1, "")), \
+                    mock.patch.object(status, "pending_windows", return_value=Done(0, "[]")):
+                rc, _ = self.box(lane="STATUS local: the short-batch lane is unknown: a slot reservation would take it,"
+                                      " and the registry was not read\n")
+                self.assertEqual(rc, 1)
 
     def registry(self, action: str, payload: object) -> int:
         from ludics.tests.test_fleetworker_registry import registry_call
