@@ -352,21 +352,21 @@ The hook is responsible for leaving the worktree unchanged and deciding which ru
 
 THE RECEIPT POINTER (#1313, #1411). With an ``owed-record`` configured, the main runner also gets
 ``FLEET_LEG_RECEIPT_LINK``, a vacant path beside the run file in this invocation's private directory.
-To select its receipt it creates a symlink at that path to the receipt directory's absolute path. After the publication
-checks above, the leg inspects the pointer with ``scripts/py`` (``lstat``, ``readlink``, ``stat``),
-accepting only a symlink to an existing absolute directory and passing its exact target to the hook
-as ``FLEET_LEG_RECEIPT_DIR``. Only a genuinely absent pointer (``ENOENT`` from ``lstat`` inside a
-searchable invocation directory) calls the hook with that variable unset. Any other failure —
-missing or unsearchable pointer directory, ``lstat`` lookup error (such as ``EIO``), non-symlink
-entry, unreadable symlink (``readlink`` failure), malformed non-absolute target, missing or
-inaccessible target (dangling symlink), non-directory target (including ``ENOTDIR`` through
+To select its receipt it creates a symlink at that path to the receipt directory's absolute path.
+After the publication checks above, the leg inspects the pointer with ``scripts/py`` (``lstat``,
+``readlink``, ``stat``), accepting only a symlink to an existing absolute directory and passing its
+exact target to the hook as ``FLEET_LEG_RECEIPT_DIR``. Only a genuinely absent pointer (``ENOENT``
+from ``lstat`` inside a searchable invocation directory) calls the hook with that variable unset. Any
+other failure — missing or unsearchable pointer directory, ``lstat`` lookup error (such as ``EIO``),
+non-symlink entry, unreadable symlink (``readlink`` failure), malformed non-absolute target, missing
+or inaccessible target (dangling symlink), non-directory target (including ``ENOTDIR`` through
 symlinks), or helper failure — warns distinctly and skips publication rather than invoking the hook
-with ``FLEET_LEG_RECEIPT_DIR`` unset. The leg clears both inherited receipt variables. It reads
-only this pointer, with no search or receipt-content checks. The hook still checks the receipt's
-binding to the invocation and its eligibility. Leg cleanup unlinks the pointer and record,
-including after a failed or stopped run, and removes their directory. Cleanup can remove an empty
-directory at the pointer path. It warns if unexpected contents prevent removal and keeps the
-runner's receipt directory.
+with ``FLEET_LEG_RECEIPT_DIR`` unset. The leg clears both inherited receipt variables. It reads only
+this pointer, with no search or receipt-content checks. The hook still checks the receipt's binding
+to the invocation and its eligibility. Leg cleanup unlinks the pointer and record, including after a
+failed or stopped run, and removes their directory. Cleanup can remove an empty directory at the
+pointer path. It warns if unexpected contents prevent removal and keeps the runner's receipt
+directory.
 
 THE FAILING LINES (ludics#1040). A failed leg's log carried the runner's verdict and the names of
 the goldens that differ, but not the claims that failed, so each failed GPU leg cost its worker an

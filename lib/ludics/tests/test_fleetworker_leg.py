@@ -987,7 +987,7 @@ class RunReportRecord(unittest.TestCase):
     the control's runner and report, and a fail-lines command, get it unset."""
 
     def test_only_the_main_run_and_its_report_get_the_run_file(self) -> None:
-        show = 'printf "%s %s [%s]\\n" "$0" "$(cat state)" "${FLEET_LEG_RUN_RECORD-unset}"'
+        show = 'printf "%s %s [%s]\\n" "${0##*/}" "$(cat state)" "${FLEET_LEG_RUN_RECORD-unset}"'
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             wt, fw = root / "wt", root / "fw"
@@ -1016,8 +1016,8 @@ class RunReportRecord(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("control=1\nrevert=ok\n", results.read_text())
             self.assertEqual([x for x in done.stderr.splitlines() if x.endswith("]")], [
-                "./run whole [/the/run file]", "./report whole [/the/run file]",
-                "./run broken [unset]", "./report broken [unset]", "fail-lines broken [unset]"])
+                "run whole [/the/run file]", "report whole [/the/run file]",
+                "run broken [unset]", "report broken [unset]", "fail-lines broken [unset]"])
 
 
 class OwedReceipt(unittest.TestCase):
