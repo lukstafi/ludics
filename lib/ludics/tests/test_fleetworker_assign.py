@@ -1092,10 +1092,8 @@ sys.exit(rc)
                       " rog: ", err)
         # One entry per box: the same rule passes, and an unreadable map refuses.
         one = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog-nv-linux tuf"})
-        with mock.patch.object(execution, "endpoint_map", return_value="rog rog-nv-linux rog-nv-wsl\n"):
-            self.assertEqual(real_roster_split(one), "")
-        with mock.patch.object(execution, "endpoint_map", return_value=None):
-            self.assertIn("cannot be read", real_roster_split(one))
+        self.assertEqual(real_roster_split(one, "rog rog-nv-linux rog-nv-wsl\n"), "")
+        self.assertIn("cannot be read", real_roster_split(one, None))
 
     def test_wake_reads_the_lease_first_as_the_driver_does(self) -> None:
         """ludics#1664: the anchor gate's distinct lost-lease status (every lease read, none this session's)
@@ -1176,7 +1174,7 @@ sys.exit(rc)
             (_, box, script, args), kwargs = ran.call_args
             self.assertEqual((box, args, kwargs), ("mac-studio", ["tuf-amd-linux", "mac-studio"], {"stdout_to_stderr": True}))
             self.assertTrue(script.endswith(assign.WAKE_FAR))
-            self.assertEqual(assign.wake_plan(cfg, "tuf-amd-linux"), ("", "mac-studio", script), "the driver's plan")
+            self.assertEqual(assign.wake_plan(cfg, "tuf-amd-linux", rows), ("", "mac-studio", script), "the driver's plan")
             ran.reset_mock()
             refused, why = assign.wake(cfg, "all")
             self.assertEqual((refused, ran.call_count), (None, 0))

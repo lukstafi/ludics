@@ -947,13 +947,12 @@ PLAIN_BOX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 WAKE_NEEDS_A_PERSON = 3  # wake-lab.sh --wait's exit when only boxes with no waking NIC are left down
 
 
-def wake_refusal(cfg: Config, box: str) -> str:
-    """Why THE WAKE ROUTINE must not wake ``box``, or "": it must be one word of exactly one row of this
-    checkout's endpoint map (``wake-lab.sh endpoint-map``) -- never ``all``, an option, or a name
+def wake_refusal(box: str, rows: str | None) -> str:
+    """Why THE WAKE ROUTINE must not wake ``box``, or "": it must be one word of exactly one row of ``rows``, this
+    checkout's endpoint map as its caller read it (``execution.endpoint_map``) -- never ``all``, an option, or a name
     wake-lab would read as anything but that one box."""
     if not PLAIN_BOX.fullmatch(box) or box == "all":
         return f"{box!r} is no plain box name wake-lab takes as one box"
-    rows = execution.endpoint_map(cfg)
     if rows is None:
         return "this checkout's endpoint map cannot be read"
     found = [row for row in rows.splitlines() if box in row.split()]
@@ -974,10 +973,10 @@ def wake_argv(cfg: Config, box: str, script: str, anchor: str) -> list[str]:
     return ["/bin/sh", "-c", 'f=$1; shift; exec "$@" < "$f"', "sh", script, *far_argv(cfg, cfg.lab_host, [box, anchor])]
 
 
-def wake_plan(cfg: Config, box: str) -> tuple[str, str, str]:
+def wake_plan(cfg: Config, box: str, rows: str | None) -> tuple[str, str, str]:
     """THE WAKE ROUTINE's checks before anything is sent: ``(refusal, anchor, far script)``, the refusal
     "" and the other two set when ``box`` may be woken, else the refusal alone."""
-    refused = wake_refusal(cfg, box)
+    refused = wake_refusal(box, rows)
     if refused:
         return refused, "", ""
     try:
@@ -990,7 +989,7 @@ def wake(cfg: Config, box: str) -> tuple[int | None, str]:
     """THE WAKE ON THE HAND PATH (the header): THE WAKE ROUTINE in the foreground, its stdout on our stderr
     (stdout is the message alone): ``(its exit, "")``, or ``(None, why)`` when it refused the box and
     sent nothing."""
-    refused, anchor, script = wake_plan(cfg, box)
+    refused, anchor, script = wake_plan(cfg, box, execution.endpoint_map(cfg))
     if refused:
         return None, refused
     try:
@@ -1014,11 +1013,10 @@ def lease_held(cfg: Config) -> int:
         return exc.rc
 
 
-def roster_split(cfg: Config) -> str:
+def roster_split(cfg: Config, rows: str | None) -> str:
     """Why no wake may be sent in this call, or "": FLEET_BOXES names two aliases of one physical box (the
     registry's one-entry-per-box rule, ``check_one_entry_per_box``, asked here before the first wake, since a
-    listing passes such a roster), or the endpoint map that rule reads cannot be read."""
-    rows = execution.endpoint_map(cfg)
+    listing passes such a roster), or the endpoint map that rule reads (``rows``) cannot be read."""
     if rows is None:
         return "this checkout's endpoint map cannot be read"
     try:
@@ -1323,7 +1321,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
     refreshed = False  # THE PLACEMENT: a wake re-read the listing, so this call places nothing
     unready: dict[str, str] = {}
     if parsed.wake and status.asleep:
-        split = roster_split(cfg)
+        split = roster_split(cfg, execution.endpoint_map(cfg))
         for box in status.asleep:
             if split:
                 woke[box] = f"it is not woken ({split}):"

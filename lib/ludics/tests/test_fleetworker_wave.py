@@ -6314,13 +6314,11 @@ class Drive(DriveCase):
 
     def test_a_wake_target_must_be_one_box_of_the_endpoint_map(self) -> None:
         rows = "rog rog-nv-linux rog-nv-win\ntuf tuf-amd-linux\nall x\ntwice a\nagain a\n"
-        with mock.patch("ludics.fleetworker.execution.endpoint_map", return_value=rows):
-            self.assertEqual(assign.wake_refusal(self.cfg, "rog-nv-linux"), "")
-            for box in ("all", "-oProxyCommand=x", "a", "nowhere", "a b"):
-                with self.subTest(box=box):
-                    self.assertNotEqual(assign.wake_refusal(self.cfg, box), "")
-        with mock.patch("ludics.fleetworker.execution.endpoint_map", return_value=None):
-            self.assertIn("cannot be read", assign.wake_refusal(self.cfg, "rog-nv-linux"))
+        self.assertEqual(assign.wake_refusal("rog-nv-linux", rows), "")
+        for box in ("all", "-oProxyCommand=x", "a", "nowhere", "a b"):
+            with self.subTest(box=box):
+                self.assertNotEqual(assign.wake_refusal(box, rows), "")
+        self.assertIn("cannot be read", assign.wake_refusal("rog-nv-linux", None))
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
         self.rc["execution assign"], self.assign_status = 1, {"asleep": ["all"]}
         with self.world():
@@ -6465,8 +6463,7 @@ class Drive(DriveCase):
 
     def test_the_wake_history_knows_a_box_by_any_of_its_names(self) -> None:
         """THE WAKE HISTORY (ludics#1743): a driver restarted in the turn under a roster naming the box otherwise neither
-        wakes it again nor, its wake failed, places on it; a wake that succeeded leaves it usable. A map that does
-        not read tells no box from the woken one."""
+        wakes it again nor, its wake failed, places on it; a wake that succeeded leaves it usable."""
         rosters = [load_config(SCRIPT, {**dict(self.cfg.env), "FLEET_BOXES": f"minix-amd-linux {rog}"})
                    for rog in ("rog-nv-linux", "rog-nv-wsl")]
         for rc, skipped in ((1, ["rog-nv-wsl"]), (0, [])):
@@ -6481,10 +6478,44 @@ class Drive(DriveCase):
                 self.owed_alternates("rog-nv-wsl")
                 self.assertIn("(try 1 of 6); eligible but asleep: rog-nv-wsl", self.once()[1])
                 self.assertEqual((self.skips(), self.spawned_wakes(self.calls)), (skipped, []))
-                self.clock += wavedrive.RETRY
-                with mock.patch("ludics.fleetworker.execution.endpoint_map", return_value=None):
-                    self.once()
-                self.assertEqual((self.skips(), self.spawned_wakes(self.calls)), (["minix-amd-linux", "rog-nv-wsl"], []))
+
+    def test_a_wake_on_record_and_no_endpoint_map_places_and_wakes_nothing(self) -> None:
+        """THE WAKE HISTORY (ludics#1743): an absent map (""), a refused one (None) or a malformed one is no answer, and
+        names are never compared in its place, even where a later read in the same tick would answer: the ordinary
+        retry goes on. Both for alternates and for a box the turn waits on."""
+        real = execution.endpoint_map
+        rosters = [load_config(SCRIPT, {**dict(self.cfg.env), "FLEET_BOXES": f"minix-amd-linux {rog}"})
+                   for rog in ("rog-nv-linux", "rog-nv-wsl")]
+        for answer in ("", None, "one a\ntwo a\n"):
+            for alternates in (True, False):
+                with self.subTest(answer=answer, alternates=alternates), self.world():
+                    self.resumes += 1
+                    self.cfg = rosters[0]
+                    self.owed_alternates("rog-nv-linux")
+                    self.assertIn("request waking: rog-nv-linux", self.once()[1])
+                    self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, "rc=1\n"
+                    self.assertIn("request retry: ", self.once()[1])
+                    self.cfg = rosters[1]
+                    self.assign_status = {"asleep": ["rog-nv-wsl"], **({"alternates": True} if alternates else {})}
+                    told = len(self.attention())
+                    reads = [answer]
+
+                    def transient(cfg: Config, reads: list[str | None] = reads) -> str | None:
+                        return reads.pop(0) if reads else real(cfg)
+
+                    with mock.patch.object(execution, "endpoint_map", side_effect=transient) as read:
+                        out = self.once()[1]
+                    self.assertIn("(try 1 of 6); no endpoint map to tell this turn's woken boxes by: no alternate asked"
+                                  " and nothing woken; asleep: rog-nv-wsl", out)
+                    self.assertEqual((self.skips(), self.spawned_wakes(self.calls)), (["minix-amd-linux", "rog-nv-wsl"], []))
+                    self.assertEqual((read.call_count, len(self.attention())), (1, told), "one read serves the tick")
+                    # The next tick reads the map again, and knows rog by its other name.
+                    self.clock += wavedrive.RETRY
+                    with mock.patch.object(execution, "endpoint_map", side_effect=real) as read:
+                        out = self.once()[1]
+                    self.assertIn("(try 2 of 6); eligible but asleep: rog-nv-wsl" if alternates else
+                                  "rog-nv-wsl still does not answer ssh after its wake this turn", out)
+                    self.assertEqual((self.skips(), self.spawned_wakes(self.calls), read.call_count), (["rog-nv-wsl"], [], 1))
 
     def test_no_box_is_woken_under_a_roster_that_names_one_box_twice(self) -> None:
         """One physical box is woken once, whichever name it goes by: the endpoint map's rows say which names are one."""
