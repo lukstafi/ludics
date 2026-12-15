@@ -121,6 +121,21 @@ class Mention(unittest.TestCase):
         reply.mention_refusal("reply", "the codex review nudge")
 
 
+class OptionShapedBody(unittest.TestCase):
+    def test_one_option_shaped_word_is_the_usage(self) -> None:
+        for body in ("-h", "--help", "-help", "--body-fil", "--dry-run=1", "--", "-"):
+            with self.subTest(body=body):
+                rc, _, errs = invoke(lambda b=body: (reply.option_refusal("verb <pr>", b), 0)[1])
+                self.assertEqual(rc, 2)
+                self.assertIn(f"usage: verb <pr> — got {body} where the body goes", errs)
+
+    def test_a_body_that_begins_with_a_dash_passes(self) -> None:
+        for body in ("- item", "-h is documented", "--help\n", "--flag=two words", "-1", "---", "-0.5%",
+                     "Fixed--help", " --help"):
+            with self.subTest(body=body):
+                reply.option_refusal("verb <pr>", body)
+
+
 class SpaceTable(unittest.TestCase):
     """The class a native Windows interpreter falls back to, read off the environment as Cygwin
     reads it (the C library's own class is what the reply suite pins, against this bash)."""

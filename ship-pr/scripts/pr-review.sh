@@ -354,7 +354,8 @@
 #                                          # several: the body goes to the first thread and each
 #                                          # duplicate gets a one-line pointer to that reply, from
 #                                          # this one invocation. A body mentioning '@codex' is
-#                                          # refused unless --allow-mention (see prreview/reply.py)
+#                                          # refused unless --allow-mention (see prreview/reply.py),
+#                                          # and one option-shaped word (--help) gets the usage
 #   pr-review.sh reply <pr> <comment-id>[+...] --body-file <path> [--allow-mention]
 #                                          # the body read from a file instead: exactly one of
 #                                          # the two; the file's text is posted verbatim and
@@ -370,7 +371,8 @@
 #                                          # a plain PR comment, for what has no thread to reply in:
 #                                          # a review SUMMARY's findings, or a '@codex review' nudge
 #                                          # (the one body that may mention '@codex' without the
-#                                          # flag; see prreview/reply.py). --body-file as `reply`'s
+#                                          # flag; see prreview/reply.py). --body-file and an
+#                                          # option-shaped body as `reply`'s
 #   pr-review.sh comment <owner/name#issue> --body-file <path> --coordinator <model>
 #                                          # a wave coordinator's issue (or PR) comment: ends with
 #                                          # "(Posted by the wave coordinator, <model>)" in place of

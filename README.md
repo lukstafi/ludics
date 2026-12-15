@@ -1464,7 +1464,8 @@ something a test may risk against the live API. One invocation answers a whole f
 composed body to the anchor thread, a one-line pointer to that reply into each duplicate — and
 `resolve` closes every thread the same token names, an already-resolved one costing no write. A
 token that is not a comment id or several joined by single `+` is refused before anything is
-posted, and so is an unquoted body (the arity, not `${3:?}`, which would post its first word). A
+posted, and so is an unquoted body (the arity, not `${3:?}`, which would post its first word), and
+so is a body that is one option-shaped word (`--help`, #1739), from `reply` and `comment` alike. A
 failure MID-batch never says "nothing was posted" once the anchor has landed: it names what landed
 and which ids to retry with, with the same failure at the anchor as the control, and the write
 exits stay apart inside a batch — a 4xx rejected (1), anything else ambiguous (3). The suite also

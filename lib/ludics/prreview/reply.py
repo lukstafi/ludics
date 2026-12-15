@@ -31,6 +31,8 @@ and in ship-pr/scripts/test-pr-review-reply.sh, which pins every one of them.
   multi-paragraph answer is awkward to quote as one argument (wave-20261020: a ``--body-file`` the
   command did not take was refused while the thread's ``resolve`` went through). See
   ``read_body_file`` for what the file is held to.
+- A body ARGUMENT that is one option-shaped word (``--help``, a mistyped flag) is refused with the
+  usage before any request (#1739); see ``option_refusal``.
 
 Stdout: each reply's html_url, one per line, in the order they were posted. Exit: 0 every reply
 posted; 1 the API rejected one (a 4xx); 2 usage; 3 a gateway refusal on every attempt, or an
@@ -60,9 +62,15 @@ from ludics.prreview.core import (
 # wrote it. It follows the body after one blank line.
 MARKER = "\n\n_🤖 Addressed by an automated coding agent_"
 
+USAGE = (
+    "reply <pr> <comment-id>[+<comment-id>...]"
+    " <body>|--body-file <path>|--anchor <comment-id> [--allow-mention]"
+)
+
 _TOKEN = re.compile(r"[0-9]+(?:\+[0-9]+)*")
 _ID = re.compile(r"[0-9]+")
 _MENTION = re.compile(r"@[Cc][Oo][Dd][Ee][Xx]")
+_OPTION_WORD = re.compile(r"--?(?:[A-Za-z]\S*)?")
 
 
 def blank(body: str) -> bool:
@@ -122,6 +130,25 @@ def mention_refusal(command: str, body: str) -> None:
         'without the at-sign ("the codex review nudge"), or pass --allow-mention if the mention is',
         f"meant; {nudge}. Nothing was posted.",
     )
+
+
+def option_refusal(usage: str, body: str) -> None:
+    """A body argument that is an option the command does not take (#1739: ``comment <pr> --help``,
+    typed to read the usage, published "--help" on the PR). Refused with ``usage`` (exit 2), before
+    any request.
+
+    Boundary: the WHOLE argument is one word -- no whitespace in it -- that is ``-`` or ``--``
+    alone, or one or two dashes and then an ASCII letter (``-h``, ``--help``, ``--dry-run=1``).
+    Everything else passes: a body with whitespace anywhere (a ``- item`` list, ``--help prints the
+    usage now``), and a dash before anything but a letter (``-1``, ``---``). Not read: whether any
+    command has such an option, or the text of a ``--body-file``, which is how a body that really is
+    one such word is posted."""
+    if _OPTION_WORD.fullmatch(body):
+        die(
+            f"usage: {usage} — got {shell_quote(body)} where the body goes, and it reads as an",
+            "option this command does not take. Nothing was posted; a body that really is that one",
+            "word goes through --body-file <path>.",
+        )
 
 
 def body_file_arg(command: str, args: list[str], i: int, seen: str | None) -> tuple[str, int] | None:
@@ -315,14 +342,14 @@ def run(session: GhSession, args: list[str]) -> int:
     else:
         if len(rest) != 3:
             die(
-                "usage: reply <pr> <comment-id>[+<comment-id>...] <body>|--body-file <path>"
-                f" [--allow-mention] — got {len(rest)} argument(s).",
+                f"usage: {USAGE} — got {len(rest)} argument(s).",
                 "The body is ONE argument: quote it, including a multi-line one, or write it to a",
                 "file and pass --body-file <path>.",
             )
         body = rest[2]
         if blank(body):
             die("reply: the body is empty; there is nothing to post")
+        option_refusal(USAGE, body)
         if not allow_mention:
             mention_refusal("reply", body)
     pr_ref, token = rest[0], rest[1]
