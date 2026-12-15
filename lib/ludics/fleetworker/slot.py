@@ -387,7 +387,7 @@ from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, re
 from ludics.fleetworker.execution import BATCH_SLOT_WAIT, field, jq_text, listing, open_hold, records_of, registry_source, same_checkout
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import holder_facts, one_line
+from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line
 from ludics.fleetworker.transport import substitution
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
@@ -1762,6 +1762,13 @@ def still_needs(record: dict[str, Any]) -> int | None:
     return budget if unopened(record) and type(budget) is int else left
 
 
+def wait_out(record: dict[str, Any]) -> int:
+    """The explicit ``--wait-window=<seconds>`` THE LONG WAIT's line names, which no opening moves: the time
+    left, or, while the hold has not opened, the registry's launch allowance and the whole budget from now."""
+    needs = still_needs(record) or 0
+    return WINDOW_START_WAIT + needs if unopened(record) else needs
+
+
 def window_poll(cfg: Config) -> float:
     """``FLEET_SLOT_WINDOW_POLL``: the seconds between a window wait's reads (15)."""
     try:
@@ -1955,9 +1962,18 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     def refresh_bounds(holding: list[dict[str, Any]]) -> bool:
         """The cutoff moved by each original window whose hold opened, or whose budget was raised before
         it did (THE WINDOW WAIT, the header); whether any moved."""
-        # A record whose time left does not read moves nothing: no fresh hour for an unreadable bound.
-        changed = [r for r in holding if (identity := jq_text(r.get("request_id"))) in pending and deadline_left(r) is not None
-                   and (r.get("hold_opened_at") is not None or r.get("deadline") != pending[identity])]
+        def moved(record: dict[str, Any]) -> bool:
+            identity = jq_text(record.get("request_id"))
+            # A record whose time left does not read moves nothing: no fresh hour for an unreadable bound.
+            if identity not in pending or deadline_left(record) is None:
+                return False
+            if record.get("hold_opened_at") is not None:
+                return True
+            # Larger only: a read older than the last one judged (``records``, after a late read) is no raise.
+            budget, seen = record.get("deadline"), pending[identity]
+            return type(budget) is int and (seen is None or budget > seen)
+
+        changed = [r for r in holding if moved(r)]
         if not changed:
             return False
         nonlocal deadline, shown, said
@@ -1993,7 +2009,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             if long:
                 held = aged(long, time.monotonic() - read_at)
                 ids = ", ".join(jq_text(r.get("request_id")) for r in long)
-                most = max(deadline_left(r) or 0 for r in held)
+                most = max(map(wait_out, held))
                 cli.say(f"{voice.prefix} REFUSED {box}: LONG WINDOW: measurement {ids} needs longer than this batch's --wait"
                         f" {patience}, so it is not waited for; {voice.refused}: run the batch on another box (a standing leg,"
                         f" or an EXECUTION_REQUEST), or wait here all the same with --wait-window={most}{facts_of(held)}")

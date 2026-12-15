@@ -1372,6 +1372,16 @@ class WindowDeadline(unittest.TestCase):
         # One that never names any keeps its one hour, the final check included.
         self.assertEqual(self.paced([measurement("win")], lambda _now: [measurement("win")])[:2], (1, 3600))
 
+    def test_a_late_raise_already_spent_renews_nothing(self) -> None:
+        """Local review: the read held from before such a late raise read as another one, and the wait began again."""
+        def read(now: float) -> list[dict[str, Any]]:
+            if now == 3645:  # the last poll's answer: raised, and the raise itself past due by then
+                self.clock[0] = 3700.0
+                return [self.pending(0, 90)]
+            return [self.pending(3660 - now, 60)] if now < 3660 else []  # free afterwards: never admitted
+
+        self.assertEqual(self.paced([self.pending(3660, 60)], read)[:2], (1, 3700))
+
     def test_a_raise_moves_its_own_window_alone(self) -> None:
         def read(now: float) -> list[dict[str, Any]]:
             # "b" is an original with no pending update; "c" was not there at the start.
@@ -1394,6 +1404,11 @@ class WindowDeadline(unittest.TestCase):
         self.assertRegex(out, r"\AEXECUTION SLOT REFUSED testbox: LONG WINDOW: measurement win needs longer than this batch's"
                               r" --wait 1800, so it is not waited for; no slot taken: run the batch on another box .*"
                               r" --wait-window=17000; measurement window win of wave wv, task w, due by \S+ \(in 284 min\)\n\Z")
+
+    def test_the_bound_the_refusal_names_covers_a_hold_that_has_not_opened(self) -> None:
+        # Local review: 5000 s into its drain, 5800 s are listed, and the hold's whole 7200 s still lie ahead.
+        out = self.paced([self.pending(5800, 7200)], lambda _now: [], patience=1800)[2]
+        self.assertIn("--wait-window=10800;", out)
 
     def test_what_is_waited_out_all_the_same(self) -> None:
         legacy = {**measurement("win", due_in=1800), "deadline": 18000}  # no hold_opened_at: its time left is all it says
