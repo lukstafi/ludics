@@ -8728,12 +8728,38 @@ section "fixture copy" && {
 # which edits void every section's green. Before "wave kit", which installs template parts and
 # removes them. Boundary: the dispatcher copy's package (hidden files and bytecode aside) and its
 # templates; the single scripts beside them are named one by one in the setup.
-package_files() { (cd "$1" && find . -type f ! -path '*/.*' ! -path '*/__pycache__/*' ! -path "$2" ! -path "$3" | LC_ALL=C sort); }
-drift=$(diff <(package_files "$HERE/../../lib/ludics" './tests/*' ./README.md) <(package_files "$TMP/dispatcher/lib/ludics" "" ""))
-[ -z "$drift" ] && [ -f "$TMP/dispatcher/lib/ludics/fleetworker/__main__.py" ] &&
-  ok "the fixture's package is the checkout's, less its unit tests and README" || ko "the fixture's package differs: $drift"
-[ ! -e "$TMP/dispatcher/issue-wave/templates" ] && ok "...and the setup copies no shipped template part" ||
-  ko "the setup copied template parts: $(find "$TMP/dispatcher/issue-wave/templates" -type f)"
+fc="$TMP/fixture copy"; mkdir -p "$fc/bin"
+# package_inventory <package> <out> [<find primaries> -prune -o]: its files, one shell-quoted path a
+# line, sorted into <out>. Fails when a step of it does.
+package_inventory() {
+  local dir=$1 out=$2 path; shift 2
+  (cd "$dir" && find . "$@" -type f ! -path '*/.*' ! -path '*/__pycache__/*' -print0) > "$out.raw" || return 1
+  while IFS= read -r -d '' path; do printf '%q\n' "$path"; done < "$out.raw" > "$out.quoted" || return 1
+  LC_ALL=C sort "$out.quoted" > "$out"
+}
+# same_package <checkout's> <copy>: exit 0 only when both listings and the comparison ran, and agree.
+same_package() {
+  package_inventory "$1" "$fc/want" '(' -path ./tests -o -path ./README.md ')' -prune -o &&
+    package_inventory "$2" "$fc/got" && [ -s "$fc/want" ] && diff "$fc/want" "$fc/got"
+}
+if drift=$(same_package "$HERE/../../lib/ludics" "$TMP/dispatcher/lib/ludics" 2>&1); then
+  ok "the fixture's package is the checkout's, less its unit tests and README"
+else ko "the fixture's package differs, or could not be compared: $drift"; fi
+if [ ! -e "$TMP/dispatcher/issue-wave/templates" ]; then ok "...and the setup copies no shipped template part"
+else ko "the setup copied $(printf '%q' "$TMP/dispatcher/issue-wave/templates")"; fi
+# The comparison itself: a tool that fails without a word is no match, nor are names that only a
+# newline tells apart.
+for tool in find sort diff; do
+  printf '#!/bin/sh\nexit 2\n' > "$fc/bin/$tool"; chmod +x "$fc/bin/$tool"
+  if (PATH="$fc/bin:$PATH"; same_package "$HERE/../../lib/ludics" "$TMP/dispatcher/lib/ludics") >/dev/null 2>&1; then
+    ko "a $tool that exits 2 in silence reads as a match"
+  else ok "...a $tool that exits 2 in silence is no match"; fi
+  rm "$fc/bin/$tool"
+done
+mkdir "$fc/one" "$fc/two"
+: > "$fc/one/a"$'\n'"b"; : > "$fc/one/c"$'\n'"d"; : > "$fc/two/a"$'\n'"d"; : > "$fc/two/c"$'\n'"b"
+if same_package "$fc/one" "$fc/two" >/dev/null 2>&1; then ko "two packages whose names differ only around a newline read as a match"
+else ok "...nor are names that differ only around a newline"; fi
 }
 
 section "wave kit" && {
