@@ -23,10 +23,32 @@
 #   - its `wake-lab.sh status` line carries exactly os=linux, linux=UP, sleep-blocks=0,
 #     lane-lock=free, hold-lock=free and reservations=0;
 #   - a probe over its linux ssh alias (from `wake-lab.sh endpoint-map --roles`) answers within
-#     PROBE_CAP seconds, and reports no other logind session of class `user` that is not closing (a
-#     desktop login, another ssh session; the probe's own session is excluded; a session whose
-#     class or state cannot be read counts) and a 5-minute load average at most
-#     WAKE_LAB_IDLE_LOAD_MAX (default 1.0). A failed session listing fails the probe.
+#     PROBE_CAP seconds, and reports no counted logind session and a 5-minute load average at most
+#     WAKE_LAB_IDLE_LOAD_MAX (default 1.0). A failed session listing fails the probe. Every session
+#     of class `user` beside the probe's own is counted (a desktop login, another ssh session; one
+#     whose class or state cannot be read too), except:
+#       - one whose processes are all idle plumbing of the Claude desktop app's ssh connection, at
+#         least one of them the app's own server. The recognised forms, a closed list, read from
+#         the session scope's cgroup.procs and each process's comm and command line:
+#           sshd-session   titled `sshd-session: <user> [priv]` or `sshd-session: <user>@notty`
+#           sftp-server    run as /usr/lib/openssh/sftp-server, with no arguments
+#           server         run as <home>/.claude/remote/srv/<hex>/server, its first argument
+#                          --bridge or --serve (later arguments are not read)
+#         Any other process keeps the session counted, a `claude` under the server included, and so
+#         does one that does not read, and a scope that cannot be read, has a child cgroup, or whose
+#         process list changed during each of three looks. An ssh tunnel or an sftp transfer with
+#         no app server is counted; a file the app itself is copying is not seen;
+#       - a closing one, on one of two positive readings. Its scope was read in full and holds
+#         neither a `claude` (its comm or its program's file name, or a program under
+#         .claude/remote/ccd-cli/) nor the app's `server --serve` with any process outside the
+#         list. Or nothing of that kind was seen and its scope is gone: a search of the directory
+#         that would hold it succeeded and did not find it. Every other outcome of any read counts
+#         it. The app's first connection leaves that server behind in its own, now closing, scope,
+#         and later connections reach it through a --bridge, so that is where a Code session's
+#         `claude` runs. Anything else a closed login left running is not counted, a command a dead
+#         `claude` started included.
+#     The probe trusts the box's own tools (find, cat, loginctl) to report what the kernel shows
+#     when they exit 0; a tool that exits 0 and misreports is past this boundary.
 # A WSL box:
 #   - its status line carries exactly os=windows, lan=UP or win=UP, lane-lock=free,
 #     hold-lock=free and reservations=0. os=wsl is busy: a guest answered;
@@ -44,7 +66,10 @@
 # The quiet period is counted from the first quiet run, and a busy run clears it. A box not up on
 # the OS its kind is read on (asleep, off, a Linux box booted into Windows, a macOS box) is left
 # alone and its clock cleared, so the next wake starts a full period. Runs are samples: work that
-# starts and ends between two of them, leaving the load under the bound, is not seen. Two runs
+# starts and ends between two of them, leaving the load under the bound, is not seen. A box is parked
+# only after consecutive quiet runs over its whole period, and one busy run clears the clock, so a
+# misreading confined to one run (a session whose processes change between two reads of it) is
+# outside what the probe promises: that a session live across runs is counted on a run. Two runs
 # further apart than WAKE_LAB_IDLE_MAX_GAP seconds (default 1500, for runs every 600) restart the
 # clock, so a stretch nobody looked at -- the driving machine asleep or off -- never counts as
 # quiet.
@@ -52,6 +77,30 @@
 # State: one file per box under WAKE_LAB_IDLE_STATE (default ~/.local/state/wake-lab/idle), holding
 # two epoch seconds: when the box was first seen quiet, and when it was last seen quiet. A file that
 # does not parse restarts the clock.
+# Beside it, <box>.json says what the last run found: one JSON object, replaced whole on every run
+# for each box looked at (one with a usable idle_sleep_after_of row), --dry-run included. A reader
+# judges its age by `at`. Its fields:
+#   version      1
+#   box          the box's name
+#   at           epoch seconds of the run
+#   verdict      busy | quiet | not-up (not on the OS its kind is read on) | parked (this run put it
+#                to sleep or powered it down) | park-failed (wake-lab.sh refused or failed to)
+#   reason       the text of the log line: the first busy signal found, the status fields of a box
+#                that is not up, the last line of a failed park; empty for quiet and parked
+#   quiet_since  epoch seconds the quiet clock started at; null unless the verdict is quiet
+#   park_after   the box's quiet period in seconds
+#   park         the wake-lab.sh verb that parks it: sleep | down
+#   sessions     the other user sessions of a native-Linux box, as a list of objects; null when they
+#                were not read (a WSL box, a probe that did not answer, or an earlier busy signal,
+#                which ends the run's look at the box). Closing sessions are listed only when
+#                counted. In each, null is a field that did not read:
+#     id         logind's session id, a string
+#     remote     true | false
+#     since      when it started, as 2026-12-13T11:49:05Z
+#     leader     the name of its leader process
+#     process    the name of a process outside the recognised plumbing forms, `claude` for one in a
+#                closing session; null also when every process is plumbing
+#     counted    true when it keeps the box awake; false for idle app plumbing
 #
 # Exit status: 0 every box was handled (a refused or failed sleep or power-down included: it is
 # reported and the clock cleared); 2 usage, or no site file / no idle_sleep_after_of in it.
@@ -105,20 +154,93 @@ record() { # record <box> <first quiet> <last quiet>
   printf '%s %s\n' "$2" "$3" >"$STATE_DIR/$1.tmp" && mv -f "$STATE_DIR/$1.tmp" "$STATE_DIR/$1"
 }
 
-# The probe run on the box itself: other live user sessions, and the 5-minute load average.
-# A failed listing prints nothing the caller accepts; a session whose class or state does not read
-# is counted, as a user session would be.
-PROBE='own=${XDG_SESSION_ID:-}; n=0
+# publish <verdict> <reason> [quiet since]: the current box's <box>.json (the header's fields).
+publish() {
+  local text
+  text=$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\037' | LC_ALL=C sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf '{"version": 1, "box": "%s", "at": %s, "verdict": "%s", "reason": "%s", "quiet_since": %s, "park_after": %s, "park": "%s", "sessions": %s}\n' \
+    "$box" "$NOW" "$1" "$text" "${3:-null}" "$quiet" "$verb" "$sessions_json" \
+    >"$STATE_DIR/$box.json.tmp" && mv -f "$STATE_DIR/$box.json.tmp" "$STATE_DIR/$box.json"
+}
+
+# The probe run on the box itself: the 5-minute load average, how many other user sessions count
+# (the header's rule), and one word per session read, its fields joined by commas:
+#   <id>,<remote|local>,<since>,<leader>,<a process outside the plumbing forms>,<counted|app-only>
+# A field that did not read is `?`, and `-` is no such process. A failed listing prints nothing the
+# caller accepts.
+IFS= read -r -d '' PROBE <<'SH'
+own=${XDG_SESSION_ID:-}; n=0; words=
+nl='
+'
+name() { c=$(cat "/proc/$1/comm" 2>/dev/null | tr -cd 'A-Za-z0-9._:@()-'); case "$c" in ''|-) c='?' ;; esac; printf '%s' "$c"; }
+# plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
+# --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
+plumbing() {
+  args=$({ tr '\0' '\n' <"/proc/$1/cmdline"; } 2>/dev/null) && comm=$(cat "/proc/$1/comm" 2>/dev/null) &&
+    [ -n "$args" ] && [ -n "$comm" ] || return 2
+  exe=${args%%"$nl"*}; rest=${args#*"$nl"}
+  case "$comm" in
+    sshd-session) case "$args" in "sshd-session: "*" [priv]"|"sshd-session: "*"@notty") return 0 ;; esac ;;
+    sftp-server) [ "$args" = /usr/lib/openssh/sftp-server ] && return 0 ;;
+    server)
+      printf '%s\n' "$exe" | grep -Eq '^/.+/\.claude/remote/srv/[0-9a-f]+/server$' || return 1
+      case "${rest%%"$nl"*}" in --bridge) app=1; return 0 ;; --serve) app=1; serve=1; return 0 ;; esac ;;
+    claude) claude=1 ;;
+  esac
+  case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
+  return 1
+}
+# scan <scope directory>: sets app (the app's server is there), unread (1: something in the scope did
+# not read, by the read's exit status), other (a process that is not plumbing, or - for none) and
+# blocked: 1 once a look has seen what counts, which is any process that is not plumbing in a live
+# session, and a claude, or one beside the app's --serve, in a closing one. That ends the scan, and
+# nothing later clears it. Any other look is conclusive only when the process list is the same after
+# it as before; otherwise the scope is looked at again.
+scan() {
+  blocked=0
+  for look in 1 2 3; do
+    app=0; serve=0; claude=0; unread=1; other='?'
+    pids=$(cat "$1/cgroup.procs" 2>/dev/null) || return
+    grep -qx 'nr_descendants 0' "$1/cgroup.stat" 2>/dev/null || return
+    unread=0; other=-
+    for p in $pids; do
+      plumbing "$p"
+      case $? in
+        1) [ "$other" != - ] || other=$(name "$p") ;;
+        2) unread=1 ;;
+      esac
+      [ "$claude" = 0 ] || other=claude
+      [ "$other" = - ] || [ "$state$claude$serve" = closing00 ] || { blocked=1; return; }
+    done
+    again=$(cat "$1/cgroup.procs" 2>/dev/null) || break
+    [ "$again" != "$pids" ] || { [ "$unread" = 0 ] || other='?'; return; }
+  done
+  unread=1; other='?'
+}
 ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
-for id in $(printf "%s\n" "$ids" | awk "{print \$1}"); do
+for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
   [ "$id" = "$own" ] && continue
-  class=$(loginctl show-session "$id" -p Class --value 2>/dev/null) || { n=$((n + 1)); continue; }
+  class=$(loginctl show-session "$id" -p Class --value 2>/dev/null) && [ -n "$class" ] || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
   [ "$class" = user ] || continue
-  state=$(loginctl show-session "$id" -p State --value 2>/dev/null) || { n=$((n + 1)); continue; }
-  [ "$state" = closing ] && continue
-  n=$((n + 1))
+  state=$(loginctl show-session "$id" -p State --value 2>/dev/null) && [ -n "$state" ] || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
+  about=$(TZ=UTC loginctl show-session "$id" -p User -p Remote -p Timestamp -p Leader 2>/dev/null)
+  uid=$(printf '%s\n' "$about" | sed -n 's/^User=//p')
+  scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
+  scan "$scope"
+  # A closing session holding nothing that counts is skipped on a positive reading alone: the scope
+  # was read in full, or a search that succeeded finds no such scope.
+  if [ "$state" = closing ] && [ "$blocked" = 0 ]; then
+    [ "$unread" = 1 ] || continue
+    found=$(find "${scope%/*}" -mindepth 1 -maxdepth 1 -name "${scope##*/}" 2>/dev/null) && [ -z "$found" ] && continue
+  fi
+  where=$(printf '%s\n' "$about" | sed -n 's/^Remote=yes$/remote/p; s/^Remote=no$/local/p')
+  since=$(printf '%s\n' "$about" | sed -n 's/^Timestamp=[A-Z][a-z]* \([0-9-]*\) \([0-9:]*\) UTC$/\1T\2Z/p')
+  leader=$(name "$(printf '%s\n' "$about" | sed -n 's/^Leader=//p')")
+  if [ "$app" = 1 ] && [ "$other" = - ]; then verdict=app-only; else verdict=counted; n=$((n + 1)); fi
+  words="$words $id,${where:-?},${since:-?},$leader,$other,$verdict"
 done
-printf "IDLE_PROBE load5=%s sessions=%s\n" "$(cut -d" " -f2 /proc/loadavg)" "$n"'
+printf 'IDLE_PROBE load5=%s sessions=%s:%s\n' "$(cut -d' ' -f2 /proc/loadavg)" "$n" "$words"
+SH
 
 # The Windows probe, PowerShell read from stdin (`powershell -Command -`), so every statement is
 # one line. Each field stays `?` unless its own reading succeeded:
@@ -164,15 +286,15 @@ probe_line() {
     "$1" "$2" 2>/dev/null | tr -d '\r' | grep -m1 '^IDLE_PROBE '
 }
 
-# off_field <status line> <field=value>... -- prints the first field that is not at that value and
-# returns 0; returns 1 when every one is.
+# off_field <status line> <field=value>... -- puts the first field that is not at that value in
+# $reason and returns 0; returns 1 when every one is.
 off_field() {
   local line=$1 f
   shift
   for f in "$@"; do
     case " $line " in
       *" $f "*) ;;
-      *) printf 'status: %s' "$(printf '%s\n' "$line" | tr ' ' '\n' | grep "^${f%%=*}=" || echo "no ${f%%=*} field")"
+      *) printf -v reason 'status: %s' "$(printf '%s\n' "$line" | tr ' ' '\n' | grep "^${f%%=*}=" || echo "no ${f%%=*} field")"
          return 0 ;;
     esac
   done
@@ -181,14 +303,43 @@ off_field() {
 
 over_load() { awk -v l="$1" -v m="$LOAD_MAX" 'BEGIN { exit !(l + 0 > m + 0) }'; }
 
-# busy_reason <box> <kind>: prints why the box is busy and returns 0, returns 1 when it is quiet,
-# and returns 2 (printing its status fields) when it is not up on the OS its kind is read on.
+# read_sessions <the probe line's words> <count>: sets $blockers, the counted sessions named for the
+# log, and $sessions_json. Returns 1 when a word does not parse or the count is not the words' own.
+read_sessions() {
+  local words=() w id where since leader process verdict extra n=0 json="" about remote counted
+  blockers=""
+  read -r -a words <<<"$1"
+  for w in ${words[@]+"${words[@]}"}; do
+    case "$w" in *[!A-Za-z0-9._:@\(\)?,-]*) return 1 ;; esac
+    IFS=, read -r id where since leader process verdict extra <<<"$w"
+    [ -n "$id" ] && [ -n "$process" ] && [ -z "$extra" ] || return 1
+    case "$where" in remote) remote=true ;; local) remote=false ;; *) remote=null ;; esac
+    case "$verdict" in
+      app-only) counted=false ;;
+      counted)
+        counted=true; n=$((n + 1))
+        about="$where, since $since, leader $leader"
+        [ "$process" = - ] || about="$about, runs $process"
+        blockers="$blockers${blockers:+; }$id ($about)" ;;
+      *) return 1 ;;
+    esac
+    json="$json${json:+, }{\"id\": \"$id\", \"remote\": $remote, \"since\": $(json_word "$since"), \"leader\": $(json_word "$leader")"
+    json="$json, \"process\": $(json_word "$process"), \"counted\": $counted}"
+  done
+  [ "$n" -eq "$2" ] || return 1
+  sessions_json="[$json]"
+}
+json_word() { case "$1" in '?'|-) echo null ;; *) printf '"%s"' "$1" ;; esac; }
+
+# busy_reason <box> <kind>: returns 0 with $reason saying why the box is busy, 1 when it is quiet,
+# and 2 ($reason its status fields) when it is not up on the OS its kind is read on. Sets
+# $sessions_json once the Linux probe has been read.
 busy_reason() {
-  local box=$1 kind=$2 line r up="" tried="" alias probe="" load sessions users conns guests
+  local box=$1 kind=$2 line r up="" tried="" alias probe="" load sessions blockers users conns guests
   line=$("$WAKE_LAB" status "$box" 2>/dev/null | awk -v b="$box" '$1 == b { $1 = ""; print; exit }')
   line=$(printf '%s' "$line" | tr -s ' ' ' ' | sed 's/^ //')
   if [ "$kind" = wsl ]; then
-    case " $line " in *" os=windows "*|*" os=wsl "*) ;; *) printf '%s' "${line:-status said nothing about it}"; return 2 ;; esac
+    case " $line " in *" os=windows "*|*" os=wsl "*) ;; *) printf -v reason '%s' "${line:-status said nothing about it}"; return 2 ;; esac
     off_field "$line" os=windows lane-lock=free hold-lock=free reservations=0 && return 0
     # The first route that is up and prints a probe line is the reading; a route that prints
     # none (a connection that fails after status saw it up) hands over to the next.
@@ -201,32 +352,33 @@ busy_reason() {
       probe=$(probe_line "$alias" 'powershell -NoProfile -NonInteractive -Command -' <<<"$WIN_PROBE")
       [ -z "$probe" ] || break
     done
-    [ -n "$up" ] || { printf 'status: neither lan=UP nor win=UP'; return 0; }
-    [ -n "$tried" ] || { printf 'no%s alias on its endpoint-map row' "$(printf '%s' "$up" | sed 's/ lan win/ lan or win/')"; return 0; }
+    [ -n "$up" ] || { printf -v reason 'status: neither lan=UP nor win=UP'; return 0; }
+    [ -n "$tried" ] || { printf -v reason 'no%s alias on its endpoint-map row' "$(printf '%s' "$up" | sed 's/ lan win/ lan or win/')"; return 0; }
     alias=$(printf '%s' "${tried# }" | sed 's/ / or /')
     load=$(printf '%s' "$probe" | sed -n 's/.* load=\([0-9][0-9.]*\) .*/\1/p')
     users=$(printf '%s' "$probe" | sed -n 's/.* users=\([0-9][0-9]*\) .*/\1/p')
     conns=$(printf '%s' "$probe" | sed -n 's/.* ssh=\([0-9][0-9]*\) .*/\1/p')
     guests=$(printf '%s' "$probe" | sed -n 's/.* guests=\([0-9][0-9]*\)$/\1/p')
     [ -n "$load" ] && [ -n "$users" ] && [ -n "$conns" ] && [ -n "$guests" ] ||
-      { printf 'probe over %s unanswered or unreadable' "$alias"; return 0; }
-    [ "$users" -eq 0 ] || { printf '%s logged-in user(s)' "$users"; return 0; }
-    [ "$conns" -eq 0 ] || { printf '%s other ssh connection(s)' "$conns"; return 0; }
-    [ "$guests" -eq 0 ] || { printf '%s running WSL guest(s)' "$guests"; return 0; }
-    over_load "$load" && { printf 'load %s over %s' "$load" "$LOAD_MAX"; return 0; }
+      { printf -v reason 'probe over %s unanswered or unreadable' "$alias"; return 0; }
+    [ "$users" -eq 0 ] || { printf -v reason '%s logged-in user(s)' "$users"; return 0; }
+    [ "$conns" -eq 0 ] || { printf -v reason '%s other ssh connection(s)' "$conns"; return 0; }
+    [ "$guests" -eq 0 ] || { printf -v reason '%s running WSL guest(s)' "$guests"; return 0; }
+    over_load "$load" && { printf -v reason 'load %s over %s' "$load" "$LOAD_MAX"; return 0; }
     return 1
   fi
-  case " $line " in *" os=linux "*) ;; *) printf '%s' "${line:-status said nothing about it}"; return 2 ;; esac
-  case " $line " in *" linux=UP "*) ;; *) printf '%s' "$line"; return 2 ;; esac
+  case " $line " in *" os=linux "*) ;; *) printf -v reason '%s' "${line:-status said nothing about it}"; return 2 ;; esac
+  case " $line " in *" linux=UP "*) ;; *) printf -v reason '%s' "$line"; return 2 ;; esac
   off_field "$line" sleep-blocks=0 lane-lock=free hold-lock=free reservations=0 && return 0
   alias=$(alias_of "$box" linux)
-  [ -n "$alias" ] || { printf 'no linux alias on its endpoint-map row'; return 0; }
+  [ -n "$alias" ] || { printf -v reason 'no linux alias on its endpoint-map row'; return 0; }
   probe=$(probe_line "$alias" "$PROBE" </dev/null)
   load=$(printf '%s' "$probe" | sed -n 's/.* load5=\([0-9.]*\) .*/\1/p')
-  sessions=$(printf '%s' "$probe" | sed -n 's/.* sessions=\([0-9]*\)$/\1/p')
-  [ -n "$load" ] && [ -n "$sessions" ] || { printf 'probe over %s unanswered or unreadable' "$alias"; return 0; }
-  [ "$sessions" -eq 0 ] || { printf '%s other user session(s)' "$sessions"; return 0; }
-  over_load "$load" && { printf 'load %s over %s' "$load" "$LOAD_MAX"; return 0; }
+  sessions=$(printf '%s' "$probe" | sed -n 's/.* sessions=\([0-9][0-9]*\):.*/\1/p')
+  { [ -n "$load" ] && [ -n "$sessions" ] && read_sessions "${probe#* sessions="$sessions":}" "$sessions"; } ||
+    { printf -v reason 'probe over %s unanswered or unreadable' "$alias"; return 0; }
+  [ "$sessions" -eq 0 ] || { printf -v reason '%s other user session(s): %s' "$sessions" "$blockers"; return 0; }
+  over_load "$load" && { printf -v reason 'load %s over %s' "$load" "$LOAD_MAX"; return 0; }
   return 1
 }
 
@@ -235,20 +387,24 @@ for box in "${boxes[@]}"; do
     say "$box: no idle_sleep_after_of row in $HOSTS_FILE; never put to sleep here"
     continue
   }
+  case "$quiet" in ''|*[!0-9]*) ;; *) quiet=$((10#$quiet)) ;; esac
   case "$quiet" in
     ''|*[!0-9]*|0) say "$box: idle_sleep_after_of gave '$quiet', not a positive number of seconds; skipped"; continue ;;
   esac
   kind="" verb=sleep parks=sleeps parked="put to sleep" os="native Linux"
   declare -F kind_of >/dev/null && kind=$(kind_of "$box" 2>/dev/null)
   [ "$kind" = wsl ] && { verb=down parks="goes down" parked="powered down" os=Windows; }
-  reason=$(busy_reason "$box" "$kind"); st=$?
+  reason="" sessions_json=null
+  busy_reason "$box" "$kind"; st=$?
   if [ "$st" -eq 2 ]; then
     rm -f "$STATE_DIR/$box"
+    publish not-up "$reason"
     say "$box: not up on $os ($reason); nothing to do"
     continue
   fi
   if [ "$st" -eq 0 ]; then
     rm -f "$STATE_DIR/$box"
+    publish busy "$reason"
     say "$box: busy ($reason); quiet clock cleared"
     continue
   fi
@@ -257,15 +413,18 @@ for box in "${boxes[@]}"; do
   case "$since:$last" in
     *[!0-9:]*|:*|*:)
       record "$box" "$NOW" "$NOW"
+      publish quiet "" "$NOW"
       say "$box: quiet; clock started, $parks after ${quiet}s of quiet"
       continue ;;
   esac
   if [ $((NOW - last)) -gt "$MAX_GAP" ]; then
     record "$box" "$NOW" "$NOW"
+    publish quiet "" "$NOW"
     say "$box: quiet, but the last look was $((NOW - last))s ago; clock restarted"
     continue
   fi
   record "$box" "$since" "$NOW"
+  publish quiet "" "$since"
   age=$((NOW - since))
   if [ "$age" -lt "$quiet" ]; then
     say "$box: quiet for ${age}s of ${quiet}s"
@@ -278,10 +437,13 @@ for box in "${boxes[@]}"; do
   out=$("$WAKE_LAB" "$verb" "$box" 2>&1); rc=$?
   if [ "$rc" -eq 0 ]; then
     rm -f "$STATE_DIR/$box"
+    publish parked ""
     say "$box: quiet for ${age}s; $parked (wake-lab.sh $verb $box)"
   else
     rm -f "$STATE_DIR/$box"
-    say "$box: quiet for ${age}s, but wake-lab.sh $verb $box exited $rc: $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1 | sed 's/^ *//'); quiet clock cleared"
+    reason="wake-lab.sh $verb $box exited $rc: $(printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -1 | sed 's/^ *//')"
+    publish park-failed "$reason"
+    say "$box: quiet for ${age}s, but $reason; quiet clock cleared"
   fi
 done
 exit 0

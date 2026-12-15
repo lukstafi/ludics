@@ -1038,10 +1038,15 @@ suite with a planted stall.
 down, the one state such a box is sure to wake from. Quiet is a fail-closed allowlist read from
 `wake-lab.sh status` and a probe on the box: no reservation or lock, and on Linux no sleep block,
 other user session or load, on Windows no logged-in user, other ssh connection, running WSL guest
-or load. The action is `wake-lab.sh sleep` or `wake-lab.sh down`, with its refusals.
-`test-wake-lab-idle.sh` pins the quiet clock and every busy signal against a fake `wake-lab.sh` and
-a fake ssh that runs the script's own Linux probe under a fake `loginctl`; the Windows probe is
-PowerShell no runner here can run, so a fake answers in its place.
+or load. An ssh session holding only the Claude desktop app's idle connection processes is not
+counted (the script's header lists the forms). The action is `wake-lab.sh sleep` or
+`wake-lab.sh down`, with its refusals. Each run also writes what it found to
+`~/.local/state/wake-lab/idle/<box>.json`: the verdict, the reason, the quiet clock and the user
+sessions, with the fields in the script's header, for a dashboard to read.
+`test-wake-lab-idle.sh` pins the quiet clock, every busy signal and that file against a fake
+`wake-lab.sh` and a fake ssh that runs the script's own Linux probe under a fake `loginctl`, `/proc`
+and cgroup tree; the Windows probe is PowerShell no runner here can run, so a fake answers in its
+place.
 
 `test-wake-lab-linux.sh` exercises native Ubuntu status, wake and power handling with the WSL
 adapter absent, including the lab-lock columns (a held lock, a free one with a stale line, and no
