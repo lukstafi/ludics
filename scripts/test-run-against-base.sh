@@ -611,6 +611,20 @@ if [ "$rc" -eq 0 ] && grep -qxF 'IN=newline' <<<"$out" && [ -z "$(ls -A "$TMP/wh
 else
   ko "trailing newline: rc=$rc -- $out"
 fi
+# A umask that takes the owner's search permission: the directory just made cannot be entered, and
+# the refusal must not leave it behind (the confirm of #1795). Root enters it anyway.
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir "$TMP/where-umask"
+  old_umask=$(umask)
+  umask 0100
+  where_run RUN_AGAINST_BASE_DIR="$TMP/where-umask" -- test-where.sh
+  umask "$old_umask"
+  if [ "$rc" -eq 125 ] && grep -qF 'cannot enter the directory just made' <<<"$out" && [ -z "$(ls -A "$TMP/where-umask")" ]; then
+    ok "a scratch that cannot be entered is refused, and not left behind"
+  else
+    ko "umask 0100: rc=$rc, left [$(ls -A "$TMP/where-umask")] -- $out"
+  fi
+fi
 # TERM mid-run, in the default place.
 rm -f "$TMP/where.pid"
 set -m
