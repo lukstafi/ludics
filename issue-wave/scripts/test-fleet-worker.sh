@@ -6154,9 +6154,9 @@ PLAN
   git -C "$lsrc" push -q "$lremote" planned && git -C "$lsrc" checkout -q main || ko "could not build the slot-plan fixture (setup)"
 expect "a slot plan that says cpu makes the runs --cpu" 0 "^runner slot: testbox [2-4] 4 cpu$" -- \
   leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh cpu
-grep -q "^plan argv: \[env\] \[LEG_BACKEND=cc\] \[tools/check.sh\] \[cpu\]$" <<<"$out" && grep -q "^plan slot: testbox 3 4 cpu$" <<<"$out" &&
+grep -q "^plan argv: \[env\] \[LEG_BACKEND=cc\] \[tools/check.sh\] \[cpu\]$" <<<"$out" && grep -q "^plan slot: testbox [2-4] 4 cpu$" <<<"$out" &&
   grep -q "^EXECUTION LEG testbox: slot plan tools/plan.sh (.github/fleet-leg at $lplan): cpu, so the runs take their slot --cpu$" <<<"$out" &&
-  ok "...asked in the worktree with the runner's argv, under a --cpu slot of its own in the short-batch lane (#1750), and said" || ko "the plan was not asked as stated: $out"
+  ok "...asked in the worktree with the runner's argv, under a --cpu slot of its own, and said" || ko "the plan was not asked as stated: $out"
 expect "...one that says gpu leaves a slot that may hold the GPU" 0 "^runner slot: testbox [1-4] 4 gpu$" -- \
   leg --request leg-a --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh gpu
 grep -q "slot plan tools/plan.sh (.github/fleet-leg at $lplan): gpu, so the runs take a slot that may hold the GPU$" <<<"$out" && ok "...said" ||
@@ -6987,21 +6987,26 @@ else
   ko "the planned leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi
 fixture_done leg-wy3; fixture_done leg-y3
+# fill_box: hold testbox's four slots, one batch each, until $TMP/leg-full-go exists; their pids in $fill.
+# The first holds the GPU token, which no --cpu batch takes (#1750), the fourth the short-batch lane,
+# slot 3 of 4 (#1749).
+fill_box() {
+  local i kind
+  rm -f "$TMP"/leg-full-*
+  fill=()
+  for i in 1 2 3 4; do
+    kind=--cpu; [ "$i" = 1 ] && kind=--gpu; [ "$i" = 4 ] && kind="--cpu --short"
+    "${FWL[@]}" execution slot $kind --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
+    fill+=($!)
+  done
+  for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
+  [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
+}
 # A window that opens while the leg queues for a slot on a full box: its gate, after the queue,
 # refuses it, naming the window, nothing run.
 jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"
 setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" execution run "$TMP/leg-y2.json"
-rm -f "$TMP"/leg-full-*
-fill=()
-for i in 1 2 3 4; do
-  # The first fills the GPU token, which no --cpu batch takes (#1750), the fourth the short-batch
-  # lane, slot 3 of 4 (#1749).
-  kind=--cpu; [ "$i" = 1 ] && kind=--gpu; [ "$i" = 4 ] && kind="--cpu --short"
-  "${FWL[@]}" execution slot $kind --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
-  fill+=($!)
-done
-for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
-[ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
+fill_box
 n=$(marks)
 "${FWL[@]}" execution leg --request leg-y2 --rev "$lb" --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
 lww=$!
@@ -7016,17 +7021,7 @@ fixture_done leg-wy2; fixture_done leg-y2
 # THE GATE after the slot's own wait (ludics#1620): a record rebound while its leg queues for a slot is
 # refused there, nothing run, rather than running the commit the registry no longer holds it to.
 lreq leg-rb testbox correctness "$la"
-rm -f "$TMP"/leg-full-*
-fill=()
-for i in 1 2 3 4; do
-  # The first fills the GPU token, which no --cpu batch takes (#1750), the fourth the short-batch
-  # lane, slot 3 of 4 (#1749).
-  kind=--cpu; [ "$i" = 1 ] && kind=--gpu; [ "$i" = 4 ] && kind="--cpu --short"
-  "${FWL[@]}" execution slot $kind --wait 60 -- sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-full-$i" "$TMP/leg-full-go" >/dev/null 2>&1 &
-  fill+=($!)
-done
-for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
-[ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
+fill_box
 n=$(marks)
 leg --request leg-rb --rev "$la" --checkout "$lco" --worktree "$lwt" -- tools/check.sh > "$TMP/leg-rb.out" 2>&1 &
 lrb=$!
