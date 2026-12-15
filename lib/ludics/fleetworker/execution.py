@@ -92,6 +92,17 @@ but the registry, and any other run, box or form meets a concluded record and is
 ``UNREACHED-LEG UNREACHABLE <box>`` (exit 4) is a run box that did not answer; any other failed
 clause is ``UNREACHED-LEG REFUSED`` (exit 1), naming it.
 
+THE NEVER-STARTED REQUEST (ludics#1752). ``conclude <id> --never-started`` concludes a request that never
+ran ``not-launched``, asking for none of a run's fields: one refused at its leg's start (its worktree
+wrong, say) and reassigned under another id, or one reserved and never dispatched. The evidence is the
+coordinator's word and what the record does not hold: ``registry.unreached_refusal`` under the
+``never_started`` mark, checked here and again by the registry under its lock, refuses a record past
+``launching``, one holding a run's field, an opened measurement hold or a released leg, a standing
+record (its batches are never written on it) and a coordinator request. The boundary: a batch started
+on the box with no leg (THE RELEASE) leaves nothing on the record, so is not seen. A leg released to its
+box and refused there ran nothing either, but only its log says so: that conclusion is the payload's,
+by hand. A retry gets the landed payload back (THE RETRY RULE).
+
 THE CO-TENANT EVIDENCE (ludics-lite#566): a conclusion of a MEASUREMENT, in any of its forms,
 gets a summary of the GPU co-tenant record its ``execution hold --request`` left on the execution
 host (``cotenants.py``) appended to its evidence, read there by ``GPU_RECORD``. Nothing else is read,
@@ -1177,6 +1188,34 @@ def unreached_leg_payload(cfg: Config, args: list[str]) -> str:
     return concluded(conclude_unreached_leg(cfg, run_dir, request, record, host, values.get("--box", ""), bgrun))
 
 
+NEVER_STARTED_USAGE = "execution conclude <id> --never-started"
+
+
+def never_started_payload(cfg: Config, args: list[str]) -> str:
+    """``conclude <id> --never-started``: THE NEVER-STARTED REQUEST (the header)."""
+    if len(args) != 3 or args[2] != "--never-started" or not args[1] or args[1].startswith("-"):
+        die(NEVER_STARTED_USAGE)
+    request = args[1]
+    check_identity(cfg)
+    record = record_to_check(cfg, request)
+    if record is None:
+        cli.say(f"EXECUTION REFUSED: unknown request_id {shown(request)}; nothing concluded")
+        raise cli.Exit(1)
+    fields = {"request_id": request, "verdict": "not-launched", "log": "none: never started", "never_started": True}
+    landed = retried(record, fields)
+    if landed is not None:
+        return json.dumps(landed, separators=(",", ":"), ensure_ascii=False)
+    why = unreached_refusal(record, "never_started")
+    if why:
+        cli.say(f"NEVER-STARTED REFUSED: {why}; nothing concluded. A run is concluded from its record (--from-run,"
+                " --from-bg-run, --standing-handback); where a log shows that nothing ran, conclude a JSON payload of"
+                " request_id, verdict not-launched, log and evidence")
+        raise cli.Exit(1)
+    evidence = (f"never started, by the coordinator's word; the record was {jq_text(record.get('state'))}, with no run's"
+                " field, opened hold or released leg on it")
+    return json.dumps({**fields, "evidence": evidence}, separators=(",", ":"), ensure_ascii=False)
+
+
 def standing_run_clause(facts: dict[str, str], run_dir: str, host: str, request: str) -> tuple[str, str] | Refusal:
     """A standing hand-back's run record: its verdict, and the evidence clause that records what
     ``from_run_refusal`` would have refused it for. ``run_unfinished``'s refusals stand, and so does
@@ -1573,7 +1612,7 @@ USAGE = (
     " run|reserve|dispatch|record|reconcile|rebind|conclude <json-file>, window [--no-gap] [--deadline <s>]"
     " [--wait-pending <s>] <box> <json-file>,"
     " conclude --from-run|--from-bg-run <run-dir> --request <id>, conclude --standing-handback --request <id> ...,"
-    " conclude --unreached-leg <run-dir> --request <id> [--box <box>],"
+    " conclude --unreached-leg <run-dir> --request <id> [--box <box>], conclude <id> --never-started,"
     " tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> -- <command>, tip-run --wait <id>,"
     " assign <base.json> <requests file|-> [--request <id>]... [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>],"
     " or windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>"
@@ -2220,6 +2259,8 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
                 payload = standing_handback_payload(cfg, args)
             elif mode == "--unreached-leg":
                 payload = unreached_leg_payload(cfg, args)
+            elif "--never-started" in args[1:]:
+                payload = never_started_payload(cfg, args)
             else:
                 payload = conclude_payload(cfg, args)
             payload = with_gpu_record(cfg, payload)

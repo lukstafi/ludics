@@ -51,7 +51,8 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   the request: registry.py's THE MEASUREMENT'S INPUTS), ``log`` (a string, ``-`` when absent), ``needs`` (THE PLACEMENT, below: one plain word, on a
   correctness ``runner`` block only; with it ``execution_host`` may be left out, and then ``clone``
   and ``checkout`` must be too), and, with ``runner``,
-  ``clone`` (the leg's ``--checkout``) and ``leg_options`` (see THE RUNNER). An unterminated block, a block in a block,
+  ``clone`` (the leg's ``--checkout``) and ``leg_options`` (see THE RUNNER); beside a ``command``,
+  ``clone`` is refused with what to write instead. An unterminated block, a block in a block,
   no block, two blocks with one ``request_id``, and a ``--request`` naming no block are refused.
 - THE RUNNER (quirk 9): a block with ``runner`` is assigned as the leg form, ``<this fleet-worker.sh>
   execution leg --request <id> --rev <revision> --checkout <clone> --worktree <checkout> [leg options]
@@ -243,6 +244,21 @@ probe word and each step's exit status, never a refusal's text; that the leg can
 and prepare the worktree on the box is the leg's own check, and a probe says only that the box
 answers this one.
 
+THE SHARED CLONE (ludics#1752). A ``checkout`` naming the box's shared clone, not the worker's worktree
+there, used to be reserved and refused only at the leg's start (leg.py's THE RECORD'S CHECKOUT), its
+request stranded. Now it is action required (exit 5) before any reservation or wake (THE PROBE, which
+reserves nothing, has run), the whole call held as for a request that cannot be placed, and the line names the worktree to use. Its boundary, a
+closed list of what says a path is the clone on the block's ``execution_host``: the block's own
+``clone``; with ``--wave``, the checkout the wave file gives that box (``checkout`` for its agent host,
+``hosts``, ``legs``, ``places``); and the registry's records on that box, whoever's, one of which is at
+``<path>-worktrees/<name>`` or ``<path>-placed/<name>``. Paths compare by the registry's
+``checkout_key``; no symlink is resolved and nothing is read on the box. The worktree named is the one
+a standing record of this wave and worker holds there (a standing record, since an earlier request's
+may repeat the mistake), else ``<clone>-worktrees/<name>``, said to be the convention's, ``<name>`` that of
+the worker's worktree on its agent host or else the worker's. Admitted: a checkout that is itself this
+worker's standing one (but a ``clone`` equal to it is refused, as the leg refuses it); a path nothing above calls a clone, a wrong one included (the leg refuses it); a
+block the registry already holds past ``reserved`` (ALREADY). The command's text is not read for paths.
+
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
 the unique row whose worker matches the base, as one of its structured placements (boardstore's THE
@@ -331,7 +347,8 @@ from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as OPEN  # THE HANDOFF GRAMMAR's request block
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, inputs_problem, ref_name_ok
+from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, checkout_key,
+                                         inputs_problem, ref_name_ok)
 from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.wave import load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
@@ -665,7 +682,10 @@ def block_problem(block: Any) -> str | None:
         if not (isinstance(fields["command"], str) and fields["command"].strip()):
             return "command must be a nonempty string"
         if "clone" in fields:
-            return "clone is a runner's leg --checkout; a command names its own"
+            return ('gives clone beside command, which is sent as written: drop "clone" (a leg names it itself, as'
+                    ' `execution leg --checkout <clone> --worktree <checkout>`) and give as "checkout" your worktree on'
+                    ' the execution host, never the clone; or give "runner", the words after the leg\'s --, in place'
+                    ' of "command", and assign composes the leg from "clone" and "checkout"')
         if "leg_options" in fields:
             return "leg_options is only for runner requests; a command carries its own leg options"
         return None
@@ -1054,6 +1074,7 @@ class Facts:
     clones: dict[str, str]
     order: placement.Order
     within: list[str] | None
+    shared: dict[str, list[str]]  # THE SHARED CLONE: every checkout the wave file gives a box
 
 
 def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
@@ -1064,8 +1085,53 @@ def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
             die(f"execution assign: --wave {execution.shown(path)} is {key} {value}, but the base's is {base[key]}")
     order = placement.project_order(wave.checkout, wave.vars.get("MAIN", "")) if ordered else placement.Order()
     within = cast(list[str], base["triage_boxes"]) if "triage_boxes" in base else None
+    shared: dict[str, list[str]] = {wave.agent_host: [wave.checkout]}
+    for named in (wave.hosts, wave.legs, wave.places):
+        for box, entry in named.items():
+            shared.setdefault(box, []).append(entry.checkout)
     return Facts({box: place.needs for box, place in wave.places.items()},
-                 {box: place.checkout for box, place in wave.places.items()}, order, within)
+                 {box: place.checkout for box, place in wave.places.items()}, order, within, shared)
+
+
+def worktree_clone(path: str) -> str:
+    """THE SHARED CLONE: the ``checkout_key`` of the clone a worktree at ``path`` is beside, '' for any other path."""
+    parent = os.path.dirname(checkout_key(path))
+    return next((parent.removesuffix(mark) for mark in ("-worktrees", "-placed") if parent.endswith(mark)), "")
+
+
+def shared_clone(block: dict[str, Any], base: dict[str, Any], records: list[dict[str, Any]], named: Sequence[str]) -> str:
+    """THE SHARED CLONE (the header): why the block's checkout is refused, naming the worktree to use, or ''.
+    ``named`` is what the wave file calls a checkout on the block's box."""
+    if "checkout" not in block or "execution_host" not in block:
+        return ""
+    box, asked = block["execution_host"], checkout_key(block["checkout"])
+    placed = [(record, path) for record in records if (path := execution.recorded_checkout(record))]
+    standing = [(record, path) for record, path in placed if execution.field(record, "request", "standing") is True
+                and all(execution.field(record, "request", key) == base[key] for key in ("wave", "worker"))]
+    standing.sort(key=lambda pair: pair[0].get("state") == "concluded")  # an outstanding one first
+    here = [path for record, path in standing if execution.field(record, "request", "execution_host") == box]
+    own_clone = checkout_key(block["clone"]) if "clone" in block else ""
+    if any(checkout_key(path) == asked for path in here):
+        # Its own checkout, whatever else calls the path a clone; but no leg runs in the clone it is given.
+        return "" if own_clone != asked else (
+            f"its clone {execution.shown(block['clone'])} is its checkout, this worker's own on {execution.shown(box)}: give as clone"
+            " the box's shared clone, which a leg never runs in")
+    clones = {own_clone, *(checkout_key(path) for path in named)} - {""}
+    clones |= {worktree_clone(path) for record, path in placed if execution.field(record, "request", "execution_host") == box}
+    if asked not in clones:
+        return ""
+    if here:
+        use = f"the worktree recorded for this worker there, {execution.shown(here[0])}"
+    else:
+        # The agent host's worktree carries the plain name; a leg's on another box has that leg's suffix.
+        name = next((os.path.basename(path.rstrip("/")) for record, path in standing if worktree_clone(path)
+                     and execution.field(record, "request", "execution_host") == base["agent_host"]),
+                    placement.worker_word(base["worker"]))
+        clone = os.path.normpath("/" + block["checkout"].lstrip("/")) if block["checkout"].startswith("/") else block["checkout"].rstrip("/")
+        use = (f"this worker's worktree there, by the convention {execution.shown(clone + '-worktrees/' + name)}"
+               " (none is recorded for it on that box)")
+    return (f"its checkout {execution.shown(block['checkout'])} is the shared clone on {execution.shown(box)}, not a worktree:"
+            f" give as checkout, and as the leg's --worktree, {use}")
 
 
 def answering(records: list[dict[str, Any]], request_id: str) -> dict[str, Any] | None:
@@ -1212,9 +1278,23 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 refused.append(f"{shown_id}: {why}")
         return refused
 
-    unplaced = unplaceable(records)
-    if unplaced:
-        return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(unplaced))
+    def in_clone(listed: list[dict[str, Any]]) -> list[str]:
+        """THE SHARED CLONE over the blocks this call would ask: each refused one, said."""
+        refused: list[str] = []
+        for block in selected:
+            own = execution.record_of(listed, block["request_id"])
+            if answering(listed, block["request_id"]) is not None or (own is not None and own.get("state") != "reserved"):
+                continue
+            why = shared_clone(block, base_fields, listed, facts.shared.get(block.get("execution_host", ""), []) if facts else [])
+            if why:
+                shown_id = execution.shown(block["request_id"])
+                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+                refused.append(f"{shown_id}: {why}")
+        return refused
+
+    held_back = unplaceable(records) + in_clone(records)
+    if held_back:
+        return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(held_back))
     for block in selected:
         if "needs" in block and "execution_host" in block and (facts is None or facts.order.problem):
             err(f"ASSIGN NOTE {execution.shown(block['request_id'])}: it is not placed on another box if its own is full"
@@ -1264,9 +1344,9 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             # THE PLACEMENT after a wake: the listing changed under the first checks, so they run again, and this
             # call places nothing (each named block keeps its box; a box-less one waits for the next call).
             refreshed = True
-            unplaced = unplaceable(records)
-            if unplaced:
-                return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(unplaced))
+            held_back = unplaceable(records) + in_clone(records)
+            if held_back:
+                return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(held_back))
             # The second probe's observation stands, but only its "up" clears a host the first probe found
             # asleep: an unprobed one is not known to answer; and a host whose wake failed is held all the same.
             for box in woke:

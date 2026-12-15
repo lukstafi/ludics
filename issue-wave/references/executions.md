@@ -390,10 +390,11 @@ field at once:
 - The verdict is `pass`, `fail`, `timeout` or `cancelled`. A timeout or cancellation needs runner
   evidence that its processes stopped. A run with no runner record (a foreground ssh that left
   only a log) still names a handle for what ran it, such as `ssh:<box>:<log>`.
-- A run that died before it fetched any source ran no revision, so it is no verdict about one:
-  conclude it `not-launched`, which needs no `observed_sha`, `remote_checkout` or `handle`, with
-  evidence naming the failure and its log. To retry under the same request instead, `reconcile` it to `reserved` (the evidence
-  establishing that nothing ran and nothing runs) and dispatch again.
+- A request that never started takes no payload: `execution conclude <id> --never-started`, refused
+  when its record shows a run.
+- A run that died before it fetched any source is concluded `not-launched`, without `observed_sha`,
+  `remote_checkout` or `handle`, its evidence naming the failure and log. To retry the same
+  request, `reconcile` it to `reserved` (evidence that nothing ran or runs) and dispatch again.
 - An `observed_sha` must be a commit GitHub has in the request's `repository`. Rather than copy
   one by hand, `execution conclude <payload.json> --observed-from <checkout>` reads the HEAD of
   that absolute checkout on the execution host. Use it only while the checkout's HEAD is still
@@ -799,7 +800,7 @@ and dispatches each block, and only when some step exited 0 does it write the co
 channel's `EXECUTION_ASSIGNED <request_id>` for each assigned block, to the `--message` file and
 send it to the worker with `unstick`.
 On `ASSIGN ASLEEP` (exit 1, nothing reserved), follow the box's diagnostic and run the same call
-again.
+again. A `checkout` naming the shared clone is refused (exit 5, nothing reserved), naming the worktree.
 Start a new tracked `attach` waiter and record the unstick/runner evidence on the board.
 
 Dispatch preceding the unstick is a point-in-time gate just as it precedes an ssh runner call.

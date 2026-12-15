@@ -605,6 +605,66 @@ class UnreachedLeg(unittest.TestCase):
         self.assertEqual(raised.exception.rc, 2, "a named box is the transport's even on a replay")
 
 
+class NeverStarted(unittest.TestCase):
+    """THE NEVER-STARTED REQUEST (ludics#1752): ``conclude <id> --never-started`` composes the whole
+    not-launched payload off the id, and refuses a record that shows a run."""
+
+    def setUp(self) -> None:
+        self.cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {"FLEET_BOXES": "rog"}, host="mac-studio")
+        self.record: dict[str, Any] = {
+            "request_id": "r2", "state": "launching", "checkout": "/srv/r",
+            "request": {"request_id": "r2", "transport": "subagent", "kind": "correctness", "execution_host": "rog"},
+            "history": [{"action": "reserve", "data": {}}, {"action": "dispatch", "data": {}}]}
+
+    def conclude(self, *args: str) -> tuple[int, str]:
+        said = io.StringIO()
+        with mock.patch.object(execution, "check_identity"), \
+                mock.patch.object(execution, "listing", return_value=Done(0, json.dumps([self.record]))), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                return 0, execution.never_started_payload(self.cfg, ["conclude", *args])
+            except cli.Exit as exc:
+                return exc.rc, said.getvalue() + exc.message
+
+    def test_the_id_alone_composes_the_conclusion_and_a_retry_gets_what_landed(self) -> None:
+        for state in ("launching", "reserved"):
+            with self.subTest(state):
+                self.record["state"] = state
+                rc, out = self.conclude("r2", "--never-started")
+                payload = json.loads(out)
+                self.assertEqual(rc, 0)
+                self.assertEqual(set(payload), {"request_id", "verdict", "log", "evidence", "never_started"})
+                self.assertEqual((payload["request_id"], payload["verdict"], payload["never_started"]), ("r2", "not-launched", True))
+                self.assertIn(f"the record was {state}", payload["evidence"])
+        self.record["state"] = "concluded"
+        self.record["history"].append({"action": "conclude", "data": payload})
+        self.assertEqual(self.conclude("r2", "--never-started"), (0, json.dumps(payload, separators=(",", ":"))))
+
+    def test_a_record_that_shows_a_run_is_refused_with_the_way_out(self) -> None:
+        for extra, why in (({"state": "running"}, "is running, not reserved or launching"),
+                           ({"state": "concluded"}, "is concluded, not reserved or launching"),
+                           ({"handle": "h"}, "records handle h"), ({"log": "/l"}, "records log /l"),
+                           ({"released_at": "2026-12-10T00:00:00+00:00"}, "was released to its box"),
+                           ({"hold_opened_at": "2026-12-10T00:00:00+00:00"}, "measurement hold opened"),
+                           ({"request": {**self.record["request"], "standing": True}}, "is a standing reservation"),
+                           ({"request": {**self.record["request"], "transport": "coordinator"}}, "is a coordinator request")):
+            with self.subTest(why), mock.patch.dict(self.record, extra):
+                rc, said = self.conclude("r2", "--never-started")
+                self.assertEqual(rc, 1)
+                self.assertIn(why, said)
+                self.assertIn("verdict not-launched, log and evidence", said)
+
+    def test_an_unknown_id_and_another_spelling_are_refused(self) -> None:
+        rc, said = self.conclude("nope", "--never-started")
+        self.assertEqual(rc, 1)
+        self.assertIn("unknown request_id nope", said)
+        for args in (("--never-started", "r2"), ("--never-started",), ("r2", "--never-started", "--evidence", "x")):
+            with self.subTest(args):
+                rc, said = self.conclude(*args)
+                self.assertEqual(rc, 2)
+                self.assertIn("execution conclude <id> --never-started", said)
+
+
 class UnsentFarSide(unittest.TestCase):
     """THE UNREACHED LEG's far side: the receipt is matched byte for byte, its newline included."""
 

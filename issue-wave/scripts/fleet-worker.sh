@@ -240,6 +240,8 @@
 #                          # read from a bg-run.sh directory (the mapping: lib/ludics/fleetworker/execution.py)
 #   fleet-worker.sh execution conclude --unreached-leg <run-dir> --request <id> [--box <box>]
 #                          # not-launched off an unreachable leg's receipt and a request no leg was released for
+#   fleet-worker.sh execution conclude <id> --never-started
+#                          # not-launched, with no run's field to fill in; refused when the record shows a run
 #   fleet-worker.sh execution conclude --standing-handback --request <id> --observed-from <checkout>
 #                          --evidence <text> [--from-run <run-dir>] [--verdict pass|fail|timeout|cancelled]
 #                          # a "standing": true reservation only, at its worker's hand-back: observed_sha
