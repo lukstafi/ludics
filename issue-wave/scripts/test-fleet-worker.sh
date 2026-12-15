@@ -6242,9 +6242,14 @@ grep -qxF "report run file: [$lfile]" <<<"$rep" && grep -qx "report run file lin
 grep -qxF "report run file: [unset]" <<<"$crep" && grep -qx "report: not this leg's record" <<<"$crep" &&
   grep -q 'control failed as required (exit 4), patch reverted' <<<"$out" && ok "...the control's runner and report have it unset" || ko "the control got a run file: $out"
 [ -z "$(ls -A "$TMP/report tmp")" ] && ok "...and the leg removes it" || ko "the leg left its run file: $(ls -A "$TMP/report tmp")"
-expect "a record an earlier leg left at the same commit is told from this leg's, after a failed run too" 4 "^report: not this leg's record$" -- \
-  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- bash -c 'exit 4' report-runner bound
-grep -q '^report run file: \[/.*/record\]$' <<<"$out" && ok "...by its own run file path" || ko "the report got no run file: $out"
+# The same TMPDIR, so only the invocation differs; this runner keeps its path apart from the record.
+LEG_RUNNER_PATH="$TMP/report runner path" TMPDIR="$TMP/report tmp" \
+  expect "a record an earlier leg left at the same commit is told from this leg's, after a failed run too" 4 "^report: not this leg's record$" -- \
+  leg --request leg-a --rev reported --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
+    printf "%s\n" "${FLEET_LEG_RUN_RECORD:?}" > "$LEG_RUNNER_PATH"; exit 4' report-runner bound
+lfile2=$(cat "$TMP/report runner path")
+[ -n "$lfile2" ] && [ "$lfile2" != "$lfile" ] && grep -qxF "report run file: [$lfile2]" <<<"$out" &&
+  ok "...by its own runner's run file path" || ko "the report's run file is not this runner's ($lfile2, after $lfile): $out"
 # THE OWED RECORD (#1219): use an on-box receipt to verify that the runner and hook see the same
 # invocation. The hook announces every invocation, even when its own checks fail.
 export LEG_OWED_RECEIPT="$TMP/owed receipt"
