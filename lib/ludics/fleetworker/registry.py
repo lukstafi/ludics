@@ -202,6 +202,9 @@ what a retried `window` must name. `hold-open` is published just before the runn
 moves the record from `launching` to `running`, with or without a deadline, on any box. The boundary:
 only a window's record carries any of this; a measurement dispatched by `run` keeps its state and has
 no deadline. A hold whose registry read failed at its start publishes nothing (slot.py, THE REQUEST KIND).
+A window opened by hand with no deadline gets its first one from the first hold or leg that names one,
+a later one included, since no bound moves; a batch already waiting behind it keeps the hour it started
+with (slot.py's THE WINDOW WAIT). `execution assign` opens no such window.
 This version's listing (`list`, `wait`) projects the effective hold deadline as deadline_at and
 adds deadline_left, rounded up by the anchor's clock; these listing fields are never persisted.
 A bare waiter follows only its original pending records' first openings. At their provisional
@@ -214,8 +217,8 @@ The deadline bounds waiters only: it does not conclude a record or release any l
 THE RELEASE (ludics#1530). A leg sends its far shell the body that can take the worktree lock or run
 the runner only after that shell has acknowledged its start (leg.py's THE ACKNOWLEDGEMENT) and this
 registry has released it: the internal lease-free `release` action, as `hold-open` is, reads only
-{request_id, execution_host, evidence} and a `deadline` (THE HOLD'S DEADLINE), refuses a record that is concluded, reserved or another
-host's, and stamps `released_at` once on the anchor's clock (no history event: a standing record's
+{request_id, execution_host, evidence} and a `deadline` (THE HOLD'S DEADLINE), refuses a record that
+is concluded, reserved or another host's, and stamps `released_at` once on the anchor's clock (no history event: a standing record's
 many legs add nothing). Its other half is a conclusion payload's `unreached_leg: true` (only beside
 `not-launched`, never copied to the record; `execution conclude --unreached-leg`): it is refused,
 under the same lock, unless `unreached_refusal` passes -- the record `launching`, not standing,

@@ -1910,6 +1910,13 @@ class WindowDeadline(RegistryCase):
                                                         "evidence": "unit"})[0], 0)
                 os.unlink(os.path.join(self.root, "executions", "w.json"))
 
+    def test_a_window_with_no_deadline_gets_its_first_from_the_first_hold_that_names_one(self) -> None:
+        self.window()
+        self.assertNotIn("deadline", self.opening()[1])
+        rc, record, err = self.raised(900)
+        self.assertEqual((rc, record["state"], record["deadline"], record["asked_deadline"]), (0, "running", 900, None), err)
+        self.assertEqual(self.raised(90000)[1], record, "and that bound then stands")
+
     def test_a_measurement_legs_release_raises_the_pending_budget(self) -> None:
         self.window(extra={"deadline": 3600})
         rc, record, err = self.raised(18000, "release")
