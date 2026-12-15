@@ -502,8 +502,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
     runs-on: ubuntu-latest
-    # A matrix since ludics#974; six contiguous ranges since ludics#1616, cut at
-    # `unstick`, `board`, `execution leg`, `prs (the supervision read)` and `wave kit`.
+    # A matrix since ludics#974; seven contiguous ranges since #1649 (the last paragraph here).
+    # ludics#1616 cut six, at `unstick`, `board`, `execution leg`, `prs (the supervision
+    # read)` and `wave kit`; the figures up to that paragraph are its rows'.
     # The four ranges of #1177 (cut at `unstick`, `codex workers`, `execution leg`) had
     # grown: over 42-53 green runs per row of 2026-12-07 from 02:30Z, once `coordinator
     # lease` fell from ~230s to ~95s (runs 47732626005 to 47774247720), the rows'
@@ -520,18 +521,23 @@ jobs:
     # stands. A five-row trial (`execution leg` through `execution slot` in one row,
     # 743s, 5s under the rule's 748) ran that row at 771s of sections in run
     # 47782353750, so `execution leg`, the section still growing, has a row of its own.
-    # Re-measure with each row's own runs. `execution leg (windows, floor, close-out)` and
-    # `execution leg (gate)` (ludics#1662), split from `execution leg` at its 510s watchdog
-    # once every leg made one more registry read, share that row.
+    # A section nearing its 510s watchdog is split: `execution leg` in three (ludics#1662),
+    # then, over eight green main runs of 2026-12-15 (49588421437 to 49624853764), it took
+    # 369-505s, `execution slot` up to 460s and `wave kit` up to 449s, so #1649 split those
+    # three again: no section is expected past 300s. Each added section makes fixtures of its
+    # own, so the last three rows became four, for no row to take longer than it did: their
+    # sections' sums in run 49651155032 are 381/364/472/292s, against 464-625/492-563/412-529s
+    # for the old three in main runs 49636225414 to 49651862519. The longest needs ceil(1.5 x 484 / 60) = 13, so the cap stands.
+    # Re-measure with each row's own runs.
     # job-index/job-total refuses a missing matrix row; new sections enter one range.
     # fail-fast off keeps a red row from cancelling another row's verdict.
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5]
+        part: [0, 1, 2, 3, 4, 5, 6]
     timeout-minutes: 19
     env:
-      FLEET_WORKER_TEST_CUTS: unstick|board|execution leg|prs (the supervision read)|wave kit
+      FLEET_WORKER_TEST_CUTS: unstick|board|execution leg|execution leg (windows, floor, close-out)|execution slot (sleep guard, holds, windows, groups)|wave kit (queue waits, lease loss, deliveries)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -550,8 +556,9 @@ jobs:
         # the old 360 (the next, `execution slot`, p90 264 s). That `unstick` is two sections since
         # ludics#1439 (it reached 540 s on macOS). 510 since ludics#1616: over the runs measured
         # above the slowest sections are `execution leg` (p90 340 s, max 345), `wave kit` (331)
-        # and `execution slot` (330), x1.5. What it names inside the cap is a hang inside a
-        # selected section (or the setup between two) at the measured start times: the last
+        # and `execution slot` (330), x1.5; #1649 split those three, re-cut their rows and kept
+        # it, so the row figures below are the six rows'. What it names inside the cap is a hang
+        # inside a selected section (or the setup between two) at the measured start times: the last
         # section of each row started by 555/521/540/12/84/373 s (p90, setup included), so a
         # hang there is named by 1065 s, 75 s before the 1140. A hang after a row's last
         # section, in the setup or the suite's exit cleanup, restarts the watchdog at that

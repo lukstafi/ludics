@@ -290,9 +290,9 @@ suite's own file, this package without `tests/` and without this README, `script
 `fleet-worker.sh`, `bg-run.sh` and `windows-driver.ps1` beside the suite. The setup copies only
 those, and the "fixture copy" section pins the package and the templates. So an edit confined to
 `lib/ludics/tests/`, to this README or to `issue-wave/templates/` voids no section's green, with two
-exceptions. "wave kit" also reads the template parts it names at its top, and no other part. "the
-real checkout under the README's install loops" reads the whole checkout. A run of several sections
-reads what each of them reads.
+exceptions. Each "wave kit" section also reads the template parts it names at its top, and no other
+part. "the real checkout under the README's install loops" reads the whole checkout. A run of
+several sections reads what each of them reads.
 
 ```
 cli.py proc.py
