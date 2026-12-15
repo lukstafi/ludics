@@ -368,6 +368,24 @@ boundary: a driver stopped in that window whose successor then restarts the inte
 movement (an explained wait begun and ended, a wall clock run back) may tell the unchanged stall
 once more -- one duplicate line, never a silence.
 
+A LONG WINDOW (ludics#1715). A measurement window suspends its box's workers until it concludes, and
+the registry's ``EXECUTION WINDOW ... suspended ...`` line reaches only whoever opened it: a 5 h one
+stopped four workers, and the stall clock, held off by design while a window explains a wait, said
+nothing either. So each full round ends by reading the round's listing (the one EXPLAINED WAITS read,
+one a round, read again after an assignment, a conclusion, a close or a launch of the driver's own) for open windows, whoever opened them, whose recorded ``deadline`` is past
+``window_attention_seconds`` (the wave file) or absent. One that suspends workers is an attention line,
+``DRIVE ATTENTION <box> window: <its facts>, suspends <worker> of <wave> (<reservation>), ...``, which
+ends the heartbeat's sleep as every attention record does. Who is suspended is registry.py's
+``displaced_workers``, so never the measuring worker. A wave is told of its own workers; the wave the
+window belongs to, which can defer it, is told of every wave's. ONCE: the record carries the window's
+id and the reservations named, and before telling, the driver looks for them there, so a restart
+repeats nothing, and a worker launched into an open window is named alone. The boundary: the stored
+``deadline`` is judged, so a raise past the bound (a hold's, a leg's) is told when it is recorded and a
+pending window's start allowance never counts; a shorter window is routine and silent. It answers no
+turn, resumes nobody and moves no stall clock. A registry that does not answer tells nothing, and the
+next round asks again; a window opened and concluded between two reads is never seen; a wave with no
+driver running has no such line, and ``wave turn`` does not look.
+
 EXPLAINED WAITS hold the clock off, as a native run in flight does, and neither they nor a wall
 clock that ran back re-arm a stall already told. They are the registry's alone: in one bounded
 ``execution list --active --compact`` a round (``listing`` with ``REGISTRY_WAIT``, its timeout an
@@ -641,7 +659,7 @@ from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, box_key, endpoint_boxes
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, box_key, displaced_workers, endpoint_boxes, holder_facts, one_line
 from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
@@ -649,8 +667,8 @@ from ludics.fleetworker.execution import field, listing, records_of
 # THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
-from ludics.fleetworker.wave import (USAGE, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave, parse_wave, save_quiet,
-                                     shim, utc_now)
+from ludics.fleetworker.wave import (DELIVER, LAUNCH, USAGE, WINDOW, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave,
+                                     parse_wave, read_jsonl, save_quiet, shim, turn_label as label, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
@@ -755,8 +773,6 @@ def read_text(path: str) -> str:
         return ""
 
 
-LAUNCH = -1  # the ledger's turn for a queued task's launch, which is no worker's turn
-DELIVER = -2  # the ledger's turn for a deferred delivery (wavedeliver.py), never colliding with worker turns >= 0
 LANDED = ("merged", "done")  # the row states of an ``after`` task that let its dependents start
 # A launch its own gates refused before anything started, which may clear (THE QUEUE): the launch
 # verb's refusal as stdout's last line, or the base gate's, which it writes to stderr.
@@ -797,14 +813,6 @@ def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
     candidate = f"{wave_name}-{slug}-{attempt}"
     assert LAUNCH_ID.fullmatch(candidate), candidate
     return candidate
-
-
-def label(turn: int) -> str:
-    if turn == LAUNCH:
-        return "launch"
-    if turn == DELIVER:
-        return "deliver"
-    return f"turn {turn}"
 
 
 def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
@@ -1178,7 +1186,7 @@ class Driver:
         self.busy_path = self.path("logs", "drive.busy")
         self.busy: dict[str, dict[str, Any]] = {}  # A STALL's CPU samples (stalltree.py), loaded each round
         self.tree: Tree | None = None  # the last ``status --tree`` reading's tree (None: unread)
-        self.listed: tuple[list[dict[str, Any]] | None] | None = None  # A STALL's registry read, once a round
+        self.listed: tuple[list[dict[str, Any]] | None] | None = None  # the round's registry read (``outstanding``)
         self.relay_guard: list[str] = []  # the --expect-* guards of the worker reading this tick (PAIRED PLANNING)
 
     def path(self, *parts: str) -> str:
@@ -1193,18 +1201,7 @@ class Driver:
     # --- the ledger and the lines -----------------------------------------------------------------
 
     def load(self) -> None:
-        self.ledger = []
-        try:
-            with open(self.ledger_path, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        entry: Any = json.loads(line)
-                    except ValueError:
-                        continue  # a torn last line: the step is taken again, and each step is a re-read
-                    if isinstance(entry, dict):
-                        self.ledger.append(cast(dict[str, Any], entry))
-        except FileNotFoundError:
-            pass
+        self.ledger = read_jsonl(self.ledger_path)  # a torn last line: the step is taken again, and each step is a re-read
 
     def turn_lines(self, worker: Worker, turn: int) -> list[dict[str, Any]]:
         """The ledger's lines of this turn of this worker's session, in order."""
@@ -1249,6 +1246,36 @@ class Driver:
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": "queue.json", "turn": LAUNCH, "why": why, "file": self.path("queue.json")})
 
+    def attention_records(self) -> list[dict[str, Any]]:
+        return read_jsonl(self.path("logs", "attention.jsonl"))
+
+    def windows(self) -> None:
+        """A LONG WINDOW (the header): each open measurement window past the wave's bound that suspends
+        workers told once, and again only for a reservation not yet named."""
+        records = self.outstanding() or []
+        for window in records:
+            deadline = window.get("deadline")
+            if window.get("window") is not True or (type(deadline) is int and deadline <= self.wave.window_attention):
+                continue
+            identity, owner = window.get("request_id"), field(window, "request", "wave")
+            box = str(field(window, "request", "execution_host"))
+            held = [r for r in displaced_workers(records, box, owner, field(window, "request", "worker"))
+                    if r.get("suspended_by") == identity and self.wave.wave in (owner, field(r, "request", "wave"))]
+            if not held:
+                continue
+            told = {i for record in self.attention_records() if record.get("window") == identity for i in record.get("suspended", [])}
+            fresh = [r for r in held if r.get("request_id") not in told]
+            if not fresh:
+                continue
+            who = ", ".join(one_line(f"{field(r, 'request', 'worker')} of {field(r, 'request', 'wave')} ({r.get('request_id')})")
+                            for r in fresh)
+            why = (f"{holder_facts(window)}, suspends {who}: their batches on {one_line(box)} cannot run until it concludes, so move"
+                   " them to another box or end the measurement (said once per reservation)")
+            append_line(self.path("logs", "attention.jsonl"),
+                        {"at": utc_now(), "task": one_line(box), "turn": WINDOW, "why": why, "file": "", "window": identity,
+                         "suspended": [r.get("request_id") for r in fresh]})
+            self.say(f"DRIVE ATTENTION {one_line(box)} {label(WINDOW)}: {why}")
+
     def say(self, line: str) -> None:
         cli.say(line)
         with open(self.path("logs", "drive.log"), "a", encoding="utf-8") as f:
@@ -1256,6 +1283,8 @@ class Driver:
 
     def call(self, *args: str, timeout: float | None = None, gated: bool = False) -> Done:
         """Run a fleet verb, requesting the distinct lease status only for gated calls."""
+        if args[0] in ("execution", "board", "wave"):
+            self.listed = None  # an assignment, a conclusion, a close or a launch moves the registry past the round's listing
         command = self.gated_shim if gated else [self.script]
         rc, out, self.err = execute([*command, *args], timeout)
         if gated and rc == LEASE_LOST_STATUS:
@@ -1481,7 +1510,7 @@ class Driver:
         if not self.told_stall(worker, identity):
             # STALL ONCE: the record carries the stall's identity, so a driver stopped between this
             # line and the saved clock finds it on its restart and does not tell it again.
-            registry_said = ("no open execution request of its with a deadline left and no window suspending it"
+            registry_said = ("no open execution request of its with a deadline left and no other worker's window suspending it"
                              if owned is not None else "the registry did not answer, so a window or a request's deadline is unchecked")
             self.tell(replace(worker, session=session), turn,
                       f"RUNNING and stalled on {worker.box}: stream quiet {quiet // 60}m (last={stream.group(3)}), head"
@@ -1513,28 +1542,21 @@ class Driver:
 
     def told_stall(self, worker: Worker, identity: str) -> bool:
         """Whether ``logs/attention.jsonl`` already holds this stall's line (STALL ONCE)."""
-        try:
-            with open(self.path("logs", "attention.jsonl"), encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        record: Any = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(record, dict) and cast(dict[str, Any], record).get("task") == worker.task \
-                            and cast(dict[str, Any], record).get("stall") == identity:
-                        return True
-        except FileNotFoundError:
-            pass
-        return False
+        return any(r.get("task") == worker.task and r.get("stall") == identity for r in self.attention_records())
 
-    def owned_records(self, worker: Worker) -> list[dict[str, Any]] | None:
-        """The worker's outstanding execution records, this wave's and its name's exactly, from one
-        ``execution list --active --compact`` a round (``listing``'s bounded read, whose timeout
-        reaps its whole process group), read only when it decides; None unread."""
+    def outstanding(self) -> list[dict[str, Any]] | None:
+        """The registry's outstanding records, from one ``execution list --active --compact`` a round, and
+        one more after each call of the driver's own that may have moved it (``call``). ``listing``'s
+        bounded read, whose timeout reaps its whole process group; None unread."""
         if self.listed is None:
             done = listing(self.cfg, None, {"active": True, "compact": True}, timeout=REGISTRY_WAIT)
             self.listed = (records_of(done.out) if done.rc == 0 else None,)
-        records = self.listed[0]
+        return self.listed[0]
+
+    def owned_records(self, worker: Worker) -> list[dict[str, Any]] | None:
+        """The worker's outstanding execution records, this wave's and its name's exactly, off the
+        round's one read (``outstanding``); None unread."""
+        records = self.outstanding()
         if records is None:
             return None
         return [r for r in records if field(r, "request", "wave") == self.wave.wave and field(r, "request", "worker") == worker.name]
@@ -2674,6 +2696,7 @@ class Driver:
         self.deliveries(doc, only=only)
         if not only:
             self.launches(doc)
+            self.windows()  # last: a registry that hangs to its bound delays no answer
         return 0
 
 

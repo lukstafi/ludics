@@ -115,7 +115,8 @@ waits and `wave drive`'s stall exemption.
 
 `execution assign` opens no window past 30 minutes (the wave file's `window_attention_seconds`)
 over other workers' reservations: it exits 5 naming them. Move them to another box, or approve it
-with `--allow-suspend <request_id>`.
+with `--allow-suspend <request_id>`. `wave drive` writes an attention line naming the workers any
+longer window suspends, however opened.
 
 While the window is opening or open:
 
@@ -166,8 +167,8 @@ under `--wait-window` wait through both. A request arriving while a window is op
 offered another box that runs the same backend, which only the worker can accept with a request
 rebuilt for that box, or keeps its place in the queue (SKILL.md, *Wave mode*).
 
-**The gap between windows, and a window's bound.** Back to back is not gapless: windows with no
-moment between them starve the box's correctness work, a worker's merge build included.
+**The gap between windows, and a window's bound.** Windows with no moment between them starve the
+box's correctness work, merge builds included.
 
 - `execution window` leaves the gap itself. When a measurement on the box concluded less than
   `FLEET_WINDOW_GAP` seconds ago (60) and a batch is waiting for the box, it says so, waits, and

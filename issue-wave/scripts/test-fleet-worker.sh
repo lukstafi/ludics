@@ -9160,6 +9160,24 @@ expect "a turn answered is never read again, and a closed task is no longer serv
 [ "$(jq -r '[.kind, .status] | join(" ")' "$K/logs/drive.jsonl" | tr '\n' ';')" = "launch launching;launch answered;review reviewing;review answered;handback answered;" ] && ok "...the ledger one line per step" || ko "ledger: $(cat "$K/logs/drive.jsonl")"
 expect "the heartbeat says the driver's state, and no attention when every turn was answered" 0 "^HEARTBEAT drive: NOT RUNNING; .* DRIVE t81 turn 1: handback answered" -- "${FWK[@]}" wave heartbeat "$K/wave.json" --sleep 0
 grep -q "^HEARTBEAT attention" <<<"$out" && ko "attention where none was raised: $out" || ok "...and prints no attention line"
+# A LONG WINDOW (ludics#1715): a window opened by hand, whose own line only its opener reads, is the
+# driver's attention line, off the registry, and the heartbeat's.
+lw_req() { # <request id> <worker> <jq object merged in>
+  jq -n --arg id "$1" --arg w "$2" --argjson more "$3" '{request_id:$id, wave:"wkv", worker:$w, transport:"cli", agent_host:"other",
+    execution_host:"other", repository:"example/project", issue:"example/project#1715", purpose:"long window fixture",
+    requested_revision:"origin/main"} + $more' > "$K/$1.json"
+  printf '%s' "$K/$1.json"
+}
+setup_step "could not reserve the worker's standing record (setup)" "${FWK[@]}" execution run \
+  "$(lw_req wkv-lw-iterate wk-lw '{"kind":"correctness","standing":true,"checkout":"/w/wk-lw"}')"
+setup_step "could not open the long window (setup)" "${FWK[@]}" execution window --no-gap --deadline 18000 other "$(lw_req wkv-lw-m wk-m '{"kind":"measurement"}')"
+expect "wave drive says which workers a window opened by hand suspends" 0 \
+  "^DRIVE ATTENTION other window: measurement window wkv-lw-m of wave wkv, task wk-m, due by .*, suspends wk-lw of wkv (wkv-lw-iterate): " -- \
+  "${FWD[@]}" wave drive "$K/wave.json" --once
+expect "...once" 0 "^$" -- "${FWD[@]}" wave drive "$K/wave.json" --once
+expect "...and the heartbeat hands it up" 0 "^HEARTBEAT attention other window: measurement window wkv-lw-m of wave wkv, " -- \
+  "${FWK[@]}" wave heartbeat "$K/wave.json" --sleep 0
+for id in wkv-lw-m wkv-lw-iterate; do fixture_done "$id"; done
 "$FW" close testbox wk-81 >/dev/null 2>&1
 # #1308: a Gemini (agy) worker whose turn had earlier reactive-wakeup progress steps before its
 # final HANDBACK step is closed by wave drive (with a clean hand-back file), whereas an unlisted

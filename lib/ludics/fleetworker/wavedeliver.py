@@ -117,7 +117,7 @@ from ludics.fleetworker.lease import anchor_gate, lost_status
 from ludics.fleetworker.takeover import DONE_STATES, state_word
 from ludics.fleetworker.tally import said
 from ludics.fleetworker.transport import substitution
-from ludics.fleetworker.wave import USAGE, WORD, Wave, load_wave, shim, utc_now
+from ludics.fleetworker.wave import USAGE, WORD, Wave, load_wave, read_jsonl, shim, utc_now
 from ludics.fleetworker.waveprep import TASK
 
 VERSION = 1
@@ -264,28 +264,12 @@ def validate_record(data: Any, expected_wave: str, expected_id: str) -> tuple[di
     return rec, ""
 
 
-def _read_jsonl(path: str) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    entry: Any = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(entry, dict):
-                    out.append(cast(dict[str, Any], entry))
-    except FileNotFoundError:
-        pass
-    return out
-
-
 def _read_ledger(wave: Wave) -> list[dict[str, Any]]:
-    return _read_jsonl(os.path.join(wave.directory, "logs", "drive.jsonl"))
+    return read_jsonl(os.path.join(wave.directory, "logs", "drive.jsonl"))
 
 
 def _read_attention(wave: Wave) -> list[dict[str, Any]]:
-    return _read_jsonl(os.path.join(wave.directory, "logs", "attention.jsonl"))
+    return read_jsonl(os.path.join(wave.directory, "logs", "attention.jsonl"))
 
 
 def _task_ledger(ledger: list[dict[str, Any]], task: str) -> list[dict[str, Any]]:

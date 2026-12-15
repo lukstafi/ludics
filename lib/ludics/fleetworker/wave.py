@@ -133,7 +133,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     ``cli_stall_seconds`` never comes first
   window_attention_seconds  a measurement window's deadline past which,     default: 1800
                     where it would suspend other workers, the coordinator is asked first
-                    (assign.py's THE LONG WINDOW); whole seconds, at most the registry's week
+                    (assign.py's THE LONG WINDOW), and past which ``wave drive`` tells the coordinator of
+                    one that opened (wavedrive.py's A LONG WINDOW); whole seconds, at most the registry's week
 
 ``wave heartbeat`` is one tick, re-armed by the coordinator (issue-wave SKILL.md, the heartbeat):
 it sleeps, then prints, in order and nothing piped, ``prs <repository> --wave <wave>`` whole and
@@ -145,7 +146,8 @@ It exits 0 after a tick whatever its reads exited (each status is printed), 2 on
 THE DRIVER's lines (``wave drive``, wavedrive.py), printed only for a wave directory that has a
 driver's files: ``HEARTBEAT drive: running|not running`` (whether a process holds
 ``logs/drive.lock``) with the last line of ``logs/drive.log``, then one ``HEARTBEAT attention``
-line (``<task> turn <n>[ session=<sid>]: <why> (<file>)``, as the driver's ``DRIVE ATTENTION``)
+line (``<task> turn <n>[ session=<sid>]: <why> (<file>)``, as the driver's ``DRIVE ATTENTION``;
+``turn_label`` words a record that is no turn's, a launch, a delivery or a measurement window)
 per record of ``logs/attention.jsonl`` not printed by an earlier heartbeat (a byte offset kept
 in ``logs/attention.seen``; the first heartbeat prints every record there is). The sleep ends early
 when the attention file grows past that offset, so a turn the driver cannot answer wakes the
@@ -1055,6 +1057,36 @@ def nap(wave: Wave, seconds: float) -> None:
         sleep(min(ATTENTION_POLL, left))
 
 
+def read_jsonl(path: str) -> list[dict[str, Any]]:
+    """The JSON objects of a driver's append-only file (``logs/drive.jsonl``, ``logs/attention.jsonl``), in
+    order; none with no file. A torn line is skipped, one torn inside a character too."""
+    out: list[dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    entry: Any = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    out.append(cast(dict[str, Any], entry))
+    except FileNotFoundError:
+        pass
+    return out
+
+
+# The ``turn`` of a driver record that is no worker's turn, none of them one (turns count from 0).
+LAUNCH = -1  # a queued task's launch
+DELIVER = -2  # a deferred delivery (wavedeliver.py)
+WINDOW = -3  # a measurement window over workers (wavedrive.py, A LONG WINDOW); the record's ``task`` is its box
+TURN_WORDS = {LAUNCH: "launch", DELIVER: "deliver", WINDOW: "window"}
+
+
+def turn_label(turn: object) -> str:
+    """How a driver's line and the heartbeat's name a record's ``turn``."""
+    return TURN_WORDS.get(turn, f"turn {turn}") if type(turn) is int else f"turn {turn}"
+
+
 def driver_lines(wave: Wave, *, consume: bool = True) -> tuple[list[str], list[str]]:
     """THE DRIVER's lines (the header): the driver's own line and the new attention lines; none for a
     wave no driver has served. Reading them moves the attention cursor unless ``consume`` is False."""
@@ -1078,11 +1110,9 @@ def driver_lines(wave: Wave, *, consume: bool = True) -> tuple[list[str], list[s
                 if isinstance(record, dict):
                     entry = cast(dict[str, Any], record)
                     where = f" ({entry.get('file')})" if entry.get("file") else ""
-                    t = entry.get("turn")
-                    turn = "launch" if t == -1 else "deliver" if t == -2 else f"turn {t}"  # wavedrive.LAUNCH / DELIVER
                     session = entry.get("session")
                     sid = f" session={session}" if isinstance(session, str) and session else ""
-                    lines.append(f"HEARTBEAT attention {entry.get('task')} {turn}{sid}: {entry.get('why')}{where}")
+                    lines.append(f"HEARTBEAT attention {entry.get('task')} {turn_label(entry.get('turn'))}{sid}: {entry.get('why')}{where}")
             with open(seen, "w", encoding="ascii") as f:
                 f.write(f"{size}\n")
     return own, lines

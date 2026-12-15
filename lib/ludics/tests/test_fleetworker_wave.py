@@ -5955,8 +5955,13 @@ class DriveCase(WaveDirCase):
     def world(self) -> Generator[None]:
         with (mock.patch.object(wavedrive, "execute", side_effect=self.execute),
               mock.patch.object(wavedrive, "board_document", side_effect=lambda _cfg, _wave: {"tasks": self.rows}),  # pyright: ignore[reportUnknownLambdaType]
+              mock.patch.object(wavedrive, "listing", side_effect=self.listing),
               mock.patch.object(wavedrive, "now", side_effect=lambda: self.clock)):
             yield
+
+    def listing(self, _cfg: Any, _waiter: Any, _options: Any, *, timeout: float | None = None) -> Done:
+        """The round's registry read: nothing outstanding unless a case says otherwise."""
+        return Done(0, "[]")
 
     def once(self) -> tuple[int, str]:
         self.calls.clear()
@@ -7466,6 +7471,171 @@ class Drive(DriveCase):
             self.assertEqual(rc, 2)
             self.assertIn(why, err)
 
+class DriveWindows(DriveCase):
+    """wave drive's A LONG WINDOW (ludics#1715), off the real registry: the window that stopped four workers
+    with no line said. The wave is ``wv``; its worker ``w1-42`` has nothing to answer."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.returned, self.state = self.state, wavedrive.WORKING
+        self.root = tempfile.mkdtemp(dir=self.dir)
+        self.reads: list[Done] = []  # answers given in place of the registry's, in order
+
+    def anchor(self, action: str, payload: object) -> str:
+        rc, out, err = registry_call(self.root, action, payload, boxes="far mx")
+        self.assertEqual(rc, 0, err)
+        return out
+
+    def listing(self, _cfg: Any, waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
+        self.assertEqual((waiter, options, timeout), (None, {"active": True, "compact": True}, wavedrive.REGISTRY_WAIT))
+        return self.reads.pop(0) if self.reads else Done(0, self.anchor("list", options))
+
+    def worker(self, name: str, wave: str = "wv", box: str = "far", transport: str = "cli") -> None:
+        self.anchor("run", {"request_id": f"{wave}-{name}-iterate", "wave": wave, "worker": name, "transport": transport,
+                            "agent_host": box, "repository": "o/r", "execution_host": box, "kind": "correctness",
+                            "requested_revision": A, "purpose": "iteration", "standing": True, "checkout": f"/w/{wave}/{name}"})
+
+    def window(self, name: str, deadline: int | None, wave: str = "wv", worker: str = "w1-9") -> None:
+        asked = {} if deadline is None else {"deadline": deadline}
+        self.anchor("window", {"box": "far", "request": {
+            "request_id": name, "wave": wave, "worker": worker, "transport": "cli", "agent_host": "far", "repository": "o/r",
+            "execution_host": "far", "kind": "measurement", "requested_revision": A, "purpose": "the table"}, **asked})
+
+    def poll(self) -> str:
+        with self.world():
+            return self.once()[1]  # each a new driver
+
+    def test_a_long_window_opened_by_hand_is_told_once_naming_its_workers(self) -> None:
+        for name in ("t665", "t675", "t697", "t698", "w1-9"):
+            self.worker(name)
+        self.assertEqual(self.poll(), "")
+        self.window("m1", 18000)
+        out = self.poll()
+        [said] = self.attention()
+        self.assertIn("DRIVE ATTENTION far window: measurement window m1 of wave wv, task w1-9, due by ", out)
+        self.assertIn("suspends " + ", ".join(f"{w} of wv (wv-{w}-iterate)" for w in ("t665", "t675", "t697", "t698")) + ": their", said)
+        self.assertNotIn("wv-w1-9-iterate", said, "the measuring worker is not stranded by its own window")
+        self.assertEqual(self.poll(), "", "said once, a restarted driver included")
+        self.assertFalse(os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")), "no turn is made final")
+        self.worker("late")  # launched into the open window: queued suspended
+        self.assertIn("suspends late of wv (wv-late-iterate): their", self.poll())
+        self.assertEqual((self.poll(), len(self.attention())), ("", 2))
+
+    def test_it_wakes_the_heartbeat(self) -> None:
+        self.worker("t665")
+        self.window("m1", 18000)
+        self.poll()
+        w = wave.load_wave(self.path, "heartbeat")
+        self.assertTrue(wave.has_unread_attention(w))
+        _, [line] = wave.driver_lines(w)
+        self.assertRegex(line, r"\AHEARTBEAT attention far window: measurement window m1 of wave wv, .* suspends t665 of wv ")
+        self.assertFalse(wave.has_unread_attention(w))
+
+    def test_a_short_window_is_silent_until_its_deadline_is_raised_past_the_bound(self) -> None:
+        self.worker("t665")
+        self.window("m1", 1800)  # pending: its listed time left counts the start allowance, and is no measure of it
+        self.assertEqual(self.poll(), "")
+        self.anchor("hold-open", {"request_id": "m1", "execution_host": "far", "evidence": "opened", "deadline": 18000})
+        self.assertIn("DRIVE ATTENTION far window: measurement window m1", self.poll())
+
+    def test_the_waves_bound_is_its_own(self) -> None:
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, window_attention_seconds=18000), f)
+        self.worker("t665")
+        self.window("m1", 18000)
+        self.assertEqual(self.poll(), "")
+
+    def test_a_window_with_no_deadline_is_a_long_one(self) -> None:
+        self.worker("t665")
+        self.window("m1", None)
+        self.assertIn("with no deadline recorded, suspends t665 of wv", self.poll())
+
+    def test_a_wave_is_told_of_its_own_workers_and_the_owner_of_everyones(self) -> None:
+        self.worker("a1", wave="wa")
+        self.worker("loop", transport="coordinator")
+        self.window("theirs", 18000, wave="wc")
+        self.assertEqual(self.poll(), "", "another wave's window over another wave's workers")
+        self.worker("t665")
+        self.worker("a2", wave="wa")
+        [said] = self.poll().splitlines()
+        self.assertIn("of wave wc, task w1-9", said)
+        self.assertIn("suspends t665 of wv (wv-t665-iterate): their", said)
+        self.worker("a3", wave="wa")
+        self.assertEqual(self.poll(), "", "another wave's launch into a window this wave does not own")
+        self.anchor("conclude", {"request_id": "theirs", "verdict": "not-launched", "evidence": "done", "log": "l"})
+        self.window("ours", 18000)
+        self.assertIn("suspends a1 of wa (wa-a1-iterate), a2 of wa (wa-a2-iterate), a3 of wa (wa-a3-iterate), t665 of wv", self.poll())
+
+    def test_a_window_over_nobody_else_is_silent(self) -> None:
+        self.worker("w1-9")
+        self.worker("t665", box="mx")
+        self.window("m1", 18000)
+        self.assertEqual(self.poll(), "")
+
+    def test_an_unread_registry_tells_nothing_and_the_next_round_does(self) -> None:
+        self.worker("t665")
+        self.window("m1", 18000)
+        self.reads = [Done(UNREACHABLE, ""), Done(0, "not json")]
+        self.assertEqual((self.poll(), self.poll()), ("", ""))
+        self.assertIn("suspends t665", self.poll())
+
+    def test_a_window_the_driver_concluded_this_round_is_not_told(self) -> None:
+        """Local review: a listing read for a stall before another worker's result was concluded still held the window."""
+        self.worker("t665")
+        self.window("m1", 18000)
+        self.rows = [row("t41", worker="w1-41"), row("t42")]
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        for directory in ("logs", "msgs"):
+            os.makedirs(os.path.join(self.wavedir, directory), exist_ok=True)
+
+        def tick(worker: wavedrive.Worker) -> None:
+            if worker.task == "t41":
+                self.assertEqual(len(driver.outstanding() or []), 2)  # A STALL's read
+            else:
+                self.anchor("conclude", {"request_id": "m1", "verdict": "not-launched", "evidence": "done", "log": "l"})
+                driver.call("execution", "conclude", "m1")
+
+        with self.world(), mock.patch.object(driver, "tick", side_effect=tick):
+            self.assertEqual(captured(lambda: driver.round())[1], "")
+        self.assertEqual(self.attention(), [])
+
+    def test_a_name_no_utf_8_file_can_hold_is_told_escaped_and_the_next_round_runs(self) -> None:
+        """Round 1: the registry keeps a worker's and a wave's name as the free text it was given, a lone
+        surrogate included; the driver stopped on it, encoding its record."""
+        self.anchor("run", {"request_id": "odd", "wave": "wv", "worker": "w\udcff", "transport": "cli", "agent_host": "far",
+                            "repository": "o/r", "execution_host": "far", "kind": "correctness", "requested_revision": A,
+                            "purpose": "iteration", "standing": True, "checkout": "/w/odd"})
+        self.window("m1", 18000, wave="w\ud800c", worker="m\udfff")
+        out = self.poll()
+        self.assertIn(r"measurement window m1 of wave w\ud800c, task m\udfff, due by ", out)
+        self.assertIn(r"suspends w\udcff of wv (odd): their", out)
+        out.encode("utf-8")
+        _, [line] = wave.driver_lines(wave.load_wave(self.path, "heartbeat"))
+        self.assertIn(r"suspends w\udcff of wv (odd): their", line)
+        self.assertEqual((self.poll(), len(self.attention())), ("", 1))
+
+    def test_a_record_torn_inside_a_character_is_skipped(self) -> None:
+        self.worker("t665")
+        self.window("m1", 18000)
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        with open(os.path.join(self.wavedir, "logs", "attention.jsonl"), "wb") as f:
+            f.write('{"task": "t1", "why": "\u00e9'.encode()[:-1] + b"\n")
+        self.assertIn("suspends t665", self.poll())
+
+    def test_the_workers_turn_is_still_answered_and_wave_turn_does_not_look(self) -> None:
+        self.worker("t665")
+        self.window("m1", 18000)
+        self.state, self.message = self.returned, "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.out["execution assign"] = "EXECUTION_ASSIGNED x\ncommand: true\n"
+        with self.world():
+            _, out, _ = captured(wavedrive.cmd_turn, self.cfg, [self.path, "t42"])
+        self.assertIn("request answered", out)
+        self.assertNotIn("window", out)
+        self.assertEqual(self.ledger(), [(0, "request", "answered")])
+        self.assertIn("DRIVE ATTENTION far window", self.poll())
+        self.assertEqual(self.ledger(), [(0, "request", "answered")])
+
+
 class DriveStall(DriveCase):
     """wave drive's A STALL (ludics#1668): a RUNNING worker whose stream and worktree stood still past
     cli_stall_seconds is one attention line, said once per stall, unless a wait explains it."""
@@ -7570,7 +7740,7 @@ class DriveStall(DriveCase):
     def poll(self, at: float) -> str:
         self.clock = at
         self.listings = 0
-        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.listing):
+        with self.world():
             return self.once()[1]
 
     def stalls(self) -> list[str]:
@@ -7586,12 +7756,13 @@ class DriveStall(DriveCase):
         self.poll(30000.0)  # the first read starts the clock, however old the stream's quiet already is
         self.poll(30000.0 + 2699)
         self.assertEqual(self.stalls(), [])
-        self.assertEqual(self.registry_reads(), 0, "no registry read for a worker not yet due")
+        self.assertEqual(self.registry_reads(), 1, "A LONG WINDOW's read, the round's one")
         out = self.poll(30000.0 + 2700)
         [said] = self.stalls()
         self.assertIn("DRIVE ATTENTION t42 turn 0 session=0199-a: RUNNING and stalled on far", out)
         self.assertIn("stream quiet 545m (last=step_update:tool:ACTIVE), head abc1234 with 2 dirty path(s)", said)
-        self.assertIn("for 45m; no confirmed slot hold of its checkout; no open execution request", said)
+        self.assertIn("for 45m; no confirmed slot hold of its checkout; no open execution request of its with a deadline left"
+                      " and no other worker's window suspending it:", said)
         self.assertIn("`fleet-worker.sh status far w1-42 --tree --slots`", said)
         self.assertEqual(self.registry_reads(), 1)
         self.assertEqual(self.status_reads, 3, "one status read a poll, and nothing more")
