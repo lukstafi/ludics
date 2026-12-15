@@ -23,8 +23,9 @@ even when an early shard fails, returning nonzero if any shard failed.
 module under lib/ as --shard --list prints it (ludics.tests.test_x), or the bare last component
 of exactly one of them (test_x, which runs as that module), either one optionally followed by a
 .Class or .Class.test_method. Any other name, and a bare one two modules share, exits 2 with no
-unittest run. A trailing .Class.test_method is not checked: that takes the import, so a wrong one
-is an error inside the run.
+unittest run. Whether the class or method exists is not checked: that takes the import, so a wrong
+one is an error inside the run. With --token (--all's children) the names are the list --all
+validated and froze, and are run as given, without reading lib/ again.
 
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
@@ -417,10 +418,12 @@ def resolve_modules(names: list[str], all_modules: list[str]) -> list[str]:
         parts = name.split(".")
         if not all(part.isidentifier() for part in parts):
             raise ValueError(f"invalid module name: {shlex.quote(name)}")
-        if any(".".join(parts[:end]) in all_modules for end in range(1, len(parts) + 1)):
-            resolved.append(name)
-            continue
-        matches = [module for module in all_modules if module.rpartition(".")[2] == parts[0]]
+        matches = [module for module in all_modules if f"{name}.".startswith(f"{module}.")]
+        if matches:
+            selector = parts[len(matches[0].split(".")):]
+        else:
+            matches = [module for module in all_modules if module.rpartition(".")[2] == parts[0]]
+            selector = parts[1:]
         if len(matches) > 1:
             raise ValueError(f"ambiguous module name: {shlex.quote(name)} (one of {', '.join(matches)})")
         if not matches:
@@ -428,7 +431,9 @@ def resolve_modules(names: list[str], all_modules: list[str]) -> list[str]:
                 f"no such test module beneath lib/: {shlex.quote(name)} (want a full name such as "
                 f"{all_modules[0]}, or its last component)"
             )
-        resolved.append(".".join([matches[0], *parts[1:]]))
+        if len(selector) > 2:
+            raise ValueError(f"more than .Class.test_method after the module: {shlex.quote(name)}")
+        resolved.append(".".join([matches[0], *selector]))
     return resolved
 
 
@@ -497,7 +502,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--token",
-        help="with --modules: the run's report token, 16 lowercase hex digits (--all names each child's)",
+        help="with --modules, whose names are then run as given: the run's report token, 16 lowercase hex digits "
+        "(--all names each child's)",
     )
     args = parser.parse_args(argv)
     if args.token is not None and (args.modules is None or not re.fullmatch(r"[0-9a-f]{16}", args.token)):
@@ -510,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parent.parent / "lib"
     if args.modules is not None:
         try:
-            selected = resolve_modules(args.modules, modules(root))
+            selected = args.modules if args.token is not None else resolve_modules(args.modules, modules(root))
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))

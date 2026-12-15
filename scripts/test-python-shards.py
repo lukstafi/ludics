@@ -437,7 +437,7 @@ class Shards(unittest.TestCase):
                 shards.main(argv)
             self.assertEqual(exited.exception.code, 2)
         with mock.patch.object(shards.unittest, "TestLoader", Loader), \
-                mock.patch.object(shards, "modules", return_value=["passing"]), \
+                mock.patch.object(shards, "modules", side_effect=ValueError("--all's child read lib/ again")), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as given:
             self.assertEqual(shards.main(["--token", "0123456789abcdef", "--modules", "passing"]), 0)
         self.assertIn("run-python-tests.py: unittest run 0123456789abcdef ends: 0 failing", given.getvalue())
@@ -551,6 +551,8 @@ class Shards(unittest.TestCase):
             ("ludics.tests.test_absent", "no such test module beneath lib/: ludics.tests.test_absent "),
             ("ludics.tests", "no such test module beneath lib/: ludics.tests "),
             ("tests.test_a", "no such test module beneath lib/: tests.test_a "),
+            ("test_a.Case.test_one.extra", "more than .Class.test_method after the module: test_a.Case.test_one.extra"),
+            ("ludics.tests.test_a.Case.test_one.extra", "more than .Class.test_method after the module: ludics.tests.test_a."),
             ("test_twice", "ambiguous module name: test_twice (one of ludics.other.test_twice, ludics.tests.test_twice)"),
             ("lib/ludics/tests/test_a.py", "invalid module name: lib/ludics/tests/test_a.py"),
             ("", "invalid module name: ''"),
