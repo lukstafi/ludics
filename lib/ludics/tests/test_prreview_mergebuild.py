@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import unittest
+from typing import Any
 from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
@@ -1355,6 +1356,40 @@ class Scratch(Repo):
         with mock.patch.object(tempfile, "mkdtemp", side_effect=OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))):
             rc, out = self.build(head)
         self.assert_names_it(rc, out, "EDQUOT")
+
+    def test_a_later_write_that_fails_names_it_from_its_own_error(self) -> None:
+        # The first write reserves nothing. Every probe here finds room, so only the error of the
+        # failing write itself can be what is named.
+        head, _ = self.sides("keep", "seam() { :; }")
+        full = OSError(errno.EDQUOT, os.strerror(errno.EDQUOT))
+        mkdir = os.mkdir
+        opener: Any = open
+
+        def hooks_fail(path: str, mode: int = 0o777) -> None:
+            if os.path.basename(path) == "no-hooks":
+                raise full
+            mkdir(path, mode)
+
+        def alternates_fail(path: object, *args: Any, **kwargs: Any) -> Any:
+            if str(path).endswith("/info/alternates"):
+                raise full
+            return opener(path, *args, **kwargs)
+
+        with self.subTest(step="hooks"), mock.patch.object(os, "mkdir", hooks_fail):
+            self.assert_names_it(*self.build(head), "EDQUOT")
+        with self.subTest(step="alternates"), mock.patch("builtins.open", alternates_fail):
+            self.assert_names_it(*self.build(head), "EDQUOT")
+
+        def second_fails(path: object, *args: Any, **kwargs: Any) -> Any:
+            if str(path).endswith("/info/alternates") and "a" in args:
+                raise full
+            return opener(path, *args, **kwargs)
+
+        with self.subTest(step="the plan's"), mock.patch("builtins.open", second_fails):
+            scratch = tempfile.mkdtemp(prefix="pr-review-build.")
+            wrong = mergebuild._plan_checkout(  # pyright: ignore[reportPrivateUsage]
+                [], os.path.join(scratch, "plan"), scratch, os.path.join(scratch, "tree"), "/none", head)
+            self.assertIn(f"its checkout could not be made: {self.temp} is full (EDQUOT: ", wrong)
 
     def test_a_checkout_that_fails_on_a_full_quota_names_it(self) -> None:
         # The first write fits and the checkout's do not, the 2026-12-10 shape: git says only

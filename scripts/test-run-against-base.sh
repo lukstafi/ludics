@@ -594,6 +594,23 @@ if [ "$rc" -eq 0 ] && case "$at" in "$TMP/where dir/new"/run-against-base.*) tru
 else
   ko "RUN_AGAINST_BASE_DIR: rc=$rc at [$at] -- $out"
 fi
+# The directory made is the one used (the checkpoint of #1795): a `..` after a symlink is the
+# symlink's target's parent, and a trailing newline is part of the name. Each has a decoy standing
+# at the path a logical reading would pick.
+mkdir -p "$TMP/where-real/work" "$TMP/where-links/scratch" "$TMP/where-nl"
+ln -s "$TMP/where-real/work" "$TMP/where-links/link"
+where_run RUN_AGAINST_BASE_DIR="$TMP/where-links/link/../scratch" -- test-where.sh
+if [ "$rc" -eq 0 ] && case "$at" in "$TMP/where-real/scratch"/run-against-base.*) true ;; *) false ;; esac; then
+  ok "a .. after a symlink names the directory the kernel opens, not the decoy"
+else
+  ko "symlink and ..: rc=$rc at [$at] -- $out"
+fi
+where_run RUN_AGAINST_BASE_DIR="$TMP/where-nl"$'\n' -- --command -- sh -c 'd=$(pwd -P; printf x); case "$d" in */where-nl?/run-against-base.*) echo IN=newline ;; *) echo IN=decoy ;; esac'
+if [ "$rc" -eq 0 ] && grep -qxF 'IN=newline' <<<"$out" && [ -z "$(ls -A "$TMP/where-nl" "$TMP/where-nl"$'\n' | grep run-against)" ]; then
+  ok "a directory name ending in a newline keeps it, and the tree goes from there"
+else
+  ko "trailing newline: rc=$rc -- $out"
+fi
 # TERM mid-run, in the default place.
 rm -f "$TMP/where.pid"
 set -m

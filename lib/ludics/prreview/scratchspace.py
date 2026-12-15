@@ -8,8 +8,10 @@ free space, and the refusal (``refusal``) names the quota and what uses it.
 
 BOUNDARY. EDQUOT and ENOSPC are read as full; any other error is reported by its own text, with no
 listing. The listing is the top-level directories and files of the scratch's parent that this user
-owns on that volume, by the blocks they hold there (a hard link counted at each name), read for at most
-``SIZING_SECONDS``; past that the sizes are given as lower bounds. It reads nothing but names and
+owns on that volume, by the blocks they hold there (a hard link counted at each name), read for about
+``SIZING_SECONDS`` at most. It is a best-effort diagnostic: one mark, "incomplete", with its reason,
+covers both a listing the time cut short and a directory that could not be read (one mode 000, say),
+and the sizes are then lower bounds, the order included; which were missed is not said. It reads nothing but names and
 sizes, and removes nothing: whose a directory is, and whether it is still in use, is the reader's
 to settle. The quota's own limit is not read (no portable call answers it on a tmpfs).
 """
@@ -56,28 +58,38 @@ class _Entry:
     unread: list[str] = field(default_factory=list[str])
 
 
-def _children(path: str, device: int, deadline: float) -> Generator[tuple[str, os.stat_result]]:
-    """What is directly in ``path`` on ``device``, an unreadable one left out; TimeoutError past
-    ``deadline``."""
-    with contextlib.suppress(PermissionError, FileNotFoundError), os.scandir(path) as children:
-        for child in children:
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            with contextlib.suppress(PermissionError, FileNotFoundError):
-                info = child.stat(follow_symlinks=False)
-                if info.st_dev == device:
-                    yield child.path, info
+def _children(path: str, device: int, deadline: float, missed: list[str]) -> Generator[tuple[str, os.stat_result]]:
+    """What is directly in ``path`` on ``device``. One that cannot be read goes to ``missed`` (one
+    that is gone by now does not); TimeoutError past ``deadline``, read before the directory too."""
+    if time.monotonic() >= deadline:
+        raise TimeoutError
+    try:
+        with os.scandir(path) as children:
+            for child in children:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                with contextlib.suppress(FileNotFoundError):
+                    info = child.stat(follow_symlinks=False)
+                    if info.st_dev == device:
+                        yield child.path, info
+    except FileNotFoundError:
+        return
+    except TimeoutError:
+        raise
+    except OSError:
+        missed.append(path)
 
 
-def largest(where: str, leave_out: str = "", seconds: float = SIZING_SECONDS) -> tuple[list[tuple[str, int]], bool]:
-    """This user's largest entries directly in ``where`` (BOUNDARY), largest first, and whether
-    every one was read whole. ``leave_out``: an entry not to list, the caller's own scratch."""
+def largest(where: str, leave_out: str = "", seconds: float = SIZING_SECONDS) -> tuple[list[tuple[str, int]], str]:
+    """This user's largest entries directly in ``where`` (BOUNDARY), largest first, and why the
+    listing is incomplete, or "". ``leave_out``: an entry not to list, the caller's own scratch."""
     deadline = time.monotonic() + seconds
     entries: list[_Entry] = []
-    whole = False
-    with contextlib.suppress(OSError):  # TimeoutError is one: what was read by then is the answer
+    missed: list[str] = []
+    late = ""
+    try:
         device = os.stat(where).st_dev
-        for path, info in _children(where, device, deadline):
+        for path, info in _children(where, device, deadline, missed):
             below = stat.S_ISDIR(info.st_mode)
             if info.st_uid == os.geteuid() and path != leave_out and (below or stat.S_ISREG(info.st_mode)):
                 entries.append(_Entry(path, info.st_blocks * 512, [path] if below else []))
@@ -85,15 +97,19 @@ def largest(where: str, leave_out: str = "", seconds: float = SIZING_SECONDS) ->
         turns = deque(entry for entry in entries if entry.unread)
         while turns:
             entry = turns.popleft()
-            for path, info in _children(entry.unread.pop(), device, deadline):
+            for path, info in _children(entry.unread.pop(), device, deadline, missed):
                 entry.size += info.st_blocks * 512
                 if stat.S_ISDIR(info.st_mode):
                     entry.unread.append(path)
             if entry.unread:
                 turns.append(entry)
-        whole = True
+    except TimeoutError:
+        late = f"read for {seconds:.0f}s only"
+    except OSError:
+        missed.append(where)
     entries.sort(key=lambda entry: (-entry.size, entry.path))
-    return [(entry.path, entry.size) for entry in entries[:LISTED] if entry.size], whole
+    why = late or ("part of it could not be read" if missed else "")
+    return [(entry.path, entry.size) for entry in entries[:LISTED] if entry.size], why
 
 
 def _human(size: int) -> str:
@@ -114,9 +130,9 @@ def refusal(exc: OSError, where: str, leave_out: str = "") -> str:
     text = f"{name or type(exc).__name__}: {exc.strerror or exc}"
     if not is_full(exc):
         return f"{shlex.quote(where)} cannot be written ({text})"
-    sizes, whole = largest(where, leave_out)
+    sizes, why = largest(where, leave_out)
     held = ", ".join(f"{_human(size)} {shlex.quote(path)}" for path, size in sizes) or "none"
-    bound = "" if whole else f" (at least: they were read for {SIZING_SECONDS:.0f}s only)"
+    bound = f" (incomplete: {why})" if why else ""
     return (
         f"{shlex.quote(where)} is full ({text}): {FULL[exc.errno or 0]}. This user's largest directories and files"
         f" there{bound}: {held}. Free that space (a directory may be another run's, still in use: check first),"

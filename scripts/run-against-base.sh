@@ -1005,7 +1005,9 @@ if [ -z "$where" ]; then
   where=$state/run-against-base
 fi
 mkdir -p -- "$where" || die "cannot make $(printf '%q' "$where") for the base tree; name another directory in RUN_AGAINST_BASE_DIR"
-TMP_ROOT=$(CDPATH= cd -- "$where" && pwd -P) || die "cannot resolve $(printf '%q' "$where")"
+# physdir, so the directory is the one mkdir made: a `..` after a symlink, and a trailing newline.
+physdir "$where/." || die "cannot resolve $(printf '%q' "$where")"
+TMP_ROOT=$P_DIR
 # A live run's pid answers kill -0, so only a gone run's directory is named (a reused pid hides one).
 for left in "$TMP_ROOT"/run-against-base.*; do
   left_pid=${left#"$TMP_ROOT"/run-against-base.}
