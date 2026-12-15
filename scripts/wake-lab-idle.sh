@@ -38,14 +38,17 @@
 #         does one that does not read, and a scope that cannot be read, has a child cgroup, or whose
 #         process list changed during each of three looks. An ssh tunnel or an sftp transfer with
 #         no app server is counted; a file the app itself is copying is not seen;
-#       - a closing one, on one of two positive readings. Its scope is gone: the directory that
-#         would hold it was listed, and the listing does not name it. Or its scope was read in full
-#         and holds neither a `claude` (its comm or its program's file name, or a program under
+#       - a closing one, on one of two positive readings. Its scope was read in full and holds
+#         neither a `claude` (its comm or its program's file name, or a program under
 #         .claude/remote/ccd-cli/) nor the app's `server --serve` with any process outside the
-#         list. Every other outcome of any read counts it. The app's first connection leaves that
-#         server behind in its own, now closing, scope, and later connections reach it through a
-#         --bridge, so that is where a Code session's `claude` runs. Anything else a closed login
-#         left running is not counted, a command a dead `claude` started included.
+#         list. Or nothing of that kind was seen and its scope is gone: a search of the directory
+#         that would hold it succeeded and did not find it. Every other outcome of any read counts
+#         it. The app's first connection leaves that server behind in its own, now closing, scope,
+#         and later connections reach it through a --bridge, so that is where a Code session's
+#         `claude` runs. Anything else a closed login left running is not counted, a command a dead
+#         `claude` started included.
+#     The probe trusts the box's own tools (find, cat, loginctl) to report what the kernel shows
+#     when they exit 0; a tool that exits 0 and misreports is past this boundary.
 # A WSL box:
 #   - its status line carries exactly os=windows, lan=UP or win=UP, lane-lock=free,
 #     hold-lock=free and reservations=0. os=wsl is busy: a guest answered;
@@ -223,13 +226,11 @@ for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
   uid=$(printf '%s\n' "$about" | sed -n 's/^User=//p')
   scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
   scan "$scope"
-  if [ "$state" = closing ]; then
-    # Skipped on a positive reading alone: the scope's directory was listed without it, or the scope
-    # was read in full and holds nothing that counts. Every other outcome of any read counts.
-    if beside=$(ls "${scope%/*}" 2>/dev/null); then
-      case "$nl$beside$nl" in *"$nl${scope##*/}$nl"*) ;; *) continue ;; esac
-    fi
-    [ "$unread" = 1 ] || [ "$claude" = 1 ] || { [ "$serve" = 1 ] && [ "$other" != - ]; } || continue
+  # What counts in a closing session counts at once. Without it the session is skipped on a positive
+  # reading alone: the scope was read in full, or a search that succeeded finds no such scope.
+  if [ "$state" = closing ] && [ "$claude" = 0 ] && { [ "$serve" = 0 ] || [ "$other" = - ]; }; then
+    [ "$unread" = 1 ] || continue
+    found=$(find "${scope%/*}" -mindepth 1 -maxdepth 1 -name "${scope##*/}" 2>/dev/null) && [ -z "$found" ] && continue
   fi
   where=$(printf '%s\n' "$about" | sed -n 's/^Remote=yes$/remote/p; s/^Remote=no$/local/p')
   since=$(printf '%s\n' "$about" | sed -n 's/^Timestamp=[A-Z][a-z]* \([0-9-]*\) \([0-9:]*\) UTC$/\1T\2Z/p')

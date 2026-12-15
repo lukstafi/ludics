@@ -22,8 +22,8 @@
 #     server, a child cgroup, a process or scope that does not read, or a process list that does
 #     not settle; a closing session is counted for a claude, for any process under the app's
 #     detached server, or when any read of its scope fails (a confirming one included, and a scope
-#     its directory lists that does not read), and not when that directory lists no such scope; the
-#     busy line names each counted session;
+#     that is there and does not read), and not when a search of its directory finds no such scope;
+#     how ls quotes a name changes nothing; the busy line names each counted session;
 #   - <box>.json: parseable, its fields for a quiet, busy, not-up, parked and refused run, and its
 #     sessions, null when the probe was not read;
 #   - a box not up on native Linux is left alone and its clock cleared;
@@ -153,7 +153,9 @@ case "${FAKE_ENDS:-}${FAKE_CHURN:-}:${1:-}" in
     { printf '%s\n' "$list" | grep .; [ -z "${FAKE_CHURN:-}" ] || echo 101; } >"$1" ;;
 esac
 CAT
-chmod +x "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl" "$tmp/bin/powershell" "$tmp/bin/cat"
+# The fake ls quotes every name, as GNU ls does under QUOTING_STYLE=c.
+printf '%s\n' '#!/usr/bin/env bash' 'set -o pipefail' '/bin/ls "$@" | sed "s/.*/\"&\"/"' >"$tmp/bin/ls"
+chmod +x "$tmp/bin/ls" "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl" "$tmp/bin/powershell" "$tmp/bin/cat"
 
 QUIET_STATUS='router-active=0  os=linux  linux=UP  sleep-blocks=0  lane-lock=free  hold-lock=free  reservations=0'
 state=$tmp/state
@@ -334,6 +336,8 @@ scope 4 104 105
 printf '7612\n' >"$FAKE_ROOT/leader-4"
 busy_case "a claude under the app's detached server in a closing session" \
   "1 other user session(s): 4 (remote, since 2026-12-13T11:49:05Z, leader ?, runs claude))" "FAKE_SESSIONS=$APP 4:user:closing"
+[ "$(PATH="$tmp/bin:$PATH" ls "$FAKE_ROOT/cgroup/user.slice/user-1000.slice" | grep -c '^"session-4.scope"$')" = 1 ] \
+  && ok "...on a box whose ls quotes the scope's name" || ko "the fake ls does not quote"
 scope 4 104 999
 busy_case "a claude that took an ended process's place under the detached server" "1 other user session(s): 4 (" \
   "FAKE_SESSIONS=$APP 4:user:closing" FAKE_ENDS=999 FAKE_STARTS=105
@@ -350,9 +354,9 @@ scope 4 ''
 app_quiet "control: a closing session with no process left in its scope" "$BASE_SESSIONS 4:user:closing"
 busy_case "the same scope when the read that confirms it fails" "1 other user session(s): 4 (" \
   "FAKE_SESSIONS=$BASE_SESSIONS 4:user:closing" FAKE_REREAD_FAILS=1
-# A name its directory lists and that leads nowhere: no read or lookup of it succeeds, root's included.
+# A name that is in its directory and leads nowhere: no read or lookup of it succeeds, root's included.
 ln -s nowhere "$FAKE_ROOT/cgroup/user.slice/user-1000.slice/session-5.scope"
-busy_case "a closing session whose scope is listed and cannot be looked up" "1 other user session(s): 5 (" \
+busy_case "a closing session whose scope is there and cannot be looked up" "1 other user session(s): 5 (" \
   "FAKE_SESSIONS=$BASE_SESSIONS 5:user:closing"
 # Out of reach: with the directory above it missing too, the scope's absence says nothing. (A mode
 # that denies the lookup would not deny it to root.)
