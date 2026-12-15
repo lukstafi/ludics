@@ -225,7 +225,7 @@ class Report(Case):
         self.assertEqual(self.report([Mutant("f: s/x/y/")], (1, "boom\n"))[1], 0)
 
     def test_the_log_s_lines_are_read_and_printed_byte_for_byte(self) -> None:
-        self.assertEqual(mutants.red_lines(b"a\n\nb\n", "^$"), [])
+        self.assertEqual(mutants.red_lines(b"a\n\n\nb\n", "^$"), [])
         self.assertEqual(mutants.red_lines(b"\n\nFAIL: \xff\r \0x", "^$|FAIL"), ["", "", "FAIL: \udcff\r x"])
         mutants.write_plan([Mutant("f: s/x/y/")], self.dir)
         (self.dir / "mutant.1").write_bytes(b"FAIL: \xff\r\n")
