@@ -982,6 +982,44 @@ class FailingLines(unittest.TestCase):
         self.assertEqual(got[-1], "EXECUTION LEG testbox: end of the failing lines (main run; TRUNCATED: 3635 byte(s) not copied)")
 
 
+class RunReportRecord(unittest.TestCase):
+    """THE RUN REPORT's run file (#1768): the main runner and its report get one FLEET_LEG_RUN_RECORD;
+    the control's runner and report, and a fail-lines command, get it unset."""
+
+    def test_only_the_main_run_and_its_report_get_the_run_file(self) -> None:
+        show = 'printf "%s %s [%s]\\n" "${0##*/}" "$(cat state)" "${FLEET_LEG_RUN_RECORD-unset}"'
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            wt, fw = root / "wt", root / "fw"
+            wt.mkdir()
+            fw.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n')
+            (wt / "report").write_text(f"#!/bin/sh\n{show}\n")
+            (wt / "run").write_text(f'#!/bin/sh\n{show} >&2\ngrep -q whole state\n')
+            for tool in (fw, wt / "report", wt / "run"):
+                tool.chmod(0o755)
+            (wt / "state").write_text("whole\n")
+            subprocess.run(["git", "init", "-q", str(wt)], check=True)
+            subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
+            subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "commit", "-q", "-m", "run"], cwd=wt, check=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wt, text=True).strip()
+            (wt / "state").write_text("broken\n")
+            patch = root / "patch"
+            patch.write_bytes(subprocess.check_output(["git", "diff"], cwd=wt))
+            subprocess.run(["git", "checkout", "-q", "--", "state"], cwd=wt, check=True)
+            results = root / "results"
+            results.write_text("")
+            env = {k: v for k, v in os.environ.items() if k != "FLEET_LEG_RUN_RECORD"}
+            done = subprocess.run([RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), str(patch), str(results), "testbox", str(fw), head,
+                                   "report", show, "", "req", "/the/run file", "", "2", "--deadline", "30",
+                                   "./run"], capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("control=1\nrevert=ok\n", results.read_text())
+            self.assertEqual([x for x in done.stderr.splitlines() if x.endswith("]")], [
+                "run whole [/the/run file]", "report whole [/the/run file]",
+                "run broken [unset]", "report broken [unset]", "fail-lines broken [unset]"])
+
+
 class OwedReceipt(unittest.TestCase):
     def _setup_repo(self, root: Path) -> tuple[Path, Path, Path, str]:
         wt = root / "wt"

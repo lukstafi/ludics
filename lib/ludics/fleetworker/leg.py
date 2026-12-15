@@ -317,6 +317,21 @@ worktree is the run's (a moved HEAD or dirt is the main run's NO CONTROL, or the
 it runs after no refusal and no run that never started; and a stop ends it as it ends a run. A
 runner's own stderr needs no report: it reaches the caller as it is written, over ssh's stderr.
 
+Which leg a report is about (#1768): a record an earlier leg left at the same commit, one killed with
+SIGKILL say, looks like this leg's. So the main run's report gets ``FLEET_LEG_RUN_RECORD``, the
+absolute path of THE RUN FILE below, the same string the main runner got: a runner that stores it in
+its record lets the report compare the two. Compare the path and do not need the file: the owed-record
+hook runs first and may have removed it. The control's runner, its report and the
+``fail-lines`` command get the variable unset, as does every report from a caller older than #1768: a
+report that finds it unset or empty cannot tie a record to this leg.
+
+THE RUN FILE (#1219, #1768). When the project configures a ``run-report`` or an ``owed-record``, the
+leg writes a temporary run file in a private directory of its own on the box before the main run, and
+removes both when it ends; a SIGKILL leaves them behind. Its path identifies this invocation even when
+a request is reused. The leg clears any inherited ``FLEET_LEG_RUN_RECORD`` and sets it to that path
+for its own main runner, so the runner can bind its record to this invocation. The file's contents are
+internal and kept separate from the leg's verdict markers.
+
 THE OWED RECORD (#1219). A project can publish a record for a run its merge build owes. A configured
 ``owed-record <path>`` (the run report's path grammar) runs once when all of these hold:
   - the main runner started and its nested slot returned 0;
@@ -328,34 +343,30 @@ failure, timeout or dirt at that point gives no publication callback. The contro
 publication and its later verdict is independent of this main-run callback.
 
 In the worktree on the execution box, the hook receives exactly three arguments: the path to
-this leg's temporary run record on that box, the request ID and the observed commit SHA. The
-path identifies this invocation even when a request is reused. The leg clears any inherited
-``FLEET_LEG_RUN_RECORD`` and sets it to that path for its own main runner when the hook is
-configured, so the runner can bind its receipt to this invocation. Its contents are internal
-and kept separate from the leg's verdict markers.
+this leg's run file (THE RUN FILE above), the request ID and the observed commit SHA.
 
 The hook runs with closed stdin, in a nested slot with the run's CPU/GPU flags and a
 300-second deadline. Its output goes to stderr. A missing executable, timeout or nonzero exit
 is a warning with the hook status. That status never replaces the runner's or control's verdict.
 The hook is responsible for leaving the worktree unchanged and deciding which runs to publish.
 
-THE RECEIPT POINTER (#1313, #1411). The main runner gets ``FLEET_LEG_RECEIPT_LINK``, a vacant path
-beside the record in this invocation's private directory on the box. To select its receipt it
-creates a symlink at that path to the receipt directory's absolute path. After the publication
-checks above, the leg inspects the pointer with ``scripts/py`` (``lstat``, ``readlink``, ``stat``),
-accepting only a symlink to an existing absolute directory and passing its exact target to the hook
-as ``FLEET_LEG_RECEIPT_DIR``. Only a genuinely absent pointer (``ENOENT`` from ``lstat`` inside a
-searchable invocation directory) calls the hook with that variable unset. Any other failure —
-missing or unsearchable pointer directory, ``lstat`` lookup error (such as ``EIO``), non-symlink
-entry, unreadable symlink (``readlink`` failure), malformed non-absolute target, missing or
-inaccessible target (dangling symlink), non-directory target (including ``ENOTDIR`` through
+THE RECEIPT POINTER (#1313, #1411). With an ``owed-record`` configured, the main runner also gets
+``FLEET_LEG_RECEIPT_LINK``, a vacant path beside the run file in this invocation's private directory.
+To select its receipt it creates a symlink at that path to the receipt directory's absolute path.
+After the publication checks above, the leg inspects the pointer with ``scripts/py`` (``lstat``,
+``readlink``, ``stat``), accepting only a symlink to an existing absolute directory and passing its
+exact target to the hook as ``FLEET_LEG_RECEIPT_DIR``. Only a genuinely absent pointer (``ENOENT``
+from ``lstat`` inside a searchable invocation directory) calls the hook with that variable unset. Any
+other failure — missing or unsearchable pointer directory, ``lstat`` lookup error (such as ``EIO``),
+non-symlink entry, unreadable symlink (``readlink`` failure), malformed non-absolute target, missing
+or inaccessible target (dangling symlink), non-directory target (including ``ENOTDIR`` through
 symlinks), or helper failure — warns distinctly and skips publication rather than invoking the hook
-with ``FLEET_LEG_RECEIPT_DIR`` unset. The leg clears both inherited receipt variables. It reads
-only this pointer, with no search or receipt-content checks. The hook still checks the receipt's
-binding to the invocation and its eligibility. Leg cleanup unlinks the pointer and record,
-including after a failed or stopped run, and removes their directory. Cleanup can remove an empty
-directory at the pointer path. It warns if unexpected contents prevent removal and keeps the
-runner's receipt directory.
+with ``FLEET_LEG_RECEIPT_DIR`` unset. The leg clears both inherited receipt variables. It reads only
+this pointer, with no search or receipt-content checks. The hook still checks the receipt's binding
+to the invocation and its eligibility. Leg cleanup unlinks the pointer and record, including after a
+failed or stopped run, and removes their directory. Cleanup can remove an empty directory at the
+pointer path. It warns if unexpected contents prevent removal and keeps the runner's receipt
+directory.
 
 THE FAILING LINES (ludics#1040). A failed leg's log carried the runner's verdict and the names of
 the goldens that differ, but not the claims that failed, so each failed GPU leg cost its worker an
@@ -1210,7 +1221,7 @@ nnest="$1"; shift; nest=()
 while [ "$nnest" -gt 0 ]; do nest+=("$1"); shift; nnest=$((nnest - 1)); done
 patch=""; [ -z "$pname" ] || patch="$STATE/leg-control/$pname"
 lfile=""; [ -z "$fname" ] || lfile="$STATE/leg-files/$fname"
-ref="refs/fleet-leg/$$"; results=""; planned=""; owed_state=""; run_record=""; receipt_link=""; gated=""
+ref="refs/fleet-leg/$$"; results=""; planned=""; run_state=""; run_record=""; receipt_link=""; gated=""
 say() { printf 'EXECUTION LEG %s: %s\n' "$BOX" "$*" >&2; }
 cleanup() {
   [ -z "$patch" ] || rm -f "$patch"
@@ -1224,8 +1235,8 @@ cleanup() {
       rm -f "$receipt_link"
     fi
   fi
-  if [ -n "$owed_state" ] && ! rmdir "$owed_state" 2>/dev/null; then
-    printf 'EXECUTION LEG %s: WARNING: could not remove owed-record directory %q\n' "$BOX" "$owed_state" >&2
+  if [ -n "$run_state" ] && ! rmdir "$run_state" 2>/dev/null; then
+    printf 'EXECUTION LEG %s: WARNING: could not remove run file directory %q\n' "$BOX" "$run_state" >&2
   fi
   [ -z "$results" ] || rm -f "$results" "$results.sh" "$results.report" "$results.fail" "$results.fail.shown"
   [ -z "$gated" ] || rm -f "$gated" "$gated.py" "$gated.sh" "$gated.say"
@@ -1432,13 +1443,13 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
   fi
 fi
 results=$(mktemp "${TMPDIR:-/tmp}/fleet-leg.XXXXXX") || refuse "cannot create a scratch file on $BOX"
-if [ -n "$pin_owed" ]; then
-  # Projects get the invocation's identity, independent of the private verdict markers.
-  owed_state=$(mktemp -d "${TMPDIR:-/tmp}/fleet-leg-owed.XXXXXX") || refuse "cannot create an owed-record directory on $BOX"
-  owed_dir=$(CDPATH= cd "$owed_state" && pwd -P) || refuse "cannot resolve the owed-record directory on $BOX"
-  run_record="$owed_dir/record"
-  receipt_link="$owed_dir/record.receipt"
-  printf 'request=%s\nobserved_sha=%s\n' "$request" "$head" >"$run_record" || refuse "cannot write the owed-record run file on $BOX"
+if [ -n "$pin_report$pin_owed" ]; then
+  # THE RUN FILE (see the header): the invocation's identity, independent of the private verdict markers.
+  run_state=$(mktemp -d "${TMPDIR:-/tmp}/fleet-leg-run.XXXXXX") || refuse "cannot create a run file directory on $BOX"
+  run_dir=$(CDPATH= cd "$run_state" && pwd -P) || refuse "cannot resolve the run file directory on $BOX"
+  run_record="$run_dir/record"
+  [ -z "$pin_owed" ] || receipt_link="$run_dir/record.receipt"
+  printf 'request=%s\nobserved_sha=%s\n' "$request" "$head" >"$run_record" || refuse "cannot write the run file on $BOX"
 fi
 # The runs, under ONE slot (or the measurement's hold): the main run, then the control. Each step
 # that ends is written to the results file, so a wrapper that refused is told from a runner that ran.
@@ -1454,12 +1465,14 @@ nest=(); while [ "$n" -gt 0 ]; do nest+=("$1"); shift; n=$((n - 1)); done
 cd "$wt" || exit 1
 # THE RUN REPORT (see the header): after a run that started, the project's report, in its own nested
 # slot (300 s), stdout and stderr together, its last 200 lines on stderr
-# between two lines that say whose it is. Its status is said, never the leg's.
+# between two lines that say whose it is. Its status is said, never the leg's. Only the main run's
+# gets the run file's path.
 said() {
-  local tag="$1" rc="$2" out n rrc
+  local tag="$1" rc="$2" out n rrc FLEET_LEG_RUN_RECORD
   shift 2
   [ -n "$report" ] && grep -qx "$tag-started" "$results" || return 0
   out="$results.report"
+  [ "$tag" != main ] || export FLEET_LEG_RUN_RECORD="$run_record"
   if [ -f "$report" ] && [ -x "$report" ]; then
     # The report's stderr joins its stdout inside the slot, whose own lines stay on stderr, outside it.
     "$fw" execution slot --deadline 300 "${nest[@]:2}" -- bash -c 'exec "$0" "$@" 2>&1' "./$report" "$@" </dev/null >"$out"; rrc=$?
@@ -1539,8 +1552,9 @@ go() {
   "$fw" execution slot "${nest[@]}" -- bash -c '
     case "$5" in */*) [ -f "$5" ] && [ -x "$5" ] ;; *) command -v "$5" >/dev/null ;; esac ||
       { printf "%s-unexecutable\n" "$1" >> "$2"; printf "EXECUTION LEG: %s is not an executable command here\n" "$5" >&2; exit 127; }
-    if [ "$1" = main ] && [ -n "$3" ]; then
-      export FLEET_LEG_RUN_RECORD="$3" FLEET_LEG_RECEIPT_LINK="$4"
+    if [ "$1" = main ]; then
+      [ -z "$3" ] || export FLEET_LEG_RUN_RECORD="$3"
+      [ -z "$4" ] || export FLEET_LEG_RECEIPT_LINK="$4"
     fi
     printf "%s-started\n" "$1" >> "$2"; shift 4; exec "$@"' leg-run "$tag" "$results" "$run_record" "$receipt_link" "$@" </dev/null
 }
