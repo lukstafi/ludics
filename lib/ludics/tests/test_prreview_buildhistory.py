@@ -148,6 +148,14 @@ class TheRecord(unittest.TestCase):
             record("o/r", "make", "failed", 7, 100, log_dir=second, candidate=key)
             settle("o/r", "make", 7, first, key)
             self.assertIsNone(passed("o/r", "make", key), "the later failure wins")
+        with self.subTest("both pass, and only the first has settled"):
+            record("o/r", "make", "passed", 7, 100, log_dir=first, candidate=key)
+            record("o/r", "make", "passed", 8, 100, log_dir=second, candidate=key)
+            settle("o/r", "make", 7, first, key)
+            self.assertIsNone(passed("o/r", "make", key), "another attempt's settlement is not the latest's")
+            settle("o/r", "make", 8, second, key)
+            found = passed("o/r", "make", key)
+            self.assertEqual(found.log_dir if found else None, second)
         with self.subTest("both pass, the second retires the first, the first settles last"):
             record("o/r", "make", "passed", 7, 100, log_dir=first, candidate=key)
             record("o/r", "make", "passed", 8, 100, log_dir=second, candidate=key)

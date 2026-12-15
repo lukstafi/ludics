@@ -1216,7 +1216,7 @@ class Build(Repo):
         rc, out = self.build(head, command)
         self.assertEqual((rc, self.ran(seen)), (0, 1), out)
         receipts = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
-        row = json.loads(receipts.read_text().splitlines()[-1])
+        row = self.attempts()[-1]
         with mock.patch.object(mergebuild, "_slot_runner", side_effect=AssertionError("a slot was probed")):
             rc, out = self.build(head, command)
         self.assertEqual((rc, self.ran(seen)), (0, 1), out)
