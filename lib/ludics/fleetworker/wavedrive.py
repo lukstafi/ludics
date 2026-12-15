@@ -348,7 +348,9 @@ unread registry), a record naming exactly this wave and this worker that a windo
 deadline; at 0 it explains nothing more). So a worker blocked on its own measurement, on any box, is
 explained until the deadline ``execution assign`` recorded (assign.py's THE MEASUREMENT'S DEADLINE),
 raised by its hold's or leg's own (registry.py's THE HOLD'S DEADLINE, ludics#1755), and its clock
-starts afresh after it. It is read for a worker otherwise due, and on every read
+starts afresh after it. That window also suspends the worker's own standing reservation on its box,
+which explains nothing: it stays suspended until the conclusion, past the deadline. Only a record
+some other worker's window suspends is an explained wait. It is read for a worker otherwise due, and on every read
 after an explained wait, so a registry wait is read each poll while it lasts. A standing
 reservation, which a worker holds its whole life, explains nothing. The first read after an
 explained wait that finds none starts the interval afresh, a driver restarted across the wait
@@ -588,7 +590,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
@@ -1047,12 +1049,15 @@ def stall_key(worker: Worker) -> str:
     return f"{worker.task} {worker.name}"
 
 
-def record_waits(record: dict[str, Any]) -> bool:
-    """A STALL's registry exemptions: a record a window suspends, or an open one with a deadline still
-    left: the worker's own measurement, on any box, until that deadline (the listing is ``--active``;
-    a concluded record explains nothing whatever it carries)."""
+def record_waits(record: dict[str, Any], own: Collection[str]) -> bool:
+    """A STALL's registry exemptions: a record a window suspends, unless that window is one of the
+    worker's ``own`` request ids; or an open one with a deadline still left: the worker's own
+    measurement, on any box, until that deadline (the listing is ``--active``; a concluded record
+    explains nothing whatever it carries)."""
     left = record.get("deadline_left")
-    return record.get("state") == "suspended" or (record.get("state") != "concluded" and type(left) is int and left > 0)
+    if record.get("state") == "suspended":
+        return record.get("suspended_by") not in own
+    return record.get("state") != "concluded" and type(left) is int and left > 0
 
 
 def slots_held(doc: dict[str, Any]) -> dict[str, int]:
@@ -1338,7 +1343,8 @@ class Driver:
             return entry
 
         def waits(owned: list[dict[str, Any]] | None) -> bool:
-            return owned is not None and any(record_waits(r) for r in owned)
+            own = {str(r.get("request_id")) for r in owned or []}
+            return any(record_waits(r, own) for r in owned or [])
 
         if prev is not None and prev["flight"]:
             # The read after an explained wait: the registry is read again (a window or a deadline

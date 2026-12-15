@@ -7577,9 +7577,10 @@ class DriveStall(DriveCase):
                     self.poll(10000.0 + 2730 + 2700)
                     self.assertEqual(len(self.stalls()), 1)
 
-    def measured(self, hold_deadline: int | None, opens_at: float) -> float:
-        """The worker's own measurement on ``mx``, not its box ``far`` (ludics#1755), through the real steps:
-        ``execution assign`` of its block at 10000, then ``execution hold`` on ``mx``, its command never
+    def measured(self, hold_deadline: int | None, opens_at: float, box: str, standing: bool) -> float:
+        """The worker's own measurement on ``box`` (its own box is ``far``; ludics#1755), with or without a
+        standing reservation of the worker's there for the window to suspend, through the real steps:
+        ``execution assign`` of its block at 10000, then ``execution hold`` on ``box``, its command never
         ending, both against the real registry on the driver's fake clock, whose listing the driver
         then reads. Returns the clock time its recorded deadline passes."""
         root = tempfile.mkdtemp(dir=self.dir)
@@ -7610,9 +7611,9 @@ class DriveStall(DriveCase):
 
         def step(_cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> assign.StepResult:
             words, deadline = execution.window_deadline(list(verb[1:]))
-            self.assertEqual(words, ["window", "mx"])
+            self.assertEqual(words, ["window", box])
             asked = {} if deadline is None else {"deadline": deadline}
-            return assign.StepResult(0, anchor("window", {"box": "mx", "request": payload, **asked}).out)
+            return assign.StepResult(0, anchor("window", {"box": box, "request": payload, **asked}).out)
 
         def ran(*args: Any, **fields: Any) -> None:
             if fields["opened"] is not None:
@@ -7628,45 +7629,55 @@ class DriveStall(DriveCase):
             json.dump({"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far", "repository": "o/r"}, f)
         with open(asked, "w") as f:
             f.write("EXECUTION_REQUEST\n" + json.dumps({
-                "request_id": "wv-t42-mx-1", "execution_host": "mx", "kind": "measurement", "requested_revision": A,
+                "request_id": "wv-t42-m-1", "execution_host": box, "kind": "measurement", "requested_revision": A,
                 "purpose": "the results table, then the ablation", "command": "bench/evaluate.py"}) + "\nEND_EXECUTION_REQUEST\n")
         clock = mock.patch.object(registry, "datetime", wraps=datetime)
         clock.start().now.side_effect = read_clock
         self.addCleanup(clock.stop)
         self.clock = 10000.0
+        if standing:  # as wave prep takes one at launch, on the agent host or a GPU home box
+            anchor("run", {"request_id": "wv-t42-iterate", "wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far",
+                           "repository": "o/r", "execution_host": box, "kind": "correctness", "requested_revision": A,
+                           "purpose": "iteration", "standing": True, "checkout": "/w/t42"})
         with mock.patch.object(execution, "listing", side_effect=listed):
             rc, _, err = captured(lambda: assign.cmd_assign(
                 self.cfg, [base, asked, "--message", os.path.join(root, "m.txt"), "--unstick", "far", "w1-42"], call=step,
                 resend=resumed, reach=up))
         self.assertEqual(rc, 0, err)
         self.clock = opens_at
-        there = load_config(SCRIPT, {"HOME": root, "FLEET_LOCAL_BOX": "mx", "FLEET_ANCHOR": "far", "FLEET_BOXES": "far mx"}, host="mx")
+        there = load_config(SCRIPT, {"HOME": root, "FLEET_LOCAL_BOX": box, "FLEET_ANCHOR": "far", "FLEET_BOXES": "far mx"}, host=box)
         with (mock.patch.object(slot, "listing", side_effect=listed),
               mock.patch.object(slot, "open_hold", side_effect=open_hold), mock.patch.object(slot, "hold", side_effect=ran)):
-            captured(slot.cmd_hold, there, ["--request", "wv-t42-mx-1",
+            captured(slot.cmd_hold, there, ["--request", "wv-t42-m-1",
                                             *(["--deadline", str(hold_deadline)] if hold_deadline else []), "--", "bench/evaluate.py"])
         self.real_listing = listed
         return opens_at + (hold_deadline or 3600)
 
-    def test_a_worker_blocked_on_its_own_cross_box_measurement_is_told_only_after_its_deadline(self) -> None:
-        for hold_deadline in (18000, None):  # the sightings' five hours, and the assignment's default hour
-            with self.subTest(hold_deadline=hold_deadline):
+    def test_a_worker_blocked_on_its_own_measurement_is_told_only_after_its_deadline(self) -> None:
+        # The sightings' five hours, and the assignment's default hour; then a standing reservation of the
+        # worker's that its own window suspends, on the other box and on its own.
+        for hold_deadline, box, standing in ((18000, "mx", False), (None, "mx", False), (None, "mx", True), (None, "far", True)):
+            with self.subTest(hold_deadline=hold_deadline, box=box, standing=standing):
                 self.fresh()
-                ends = self.measured(hold_deadline, 10060.0)
+                ends = self.measured(hold_deadline, 10060.0, box, standing)
                 at = 10060.0
                 while at < ends:
                     self.poll(at)
                     self.assertEqual(self.stalls(), [], f"told at {at}, {ends - at:.0f}s before its deadline")
                     at += 600.0
-                assert self.real_listing is not None
-                [record] = json.loads(self.real_listing().out)
-                self.assertEqual((record["state"], record["deadline"]), ("running", hold_deadline or 3600))
                 self.poll(ends - 1)
                 self.poll(ends)  # the first read past the deadline starts the interval afresh
                 self.poll(ends + 2699)
                 self.assertEqual(self.stalls(), [])
                 self.poll(ends + 2700)
                 self.assertEqual(len(self.stalls()), 1, "the deadline passed: the wait explains nothing more")
+                listed = self.real_listing
+                assert listed is not None
+                records = {r["request_id"]: r for r in json.loads(listed().out)}
+                measured = records.pop("wv-t42-m-1")
+                self.assertEqual((measured["state"], measured["deadline"]), ("running", hold_deadline or 3600))
+                self.assertEqual([(r["state"], r["suspended_by"]) for r in records.values()],
+                                 [("suspended", "wv-t42-m-1")] if standing else [])
 
     def test_a_registry_wait_is_read_each_poll_and_its_end_starts_the_interval(self) -> None:
         self.records({"request": {"wave": "wv", "worker": "w1-42"}, "state": "suspended", "suspended_by": "m1"})

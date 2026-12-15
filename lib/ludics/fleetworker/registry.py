@@ -203,8 +203,10 @@ moves the record from `launching` to `running`, with or without a deadline, on a
 only a window's record carries any of this; a measurement dispatched by `run` keeps its state and has
 no deadline. A hold whose registry read failed at its start publishes nothing (slot.py, THE REQUEST KIND).
 A window opened by hand with no deadline gets its first one from the first hold or leg that names one,
-a later one included, since no bound moves; a batch already waiting behind it keeps the hour it started
-with (slot.py's THE WINDOW WAIT). `execution assign` opens no such window.
+a later one included, since no bound moves. `execution assign` opens no such window. A batch already
+waiting behind a window is not told of a raise: it keeps the bound it read at its start until the
+window opens, when it reads the raised one, and behind a window that had none it keeps its hour
+(slot.py's THE WINDOW WAIT). Following a pending window's bound is ludics#1715's.
 This version's listing (`list`, `wait`) projects the effective hold deadline as deadline_at and
 adds deadline_left, rounded up by the anchor's clock; these listing fields are never persisted.
 A bare waiter follows only its original pending records' first openings. At their provisional
