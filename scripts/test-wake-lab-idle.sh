@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercises wake-lab-idle.sh against a fake wake-lab.sh and a fake ssh -- no lab box is reached.
-# The fake ssh runs the script's OWN probe text under a fake loginctl, with /proc/loadavg replaced
-# by a fixture, so the session and load reading is the real one. The Windows probe is PowerShell
+# The fake ssh runs the script's OWN probe text under a fake loginctl, with /proc and the cgroup
+# tree replaced by fixtures, so the session, process and load reading is the real one. The Windows probe is PowerShell
 # over CIM, which no CI runner here can run: a fake powershell answers a fixture line in its
 # place, with the CR a Windows box ends lines with, and only checks that the script's probe text
 # reached its stdin. What that text reads on a real box is checked by hand on elite.
@@ -17,6 +17,13 @@
 #     probe past its deadline, a failed session listing, a session whose class does not read, an
 #     endpoint row with no linux alias -- with the probe's own session, a closing one and non-user
 #     classes as the controls that are not counted;
+#   - an ssh session holding only the Claude app's idle plumbing is not counted, and the same one is
+#     with a `claude` or any other process beside it, a near miss of each recognised form, no app
+#     server, a child cgroup, a process that is gone or a scope that does not read; a closing
+#     session is counted for a process under the app's detached server, or a scope that is there and
+#     does not read; the busy line names each counted session;
+#   - <box>.json: parseable, its fields for a quiet, busy, not-up, parked and refused run, and its
+#     sessions, null when the probe was not read;
 #   - a box not up on native Linux is left alone and its clock cleared;
 #   - a sleep wake-lab refuses clears the clock; --dry-run never sleeps;
 #   - a WSL box (kind_of says wsl): the same clock ending in `down` and never `sleep`; the probe
@@ -83,7 +90,8 @@ esac
 FAKE
 # The fake ssh: FAKE_SSH_DOWN=1 answers nothing (FAKE_SSH_DOWN_ALIAS: on that alias alone),
 # FAKE_SSH_HANG=1 never returns; otherwise the
-# probe text runs here, its /proc/loadavg read from $FAKE_LOADAVG and its loginctl the fake below.
+# probe text runs here, its /proc/loadavg read from $FAKE_LOADAVG, the rest of /proc and the cgroup
+# tree from $FAKE_ROOT, and its loginctl the fake below.
 cat >"$tmp/bin/ssh" <<'SSH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_SSH_CALLS"
@@ -91,10 +99,13 @@ printf '%s\n' "$*" >>"$FAKE_SSH_CALLS"
 case " $* " in *" ${FAKE_SSH_DOWN_ALIAS:-no such alias} "*) exit 255 ;; esac
 [ "${FAKE_SSH_HANG:-0}" = 1 ] && exec sleep 30
 cmd=${*: -1}
-XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\/loadavg/$FAKE_LOADAVG}"
+cmd=${cmd//\/proc\/loadavg/$FAKE_LOADAVG}
+cmd=${cmd//\/sys\/fs\/cgroup/$FAKE_ROOT/cgroup}
+XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\//$FAKE_ROOT/proc/}"
 SSH
 # The fake loginctl: FAKE_SESSIONS holds "id:class:state" words; FAKE_LOGINCTL_FAIL=list fails the
-# listing, =class every Class query.
+# listing, =class every Class query. The other properties are one fixed login (its time given in
+# local time unless TZ asks for UTC), led by the pid in $FAKE_ROOT/leader-<id>.
 cat >"$tmp/bin/loginctl" <<'LOGINCTL'
 #!/usr/bin/env bash
 [ "${FAKE_LOGINCTL_FAIL:-}" = list ] && [ "$1" = list-sessions ] && exit 1
@@ -105,7 +116,14 @@ case "$1" in
     for s in $FAKE_SESSIONS; do
       [ "${s%%:*}" = "$2" ] || continue
       rest=${s#*:}
-      case "$4" in Class) echo "${rest%%:*}" ;; State) echo "${rest#*:}" ;; esac
+      case "$4" in
+        Class) echo "${rest%%:*}" ;;
+        State) echo "${rest#*:}" ;;
+        User)
+          echo User=1000
+          if [ "${TZ:-}" = UTC ]; then echo 'Timestamp=Sun 2026-12-13 11:49:05 UTC'; else echo 'Timestamp=Sun 2026-12-13 12:49:05 CET'; fi
+          echo Remote=yes; echo "Leader=$(cat "$FAKE_ROOT/leader-$2" 2>/dev/null)" ;;
+      esac
     done ;;
 esac
 LOGINCTL
@@ -120,7 +138,7 @@ chmod +x "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl" "$tmp/bin/powersh
 
 QUIET_STATUS='router-active=0  os=linux  linux=UP  sleep-blocks=0  lane-lock=free  hold-lock=free  reservations=0'
 state=$tmp/state
-export FAKE_CALLS=$tmp/calls FAKE_SSH_CALLS=$tmp/ssh-calls FAKE_LOADAVG=$tmp/loadavg FAKE_PS_STDIN=$tmp/ps-stdin
+export FAKE_CALLS=$tmp/calls FAKE_SSH_CALLS=$tmp/ssh-calls FAKE_LOADAVG=$tmp/loadavg FAKE_PS_STDIN=$tmp/ps-stdin FAKE_ROOT=$tmp/root
 printf '0.05 0.10 0.12 1/700 4242\n' >"$FAKE_LOADAVG"
 BASE_SESSIONS='7:user:active 1:manager-early:active 8:manager:active 9:user:closing c1:greeter:active'
 T0=1800000000
@@ -205,6 +223,112 @@ contains "$out" 'rog: quiet for 60s' && ok "control: a load exactly at the bound
 grep -q 'rog-nv-linux' "$FAKE_SSH_CALLS" && ok "control: the probe goes to the box's linux alias" \
   || ko "the probe's ssh calls: $(cat "$FAKE_SSH_CALLS")"
 
+# --- the Claude app's idle plumbing, and what is not it ---
+proc() { # proc <pid> <comm> <arg>...
+  mkdir -p "$FAKE_ROOT/proc/$1"
+  printf '%s\n' "$2" >"$FAKE_ROOT/proc/$1/comm"
+  printf '%s\0' "${@:3}" >"$FAKE_ROOT/proc/$1/cmdline"
+}
+scope() { # scope <session id> <pid>...: the session's processes, the first its leader
+  local dir=$FAKE_ROOT/cgroup/user.slice/user-1000.slice/session-$1.scope
+  mkdir -p "$dir"
+  printf '%s\n' "${@:2}" >"$dir/cgroup.procs"
+  printf '%s\n' "$2" >"$FAKE_ROOT/leader-$1"
+}
+server=/home/lukstafi/.claude/remote/srv/b64ef881a84f/server
+proc 100 sshd-session 'sshd-session: lukstafi [priv]' '' '' ''
+proc 101 sshd-session 'sshd-session: lukstafi@notty' '' '' ''
+proc 102 server "$server" --bridge --socket /home/lukstafi/.claude/remote/run/3b6cafdc/rpc.sock
+proc 103 sftp-server /usr/lib/openssh/sftp-server
+proc 104 server "$server" --serve --socket /home/lukstafi/.claude/remote/run/3b6cafdc/rpc.sock --token-file /x/token
+proc 105 claude /home/lukstafi/.claude/remote/ccd-cli/2.1.335 --output-format stream-json
+proc 106 sshd-session 'sshd-session: lukstafi@pts/0'
+proc 107 sftp-server /usr/lib/openssh/sftp-server -R
+proc 108 server "$server" --exec
+proc 109 server /home/lukstafi/work/srv/b64ef881a84f/server --serve
+proc 110 bash "$server" --serve
+proc 111 sleep 'sshd-session: lukstafi@notty'
+proc 112 - -
+APP="$BASE_SESSIONS 17149:user:active"
+# field <expression over d, the parsed state file> [box]
+field() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$state/${2:-rog}.json" "$1" 2>&1; }
+app_quiet() { # app_quiet <label> <sessions>
+  rm -rf "$state"
+  run "FAKE_SESSIONS=$2" --
+  contains "$out" 'rog: quiet; clock started' && ok "quiet: $1" || ko "quiet: $1 -- $out"
+}
+scope 17149 100 101 102 103 104
+app_quiet "a session holding only the app's bridge, server, sftp-server and sshd-sessions" "$APP"
+[ "$(field 'd["sessions"]')" = "[{'id': '17149', 'remote': True, 'since': '2026-12-13T11:49:05Z', 'leader': 'sshd-session', 'process': None, 'counted': False}]" ] \
+  && ok "...which the state file lists as not counted" || ko "app-only session in the state file: $(field d)"
+scope 17149 100 101 102 103 104 105
+busy_case "the same session with a claude under the app's server, named in the line" \
+  "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs claude)); quiet" "FAKE_SESSIONS=$APP"
+[ "$(field 'd["verdict"], d["reason"], d["quiet_since"], d["sessions"][0]["process"], d["sessions"][0]["counted"]')" \
+  = "('busy', '1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs claude)', None, 'claude', True)" ] \
+  && ok "...and in the state file" || ko "busy state file: $(field d)"
+near_miss() { # near_miss <label> <expected process> <pid>...
+  scope 17149 100 101 102 "${@:3}"
+  busy_case "app plumbing beside $1" "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs $2))" "FAKE_SESSIONS=$APP"
+}
+near_miss "a terminal's sshd-session" sshd-session 106
+near_miss "an sftp-server with arguments" sftp-server 107
+near_miss "the app's server in an unknown role" server 108
+near_miss "a server outside the app's directory" server 109
+near_miss "another program under the server's command line" bash 110
+near_miss "another program under sshd-session's title" sleep 111
+near_miss "a process named -" '?' 112
+near_miss "a process that is gone" '?' 999
+scope 17149 100 101 103
+busy_case "an sftp connection with no app server" \
+  "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session))" "FAKE_SESSIONS=$APP"
+scope 17149 100 101 102
+app_scope=$FAKE_ROOT/cgroup/user.slice/user-1000.slice/session-17149.scope
+mkdir "$app_scope/child"
+busy_case "app plumbing with a child cgroup" "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs ?)" "FAKE_SESSIONS=$APP"
+rmdir "$app_scope/child"
+# A list that is not there fails the read for any user, root included.
+mv "$app_scope/cgroup.procs" "$app_scope.procs"
+busy_case "a scope that cannot be read" "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs ?)" "FAKE_SESSIONS=$APP"
+busy_case "a closing session whose scope is there and cannot be read" "1 other user session(s): 17149 (" "FAKE_SESSIONS=$BASE_SESSIONS 17149:user:closing"
+mv "$app_scope.procs" "$app_scope/cgroup.procs"
+app_quiet "control: the same scope read again" "$APP"
+# The app's first connection, closed: its detached server stays, and runs what later ones ask for.
+scope 4 104
+app_quiet "a closing session holding only the app's detached server, beside a live bridge" "$APP 4:user:closing"
+scope 4 104 105
+printf '7612\n' >"$FAKE_ROOT/leader-4"
+busy_case "a claude under the app's detached server in a closing session" \
+  "1 other user session(s): 4 (remote, since 2026-12-13T11:49:05Z, leader ?, runs claude))" "FAKE_SESSIONS=$APP 4:user:closing"
+scope 4 105
+app_quiet "control: a closing session with a leftover process and no app server" "$BASE_SESSIONS 4:user:closing"
+scope 17149 100 101 111
+scope 12 106
+busy_case "two counted sessions, both named" \
+  "2 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs sleep); 12 (remote," "FAKE_SESSIONS=$APP 12:user:online"
+
+# --- the state file's other verdicts ---
+rm -rf "$state"
+run --
+[ "$(field 'sorted(d.items())')" = "[('at', $T0), ('box', 'rog'), ('park', 'sleep'), ('park_after', 1800), ('quiet_since', $T0), ('reason', ''), ('sessions', []), ('verdict', 'quiet'), ('version', 1)]" ] \
+  && ok "state file: every field of a quiet run" || ko "quiet state file: $(field 'sorted(d.items())')"
+run WAKE_LAB_IDLE_NOW=$((T0 + 600)) --
+[ "$(field 'd["at"], d["quiet_since"]')" = "($((T0 + 600)), $T0)" ] \
+  && ok "state file: a later quiet run keeps quiet_since and moves at" || ko "later quiet state file: $(field d)"
+run WAKE_LAB_IDLE_NOW=$((T0 + 1800)) --
+[ "$(field 'd["verdict"], d["quiet_since"], d["sessions"]')" = "('parked', None, [])" ] \
+  && ok "state file: a parked box" || ko "parked state file: $(field d)"
+printf '%s %s\n' "$T0" "$((T0 + 3500))" >"$state/rog"
+run WAKE_LAB_IDLE_NOW=$((T0 + 4000)) FAKE_SLEEP_RC=1 --
+[ "$(field 'd["verdict"], d["reason"]')" = "('park-failed', 'wake-lab.sh sleep rog exited 1: sleep REFUSED on rog by a block inhibitor')" ] \
+  && ok "state file: a refused sleep" || ko "refused state file: $(field d)"
+run "FAKE_STATUS=$(printf '%s' "$QUIET_STATUS" | sed 's/hold-lock=free/hold-lock="a\\b"/')" --
+[ "$(field 'd["verdict"], d["reason"] == chr(34).join(["status: hold-lock=", "a" + chr(92) + "b", ""]), d["sessions"]')" = "('busy', True, None)" ] \
+  && ok "state file: a busy status, quoted, with sessions null" || ko "busy status state file: $(field d)"
+run 'FAKE_STATUS=os=--  linux=--' --
+[ "$(field 'd["verdict"], d["reason"], d["sessions"]')" = "('not-up', 'os=-- linux=--', None)" ] \
+  && ok "state file: a box that is not up" || ko "not-up state file: $(field d)"
+
 # --- not up on native Linux ---
 for s in 'router-active=0  os=--  linux=--' 'router-active=1  os=windows  linux=--  win=UP' 'router-active=0  os=wsl  linux=--  wsl=UP'; do
   printf '%s %s\n' "$T0" "$T0" >"$state/rog"
@@ -239,10 +363,12 @@ rm -rf "$state"
 wrun --
 [ "$rc" -eq 0 ] && contains "$out" 'elite: quiet; clock started, goes down after 1800s' && [ "$(wclock)" = "$T0 $T0" ] && ! downed \
   && ok "WSL box: a first quiet run starts the clock and powers nothing down" || ko "WSL first quiet run: rc=$rc clock=$(wclock) -- $out"
+[ "$(field 'd["verdict"], d["park"], d["sessions"]' elite)" = "('quiet', 'down', None)" ] \
+  && ok "...and its state file names down, with sessions null" || ko "WSL state file: $(field d elite)"
 grep -q -- '-o ControlPath=none .*elite-lan powershell -NoProfile -NonInteractive -Command -$' "$FAKE_SSH_CALLS" \
   && ! grep -q 'elite-nv-' "$FAKE_SSH_CALLS" \
   && grep -q 'IDLE_PROBE load=\$l users=\$u ssh=\$s guests=\$g' "$FAKE_PS_STDIN" \
-  && ok "...its probe text fed to powershell over the lan alias alone, on an unshared connection" || ko "WSL probe: ssh=$(cat "$FAKE_SSH_CALLS") stdin=$(wc -c <"$FAKE_PS_STDIN")"
+  && ok "WSL box: its probe text fed to powershell over the lan alias alone, on an unshared connection" || ko "WSL probe: ssh=$(cat "$FAKE_SSH_CALLS") stdin=$(wc -c <"$FAKE_PS_STDIN")"
 wrun WAKE_LAB_IDLE_NOW=$((T0 + 600)) "FAKE_STATUS=$(printf '%s' "$WIN_QUIET" | sed 's/lan=UP/lan=--/')" --
 contains "$out" 'elite: quiet for 600s of 1800s' && grep -q 'elite-nv-win powershell' "$FAKE_SSH_CALLS" && ! grep -q 'elite-lan' "$FAKE_SSH_CALLS" \
   && ok "WSL box: with lan not up the probe goes over the win alias" || ko "WSL win alias: $out -- $(cat "$FAKE_SSH_CALLS")"
