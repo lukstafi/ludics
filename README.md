@@ -725,7 +725,9 @@ not wait for it, is in its header's *WHEN TO DISPATCH*.
 **The Bash 5 record is CI's Ubuntu jobs** (#754): each suite's job in `skill-scripts.yml` runs it
 under the Ubuntu image's Bash 5. So a PR cites, for each suite its change reaches, the job that runs
 it: by name when the PR opens, with the run's link once that job is green at the head. A skipped job
-ran nothing and is no record. `pr-review.sh rerun <pr>` lists the head's runs and `rerun <pr> jobs
+ran nothing and is no record: a PR whose only changes are Markdown files other than this README
+skips the suite jobs, so where its change reaches one, dispatch `gh workflow run skill-scripts.yml
+--ref <branch>`, which runs them all, and cite that run's job at the head. `pr-review.sh rerun <pr>` lists the head's runs and `rerun <pr> jobs
 <run-id>` a run's jobs; `test-fleet-worker.sh --list --shard I/N`, under the workflow's
 `FLEET_WORKER_TEST_CUTS`, names the sections of one launcher shard. No local Bash 5 run is asked
 for: where `/bin/bash` is the only bash, a run under plain `bash` is a second 3.2 run. A local run

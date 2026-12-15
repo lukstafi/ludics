@@ -233,8 +233,10 @@ prints, and that suite is the one that goes red only in CI when nobody knew it d
 before a push, run the suites listed under each module the diff changes, slot-wrapped, through
 `scripts/run-bash32.sh` (Bash 3.2, on a Mac). Their Bash 5 run is CI's Ubuntu jobs, which the PR
 cites (the top-level `README.md`, *Tests*; #754). Each suite line below is a command: the arguments
-on a `test-fleet-worker.sh` line are its section selection, a `lib/ludics/tests/` path runs as `scripts/py
--m unittest ludics.tests.<name>`, and a glob stands for each suite it matches.
+on a `test-fleet-worker.sh` line are its section selection, a `.py` suite outside `lib/` runs as `python3
+<path>` (`scripts/run-bash32.sh python3 issue-wave/scripts/test-fleet-execution.py`), a
+`lib/ludics/tests/` path runs as `scripts/py -m unittest ludics.tests.<name>`, and a glob stands for
+each suite it matches.
 
 A line is the map author's reading of the module's call paths: the verbs it serves, and the modules
 that import it. It may name more than strictly drives the module, and it cannot prove that no other
