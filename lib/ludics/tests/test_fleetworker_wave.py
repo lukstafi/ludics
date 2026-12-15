@@ -6381,6 +6381,71 @@ class Drive(DriveCase):
                     self.assertIn(f"{self.runs}/log", out)
                     self.assertEqual((self.once()[1], self.calls), ("", []), "attention is final")
 
+    def owed_alternates(self, *asleep: str) -> None:
+        """Assign placed no block: every awake box is full, and its status names the sleeping alternates (ludics#1743)."""
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": list(asleep), "alternates": True}
+
+    def skips(self) -> list[str]:
+        """The boxes the tick's one assign call was told to ``--skip``."""
+        call, = (c for c in self.calls if c[:2] == ["execution", "assign"])
+        return [call[n + 1] for n, word in enumerate(call) if word == "--skip"]
+
+    def test_a_sleeping_alternate_is_woken_once_when_every_awake_box_is_full(self) -> None:
+        """Done when (ludics#1743): woken once, the turn assigned again at once; still full, the ordinary retries follow."""
+        self.owed_alternates("rog-nv-linux")
+        with self.world():
+            self.assertIn("request waking: rog-nv-linux does not answer: waking it once", self.once()[1])
+            wake, = self.spawned_wakes(self.calls)
+            self.assertEqual(wake[4:], assign.wake_argv(self.cfg, "rog-nv-linux", f"{self.wavedir}/logs/drive-runs/wake.sh",
+                                                        assign.wake_anchor(self.cfg, "rog-nv-linux")))
+            self.assertIn("request retry: woke rog-nv-linux; assigning again", self.once()[1])
+            # It went back to sleep: a full fleet's retries, no attention and no second wake; its wake worked, so it is still asked.
+            for attempt in range(1, wavedrive.TRIES):
+                self.assertIn(f"(try {attempt} of 6); eligible but asleep: rog-nv-linux", self.once()[1])
+                self.assertEqual((self.spawned_wakes(self.calls), self.skips()), ([], []))
+                self.clock += wavedrive.RETRY
+            self.assertEqual(self.attention(), [])
+            out = self.once()[1]
+            self.assertIn("execution assign exit 1 after 6 tries", out)
+            self.assertIn("eligible but asleep: rog-nv-linux", out)
+
+    def test_an_alternate_whose_wake_fails_passes_it_to_the_next(self) -> None:
+        """ludics#1743: the turn waits on no alternate, so NEEDS A PERSON (tuf stays manual) or a failed wake is no
+        attention; a failed one's box is asked no more this turn, and a name the routine refuses is passed over."""
+        for status, said, skipped in ((3, "a person must wake tuf-amd-linux by hand", []),
+                                      (1, "the wake of tuf-amd-linux did not bring it up (rc=1)", ["tuf-amd-linux"])):
+            with self.subTest(status=status), self.world():
+                self.resumes += 1
+                self.owed_alternates("nowhere", "tuf-amd-linux", "rog-nv-linux")
+                self.assertIn("request waking: tuf-amd-linux", self.once()[1])
+                self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, f"rc={status}\n"
+                out = self.once()[1]
+                self.assertIn(f"request retry: {said}", out)
+                self.assertIn(f"{self.runs}/log", out)
+                self.assertIn("request waking: rog-nv-linux", self.once()[1])
+                self.assertEqual(self.skips(), skipped)
+                self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, "rc=0\n"
+                self.assertIn("woke rog-nv-linux", self.once()[1])
+                self.assign_status = {}  # rog answers now, and is full too
+                out = self.once()[1]
+                self.assertIn("(try 1 of 6)", out)
+                self.assertEqual("not asked again after a failed wake: tuf-amd-linux" in out, bool(skipped), out)
+                self.assertEqual(self.skips(), skipped)
+        self.assertEqual(self.attention(), [])
+
+    def test_no_box_is_woken_under_a_roster_that_names_one_box_twice(self) -> None:
+        """One physical box is woken once, whichever name it goes by: the endpoint map's rows say which names are one."""
+        self.cfg = load_config(SCRIPT, {**dict(self.cfg.env), "FLEET_BOXES": "rog-nv-linux rog-nv-wsl"})
+        for alternates, said in ((True, "(try 1 of 6); eligible but asleep: rog-nv-linux, rog-nv-wsl"),
+                                 (False, "rog-nv-linux does not answer ssh, and is not woken: ")):
+            with self.subTest(alternates=alternates), self.world():
+                self.resumes += 1
+                self.owed_alternates("rog-nv-linux", "rog-nv-wsl")
+                self.assign_status = {"asleep": ["rog-nv-linux", "rog-nv-wsl"], **({"alternates": True} if alternates else {})}
+                self.assertIn(said, self.once()[1])
+                self.assertEqual(self.spawned_wakes(self.calls), [])
+
     def test_a_wake_is_never_sent_by_a_driver_whose_lease_is_gone(self) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
         self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux"]}
@@ -6426,6 +6491,12 @@ class Drive(DriveCase):
                     json.dump(base if asleep is None else base | {"asleep": asleep}, f)
                 got = wavedrive.assign_status(path, 1)
                 self.assertEqual(None if got is None else got["asleep"], expected)
+        for alternates, read in (({}, False), ({"alternates": True}, True), ({"alternates": 1}, None), ({"alternates": None}, None)):
+            with self.subTest(alternates=alternates):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(base | {"asleep": ["rog"]} | alternates, f)
+                got = wavedrive.assign_status(path, 1)
+                self.assertEqual(None if got is None else got["alternates"], read)
 
     def test_a_result_is_concluded_off_its_run_and_the_worker_told_the_verdict(self) -> None:
         line = 'EXECUTION_RESULT {"request_id":"wv-t42-rog-1","run":"/runs/7","exit":0,"observed_sha":"' + A + '"}'

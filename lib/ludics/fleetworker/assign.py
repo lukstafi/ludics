@@ -6,7 +6,8 @@ a window the registry had REFUSED, since nothing tied the message to the step's 
 those steps, in that order, with the message printed only for a request whose step exited 0:
 
     execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <s>]
-                     [--wake] [--wave <wave.json>] [--message <file>] [--unstick <box> <name>] [--status <file>]
+                     [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>] [--unstick <box> <name>]
+                     [--status <file>]
 
 It composes the existing ``execution run`` and ``execution window`` calls, each a fleet-worker.sh
 of this checkout invoked as the coordinator invokes it, so every check they make (the lease, the
@@ -213,7 +214,12 @@ correctness slot there now, or a measurement holds the box), which a refused ``r
 nothing for; any other outcome is the block's, as for any block. Every box full is ``ASSIGN
 REFUSED`` (exit 1, the driver's retry). An alternate is probed when it is reached, once per call,
 and asked only when it answers (or is this box): one that does not is skipped with an ``ASSIGN
-NOTE``, never woken, never in THE STATUS's ``asleep`` and never a hold. On another box than its own
+NOTE``, never a hold and never woken by this call, ``--wake`` included; so is, unprobed, one that
+``--skip <box>`` names (the caller's word that it is not ready; a block's own box is asked all the
+same). When no box took the block, its alternates the probe found asleep join THE STATUS's
+``asleep``, marked ``alternates`` (ludics#1743; an unprobed one does not): the box most likely to be
+free is the one the idle policy put to sleep, so the caller may wake one and ask again, as wave drive
+does (wavedrive.py, AN ALTERNATE'S WAKE). On another box than its own
 the block is asked as ``<id>.on-<box>`` with ``placed_for: <id>`` beside the request (registry.py,
 THE PLACED REQUEST, which refuses a second record answering one request, in any state, however the
 callers raced), the box's clone from the wave, and the worktree ``<clone>-placed/<worker>-<k>``
@@ -310,6 +316,9 @@ of this call and no line of its stderr, where the steps' relayed lines sit besid
               unstick of <box>/<name>``), the first one; empty when none did
   asleep      the execution hosts THE PROBE found not answering (``ASSIGN ASLEEP``), each once, in
               block order; empty when none (with ``--wake``, the last admission's)
+  alternates  ``true``, and absent otherwise: no host held the call, and ``asleep`` is instead the
+              sleeping alternates of the blocks no box took (THE PLACEMENT), each once, in the order
+              they were reached; no block waits on any one of them
 
 The boundary: the file says what assign observed of its own calls; it reads no step's output for
 the tally (a step's echoed ``BOARD TALLY WARNING`` is not the unstick's), and its lease answer is the
@@ -355,7 +364,7 @@ from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, 
                                           run_on)
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
-         " [--wake] [--wave <wave.json>] [--message <file>] [--unstick <box> <name>] [--status <file>]")
+         " [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>] [--unstick <box> <name>] [--status <file>]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
 BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
@@ -413,24 +422,28 @@ class AssignArgs:
     status: str = ""
     wake: bool = False
     wave: str = ""
+    skip: list[str] = field(default_factory=lambda: list[str]())
 
 
 def parse(args: list[str]) -> AssignArgs:
     """The command line, flags anywhere after ``assign``; a usage death (exit 2) otherwise."""
     positional: list[str] = []
     only: list[str] = []
+    skip: list[str] = []
     no_gap = wake = False
     deadline = message = status = wave = ""
     unstick: tuple[str, str] | None = None
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--request", "--deadline", "--message", "--status", "--wave"):
+        if arg in ("--request", "--deadline", "--message", "--status", "--wave", "--skip"):
             if i + 1 >= len(args) or not args[i + 1]:
                 die(f"execution assign: expected a value for {arg} ({USAGE})")
             value = args[i + 1]
             if arg == "--request":
                 only.append(value)
+            elif arg == "--skip":
+                skip.append(value)
             elif arg == "--deadline":
                 if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
                     die("execution assign: --deadline takes a positive whole number of seconds")
@@ -467,7 +480,7 @@ def parse(args: list[str]) -> AssignArgs:
     if wave and os.path.realpath(wave) in {os.path.realpath(p) for p in (message, status) if p}:
         die("execution assign: --wave is read, never written: name another --message or --status file")
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
-                      wave)
+                      wave, skip)
 
 
 def read_text(path: str, what: str) -> str:
@@ -1023,6 +1036,7 @@ class Status:
     tally: list[str] = field(default_factory=lambda: list[str]())
     lease_lost: str = ""
     asleep: list[str] = field(default_factory=lambda: list[str]())
+    alternates: bool = False
 
     def lost(self, where: str) -> None:
         self.lease_lost = self.lease_lost or where
@@ -1046,7 +1060,8 @@ def flush_or_discard(stream: TextIO) -> None:
 def write_status(path: str, rc: int, status: Status) -> None:
     """THE STATUS, replaced whole; a failure is a NOTE and never changes the exit."""
     text = json.dumps({"exit": rc, "unstick": status.unstick, "tally": status.tally, "lease_lost": status.lease_lost,
-                       "asleep": status.asleep}, ensure_ascii=False) + "\n"
+                       "asleep": status.asleep, **({"alternates": True} if status.alternates else {})},
+                      ensure_ascii=False) + "\n"
     staged = ""
     try:
         descriptor, staged = tempfile.mkstemp(prefix=".assign-status.", dir=os.path.dirname(os.path.abspath(path)))
@@ -1474,9 +1489,14 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
             asked = block
             full: list[str] = []
             skipped: list[str] = []
+            dozing: list[str] = []  # the skipped ones that are asleep, reported only when no box takes the block
             for box in boxes:
                 if box == home:
                     asked = block
+                elif box in parsed.skip:
+                    err(f"ASSIGN NOTE {shown_id}: {execution.shown(box)} is skipped: --skip names it")
+                    skipped.append(box)
+                    continue
                 else:
                     clone: str = clones.get(box, "")
                     index = placement.worktree_index(records, box, clone, base_fields["worker"], taken.get(box, []))
@@ -1488,8 +1508,10 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                         word, said = probed[box]
                         if word != "up":
                             err(f"ASSIGN NOTE {shown_id}: {execution.shown(box)} is skipped: it is no answering box here"
-                                f" ({word}{': ' + said if said else ''}), and an alternate is never woken")
+                                f" ({word}{': ' + said if said else ''}), and this call wakes no alternate")
                             skipped.append(box)
+                            if word == "asleep":
+                                dozing.append(box)
                             continue
                 answer = call(cfg, verb, payload_of(base_fields, asked))
                 if answer.rc == ASSIGN_CAPACITY and movable:
@@ -1506,7 +1528,12 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                               + ([f"skipped: {' '.join(map(execution.shown, skipped))}"] if skipped else []))
             if answer is None:
                 err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or ('a wake this call re-read the listing, so the next call places it' if refreshed else 'no box to ask')}); nothing assigned:"
-                    " the same call asks again")
+                    " the same call asks again"
+                    + (f"; asleep and eligible: {' '.join(map(execution.shown, dozing))} (wake one first, wake-lab.sh --wait"
+                       " <box>, and it is asked too)" if dozing else ""))
+                # A host that held the call would have held this block too, so ``asleep`` is alternates alone.
+                status.asleep += [box for box in dozing if box not in status.asleep]
+                status.alternates = bool(status.asleep)
                 refusal_status = refusal_status or 1
                 continue
             box = asked["execution_host"]
