@@ -38,11 +38,12 @@ RECOGNISED FORMS (closed; anything else is refused):
 - The keys above, with ``name`` and ``red`` required, in the three shapes above.
 - ``old`` is exact text, found exactly once in its file. ``file`` is a regular file of the run's
   tree, reached through no symlink; every other kind (absent, a symlink, a directory, a FIFO, a
-  device) is refused. It is rewritten in place there, never in the live tree. A mutant names a file
-  once: two edits that reach one file, by device and inode, are refused.
+  device) is refused. It is rewritten in place there, never in the live tree.
 - ``paths`` are plain paths, files or directories, read literally: no glob, and one that starts with
   ``:`` (git's pathspec magic) is refused. Each must differ from the commit. Every tracked file
   under them is taken back, or removed, a test or an ``--also`` file there included.
+- A mutant reaches a file once: two edits, or two ``paths`` (one twice, or a directory and a file
+  under it), that reach one file, by device and inode, are refused.
 - A mutant that leaves the files it names as they were is refused.
 
 BOUNDARY:
@@ -98,9 +99,14 @@ class Mutant:
     paths: list[str] = field(default_factory=list[str])
 
 
+def decoded(output: bytes) -> str:
+    """Every byte kept, so printed back it is what it was: no text mode, which rewrites a CR."""
+    return output.decode("utf-8", "surrogateescape")
+
+
 def git(tree: str, *args: str) -> subprocess.CompletedProcess[str]:
-    command = ["git", "--literal-pathspecs", "-C", tree, *args]
-    return subprocess.run(command, capture_output=True, encoding="utf-8", errors="surrogateescape", check=False)
+    ran = subprocess.run(["git", "--literal-pathspecs", "-C", tree, *args], capture_output=True, check=False)
+    return subprocess.CompletedProcess(ran.args, ran.returncode, decoded(ran.stdout), decoded(ran.stderr))
 
 
 # ---- the spec -----------------------------------------------------------------------------------
@@ -194,11 +200,11 @@ def read_spec(source: bytes, top: str) -> list[Mutant]:
 
 
 def write_plan(mutants: list[Mutant], directory: Path) -> None:
-    (directory / "plan.json").write_text(json.dumps([asdict(m) for m in mutants]), encoding="utf-8")
+    (directory / "plan.json").write_bytes(json.dumps([asdict(m) for m in mutants]).encode())
 
 
 def read_plan(directory: Path) -> list[Mutant]:
-    plan = cast(list[dict[str, object]], json.loads((directory / "plan.json").read_text(encoding="utf-8")))
+    plan = cast(list[dict[str, object]], json.loads((directory / "plan.json").read_bytes()))
     return [
         Mutant(
             cast(str, m["name"]),
@@ -214,11 +220,10 @@ def read_plan(directory: Path) -> list[Mutant]:
 # ---- a mutant in a run's tree -------------------------------------------------------------------
 
 
-def mutated(mutant: Mutant, tree: str) -> dict[Path, bytes]:
-    """Each file the mutant's edits rewrite, with its new content."""
+def mutated(mutant: Mutant, tree: str) -> list[tuple[Path, bytes]]:
+    """The file each of the mutant's edits rewrites, with its new content."""
     root = Path(os.path.realpath(tree))
-    content: dict[Path, bytes] = {}
-    seen: set[tuple[int, int]] = set()
+    files: list[tuple[Path, bytes]] = []
     for edit in mutant.edits:
         path = root / edit.file
         if not os.path.lexists(path):
@@ -226,17 +231,13 @@ def mutated(mutant: Mutant, tree: str) -> dict[Path, bytes]:
         real = os.path.realpath(path) == str(path) and path.is_relative_to(root) and path.name != ".git"
         if not real or not path.is_file():
             raise Refused(f"{edit.file} is not the path, from the checkout's root, of a regular file")
-        inode = (path.stat().st_dev, path.stat().st_ino)
-        if inode in seen:
-            raise Refused(f"{edit.file} is a file an earlier edit names: give one edit a file")
-        seen.add(inode)
         old, before = edit.old.encode(), path.read_bytes()
         times = len(re.findall(b"(?=" + re.escape(old) + b")", before))
         if times != 1:
             first = edit.old.strip().splitlines()[0]
             raise Refused(f"old text found {times} times in {edit.file}, not once: {first!r}")
-        content[path] = before.replace(old, edit.new.encode())
-    return content
+        files.append((path, before.replace(old, edit.new.encode())))
+    return files
 
 
 def differing(tree: str, rev: str, path: str) -> list[Path]:
@@ -246,12 +247,22 @@ def differing(tree: str, rev: str, path: str) -> list[Path]:
         raise Refused(f"git diff refused {path}: {diff.stderr.strip()}")
     if not diff.stdout:
         raise Refused(f"{path} holds nothing that differs from {rev[:12]}")
-    return [Path(tree, name) for name in diff.stdout.split("\0")[:-1]]
+    return [Path(os.path.realpath(tree), name) for name in diff.stdout.split("\0")[:-1]]
 
 
 def check(mutant: Mutant, tree: str) -> list[Path]:
-    """The files the mutant changes, or why it cannot be applied."""
-    return [*mutated(mutant, tree), *(file for path in mutant.paths for file in differing(tree, mutant.rev, path))]
+    """The files the mutant changes, each reached by one of its edits or paths, or why it cannot be applied."""
+    files = [path for path, _ in mutated(mutant, tree)]
+    files += [file for path in mutant.paths for file in differing(tree, mutant.rev, path)]
+    seen: set[object] = set()
+    for file in files:
+        # A file the commit has and the tree has not is known by its name alone.
+        found = file.lstat() if os.path.lexists(file) else None
+        identity = (found.st_dev, found.st_ino) if found else file
+        if identity in seen:
+            raise Refused(f"{file.relative_to(os.path.realpath(tree))} is reached twice: one edit or path a file")
+        seen.add(identity)
+    return files
 
 
 def state(path: Path) -> tuple[int, bytes] | None:
@@ -263,7 +274,7 @@ def state(path: Path) -> tuple[int, bytes] | None:
 
 def apply(mutant: Mutant, tree: str) -> None:
     before = {path: state(path) for path in check(mutant, tree)}
-    for path, content in mutated(mutant, tree).items():
+    for path, content in mutated(mutant, tree):
         path.write_bytes(content)
     if mutant.rev:
         restore = git(tree, "restore", f"--source={mutant.rev}", "--worktree", "--", *mutant.paths)
@@ -287,10 +298,6 @@ def check_all(mutants: list[Mutant], tree: str) -> None:
 # ---- the report ---------------------------------------------------------------------------------
 
 
-def shown(line: bytes) -> str:
-    return line.decode("utf-8", "surrogateescape")  # printed back byte for byte
-
-
 def red_lines(log: bytes, pattern: str) -> list[str]:
     """The lines ``grep -E`` finds red: no NUL, none of the helper's own, no blank ones at the end."""
     lines = [line for line in io.BytesIO(log.replace(b"\0", b"")) if not line.startswith(OWN)]
@@ -298,7 +305,7 @@ def red_lines(log: bytes, pattern: str) -> list[str]:
         ["grep", "-a", "-E", "-e", pattern], input=b"".join(lines), capture_output=True, check=False
     )
     found = grep.stdout.rstrip(b"\n")
-    return [shown(line) for line in found.split(b"\n")] if found else []
+    return [decoded(line) for line in found.split(b"\n")] if found else []
 
 
 def names(line: str, want: str) -> bool:
@@ -383,7 +390,7 @@ def report(directory: Path, pattern: str, timed: bool, heading: str, statuses: l
     verdicts: list[Verdict] = []
     for k, (mutant, status) in enumerate(zip(mutants, statuses, strict=True), 1):
         log = (directory / f"mutant.{k}").read_bytes()
-        own = [shown(line[len(OWN) :]) for line in log.split(b"\n") if line.startswith(OWN)]
+        own = [decoded(line[len(OWN) :]) for line in log.split(b"\n") if line.startswith(OWN)]
         red = [line for line in red_lines(log, pattern) if line not in unmutated]
         verdict = judge(mutant, status, red, own, timed)
         verdicts.append(verdict)

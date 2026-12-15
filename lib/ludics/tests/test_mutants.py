@@ -123,7 +123,7 @@ class Tree(Case):
         if (self.repo / "lib/Code").exists():  # a case-insensitive volume
             second.append("lib/Code")
         for name in second:
-            with self.subTest(name), self.refused(f"{name} is a file an earlier edit names"):
+            with self.subTest(name), self.refused(f"{name} is reached twice"):
                 edits = [Edit("lib/code", "new", "old"), Edit(name, "kept", "gone")]
                 mutants.apply(Mutant("m", ["t"], edits), str(self.repo))
         self.assertEqual(self.code.read_text(), "new code\nkept\n")
@@ -168,6 +168,26 @@ class Tree(Case):
         for path in ("typo", "lib/*"):
             with self.subTest(path), self.refused(re.escape(path) + " holds nothing that differs"):
                 mutants.check(Mutant("m", ["t"], rev=head + "^", paths=["lib/code", path]), str(self.repo))
+
+    def test_two_paths_never_reach_one_file(self) -> None:
+        rev = self.git(self.repo, "rev-parse", "HEAD^")
+        (self.repo / "lib/code").unlink()
+        self.git(self.repo, "commit", "-qam", "gone")  # known by its name alone
+        for name in ("lib/added", "lib/code"):
+            for paths in ([name, name], ["lib", name]):
+                with self.subTest(paths), self.refused(f"{name} is reached twice"):
+                    mutants.check(Mutant("m", ["t"], rev=rev, paths=paths), str(self.repo))
+
+    def test_a_name_git_prints_is_read_byte_for_byte(self) -> None:
+        odd = self.repo / "odd/a\rb\n\u00e9"
+        odd.parent.mkdir()
+        for text in ("old", "new"):
+            odd.write_text(text)
+            self.git(self.repo, "add", "-A")
+            self.git(self.repo, "commit", "-qm", text)
+        rev = self.git(self.repo, "rev-parse", "HEAD^")
+        mutants.apply(Mutant("m", ["t"], rev=rev, paths=["odd"]), str(self.repo))
+        self.assertEqual(odd.read_text(), "old")
 
     def test_a_restore_that_leaves_the_files_as_they_were(self) -> None:
         # Git compares tracked files: one this head deleted, carried in again untracked, differs to it.
