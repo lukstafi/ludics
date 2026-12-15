@@ -80,6 +80,9 @@ BODY_FAIL_PREFIX="gh: "
 # Set, the body GitHub answers the PATCH with as STORED instead of the file's content, which is what
 # `body` reads back (ludics#1722); `-` answers a null body.
 STORED_BODY=""
+# The GET `body` settles an open outcome with (#1781), made only after a PATCH: the body it shows,
+# spelled as STORED_BODY is; empty, the read fails as a 500 does. Each is logged to pr-reads.
+READ_BODY=""
 # Set, each failing PATCH attempt then overwrites BODY_FILE with this text, as a caller rewriting
 # its scratch file during the backoff would: the next attempt must still send what was checked.
 BODY_REWRITE=""
@@ -111,6 +114,7 @@ reset_fixture() {
   BODY_FAILS=0
   BODY_FAIL_PREFIX="gh: "
   STORED_BODY=""
+  READ_BODY=""
   BODY_REWRITE=""
   COMMENT_FAILS=0
   THREADS_FAIL_MSG=""
@@ -158,6 +162,15 @@ gh() {
   # The read a bare number's checkout proof makes (#863): PR 7 of any repository, by GET, its head
   # CWD_PR_HEAD and both its head and base in that repository. The PATCH below is `body`'s.
   case "$method:$FIXTURE_ENDPOINT" in GET:repos/*/*/pulls/7)
+    if [ -s "$BODIES/pr-methods" ]; then
+      printf '%s\n' "$method" >>"$BODIES/pr-reads"
+      case "$READ_BODY" in
+      "") echo "gh: Internal Server Error (HTTP 500)" >&2; return 1 ;;
+      -) gh_fixture_answer '{"html_url":"https://github.com/example/repo/pull/7","body":null}' ;;
+      *) gh_fixture_answer "$(jq -cn --arg b "$READ_BODY" '{html_url:"https://github.com/example/repo/pull/7", body:$b}')" ;;
+      esac
+      return 0
+    fi
     if [ -z "$CWD_PR_HEAD" ]; then
       printf '%s\n' "$FIXTURE_ENDPOINT" >>"$UNEXPECTED"
       return 1
@@ -1010,6 +1023,50 @@ test_body_reads_the_stored_body_back() {
   assert_eq "$OUT" "https://github.com/example/repo/pull/7" "and the url is printed"
 }
 
+# A PATCH whose attempts all fail ambiguously may still have landed, so `body` settles it by one read
+# of the PR (#1781): the file's text there is done, and another body, or no answer, is still exit 3.
+# A refusal that changed nothing is not read back.
+test_body_settles_an_ambiguous_failure_by_one_read() {
+  reset_fixture
+  retune API_ATTEMPTS=2
+  body_file $'## Summary\n\nThe `body` verb.\n'
+  BODY_FAILS=5
+  FAIL_MSG="Internal Server Error (HTTP 500)"
+  READ_BODY=$'## Summary\r\n\r\nThe `body` verb.'
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 0 "the read shows the file's text, so the edit landed ($ERR)"
+  assert_eq "$OUT" "https://github.com/example/repo/pull/7" "and the url is the whole of stdout"
+  assert_eq "$(wc -l <"$BODIES/pr-methods" | tr -d ' ')" 2 "after every PATCH attempt was spent"
+  assert_eq "$(cat "$BODIES/pr-reads")" GET "by one read"
+  reset_fixture
+  retune API_ATTEMPTS=2
+  BODY_FAILS=5
+  FAIL_MSG="Internal Server Error (HTTP 500)"
+  READ_BODY="The old body."
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 3 "another body settles nothing: the read can lag the edit ($ERR)"
+  assert_contains "$ERR" "at line 1, column 1: the file has '## Summary', GitHub stored 'The old body.'" \
+    "and the difference is named"
+  assert_contains "$ERR" "may or may not have landed" "with the outcome still open"
+  assert_eq "$OUT" "" "and no url"
+  assert_eq "$(cat "$BODIES/pr-reads")" GET "after one read"
+  reset_fixture
+  retune API_ATTEMPTS=2
+  BODY_FAILS=5
+  FAIL_MSG="Internal Server Error (HTTP 500)"
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 3 "a read that fails settles nothing ($ERR)"
+  assert_contains "$ERR" "did not show the stored body" "and is said so"
+  reset_fixture
+  retune API_ATTEMPTS=2
+  BODY_FAILS=5
+  FAIL_MSG="HTTP 502: Bad Gateway"
+  READ_BODY=$'## Summary\n\nThe `body` verb.\n'
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 3 "a gateway refusal on every attempt changed nothing ($ERR)"
+  assert_eq "$(cat "$BODIES/pr-reads" 2>/dev/null)" "" "so it is not read back"
+}
+
 # gh opens its `@file` afresh on each attempt, so `body` hands it a private snapshot of the bytes it
 # read and checked: a caller rewriting (or truncating) its scratch file during a backoff changes
 # nothing that a retry sends.
@@ -1028,11 +1085,23 @@ test_body_retries_send_the_checked_text() {
   assert_eq "$OUT" "https://github.com/example/repo/pull/7" "and the read-back compares that text"
 }
 
+# GitHub answers 2xx to a body with a NUL byte and stores it without the byte, so a refusal after the
+# PATCH comes once the description is already altered (#1781).
+test_body_refuses_a_nul_byte_before_anything_is_sent() {
+  reset_fixture
+  body_file ""
+  printf 'a\0b\n' >"$BODY_FILE"
+  run_cmd cmd_body "$BODY_FILE"
+  assert_eq "$RC" 2 "a file with a NUL byte, which GitHub would store without it ($ERR)"
+  assert_contains "$ERR" "holds a NUL byte" "is named as such"
+  assert_eq "$(cat "$REQUEST_LOG")" "" "and sends no request"
+}
+
 test_body_invocation_errors_send_nothing() {
   reset_fixture
   run_cmd cmd_body "$TEST_ROOT/no-such-file"
   assert_eq "$RC" 2 "a missing file ($ERR)"
-  assert_contains "$ERR" "is not a readable file" "is named as such"
+  assert_contains "$ERR" "does not exist" "is named as such"
   assert_eq "$(cat "$REQUEST_LOG")" "" "and sends no request"
   reset_fixture
   run_cmd cmd_body -
@@ -1810,8 +1879,10 @@ tests=(
   test_body_retries_a_gateway_refusal
   test_body_exits_stay_apart
   test_body_reads_the_stored_body_back
+  test_body_settles_an_ambiguous_failure_by_one_read
   test_body_retries_send_the_checked_text
   test_body_invocation_errors_send_nothing
+  test_body_refuses_a_nul_byte_before_anything_is_sent
   test_body_refuses_a_closing_keyword_finding
   test_scan_reads_a_body_or_a_commit_message
   test_comment_posts_to_the_issues_endpoint

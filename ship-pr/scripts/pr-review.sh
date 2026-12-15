@@ -387,9 +387,12 @@
 #                                          # (CRLF and trailing newlines aside); exit 1 naming the
 #                                          # difference when it does not. Retried like a read,
 #                                          # ambiguous failures included: the PATCH sets the body
-#                                          # whole, so a repeat is harmless. Before anything is
-#                                          # sent, the file gets `scan`'s reading, and a finding
-#                                          # refuses with exit 1, nothing written, unless
+#                                          # whole, so a repeat is harmless. One still ambiguous is
+#                                          # settled by one read of the PR: exit 0 when it shows the
+#                                          # file's text, else 3. Before anything is sent, a file
+#                                          # `reply --body-file` would refuse (a NUL byte, say)
+#                                          # refuses with exit 2, and then a finding of `scan`'s
+#                                          # reading with exit 1, nothing written, unless
 #                                          # --allow-close (every listed issue meant to close)
 #   pr-review.sh scan <file>|- [--plain]   # the closing-keyword reading `merge` warns with, over a
 #                                          # text before it is posted: a first body for `gh pr

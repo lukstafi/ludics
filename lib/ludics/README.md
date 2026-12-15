@@ -672,6 +672,7 @@ prreview/reply.py
     ship-pr/scripts/test-pr-review-reply.sh
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-lib.sh
+    lib/ludics/tests/test_prreview_body.py
 
 prreview/resolve.py
     ship-pr/scripts/test-pr-review-reply.sh
