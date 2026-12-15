@@ -25,11 +25,12 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
      ask again before merging it.
    - `MERGE NOT CLEARED <PR number> <head sha>`: blocking findings remain. Fix or rebut each and
      reply on the PR, then ask again. When you rebutted and pushed nothing, ask at the same SHA.
-     But where a finding breaks an invariant an earlier verdict (`at-open` included) already
-     blocked on, do not fix that instance: list the instances so far, the ways to settle the class
-     (enforce it in one place, or narrow the claim and defer the rest) and your recommendation, and
-     end your turn with `NEEDS_DESIGN <PR number> <the invariant's class>` as the last line. The
-     coordinator decides the class once; that decision answers its later instances.
+     But where a finding you cannot rebut breaks an invariant an earlier verdict (`at-open`
+     included) already blocked on, do not fix that instance: list the instances so far, the ways
+     to settle the class (enforce it in one place, or narrow the claim and defer the rest) and
+     your recommendation, and end your turn, on a measurement-accepted task too, with
+     `NEEDS_DESIGN <PR number> <the invariant's class>` as the last line. The coordinator decides
+     the class once; that decision answers its later instances.
 
    `pr-review.sh merge` reads the checkpoint's posts on the PR and refuses a head no confirm has
    cleared, naming this step.
