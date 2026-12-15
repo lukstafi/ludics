@@ -28,7 +28,9 @@ brief:
   output. Unknown ids and other kinds retain their existing behaviour; bare holds and the worktree
   form keep their own paths (the latter already requires a measurement in leg.py).
 - THE DRAIN (ludics-lite#481): a ``hold --request`` takes every slot of the box before its command
-  starts, so no batch runs beside a measurement.
+  starts, so no batch runs beside a measurement. Drained, and just before the command, the hold of a
+  window publishes its opening and its ``--deadline`` on the anchor, from any box (registry.py's THE
+  HOLD'S DEADLINE, ludics#1755); one that cannot starts nothing. A nested hold publishes nothing.
 - THE HOLDER RECORD (ludics-lite#668): whoever takes a slot writes into its lock file who it is
   (pid, command, start, ``--deadline``), and a drain waiting on a slot reports that record on
   stderr, as recorded, at once and then every ``FLEET_HOLD_DRAIN_REPEAT`` seconds, so the
@@ -2421,9 +2423,9 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
                     f" run it as: execution slot --cpu --wait {BATCH_SLOT_WAIT} --wait-window -- <command>; no hold taken")
             return 1
         if not isinstance(records, Unread) and any(
-                r.get("request_id") == request and r.get("window") is True and "deadline" in r for r in records):
+                r.get("request_id") == request and r.get("window") is True for r in records):
             def publish_opening() -> None:
-                done = open_hold(cfg, request, box)
+                done = open_hold(cfg, request, box, deadline)
                 if done.rc != 0:
                     raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: cannot publish window opening; nothing started")
             opened = publish_opening

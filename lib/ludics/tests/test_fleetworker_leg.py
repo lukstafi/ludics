@@ -637,6 +637,28 @@ class RecordCheckout(unittest.TestCase):
                 streamed.assert_called_once()
 
 
+class LegBudget(unittest.TestCase):
+    """THE HOLD'S DEADLINE (registry.py, ludics#1755): a measurement leg's release carries its runs' bounds."""
+
+    def test_the_release_carries_a_measurements_deadline_once_per_run(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
+                          host="agent")
+        cases: tuple[tuple[str, list[str], str, int | None], ...] = (
+            ("measurement", ["--deadline", "900"], "", 900), ("measurement", ["--deadline", "900"], "/p.patch", 1800),
+            ("measurement", [], "", None), ("correctness", ["--deadline", "900"], "", None))
+        for kind, flags, control, want in cases:
+            with self.subTest(kind=kind, flags=flags, control=control):
+                record = standing(state="launching")
+                record["request"] = {**record["request"], "kind": kind}
+                streamed, released = mock.Mock(return_value=0), mock.Mock(return_value=Done(0, ""))
+                with mock.patch.object(leg, "stream", streamed), mock.patch.object(execution, "release_leg", released), \
+                        mock.patch.object(leg, "put_file", return_value=Done(0, "")), contextlib.redirect_stdout(io.StringIO()):
+                    leg.run_leg(cfg, "it", record, flags, ["tools/check.sh"], "testbox", "/h/co", "/h/wt", "origin", "main",
+                                control, "300")
+                    streamed.call_args.kwargs["gate"].release(mock.Mock())
+                self.assertEqual(released.call_args.kwargs["deadline"], want)
+
+
 class LegSlotWait(unittest.TestCase):
     """A correctness leg's slot --wait defaults to LEG_SLOT_WAIT, not the slot's 600 s (ludics#1620)."""
 

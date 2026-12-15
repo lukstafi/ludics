@@ -194,8 +194,8 @@
 #                          # running batches), and an `execution slot` inside it runs under the
 #                          # hold instead of refusing; it records the box's GPU co-tenants at
 #                          # its start and end, which the measurement's conclusion cites in its
-#                          # evidence; --deadline as for `slot`; --record <dir> (an absolute, new or
-#                          # empty directory) takes the command's output into <dir>/log and leaves
+#                          # evidence; --deadline as for `slot`, raising its window's; --record <dir> (an
+#                          # absolute, new or empty directory) takes the command's output into <dir>/log and leaves
 #                          # the record `conclude --from-run <dir>` reads, its exit the command's
 #                          # (lib/ludics/fleetworker/holdrecord.py)
 #   fleet-worker.sh execution leg --request <id> [--box <box>] --rev <sha|branch> --checkout <dir>
@@ -271,7 +271,8 @@
 #   fleet-worker.sh execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap]
 #                          [--deadline <seconds>] [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>]
 #                          # a worker's EXECUTION_REQUEST blocks, completed by the base's fields and
-#                          # each `execution run` (a measurement: `window <box>`); stdout is the
+#                          # each `execution run` (a measurement: `window <box>`, its deadline the
+#                          # flag's, else the block's, else 3600 s; ludics#1755); stdout is the
 #                          # EXECUTION_ASSIGNED text, printed only for a step that exited 0, a
 #                          # request's `runner` wrapped into the `execution leg` form; one ASSIGN
 #                          # ASSIGNED|REFUSED|ALREADY|ASLEEP|UNKNOWN line per request on stderr (ASLEEP: its
