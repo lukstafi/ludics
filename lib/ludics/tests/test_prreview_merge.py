@@ -391,6 +391,9 @@ class RetryGates(unittest.TestCase):
                         return proc.Completed(1, "", gateway_503)
                     return proc.Completed(0, "true\n" if mode in ("judged", "unjudged") else "false\n", "")
                 if argv[-2] == "--jq" and "merged=" in argv[-1]:
+                    if not any(call[-2:] == ["--jq", ".merged"] for call in gh_calls):
+                        # A forwarded call's read-back before its resend (#1723): the landing comes after it.
+                        return proc.Completed(0, "merged=false state=open\thead-sha\t-\tfalse\n", "")
                     head = "head-sha" if mode == "judged" else "landed-sha"
                     return proc.Completed(0, f"merged=true state=MERGED\t{head}\n", "")
                 raise AssertionError(f"unexpected gh call: {argv}")
