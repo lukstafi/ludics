@@ -5157,7 +5157,7 @@ msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_bas
 [ "$rc" -eq 6 ] && grep -q '^ASSIGN LEASE LOST as-1: its placement write was refused on the lease' <<<"$said" &&
   [ "$(jq -r .lease_lost "$TMP/as-status.json")" = "the placement of as-1" ] &&
   ok "...as is an ALREADY block's placement write refused on the lease" || ko "a lost lease at the placement (rc=$rc): $said"
-for id in as-1 as-2 as-3 as-5 as-fill; do fixture_done "$id"; done
+for id in as-1 as-2 as-3 as-5 as-standing; do fixture_done "$id"; done
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.
 "$FW" halt "cc red at abc, owner w869t" >/dev/null || ko "could not halt (setup)"
