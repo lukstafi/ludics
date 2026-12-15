@@ -1692,7 +1692,8 @@ class ShortLane(Repo):
             f"mergebuild._slot_runner = lambda: {runner!r}\n"
             "try:\n"
             f"    mergebuild._build('owner/repo', '7', {head!r}, 'main', {self.tip!r},"
-            f" mergebuild.BuildConfig('sh ./api.sh', ('*.sh',), {timeout}), 'test', slot_wait={slot_wait})\n"
+            # The timeout in the command: a second build of one candidate would take the first's pass (#1723).
+            f" mergebuild.BuildConfig('sh ./api.sh # {timeout}', ('*.sh',), {timeout}), 'test', slot_wait={slot_wait})\n"
             "except cli.Exit as exc:\n"
             "    sys.stdout.write(exc.message + '\\n')\n"
             "    raise SystemExit(exc.rc)\n"

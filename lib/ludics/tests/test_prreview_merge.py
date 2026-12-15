@@ -559,8 +559,12 @@ class Production(unittest.TestCase):
                 self.assertEqual(merges, [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
 
     def test_a_forwarded_gateway_resend_rechecks_before_sending_the_same_arguments(self) -> None:
-        self.route([(MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), *GREEN])
-        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--", "--merge", SHIP_PR_API_ATTEMPTS="2")
+        self.route([self.state("merged=false state=open\theadsha\t-\tfalse"),
+                    (MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), *GREEN])
+        clock = Path(self.dir, "clock")
+        clock.write_text("1780000000\n")
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--", "--merge", SHIP_PR_API_ATTEMPTS="2",
+                            SHIP_PR_TEST_CLOCK=str(clock))
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         calls = self.calls()
         first, second = [i for i, args in enumerate(calls) if args[:2] == ["pr", "merge"]]
