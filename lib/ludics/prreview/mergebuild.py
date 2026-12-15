@@ -177,9 +177,9 @@ THE MERGE REF (#1726). A PR's CI often tested this very merge already. ``merge-r
 jobs that together run everything ``command`` runs except what ``merge-ref-rest`` runs, or everything
 (``nothing``). When each of them passed on this build's own candidate, the box runs the rest command
 instead of ``command``, in the slot and under every rule ``command`` has, or, with ``nothing``, builds
-nothing and takes no slot; one ``NOT re-tested`` line names the runs. Without these lines nothing is
-read and nothing is skipped. It is an allowlist, all of which must hold, else ``command`` runs, the
-reason said in one line:
+nothing and takes no slot; one ``NOT re-tested`` line names the runs. Without these lines no CI job is
+read and none stands in for the build; this box's own passes (THE PASSED CANDIDATE) are reused either
+way. It is an allowlist, all of which must hold, else ``command`` runs, the reason said in one line:
 
 * a merge's first build, never a refresh or a dry run, after a plan (when configured) that gave a
   verdict: ``unadmitted`` has refused by then, and NO VERDICT leaves admission to ``command``;
