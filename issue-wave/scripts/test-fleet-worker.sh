@@ -8482,8 +8482,7 @@ if held "$gbd/log" "waiting up to 60s (--wait-window) for it to conclude, then f
   grep -q '"phase":"window".*"command":"echo ran-in-the-gap"' <<<"$out" && ok "...in its window phase, naming its command" ||
     ko "--holders' waiting line: $out"
   wpid=$(sed -n 's/.*"event":"waiting","phase":"window","kind":"gpu","pid":\([0-9]*\).*/\1/p' <<<"$out")
-  # The heartbeat is the wait's first read, made just after the line `held` waited for.
-  for wi in $(seq 40); do [ -f "$ISSUE_WAVE_STATE/waiters/testbox-$wpid.json" ] && break; sleep 0.25; done
+  # The heartbeat rides the registry read that found the window, so it precedes the line `held` waited for.
   [ -f "$ISSUE_WAVE_STATE/waiters/testbox-$wpid.json" ] && ok "...and the anchor holds its heartbeat" ||
     ko "no heartbeat for testbox-$wpid: $(ls "$ISSUE_WAVE_STATE/waiters" 2>&1)"
   # The batch is stopped from before gap-a concludes until gap-b has said it waits (#1730): left
