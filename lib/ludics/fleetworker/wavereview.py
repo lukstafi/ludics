@@ -176,6 +176,7 @@ did not answer, the reviewer's timeout included: no verdict, and nothing posted.
 
 import contextlib
 import fcntl
+import functools
 import glob
 import json
 import os
@@ -965,25 +966,24 @@ def changed_paths(call: Call, measured: str) -> list[str] | None:
     return diff.stdout.split("\0")[:-1]
 
 
-def unmatched_patterns(call: Call, measured: str, inputs: list[str]) -> list[str]:
-    """The declared patterns that name no file of the measured commit: nothing they say is unchanged."""
+def files_at(call: Call, measured: str) -> list[str]:
+    """Every file of the measured commit, no directory among them."""
     tree = git(call, "ls-tree", "-r", "-z", "--name-only", measured)
     if tree.rc != 0:
         raise call.refused(f"the files of the measured {measured[:12]} could not be listed in {call.wave.checkout}"
                            f" ({tree.stderr.strip()[-200:]}); nothing reviewed", 4)
-    names = tree.stdout.split("\0")[:-1]
-    return [pattern for pattern in inputs if not any(matches(name, pattern) for name in names)]
+    return tree.stdout.split("\0")[:-1]
 
 
-def other_paths(call: Call, measured: str, changed: list[str]) -> str:
-    """The changed paths, none of them an input, for the reviewer to judge the declaration by: a list
-    cut short names the file that holds it whole (no reviewer's clone need hold the measured commit)."""
-    shown = ", ".join(shell_quote(path) for path in changed[:SHOWN_PATHS]) or "none"
-    if len(changed) <= SHOWN_PATHS:
-        return shown
-    whole = f"{call.stem}.changed-{measured[:12]}.txt"
-    write_atomically(whole, "".join(json.dumps(path) + "\n" for path in changed))
-    return f"{shown} and {len(changed) - SHOWN_PATHS} more (all {len(changed)}, one JSON string a line: `{whole}`)"
+def path_list(call: Call, request: str, rows: list[tuple[str, ...]]) -> str:
+    """A line's changed paths, each with the pattern it matched when it is an input. A list cut short
+    names the file that holds it whole (a reviewer's clone may not hold the measured commit)."""
+    shown = ", ".join(shell_quote(path) + "".join(f" ({shlex.quote(p)})" for p in pattern) for path, *pattern in rows[:SHOWN_PATHS])
+    if len(rows) <= SHOWN_PATHS:
+        return shown or "none"
+    whole = f"{call.stem}.changed-{request}.txt"
+    write_atomically(whole, "".join(json.dumps(row) + "\n" for row in rows))
+    return f"{shown} and {len(rows) - SHOWN_PATHS} more (all {len(rows)}, one JSON array a line: `{whole}`)"
 
 
 def measured_lines(cfg: Config, call: Call) -> str:
@@ -995,38 +995,37 @@ def measured_lines(cfg: Config, call: Call) -> str:
     if records is None:
         raise call.refused(f"the execution registry could not be read for this task's measurements (exit {done.rc});"
                            " nothing reviewed", 4)
-    changes: dict[str, list[str] | None] = {}  # per measured commit, so two boxes at one commit are one read
+    # Read once per measured commit, however many boxes measured it.
+    changed_since = functools.cache(functools.partial(changed_paths, call))
+    files = functools.cache(functools.partial(files_at, call))
 
-    def status(measured: str, inputs: list[str]) -> str:
+    def status(request: str, measured: str, inputs: list[str]) -> str:
         if measured == call.sha:
             return "AT HEAD: it measured the reviewed head"
         if not inputs:
             return "EXACT HEAD ONLY: its request declared no inputs, so nothing bounds what it depended on"
-        if measured not in changes:
-            changes[measured] = changed_paths(call, measured)
-        changed = changes[measured]
+        changed = changed_since(measured)
         if changed is None:
             return "EXACT HEAD ONLY: the measured commit could not be fetched, so nothing was compared"
         declared = f"declared inputs {', '.join(shlex.quote(p) for p in inputs)}"
         touched = hits([(path,) for path in changed], inputs)
         if touched:
-            named = ", ".join(f"{shell_quote(path)} ({shlex.quote(pattern)})" for path, pattern, _ in touched[:SHOWN_PATHS])
-            more = f" and {len(touched) - SHOWN_PATHS} more" if len(touched) > SHOWN_PATHS else ""
-            return f"CHANGED: {len(touched)} path(s) among its {declared} changed since: {named}{more}"
-        unmatched = unmatched_patterns(call, measured, inputs)
+            return (f"CHANGED: {len(touched)} path(s) among its {declared} changed since:"
+                    f" {path_list(call, request, [(path, pattern) for path, pattern, _ in touched])}")
+        unmatched = [pattern for pattern in inputs if not any(matches(name, pattern) for name in files(measured))]
         if unmatched:
             return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in unmatched)} among its {declared} names no file at the"
                     " measured commit, so it bounds nothing (a directory is written with a trailing `/`)")
         return (f"UNCHANGED: no declared input changed; {declared}. Other paths changed since:"
-                f" {other_paths(call, measured, changed)}")
+                f" {path_list(call, request, [(path,) for path in changed])}")
 
     lines: list[str] = []
     for record in records:
         if (measures(record, call.wave.repository) and record.get("state") == "concluded" and record.get("verdict") == "pass"
                 and field(record, "request", "wave") == call.wave.wave and field(record, "request", "worker") == call.worker):
-            measured = str(record.get("observed_sha"))
-            lines.append(f"- `{record.get('request_id')}` on {field(record, 'request', 'execution_host')}, measured at"
-                         f" `{measured}`: {status(measured, cast(list[str], record.get('inputs') or []))}.")
+            request, measured = str(record.get("request_id")), str(record.get("observed_sha"))
+            lines.append(f"- `{request}` on {field(record, 'request', 'execution_host')}, measured at"
+                         f" `{measured}`: {status(request, measured, cast(list[str], record.get('inputs') or []))}.")
     return "\n".join(lines) or (f"- EXACT HEAD ONLY: the registry holds no concluded, passing measurement of worker"
                                 f" `{call.worker}` in this wave.")
 

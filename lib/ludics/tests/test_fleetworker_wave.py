@@ -3371,17 +3371,20 @@ class Review(WaveDirCase):
         self.assertIn("changed since: src/a.ml (src/).", prompt)
         self.assertIn("changed since: new/x.ml (new/).", prompt)
 
-    def test_each_run_has_its_own_line_and_one_commit_is_compared_once(self) -> None:
+    def test_each_run_has_its_own_line_and_one_commit_is_read_once(self) -> None:
         measured = self.measured()
         head = self.commit({"src/a.ml": "A\n"})
         ran = wavereview.git
         with mock.patch.object(wavereview, "git", side_effect=ran) as called:
             prompt = self.prompt_at(head, self.execution_record(measured, "old", inputs=["src/"]),
                                     self.execution_record(measured, "other-box", inputs=["bench/"], execution_host="mac"),
+                                    self.execution_record(measured, "third-box", inputs=["bench/run.py"], execution_host="rog"),
                                     self.execution_record(head, "redone", inputs=["src/"]))
-            self.assertEqual(sum(call.args[1] == "diff" for call in called.call_args_list), 1)
+            for verb in ("diff", "ls-tree"):
+                self.assertEqual(sum(measured in call.args and call.args[1] == verb for call in called.call_args_list), 1, verb)
         self.assertIn("`old` on gpu-box, measured at `" + measured + "`: CHANGED", prompt)
         self.assertIn("`other-box` on mac, measured at `" + measured + "`: UNCHANGED", prompt)
+        self.assertIn("`third-box` on rog, measured at `" + measured + "`: UNCHANGED", prompt)
         self.assertIn("`redone` on gpu-box, measured at `" + head + "`: AT HEAD", prompt)
         self.assertIn("a run that a later one replaces does not\n  block", prompt)
 
@@ -3409,10 +3412,14 @@ class Review(WaveDirCase):
         paths = [f"doc/{n:02}.md" for n in range(5)]
         head = self.commit({path: "x\n" for path in paths})
         with mock.patch.object(wavereview, "SHOWN_PATHS", 3):
-            prompt = self.prompt_at(head, self.execution_record(measured, inputs=["src/"]))
-        whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-{measured[:12]}.txt")
-        self.assertIn(f"doc/00.md, doc/01.md, doc/02.md and 2 more (all 5, one JSON string a line: `{whole}`).", prompt)
-        self.assertEqual([json.loads(line) for line in self.read(whole).splitlines()], paths)
+            prompt = self.prompt_at(head, self.execution_record(measured, "others", inputs=["src/"]),
+                                    self.execution_record(measured, "inputs", inputs=["src/", "doc/*.md"]))
+        for request, said, rows in (
+                ("others", "doc/00.md, doc/01.md, doc/02.md", [[path] for path in paths]),
+                ("inputs", "doc/00.md ('doc/*.md'), doc/01.md ('doc/*.md'), doc/02.md ('doc/*.md')", [[path, "doc/*.md"] for path in paths])):
+            whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-{request}.txt")
+            self.assertIn(f" changed since: {said} and 2 more (all 5, one JSON array a line: `{whole}`).", prompt)
+            self.assertEqual([json.loads(line) for line in self.read(whole).splitlines()], rows)
 
     def test_a_measured_commit_that_cannot_be_fetched_is_never_unchanged(self) -> None:
         gone = "f" * 40
