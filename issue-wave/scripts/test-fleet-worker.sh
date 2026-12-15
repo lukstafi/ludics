@@ -613,15 +613,20 @@ chmod +x "$TMP/dispatcher/ship-pr/scripts/pr-review.sh"
 pass=0 fail=0
 ok() { pass=$((pass + 1)); echo "PASS: $*"; }
 ko() { fail=$((fail + 1)); echo "FAIL: $*"; [ -z "$SECTION_ENDS" ] || exit 1; }
-# A section whose body is `( ends_at_failure; ... ); section_tally $?` ends at its first failed case,
-# whatever reports it (ludics#1788): its cases each read the worker the ones before them left. The
-# subshell is what a helper can end with an `exit`; its counts come back through a file.
+# A section whose body is `( ends_at_failure; ...; section_done ); section_tally $?` ends at its
+# first failed case, whatever reports it (ludics#1788): its cases each read the worker the ones
+# before them left. The subshell is what a helper can end with an `exit`; its counts come back
+# through a file. The section passes only on the mark its last statement leaves (the rule of
+# SUITE_AT_FOOT): one cut short with no failure counted, by `ko` or in $TMP/overdue, is itself one.
 SECTION_ENDS=""
-ends_at_failure() { SECTION_ENDS=1; rm -f "$TMP/tally"; trap 'echo "$pass $fail" > "$TMP/tally"' EXIT; }
+ends_at_failure() { SECTION_ENDS=1; rm -f "$TMP/tally" "$TMP/section-done"; trap 'echo "$pass $fail" > "$TMP/tally"' EXIT; }
+section_done() { : > "$TMP/section-done"; }
 section_tally() {
-  read -r pass fail < "$TMP/tally" || ko "section \"$CURRENT_SECTION\" left no tally"
-  [ "$1" -ne 0 ] || return 0
-  echo "section \"$CURRENT_SECTION\" ended at its first failed case"
+  local p f before=$fail
+  read -r p f < "$TMP/tally" && [ -n "$f" ] && pass=$p fail=$f
+  [ ! -e "$TMP/section-done" ] || return 0
+  if [ "$fail" -gt "$before" ] || [ -s "$TMP/overdue" ]; then echo "section \"$CURRENT_SECTION\" ended at its first failed case"
+  else ko "section \"$CURRENT_SECTION\" left before its last case (exit $1), so its cases did not all run"; fi
   # What it left would fail the sections after it: live workers own the project worktree, which may
   # be moved aside, and a second coordinator may hold the lease.
   "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" kill-server 2>/dev/null
@@ -3010,6 +3015,7 @@ expect "the lease's adopter unsticks the worker" 0 "RESUMED testbox/wo" -- "${W2
 within wo "${W2[@]}" attach testbox wo --interval 1 >/dev/null
 expect "...and closes it" 0 "DONE testbox/wo exit=0" -- "${W2[@]}" close testbox wo
 "$FW" claim --take --repos example/project >/dev/null || ko "could not take the lease back from wave-two (setup)"
+section_done
 ); section_tally $?
 }
 
@@ -9547,6 +9553,23 @@ for at in 'section "usage" && {' 'watch_now "the setup before the first section"
         ko "an exit 0 after '$at' was not failed (timeout $timeout, rc=$rc) -- $out"
     done
   else ko "could not plant the early exit after '$at' in the copy of the suite (setup)"; fi
+done
+# ...and one inside a section that runs in a subshell (ends_at_failure), which the suite outlives:
+# the parent fails the section for its missing mark, at either status and where bash itself ends the
+# subshell. The cuts select that section alone.
+for plant in 'echo "PASS: printed before the early exit"; exit 0' 'echo "PASS: printed before the early exit"; exit 1' ': "$never_set_by_this_suite"'; do
+  PLANT="$plant" awk '{ print } $0 == "( ends_at_failure" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
+    > "$mir/issue-wave/scripts/test-fleet-worker.sh"
+  if [ "$(grep -cxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh")" = 1 ]; then
+    env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=600 \
+      FLEET_WORKER_TEST_CUTS='unstick|unstick (locks, ownership and retries)' \
+      "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" --shard 1/3 > "$wd/out" 2>&1 </dev/null; rc=$?
+    out=$(cat "$wd/out")
+    [ "$rc" -eq 1 ] && grep -qx 'FAIL: section "unstick" left before its last case (exit [0-9]*), so its cases did not all run' <<<"$out" &&
+      grep -q '^0 passed, 1 failed (1 of ' <<<"$out" &&
+      ok "a subshell section cut short by '$plant' fails by its name, one failure, exit 1" ||
+      ko "a subshell section cut short by '$plant' was not failed (rc=$rc) -- $out"
+  else ko "could not plant '$plant' in the copy of the suite (setup)"; fi
 done
 left=$(ls -A "$wd/tmp")
 [ -z "$left" ] && ok "...and the early exits left nothing in their TMPDIR" || ko "an early exit left in its TMPDIR: $left"

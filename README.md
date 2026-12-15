@@ -684,7 +684,8 @@ an EXIT trap (it keeps the previous command's status), used to read as a green r
 So a flat suite sets `SUITE_AT_FOOT=1` just above its `[ "$fail" -eq 0 ]` and its EXIT trap calls
 `suite_foot`, which turns a 0 without it into a FAIL line and exit 1; test-pr-review-lib.sh's
 `run_tests` passes a case only once it returned and the suite only once its green count printed;
-and `test-fleet-worker.sh` marks its foot for the section watchdog, and fails a missing tmux or jq
+and `test-fleet-worker.sh` marks its foot for the section watchdog, marks the end of a section it
+runs in a subshell, and fails a missing tmux or jq
 under `GITHUB_ACTIONS=true` instead of skipping. Unlike the four above, this one is held by a run:
 `scripts/test-suite-foot.sh` plants an early exit in a copy of every flat suite and requires the
 failure, and refuses a tracked `test-*.sh` it cannot classify.
