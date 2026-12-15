@@ -831,9 +831,10 @@ def long_window(block: dict[str, Any], base: dict[str, Any], records: list[dict[
     displaced = displaced_workers(records, box, base["wave"], base["worker"])
     if not displaced:
         return ""
+    count = len({(r["request"].get("wave"), r["request"].get("worker")) for r in displaced})
     who = ", ".join(one_line(f"{r['request'].get('worker')} of {r['request'].get('wave')} ({r.get('request_id')})") for r in displaced)
     return one_line(f"its measurement window on {execution.shown(box)}, deadline {deadline}s, is past the {bound}s this wave"
-                    f" assigns without asking, and suspends {len(displaced)} other worker{'s' if len(displaced) > 1 else ''}"
+                    f" assigns without asking, and suspends {count} other worker{'s' if count > 1 else ''}"
                     f" there until it concludes: {who}; move them to another box or wait for them and assign it again, or"
                     f" approve it with --allow-suspend {execution.shown(block['request_id'])}")
 
@@ -1388,6 +1389,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
         for block in selected:
             own = execution.record_of(listed, block["request_id"])
             if (block["kind"] != "measurement" or block["request_id"] in parsed.allow
+                    or answering(listed, block["request_id"]) is not None  # a collision, refused as one below
                     or (own is not None and own.get("state") != "reserved")):
                 continue
             why = long_window(block, base_fields, listed, parsed.deadline, bound)

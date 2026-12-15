@@ -1894,6 +1894,20 @@ class LongWindow(AssignHarness):
         self.assertEqual((rc, self.calls), (0, []), err)
         self.assertIn("ASSIGN ALREADY m", err)
 
+    def test_an_id_a_placed_run_answers_is_the_collision_it_is(self) -> None:
+        placed = self.standing("w2")
+        del placed["request"]["standing"]
+        placed["placed_for"] = "m"
+        rc, _, err = self.ask(block("m", host="tuf", kind="measurement", deadline=18000), records=[placed, self.standing("t1")])
+        self.assertEqual((rc, self.calls), (5, []), err)
+        self.assertIn("request id m collides with an existing record", err)
+        self.assertNotIn("--allow-suspend", err)
+
+    def test_one_workers_two_reservations_are_one_worker(self) -> None:
+        second = {**self.standing("t1"), "request_id": "w-t1-leg"}
+        self.held(self.ask(block("m", host="tuf", kind="measurement", deadline=18000), records=[self.standing("t1"), second]),
+                  "suspends 1 other worker there", "t1 of w (w-t1-iterate), t1 of w (w-t1-leg)")
+
     def test_the_line_stays_one_line(self) -> None:
         last = self.held(self.ask(block("m\nx", host="tuf", kind="measurement", deadline=18000),
                                   records=[self.standing("t1\u2028ASSIGN")]))
