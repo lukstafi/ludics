@@ -3414,12 +3414,29 @@ class Review(WaveDirCase):
         with mock.patch.object(wavereview, "SHOWN_PATHS", 3):
             prompt = self.prompt_at(head, self.execution_record(measured, "others", inputs=["src/"]),
                                     self.execution_record(measured, "inputs", inputs=["src/", "doc/*.md"]))
-        for request, said, rows in (
-                ("others", "doc/00.md, doc/01.md, doc/02.md", [[path] for path in paths]),
-                ("inputs", "doc/00.md ('doc/*.md'), doc/01.md ('doc/*.md'), doc/02.md ('doc/*.md')", [[path, "doc/*.md"] for path in paths])):
-            whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-{request}.txt")
+        for number, said, rows in (
+                (1, "doc/00.md, doc/01.md, doc/02.md", [[path] for path in paths]),
+                (2, "doc/00.md ('doc/*.md'), doc/01.md ('doc/*.md'), doc/02.md ('doc/*.md')", [[path, "doc/*.md"] for path in paths])):
+            whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-{number}.txt")
             self.assertIn(f" changed since: {said} and 2 more (all 5, one JSON array a line: `{whole}`).", prompt)
             self.assertEqual([json.loads(line) for line in self.read(whole).splitlines()], rows)
+
+    def test_a_cut_list_under_the_longest_request_id_survives_another_round(self) -> None:
+        # The registry keeps a record as <request id>.json, so an id may nearly fill a file name by itself.
+        request, measured = "m" * 250, self.measured()
+        head = self.commit({f"src/{n}.ml": "x\n" for n in range(3)})
+        whole = self.path_of(f"reviews/7-at-open-{head[:12]}.changed-1.txt")
+        with mock.patch.object(wavereview, "SHOWN_PATHS", 1):
+            prompt = self.prompt_at(head, self.execution_record(measured, request, inputs=["src/"]))
+            rows = self.read(whole)
+            self.assertEqual(len(rows.splitlines()), 3)
+            with self.world(head=head, verdict="VERDICT: clean"):
+                rc, out, err = self.review("--again", sha=head)
+            self.assertEqual(rc, 0, out + err)
+        for text in (prompt, self.read(self.path_of(f"reviews/7-at-open-{head[:12]}.prompt.md"))):
+            self.assertIn(f"- `{request}` on gpu-box", text)
+            self.assertIn(f"`{whole}`", text)
+        self.assertEqual((self.read(whole), self.read(whole.replace(".changed-", ".r1.changed-"))), (rows, rows))
 
     def test_a_measured_commit_that_cannot_be_fetched_is_never_unchanged(self) -> None:
         gone = "f" * 40

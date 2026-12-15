@@ -975,13 +975,14 @@ def files_at(call: Call, measured: str) -> list[str]:
     return tree.stdout.split("\0")[:-1]
 
 
-def path_list(call: Call, request: str, rows: list[tuple[str, ...]]) -> str:
+def path_list(call: Call, number: int, rows: list[tuple[str, ...]]) -> str:
     """A line's changed paths, each with the pattern it matched when it is an input. A list cut short
-    names the file that holds it whole (a reviewer's clone may not hold the measured commit)."""
+    names the file that holds it whole (a reviewer's clone may not hold the measured commit), by the
+    line's ``number``: a request id may be as long as a file name can be."""
     shown = ", ".join(shell_quote(path) + "".join(f" ({shlex.quote(p)})" for p in pattern) for path, *pattern in rows[:SHOWN_PATHS])
     if len(rows) <= SHOWN_PATHS:
         return shown or "none"
-    whole = f"{call.stem}.changed-{request}.txt"
+    whole = f"{call.stem}.changed-{number}.txt"
     write_atomically(whole, "".join(json.dumps(row) + "\n" for row in rows))
     return f"{shown} and {len(rows) - SHOWN_PATHS} more (all {len(rows)}, one JSON array a line: `{whole}`)"
 
@@ -999,7 +1000,7 @@ def measured_lines(cfg: Config, call: Call) -> str:
     changed_since = functools.cache(functools.partial(changed_paths, call))
     files = functools.cache(functools.partial(files_at, call))
 
-    def status(request: str, measured: str, inputs: list[str]) -> str:
+    def status(number: int, measured: str, inputs: list[str]) -> str:
         if measured == call.sha:
             return "AT HEAD: it measured the reviewed head"
         if not inputs:
@@ -1011,21 +1012,21 @@ def measured_lines(cfg: Config, call: Call) -> str:
         touched = hits([(path,) for path in changed], inputs)
         if touched:
             return (f"CHANGED: {len(touched)} path(s) among its {declared} changed since:"
-                    f" {path_list(call, request, [(path, pattern) for path, pattern, _ in touched])}")
+                    f" {path_list(call, number, [(path, pattern) for path, pattern, _ in touched])}")
         unmatched = [pattern for pattern in inputs if not any(matches(name, pattern) for name in files(measured))]
         if unmatched:
             return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in unmatched)} among its {declared} names no file at the"
                     " measured commit, so it bounds nothing (a directory is written with a trailing `/`)")
         return (f"UNCHANGED: no declared input changed; {declared}. Other paths changed since:"
-                f" {path_list(call, request, [(path,) for path in changed])}")
+                f" {path_list(call, number, [(path,) for path in changed])}")
 
     lines: list[str] = []
     for record in records:
         if (measures(record, call.wave.repository) and record.get("state") == "concluded" and record.get("verdict") == "pass"
                 and field(record, "request", "wave") == call.wave.wave and field(record, "request", "worker") == call.worker):
-            request, measured = str(record.get("request_id")), str(record.get("observed_sha"))
-            lines.append(f"- `{request}` on {field(record, 'request', 'execution_host')}, measured at"
-                         f" `{measured}`: {status(request, measured, cast(list[str], record.get('inputs') or []))}.")
+            measured = str(record.get("observed_sha"))
+            lines.append(f"- `{record.get('request_id')}` on {field(record, 'request', 'execution_host')}, measured at"
+                         f" `{measured}`: {status(len(lines) + 1, measured, cast(list[str], record.get('inputs') or []))}.")
     return "\n".join(lines) or (f"- EXACT HEAD ONLY: the registry holds no concluded, passing measurement of worker"
                                 f" `{call.worker}` in this wave.")
 
