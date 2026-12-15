@@ -6106,9 +6106,12 @@ class Drive(DriveCase):
             json.dump({"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far", "repository": "o/staging"}, f)
         standing = [{"request_id": f"wv-{w}-iterate", "state": "launching", "request": {
             "wave": "wv", "worker": w, "transport": "cli", "execution_host": "far", "standing": True}} for w in ("w1-42", "w1-7", "w1-8")]
+        step, sent = mock.Mock(return_value=assign.StepResult(0, "{}")), mock.Mock(return_value=Done(0, ""))  # never a real one
         with mock.patch.object(execution, "listing", return_value=Done(0, json.dumps(standing))):
-            rc, out, err = captured(assign.cmd_assign, self.cfg, [
-                base, asked, "--wave", self.path, "--message", os.path.join(self.dir, "m.md"), "--unstick", "far", "w1-42"])
+            rc, out, err = captured(lambda: assign.cmd_assign(self.cfg, [
+                base, asked, "--wave", self.path, "--message", os.path.join(self.dir, "m.md"), "--unstick", "far", "w1-42"],
+                call=step, resend=sent, reach=mock.Mock(return_value=("up", ""))))
+        step.assert_not_called()
         self.assertEqual((rc, out), (5, ""), err)
         self.rc["execution assign"], self.out["execution assign stderr"] = rc, err
         with self.world():
