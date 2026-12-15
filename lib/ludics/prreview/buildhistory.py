@@ -31,9 +31,17 @@ an outcome of ``passed`` or ``overran``, nonnegative integer seconds and a posit
 The timing reader ignores ``log_dir`` and other fields. Any other line is skipped. A file that
 cannot be read is no history.
 These reads, and every write, inform a message, so they are fail-open: a write that fails is dropped,
-and neither changes a merge's verdict. THE PASSED CANDIDATE is the one reader that does. Artifact
-copying and its failure policy belong to mergebuild.py (LOG RETENTION). Nothing trims the file, and
-only its tail is ever read.
+and neither changes a merge's verdict. Two other readers can spare a build, THE PASSED CANDIDATE and
+NO UNRESOLVED ATTEMPT, and both read THE WHOLE HISTORY instead. Artifact copying and its failure
+policy belong to mergebuild.py (LOG RETENTION). Nothing trims the file.
+
+THE WHOLE HISTORY (``_whole``), the one answer to which file holds this box's record of a repository,
+whether it is the only one, and what is in it. It is that there is no such file, or its every line, or
+not known, in words, and then nothing is spared: an unnecessary build is always acceptable. Not known:
+the directory could not be listed; a file of the repository under another spelling, from before names
+were in lower case, stands beside this one, or alone where this name does not open it; the file is not a
+regular one or could not be opened or read; no state directory. A line that is no row (not UTF-8, not a
+JSON object, no ``command``) could be a later attempt's, so it undoes every attempt before it.
 
 THE ADVICE (``overrun_advice``). A re-run LIKELY REPEATS the overrun when an earlier run overran a
 bound at least this high, or when the slowest pass took ``TIGHT`` or more of the bound: the bound is
@@ -53,7 +61,7 @@ a merge commit that differs only by its timestamp. So the row of a merge's own b
                  command can diff each side by (mergebuild.py, THE COMMAND'S CONTRACT)
     tree         the merged tree, the one the command ran in
 
-Reuse is an allowlist of one case. Of the rows in the tail READ_BYTES reads that name that candidate
+Reuse is an allowlist of one case. Of the rows of THE WHOLE HISTORY that name that candidate
 and this command's digest, the LATEST attempt is a ``passed`` one, no more than ``REUSE_SECONDS`` old
 and not from the future; a ``retained`` row after it names that same attempt, by its ``log_dir``; and
 that directory still holds a ``build.status`` of ``0``. Two merges can interleave their rows, so a
@@ -68,16 +76,11 @@ never stands for ``command``. A CI run that stands in for a build (mergebuild.py
 leaves no row: it has no attempt on this box. Dry runs (``merge-build``) and THE BASE ALONE name no candidate.
 
 NO UNRESOLVED ATTEMPT (``unresolved``, #1726). Evidence from elsewhere stands in for a build only on
-a positive answer that this box holds no unresolved attempt of that candidate and command: an
-unnecessary build is always acceptable, so anything short of the answer builds. It is given when the
-repository's WHOLE file was read (not the tail above) and either no started attempt of them is in it, or
-the latest one is a pass; or when there is no file. No answer: a ``failed`` or ``overran`` latest
-attempt; a line after it, or anywhere when there is none, that is not a row (not UTF-8, not a JSON
-object, no ``command``); a file that could not be listed, opened or read, or is no regular file; a
-file of this repository under another spelling, from before names were in lower case, beside this one
-or where this one cannot be opened; no state directory. An ``unstarted`` attempt resolves nothing. The
-boundary is what the box recorded: a receipt whose write failed, and a row that names no candidate
-(one from before #1723, or of a build whose key git did not give), are not attempts it can find.
+a positive answer that this box holds no unresolved attempt of that candidate and command: THE WHOLE
+HISTORY is known, and either no started attempt of them is in it, with every line a row, or the latest
+one is a pass with only rows after it. An ``unstarted`` attempt resolves nothing. The boundary is
+what the box recorded: a receipt whose write failed, and a row that names no candidate (one from
+before #1723, or of a build whose key git did not give), are not attempts it can find.
 """
 
 import hashlib
@@ -170,7 +173,8 @@ def read(repo: str, command: str) -> list[Row]:
 
 
 def _tail(repo: str) -> list[str]:
-    """The receipt file's last ``READ_BYTES`` as lines, a cut first one dropped; none when unread."""
+    """The receipt file's last ``READ_BYTES`` as lines, a cut first one dropped; none when unread. For
+    timing advice only: THE WHOLE HISTORY is what can spare a build."""
     path = _path(repo)
     if path is None:
         return []
@@ -186,8 +190,8 @@ def _tail(repo: str) -> list[str]:
 
 
 def _whole(repo: str) -> list[str] | str:
-    """Every line of the repository's file (none when there is no file), or why they are not known
-    (NO UNRESOLVED ATTEMPT)."""
+    """THE WHOLE HISTORY: every line of the repository's one file (none when there is no file), or why
+    they are not known. Every reader whose answer can spare a build asks this first."""
     path = _path(repo)
     if path is None:
         return "this box keeps no build history"
@@ -255,7 +259,10 @@ def unresolved(repo: str, command: str, candidate: Candidate) -> str | None:
 
 def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
     """The pass that stands for building ``candidate`` again (THE PASSED CANDIDATE), or None."""
-    latest, settled = _latest(_tail(repo), command, candidate)
+    lines = _whole(repo)
+    if isinstance(lines, str):
+        return None
+    latest, settled = _latest(lines, command, candidate)
     if not settled or latest.get("outcome") != "passed":
         return None
     at, seconds, log_dir = latest.get("at"), latest.get("seconds"), latest.get("log_dir")

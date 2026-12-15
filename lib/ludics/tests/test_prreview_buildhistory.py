@@ -148,8 +148,17 @@ class TheRecord(unittest.TestCase):
         """NO UNRESOLVED ATTEMPT (#1726): an absent file, or one read to its start, and nothing less."""
         key = Candidate("h", "b", "m", "t")
 
+        kept = os.path.join(self.dir, "kept")
+        os.mkdir(kept)
+        with open(os.path.join(kept, "build.status"), "w", encoding="utf-8") as handle:
+            handle.write("0\n")
+
         def doubt() -> str:
-            return buildhistory.unresolved("o/r", "make", key) or ""
+            """Both readers that can spare a build refuse a history that is not known."""
+            why = buildhistory.unresolved("o/r", "make", key) or ""
+            if why:
+                self.assertIsNone(passed("o/r", "make", key), why)
+            return why
 
         self.assertEqual(doubt(), "", "no directory")
         os.makedirs(os.path.dirname(self.path))
@@ -161,19 +170,22 @@ class TheRecord(unittest.TestCase):
                 with open(self.path, "ab") as handle:
                     handle.write(line + b"\n")
                 self.assertIn("a line of this box's build history could not be read", doubt(), "it could be an attempt's")
-                record("o/r", "make", "passed", 7, 100, candidate=key)
+                record("o/r", "make", "passed", 7, 100, log_dir=kept, candidate=key)
+                settle("o/r", "make", 7, kept, key)
                 self.assertEqual(doubt(), "", "a later pass is found on the way")
+                self.assertIsNotNone(passed("o/r", "make", key), "the control: what each doubt below withholds")
         leaf = os.path.basename(self.path)
         for names in (["O--r.jsonl", leaf], ["O--R.jsonl", "o--R.jsonl"]):
             with self.subTest(names), mock.patch.object(os, "listdir", return_value=names):
                 self.assertIn("is in more than one file", doubt())
+        with mock.patch.object(os, "listdir", side_effect=PermissionError(13, "Permission denied")):
+            self.assertIn("Permission denied", doubt())
+        self.assertIsNotNone(passed("o/r", "make", key))
         os.unlink(self.path)
         with mock.patch.object(os, "listdir", return_value=["O--R.jsonl"]):
             self.assertIn("O--R.jsonl in ", doubt(), "only another spelling, on a file system that tells them apart")
         os.mkdir(self.path)
         self.assertIn("a regular file", doubt())
-        with mock.patch.object(os, "listdir", side_effect=PermissionError(13, "Permission denied")):
-            self.assertIn("Permission denied", doubt())
         with mock.patch.dict(os.environ, {budget.ENV_BUDGET_DIR: ""}):
             self.assertEqual(doubt(), "this box keeps no build history")
 

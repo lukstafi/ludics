@@ -1268,6 +1268,31 @@ class Build(Repo):
         rc, out = self.build(head, command)
         self.assertEqual((rc, self.ran(seen)), (0, 3), out)
 
+    def test_a_pass_beside_a_failure_under_another_spelling_is_built_again(self) -> None:
+        """Before names were in lower case, ``merge owner/repo#7`` could pass and then ``merge
+        Owner/Repo#7`` fail into a file of its own, where the file system tells the two apart."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen = os.path.join(self.dir, "seen")
+        command = f"echo ran >> {shlex.quote(seen)}"
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        builds = os.path.join(self.dir, "state", "merge-builds")
+        lower, upper = (os.path.join(builds, name) for name in ("owner--repo.jsonl", "Owner--Repo.jsonl"))
+        rows = [json.loads(line) for line in Path(lower).read_text().splitlines()]
+        real: Any = os.listdir
+
+        def listed(path: str) -> list[str]:
+            return [*real(path), "Owner--Repo.jsonl"] if path == builds else real(path)
+
+        if os.path.exists(upper):  # one file here: list the directory as the other kind would
+            with mock.patch.object(os, "listdir", listed):
+                rc, out = self.build(head, command)
+        else:
+            Path(upper).write_text(json.dumps({**rows[0], "outcome": "failed"}) + "\n")
+            rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+        self.assertNotIn("NOT rebuilt", out)
+
     def test_a_candidate_that_failed_is_built_again(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
         seen, red = os.path.join(self.dir, "seen"), os.path.join(self.dir, "red")
