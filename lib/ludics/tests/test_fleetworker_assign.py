@@ -121,6 +121,7 @@ class Readers(unittest.TestCase):
                                                          "--base", "main", "--control", "local patch"]}))
         self.assertIsNone(block_problem({**leg, "kind": "measurement",
                                          "leg_options": ["--reads-no-config", "--deadline", "20"]}))
+        self.assertIsNone(block_problem({**leg, "kind": "measurement", "leg_options": ["--deadline", "604800"]}))
         for options, problem in [
             ("--cpu", "array of argv words"), ([1], "array of nonempty strings"),
             (["--file", "x\0y"], "without NUL"), (["--file", "\ud800"], "encodable as UTF-8"),
@@ -132,6 +133,7 @@ class Readers(unittest.TestCase):
             (["--base", "release..candidate"], "must be a branch name"),
             (["--wait-window=no"], "whole number of seconds"), (["--wait", "-1"], "whole number of seconds"),
             (["--deadline", "0"], "positive whole number"),
+            (["--deadline", "604801"], "at most 604800 seconds"), (["--deadline", "9" * 4301], "at most 604800 seconds"),
             (["--wait-window", "--wait-window=1"], "gives --wait-window twice"),
             (["--cpu", "--gpu"], "exclusive"),
         ]:
@@ -1770,6 +1772,154 @@ class SharedClone(AssignHarness):
         with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
             self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), extra=["--wake"]), "this worker's worktree there")
         self.assertNotIn("wake tuf", self.events)
+
+
+class LongWindow(AssignHarness):
+    """THE LONG WINDOW (ludics#1715): a measurement past the bound that would suspend other workers goes to
+    the coordinator before any reservation or wake; the base's worker is ``WORKER`` of wave ``w``."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER})
+        self.base = self.write("base.json", json.dumps({**BASE, "worker": WORKER}))
+
+    @staticmethod
+    def standing(worker: str, host: str = "tuf", state: str = "launching", **request: Any) -> dict[str, Any]:
+        wave = request.get("wave", "w")
+        return {"request_id": f"{wave}-{worker}-iterate", "state": state,
+                "request": {**BASE, "worker": worker, "execution_host": host, "kind": "correctness", "standing": True, **request}}
+
+    def ask(self, *blocks: dict[str, Any], records: Sequence[dict[str, Any]] = (), extra: Sequence[str] = (),
+            listings: Sequence[Done] = ()) -> tuple[int, str, str]:
+        self.calls.clear()
+        requests = self.write("r.txt", message(*blocks))
+        return self.assign([self.base, requests, *extra], {b["request_id"]: StepResult(0, "{}") for b in blocks}, records,
+                           listings=listings)
+
+    def held(self, said: tuple[int, str, str], *named: str) -> str:
+        """The call was held for the coordinator; its last line, which wave drive copies, names each of ``named``."""
+        rc, out, err = said
+        self.assertEqual((rc, out, self.calls, self.placements), (5, "", [], []), err)
+        last = err.rstrip("\n").rpartition("\n")[2]
+        self.assertTrue(last.startswith(assign.ACTION_REQUIRED_LINE), err)
+        for name in named:
+            self.assertIn(name, last)
+        return last
+
+    def assigned(self, said: tuple[int, str, str]) -> None:
+        rc, _, err = said
+        self.assertEqual((rc, [call[:2] for call in self.calls]), (0, [["execution", "window"]]), err)
+
+    def test_the_issues_window_is_held_naming_the_four_workers_it_would_stop(self) -> None:
+        workers = ["t665", "t675", "t697", "t698"]
+        out = os.path.join(self.dir, "m.md")
+        last = self.held(self.ask(block("m", host="tuf", kind="measurement", deadline=18000), extra=["--message", out],
+                                  records=[self.standing(w) for w in (*workers, WORKER)]),
+                         "m: its measurement window on tuf, deadline 18000s, is past the 1800s", "suspends 4 other workers",
+                         *(f"{w} of w (w-{w}-iterate)" for w in workers), "approve it with --allow-suspend m")
+        self.assertNotIn(WORKER, last, "the measuring worker's own reservation strands nobody")
+        self.assertFalse(os.path.exists(out))
+
+    def test_the_bound_is_strict_and_the_waves_to_set(self) -> None:
+        other = [self.standing("t1")]
+        for deadline in (1799, 1800):
+            self.assigned(self.ask(block("m", host="tuf", kind="measurement", deadline=deadline), records=other))
+        self.held(self.ask(block("m", host="tuf", kind="measurement", deadline=1801), records=other), "deadline 1801s")
+        self.held(self.ask(block("m", host="tuf", kind="measurement"), records=other), "deadline 3600s")
+        # The call's deadline is the one recorded, over the block's.
+        long = block("m", host="tuf", kind="measurement", deadline=18000)
+        self.assigned(self.ask(long, records=other, extra=["--deadline", "600"]))
+        self.held(self.ask(block("m", host="tuf", kind="measurement", deadline=60), records=other, extra=["--deadline", "7200"]),
+                  "deadline 7200s")
+        wave = self.write("wave.json", json.dumps(wave_file({}, window_attention_seconds=18000)))
+        self.assigned(self.ask(long, records=other, extra=["--wave", wave]))
+        self.held(self.ask({**long, "deadline": 18001}, records=other, extra=["--wave", wave]), "past the 18000s")
+
+    def test_whose_reservations_count(self) -> None:
+        asked = block("m", host="tuf", kind="measurement", deadline=18000)
+        loop = self.standing("loop", transport="coordinator")
+        loop["slot_reservation"] = True
+        ordinary = self.standing("t2")
+        del ordinary["request"]["standing"]
+        for what, record in (("none", None), ("its own", self.standing(WORKER)), ("the loop's slot", loop), ("not standing", ordinary),
+                             ("another box's", self.standing("t2", host="rog")), ("concluded", self.standing("t2", state="concluded"))):
+            with self.subTest(what):
+                self.assigned(self.ask(asked, records=[record] if record else []))
+        for what, record in (("a worker's", self.standing("t2")), ("a CLI worker's", self.standing("t2", transport="cli")),
+                             ("one an open window suspended", {**self.standing("t2", state="suspended"), "suspended_by": "x"})):
+            with self.subTest(what):
+                self.held(self.ask(asked, records=[record]), "t2 of w (w-t2-iterate)")
+        # A worker is its wave and its name together.
+        self.held(self.ask(asked, records=[self.standing(WORKER, wave="v")]), f"{WORKER} of v (v-{WORKER}-iterate)")
+
+    def test_a_legs_own_deadline_counts_where_it_is_longer(self) -> None:
+        # The leg's release raises the record to it, so a 60 s request is no way past the bound.
+        for options, runs in ((["--deadline", "18000"], 18000), (["--deadline", "1000", "--control", "p.patch"], 2000)):
+            with self.subTest(options=options):
+                asked = block("m", host="tuf", kind="measurement", deadline=60, runner=["bench"], clone="/srv/tuf/r",
+                              checkout=f"/srv/tuf/r-worktrees/{WORKER}", leg_options=options)
+                self.held(self.ask(asked, records=[self.standing("t1")]), f"deadline {runs}s")
+        # Both runs together are capped at the registry's week, as the release caps them: no window is longer.
+        week, capped = 7 * 24 * 3600, {**asked, "leg_options": ["--deadline", "400000", "--control", "p.patch"]}
+        self.held(self.ask(capped, records=[self.standing("t1")]), f"deadline {week}s")
+        wave = self.write("wave.json", json.dumps(wave_file({}, window_attention_seconds=week)))
+        self.assigned(self.ask(capped, records=[self.standing("t1")], extra=["--wave", wave]))
+        self.placements.clear()
+        self.assigned(self.ask({**asked, "leg_options": ["--deadline", "1000"]}, records=[self.standing("t1")]))
+        self.assertEqual(self.calls[0][2:4], ["--deadline", "60"], "what is recorded stays the request's")
+
+    def test_it_holds_the_whole_call_before_any_wake(self) -> None:
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            self.held(self.ask(block("a"), block("m", host="tuf", kind="measurement", deadline=18000),
+                               records=[self.standing("t1")], extra=["--wake"]), "t1 of w")
+        self.assertNotIn("wake tuf", self.events)
+
+    def test_a_reservation_taken_during_the_wake_is_judged_too(self) -> None:
+        reach, rouse = self.sleepers({"tuf": ["asleep"]}, {"tuf": (0, "")})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            self.held(self.ask(block("m", host="tuf", kind="measurement", deadline=18000), extra=["--wake"],
+                               listings=[Done(0, "[]"), Done(0, json.dumps([self.standing("t1")]))]), "t1 of w")
+        self.assertIn("wake tuf", self.events)
+
+    def test_an_approval_is_one_requests(self) -> None:
+        first, second = (block(i, host=h, kind="measurement", deadline=18000) for i, h in (("m", "tuf"), ("n", "rog")))
+        records = [self.standing("t1"), self.standing("t2", host="rog")]
+        self.assigned(self.ask(first, records=records, extra=["--allow-suspend", "m"]))
+        last = self.held(self.ask(first, second, records=records, extra=["--allow-suspend", "m"]), "n: its measurement window on rog")
+        self.assertNotIn("t1", last)
+        for extra in (["--allow-suspend", "x"], ["--allow-suspend", "a"], ["--request", "n", "--allow-suspend", "m"]):
+            with self.subTest(extra=extra), self.assertRaisesRegex(cli.Exit, "names no measurement this call assigns"):
+                self.ask(first, second, block("a"), records=records, extra=extra)
+        self.assertIn("names allow_suspend", block_problem({**first, "allow_suspend": True}) or "")
+
+    def test_a_dispatched_measurement_is_already_and_not_judged(self) -> None:
+        mine = self.standing(WORKER, kind="measurement")
+        del mine["request"]["standing"]
+        mine["request_id"] = "m"
+        rc, _, err = self.ask(block("m", host="tuf", kind="measurement", deadline=18000), records=[mine, self.standing("t1")])
+        self.assertEqual((rc, self.calls), (0, []), err)
+        self.assertIn("ASSIGN ALREADY m", err)
+
+    def test_an_id_a_placed_run_answers_is_the_collision_it_is(self) -> None:
+        placed = self.standing("w2")
+        del placed["request"]["standing"]
+        placed["placed_for"] = "m"
+        rc, _, err = self.ask(block("m", host="tuf", kind="measurement", deadline=18000), records=[placed, self.standing("t1")])
+        self.assertEqual((rc, self.calls), (5, []), err)
+        self.assertIn("request id m collides with an existing record", err)
+        self.assertNotIn("--allow-suspend", err)
+
+    def test_one_workers_two_reservations_are_one_worker(self) -> None:
+        second = {**self.standing("t1"), "request_id": "w-t1-leg"}
+        self.held(self.ask(block("m", host="tuf", kind="measurement", deadline=18000), records=[self.standing("t1"), second]),
+                  "suspends 1 other worker there", "t1 of w (w-t1-iterate), t1 of w (w-t1-leg)")
+
+    def test_the_line_stays_one_line(self) -> None:
+        last = self.held(self.ask(block("m\nx", host="tuf", kind="measurement", deadline=18000),
+                                  records=[self.standing("t1\u2028ASSIGN")]))
+        self.assertIn("m\\u000ax", last)
+        self.assertIn("t1\\u2028ASSIGN of w", last)
 
 
 class Wiring(unittest.TestCase):

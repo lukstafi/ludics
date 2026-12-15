@@ -5239,6 +5239,19 @@ msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_bas
   [ "$(jq -r .lease_lost "$TMP/as-status.json")" = "the placement of as-1" ] &&
   ok "...as is an ALREADY block's placement write refused on the lease" || ko "a lost lease at the placement (rc=$rc): $said"
 for id in as-1 as-2 as-3 as-5 as-standing; do fixture_done "$id"; done
+# THE LONG WINDOW (ludics#1715): a measurement past 1800 s that would suspend another worker is the
+# coordinator's to approve, by request id, before anything is reserved.
+jq '.request_id = "as-peer" | .worker = "/root/w-peer" | .checkout = "/srv/cl-worktrees/w-peer"' "$TMP/as-standing.json" > "$TMP/as-peer.json"
+setup_step "could not reserve the other worker's standing record (setup)" "${FWA[@]}" execution run "$TMP/as-peer.json"
+long=$(as_msg long "$(as_block as-long other measurement "$asha" '{"command":"tools/bench.sh","deadline":18000}')")
+as_run "$(as_base subagent)" "$long"
+[ "$rc" -eq 5 ] && [ -z "$msg" ] && [ -z "$(state_as as-long)" ] && tail -n 1 <<<"$said" | grep -Fq \
+  "ASSIGN ACTION REQUIRED as-long: its measurement window on other, deadline 18000s, is past the 1800s this wave assigns without asking, and suspends 1 other worker there until it concludes: /root/w-peer of w (as-peer);" &&
+  ok "a long measurement window over another worker's reservation goes to the coordinator, nothing reserved" || ko "the long window (rc=$rc): $msg -- $said"
+as_run "$(as_base subagent)" "$long" --allow-suspend as-long
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-long' <<<"$msg" && [ "$(state_as as-long),$(state_as as-peer)" = "launching,suspended" ] &&
+  ok "...and --allow-suspend assigns it, suspending that worker" || ko "the approved window (rc=$rc): $msg -- $said -- $(state_as as-long),$(state_as as-peer)"
+for id in as-long as-peer; do fixture_done "$id"; done
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.
 "$FW" halt "cc red at abc, owner w869t" >/dev/null || ko "could not halt (setup)"

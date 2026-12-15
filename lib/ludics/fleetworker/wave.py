@@ -131,6 +131,9 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     whose children has been CPU-bound outside any slot all along
                     (wavedrive.py, A STALL; ludics#1745), at least 900; one at or past
                     ``cli_stall_seconds`` never comes first
+  window_attention_seconds  a measurement window's deadline past which,     default: 1800
+                    where it would suspend other workers, the coordinator is asked first
+                    (assign.py's THE LONG WINDOW); whole seconds, at most the registry's week
 
 ``wave heartbeat`` is one tick, re-armed by the coordinator (issue-wave SKILL.md, the heartbeat):
 it sleeps, then prints, in order and nothing piped, ``prs <repository> --wave <wave>`` whole and
@@ -319,7 +322,7 @@ from typing import Any, Literal, cast
 from ludics import cli
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import WORKER_TRANSPORTS, ref_name_ok
+from ludics.fleetworker.registry import WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, ref_name_ok
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wavebrief import NAME, cmd_render, write_atomically
 
@@ -359,7 +362,7 @@ BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", 
                      "SLOT_WAIT", "SHORT_BOUND", "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
-                "cli_stall_seconds", "cli_cpu_stall_seconds", "places")
+                "cli_stall_seconds", "cli_cpu_stall_seconds", "places", "window_attention_seconds")
 # The default ``cli_stall_seconds``: wavedrive.py's A STALL bound, an hour (ludics#1668). It covers a
 # 30-minute slot queue (``execution slot --wait 1800``, execution.BATCH_SLOT_WAIT) plus an ordinary batch of about 20 minutes, so
 # such a batch draws no line. A window wait before the queue (``--wait-window``), or an approved
@@ -372,6 +375,8 @@ CLI_STALL_MIN = 900
 # CPU-bound outside any slot all along (ludics#1745), about the 15 minutes #1668 asked for; its floor
 # is the stall's own.
 CLI_CPU_STALL = 900
+# ``window_attention_seconds``: the 30 minutes executions.md bounds an ordinary measurement window at.
+WINDOW_ATTENTION = 1800
 ISSUE_NUMBER_SPLIT = "issue-number"
 SPLIT_REQUIRED = ("by", "odd", "even")
 PARITIES = ("odd", "even")
@@ -528,6 +533,7 @@ class Wave:
     cli_stall: int = CLI_STALL  # ``cli_stall_seconds`` (wavedrive.py, A STALL)
     cli_cpu_stall: int = CLI_CPU_STALL  # ``cli_cpu_stall_seconds`` (wavedrive.py, A STALL)
     places: dict[str, Place] = field(default_factory=lambda: {})  # THE PLACEMENT's eligible boxes (placement.py)
+    window_attention: int = WINDOW_ATTENTION  # ``window_attention_seconds`` (assign.py, THE LONG WINDOW)
 
     def has_review(self) -> bool:
         return self.review is not None or bool(self.reviews_by_kind)
@@ -914,7 +920,16 @@ def parse_wave(path: str, data: Any) -> Wave:
         cli_stall=stall_seconds(top),
         cli_cpu_stall=stall_seconds(top, "cli_cpu_stall_seconds", CLI_CPU_STALL),
         places=places,
+        window_attention=window_attention_seconds(top),
     )
+
+
+def window_attention_seconds(top: dict[str, Any]) -> int:
+    """``window_attention_seconds``: whole seconds from 1 to a window's longest deadline, the default when absent."""
+    value: Any = top.get("window_attention_seconds", WINDOW_ATTENTION)
+    if type(value) is not int or not 1 <= value <= WINDOW_DEADLINE_MAX:
+        raise ValueError(f"the wave file.window_attention_seconds must be a whole number of seconds from 1 to {WINDOW_DEADLINE_MAX}")
+    return value
 
 
 def stall_seconds(top: dict[str, Any], key: str = "cli_stall_seconds", default: int = CLI_STALL) -> int:

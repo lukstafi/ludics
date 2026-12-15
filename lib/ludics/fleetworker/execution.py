@@ -253,6 +253,13 @@ def open_hold(cfg: Config, request: str, box: str, deadline: int | None = None) 
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
+def leg_budget(deadline: int, control: bool) -> int:
+    """What a measurement leg's release raises its window's record to (THE HOLD'S DEADLINE): its
+    ``--deadline`` bounds each run on its own, so both runs' with ``--control``, at most the registry's
+    week. ``assign`` judges the same number before the window opens (its THE LONG WINDOW)."""
+    return min(deadline * (2 if control else 1), WINDOW_DEADLINE_MAX)
+
+
 def budget_field(deadline: int | None) -> dict[str, int]:
     """THE HOLD'S DEADLINE (registry.py) as a payload carries it: at most the registry's week, since a
     hold or leg may be bounded longer than a window; nothing for none."""

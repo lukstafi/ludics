@@ -1951,6 +1951,25 @@ class WindowDeadline(RegistryCase):
             self.assertIn("request_id already names a window with a different deadline (600)", err)
         self.assertEqual(self.window("w2")[0], 1, "one window per box, as ever")
 
+    def test_the_displaced_workers_are_the_records_the_window_then_suspends(self) -> None:
+        """assign.py's THE LONG WINDOW previews what `window` does, off the same listing (ludics#1715)."""
+        root = tempfile.mkdtemp(dir=self.root)
+        for payload in (request("a", standing=True), request("b", standing=True, wave="v"), request("own", standing=True),
+                        request("far", standing=True, execution_host="rog")):
+            self.assertEqual(registry_call(root, "run", payload, boxes="mac rog")[0], 0)
+
+        def listed() -> list[dict[str, Any]]:
+            return json.loads(registry_call(root, "list", {}, boxes="mac rog")[1])
+
+        def displaced() -> list[str]:
+            return sorted(r["request_id"] for r in registry.displaced_workers(listed(), "mac", "w", "own"))
+
+        self.assertEqual(displaced(), ["a", "b"])
+        rc, _, err = registry_call(root, "window", {"box": "mac", "request": request("m", kind="measurement", worker="own")}, boxes="mac rog")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(sorted(r["request_id"] for r in listed() if r["state"] == "suspended"), ["a", "b", "own"])
+        self.assertEqual(displaced(), ["a", "b"], "a suspended reservation is still a worker's")
+
     def test_a_deadline_is_a_positive_whole_number_and_only_a_windows(self) -> None:
         # A week at most (round 1 of #771): a larger one overflowed the datetime, a traceback.
         for bad in (True, 0, -1, "60", 1.5, None, 7 * 24 * 3600 + 1, 10**12):
