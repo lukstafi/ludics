@@ -1883,6 +1883,56 @@ class WindowDeadline(RegistryCase):
             json.dump(good, stream)
         self.assertEqual(self.call("list", {})[0], 0)
 
+    def raised(self, seconds: int, action: str = "hold-open") -> tuple[int, Any, str]:
+        return self.call(action, {"request_id": "w", "execution_host": "mac", "evidence": "x", "deadline": seconds})
+
+    def test_a_hold_opening_runs_the_record_and_raises_its_deadline(self) -> None:
+        """THE HOLD'S DEADLINE (ludics#1755): raised, never lowered, and only before the first opening."""
+        for asked, held, want in ((3600, 18000, 18000), (3600, 600, 3600), (None, 18000, 18000), (None, None, None)):
+            with self.subTest(asked=asked, held=held):
+                window: dict[str, object] = {} if asked is None else {"deadline": asked}
+                rc, opened, _ = self.window(extra=window)
+                self.assertEqual((rc, opened["state"]), (0, "launching"))
+                rc, record, err = self.opening() if held is None else self.raised(held)
+                self.assertEqual((rc, record["state"], record.get("deadline")), (0, "running", want), err)
+                if want is not None:
+                    self.assertEqual(datetime.fromisoformat(record["hold_deadline_at"]),
+                                     datetime.fromisoformat(record["hold_opened_at"]) + timedelta(seconds=want))
+                    # The invariant a caller shipping the parent registry checks of every record.
+                    self.assertEqual(datetime.fromisoformat(record["deadline_at"]),
+                                     datetime.fromisoformat(record["created_at"]) + timedelta(seconds=want))
+                    self.assertEqual(self.raised(90000)[1], record, "a later hold never moves it")
+                    self.assertEqual(self.raised(90000, "release")[1]["hold_deadline_at"], record["hold_deadline_at"])
+                # A retried window names what it was opened with, whatever the hold raised it to.
+                self.assertEqual(self.window(extra=window)[0], 0)
+                self.assertEqual(self.window(extra={"deadline": 77})[0], 1)
+                self.assertEqual(self.call("conclude", {"request_id": "w", "verdict": "not-launched", "log": "/dev/null",
+                                                        "evidence": "unit"})[0], 0)
+                os.unlink(os.path.join(self.root, "executions", "w.json"))
+
+    def test_a_measurement_legs_release_raises_the_pending_budget(self) -> None:
+        self.window(extra={"deadline": 3600})
+        rc, record, err = self.raised(18000, "release")
+        self.assertEqual((rc, record["state"], record["deadline"], record["asked_deadline"]), (0, "launching", 18000, 3600), err)
+        self.assertIsNone(record["hold_opened_at"])
+        rc, again, _ = self.raised(20000, "release")
+        self.assertEqual((again["deadline"], again["released_at"]), (20000, record["released_at"]), "stamped once, raised again")
+        rc, held, _ = self.opening()
+        self.assertEqual((rc, held["deadline"], held["state"]), (0, 20000, "running"))
+
+    def test_a_raised_deadline_is_refused_malformed_or_on_another_action(self) -> None:
+        self.window(extra={"deadline": 3600})
+        for bad in (0, True, "60", 7 * 24 * 3600 + 1):
+            self.assertEqual(self.raised(bad)[0], 1, bad)   # pyright: ignore[reportArgumentType]
+        rc, _, err = self.call("record", {"request_id": "w", "state": "running", "evidence": "x", "deadline": 60})
+        self.assertEqual(rc, 1)
+        self.assertIn("deadline is only valid for hold-open or release", err)
+        self.assertEqual(self.on_file()["state"], "launching")
+        corrupt = {**self.on_file(), "asked_deadline": "soon"}
+        with open(os.path.join(self.root, "executions", "w.json"), "w") as stream:
+            json.dump(corrupt, stream)
+        self.assertIn("invalid asked deadline", self.call("list", {})[2])
+
     def test_a_retry_names_the_same_deadline_and_never_moves_it(self) -> None:
         _, first, _ = self.window(extra={"deadline": 600})
         rc, again, _ = self.window(extra={"deadline": 600})

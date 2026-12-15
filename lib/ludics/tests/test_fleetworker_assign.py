@@ -529,6 +529,31 @@ class Outcomes(AssignHarness):
         self.assertIn("ASSIGN REFUSED m: the window exited 1", err)
         self.assertEqual(self.calls, [["execution", "run", "a"], ["execution", "window", "--deadline", "600", "tuf", "m"]])
 
+    def test_every_measurement_records_a_deadline(self) -> None:
+        """THE MEASUREMENT'S DEADLINE (ludics#1755): the call's, else the block's, else the hour."""
+        leg_form = {"runner": ["bench"], "clone": "/srv/r", "checkout": "/srv/w"}
+        for what, extra, flags, want in (
+                ("the default", {}, [], 3600),
+                ("the block's own", {"deadline": 18000}, [], 18000),
+                ("the coordinator's over it", {"deadline": 18000}, ["--deadline", "600"], 600),
+                ("a command's text is not read", {"command": "bench --deadline 99"}, [], 3600),
+                ("nor its leg options, which the leg's release raises it by", {**leg_form, "leg_options": ["--deadline", "900"]}, [], 3600)):
+            with self.subTest(what):
+                self.calls.clear()
+                requests = self.write("r.txt", message(block("m", host="tuf", kind="measurement", **extra)))
+                rc, out, err = self.assign([self.base, requests, *flags], {"m": StepResult(0, "{}")})
+                self.assertEqual((rc, self.calls), (0, [["execution", "window", "--deadline", str(want), "tuf", "m"]]), err)
+                self.assertIn(f"\ndeadline: {want}s from the hold's opening", out)
+
+    def test_a_deadline_is_a_measurements_whole_seconds(self) -> None:
+        measured = block("m", kind="measurement")
+        for bad in (0, -1, True, "600", 1.5, None, 7 * 24 * 3600 + 1):
+            with self.subTest(bad=bad):
+                self.assertIn("whole number of seconds", block_problem({**measured, "deadline": bad}) or "")
+        self.assertIn("deadline is a measurement's", block_problem({**block("a"), "deadline": 600}) or "")
+        requests = self.write("r.txt", message(block("a")))
+        self.assertNotIn("\ndeadline:", self.assign([self.base, requests], {"a": StepResult(0, "{}")})[1])
+
     def test_a_step_that_cannot_start_reports_the_executable(self) -> None:
         missing = os.path.join(self.dir, "missing fleet-worker.sh")
         err = io.StringIO()
@@ -1383,7 +1408,7 @@ class Placement(AssignHarness):
         measured = block("m", host="tuf", kind="measurement", runner="bench", clone="/srv/tuf/r", checkout="/srv/tuf/w")
         rc, out, err = self.place(measured, answers={"m": StepResult(1, "")})
         self.assertEqual((rc, out), (1, ""))
-        self.assertEqual(self.calls, [["execution", "window", "tuf", "m"]])
+        self.assertEqual(self.calls, [["execution", "window", "--deadline", "3600", "tuf", "m"]])
         self.assertIn("needs is for a correctness request", block_problem({**measured, "needs": "cc"}) or "")
         self.assertNotIn("ASSIGN FULL", err)
 
@@ -1496,7 +1521,7 @@ class Placement(AssignHarness):
         rc, _, err = self.place(measured, owed("a", host=None),
                                 answers={"m": StepResult(0, "{}"), "a.on-rog": StepResult(0, "{}")})
         self.assertEqual(rc, 0, err)
-        self.assertEqual(self.calls, [["execution", "window", "tuf", "m"], ["execution", "run", "a.on-rog"]])
+        self.assertEqual(self.calls, [["execution", "window", "--deadline", "3600", "tuf", "m"], ["execution", "run", "a.on-rog"]])
         self.assertEqual((self.payloads[1]["worker"], self.payloads[1]["checkout"]), ("/root/w869", "/srv/rog/r-placed/root-w869-1"))
         self.assertEqual(self.placements[-1], ("w", "/root/w869", "rog", "/srv/rog/r-placed/root-w869-1"))
 

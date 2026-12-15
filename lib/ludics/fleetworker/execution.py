@@ -175,7 +175,7 @@ from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.preflight import knob, refresh_box
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_ARG, PENDING_TTL, unreached_refusal
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_ARG, PENDING_TTL, WINDOW_DEADLINE_MAX, unreached_refusal
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
@@ -243,27 +243,37 @@ def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
-def open_hold(cfg: Config, request: str, box: str) -> Done:
-    """Publish a drained window's opening on the anchor, without borrowing a coordinator lease."""
+def open_hold(cfg: Config, request: str, box: str, deadline: int | None = None) -> Done:
+    """Publish a drained window's opening on the anchor, without borrowing a coordinator lease: its
+    record moves to ``running``, its deadline raised to the hold's (registry.py's THE HOLD'S DEADLINE)."""
     payload = json.dumps({"request_id": request, "execution_host": box,
-                          "evidence": "measurement hold drained; opening its budget"})
+                          "evidence": "measurement hold drained; opening its budget", **budget_field(deadline)})
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
     args = ["EXECUTION", "x", "x", "hold-open", "holder", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
+def budget_field(deadline: int | None) -> dict[str, int]:
+    """THE HOLD'S DEADLINE (registry.py) as a payload carries it: at most the registry's week, since a
+    hold or leg may be bounded longer than a window; nothing for none."""
+    return {} if deadline is None else {"deadline": min(deadline, WINDOW_DEADLINE_MAX)}
+
+
 type Spawn = Callable[..., "subprocess.Popen[bytes]"]  # a Popen, or a leg's stop-deferring one
 
 
-def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: Spawn) -> Done:
+def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: Spawn,
+                deadline: int | None = None) -> Done:
     """THE RELEASE (registry.py, ludics#1530): ask the anchor, under its lock and without borrowing a
     coordinator lease, to release a leg's body to its acknowledged far shell. Refused once the
-    request is concluded; stamps ``released_at`` once. An answer not in ``timeout`` seconds is the
+    request is concluded; stamps ``released_at`` once. ``deadline`` is a measurement leg's, for its
+    window (registry.py's THE HOLD'S DEADLINE). An answer not in ``timeout`` seconds is the
     anchor's that did not answer (the leg sends nothing: a stamp that did land refuses the conclusion).
     The anchor's process is started by ``spawn`` and is its caller's: the leg's stream owns it from its
     spawn to its reap and ends it, whatever ends this call (leg.py's THE ACKNOWLEDGEMENT)."""
     payload = json.dumps({"request_id": request, "execution_host": box,
-                          "evidence": "a leg's far shell acknowledged its start; releasing its body"})
+                          "evidence": "a leg's far shell acknowledged its start; releasing its body",
+                          **budget_field(deadline)})
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
     args = ["EXECUTION", "x", "x", "release", "leg", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
     argv = far_argv(cfg, cfg.anchor, args)

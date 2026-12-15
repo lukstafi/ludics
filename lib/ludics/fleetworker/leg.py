@@ -29,7 +29,8 @@ coordinator identity. The box is the record's execution host (``--box``, when gi
 a correctness record runs the runner under ``execution slot`` on that box (``--cpu``/``--gpu``,
 ``--wait``, ``--wait-window``, ``--deadline`` passed to it; ``--wait`` defaults to LEG_SLOT_WAIT, an
 hour, not the slot's 600 s: ludics#1620), a measurement under ``execution hold
---request <id>`` (``--deadline`` alone). When the registry binds the record to one commit
+--request <id>`` (``--deadline`` alone, which the release also records on its window: registry.py's
+THE HOLD'S DEADLINE). When the registry binds the record to one commit
 (``registry.bound_commit``: a non-standing ``head-of:<branch>`` request's ``resolved_revision``, or a
 non-standing request whose ``requested_revision`` is exactly one commit, ludics-lite#634), ``--rev``
 must come to exactly that commit; a standing record binds none (ludics#703), so its leg runs any.
@@ -2143,8 +2144,11 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     # run, which reaps that run's group as it ends; the enclosing wrapper, holding both runs, takes
     # none, so a main run cannot spend the control's time.
     deadline = slot_flags[slot_flags.index("--deadline") + 1] if "--deadline" in slot_flags else RUN_BOUND
+    budget: int | None = None  # what the release raises a measurement's record to; none for a leg that names none
     if "--deadline" in slot_flags:
         at = slot_flags.index("--deadline")
+        if kind == "measurement":
+            budget = int(deadline) * (2 if control else 1)  # it bounds each run on its own
         slot_flags = slot_flags[:at] + slot_flags[at + 2 :]
     if kind == "measurement":
         wrap = ["execution", "hold", "--request", request, *slot_flags]
@@ -2216,7 +2220,8 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
 
     return stream(argv, script, box, token, local=is_local(cfg, box), stop=stop,
                   stop_wait=graces.seconds(graces.LEG, cfg.env),
-                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn), unsent),
+                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn, deadline=budget),
+                            unsent),
                   ack_wait=ack_wait)
 
 

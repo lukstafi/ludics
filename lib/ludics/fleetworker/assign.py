@@ -12,8 +12,9 @@ It composes the existing ``execution run`` and ``execution window`` calls, each 
 of this checkout invoked as the coordinator invokes it, so every check they make (the lease, the
 halt, the cap, measurement exclusivity, the revision check, a ``head-of:`` resolution, the refresh)
 applies unchanged, and no second reservation path exists. A correctness request is ``run``; a
-measurement is ``window <its execution_host>``, with ``--no-gap`` and ``--deadline`` passed to it
-(a window over a box holding no standing record is ``run``'s admission, so one form serves both).
+measurement is ``window <its execution_host>``, with ``--no-gap`` passed to it and always a
+``--deadline`` (THE MEASUREMENT'S DEADLINE); a window over a box holding no standing record is
+``run``'s admission, so one form serves both.
 
 WHAT IS READ, a fail-closed allowlist; anything outside it refuses the whole call (exit 2) before
 the registry is asked, so a malformed request reserves nothing, and neither do its siblings:
@@ -48,7 +49,8 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   ``runner`` (a string, or an array of strings, the box-relative runner command of a leg).
   Optional: ``checkout`` (absolute; kept beside the request as the record's, THE CHECKOUT),
   ``inputs`` on a measurement only (``registry.inputs_problem``'s list of path patterns, kept beside
-  the request: registry.py's THE MEASUREMENT'S INPUTS), ``log`` (a string, ``-`` when absent), ``needs`` (THE PLACEMENT, below: one plain word, on a
+  the request: registry.py's THE MEASUREMENT'S INPUTS), ``deadline`` on a measurement only (a whole
+  number of seconds, at most a week: THE MEASUREMENT'S DEADLINE), ``log`` (a string, ``-`` when absent), ``needs`` (THE PLACEMENT, below: one plain word, on a
   correctness ``runner`` block only; with it ``execution_host`` may be left out, and then ``clone``
   and ``checkout`` must be too), and, with ``runner``,
   ``clone`` (the leg's ``--checkout``) and ``leg_options`` (see THE RUNNER); beside a ``command``,
@@ -84,6 +86,15 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
 - THE BATCH WAIT (ludics#1766): the assignment's run-it-as line names a bare correctness batch's
   wrapper as ``BATCH_FORM``, the brief's batch form: ``execution slot --cpu --wait <seconds>
   --wait-window``, the seconds ``execution.BATCH_SLOT_WAIT``, the value the brief renders too.
+
+THE MEASUREMENT'S DEADLINE (ludics#1755). Every window this verb opens records a deadline, since a
+worker blocked on a measurement with none reads as stalled (wavedrive.py's A STALL) and a batch
+behind it cannot tell when it ends. It is the first of: the coordinator's ``--deadline`` (every
+measurement of the call), the block's ``deadline``, else ``MEASUREMENT_DEADLINE``. The registry keeps
+it in the record's ``deadline`` (registry.py's THE WINDOW'S DEADLINE: counted from the hold's opening),
+where the measurement's own ``--deadline``, its hold's or its leg's, raises it once it runs (THE HOLD'S
+DEADLINE). The boundary: no ``command``, ``runner`` or ``leg_options`` is read for one here. The
+assignment names the recorded value.
 
 THE ASSIGNMENT. ``--request <id>`` (repeatable) selects blocks; none selects every block. The
 registry is read once first (an unreachable or unreadable one: exit 4, nothing asked). Each selected
@@ -348,7 +359,7 @@ from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as O
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, checkout_key,
-                                         inputs_problem, ref_name_ok)
+                                         deadline_ok, inputs_problem, ref_name_ok)
 from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.wave import load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
@@ -362,7 +373,9 @@ BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHEC
 BASE_OWNER = ("branch",)  # THE MEASUREMENT'S OWNER (the header): beside a measurement's inputs, never in a request
 BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
-BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs"))
+BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs",
+                          "deadline"))
+MEASUREMENT_DEADLINE = 3600  # THE MEASUREMENT'S DEADLINE's default: the hour a bare --wait-window gives an unbounded one
 OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 HEAD_OF = "head-of:"
 
@@ -676,6 +689,13 @@ def block_problem(block: Any) -> str | None:
             return "inputs are a measurement's (the paths whose change would invalidate it): a correctness block declares none"
         if (problem := inputs_problem(fields["inputs"])) is not None:
             return problem
+    if "deadline" in fields:
+        if fields["kind"] != "measurement":
+            return "deadline is a measurement's, its window's budget: a correctness batch is bounded by its own --deadline"
+        try:
+            deadline_ok(fields["deadline"])
+        except ValueError as exc:
+            return str(exc)
     if ("command" in fields) == ("runner" in fields):
         return "must give exactly one of command (sent as written) or runner (wrapped into the leg form)"
     if "command" in fields:
@@ -756,6 +776,16 @@ def measured_inputs(base: dict[str, Any], block: dict[str, Any]) -> dict[str, An
     return {"inputs": block["inputs"], **({"owner_branch": base["branch"]} if "branch" in base else {})}
 
 
+def measurement_deadline(given: str, block: dict[str, Any]) -> int:
+    """THE MEASUREMENT'S DEADLINE (see the header) of one measurement block, ``given`` the call's
+    ``--deadline`` ('' for none)."""
+    if given:
+        return int(given)
+    if "deadline" in block:
+        return cast(int, block["deadline"])
+    return MEASUREMENT_DEADLINE
+
+
 def assigned_revision(stdout: str, block: dict[str, Any]) -> str | None:
     """The revision the assignment names: the dispatched record's ``resolved_revision`` for a
     ``head-of:`` request, read off the step's stdout (the record, first), else the requested one."""
@@ -769,7 +799,7 @@ def assigned_revision(stdout: str, block: dict[str, Any]) -> str | None:
     return resolved if isinstance(resolved, str) and OBJECT_ID.fullmatch(resolved) else None
 
 
-def assignment_text(block: dict[str, Any], command: str, revision: str, placed: str = "") -> str:
+def assignment_text(block: dict[str, Any], command: str, revision: str, placed: str = "", deadline: int = 0) -> str:
     if "runner" in block:
         form = "run it as: the command above already uses execution leg, which chooses slot or hold from the record's kind"
     else:
@@ -789,6 +819,8 @@ def assignment_text(block: dict[str, Any], command: str, revision: str, placed: 
         f"checkout: {block.get('checkout', '-')}",
         f"log: {block.get('log', '-')}",
         *([f"placed: {placed}"] if placed else []),
+        *([f"deadline: {deadline}s from the hold's opening, as the registry records it; a longer --deadline on your"
+           " execution hold or leg raises it"] if deadline else []),
     ))
 
 
@@ -1460,9 +1492,10 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 continue
             if placed is None and home is not None and reached.get(home, ("up", ""))[0] == "unprobed":
                 err(f"ASSIGN NOTE {shown_id}: {execution.shown(home)} was not probed ({reached[home][1]}); asked as before")
+            deadline = measurement_deadline(parsed.deadline, block) if kind == "measurement" else 0
             verb = ["execution", "run"] if kind == "correctness" else [
                 "execution", "window", *(["--no-gap"] if parsed.no_gap else []),
-                *(["--deadline", parsed.deadline] if parsed.deadline else []), block["execution_host"]]
+                "--deadline", str(deadline), block["execution_host"]]
             # THE PLACEMENT: the boxes this block is asked on, in order -- its own (or the one an earlier call
             # placed it on), then, for a need, every other eligible box, each asked only after a capacity refusal.
             movable = "needs" in block and facts is not None and not facts.order.problem and not refreshed
@@ -1549,7 +1582,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 reason = tried or f"the first box of need {block['needs']}'s order"
                 where = f"{box} (request {request_id}; {reason})"
                 err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")
-            texts.append(assignment_text(asked, command, revision, where))
+            texts.append(assignment_text(asked, command, revision, where, deadline))
             err(f"ASSIGN ASSIGNED {asked['request_id']} {kind} {box} {revision}")
         if texts:
             texts.append(f"Run only the {len(texts)} assignment{'s' if len(texts) > 1 else ''} above, and end your turn with"

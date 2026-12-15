@@ -6976,7 +6976,10 @@ if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; th
     ok "a window that opens while a leg waits for its worktree refuses it on the box, nothing run, no observed_sha" ||
     ko "the leg behind a window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
   expect "...and the window's measurement takes that same worktree at once" 0 "^runner hold: testbox leg-wy$" -- \
-    "${FWL[@]}" execution hold --request leg-wy --worktree "$ywt" --rev "$la" --checkout "$lco" -- tools/check.sh
+    "${FWL[@]}" execution hold --request leg-wy --worktree "$ywt" --rev "$la" --checkout "$lco" --deadline 900 -- tools/check.sh
+  # THE HOLD'S DEADLINE (#1755): the far hold takes no --deadline (each run does), so the release records it.
+  got=$("${FWL[@]}" execution list 2>/dev/null | jq -r '.[] | select(.request_id == "leg-wy") | "\(.state) \(.deadline)"')
+  [ "$got" = "running 900" ] && ok "...its record running, with the --deadline of its runs" || ko "leg-wy's record: $got"
 else
   ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi
@@ -8378,6 +8381,14 @@ expect "concluding the measurement restores the standing reservation" 0 "EXECUTI
   "${FWS[@]}" execution conclude "$(jq -n '{request_id:"win-measure", verdict:"not-launched", log:"/dev/null", evidence:"fixture: nothing ran"}' > "$TMP/win-done.json"; printf '%s' "$TMP/win-done.json")"
 expect "...and a batch is admitted again" 0 "slot 1 of 1 held for: echo after-window" -- "${FWS[@]}" execution slot --wait 0 -- echo after-window
 fixture_done win-iterate
+# THE HOLD'S DEADLINE (#1755): a hold on a box that is not the anchor moves its window's record past
+# `launching` there, and raises its deadline.
+setup_step "could not open the window (setup)" "${FWS[@]}" execution window --no-gap --deadline 60 other "$(slotreq xb-measure measurement false other)"
+expect "a hold on another box publishes its opening and its --deadline to the anchor" 0 "running 900 opened" -- \
+  env FLEET_LOCAL_BOX=other "${FWS[@]}" execution hold --request xb-measure --deadline 900 -- bash -c \
+  '"$@" | jq -r ".[] | select(.request_id == \"xb-measure\") | \"\(.state) \(.deadline) \(if .hold_opened_at then \"opened\" else \"pending\" end)\""' \
+  _ "$FW" execution list
+fixture_done xb-measure
 # THE OWN MEASUREMENT (#875): a window owed by the worker whose standing reservation is the batch's
 # --own-checkout refuses it at once (exit 5), never waited for; one from another checkout waits as before.
 setup_step "could not take the standing reservation (setup)" "${FWS[@]}" execution run "$(slotreq own-iterate correctness true)"

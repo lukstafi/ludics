@@ -345,7 +345,10 @@ clock that ran back re-arm a stall already told. They are the registry's alone: 
 ``execution list --active --compact`` a round (``listing`` with ``REGISTRY_WAIT``, its timeout an
 unread registry), a record naming exactly this wave and this worker that a window holds
 ``suspended``, or one whose listing projects a ``deadline_left`` above 0 (an open request with a
-deadline; at 0 it explains nothing more). It is read for a worker otherwise due, and on every read
+deadline; at 0 it explains nothing more). So a worker blocked on its own measurement, on any box, is
+explained until the deadline ``execution assign`` recorded (assign.py's THE MEASUREMENT'S DEADLINE),
+raised by its hold's or leg's own (registry.py's THE HOLD'S DEADLINE, ludics#1755), and its clock
+starts afresh after it. It is read for a worker otherwise due, and on every read
 after an explained wait, so a registry wait is read each poll while it lasts. A standing
 reservation, which a worker holds its whole life, explains nothing. The first read after an
 explained wait that finds none starts the interval afresh, a driver restarted across the wait
@@ -392,8 +395,8 @@ living within a poll, a busy child while the stream moves, and any other box are
 runaway there waits for the hour, or for no line. Telling is all it does; nothing is killed.
 
 THE BOUNDARY, failing toward the line: a worker quiet past the bound inside one long call -- a slot
-wait, a batch not its checkout's confirmed hold, a hold past its deadline or its bound, a leg on
-another box with or without ``--deadline`` -- is told. That costs one attention line. The default
+wait, a batch not its checkout's confirmed hold, a hold past its deadline or its bound, a
+correctness leg on another box with or without ``--deadline`` -- is told. That costs one attention line. The default
 (an hour: wave.py's ``CLI_STALL``) covers a 30-minute slot queue (``execution slot --wait 1800``)
 plus an ordinary batch of about 20 minutes; a window wait before the queue is the registry's, and an
 approved longer run passes the hour inside its own hold. An exemption that outlived its bound, or
@@ -1046,7 +1049,8 @@ def stall_key(worker: Worker) -> str:
 
 def record_waits(record: dict[str, Any]) -> bool:
     """A STALL's registry exemptions: a record a window suspends, or an open one with a deadline still
-    left (the listing is ``--active``; a concluded record explains nothing whatever it carries)."""
+    left: the worker's own measurement, on any box, until that deadline (the listing is ``--active``;
+    a concluded record explains nothing whatever it carries)."""
     left = record.get("deadline_left")
     return record.get("state") == "suspended" or (record.get("state") != "concluded" and type(left) is int and left > 0)
 

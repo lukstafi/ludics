@@ -18,11 +18,12 @@ import threading
 import time
 import unittest
 from collections.abc import Callable, Generator, Sequence
+from datetime import datetime, timezone
 from typing import Any
 from unittest import mock
 
 from ludics import agy, cli, proc
-from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, handoff, placement, preflight, registry, revision, stalltree, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
+from ludics.fleetworker import assign, boardstore, execution, farside, farsideclose, gate, handoff, placement, preflight, registry, revision, slot, stalltree, takeover, tally, tiprun, wave, wavedecide, wavedefaults, wavedrive, wavelaunch, waveloop, waveprep, wavereview, waveunprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.supervision import cap_line, confirms_line, converge_line, converge_note, listed_line
 from ludics.fleetworker.config import SHORT_BOUND, Config, load_config
@@ -31,7 +32,7 @@ from ludics.fleetworker.wavebrief import Part, cmd_render, render
 from ludics.prreview.state import PR_FEED_FILTER
 from ludics.fleetworker.board import payload_of as board_payload_of
 from ludics.tests.fake import Answer, FakeTool, When
-from ludics.tests.test_fleetworker_registry import supply_facts
+from ludics.tests.test_fleetworker_registry import registry_call, supply_facts
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh")
 A, B, C = "a" * 40, "b" * 40, "c" * 40
@@ -7285,6 +7286,7 @@ class DriveStall(DriveCase):
         self.last_event = 0.0  # the far side's quiet is the fake clock since this
         self.claude = False
         self.listings = 0
+        self.real_listing: Callable[[], Done] | None = None  # a case's own registry, in place of the scripted records
         self.records()
         # ludics#1745: the worker's tree (``status --tree``) and its box's slots (``status --slots``).
         self.procs: list[dict[str, Any]] = []  # each {"pid", "ppid", "rate" (CPU/s), "start", "args"}
@@ -7366,6 +7368,8 @@ class DriveStall(DriveCase):
         self.assertIsNone(waiter)
         self.assertEqual((options, timeout), ({"active": True, "compact": True}, wavedrive.REGISTRY_WAIT))
         self.listings += 1
+        if self.real_listing is not None:
+            return self.real_listing()
         return Done(self.rc.get("execution list", 0), self.out.get("execution list", ""))
 
     def poll(self, at: float) -> str:
@@ -7572,6 +7576,97 @@ class DriveStall(DriveCase):
                     self.assertEqual(self.stalls(), [])
                     self.poll(10000.0 + 2730 + 2700)
                     self.assertEqual(len(self.stalls()), 1)
+
+    def measured(self, hold_deadline: int | None, opens_at: float) -> float:
+        """The worker's own measurement on ``mx``, not its box ``far`` (ludics#1755), through the real steps:
+        ``execution assign`` of its block at 10000, then ``execution hold`` on ``mx``, its command never
+        ending, both against the real registry on the driver's fake clock, whose listing the driver
+        then reads. Returns the clock time its recorded deadline passes."""
+        root = tempfile.mkdtemp(dir=self.dir)
+
+        def anchor(action: str, payload: object) -> Done:
+            rc, out, err = registry_call(root, action, payload, boxes="far mx")
+            self.assertEqual(rc, 0, err)
+            return Done(rc, out)
+
+        def listed(*_: object, **__: object) -> Done:
+            return anchor("list", {"active": True, "compact": True})
+
+        def sent(_source: str, payload: str) -> str:
+            return payload  # the one line of the shipped script this fake anchor reads
+
+        def opening(_cfg: Config, _box: str, script: str, _args: Sequence[str], *, capture: bool) -> Done:
+            self.assertTrue(capture)
+            return anchor("hold-open", json.loads(script.splitlines()[-1]))
+
+        def resumed(_cfg: Config, _box: str, _name: str, _file: str) -> Done:
+            return Done(0, "")
+
+        def up(_cfg: Config, _box: str) -> tuple[str, str]:
+            return "up", ""
+
+        def read_clock(zone: timezone) -> datetime:
+            return datetime.fromtimestamp(self.clock, zone)
+
+        def step(_cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> assign.StepResult:
+            words, deadline = execution.window_deadline(list(verb[1:]))
+            self.assertEqual(words, ["window", "mx"])
+            asked = {} if deadline is None else {"deadline": deadline}
+            return assign.StepResult(0, anchor("window", {"box": "mx", "request": payload, **asked}).out)
+
+        def ran(*args: Any, **fields: Any) -> None:
+            if fields["opened"] is not None:
+                fields["opened"]()  # slot.hold's drain is the slot suite's; what it publishes once drained is this case's
+
+        def open_hold(_cfg: Config, request: str, box: str, deadline: int | None = None) -> Done:
+            with mock.patch.object(execution, "registry_command", side_effect=sent), \
+                    mock.patch.object(execution, "run_on", side_effect=opening):
+                return execution.open_hold(_cfg, request, box, deadline)
+
+        base, asked = os.path.join(root, "base.json"), os.path.join(root, "asked.txt")
+        with open(base, "w") as f:
+            json.dump({"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far", "repository": "o/r"}, f)
+        with open(asked, "w") as f:
+            f.write("EXECUTION_REQUEST\n" + json.dumps({
+                "request_id": "wv-t42-mx-1", "execution_host": "mx", "kind": "measurement", "requested_revision": A,
+                "purpose": "the results table, then the ablation", "command": "bench/evaluate.py"}) + "\nEND_EXECUTION_REQUEST\n")
+        clock = mock.patch.object(registry, "datetime", wraps=datetime)
+        clock.start().now.side_effect = read_clock
+        self.addCleanup(clock.stop)
+        self.clock = 10000.0
+        with mock.patch.object(execution, "listing", side_effect=listed):
+            rc, _, err = captured(lambda: assign.cmd_assign(
+                self.cfg, [base, asked, "--message", os.path.join(root, "m.txt"), "--unstick", "far", "w1-42"], call=step,
+                resend=resumed, reach=up))
+        self.assertEqual(rc, 0, err)
+        self.clock = opens_at
+        there = load_config(SCRIPT, {"HOME": root, "FLEET_LOCAL_BOX": "mx", "FLEET_ANCHOR": "far", "FLEET_BOXES": "far mx"}, host="mx")
+        with (mock.patch.object(slot, "listing", side_effect=listed),
+              mock.patch.object(slot, "open_hold", side_effect=open_hold), mock.patch.object(slot, "hold", side_effect=ran)):
+            captured(slot.cmd_hold, there, ["--request", "wv-t42-mx-1",
+                                            *(["--deadline", str(hold_deadline)] if hold_deadline else []), "--", "bench/evaluate.py"])
+        self.real_listing = listed
+        return opens_at + (hold_deadline or 3600)
+
+    def test_a_worker_blocked_on_its_own_cross_box_measurement_is_told_only_after_its_deadline(self) -> None:
+        for hold_deadline in (18000, None):  # the sightings' five hours, and the assignment's default hour
+            with self.subTest(hold_deadline=hold_deadline):
+                self.fresh()
+                ends = self.measured(hold_deadline, 10060.0)
+                at = 10060.0
+                while at < ends:
+                    self.poll(at)
+                    self.assertEqual(self.stalls(), [], f"told at {at}, {ends - at:.0f}s before its deadline")
+                    at += 600.0
+                assert self.real_listing is not None
+                [record] = json.loads(self.real_listing().out)
+                self.assertEqual((record["state"], record["deadline"]), ("running", hold_deadline or 3600))
+                self.poll(ends - 1)
+                self.poll(ends)  # the first read past the deadline starts the interval afresh
+                self.poll(ends + 2699)
+                self.assertEqual(self.stalls(), [])
+                self.poll(ends + 2700)
+                self.assertEqual(len(self.stalls()), 1, "the deadline passed: the wait explains nothing more")
 
     def test_a_registry_wait_is_read_each_poll_and_its_end_starts_the_interval(self) -> None:
         self.records({"request": {"wave": "wv", "worker": "w1-42"}, "state": "suspended", "suspended_by": "m1"})

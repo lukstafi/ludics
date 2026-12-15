@@ -110,8 +110,9 @@ for its whole life, so a plain measurement there is never admitted. Reserve it w
 not; reserves and dispatches the measurement as `run` does; and suspends each standing
 reservation there. Concluding the measurement, whatever the verdict, restores them under the
 same request ids. `--deadline` (at most a week) is the measurement's budget, counted from the
-moment its `hold --request` opens. It bounds how long batches wait for the window, and nothing
-else. While the window is being opened and while it is open:
+moment its `hold --request` opens, and a longer `--deadline` on that hold raises it. It bounds only
+how long batches wait for the window and `wave drive` sees no stall in its worker's wait.
+While the window is being opened and while it is open:
 
 - **Pending.** A window that non-standing correctness records on the box (a worker's leg, a loop
   run) keep from opening is answered *pending*, exit 3, leaving a mark a loop run's next start

@@ -193,6 +193,15 @@ created_at + WINDOW_START_WAIT + deadline). The internal lease-free `hold-open` 
 {request_id, execution_host, evidence}, requires an outstanding dispatched window on that host,
 and stamps hold_opened_at once on the anchor's clock, setting hold_deadline_at to that time + deadline.
 Retries, nested holds and historical records without these fields never move their bound.
+THE HOLD'S DEADLINE (ludics#1755). `hold-open` may also carry `deadline`, the hold's own `--deadline`,
+and `release` a measurement leg's (its runs' bounds together): before the window's first opening it
+RAISES the recorded `deadline` (or gives one to a window opened without), never lowers it, since the
+budget also covers setup and conclusion. The three times above are recomputed from it, so every
+invariant holds, and `asked_deadline` keeps what the window was opened with (null for none), which is
+what a retried `window` must name. `hold-open` is published just before the runner starts, so it also
+moves the record from `launching` to `running`, with or without a deadline, on any box. The boundary:
+only a window's record carries any of this; a measurement dispatched by `run` keeps its state and has
+no deadline. A hold whose registry read failed at its start publishes nothing (slot.py, THE REQUEST KIND).
 This version's listing (`list`, `wait`) projects the effective hold deadline as deadline_at and
 adds deadline_left, rounded up by the anchor's clock; these listing fields are never persisted.
 A bare waiter follows only its original pending records' first openings. At their provisional
@@ -205,7 +214,7 @@ The deadline bounds waiters only: it does not conclude a record or release any l
 THE RELEASE (ludics#1530). A leg sends its far shell the body that can take the worktree lock or run
 the runner only after that shell has acknowledged its start (leg.py's THE ACKNOWLEDGEMENT) and this
 registry has released it: the internal lease-free `release` action, as `hold-open` is, reads only
-{request_id, execution_host, evidence}, refuses a record that is concluded, reserved or another
+{request_id, execution_host, evidence} and a `deadline` (THE HOLD'S DEADLINE), refuses a record that is concluded, reserved or another
 host's, and stamps `released_at` once on the anchor's clock (no history event: a standing record's
 many legs add nothing). Its other half is a conclusion payload's `unreached_leg: true` (only beside
 `not-launched`, never copied to the record; `execution conclude --unreached-leg`): it is refused,
@@ -1161,6 +1170,14 @@ def validate_record(data: Any, path: Path) -> Record:
                     raise ValueError("invalid hold deadline")
             except (ValueError, TypeError, KeyError, OverflowError):
                 refuse(f"invalid window hold deadline: {path}")
+    if "asked_deadline" in record:
+        try:
+            if record["asked_deadline"] is not None:
+                deadline_ok(record["asked_deadline"])
+            if "deadline" not in record:
+                raise ValueError("no deadline was raised")
+        except ValueError:
+            refuse(f"invalid asked deadline: {path}")
     if record["state"] == "concluded":
         nonempty(record, ["verdict", "log"])
         if record["verdict"] not in {"pass", "fail", "timeout", "cancelled", "not-launched"}:
@@ -1180,6 +1197,27 @@ def deadline_ok(value: Any) -> int:
         refuse(f"a window's deadline must be a whole number of seconds from 1 to {WINDOW_DEADLINE_MAX},"
                f" not {json.dumps(value)}")
     return value
+
+
+def set_budget(record: Record, seconds: int) -> None:
+    """THE WINDOW'S DEADLINE of a window whose hold has not opened: ``seconds``, its pending
+    launch/drain bound beside it; the hold's opening starts the actual budget."""
+    created = datetime.fromisoformat(record["created_at"])
+    record["deadline"] = seconds
+    record["hold_opened_at"] = None
+    record["deadline_at"] = (created + timedelta(seconds=seconds)).isoformat()
+    record["hold_deadline_at"] = (created + timedelta(seconds=WINDOW_START_WAIT + seconds)).isoformat()
+
+
+def raise_budget(record: Record, seconds: int) -> bool:
+    """THE HOLD'S DEADLINE (see the header): raise an unopened window's budget to ``seconds``;
+    whether it moved."""
+    unopened = "deadline" not in record or ("hold_opened_at" in record and record["hold_opened_at"] is None)
+    if record.get("window") is not True or not unopened or seconds <= record.get("deadline", 0):
+        return False
+    record.setdefault("asked_deadline", record.get("deadline"))
+    set_budget(record, seconds)
+    return True
 
 
 def sync_directory(path: Path) -> None:
@@ -2057,9 +2095,10 @@ def main(argv: list[str]) -> None:
                 # A retried window never dispatches again: it finishes the suspensions below.
                 if not record.get("window"):
                     raise AssignmentInput("request_id already names a measurement that opened no window")
-                if record.get("deadline") != window_deadline:
+                asked_deadline = record["asked_deadline"] if "asked_deadline" in record else record.get("deadline")
+                if asked_deadline != window_deadline:
                     raise AssignmentInput(f"request_id already names a window with a different deadline"
-                                          f" ({json.dumps(record.get('deadline'))}); a window's deadline is fixed when it opens")
+                                          f" ({json.dumps(asked_deadline)}); a window's deadline is fixed when it opens")
                 if record["state"] == "concluded":
                     sync_directory(directory.parent)
                     sync_directory(directory)
@@ -2138,11 +2177,7 @@ def main(argv: list[str]) -> None:
             if action == "window":
                 record["window"] = True
                 if window_deadline is not None:
-                    # Pending launch/drain bound; hold-open will start the actual budget.
-                    record["deadline"] = window_deadline
-                    record["hold_opened_at"] = None
-                    record["deadline_at"] = (clock + timedelta(seconds=window_deadline)).isoformat()
-                    record["hold_deadline_at"] = (clock + timedelta(seconds=WINDOW_START_WAIT + window_deadline)).isoformat()
+                    set_budget(record, window_deadline)
             if checkout is not None:
                 record["checkout"] = checkout
             if triage_boxes is not None:
@@ -2191,8 +2226,12 @@ def main(argv: list[str]) -> None:
             refuse("unknown request_id")
         if set(data) - {"request_id", "state", "evidence", "observed_sha", "remote_checkout", "handle", "log", "verdict",
                         "execution_host", "resolved_revision", "pinned_backend", "full_loop", "rebound_revision",
-                        *CONCLUSION_MARKS}:
+                        "deadline", *CONCLUSION_MARKS}:
             refuse("unknown evidence fields")
+        if "deadline" in data:
+            if action not in {"hold-open", "release"}:
+                refuse("deadline is only valid for hold-open or release (THE HOLD'S DEADLINE)")
+            deadline_ok(data["deadline"])
         marks = [mark for mark in CONCLUSION_MARKS if mark in data]
         for mark in marks:
             if action != "conclude" or data[mark] is not True or data.get("verdict") != "not-launched":
@@ -2257,23 +2296,28 @@ def main(argv: list[str]) -> None:
             resolve_dispatch(record, data.get("resolved_revision"), {})
             state = "launching"
         elif action == "hold-open":
-            if (set(data) != {"request_id", "evidence"} or record.get("window") is not True
-                    or "deadline" not in record or record["state"] not in {"launching", "running", "uncertain"}):
-                refuse("hold-open requires a dispatched window with a deadline and its execution_host")
-            if "hold_opened_at" not in record or record["hold_opened_at"] is not None:
+            if (set(data) - {"deadline"} != {"request_id", "evidence"} or record.get("window") is not True
+                    or record["state"] not in {"launching", "running", "uncertain"}):
+                refuse("hold-open requires a dispatched window and its execution_host")
+            if "deadline" in data:
+                raise_budget(record, data["deadline"])
+            opens = "hold_opened_at" in record and record["hold_opened_at"] is None
+            if not opens and record["state"] != "launching":
                 print(json.dumps(lease_free(record), indent=2))
                 return
-            record["hold_opened_at"] = now
-            record["hold_deadline_at"] = (clock + timedelta(seconds=record["deadline"])).isoformat()
-            state = record["state"]
+            if opens:
+                record["hold_opened_at"] = now
+                record["hold_deadline_at"] = (clock + timedelta(seconds=record["deadline"])).isoformat()
+            state = "running"
         elif action == "release":
             # THE RELEASE (see the header): lease-free, written once, no history event.
-            if set(data) != {"request_id", "evidence"}:
-                refuse("release takes request_id, execution_host and evidence only")
+            if set(data) - {"deadline"} != {"request_id", "evidence"}:
+                refuse("release takes request_id, execution_host, evidence and a deadline only")
             if record["state"] not in {"launching", "running", "uncertain", "suspended"}:
                 refuse(f"{identity} is {record['state']}, not dispatched: no leg of it is released")
-            if "released_at" not in record:
-                record["released_at"] = now
+            raised = "deadline" in data and raise_budget(record, data["deadline"])
+            if raised or "released_at" not in record:
+                record.setdefault("released_at", now)
                 publish(directory, record)
             else:
                 sync_directory(directory.parent)
