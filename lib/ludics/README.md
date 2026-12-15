@@ -305,6 +305,7 @@ cachemisses.py
 
 winargs.py
     issue-wave/scripts/test-cache-misses.py
+    ship-pr/scripts/test-pr-review-checks-absent.sh
     lib/ludics/tests/test_proc.py
     lib/ludics/tests/test_postmergecleanup.py
 
