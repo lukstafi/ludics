@@ -580,7 +580,8 @@ class Production(unittest.TestCase):
         calls = self.calls()
         first, second = [i for i, args in enumerate(calls) if args[:2] == ["pr", "merge"]]
         self.assertEqual(calls[first], calls[second])
-        rereads = calls[first + 1 : second]
+        read_back, *rereads = calls[first + 1 : second]
+        self.assertIn("merged=\\(.merged)", " ".join(read_back), "a forwarded call's gateway text may be a cleanup's")
         self.assertTrue(any("reviewThreads" in arg for args in rereads for arg in args), rereads)
         self.assertEqual(rereads[-1][1], "repos/o/r/git/ref/heads/topic")
         self.assertEqual(rereads, calls[first - len(rereads) : first])
@@ -783,8 +784,17 @@ class Production(unittest.TestCase):
                 done = self.run_cmd(entry, "merge", "o/r#7", SHIP_PR_API_ATTEMPTS="3", SHIP_PR_TEST_CLOCK=str(clock))
                 self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
                 self.assertIn("gh pr merge failed AMBIGUOUSLY: HTTP 504", done.stderr)
-                self.assertIn("o/r#7 is NOT merged as of 8 reads 5s apart (merged=false state=open, head headsha)", done.stderr)
+                self.assertIn("o/r#7 is NOT merged after 8 reads with 5s pauses (merged=false state=open, head headsha)", done.stderr)
                 self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
+
+    def test_a_forwarded_cleanups_gateway_failure_after_the_landing_sends_one_merge(self) -> None:
+        """``--delete-branch`` runs after the merge, so its 503 is no proof that nothing landed."""
+        landed = self.state(f"merged=true state=closed\theadsha\t{'c' * 40}\tfalse")
+        self.route([landed, (MERGE, 1, "", "gh: HTTP 503: Service Unavailable\n"), *GREEN])
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--", "--merge", "--delete-branch", SHIP_PR_API_ATTEMPTS="3")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("The PR reads back MERGED", done.stderr)
+        self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
 
     def state(self, answer: str, rc: int = 0, err: str = "") -> Route:
         """The PR's state as ``_STATE_JQ`` projects it."""

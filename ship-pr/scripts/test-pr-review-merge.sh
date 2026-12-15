@@ -44,6 +44,7 @@ WORKFLOW_COUNT=0                       # the repository's listed workflows (no .
                                        # either end): past the grace a run-less head in a repository
                                        # with one is no verdict (ludics#1658)
 MERGE_STATE="merged=true state=MERGED" # what REST says after the merge call
+AUTO_MERGE_ARMED=""                    # nonempty = that read finds auto-merge armed
 MERGED_HEAD=""                         # nonempty = the head that read answers (`-` = none); empty = CURRENT_HEAD
 # nonempty = the PR has landed before the next eligible merge call, or before its post-refusal
 # REST probe. A configured first-call failure still takes precedence in the merge stub.
@@ -366,14 +367,20 @@ gh() {
       fi
       ;;
     # The merged-state read after the call: the state, a tab, the head the PR stands at (ludics#823:
-    # a merged PR's head is the head it was merged at). Above the head reads, whose `.head.sha`
-    # its projection carries too.
+    # a merged PR's head is the head it was merged at), then the merge commit and whether auto-merge
+    # is armed. The real filter reads a REST object, so a field it drops is missed here. Above the
+    # head reads, whose `.head.sha` its projection carries too.
     *merged=*)
       if [ -n "$STATE_FAIL" ]; then
         printf 'gh: 503 No server is currently available to service your request\n' >&2
         return 1
       fi
-      printf '%s\t%s\n' "$MERGE_STATE" "${MERGED_HEAD:-$CURRENT_HEAD}"
+      reads=${MERGE_STATE#merged=}
+      gh_fixture_parse "$@"
+      gh_fixture_answer "$(jq -cn --argjson merged "${reads%% *}" --arg state "${MERGE_STATE##*state=}" \
+        --arg head "${MERGED_HEAD:-$CURRENT_HEAD}" --arg armed "$AUTO_MERGE_ARMED" \
+        '{merged: $merged, state: $state, head: {sha: (if $head == "-" then null else $head end)},
+          merge_commit_sha: "merge-commit-sha", auto_merge: (if $armed == "" then null else {merge_method: "merge"} end)}')"
       ;;
     *'.commits|tostring'*)
       printf 'CALL commits-count\n' >>"$CALLS_FILE"
@@ -849,6 +856,7 @@ reset() {
   WORKFLOW_COUNT=0
   MERGE_STATE="merged=true state=MERGED"
   MERGED_HEAD=""
+  AUTO_MERGE_ARMED=""
   ALREADY_MERGED=""
   MERGE_QUEUE=""
   MERGE_NOT_MERGEABLE=""
@@ -1791,6 +1799,26 @@ test_base_move_words_under_another_graphql_path_are_ambiguous() {
 
 test_head_move_words_under_another_graphql_path_are_ambiguous() {
   assert_ambiguous_merge_answer 'GraphQL: Head branch was modified. Review and try the merge again. (otherMutation)'
+}
+
+# #1723: the read-back's own answers, each through the real projection of a REST object.
+test_an_ambiguous_failure_is_settled_by_reading_the_pr_back() {
+  reset
+  MERGE_REFUSAL='HTTP 504 (https://api.github.com/graphql)'
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a 504 on a PR that merged is a merge ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "$REPO#7 merge commit merge-commit-sha" "naming the merge commit"
+  assert_eq "$(merge_calls)" 1 "without another merge call"
+  reset
+  MERGE_REFUSAL='HTTP 504 (https://api.github.com/graphql)'
+  unmerged_on_a_test_clock
+  run_merge --require-green
+  assert_eq "$MERGE_RC" 3 "an open PR with nothing armed stays unknown ($MERGE_OUTPUT)"
+  assert_not_contains "$MERGE_CALLS" "--disable-auto" "with nothing to take back"
+  AUTO_MERGE_ARMED=1
+  run_merge --require-green
+  assert_eq "$MERGE_RC" 1 "a close-out whose auto-merge was armed is refused ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "auto-merge DISABLED again" "after taking it back"
 }
 
 # ludics-lite#523: an ABSENT verdict can rest on the base, and the merge call binds only the head,
@@ -5600,6 +5628,7 @@ tests=(
   test_the_body_is_rescanned_before_a_retried_merge
   test_a_base_moved_during_the_call_is_not_a_head_move
   test_a_head_moved_during_the_call_is_refused
+  test_an_ambiguous_failure_is_settled_by_reading_the_pr_back
   test_base_move_words_under_another_graphql_path_are_ambiguous
   test_head_move_words_under_another_graphql_path_are_ambiguous
   test_an_absent_verdict_rereads_its_base_before_the_call

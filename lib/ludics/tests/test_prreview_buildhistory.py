@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.prreview import budget, buildhistory
-from ludics.prreview.buildhistory import Candidate, Row, overrun_advice, passed, read, record
+from ludics.prreview.buildhistory import Candidate, Row, overrun_advice, passed, read, record, settle
 
 FILE = ".github/ship-pr-merge-build"
 
@@ -100,6 +100,9 @@ class TheRecord(unittest.TestCase):
         record("o/r", "make", "passed", 7, 100, log_dir=log_dir)
         self.assertIsNone(passed("o/r", "make", key), "a row with no candidate is no candidate's")
         record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
+        self.assertIsNone(passed("o/r", "make", key), "its retention has not completed")
+        settle("o/r", "make", 7, log_dir, key)
+        self.assertEqual(len(read("o/r", "make")), 2, "the timing reader skips the settling row")
         found = passed("o/r", "make", key)
         assert found is not None
         self.assertEqual((found.seconds, found.log_dir), (7, log_dir))
@@ -112,10 +115,6 @@ class TheRecord(unittest.TestCase):
         os.unlink(status)
         self.assertIsNone(passed("o/r", "make", key), "its evidence is gone")
         kept("0\n")
-        retired = os.path.join(self.dir, "build", ".retired")
-        os.mkdir(retired)
-        self.assertIsNone(passed("o/r", "make", key), "its retention did not complete")
-        os.rmdir(retired)
         with open(self.path, encoding="utf-8") as handle:
             good = json.loads(handle.read().splitlines()[-1])
         now = datetime.now(timezone.utc)
@@ -127,9 +126,9 @@ class TheRecord(unittest.TestCase):
             with open(self.path, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps({**good, "at": at.isoformat()}) + "\n")
             self.assertEqual(passed("o/r", "make", key) is not None, stands, at)
-        record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
-        self.assertIsNotNone(passed("o/r", "make", key))
         for outcome in ("failed", "overran"):
+            settle("o/r", "make", 7, log_dir, key)
+            self.assertIsNotNone(passed("o/r", "make", key))
             record("o/r", "make", outcome, 7, 100, log_dir=log_dir, candidate=key)
             self.assertIsNone(passed("o/r", "make", key), "a later failure outranks the pass")
 

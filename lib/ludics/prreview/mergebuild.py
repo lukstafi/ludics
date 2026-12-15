@@ -313,7 +313,8 @@ serialize. The attempt directory is printed and recorded as ``log_dir`` in the J
 receipt, including for failures and slot refusals, before the old attempt path is removed
 by rename and its files deleted. A copy error refuses with exit 3 and leaves the previous
 pair in place. To enforce the retention bound, a retirement error refuses with exit 3 even when
-the build passed. The new receipt still names the published pair. A missing attempt path means
+the build passed, and that pass never stands for a later merge (THE PASSED CANDIDATE). The new
+receipt still names the published pair. A missing attempt path means
 its evidence was replaced or removed. Legacy receipts point at the candidate directory and
 cannot identify a particular attempt. A stale-build
 or refresh refusal reports the attempt paths of the build logs already retained by the gate.
@@ -2092,6 +2093,8 @@ def _run(
             cli.say(f"merge build {subject.label}: retained log/status in {shlex.quote(log_dir)}")
         buildhistory.record(subject.repo, config.command, outcome, took if ran_for is None else ran_for,
                             config.timeout, log_dir=log_dir, candidate=candidate)
+    if candidate is not None and outcome == "passed" and log_dir is not None and ran_for is not None:
+        buildhistory.settle(subject.repo, config.command, ran_for, log_dir, candidate)  # the retention completed
     return _Ran("" if timed_out else rc_text, done, took if ran_for is None else ran_for,
                 log, log_dir, ran_for is not None, tuple(earlier), slot_wait)
 

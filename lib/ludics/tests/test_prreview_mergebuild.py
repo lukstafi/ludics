@@ -9,6 +9,7 @@ regression would bend first.
 """
 
 from collections import Counter
+from collections.abc import Generator
 import concurrent.futures
 import contextlib
 import errno
@@ -756,6 +757,12 @@ class Build(Repo):
         self.assertIn("PASSED", out)
         self.assertIn("bare (this box has no run-time slots)", out)
 
+    def attempts(self) -> list[dict[str, Any]]:
+        """The receipts of the commands run, without the rows that settle a passed candidate (#1723)."""
+        rows = [json.loads(line) for line in
+                (Path(self.dir) / "state/merge-builds/owner--repo.jsonl").read_text().splitlines()]
+        return [row for row in rows if "outcome" in row]
+
     def test_log_and_status_survive_cleanup_on_pass_and_refusal(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
         kept_head = Path(self.dir) / "state/merge-builds/logs/owner--repo/7" / head
@@ -766,8 +773,7 @@ class Build(Repo):
                 command = f"pwd -P > {shlex.quote(str(seen))}; printf 'evidence {status}\\n'; exit {status}"
                 rc, out = self.build(head, command)
                 self.assertEqual(rc, status, out)
-                receipts = [json.loads(line) for line in
-                            (Path(self.dir) / "state/merge-builds/owner--repo.jsonl").read_text().splitlines()]
+                receipts = self.attempts()
                 receipt = receipts[-2] if status else receipts[-1]
                 directory = Path(receipt["log_dir"])
                 self.assertEqual(directory.parent, candidate / "build")
@@ -797,7 +803,7 @@ class Build(Repo):
         self.assertEqual(rc, 0, out)
         receipt = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
         first = receipt.read_text()
-        directory = Path(json.loads(first)["log_dir"])
+        directory = Path(self.attempts()[0]["log_dir"])
         copyfile = shutil.copyfile
         copied: list[str] = []
 
@@ -890,12 +896,9 @@ class Build(Repo):
         self.assertEqual((second / "build.status").read_text(), "1\n")
         self.assertFalse(first.exists(), "the retry retired only the previous attempt")
 
-    def test_published_pair_has_a_receipt_when_retirement_fails(self) -> None:
-        head, _ = self.sides("keep", "seam() { :; }")
-        rc, out = self.build(head, "printf 'first attempt\\n'")
-        self.assertEqual(rc, 0, out)
-        receipt = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
-        first = Path(json.loads(receipt.read_text())["log_dir"])
+    @contextlib.contextmanager
+    def retirement_failing(self) -> Generator[None]:
+        """LOG RETENTION's removal of the earlier attempt fails."""
         rmtree = shutil.rmtree
 
         def fail_retirement(path: str | os.PathLike[str], ignore_errors: bool = False) -> None:
@@ -904,10 +907,24 @@ class Build(Repo):
             rmtree(path, ignore_errors=ignore_errors)
 
         with mock.patch.object(mergebuild.shutil, "rmtree", side_effect=fail_retirement):
+            yield
+
+    @contextlib.contextmanager
+    def legacy_removal_failing(self) -> Generator[None]:
+        """Its removal of the pair an older writer left in the candidate's directory fails."""
+        with mock.patch.object(mergebuild.Path, "unlink", side_effect=PermissionError("legacy evidence is read-only")):
+            yield
+
+    def test_published_pair_has_a_receipt_when_retirement_fails(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        rc, out = self.build(head, "printf 'first attempt\\n'")
+        self.assertEqual(rc, 0, out)
+        first = Path(self.attempts()[0]["log_dir"])
+        with self.retirement_failing():
             rc, out = self.build(head, "printf 'second attempt\\n'")
         self.assertEqual(rc, 3, out)
         self.assertIn("retired evidence is read-only", out)
-        rows = [json.loads(line) for line in receipt.read_text().splitlines()]
+        rows = self.attempts()
         self.assertEqual(len(rows), 2, "the receipt was written before retirement")
         second = Path(rows[-1]["log_dir"])
         self.assertFalse(first.exists(), "the older attempt was renamed before its deletion failed")
@@ -1199,13 +1216,13 @@ class Build(Repo):
         rc, out = self.build(head, command)
         self.assertEqual((rc, self.ran(seen)), (0, 1), out)
         receipts = Path(self.dir) / "state/merge-builds/owner--repo.jsonl"
-        row = json.loads(receipts.read_text())
+        row = json.loads(receipts.read_text().splitlines()[-1])
         with mock.patch.object(mergebuild, "_slot_runner", side_effect=AssertionError("a slot was probed")):
             rc, out = self.build(head, command)
         self.assertEqual((rc, self.ran(seen)), (0, 1), out)
         self.assertIn(f"NOT rebuilt — this head merged with this base tree already PASSED on this box at {row['at']}", out)
         self.assertIn(os.path.join(row["log_dir"], "build.log"), out)
-        self.assertEqual(len(receipts.read_text().splitlines()), 1, "no attempt, so no receipt")
+        self.assertEqual(len(receipts.read_text().splitlines()), 2, "no attempt, so no new receipt")
         # The base's tree is the key, not its commit: an empty commit on the base is the same candidate.
         git(self.work, "checkout", "-q", "--detach", tip)
         git(self.work, "commit", "-q", "--allow-empty", "-m", "nothing")
@@ -1237,24 +1254,19 @@ class Build(Repo):
 
     def test_a_pass_whose_retention_failed_is_built_again(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
-        seen = os.path.join(self.dir, "seen")
-        command = f"echo ran >> {shlex.quote(seen)}"
         rc, out = self.build(head, "true")
         self.assertEqual(rc, 0, out)
-        rmtree = shutil.rmtree
-
-        def fail_retirement(path: str | os.PathLike[str], ignore_errors: bool = False) -> None:
-            if Path(path).name == ".retired":
-                raise PermissionError("retired evidence is read-only")
-            rmtree(path, ignore_errors=ignore_errors)
-
-        with mock.patch.object(mergebuild.shutil, "rmtree", side_effect=fail_retirement):
-            rc, out = self.build(head, command)
-        self.assertEqual((rc, self.ran(seen)), (3, 1), out)
-        rc, out = self.build(head, command)
-        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
-        rc, out = self.build(head, command)
-        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+        for name, failing in (("retired", self.retirement_failing), ("legacy", self.legacy_removal_failing)):
+            with self.subTest(name):
+                seen = os.path.join(self.dir, name)
+                command = f"echo ran >> {shlex.quote(seen)}"
+                with failing():
+                    rc, out = self.build(head, command)
+                self.assertEqual((rc, self.ran(seen)), (3, 1), out)
+                rc, out = self.build(head, command)
+                self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+                rc, out = self.build(head, command)
+                self.assertEqual((rc, self.ran(seen)), (0, 2), out)
 
     def test_the_base_alones_pass_is_not_the_merges(self) -> None:
         head, _ = self.sides("hook", "seam() { :; }")
