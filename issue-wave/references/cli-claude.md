@@ -177,8 +177,7 @@ with the wait to run in the foreground.
   message, `queued` while it has not (a worker inside a long tool call reads it when the call
   returns; `status` counts it `unread`), and `attach` then waits for the reply to THAT message. A
   message is not an interrupt. To stop a live Claude worker's turn now, mid-tool-call included,
-  add `--interrupt` (the message optional). It sends the CLI's
-  own interrupt request on the same channel and prints `INTERRUPTED ... from=RUNNING|IDLE` once
+  add `--interrupt` (the message optional). It prints `INTERRUPTED ... from=RUNNING|IDLE` once
   the CLI's receipt is in the stream. Only then does it append the message, which runs as the
   next turn of the same process. Without a message, the aborted turn stands as the latest reply,
   and `attach` reads it as `FAILED ... idle error_during_execution ... terminal_reason=aborted_tools`,
@@ -186,13 +185,15 @@ with the wait to run in the foreground.
   receipt's `still_queued` counts it) and runs next.
   With no receipt within `FLEET_DELIVERY_WAIT`, the line reads `INTERRUPT UNCONFIRMED` and the
   message is NOT sent. That is a wedged CLI: use `--kill`. A Claude `--interrupt` never falls back
-  to a kill or a resume. A live Gemini worker takes `--interrupt --message <file>`: its turn's
-  process is stopped and the conversation resumed with the message, after a line saying so;
+  to a kill or a resume, and leaves a detached `bg-run.sh` run going. A live Gemini worker takes
+  `--interrupt --message <file>`: its turn's process and tool commands are stopped and the
+  conversation resumed with the message;
   refused, naming the record, while it holds an open execution of its own (a non-standing
-  registry record, a slot held for its worktree).
+  registry record, a slot held for its worktree), and after the stop, naming it, while anything the
+  turn started still runs.
   For a wedged Claude worker, or a live Codex exec (which has no
-  input channel), pass `--kill`: the script stops the tmux session, waits for the CLI process to
-  be gone, then resumes the recorded session in a new process (`RESUMED`) - full context retained,
+  input channel), pass `--kill`: the script stops the CLI process, then
+  resumes the recorded session in a new process (`RESUMED`) - full context retained,
   same worktree. A worker whose process has ended
   resumes without `--kill`. Without `--kill` the script REFUSES to resume beside a live exec,
   because that gives the branch two writers, one of them possibly a finisher mid-rebase, and a

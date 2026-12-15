@@ -886,9 +886,15 @@ if [ -n "${SHIM_AGY_SILENT_RESUME:-}" ] && [ -n "$resumed" ]; then exit 0; fi
 jq -cn --arg c "$cid" '{event:"init",conversation_id:$c,init:{model:"shim"}}'
 # A message holding the word HOLD keeps its turn open for 60 s, a live turn for unstick --interrupt
 # to stop (ludics#1756); a signal ends the turn and its sleep together. Its pid goes to hold.pid beside
-# the --log-file (the worker's record), for the suite to see the stopped process gone.
+# the --log-file (the worker's record), for the suite to see the stopped process gone. A message
+# holding HOLD-WITH-TOOL first runs agy-tool.sh beside the shims as the turn's tool command, in a
+# session of its own as agy runs one, which the turn's end leaves running (ludics#1789); one holding
+# RUN-THE-TOOL runs it to its end.
 case "$msg" in *HOLD*) [ -z "$log" ] || echo "$$" > "${log%/*}/hold.pid"
-  sleep 60 & hold=$!; trap 'kill "$hold" 2>/dev/null; exit 143' TERM HUP INT; wait "$hold" ;; esac
+  case "$msg" in *HOLD-WITH-TOOL*)
+    perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' bash "${0%/*}/agy-tool.sh" > /dev/null 2>&1 < /dev/null & ;; esac
+  sleep 60 & hold=$!; trap 'kill "$hold" 2>/dev/null; exit 143' TERM HUP INT; wait "$hold" ;;
+  *RUN-THE-TOOL*) bash "${0%/*}/agy-tool.sh" > /dev/null 2>&1 < /dev/null ;; esac
 sleep 1
 text="gemini did: $(LC_ALL=C; printf '%s' "${msg:0:40}" | tr '\n' ' ')"
 # SHIM_AGY_SAY names a file whose content is this turn's final message, whole (a marker a driver reads).
@@ -2893,9 +2899,15 @@ rmdir "$ISSUE_WAVE_STATE/workers/wr/feeder.pid"
 wid="$ISSUE_WAVE_STATE/workers/wi"
 printf 'SLEEP 60 then report\n' > "$TMP/slow60.md"
 "$FW" launch testbox wi --target-repo example/project --kind claude --brief "$TMP/slow60.md" --cwd "$proj" >/dev/null; echoed wi
+wi_run=$(cd "$proj" && "$HERE/bg-run.sh" spawn "$TMP/wi-runs" -- sleep 600)
 pid_before=$(cat "$wid/feeder.pid"); t0=$(date +%s)
 expect "unstick --interrupt --message stops a turn mid-tool, proven by the CLI's receipt" 0 \
   "^INTERRUPTED testbox/wi kind=claude session=[0-9a-f-]\{36\} from=RUNNING request=[0-9a-f-]\{36\} receipt: still_queued=0$" -- env FLEET_DELIVERY_WAIT="$REPLY_WAIT" "$FW" unstick testbox wi --interrupt --message "$TMP/msg.md"
+# ludics#1789: the process and its context go on, and so does a detached run of its (the real CLI,
+# 2.1.347, ends the tool call's own tree and no more).
+wi_said=$out
+expect "...a detached bg-run.sh run goes on" 3 "^RUNNING " -- "$HERE/bg-run.sh" wait "$wi_run" --within 0
+"$HERE/bg-run.sh" stop "$wi_run" >/dev/null; out=$wi_said
 rid=$(sed -n 's/^INTERRUPTED .* request=\([0-9a-f-]*\) .*/\1/p' <<<"$out")
 grep -q "^APPENDED testbox/wi .* delivered (echoed by the CLI)$" <<<"$out" && ok "...then appends the message, which the CLI echoes" || ko "no delivered append after the interrupt: $out"
 expect "...the message is its own turn, answered at once" 0 "IDLE testbox/wi success .*did: Stop and answer now" -- within wi "$FW" attach testbox wi --interval 1
@@ -3356,6 +3368,83 @@ expect "...and the resumed turn reads it" 0 "DONE testbox/gi exit=0 result statu
 expect "an interrupt to an ended gemini worker is refused: there is no turn to stop" 1 \
   "UNSTICK REFUSED testbox/gi: --interrupt reaches only a live claude worker on the stream-json channel or a live gemini worker, and this is kind=gemini, EXITED(0) -- nothing was sent" -- \
   "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+# ludics#1789, THE TURN LOCK (farside.py): the interrupt stops the turn's tool commands with it, where
+# stopping agy alone left them running, reparented -- here a batch waiting out a measurement window in
+# `execution slot --wait-window` -- and a resume is refused while anything the turn started still runs:
+# the same batch under `bg-run.sh spawn`, which is not signalled.
+gt_wait() { # <seconds> <cmd...>: until it succeeds
+  local n=$(($1 * 5)); shift
+  while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 0.2; n=$((n - 1)); done; return 1
+}
+gt_waiters() { [ "$("${FWG[@]}" execution slot --holders 2>/dev/null | grep -c '"event":"waiting"')" = "$1" ]; }
+gt_window() { # <id>: open a measurement window on the box
+  jq -n --arg id "$1" '{request_id:$id, wave:"w", worker:"someone", transport:"cli", issue:"o/r#1", purpose:"a window to wait out",
+    agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/master", kind:"measurement"}' > "$TMP/$1.json"
+  setup_step "could not open $1 (setup)" "${FWG[@]}" execution window --no-gap testbox "$TMP/$1.json"
+}
+gt_tool() { # the turn's tool command, its script on stdin
+  { echo 'export FLEET_BOXES="testbox other" FLEET_SLOT_WINDOW_POLL=1'
+    printf 'FW=%q BGR=%q OWN=%q T=%q\n' "$FW" "$HERE/bg-run.sh" "$proj" "$TMP"; cat; } > "$TMP/bin/agy-tool.sh"
+}
+gt_batch() { # what the RESUMED turn runs: a batch in the box's one slot, which says so in a marker
+  gt_tool <<'TOOL'
+"$FW" execution slot --cpu --wait 60 --wait-window=600 --own-checkout "$OWN" -- sh -c 'echo "resumed turn in a slot: ${FLEET_SLOT_HELD:+held}" > "$0"' "$T/gt-resumed-ran"
+TOOL
+}
+gt_resumed() { # the resumed turn ends, its batch having had the slot and no interrupted one
+  expect "...and the resumed turn ends" 0 "DONE testbox/gi exit=0 " -- "$FW" attach testbox gi --interval 1
+  [ "$(cat "$TMP/gt-resumed-ran" 2>/dev/null)" = "resumed turn in a slot: held" ] && ok "...having taken the slot and run its batch" ||
+    ko "the resumed turn ran no batch in the slot: $(cat "$TMP/gt-resumed-ran" 2>&1)"
+  [ -z "$(ls "$TMP" | grep '^gt-ran-')" ] && ok "...no interrupted batch having run, nor the tool command's next step" || ko "an interrupted batch ran: $(ls "$TMP"/gt-ran-*)"
+  rm -f "$TMP/gt-resumed-ran"
+}
+printf 'HOLD-WITH-TOOL: this turn runs a tool command\n' > "$TMP/tool-brief.md"
+printf 'RUN-THE-TOOL: take the slot for your batch\n' > "$TMP/resumed-msg.md"
+gt_window gt-window
+gt_tool <<'TOOL'
+cd "$OWN"
+echo "$$" > "$T/gt-tool.pid"
+"$FW" execution slot --cpu --wait 600 --wait-window=600 --own-checkout "$OWN" -- touch "$T/gt-ran-plain"
+touch "$T/gt-ran-next"
+TOOL
+setup_step "could not resume gi with a tool command (setup)" "${FWG[@]}" unstick testbox gi --message "$TMP/tool-brief.md"
+gt_wait 60 gt_waiters 1 || ko "the turn's waiter (setup): $("${FWG[@]}" execution slot --holders 2>&1)"
+gt_shell=$(cat "$TMP/gt-tool.pid"); gt_batch
+expect "an interrupt of a turn that waits in execution slot --wait-window stops it and resumes" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=3 " -- \
+  "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/resumed-msg.md"
+grep -q "^INTERRUPT STOPPING testbox/gi pid $gt_shell: .*agy-tool.sh" <<<"$out" && grep -q "^INTERRUPT STOPPING testbox/gi pid [0-9]*: .* -m ludics.fleetworker " <<<"$out" &&
+  ok "...printing each tool command it stopped" || ko "what the interrupt stopped: $out"
+gt_wait 30 gt_waiters 1 && ! proc_alive "$gt_shell" && ok "...the waiter left is the resumed turn's own" ||
+  ko "the interrupt left a waiter: $("${FWG[@]}" execution slot --holders 2>&1)"
+fixture_done gt-window
+gt_resumed
+gt_window gt-window2
+gt_tool <<'TOOL'
+cd "$OWN"
+"$BGR" spawn "$T/gt-runs" -- "$FW" execution slot --cpu --wait 600 --wait-window=600 --own-checkout "$OWN" -- touch "$T/gt-ran-detached" > "$T/gt-run"
+sleep 600
+TOOL
+setup_step "could not resume gi with a detached run (setup)" "${FWG[@]}" unstick testbox gi --message "$TMP/tool-brief.md"
+gt_wait 60 gt_waiters 1 || ko "the turn's detached waiter (setup): $("${FWG[@]}" execution slot --holders 2>&1)"
+gt_run=$(cat "$TMP/gt-run"); gt_batch
+expect "an interrupt refuses the resume beside a run the turn detached, naming it" 1 \
+  "^UNSTICK REFUSED testbox/gi: its turn was interrupted, and something it started still runs: .*pid $(head -n 1 "$gt_run/pid") (.*bg-run.sh start $gt_run -- .* nothing was resumed" -- \
+  "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/resumed-msg.md"
+expect "...which it did not signal" 3 "^RUNNING " -- "$HERE/bg-run.sh" wait "$gt_run" --within 0
+expect "...and the next unstick refuses while it runs" 1 "^UNSTICK REFUSED testbox/gi: .* something it started still runs: " -- "${FWG[@]}" unstick testbox gi --message "$TMP/resumed-msg.md"
+"$HERE/bg-run.sh" stop "$gt_run" > /dev/null
+expect "...and resumes once it is stopped" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=5 " -- "${FWG[@]}" unstick testbox gi --message "$TMP/resumed-msg.md"
+fixture_done gt-window2
+gt_resumed
+# A lock that is not there says nothing of the turn: refused, and past only by the command printed.
+setup_step "could not resume gi to lose its lock (setup)" "${FWG[@]}" unstick testbox gi --message "$TMP/hold-brief.md"
+gt_wait 20 test -e "$gi/turn.lock"; rm -f "$gi/turn.lock"
+expect "an interrupt whose turn has no lock file refuses the resume, saying so" 1 \
+  "^UNSTICK REFUSED testbox/gi: .* cannot be told: $gi/turn.lock cannot be opened: No such file or directory -- .* first run on testbox: rm " -- \
+  "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+eval "$(sed -n 's/^UNSTICK REFUSED .* first run on testbox: \(rm .*\)$/\1/p' <<<"$out")"
+expect "...until the command it prints is run" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=7 " -- "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
+"$FW" attach testbox gi --interval 1 >/dev/null
 }
 
 section "log --last-result (fixture streams)" && {
