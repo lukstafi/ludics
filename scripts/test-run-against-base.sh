@@ -595,8 +595,8 @@ else
   ko "RUN_AGAINST_BASE_DIR: rc=$rc at [$at] -- $out"
 fi
 # The directory made is the one used (the checkpoint of #1795): a `..` after a symlink is the
-# symlink's target's parent, and a trailing newline is part of the name. Each has a decoy standing
-# at the path a logical reading would pick.
+# symlink's target's parent, and a name ending in a newline is refused. Each has a decoy standing at
+# the path a careless reading would pick.
 mkdir -p "$TMP/where-real/work" "$TMP/where-links/scratch" "$TMP/where-nl"
 ln -s "$TMP/where-real/work" "$TMP/where-links/link"
 where_run RUN_AGAINST_BASE_DIR="$TMP/where-links/link/../scratch" -- test-where.sh
@@ -605,11 +605,11 @@ if [ "$rc" -eq 0 ] && case "$at" in "$TMP/where-real/scratch"/run-against-base.*
 else
   ko "symlink and ..: rc=$rc at [$at] -- $out"
 fi
-where_run RUN_AGAINST_BASE_DIR="$TMP/where-nl"$'\n' -- --command -- sh -c 'd=$(pwd -P; printf x); case "$d" in */where-nl?/run-against-base.*) echo IN=newline ;; *) echo IN=decoy ;; esac'
-if [ "$rc" -eq 0 ] && grep -qxF 'IN=newline' <<<"$out" && [ -z "$(ls -A "$TMP/where-nl" "$TMP/where-nl"$'\n' | grep "run-against-base\.")" ]; then
-  ok "a directory name ending in a newline keeps it, and the tree goes from there"
+where_run RUN_AGAINST_BASE_DIR="$TMP/where-nl"$'\n' -- test-where.sh
+if [ "$rc" -eq 125 ] && [ -z "$at" ] && grep -qF 'its name ends in a newline' <<<"$out"; then
+  ok "a directory name ending in a newline is refused, its newline-free sibling not used"
 else
-  ko "trailing newline: rc=$rc -- $out"
+  ko "trailing newline: rc=$rc at [$at] -- $out"
 fi
 # A umask that takes the owner's search permission: the directory just made cannot be entered, and
 # the refusal must not leave it behind (the confirm of #1795). Root enters it anyway.

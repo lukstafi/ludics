@@ -996,9 +996,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 # WHERE (header). The root is resolved first and the scratch directory made under it, so SCRATCH is
-# physical from its first assignment (a child of a physical path is physical). It is resolved again
-# in the form check-scratch-dirs.sh reads, which changes nothing but can fail (a umask of 0100); the
-# directory, still empty, is then removed there, since the cleanup is left no name for it.
+# physical from its first assignment (a child of a physical path is physical) and no later line can
+# overwrite it with an empty value the cleanup would then not know to remove.
 where=${RUN_AGAINST_BASE_DIR:-}
 if [ -z "$where" ]; then
   state=${XDG_STATE_HOME:-${HOME:+$HOME/.local/state}}
@@ -1006,9 +1005,11 @@ if [ -z "$where" ]; then
   where=$state/run-against-base
 fi
 mkdir -p -- "$where" || die "cannot make $(printf '%q' "$where") for the base tree; name another directory in RUN_AGAINST_BASE_DIR"
-# physdir, so the directory is the one mkdir made: a `..` after a symlink, and a trailing newline.
-physdir "$where/." || die "cannot resolve $(printf '%q' "$where")"
-TMP_ROOT=$P_DIR
+# The directory used is the one mkdir made: `cd -P` takes a `..` after a symlink as mkdir does, and a
+# name ending in a newline, which the substitution strips, is refused rather than read as another's.
+TMP_ROOT=$(CDPATH= cd -P -- "$where/" && pwd -P) || die "cannot resolve $(printf '%q' "$where")"
+[ "$TMP_ROOT" -ef "$where" ] \
+  || die "$(printf '%q' "$where") cannot hold the base tree: its name ends in a newline; name another directory in RUN_AGAINST_BASE_DIR"
 # A live run's pid answers kill -0, so only a gone run's directory is named (a reused pid hides one).
 for left in "$TMP_ROOT"/run-against-base.*; do
   left_pid=${left#"$TMP_ROOT"/run-against-base.}
@@ -1019,8 +1020,8 @@ for left in "$TMP_ROOT"/run-against-base.*; do
 done
 SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") \
   || die "cannot make a directory under $(printf '%q' "$TMP_ROOT") for the base tree; name another in RUN_AGAINST_BASE_DIR"
-SCRATCH=$(CDPATH= cd "$SCRATCH" && pwd -P || { rmdir "$SCRATCH"; false; }) \
-  || die "cannot enter the directory just made under $(printf '%q' "$TMP_ROOT") (a umask that takes the owner's own access?)"
+# Before git is run: under a umask of 0100 it would leave an unusable .git/worktrees in the checkout.
+[ -x "$SCRATCH" ] || die "cannot enter the directory just made under $(printf '%q' "$TMP_ROOT") (umask $(umask))"
 WT="$SCRATCH/base"
 
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
