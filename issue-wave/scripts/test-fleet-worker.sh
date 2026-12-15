@@ -6177,7 +6177,7 @@ section "execution leg (pins, files, slot plan)" && {
 need_lease
 leg_fixtures; leg_pins
 lreq leg-p
-setup_step "could not make the worktree (setup)" leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- true
+setup_step "could not make the worktree (setup)" "${FWL[@]}" execution leg --request leg-p --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- true
 # ludics-lite#766: a repository that commits .github/fleet-leg names how a runner pins its backend;
 # a leg that may hold the GPU (no --cpu) and pins none is refused before the worktree moves.
 n=$(marks); was=$(git -C "$lwt" rev-parse HEAD)
@@ -6440,7 +6440,7 @@ OWED
   git -C "$lsrc" commit -q -am owed-missing && git -C "$lsrc" push -q "$lremote" owed owed-bad owed-missing &&
   git -C "$lsrc" checkout -q main || ko "could not build the owed-record fixture (setup)"
 owed_leg() {
-  leg --request leg-e --rev owed --checkout "$lco" --worktree "$lwt" --cpu "$@"
+  "${FWL[@]}" execution leg --request leg-e --rev owed --checkout "$lco" --worktree "$lwt" --cpu "$@"
 }
 no_owed_hook() {
   if grep -q '^owed fixture invoked$' <<<"$out"; then ko "the owed-record hook was called: $out"
@@ -8823,7 +8823,6 @@ else ok "...nor are names that differ only around a newline"; fi
 # The two `wave kit` sections' fixtures (any section runs on its own, so each calls this; the second
 # call in one run finds them made).
 kit_fixtures() {
-need_lease
 [ ! -d "$TMP/wave kit" ] || return 0
 FWK=(env FLEET_BOXES="testbox other" "$FW")
 K="$TMP/wave kit"; mkdir -p "$K/tasks"
@@ -8838,9 +8837,10 @@ cli_proj="$TMP/cli-project"; ln -s "$proj" "$cli_proj"
 FWD=(env PATH="$K/bin:$PATH" REVIEW_STDIN="$K/review-stdin" SHIM_GH_PR_VIEW="$K/pr-view.json" FLEET_BOXES="testbox other"
      REVIEW_SAYS=$'### Review checkpoint (at-open): head x\n\nLooks right.\n\nVERDICT: clean' "$FW")
 }
-# kit_templates <part>...: install the shipped parts a section's cases look up, and no other: each verb refuses a part that is missing, by
-# its path, so a case that comes to read another one fails until the part is named here. An edit to
-# a part not named leaves the section's green standing. Removed again at the section's end.
+# kit_templates <part>...: install the shipped parts a section's cases look up, and no other: each
+# verb refuses a part that is missing, by its path, so a case that comes to read another one fails
+# until the section names it. An edit to a part not named leaves the section's green standing.
+# Removed again at the section's end.
 kit_templates() {
   local part
   for part; do
@@ -8857,6 +8857,7 @@ kit_mixed_wave() {
 }
 
 section "wave kit" && {
+need_lease
 kit_fixtures
 kit_templates cli-codex/{who,tests,blocking,context}.md shared/{where,startup,task,requests,landing,after-merge}.md \
   review/{checkpoint,issue,scope,confirm,measurement,verdict}.md
@@ -9243,6 +9244,7 @@ unset SHIM_CODEX_SAY SHIM_GH_PR_LIST
 
 section "wave kit (queue waits, lease loss, deliveries)" && {
 # Split from `wave kit` to keep each under the section watchdog (#1649).
+need_lease
 kit_fixtures
 kit_review_wave; kit_mixed_wave
 kit_templates critique-audit/{prompt,scope,direction}.md ab/judge.md
