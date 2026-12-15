@@ -299,13 +299,14 @@ in one place (``Driver.wakes``):
     passed over for the turn (``assign --skip``) whatever its ssh says, and never woken again in it.
     Missing a usable box costs one wait; using an unready one costs a run.
   - boxes are compared by the registry's ``box_key`` over this checkout's endpoint map, never by name,
-    so a turn read again under a roster that names the box otherwise finds the same box. The map is
-    read at most once in a tick's answer to the turn, and that one answer serves the history, the
-    ``--skip`` words and the wake. An empty, absent or unreadable map is no answer: with a wake on
-    record for the turn, that tick places nothing on an alternate and wakes nothing, a box the turn
-    waits on included; the ordinary retry goes on, and the next tick reads the map again.
-Not covered: a map that reads and is wrong, or that changes within one tick. With no wake on record
-the history asks nothing of the map.
+    so a turn read again under a roster that names the box otherwise finds the same box. The driver
+    reads the map at most once in a tick's answer to the turn, and that one answer serves the
+    history, the ``--skip`` words and the wake. An empty, absent, malformed or unreadable map is no
+    answer: with a wake on record for the turn, that tick calls no assign and wakes nothing, and
+    takes the ordinary retry, so a map a later tick may read makes no turn final.
+Not covered: a map that reads and is wrong, or that changes within one tick. The one read is the
+driver's: assign and its steps read the map themselves, each for the box it is about to use. With no
+wake on record the history asks nothing of the map.
 THE RECOVERY BOUNDARY: this covers a leg not yet dispatched, and one dispatched to a box that then did
 not answer (ludics#1530). Its result line, ``"exit":4`` with ``observed_sha`` absent or null, is
 concluded by ``execution conclude --unreached-leg <run> --request <id> --box <the worker's agent
@@ -1573,6 +1574,14 @@ class Driver:
         self.resume(worker, turn, "reprompt", reply, f"asked for the same final message with a marker first ({reply})")
 
     def assign(self, worker: Worker, turn: int, message: str, last: dict[str, Any] | None) -> None:
+        tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
+        wakes = self.wakes(worker, turn)
+        if wakes is None:
+            why = "a box was woken this turn, and no endpoint map reads to tell it by: nothing is assigned or woken"
+            if tries < TRIES:
+                return self.note(worker, turn, "request", "retry", f"{why} (try {tries} of {TRIES})", tries=tries, next=now() + RETRY)
+            return self.attention(worker, turn, "request", f"{why}, after {tries} tries: repair the map (wake-lab.sh"
+                                  " endpoint-map), then assign the turn's request by hand", message)
         out = self.turn_file(worker, turn, "assigned.md")
         status_file = self.turn_file(worker, turn, "assign-status.json")
         stale = False  # a file left by an earlier try of this turn, which this call cannot be told from
@@ -1582,9 +1591,7 @@ class Driver:
             pass
         except OSError:
             stale = True
-        wakes = self.wakes(worker, turn)
-        roster = self.cfg.boxes.split()
-        unready = roster if wakes is None else wakes.unready(roster)
+        unready = wakes.unready(self.cfg.boxes.split())
         done = self.call("execution", "assign", self.path("reserve", f"{worker.task}-base.json"), message,
                          "--wave", self.wave.path, *(word for box in unready for word in ("--skip", box)),
                          "--message", out, "--unstick", worker.box, worker.name, "--status", status_file)
@@ -1623,10 +1630,7 @@ class Driver:
         asleep: list[str] = status["asleep"] if status is not None else []
         # The alternates the turn gets nothing from, named on the retry and on its attention.
         idle = f"; passed over this turn, no wake of it known to have succeeded: {', '.join(unready)}" if unready else ""
-        if wakes is None:
-            idle = ("; no endpoint map to tell this turn's woken boxes by: no alternate asked and nothing woken"
-                    + (f"; asleep: {', '.join(asleep)}" if asleep else ""))
-        elif done.rc == 1 and asleep:
+        if done.rc == 1 and asleep:
             # THE WAKE (the header): nothing was asked for the asleep blocks; each box is woken once a turn.
             spare = status is not None and status["alternates"]
             stuck = [box for box in asleep if wakes.tried(box)]
@@ -1641,7 +1645,6 @@ class Driver:
             if box:
                 return self.wake(worker, turn, box, rows, carried, message, spare)
             idle = f"; eligible but asleep: {', '.join(asleep)}{idle}"
-        tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
         if done.rc == 1 and tries < TRIES:
             return self.note(worker, turn, "request", "retry", f"execution assign refused a block (try {tries} of {TRIES}){idle}",
                              tries=tries, next=now() + RETRY)
