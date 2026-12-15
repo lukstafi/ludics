@@ -167,6 +167,9 @@ class Body(unittest.TestCase):
         blank = os.path.join(self.dir, "blank.md")
         with open(blank, "w", encoding="utf-8") as f:
             f.write(" \n\t\n")
+        empty = os.path.join(self.dir, "empty.md")
+        with open(empty, "wb"):
+            pass
         # Bytes gh would send as U+FFFD: the stored body could never be confirmed as the file's.
         latin1 = os.path.join(self.dir, "latin1.md")
         with open(latin1, "wb") as f:
@@ -181,6 +184,7 @@ class Body(unittest.TestCase):
             (("o/r#7", os.path.join(self.dir, "missing")), "", "does not exist"),
             (("o/r#7", self.dir), "", "is not a regular file"),
             (("o/r#7", blank), "", "is empty"),
+            (("o/r#7", empty), "", "is empty"),
             (("o/r#7", latin1), "", "is not UTF-8 text"),
             (("o/r#7", nul), "", "holds a NUL byte"),
             (("o/r#7", self.file, "extra"), "", "got 3 argument(s)"),

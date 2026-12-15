@@ -8,6 +8,7 @@ milliseconds. The last class runs the production path: pr-review.sh's main exec'
 with a fake gh BINARY on PATH.
 """
 
+import errno
 import io
 import json
 import os
@@ -17,10 +18,11 @@ import tempfile
 import unittest
 from unittest import mock
 from collections.abc import Callable, Sequence
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 
 from ludics import cli
 from ludics.proc import Completed
+from ludics.prreview import body as body_verb
 from ludics.prreview import comment, reply, resolve, retry, runwatch, space
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import Config, GhSession, Json
@@ -422,31 +424,38 @@ class BodyFile(unittest.TestCase):
                 self.assertIn(says, errs)
                 self.assertEqual(gh.calls, [])
 
-    def test_a_file_that_is_no_body_is_refused_with_nothing_posted(self) -> None:
-        for data, name, says in (
-            (None, "missing.md", "does not exist"),
-            (None, "", "is not a regular file"),
-            (b" \n\t\n", "blank.md", "is empty"),
-            (b"", "empty.md", "is empty"),
-            (b"caf\xe9\n", "latin1.md", "is not UTF-8 text"),
-            (b"a\x00b", "nul.md", "holds a NUL byte"),
+    def test_a_file_that_is_no_body_is_refused_by_every_verb_with_nothing_sent(self) -> None:
+        # One reader (reply.read_body_file), so one table: each refusal on each verb that reads a
+        # file, `body`'s positional one included (#1781).
+        verbs = (
+            (reply.run, ["7", "900", "--body-file"], "--body-file "),
+            (comment.run, ["a/b#8", "--body-file"], "--body-file "),
+            (body_verb.run, ["a/b#8"], "body: "),
+        )
+        denied = PermissionError(errno.EACCES, "Permission denied")
+        for data, name, says, error in (
+            (None, "missing.md", "does not exist", None),
+            (None, "", "is not a regular file", None),
+            (None, "-", "- (stdin) is not read", None),
+            (b"A body.\n", "denied.md", "cannot be read (Permission denied)", denied),
+            (b" \n\t\n", "blank.md", "is empty", None),
+            (b"", "empty.md", "is empty", None),
+            (b"caf\xe9\n", "latin1.md", "is not UTF-8 text", None),
+            (b"a\x00b", "nul.md", "holds a NUL byte", None),
         ):
-            path = os.path.join(self.dir, name) if data is None else self.file(data, name)
-            for run, pr in ((reply.run, ["7", "900"]), (comment.run, ["a/b#8"])):
+            path = name if name == "-" else os.path.join(self.dir, name) if data is None else self.file(data, name)
+            for run, args, label in verbs:
                 with self.subTest(name=name, run=run):
                     gh = Gh(self.url)
-                    rc, _, errs = invoke(
-                        lambda gh=gh, run=run, pr=pr, path=path:
-                            run(session(gh), [*pr, "--body-file", path]))
-                    self.assertEqual(rc, 2)
+                    # A mode bit would not deny root, so the open itself is what fails.
+                    opened = mock.patch.object(reply, "open", side_effect=error, create=True) if error else nullcontext()
+                    with opened:
+                        rc, out, errs = invoke(
+                            lambda gh=gh, run=run, args=args, path=path: run(session(gh), [*args, path]))
+                    self.assertEqual((rc, out), (2, ""))
                     self.assertIn(says, errs)
-                    self.assertIn("--body-file", errs)
+                    self.assertIn(label, errs)
                     self.assertEqual(gh.calls, [])
-        gh = Gh(self.url)
-        rc, _, errs = invoke(lambda: reply.run(session(gh), ["7", "900", "--body-file", "-"]))
-        self.assertEqual(rc, 2)
-        self.assertIn("(stdin) is not read", errs)
-        self.assertEqual(gh.calls, [])
 
     def test_the_anchored_form_still_takes_no_body(self) -> None:
         gh = Gh(self.url)

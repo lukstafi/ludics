@@ -1590,6 +1590,34 @@ test_whitespace_is_the_locale_s() {
   done
 }
 
+# The same class read from a file, by the one reader all three verbs use (#1781): a file of nothing
+# but the locale's whitespace is empty, and under the C locale it is a body.
+test_a_body_file_of_the_locale_s_whitespace_is_empty() {
+  local utf8 loc verb
+  utf8=$(space_locale)
+  if [ "$(uname -s)" = Darwin ]; then
+    assert_eq "$utf8" en_US.UTF-8 "this bash classes U+3000 as whitespace under en_US.UTF-8"
+  fi
+  for loc in ${utf8:+"$utf8"} C; do
+    for verb in reply comment body; do
+      reset_fixture
+      body_file $'\xe3\x80\x80'
+      case "$verb" in
+      reply) in_locale "$loc" run_cmd cmd_reply 900 --body-file "$BODY_FILE" ;;
+      comment) in_locale "$loc" run_cmd cmd_comment --body-file "$BODY_FILE" ;;
+      body) in_locale "$loc" run_cmd cmd_body "$BODY_FILE" ;;
+      esac
+      if shell_blank "$loc" $'\xe3\x80\x80'; then
+        assert_eq "$RC" 2 "under $loc the file is empty to $verb ($ERR)"
+        assert_contains "$ERR" "is empty; there is nothing to send" "and $verb says so"
+        assert_eq "$(cat "$REQUEST_LOG")" "" "and sends no request under $loc"
+      else
+        assert_eq "$RC" 0 "under $loc the file is a body to $verb ($ERR)"
+      fi
+    done
+  done
+}
+
 # --- what the fix rounds taught the writers, pinned before the port (ludics-lite#403) ----------
 # Each of these was a review round's finding, or a branch its fix added, that no case above
 # reached; the Python port has to keep every one of them.
@@ -1908,6 +1936,7 @@ tests=(
   test_a_repeated_id_resolves_once
   test_resolve_reads_to_the_gate_s_page_cap
   test_whitespace_is_the_locale_s
+  test_a_body_file_of_the_locale_s_whitespace_is_empty
 )
 
 run_tests "${tests[@]}" -- "$@"
