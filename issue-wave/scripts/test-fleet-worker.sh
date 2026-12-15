@@ -96,6 +96,7 @@ SECTIONS=(
   "refresh (execution-only boxes)"
   "execution slot pipeline warning"
   "execution slot"
+  "fixture copy"
   "wave kit"
   "usage"
   "section call listing"
@@ -457,6 +458,20 @@ export FLEET_SYSTEMD_INHIBIT="fleet-test-no-systemd-inhibit" FLEET_CAFFEINATE="f
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 
+# WHAT THE FIXTURE COPIES (ludics#1731) is what a section's green depends on, so only what the copy
+# runs travels: the package without its unit tests and its README, and no shipped brief template
+# (the "wave kit" section, their one reader, installs the parts it renders). The "fixture copy"
+# section pins it.
+# copy_package <lib>: this checkout's package as that lib/. What is left out is named, so a new
+# module or data file travels by itself.
+copy_package() {
+  local entry
+  mkdir -p "$1/ludics" || return 1
+  for entry in "$HERE/../../lib/ludics"/*; do
+    case "${entry##*/}" in tests|README.md|__pycache__) continue ;; esac
+    cp -R "$entry" "$1/ludics/" || return 1
+  done
+}
 # Copy the dispatcher beside a canned base helper: no live GitHub reads, and no
 # production bypass knob. The production helper's own suites pin its red diagnostics.
 mkdir -p "$TMP/dispatcher/issue-wave/scripts" "$TMP/dispatcher/ship-pr/scripts" "$TMP/dispatcher/scripts"
@@ -465,10 +480,9 @@ cp "$FW" "$TMP/dispatcher/issue-wave/scripts/fleet-worker.sh"
 # subcommands forward to (ludics-lite#403) travel with the dispatcher either way.
 [ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$TMP/dispatcher/issue-wave/scripts/fleet-execution.py"
 cp "$HERE/../../scripts/py" "$TMP/dispatcher/scripts/py"
-cp -R "$HERE/../../lib" "$TMP/dispatcher/lib"
+copy_package "$TMP/dispatcher/lib" || { echo "FAIL: cannot copy the package into the fixture (setup, not the launcher)" >&2; exit 1; }
 cp "$HERE/bg-run.sh" "$TMP/dispatcher/issue-wave/scripts/bg-run.sh"
 cp "$HERE/windows-driver.ps1" "$TMP/dispatcher/issue-wave/scripts/windows-driver.ps1"   # execution windows-witness stages it
-cp -R "$HERE/../templates" "$TMP/dispatcher/issue-wave/templates"   # the shipped parts wave prep and wave review look up
 FW="$TMP/dispatcher/issue-wave/scripts/fleet-worker.sh"
 export BASE_CALL_LOG="$TMP/base-calls"
 export SHIM_FW="$FW"   # the dispatcher copy, for the shim's mid-read conclusion below
@@ -8722,9 +8736,56 @@ expect "...in the slot too" 2 "--deadline takes a positive whole number of secon
 expect "--probe takes no --deadline" 2 "--probe takes no --deadline" -- "${FWS[@]}" execution slot --probe --deadline 5
 }
 
+section "fixture copy" && {
+# ludics#1731: a section's inputs are the files its run reads, so what the setup copies decides
+# which edits void every section's green. Before "wave kit", which installs template parts and
+# removes them. Boundary: the dispatcher copy's package (hidden files and bytecode aside) and its
+# templates; the single scripts beside them are named one by one in the setup.
+fc="$TMP/fixture copy"; mkdir -p "$fc/bin"
+# package_inventory <package> <out> [<find primaries> -prune -o]: its files, one shell-quoted path a
+# line, sorted into <out>. Fails when a step of it does.
+package_inventory() {
+  local dir=$1 out=$2 path; shift 2
+  (cd "$dir" && find . "$@" -type f ! -path '*/.*' ! -path '*/__pycache__/*' -print0) > "$out.raw" || return 1
+  while IFS= read -r -d '' path; do printf '%q\n' "$path"; done < "$out.raw" > "$out.quoted" || return 1
+  LC_ALL=C sort "$out.quoted" > "$out"
+}
+# same_package <checkout's> <copy>: exit 0 only when both listings and the comparison ran, and agree.
+same_package() {
+  package_inventory "$1" "$fc/want" '(' -path ./tests -o -path ./README.md ')' -prune -o &&
+    package_inventory "$2" "$fc/got" && [ -s "$fc/want" ] && diff "$fc/want" "$fc/got"
+}
+if drift=$(same_package "$HERE/../../lib/ludics" "$TMP/dispatcher/lib/ludics" 2>&1); then
+  ok "the fixture's package is the checkout's, less its unit tests and README"
+else ko "the fixture's package differs, or could not be compared: $drift"; fi
+if [ ! -e "$TMP/dispatcher/issue-wave/templates" ]; then ok "...and the setup copies no shipped template part"
+else ko "the setup copied $(printf '%q' "$TMP/dispatcher/issue-wave/templates")"; fi
+# The comparison itself: a tool that fails without a word is no match, nor are names that only a
+# newline tells apart.
+for tool in find sort diff; do
+  printf '#!/bin/sh\nexit 2\n' > "$fc/bin/$tool"; chmod +x "$fc/bin/$tool"
+  if (PATH="$fc/bin:$PATH"; same_package "$HERE/../../lib/ludics" "$TMP/dispatcher/lib/ludics") >/dev/null 2>&1; then
+    ko "a $tool that exits 2 in silence reads as a match"
+  else ok "...a $tool that exits 2 in silence is no match"; fi
+  rm "$fc/bin/$tool"
+done
+mkdir "$fc/one" "$fc/two"
+: > "$fc/one/a"$'\n'"b"; : > "$fc/one/c"$'\n'"d"; : > "$fc/two/a"$'\n'"d"; : > "$fc/two/c"$'\n'"b"
+if same_package "$fc/one" "$fc/two" >/dev/null 2>&1; then ko "two packages whose names differ only around a newline read as a match"
+else ok "...nor are names that differ only around a newline"; fi
+}
+
 section "wave kit" && {
 need_lease
 FWK=(env FLEET_BOXES="testbox other" "$FW")
+# The shipped parts these cases look up, and no other: each verb refuses a part that is missing, by
+# its path, so a case that comes to read another one fails until the part is named here. An edit to
+# a part not named leaves this section's green standing. Removed again at the section's end.
+for part in cli-codex/{who,tests,blocking,context}.md shared/{where,startup,task,requests,landing,after-merge}.md \
+  review/{checkpoint,issue,scope,confirm,measurement,verdict}.md critique-audit/{prompt,scope,direction}.md ab/judge.md; do
+  setup_step "could not install the shipped part $part (setup)" mkdir -p "$TMP/dispatcher/issue-wave/templates/${part%/*}"
+  setup_step "could not install the shipped part $part (setup)" cp "$HERE/../templates/$part" "$TMP/dispatcher/issue-wave/templates/$part"
+done
 # ludics#1047: the coordinator kit, end to end through the shim. Each wave rebuilt it by hand: a
 # sed render whose leftover check ran after the worktree existed, a launch prep that printed rival
 # PRs and refused none, a loop that orphaned its run on a restart.
@@ -9428,6 +9489,7 @@ setup_step "could not drop t96 (setup)" "${FWK[@]}" board set wkv t96 state=drop
 fixture_done wkv-t96-other-1
 fixture_done wkv-t96-testbox-iterate
 rm -f "$K/queue.json"
+rm -rf "$TMP/dispatcher/issue-wave/templates"
 unset SHIM_CODEX_SAY SHIM_GH_PR_LIST
 }
 
@@ -9535,7 +9597,7 @@ mkdir -p "$mir/issue-wave/scripts" "$mir/scripts" "$lc/tmp"
 cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$mir/issue-wave/scripts/"
 [ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$mir/issue-wave/scripts/"
 cp "$HERE/../../scripts/py" "$mir/scripts/py"
-cp -R "$HERE/../../lib" "$mir/lib"
+copy_package "$mir/lib" || ko "could not copy the package into the mirror (setup)"
 plant='need_lease; jq -n '\''{request_id:"leak-other", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"second-host leak control", agent_host:"testbox", execution_host:"other", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-other.json"; setup_step "could not reserve second-host leak control (setup)" env FLEET_BOXES="testbox other" "$FW" execution reserve "$TMP/leak-other.json"; jq -n '\''{request_id:"leak-third", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"third-host leak control", agent_host:"testbox", execution_host:"thirdbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-third.json"; setup_step "could not reserve third-host leak control (setup)" env FLEET_BOXES="testbox other thirdbox" "$FW" execution reserve "$TMP/leak-third.json"'
 PLANT="$plant" awk '{ print } $0 == "section \"load\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
   > "$mir/issue-wave/scripts/test-fleet-worker.sh"
@@ -9586,7 +9648,7 @@ expect "a host whose ps cannot print fields is refused, not watched blind (every
 cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$mir/issue-wave/scripts/"
 [ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$mir/issue-wave/scripts/"
 cp "$HERE/../../scripts/py" "$mir/scripts/py"
-cp -R "$HERE/../../lib" "$mir/lib"
+copy_package "$mir/lib" || ko "could not copy the package into the mirror (setup)"
 plant="echo \$\$ > $(printf '%q' "$wd/shell.pid"); tmux -L \"\$FLEET_TMUX_SOCKET\" new-session -d -s stall 'sleep 3571' && : > $(printf '%q' "$wd/had-socket"); held=\$(sh -c 'trap \"\" TERM; echo \$\$ > \"\$0\"; exec sleep 3571' $(printf '%q' "$wd/stall.pid") &)"
 PLANT="$plant" awk '{ print } $0 == "section \"usage\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
   > "$mir/issue-wave/scripts/test-fleet-worker.sh"
