@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import struct
 import tempfile
 import unittest
 
@@ -9,6 +10,21 @@ from ludics import proc
 from ludics.tests.fake import Answer, FakeTool
 
 BASH = shutil.which("bash") or "/bin/bash"
+
+
+def pe_file(libraries: list[bytes], *, wide: bool = True) -> bytes:
+    """The least of a PE file an import table is read through: one section at 0x1000, stored at
+    0x200, holding the descriptors and then the names they point at."""
+    table, names = b"", b""
+    for library in libraries:
+        table += struct.pack("<IIIII", 0, 0, 0, 0x1000 + 20 * (len(libraries) + 1) + len(names), 0)
+        names += library + b"\0"
+    section = table + bytes(20) + names
+    directories = struct.pack("<I", 16) + bytes(8) + struct.pack("<II", 0x1000 if libraries else 0, len(table)) + bytes(112)
+    optional = struct.pack("<H", 0x20B if wide else 0x10B).ljust(108 if wide else 92, b"\0") + directories
+    coff = struct.pack("<HHIIIHH", 0x8664 if wide else 0x14C, 1, 0, 0, 0, len(optional), 0)
+    header = b".idata\0\0" + struct.pack("<IIII", len(section), 0x1000, len(section), 0x200) + bytes(16)
+    return (b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0" + coff + optional + header).ljust(0x200, b"\0") + section
 
 
 class RunTool(unittest.TestCase):
@@ -74,22 +90,37 @@ class RunTool(unittest.TestCase):
         words = ['test("\\\\.ya?ml$")', "a\\b", "\\\\srv\\x", "end\\"]
         doubled = '"test(\\"\\\\\\\\.ya?ml$\\")" "a\\\\b" "\\\\\\\\srv\\\\x" "end\\\\"'
         plain = '"test(\\"\\\\.ya?ml$\\")" "a\\b" "\\\\srv\\x" "end\\\\"'
-        with tempfile.TemporaryDirectory() as root:
-            msys, native = os.path.join(root, "usr"), os.path.join(root, "gnuwin32")
-            for made in (msys, native):
-                os.mkdir(made)
-            with open(os.path.join(msys, "msys-2.0.dll"), "wb"):
-                pass
-            for program in ("bash", "C:\\Program Files\\Git\\bin\\bash.EXE", "C:/Git/bin/sh.exe", os.path.join(msys, "grep.exe")):
-                with self.subTest(program=program):
-                    # The program's own word is read by Windows, not by the program.
-                    self.assertEqual(proc.windows_command_line([program, *words]), f'"{program}" {doubled}')
-            # A native grep ahead of Git Bash's on PATH keeps the C runtime's rules (local review).
-            program = os.path.join(native, "grep.exe")
-            self.assertEqual(proc.windows_command_line([program, *words]), f'"{program}" {plain}')
+        for program in ("bash", "C:\\Program Files\\Git\\bin\\bash.EXE", "C:/Git/bin/sh.exe"):
+            with self.subTest(program=program):
+                # The program's own word is read by Windows, not by the program.
+                self.assertEqual(proc.windows_command_line([program, *words]), f'"{program}" {doubled}')
         for program in ("gh.exe", "C:\\Git\\mingw64\\bin\\git.exe", "C:\\bash\\codex.exe", "bash.cmd"):
             with self.subTest(program=program):
                 self.assertEqual(proc.windows_command_line([program, *words]), f'"{program}" {plain}')
+
+    def test_the_import_table_says_which_runtime_reads_the_line(self) -> None:
+        # Both layouts of PR #1794's review: where the file lies says nothing.
+        words, doubled, plain = ["a\\\\b"], '"a\\\\\\\\b"', '"a\\\\b"'
+        kernel, runtime = b"KERNEL32.dll", b"msys-2.0.dll"
+        with tempfile.TemporaryDirectory() as root:
+
+            def rendered(name: str, data: bytes) -> str:
+                path = os.path.join(root, name)
+                with open(path, "wb") as f:
+                    f.write(data)
+                line = proc.windows_command_line([path, *words])
+                self.assertTrue(line.startswith(f'"{path}" '))
+                return line[len(f'"{path}" ') :]
+
+            self.assertEqual(rendered("grep.exe", pe_file([kernel, runtime])), doubled, "a copy with no runtime beside it")
+            self.assertEqual(rendered("ssh.exe", pe_file([b"CYGWIN1.dll"], wide=False)), doubled, "PE32, Cygwin's runtime")
+            rendered("msys-2.0.dll", pe_file([kernel]))
+            self.assertEqual(rendered("gh.exe", pe_file([kernel])), plain, "a native program beside the runtime")
+            self.assertEqual(rendered("git.exe", pe_file([kernel]) + runtime), plain, "a mention is no import")
+            self.assertEqual(rendered("static.exe", pe_file([])), plain, "no import table")
+            whole = pe_file([runtime])
+            for size in (0, 2, 0x50, 0x98, 0x210):
+                self.assertEqual(rendered("cut.exe", whole[:size]), plain, f"cut at {size}: it cannot tell, so native")
 
     def test_substitution_drops_trailing_newlines_only(self) -> None:
         self.assertEqual(proc.substitution("\na\n\nb\n\n"), "\na\n\nb")

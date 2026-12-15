@@ -5,26 +5,81 @@
 ``issue-wave/scripts/cache-misses.py``, a shim that runs under any ``python3`` and loads this
 file from its checkout. So this module keeps to the syntax and library of Python 3.9 (the oldest a
 Mac's /usr/bin/python3 is) and imports nothing of the package.
+
+WHICH RULES A PROGRAM READS BY is one question, ``is_msys_program``: is it named ``bash`` or ``sh``
+(Git for Windows' ``bin`` holds native wrappers that hand their line on to the MSYS shell), or does
+its own PE import table name the MSYS or Cygwin runtime? Where the file lies, and what lies beside
+it, is not read. BOUNDARY, not covered: a native launcher of an MSYS program under any other name (a
+package manager's shim), and a runtime reached only through another library or loaded at run time.
+WHEN IT CANNOT TELL -- no such file, not a PE file, a table it cannot follow -- the program is
+native, the reading every program had before ludics#1661: an MSYS program so misread still gets
+every word whole but one holding a doubled backslash, which arrives with a single one.
 """
 
 import ntpath
-import os
+import struct
 from collections.abc import Sequence
 
-MSYS_RUNTIMES = ("msys-2.0.dll", "cygwin1.dll")
+MSYS_SHELLS = ("bash", "bash.exe", "sh", "sh.exe")
+MSYS_RUNTIMES = (b"msys-2.0.dll", b"cygwin1.dll")
+
+
+def imported_libraries(path: str) -> list[bytes]:
+    """The DLL names in a PE file's import table, lower-cased; a file that is not one, or whose
+    table does not parse, raises OSError, ValueError or struct.error. It reads the headers and the
+    table alone, since gh.exe is tens of megabytes."""
+    with open(path, "rb") as handle:
+
+        def at(offset: int, layout: str) -> tuple[int, ...]:
+            handle.seek(offset)
+            return struct.unpack(layout, handle.read(struct.calcsize(layout)))
+
+        handle.seek(0)
+        if handle.read(2) != b"MZ":
+            raise ValueError("no MZ header")
+        (pe,) = at(0x3C, "<I")
+        handle.seek(pe)
+        if handle.read(4) != b"PE\0\0":
+            raise ValueError("no PE header")
+        (sections,) = at(pe + 6, "<H")
+        (optional_size,) = at(pe + 20, "<H")
+        optional = pe + 24
+        (magic,) = at(optional, "<H")
+        if magic not in (0x10B, 0x20B):
+            raise ValueError("neither PE32 nor PE32+")
+        directories = optional + (96 if magic == 0x10B else 112)
+        (count,) = at(directories - 4, "<I")
+        (table,) = at(directories + 8, "<I") if count > 1 else (0,)
+        if not table:
+            return []
+        spans = [at(optional + optional_size + 40 * i + 8, "<IIII") for i in range(sections)]
+
+        def offset_of(rva: int) -> int:
+            for _, start, size, raw in spans:
+                if start <= rva < start + size:
+                    return raw + rva - start
+            raise ValueError("an address in no section")
+
+        names: list[bytes] = []
+        descriptor = offset_of(table)
+        while True:
+            (name,) = at(descriptor + 12, "<I")
+            if not name:
+                return names
+            handle.seek(offset_of(name))
+            names.append(handle.read(256).split(b"\0", 1)[0].lower())
+            descriptor += 20
 
 
 def is_msys_program(program: str) -> bool:
-    """Does Git Bash's runtime read this program's command line? ``bash`` and ``sh`` by their name,
-    since Git for Windows' ``bin`` holds wrappers that hand the line on; any other program when the
-    runtime's library is in its own directory, which tells Git Bash's grep.exe from a native one.
-    Boundary: ``program`` is the path ``windows_lookup`` found; a bare name other than those two is
-    read as native."""
-    name = ntpath.basename(program).lower()
-    if name in ("bash", "bash.exe", "sh", "sh.exe"):
+    """Does Git Bash's runtime read this program's command line? The rule and its boundary are the
+    module's docstring."""
+    if ntpath.basename(program).lower() in MSYS_SHELLS:
         return True
-    beside = os.path.dirname(program)
-    return bool(beside) and any(os.path.isfile(os.path.join(beside, dll)) for dll in MSYS_RUNTIMES)
+    try:
+        return any(name in MSYS_RUNTIMES for name in imported_libraries(program))
+    except (OSError, ValueError, struct.error):
+        return False
 
 
 def windows_command_line(argv: Sequence[str]) -> str:
