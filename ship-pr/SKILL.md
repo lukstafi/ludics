@@ -898,10 +898,9 @@ with `timeout` at most 1800 s, in the short-batch lane too),
 before the merge, and the merge refused when that build fails. The merge still waits only on the head's
 own verdict, so roll-forward stands. `prreview/mergebuild.py`'s
 header states the rest: the file's grammar (THE CONFIG: `command`, `recheck`, `input`, `comments`,
-`timeout`, `trigger`, `plan`, `plan-timeout`, `lease fleet`, `requires-grammar`; any other line refuses with exit 2),
-when it builds
-(by default, when a path both sides changed is a build input; `trigger any-input` and `trigger
-always` widen that), the refresh when the base moves before the call (BASE FRESHNESS), the base-alone
+`timeout`, `trigger`, `plan`, `plan-timeout`, `merge-ref-job`, `merge-ref-rest`, `lease fleet`,
+`requires-grammar`; any other line refuses with exit 2), when it builds (by default, when a path both
+sides changed is a build input), the refresh when the base moves before the call (BASE FRESHNESS), the base-alone
 comparison after a failure, the hosts and clones it needs (a full clone on a POSIX host), its exit
 statuses, and where each attempt's logs are kept (`log_dir` in its receipt). What is yours:
 
@@ -916,24 +915,25 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   needs a fresh override reason citing the new base SHA and failure.
 - **A plan's `unadmitted` refusal** (a build that owes a run it does not make, #1218) is not
   overridable: record or waive what it names, then merge again.
+- **`NOT re-tested`** (#1726): the CI jobs the config's `merge-ref-job` lines name passed on this very
+  merge, so only `merge-ref-rest` is left to run (THE MERGE REF). A green PR alone never skips a build.
 - **An overrun** (exit 4) says whether a re-run will likely repeat it; when it says so, raise
   `timeout` on the default branch instead of re-running (`prreview/buildhistory.py`).
 - **Your own measurement window** (exit 4, "conclude your EXECUTION_RESULT first"): the build
   would wait for a window only your result concludes. Report the result, then merge again.
 - **Running elsewhere:** `pr-review.sh merge -C <clone> owner/name#<n>` names the clone the build
   uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR stays
-  `owner/name#<n>`. The default branch's copy of the config judges every PR, so
-  a PR that adds or changes the file is not judged by its own copy (`mergebuild.py`'s THE CONFIG
-  NOTE says when `merge` prints a `NOTE` about it).
+  `owner/name#<n>`. The default branch's copy of the config judges every PR, never
+  the PR's own (THE CONFIG NOTE).
 - **Trying a config change:** `pr-review.sh merge-build --base <rev> --head <rev> --config <file>`
   (or `--repo owner/name` for the default branch's copy) in a full clone holding both commits runs
   the build step as `merge` would, merging nothing (`prreview/mergedry.py`). A config change's
   negative control is that run on a pair the config must refuse.
 - **Rolling a config out to a fleet:** add a line only once every merging box's skills checkout
   has its reader. A reader older than `trigger always` refuses the config with exit 2 on a merge
-  whose two sides both changed something, but reads no config on one where a side changed
-  nothing, so it lands that merge UNBUILT (#936). A reader that has `trigger always` but not
-  `lease fleet` reads the config on every merge and refuses the unknown line with exit 2. `trigger always` makes the build the repository's merge gate; such a repository
+  whose sides both changed something, but reads no config where a side changed
+  nothing, and lands that merge UNBUILT (#936). A reader with `trigger always`
+  refuses any later line it does not know, with exit 2. `trigger always` makes the build the repository's merge gate; such a repository
   may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
   does not (another platform, a clean-room install). `lease fleet` goes only alongside `trigger
   always`. Before enabling it (it serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), drain any

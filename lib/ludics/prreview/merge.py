@@ -1860,6 +1860,7 @@ class Merge:
         build = merge_build(
             self.session, self.repo, self.num, judged_head, drift, self.config.limits.contents_dir_cap,
             checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=self.slot_wait(),
+            clock=self.clock,
         )
         try:
             if build is not None and build.config.fleet_lease:

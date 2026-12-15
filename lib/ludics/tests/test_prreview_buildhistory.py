@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -134,6 +135,59 @@ class TheRecord(unittest.TestCase):
             self.assertIsNotNone(passed("o/r", "make", key))
             record("o/r", "make", outcome, 7, 100, log_dir=log_dir, candidate=key)
             self.assertIsNone(passed("o/r", "make", key), "a later failure outranks the pass")
+            self.assertIn(f"recorded as {outcome}", buildhistory.unresolved("o/r", "make", key) or "")
+            record("o/r", "make", "unstarted", 1, 100, candidate=key)
+            self.assertIn(f"recorded as {outcome}", buildhistory.unresolved("O/R", "make", key) or "", "one that never ran settles nothing")
+            self.assertIsNone(buildhistory.unresolved("o/r", "make all", key), "no attempt is no failure")
+            record("o/r", "make all", "unstarted", 1, 100, candidate=key)
+            self.assertIsNone(buildhistory.unresolved("o/r", "make all", key), "nor is one that never ran")
+            record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
+            self.assertIsNone(buildhistory.unresolved("o/r", "make", key))
+
+    def test_no_unresolved_attempt_needs_the_whole_history(self) -> None:
+        """NO UNRESOLVED ATTEMPT (#1726): an absent file, or one read to its start, and nothing less."""
+        key = Candidate("h", "b", "m", "t")
+
+        kept = os.path.join(self.dir, "kept")
+        os.mkdir(kept)
+        with open(os.path.join(kept, "build.status"), "w", encoding="utf-8") as handle:
+            handle.write("0\n")
+
+        def doubt() -> str:
+            """Both readers that can spare a build refuse a history that is not known."""
+            why = buildhistory.unresolved("o/r", "make", key) or ""
+            if why:
+                self.assertIsNone(passed("o/r", "make", key), why)
+            return why
+
+        self.assertEqual(doubt(), "", "no directory")
+        os.makedirs(os.path.dirname(self.path))
+        self.assertEqual(doubt(), "", "no file")
+        record("o/r", "make all", "failed", 7, 100, candidate=key)
+        self.assertEqual(doubt(), "", "another command's, read to the start")
+        for line in (b"{cut", b"[]", b"{}", b'{"command": 1}', b'{"command": "\xff"}', b"\0\0"):
+            with self.subTest(line):
+                with open(self.path, "ab") as handle:
+                    handle.write(line + b"\n")
+                self.assertIn("a line of this box's build history could not be read", doubt(), "it could be an attempt's")
+                record("o/r", "make", "passed", 7, 100, log_dir=kept, candidate=key)
+                settle("o/r", "make", 7, kept, key)
+                self.assertEqual(doubt(), "", "a later pass is found on the way")
+                self.assertIsNotNone(passed("o/r", "make", key), "the control: what each doubt below withholds")
+        leaf = os.path.basename(self.path)
+        for names in (["O--r.jsonl", leaf], ["O--R.jsonl", "o--R.jsonl"]):
+            with self.subTest(names), mock.patch.object(os, "listdir", return_value=names):
+                self.assertIn("is in more than one file", doubt())
+        with mock.patch.object(os, "listdir", side_effect=PermissionError(13, "Permission denied")):
+            self.assertIn("Permission denied", doubt())
+        self.assertIsNotNone(passed("o/r", "make", key))
+        os.unlink(self.path)
+        with mock.patch.object(os, "listdir", return_value=["O--R.jsonl"]):
+            self.assertIn("O--R.jsonl in ", doubt(), "only another spelling, on a file system that tells them apart")
+        os.mkdir(self.path)
+        self.assertIn("a regular file", doubt())
+        with mock.patch.dict(os.environ, {budget.ENV_BUDGET_DIR: ""}):
+            self.assertEqual(doubt(), "this box keeps no build history")
 
     def test_a_settlement_confirms_its_own_attempt_only(self) -> None:
         """Two merges of one candidate interleave: each ``settle`` comes after its retention lock."""

@@ -86,6 +86,7 @@ prreview/measurement.py    merge's MEASUREMENT INPUTS: an unconcluded measuremen
 prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
 prreview/commentonly.py    whether a change is to comments only (the merge build's comments lines, #861)
 prreview/mergebuild.py     merge's build of the would-be merge commit (.github/ship-pr-merge-build, #611) and its plan (#1218)
+prreview/mergeref.py       which merge commit the PR's own CI jobs tested, for leaving their part of that build out (#1726)
 prreview/scratchspace.py   whether the merge build's scratch can be written, and what fills its volume or quota (#1751)
 prreview/mergedry.py       merge-build, that build alone as a dry run for two revisions (#751)
 prreview/buildhistory.py   what a repository's merge build has taken on this box, for an overrun's advice (#982), and
@@ -790,7 +791,7 @@ prreview/workflows.py prreview/workflow_yaml.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-merge.sh
 
-prreview/mergebuild.py prreview/commentonly.py prreview/mergedry.py prreview/buildhistory.py
+prreview/mergebuild.py prreview/commentonly.py prreview/mergedry.py prreview/buildhistory.py prreview/mergeref.py
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-watch.sh
     lib/ludics/tests/test_prreview_mergebuild.py
@@ -936,6 +937,12 @@ Agent notes (wave-20261215-ludics, t1723; refs #1723). A merge's own build names
 the JSONL receipt (head, base tree, merge bases, merged tree), and a merge re-armed on the same
 candidate takes that pass instead of a slot. `buildhistory.py`'s header states the key. On launch
 base `90c84256`, the re-armed fixture runs the command twice, and a 504 on a PR that merged exits 3.
+
+Agent notes (wave-20261215-ludics, t1726; refs #1726). The run object does not say which merge commit
+a `pull_request` run tested: its `head_sha` is the PR's head, and a re-run replays the old merge. The
+job's checkout log does, so `mergeref.py` reads it there (its header is the boundary), and
+`mergebuild.py` compares that commit with its own `Candidate`. An equal tree is not enough: on
+lukstafi/ocannl-staging#2644 the trees were equal and the jobs covering the build were `skipped`.
 
 Agent notes (wave-20261125-ludics, t1359; refs #1359). The merge-build comparison keeps exit
 statuses and unfamiliar lines literal. A harness FAIL contributes its invocation and check

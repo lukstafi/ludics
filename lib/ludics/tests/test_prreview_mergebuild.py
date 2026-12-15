@@ -9,13 +9,14 @@ regression would bend first.
 """
 
 from collections import Counter
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 import concurrent.futures
 import contextlib
 import errno
 import fcntl
 import io
 import json
+import re
 import shlex
 from pathlib import Path
 import os
@@ -33,8 +34,9 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
-from ludics.prreview import buildhistory, drift, mergebuild, scratchspace
-from ludics.prreview.core import Json
+from ludics.prreview import budget, buildhistory, drift, mergebuild, mergeref, scratchspace
+from ludics.prreview.clock import FuncClock
+from ludics.prreview.core import GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
 
@@ -200,6 +202,31 @@ class Grammar(unittest.TestCase):
             ("command make\ntrigger always\nrecheck a\nrecheck b\n", "second recheck line"),
             ("trigger always\nrecheck make\n", "needs one `command` line"),
             ("command make\ntrigger always\nrecheck-timeout 5\n", "recheck-timeout 5"),
+        ):
+            with self.subTest(text=text):
+                config, err = parsed(text)
+                self.assertIsNone(config)
+                self.assertIn(named, err)
+
+    def test_the_merge_refs_lines_go_together(self) -> None:
+        """THE MERGE REF (#1726), grammar 2: the jobs, and what they leave to run here."""
+        base = "requires-grammar 2\ncommand make\ntrigger always\n"
+        job = "merge-ref-job ci.yml unit tests, shard 0 of 6 (ubuntu)\n"
+        config, err = parsed(f"{base}{job}merge-ref-job  lint.yaml\tlint \nmerge-ref-rest  make fmt \n")
+        self.assertEqual(config, BuildConfig("make", (), trigger="always", merge_ref_rest="make fmt", merge_ref_jobs=(
+            mergeref.Job("ci.yml", "unit tests, shard 0 of 6 (ubuntu)"), mergeref.Job("lint.yaml", "lint"))), err)
+        config, err = parsed(f"{base}{job}merge-ref-rest nothing\n")
+        self.assertEqual(config and (len(config.merge_ref_jobs), config.merge_ref_rest), (1, None), err)
+        for text, named in (
+            (base + job, "has 1 `merge-ref-job` line(s) and no `merge-ref-rest` line"),
+            (f"{base}merge-ref-rest nothing\n", "has 0 `merge-ref-job` line(s) and a `merge-ref-rest` line"),
+            (f"{base}{job}{job}merge-ref-rest nothing\n", "names one merge-ref-job twice"),
+            (f"{base}{job}merge-ref-rest nothing\nmerge-ref-rest make fmt\n", "a second merge-ref-rest line"),
+            (f"{base}merge-ref-job ci.yml\nmerge-ref-rest nothing\n", "blank line: merge-ref-job ci.yml"),
+            (f"{base}merge-ref-job ci lint\nmerge-ref-rest nothing\n", "blank line: merge-ref-job ci lint"),
+            (f"{base}merge-ref-job .github/workflows/ci.yml lint\nmerge-ref-rest nothing\n", "blank line: merge-ref-job .github"),
+            (f"{base}{job}merge-ref-rest\n", "blank line: merge-ref-rest"),
+            (f"command make\ntrigger always\n{job}merge-ref-rest nothing\n", "open it with `requires-grammar 2`"),
         ):
             with self.subTest(text=text):
                 config, err = parsed(text)
@@ -1240,6 +1267,31 @@ class Build(Repo):
         self.tip = git(self.work, "rev-parse", "HEAD")
         rc, out = self.build(head, command)
         self.assertEqual((rc, self.ran(seen)), (0, 3), out)
+
+    def test_a_pass_beside_a_failure_under_another_spelling_is_built_again(self) -> None:
+        """Before names were in lower case, ``merge owner/repo#7`` could pass and then ``merge
+        Owner/Repo#7`` fail into a file of its own, where the file system tells the two apart."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen = os.path.join(self.dir, "seen")
+        command = f"echo ran >> {shlex.quote(seen)}"
+        rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 1), out)
+        builds = os.path.join(self.dir, "state", "merge-builds")
+        lower, upper = (os.path.join(builds, name) for name in ("owner--repo.jsonl", "Owner--Repo.jsonl"))
+        rows = [json.loads(line) for line in Path(lower).read_text().splitlines()]
+        real: Any = os.listdir
+
+        def listed(path: str) -> list[str]:
+            return [*real(path), "Owner--Repo.jsonl"] if path == builds else real(path)
+
+        if os.path.exists(upper):  # one file here: list the directory as the other kind would
+            with mock.patch.object(os, "listdir", listed):
+                rc, out = self.build(head, command)
+        else:
+            Path(upper).write_text(json.dumps({**rows[0], "outcome": "failed"}) + "\n")
+            rc, out = self.build(head, command)
+        self.assertEqual((rc, self.ran(seen)), (0, 2), out)
+        self.assertNotIn("NOT rebuilt", out)
 
     def test_a_candidate_that_failed_is_built_again(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -2729,6 +2781,462 @@ class Refresh(Repo):
         self.assertEqual(rc2, 0, out2)
         assert after2 is not None
         self.assertEqual(Path(seen).read_text().splitlines(), ["recheck", "full"])
+
+
+class _Actions:
+    """GitHub as THE MERGE REF reads it, each answer already through its ``--jq`` (the shell suite
+    runs the filters themselves). A read in ``refuse`` fails with that stderr."""
+
+    def __init__(self, config: str, head: str, tested: str, commit: str) -> None:
+        self.config = config
+        self.run = ["2026-12-15T10:00:00Z", "50", "1", ".github/workflows/ci.yml", "pull_request", head, "completed", "success"]
+        self.runs = [self.run]
+        self.job: dict[str, object] = {"id": 900, "name": "unit tests, shard 0 of 1", "status": "completed",
+                                       "conclusion": "success", "completed_at": "2026-12-15T11:00:00Z"}
+        self.jobs: dict[str, list[dict[str, object]]] = {"50/attempts/1": [self.job]}
+        self.checkout = ["[command]/usr/bin/git log -1 --format=%H", tested]
+        self.logs: dict[str, list[str]] = {"900": self.checkout}
+        self.commits = {tested: commit}
+        self.refuse: dict[str, str] = {}
+        self.old_gh = False
+        self.reads: list[str] = []
+
+    def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
+        assert name == "gh", name
+        path = next(word for word in args if word.startswith("repos/")).lower().removeprefix("repos/owner/repo/")
+        if path.startswith("contents/"):
+            return proc.Completed(0, self.config, "")
+        if path.endswith("/logs") and self.old_gh and "--allow-escape-sequences" in args:
+            return proc.Completed(1, "", "unknown flag: --allow-escape-sequences\n\nUsage: gh api")
+        self.reads.append(path)
+        for part, error in self.refuse.items():
+            if part in path:
+                return proc.Completed(1, "", error)
+        if path.startswith("actions/runs?"):
+            return proc.Completed(0, "".join("\t".join(row) + "\n" for row in self.runs), "")
+        if m := re.fullmatch(r"actions/runs/([0-9]+/attempts/[0-9]+)/jobs\?per_page=100", path):
+            return proc.Completed(0, "".join(json.dumps(job) + "\n" for job in self.jobs[m.group(1)]), "")
+        if m := re.fullmatch(r"actions/jobs/([0-9]+)/logs", path):
+            lines = ["Runner Image", "\x1b[36;1mmake test\x1b[0m", *self.logs[m.group(1)], "ok"]
+            return proc.Completed(0, "".join(f"2026-12-15T10:01:00.1234567Z {line}\n" for line in lines), "")
+        if m := re.fullmatch(r"git/commits/([0-9a-f]{40})", path):
+            return proc.Completed(0, self.commits[m.group(1)], "")
+        raise AssertionError(path)
+
+
+class MergeRef(Repo):
+    """THE MERGE REF (#1726): named jobs that passed on this very candidate leave only the rest
+    command to run; every near miss runs the whole command."""
+
+    NOW = 1797336000  # 2026-12-15T12:00:00Z
+    JOBS = "merge-ref-job ci.yml unit tests, shard 0 of 1\n"
+    NOT_IN = "the PR's merge ref does not stand in for the build: "
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.makedirs(os.path.join(self.work, ".github", "workflows"))
+        Path(self.work, ".github", "workflows", "ci.yml").write_text("on: pull_request\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", "workflows")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.head, self.base = self.sides("keep", "seam() { :; }")
+        self.seen = os.path.join(self.dir, "seen")
+
+    def merge_of(self, base: str, head: str, tree: str = "") -> tuple[str, str]:
+        """A merge commit as GitHub would have made it, and its projection."""
+        tree = tree or git(self.work, "merge-tree", "--write-tree", base, head)
+        sha = git(self.work, "commit-tree", tree, "-p", base, "-p", head, "-m", "GitHub's merge")
+        return sha, f"{sha}\t{tree}\t{base} {head}"
+
+    def actions(self, case: str, *, jobs: str = JOBS, rest: str = "nothing", more: str = "") -> _Actions:
+        """The fixture in which the PR's run tested this candidate. ``case`` names the command, so
+        that no case takes another's pass."""
+        directives = f"{jobs}merge-ref-rest {rest}\n" if jobs else ""
+        config = (f"requires-grammar 2\ncommand {self.command(case)}\ntrigger always\ntimeout 60\n{directives}{more}")
+        return _Actions(config, self.head, *self.merge_of(self.base, self.head))
+
+    def command(self, case: str) -> str:
+        return f"echo full >> {shlex.quote(self.seen)} # {case}"
+
+    def merge(self, actions: _Actions, *, override: str = "", repo: str = "owner/repo") -> tuple[int, str, mergebuild.BuildVerdict | None]:
+        """``merge_build``, the command's runs left in ``self.ran()``."""
+        refs = self.refs()
+        Path(self.seen).write_text("")
+        os.chdir(self.clone)
+        out, rc, verdict = io.StringIO(), 0, None
+        session = GhSession(load_config({"SHIP_PR_API_ATTEMPTS": "1"}), run=actions, sleep=lambda _: None)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                verdict = mergebuild.merge_build(
+                    session, repo, "7", self.head, drift.Drift(0, "main", self.head, self.tip), 100,
+                    override=override, clock=FuncClock(time=lambda: self.NOW),
+                )
+            except cli.Exit as exc:
+                rc = exc.rc
+                out.write(exc.message + "\n")
+        self.assert_untouched(refs)
+        return rc, out.getvalue(), verdict
+
+    def ran(self) -> list[str]:
+        return Path(self.seen).read_text().split()
+
+    def no_slot(self) -> Any:
+        return mock.patch.object(mergebuild, "_slot_runner", side_effect=AssertionError("a slot was probed"))
+
+    def assert_builds(self, case: str, actions: _Actions, why: str) -> None:
+        rc, out, verdict = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, ["full"]), f"{case}: {out}")
+        self.assertIn(self.NOT_IN, out)
+        self.assertIn(why, out)
+        self.assertNotIn("NOT re-tested", out)
+        assert verdict is not None
+
+    def test_a_green_merge_ref_on_this_candidate_takes_no_slot(self) -> None:
+        actions = self.actions("skip")
+        tested = next(iter(actions.commits))
+        with self.no_slot():
+            rc, out, verdict = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, []), out)
+        tree = git(self.work, "rev-parse", f"{tested}^{{tree}}")
+        self.assertIn(f"NOT re-tested — the PR's merge ref already PASSED this merge (tree {tree}):"
+                      f" https://github.com/owner/repo/actions/runs/50/attempts/1 at {tested[:8]}, 1 job(s);"
+                      " nothing is left to run", out)
+        assert verdict is not None
+        self.assertEqual((verdict.head_sha, verdict.base_sha, verdict.shared_failure, verdict.log_paths),
+                         (self.head, self.tip, None, ()), "the verdict binds the tip as read now")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "state/merge-builds/owner--repo.jsonl")), "no receipt")
+        # A base commit that changed no file is the same candidate, under another merge commit.
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "nothing")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        with self.no_slot():
+            rc, out, verdict = self.merge(actions)
+        self.assertEqual((rc, self.ran(), verdict and verdict.base_sha), (0, [], self.tip), out)
+
+    def test_jobs_of_two_workflows_stand_in_together(self) -> None:
+        actions = self.actions("two", jobs=self.JOBS + "merge-ref-job lint.yaml lint\n")
+        actions.runs.append(["2026-12-15T10:00:01Z", "51", "2", ".github/workflows/lint.yaml", *actions.run[4:]])
+        actions.jobs["51/attempts/2"] = [{**actions.job, "id": 901, "name": "lint"}]
+        actions.logs["901"] = actions.checkout
+        with self.no_slot():
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, []), out)
+        self.assertIn("/runs/50/attempts/1 at ", out)
+        self.assertIn("/runs/51/attempts/2 at ", out)
+        self.assertEqual(out.count("NOT re-tested"), 1)
+        self.assertEqual(len([r for r in actions.reads if r.startswith("git/commits/")]), 1, "one read a commit")
+
+    def test_a_merge_ref_that_tested_another_merge_builds(self) -> None:
+        def older(actions: _Actions) -> None:
+            """A re-run replays the merge commit made before the base moved (#1793)."""
+            sha, commit = self.merge_of(git(self.work, "rev-parse", f"{self.base}~1"), self.head)
+            actions.run[2] = "2"
+            actions.jobs = {"50/attempts/2": [actions.job]}
+            actions.logs["900"], actions.commits = [actions.checkout[0], sha], {**actions.commits, sha: commit}
+
+        def same_tree_on_another_base(actions: _Actions) -> None:
+            tree = git(self.work, "merge-tree", "--write-tree", self.base, self.head)
+            sha, commit = self.merge_of(git(self.work, "rev-parse", f"{self.base}~1"), self.head, tree)
+            actions.logs["900"], actions.commits = [actions.checkout[0], sha], {sha: commit}
+
+        def another_tree(actions: _Actions) -> None:
+            sha, commit = self.merge_of(self.base, self.head, git(self.work, "rev-parse", f"{self.base}^{{tree}}"))
+            actions.logs["900"], actions.commits = [actions.checkout[0], sha], {sha: commit}
+
+        def unknown_base(actions: _Actions) -> None:
+            sha, commit = next(iter(actions.commits.items()))
+            actions.commits = {sha: commit.replace(self.base, "0" * 39 + "1")}
+
+        for change in (older, same_tree_on_another_base, another_tree, unknown_base):
+            with self.subTest(change.__name__):
+                actions = self.actions(change.__name__)
+                change(actions)
+                self.assert_builds(change.__name__, actions, "tested another merge")
+        for name, parents in (("another head", f"{self.base} {self.base}"), ("one parent", self.base),
+                              ("the head first", f"{self.head} {self.base}"),
+                              ("three parents", f"{self.base} {self.head} {self.head}")):
+            with self.subTest(name):
+                actions = self.actions(name)
+                sha, commit = next(iter(actions.commits.items()))
+                actions.commits = {sha: "\t".join([*commit.split("\t")[:2], parents])}
+                self.assert_builds(name, actions, "is not a merge of")
+
+    def test_a_base_that_moved_since_the_run_builds(self) -> None:
+        actions = self.actions("moved")
+        Path(self.work, "other.md").write_text("other\n")
+        git(self.work, "add", "other.md")
+        git(self.work, "commit", "-q", "-m", "other")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        self.assert_builds("moved", actions, "tested another merge")
+
+    def test_a_run_that_is_not_complete_and_successful_builds(self) -> None:
+        green = self.actions("x").run
+        for name, runs, why in (
+            ("none", [], "ci.yml has no pull_request run"),
+            ("running", [[*green[:6], "in_progress", "-"]], "is in_progress/-"),
+            ("failed", [[*green[:7], "failure"]], "is completed/failure"),
+            ("cancelled", [[*green[:7], "cancelled"]], "is completed/cancelled"),
+            ("skipped", [[*green[:7], "skipped"]], "is completed/skipped"),
+            ("a push", [[*green[:4], "push", *green[5:]]], "ci.yml has no pull_request run"),
+            ("another head", [[*green[:5], self.base, *green[6:]]], "ci.yml has no pull_request run"),
+            ("another workflow", [[*green[:3], ".github/workflows/other-ci.yml", *green[4:]]], "ci.yml has no pull_request run"),
+            ("a newer red", [green, ["2026-12-15T10:00:02Z", "52", *green[2:7], "failure"]], "newest run 52 is completed/failure"),
+            ("two readings", [green, [*green[:6], "in_progress", "-"]], "listed twice, differently"),
+            ("no attempt", [[*green[:2], "0", *green[3:]]], "a row of another shape"),
+            ("a short row", [green[:5]], "a row of another shape"),
+            # Unordered, a newer red with no time would sort behind the green.
+            ("no time", [green, ["-", "52", *green[2:7], "failure"]], "a row of another shape"),
+            ("another reading's path", [green, [*green[:3], "-", *green[4:]]], "listed twice, differently"),
+        ):
+            with self.subTest(name):
+                actions = self.actions(name)
+                actions.runs = runs
+                self.assert_builds(name, actions, why)
+
+    def test_a_run_that_does_not_cover_the_tier_builds(self) -> None:
+        job = self.actions("x").job
+        for name, jobs, why in (
+            ("absent", [{**job, "name": "unit tests, shard 0 of 2"}], "has no job(s) named 'unit tests, shard 0 of 1'"),
+            ("twice", [job, job], "has 2 job(s) named"),
+            ("skipped", [{**job, "conclusion": "skipped"}], "is completed/skipped, not completed/success"),
+            ("neutral", [{**job, "conclusion": "neutral"}], "is completed/neutral"),
+            ("failed", [{**job, "conclusion": "failure"}], "is completed/failure"),
+            ("running", [{**job, "status": "in_progress", "conclusion": None}], "is in_progress/None"),
+            ("old", [{**job, "completed_at": "2026-12-14T11:59:59Z"}], "not within the last 24 h"),
+            ("future", [{**job, "completed_at": "2026-12-15T12:00:01Z"}], "not within the last 24 h"),
+            ("no time", [{**job, "completed_at": None}], "not within the last 24 h"),
+            ("no time read", [{**job, "completed_at": "yesterday"}], "not within the last 24 h"),
+            ("no id", [{**job, "id": None}], "has no id"),
+        ):
+            with self.subTest(name):
+                actions = self.actions(name)
+                actions.jobs = {"50/attempts/1": list(jobs)}
+                self.assert_builds(name, actions, why)
+        with self.subTest("one of two jobs"):
+            self.assert_builds("one of two", self.actions("one of two", jobs=self.JOBS + "merge-ref-job ci.yml docs\n"),
+                               "has no job(s) named docs")
+
+    def test_a_log_that_does_not_name_the_commit_builds(self) -> None:
+        command, sha = self.actions("x").checkout
+        for name, lines, why in (
+            ("no checkout", [], "names no checked-out commit(s), not one"),
+            ("two checkouts", [command, sha, command, sha], "names 2 checked-out commit(s), not one"),
+            ("a failed one first", [command, "fatal: bad object", command, sha], "names 2 checked-out commit(s)"),
+            ("no sha", [command, "fatal: bad object"], "in a form not read here"),
+            ("a short sha", [command, sha[:12]], "in a form not read here"),
+            ("Windows", ['[command]"C:\\Program Files\\Git\\bin\\git.exe" log -1 --format=%H', sha], "in a form not read here"),
+            ("quoted", ["[command]/usr/bin/git log -1 --format='%H'", f"'{sha}'"], "in a form not read here"),
+        ):
+            with self.subTest(name):
+                actions = self.actions(name)
+                actions.logs["900"] = lines
+                self.assert_builds(name, actions, why)
+
+    def test_a_read_that_does_not_answer_builds(self) -> None:
+        for part, what in (("actions/runs?", "the head's pull_request runs could not be read"),
+                           ("/jobs?", "the jobs of run 50 could not be read"), ("/logs", "the log of job 900"),
+                           ("git/commits/", "the tested commit")):
+            for error in ("gh: Not Found (HTTP 404)", "gh: Bad Gateway (HTTP 502)"):
+                with self.subTest(part=part, error=error):
+                    case = f"{part} {error[-4:-1]}".replace("?", "")
+                    actions = self.actions(case)
+                    actions.refuse = {part: error}
+                    self.assert_builds(case, actions, f"{what}")
+
+    def test_an_older_gh_reads_the_log_without_the_flag(self) -> None:
+        actions = self.actions("old gh")
+        actions.old_gh = True
+        with self.no_slot():
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, []), out)
+
+    def test_a_config_without_the_lines_reads_nothing_and_builds(self) -> None:
+        actions = self.actions("no tier", jobs="")
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran(), actions.reads), (0, ["full"], []), out)
+        self.assertNotIn("merge ref", out)
+
+    def test_a_merge_that_changes_the_workflows_builds_without_a_read(self) -> None:
+        git(self.work, "checkout", "-q", "--detach", self.head)
+        for name, change in (("edited", "echo '# no tests' >> .github/workflows/ci.yml"), ("gone", "git rm -rq .github")):
+            with self.subTest(name):
+                subprocess.run(["sh", "-c", change], cwd=self.work, check=True)
+                git(self.work, "commit", "-q", "-a", "-m", name)
+                git(self.work, "push", "-q", "-f", self.remote, "HEAD:refs/pull/7/head")
+                self.head = git(self.work, "rev-parse", "HEAD")
+                actions = self.actions(name)
+                self.assert_builds(name, actions, "the merge changes .github")
+                self.assertEqual(actions.reads, [])
+
+    def test_a_base_with_no_workflows_builds(self) -> None:
+        # Absent on both sides is equal too, and vouches for nothing.
+        git(self.work, "checkout", "-q", "--detach", f"{self.base}~1")
+        git(self.work, "rm", "-rq", ".github")
+        git(self.work, "commit", "-q", "-m", "no workflows")
+        self.base = self.tip = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "push", "-q", "-f", self.remote, "HEAD:refs/heads/main")
+        self.write([*API, "keep"])
+        git(self.work, "commit", "-q", "-a", "-m", "pr")
+        git(self.work, "push", "-q", "-f", self.remote, "HEAD:refs/pull/7/head")
+        self.head = git(self.work, "rev-parse", "HEAD")
+        self.assert_builds("no workflows", self.actions("no workflows"), "the merge changes .github")
+
+    def test_the_plan_decides_before_the_merge_ref(self) -> None:
+        actions = self.actions("unadmitted", more="plan echo 'ship-pr-merge-plan: unadmitted runtest'\n")
+        for override in ("", "a red we know"):
+            with self.subTest(override=override), self.no_slot():
+                rc, out, _ = self.merge(actions, override=override)
+                self.assertEqual((rc, self.ran(), actions.reads), (1, [], []), out)
+                self.assertIn("owes runtest", out)
+        # No verdict leaves admission to the command, which then has to run.
+        actions = self.actions("no verdict", more="plan exit 1\n")
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran(), actions.reads), (0, ["full"], []), out)
+        self.assertNotIn("NOT re-tested", out)
+        for line in ("nothing-owed", "admitted runtest"):
+            with self.subTest(line), self.no_slot():
+                rc, out, _ = self.merge(self.actions(line, more=f"plan echo 'ship-pr-merge-plan: {line}'\n"))
+                self.assertEqual((rc, self.ran()), (0, []), out)
+                self.assertIn("NOT re-tested", out)
+
+    def test_the_rest_command_runs_alone_and_decides(self) -> None:
+        rest = f"echo rest >> {shlex.quote(self.seen)}"
+        actions = self.actions("rest", rest=rest)
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, ["rest"]), out)
+        self.assertIn(f"left to run: {rest}", out)
+        self.assertIn(f"PASSED in 0s ({rest})", out)
+        # Its pass stands for it alone, and only beside the jobs' evidence.
+        with self.no_slot():
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, []), out)
+        self.assertIn("NOT rebuilt", out)
+        actions.run[7] = "failure"
+        self.assert_builds("rest after a red", actions, "is completed/failure")
+        # The command's own pass goes first: nothing is read.
+        reads = len(actions.reads)
+        with self.no_slot():
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran(), len(actions.reads)), (0, [], reads), out)
+        rc, out, _ = self.merge(self.actions("red rest", rest='test "$(git show -s --format=%s)" = main'))
+        self.assertEqual((rc, self.ran()), (1, []), out)
+        self.assertIn("FAILED (exit 1)", out)
+
+    def test_a_failure_on_this_box_is_not_gone_over(self) -> None:
+        """A read that failed once let the command run and fail; the next merge must not take the
+        older CI green over that red (local review of #1726)."""
+        red = os.path.join(self.dir, "red")
+        Path(red).touch()
+        actions = self.actions("red here")
+        actions.config = actions.config.replace(" # red here", f"; test ! -e {shlex.quote(red)}")
+        actions.refuse = {"/logs": "gh: Bad Gateway (HTTP 502)"}
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (1, ["full", "full"]), out)  # the merge's, then the base alone
+        actions.refuse = {}
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (1, ["full", "full"]), out)
+        self.assertIn(f"{self.NOT_IN}this box's latest build of this very merge is recorded as failed", out)
+        os.unlink(red)
+        rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, ["full"]), out)
+
+    def failed_here(self, case: str, repo: str = "owner/repo") -> _Actions:
+        """A build this box recorded as failed, with the PR's green readable again and the command
+        passing from now on."""
+        red = os.path.join(self.dir, "red")
+        Path(red).touch()
+        actions = self.actions(case)
+        actions.config = actions.config.replace(f" # {case}", f"; test ! -e {shlex.quote(red)} # {case}")
+        actions.refuse = {"/logs": "gh: Bad Gateway (HTTP 502)"}
+        rc, out, _ = self.merge(actions, repo=repo)
+        self.assertEqual((rc, self.ran()), (1, ["full", "full"]), out)
+        actions.refuse = {}
+        os.unlink(red)
+        return actions
+
+    def test_a_failure_past_the_tail_of_the_history_still_builds(self) -> None:
+        actions = self.failed_here("truncated")
+        receipts = os.path.join(self.dir, "state", "merge-builds", "owner--repo.jsonl")
+        while os.path.getsize(receipts) < 2 * buildhistory.READ_BYTES:
+            buildhistory.record("owner/repo", "another command", "passed", 7, 60, log_dir="/x" * 1000)
+        self.assert_builds("truncated", actions, "this box's latest build of this very merge is recorded as failed")
+
+    def test_a_history_that_could_not_be_read_builds(self) -> None:
+        receipts = os.path.join(self.dir, "state", "merge-builds", "owner--repo.jsonl")
+        actions = self.failed_here("unread")
+        real: Any = open
+
+        def unreadable(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if path == receipts and args[:1] == ("rb",):
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(buildhistory, "open", unreadable, create=True):
+            self.assert_builds("unread", actions, f"this box's build history could not be read ({receipts}: Permission denied)")
+        # Nor does a box that keeps none know of no failure.
+        with mock.patch.dict(os.environ, {"SHIP_PR_STATE_DIR": "", budget.ENV_BUDGET_DIR: ""}):
+            self.assert_builds("no state", self.actions("no state"), "this box keeps no build history")
+
+    def test_a_failure_under_another_spelling_of_the_repository_builds(self) -> None:
+        actions = self.failed_here("spelled", "Owner/Repo")
+        self.assertEqual([n for n in os.listdir(os.path.join(self.dir, "state", "merge-builds")) if n.endswith(".jsonl")],
+                         ["owner--repo.jsonl"], "one name, whatever file system")
+        self.assert_builds("spelled", actions, "this box's latest build of this very merge is recorded as failed")
+
+    def test_the_same_trees_from_another_merge_base_build(self) -> None:
+        """The base takes an empty commit of the PR's: both trees stay, the PR's side of a diff moves."""
+        git(self.work, "checkout", "-q", "--detach", f"{self.base}~1")
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "shared")
+        shared = git(self.work, "rev-parse", "HEAD")
+        self.write([*API, "keep"])
+        git(self.work, "commit", "-q", "-a", "-m", "pr")
+        self.head = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "push", "-q", "-f", self.remote, "HEAD:refs/pull/7/head")
+        actions = self.actions("merge base")
+        git(self.work, "checkout", "-q", "--detach", self.base)
+        git(self.work, "merge", "-q", "--no-ff", "-m", "takes it", shared)
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        self.tip = git(self.work, "rev-parse", "HEAD")
+        trees = [git(self.work, "rev-parse", f"{rev}^{{tree}}") for rev in (self.base, self.tip)]
+        merged = [git(self.work, "merge-tree", "--write-tree", rev, self.head) for rev in (self.base, self.tip)]
+        self.assertEqual((trees[0], merged[0]), (trees[1], merged[1]), "the fixture: equal trees")
+        self.assert_builds("merge base", actions, "tested another merge")
+
+    def test_a_dry_run_runs_the_command(self) -> None:
+        """It names no PR, so there is no merge ref to read, and it says nothing of one."""
+        Path(self.seen).write_text("")
+        config = BuildConfig(self.command("dry"), (), 60, "always", merge_ref_jobs=(mergeref.Job("ci.yml", "unit"),))
+        with (contextlib.redirect_stdout(io.StringIO()) as out,
+              mock.patch.object(mergeref, "tested", side_effect=AssertionError("CI was read"))):
+            mergebuild.dry_build("owner/repo", self.head, "main", self.tip, config, "test", self.work)
+        self.assertEqual(self.ran(), ["full"], out.getvalue())
+        self.assertNotIn("merge ref", out.getvalue())
+
+    def test_an_attempt_that_never_started_is_no_failure(self) -> None:
+        actions = self.actions("unstarted")
+        actions.refuse = {"/logs": "gh: Bad Gateway (HTTP 502)"}
+        refusing = Path(self.dir, "refusing.sh")
+        refusing.write_text("exit 1\n")
+        with mock.patch.object(mergebuild, "_slot_runner", return_value=str(refusing)):
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (3, []), out)
+        actions.refuse = {}
+        with self.no_slot():
+            rc, out, _ = self.merge(actions)
+        self.assertEqual((rc, self.ran()), (0, []), out)
+
+    def test_a_refresh_takes_no_merge_ref_and_an_overridden_rest_failure_runs_the_command(self) -> None:
+        actions = self.actions("shared", rest="echo bad format; exit 1", more="recheck echo recheck; exit 9\n")
+        rc, out, verdict = self.merge(actions, override="the base shares it")
+        self.assertEqual((rc, self.ran()), (0, []), out)
+        assert verdict is not None
+        self.assertIsNotNone(verdict.shared_failure, "the base alone failed the rest command the same way")
+        reads = len(actions.reads)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            refreshed = mergebuild.refresh_build("owner/repo", "7", verdict, self.tip, checkout=None, ceiling=None,
+                                                 prior_override_base=self.tip)
+        self.assertEqual((self.ran(), refreshed.shared_failure, len(actions.reads)), (["full"], None, reads), said.getvalue())
 
 
 class CommentsOnly(Repo):

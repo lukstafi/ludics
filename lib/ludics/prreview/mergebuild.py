@@ -35,6 +35,10 @@ naming it:
     plan <shell command>       at most one: THE PLAN (#1218), run before the slot is taken
     plan-timeout <seconds>     at most one, 1 to 86400 (default 300): the plan's bound; refused
                                without a `plan` line
+    merge-ref-job <file> <job> any number (grammar 2): THE MERGE REF (#1726), a job of the workflow
+                               file .github/workflows/<file>, by its exact name, spaces and all
+    merge-ref-rest <command>   exactly one with any `merge-ref-job` line, and none without: what
+                               those jobs leave for the box to run, or the word `nothing`
     requires-grammar <N>       at most one, the first line that is not blank or a comment: THE
                                GRAMMAR FLOOR (grammar.py, #936). A floor above this checkout's
                                version refuses with exit 2 before any other line is read, naming
@@ -168,6 +172,33 @@ buildhistory.py's header states the candidate's key (the head, the base's TREE, 
 merged tree) and what makes a pass stand. Only a merge's first build takes one: a refresh (BASE
 FRESHNESS) always builds, and a dry run neither takes nor leaves one. A configured plan that gave NO
 VERDICT leaves admission to the command (THE PLAN), so the build runs.
+
+THE MERGE REF (#1726). A PR's CI often tested this very merge already. ``merge-ref-job`` lines name
+jobs that together run everything ``command`` runs except what ``merge-ref-rest`` runs, or everything
+(``nothing``). When each of them passed on this build's own candidate, the box runs the rest command
+instead of ``command``, in the slot and under every rule ``command`` has, or, with ``nothing``, builds
+nothing and takes no slot; one ``NOT re-tested`` line names the runs. Without these lines nothing is
+read and nothing is skipped. It is an allowlist, all of which must hold, else ``command`` runs, the
+reason said in one line:
+
+* a merge's first build, never a refresh or a dry run, after a plan (when configured) that gave a
+  verdict: ``unadmitted`` has refused by then, and NO VERDICT leaves admission to ``command``;
+* no pass of this box stands already (THE PASSED CANDIDATE), which is read first, and the box's whole
+  history was read and holds no unresolved attempt of ``command`` on this candidate (buildhistory.py,
+  NO UNRESOLVED ATTEMPT): a CI green never goes over a red the merge already refused on here, nor over
+  a history that could hold one (another box's is not read);
+* the base tip and the merged tree hold the same ``.github`` directory, so the PR does not change the
+  workflows or actions that vouch for it;
+* mergeref.py's BOUNDARY, which names the commit each job tested;
+* that commit's first parent and tree, with the gated head, make this build's own candidate
+  (buildhistory.py's key: an equal tree reached from another base tree or merge base is another one).
+
+The project vouches that its jobs run what ``command`` runs, on an OS it accepts, for every base
+branch its PRs have: this reader compares no commands. What only ``command`` checks, an owed run's
+record included, belongs in ``plan`` or in ``merge-ref-rest``. A cheap tier can run in ``plan``, before
+its verdict line, and cost no slot: a failure there exits nonzero, which is NO VERDICT, so ``command``
+runs. A green gate, ``--override`` and ``--allow-no-verdict`` are no evidence here. No receipt is
+written for the jobs; a pass of the rest command stands for that command only.
 
 THE SLOT WAIT (#1724). The slot's ``--wait``, how long the build waits for a free slot, is
 ``SLOT_WAIT`` (30 min) without ``--wait``, and under ``--wait`` what is left of its ceiling when the
@@ -491,7 +522,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
@@ -500,9 +531,9 @@ from typing import Literal, NoReturn, assert_never
 from uuid import uuid4
 
 from ludics import cli, fs, grammar, proc
-from ludics.prreview import buildhistory, commentonly, scratchspace
+from ludics.prreview import buildhistory, commentonly, mergeref, scratchspace
 from ludics.prreview.branchtip import FULL_SHA
-from ludics.prreview.clock import Clock
+from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, fail, warn
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.knobs import SLOT_WAIT_MAX
@@ -543,6 +574,8 @@ HEAD_SHA_VAR = "SHIP_PR_MERGE_HEAD_SHA"  # and its second
 _LINE = re.compile(r"([a-z]+(?:-[a-z]+)*)(?:[ \t]+(.*))?")
 _FLOOR = re.compile(r"[1-9][0-9]{0,%d}" % (grammar.MAX_DIGITS - 1))  # THE GRAMMAR FLOOR's N
 _SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+_MERGE_REF_JOB = re.compile(r"([A-Za-z0-9_.-]+\.ya?ml)[ \t]+(\S.*)")  # THE MERGE REF's job
+NOTHING = "nothing"  # merge-ref-rest's word for no command
 # Run by `sh -c`: a marker that the command is starting (its mtime is where the build's own time
 # starts, a slot's and a window's waits left behind), the command, its output to the log, and its
 # status to a file. Only a deadline may surface as outer exit 124 (THE BUILD DEADLINE).
@@ -563,6 +596,7 @@ _BUILD_OF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*")
 
 
 type Trigger = Literal["same-input", "any-input", "always"]
+type MergeRef = Callable[[], tuple[mergeref.Tested, ...] | str]  # mergeref.tested's answer, read when called
 
 
 @dataclass(frozen=True)
@@ -576,6 +610,8 @@ class BuildConfig:
     plan_timeout: int = PLAN_TIMEOUT
     recheck: str | None = None
     fleet_lease: bool = False
+    merge_ref_jobs: tuple[mergeref.Job, ...] = ()  # THE MERGE REF; none: nothing is read
+    merge_ref_rest: str | None = None  # None beside jobs: they leave nothing
 
 
 @dataclass(frozen=True)
@@ -616,6 +652,8 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
     plan_timeout: int | None = None
     recheck: str | None = None
     fleet_lease = False
+    merge_ref_jobs: list[mergeref.Job] = []
+    merge_ref_rest: str | None = None
     need: int | None = None
     first = True
     for n, raw in enumerate(text.split("\n"), 1):
@@ -661,6 +699,17 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
                 warn(f"{where} names a second `lease fleet` line")
                 return None
             fleet_lease = True
+        elif key == "merge-ref-job" and (named := _MERGE_REF_JOB.fullmatch(value)):
+            job = mergeref.Job(named.group(1), named.group(2))
+            if job in merge_ref_jobs:
+                warn(f"{where} names one merge-ref-job twice: {line}")
+                return None
+            merge_ref_jobs.append(job)
+        elif key == "merge-ref-rest" and value:
+            if merge_ref_rest is not None:
+                warn(f"{where} names a second merge-ref-rest line: {line}")
+                return None
+            merge_ref_rest = value
         elif key == "input" and value:
             inputs.append(value)
         elif key == "comments" and value:
@@ -700,7 +749,8 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
             warn(
                 f"{where} holds a line that is none of `command <shell command>`, `recheck <shell command>`, `input <glob>`,",
                 f"`comments <glob>`, `timeout <seconds>`, `trigger same-input|any-input|always`, `plan <shell command>`,",
-                f"`plan-timeout <seconds>`, `lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
+                f"`plan-timeout <seconds>`, `merge-ref-job <workflow file> <job name>`, `merge-ref-rest <shell command>|nothing`,",
+                f"`lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
                 f"grammar {grammar.VERSION}), a # comment or a blank line: {line}",
             )
             return None
@@ -719,12 +769,19 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
     if plan_timeout is not None and plan is None:
         warn(f"{where} has a `plan-timeout` line and no `plan` line: there is no plan for it to bound.")
         return None
+    if bool(merge_ref_jobs) != (merge_ref_rest is not None):
+        warn(
+            f"{where} has {len(merge_ref_jobs)} `merge-ref-job` line(s) and {'no' if merge_ref_rest is None else 'a'}",
+            "`merge-ref-rest` line: the jobs and what they leave to run here (a command, or `nothing`) go together.",
+        )
+        return None
     if fleet_lease and trigger != "always":
         warn(f"{where}'s `lease fleet` requires `trigger always` so every merge participates")
         return None
     return BuildConfig(
         command, tuple(inputs), DEFAULT_TIMEOUT if timeout is None else timeout, trigger or "same-input", tuple(comments),
         plan, PLAN_TIMEOUT if plan_timeout is None else plan_timeout, recheck, fleet_lease,
+        tuple(merge_ref_jobs), None if merge_ref_rest == NOTHING else merge_ref_rest,
     )
 
 
@@ -1284,12 +1341,13 @@ def retained_build_logs(paths: tuple[str, ...]) -> str:
 def merge_build(
     session: GhSession, repo: str, pr: str, gated: str, drift: Drift, cap: int, *,
     checkout: str | None = None, ceiling: Ceiling | None = None, override: str = "",
-    slot_wait: SlotOverride | None = None,
+    slot_wait: SlotOverride | None = None, clock: Clock | None = None,
 ) -> BuildVerdict | None:
     """Build the would-be merge commit when the config and the drift read ask for it (the module
     docstring); return to merge, or end the command with its refusal. ``checkout`` is ``merge
     -C``'s clone (None: the working directory); ``override`` is ``--override``'s reason;
-    ``slot_wait`` THE SLOT WAIT's override. A skipped build returns None."""
+    ``slot_wait`` THE SLOT WAIT's override; ``clock`` dates THE MERGE REF's jobs (None: the
+    environment's). A skipped build returns None."""
     touched = config_touched(drift)
 
     def note(state: str) -> None:
@@ -1329,9 +1387,15 @@ def merge_build(
             f"NOT merging {repo}#{pr}: {why}, and no full commit SHA could be read for the tip of {shlex.quote(drift.base_ref)},",
             "so the merge commit cannot be built. Retry.",
         )
+
+    def merge_ref() -> tuple[mergeref.Tested, ...] | str:
+        now = (clock or clock_from_env(os.environ)).now()
+        return mergeref.tested(session, repo, gated, config.merge_ref_jobs, now)
+
     return _build(
         repo, pr, gated, drift.base_ref, drift.base_sha, config, why, checkout=checkout, ceiling=ceiling, override=override,
         candidates=comment_candidates(drift, config), slot_wait=slot_wait,
+        merge_ref=merge_ref if config.merge_ref_jobs else None,
     )
 
 
@@ -1412,11 +1476,13 @@ def _build(
     refresh: bool = False,
     prior_shared_failure: bool = False,
     slot_wait: SlotOverride | None = None,
+    merge_ref: MergeRef | None = None,
 ) -> BuildVerdict | None:
     """The build under the INTERRUPTS boundary (module docstring). ``dry``: THE DRY RUN's, in the
     clone ``checkout`` names as it is, with nothing fetched. Returns None when COMMENTS ONLY
     skips the build or when ``plan_only`` stops before the slot probe (mergedry.py's PLAN ONLY).
-    ``candidates``: what COMMENTS ONLY reads again before the slot is taken."""
+    ``candidates``: what COMMENTS ONLY reads again before the slot is taken. ``merge_ref``: THE
+    MERGE REF's read, made only where its evidence could be used."""
     if dry:
         what = f"{gated[:8]} into {base_ref}"
         stop = "plan not read" if plan_only else "NOT built"
@@ -1433,6 +1499,7 @@ def _build(
         return _build_in_scratch(
             subject, repo, gated, base_ref, tip, config, why, checkout or os.getcwd(), ceiling, override, candidates,
             plan_only=plan_only, previous_logs=previous_logs, refresh=refresh, prior_shared_failure=prior_shared_failure,
+            merge_ref=merge_ref,
         )
 
 
@@ -1440,6 +1507,7 @@ def _build_in_scratch(
     subject: _Subject, repo: str, gated: str, base_ref: str, tip: str, config: BuildConfig, why: str,
     where: str, ceiling: Ceiling | None, override: str, candidates: Candidates | None, *, plan_only: bool,
     previous_logs: tuple[str, ...], refresh: bool = False, prior_shared_failure: bool = False,
+    merge_ref: MergeRef | None = None,
 ) -> BuildVerdict | None:
     stop, pr = subject.stop, subject.pr
     # pr-review's own temporary family, keyed by the owning pid, so a SIGKILLed merge's leftover
@@ -1561,14 +1629,20 @@ def _build_in_scratch(
         # A plan with no verdict left admission to the command, which then has to run.
         unplanned = config.plan is not None and plan_result is None
         if candidate is not None and not refresh and not unplanned:
-            earlier = buildhistory.passed(repo, run_config.command, candidate)
-            if earlier is not None:
-                log = os.path.join(earlier.log_dir, "build.log")
-                cli.say(
-                    f"merge build {subject.label}: NOT rebuilt — this head merged with this base tree already PASSED on this"
-                    f" box at {earlier.at}, in {earlier.seconds}s ({run_config.command}); its log: {shlex.quote(log)}"
-                )
+            log = _passed_log(subject, config.command, candidate)
+            if log is not None:
                 return BuildVerdict(gated, base_ref, tip, config, log_paths=(log,))
+            if merge_ref is not None:
+                doubt = _merge_ref(subject, merge_ref, config, quiet, tree, tip, gated, written, candidate)
+                if doubt is not None:
+                    cli.say(f"merge build {subject.label}: the PR's merge ref does not stand in for the build: {doubt}; building")
+                elif config.merge_ref_rest is None:
+                    return BuildVerdict(gated, base_ref, tip, config)
+                else:
+                    run_config = replace(config, command=config.merge_ref_rest)
+                    log = _passed_log(subject, run_config.command, candidate)
+                    if log is not None:
+                        return BuildVerdict(gated, base_ref, tip, config, log_paths=(log,))
         runner = _slot_runner()
         ran = _run(
             subject, run_config, runner, ceiling, tree, scratch, "build", tip, gated,
@@ -1614,6 +1688,49 @@ def _candidate(quiet: list[str], tree: str, tip: str, gated: str, written: str) 
     if base.rc != 0 or not _SHA.fullmatch(base_tree) or bases.rc != 0 or not found:
         return None
     return buildhistory.Candidate(gated, base_tree, " ".join(found), written)
+
+
+def _passed_log(subject: _Subject, command: str, candidate: buildhistory.Candidate) -> str | None:
+    """The log of ``command``'s pass that stands for this build (THE PASSED CANDIDATE), having said so."""
+    earlier = buildhistory.passed(subject.repo, command, candidate)
+    if earlier is None:
+        return None
+    log = os.path.join(earlier.log_dir, "build.log")
+    cli.say(
+        f"merge build {subject.label}: NOT rebuilt — this head merged with this base tree already PASSED on this"
+        f" box at {earlier.at}, in {earlier.seconds}s ({command}); its log: {shlex.quote(log)}"
+    )
+    return log
+
+
+def _merge_ref(
+    subject: _Subject, read: MergeRef, config: BuildConfig, quiet: list[str], tree: str, tip: str, gated: str,
+    written: str, candidate: buildhistory.Candidate,
+) -> str | None:
+    """THE MERGE REF: None, having said which runs tested ``candidate`` and what is left to run, or
+    why they do not stand in. What this box knows goes first, before any read of GitHub."""
+    unresolved = buildhistory.unresolved(subject.repo, config.command, candidate)
+    if unresolved is not None:
+        return unresolved
+    sides = [_git([*quiet, "ls-tree", "-d", rev, ".github"], tree) for rev in (tip, written)]
+    if any(side.rc != 0 or not side.stdout for side in sides) or sides[0].stdout != sides[1].stdout:
+        return "the merge changes .github, whose workflows would vouch for it (or it could not be compared)"
+    found = read()
+    if isinstance(found, str):
+        return found
+    for one in found:
+        if _candidate(quiet, tree, one.base, gated, one.tree) != candidate:
+            return (
+                f"{shlex.quote(one.job.name)} tested another merge: {one.sha[:8]} (tree {one.tree[:8]}, base {one.base[:8]}),"
+                f" where this one has tree {written[:8]} on {tip[:8]}"
+            )
+    runs = dict.fromkeys(f"{one.url} at {one.sha[:8]}" for one in found)
+    left = "nothing is left to run" if config.merge_ref_rest is None else f"left to run: {config.merge_ref_rest}"
+    cli.say(
+        f"merge build {subject.label}: NOT re-tested — the PR's merge ref already PASSED this merge (tree {written}):"
+        f" {', '.join(runs)}, {len(found)} job(s); {left}"
+    )
+    return None
 
 
 def _remove_held(path: str) -> None:

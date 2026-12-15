@@ -119,6 +119,7 @@ COMPARE_FORWARD=""                     # nonempty = the compare from the tip to 
 COMPARE_REVERSE=""                     # nonempty = the compare from the head to the tip (the base's)
 MERGE_BUILD_CONFIG=""                  # nonempty = the config's contents; empty = no file (a 404)
 MERGE_BUILD_CONFIG_FAIL=""             # nonempty = the config read answers with a 503
+MERGE_REF_COMMIT=""                    # nonempty = the merge commit the PR's run tested, as git/commits serves it
 MERGE_CWD=""                           # nonempty = the directory merge runs in
 MERGEABLE=true                         # what the mergeable read answers; FAIL = it does not answer
 # A --wait's conflict preflight (ludics-lite#729): "<mergeable> TAB <mergeable_state>" as the read
@@ -744,6 +745,16 @@ gh() {
       printf '%s\n' "${BRANCH_TIP:-$(fixture_head "$CURRENT_HEAD")}"
     fi
     ;;
+  # What a PR's run tested (#1726): its job's log, colour and all, and the merge commit it names.
+  "api repos/$REPO/actions/jobs/900/logs")
+    printf '%s\n' $'2026-09-01T00:01:00.1234567Z \e[36;1msh ./api.sh\e[0m' \
+      '2026-09-01T00:01:01.1234567Z [command]/usr/bin/git log -1 --format=%H' \
+      "2026-09-01T00:01:01.1234568Z $(jq -r .sha <<<"$MERGE_REF_COMMIT")" '2026-09-01T00:01:02.1234567Z ok'
+    ;;
+  "api repos/$REPO/git/commits/"*)
+    gh_fixture_parse "$@"
+    gh_fixture_answer "$MERGE_REF_COMMIT"
+    ;;
   # The workflow count a run-less head past the grace is read against (ludics#1658). The fixture's
   # heads are not SHAs, so the paths-ignore recognition refuses before any read of its own.
   "api repos/$REPO/actions/workflows?per_page=100")
@@ -903,6 +914,7 @@ reset() {
   BUILD_TARGET_LATER=""
   BUILD_HEAD_TARGET_NULL=""
   BUILD_MOVE_ON_CALL=""
+  MERGE_REF_COMMIT=""
   COMPARE_FORWARD=""
   COMPARE_REVERSE=""
   MERGE_BUILD_CONFIG=""
@@ -4207,7 +4219,8 @@ build_compare() { # <work> <from> <to> <behind> <ahead>
 # $MERGE_BUILD_RED reports) on that line, the PR calling keep(): a failure the base alone shares
 # (#860); base-red-clash = the same base, the PR calling hook as in clash: that red plus the
 # merge's own; ml-comment = both sides edit lib.ml in disjoint hunks, the PR its code and the base a
-# comment alone (#861); ml-code = the same, the base editing code. Sets BUILD_CLONE,
+# comment alone (#861); ml-code = the same, the base editing code; merge-ref = compatible, both sides
+# holding a workflow (#1726). Sets BUILD_CLONE,
 # BUILD_HEAD and BUILD_TIP, and points the fixture's gated head, tip, compares and series at them.
 build_fixture() { # <kind>
   local root="$TEST_ROOT/build-$1" work remote base
@@ -4223,6 +4236,10 @@ build_fixture() { # <kind>
   printf '%s\n' 'Notes' 'a' 'b' 'c' 'd' 'e' 'f' 'g' >"$work/notes.md"
   case "$1" in
   ml-*) printf '%s\n' '(* The library. *)' 'let a = 1' '' '' '' '' '' 'let b = 2 (* two *)' >"$work/lib.ml" ;;
+  merge-ref)
+    mkdir -p "$work/.github/workflows"
+    printf '%s\n' 'on: pull_request' >"$work/.github/workflows/ci.yml"
+    ;;
   compile-clash)
     printf '%s\n' '#include "api.h"' 'int setting(void) { return 0; }' >"$work/api.c"
     printf '%s\n' '/* Public declarations. */' >"$work/api.h"
@@ -4246,7 +4263,7 @@ build_fixture() { # <kind>
     printf '%s\n' "$MERGE_BUILD_SH" >"$work/.github/ship-pr-merge-build"
     build_git "$work" add .github
     ;;
-  compatible | base-red) printf 'keep\n' >>"$work/api.sh" ;;
+  compatible | merge-ref | base-red) printf 'keep\n' >>"$work/api.sh" ;;
   base-red-clash) printf 'hook\n' >>"$work/api.sh" ;;
   notes) printf 'pr\n' >>"$work/notes.md" ;;
   ml-*) printf '%s\n' '(* The library. *)' 'let a = 1' '' '' '' '' '' 'let b = 3 (* two *)' >"$work/lib.ml" ;;
@@ -4475,6 +4492,71 @@ test_a_build_whose_base_moves_refreshes_with_the_full_command() {
     "the full command rebuilt the new first parent with the same head"
   assert_eq "$(merge_calls)" 1 "only the refreshed candidate reaches the merge call"
   assert_contains "$MERGE_CALLS" "--match-head-commit $BUILD_HEAD " "the call still pins the head"
+  assert_clone_untouched
+}
+
+# THE MERGE REF (#1726): ci.yml's `unit` job passed on GitHub's merge of this very head and tip, under
+# another merge commit, so only the config's rest command is left: <rest>.
+merge_ref_fixture() { # <rest>
+  local tree sha now
+  reset
+  moving_build_fixture merge-ref
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  tree=$(git -C "$BUILD_WORK" merge-tree --write-tree "$BUILD_TIP" "$BUILD_HEAD")
+  sha=$(build_git "$BUILD_WORK" commit-tree "$tree" -p "$BUILD_TIP" -p "$BUILD_HEAD" -m "GitHub's merge")
+  MERGE_REF_COMMIT=$(jq -cn --arg s "$sha" --arg t "$tree" --arg b "$BUILD_TIP" --arg h "$BUILD_HEAD" \
+    '{sha: $s, tree: {sha: $t}, parents: [{sha: $b}, {sha: $h}]}')
+  HEAD_RUNS=$(head_runs "$(head_run 100 completed success 2026-09-01T00:00:00Z |
+    jq -c --arg h "$BUILD_HEAD" '. + {run_attempt: 1, head_sha: $h, path: ".github/workflows/ci.yml"}')")
+  RUN_JOBS=$(jq -cn --arg at "$now" '{jobs: [{id: 900, name: "unit", status: "completed", conclusion: "success",
+    created_at: "2026-09-01T00:00:00Z", completed_at: $at}]}')
+  MERGE_BUILD_CONFIG="requires-grammar 2"$'\n'"$MERGE_BUILD_CONFIG"$'\nmerge-ref-job ci.yml unit\nmerge-ref-rest '"$1"
+  MERGE_REF_SAID="merge build $REPO#7: NOT re-tested — the PR's merge ref already PASSED this merge (tree $tree): https://github.com/$REPO/actions/runs/100/attempts/1 at ${sha:0:8}, 1 job(s);"
+}
+
+test_a_merge_the_prs_own_run_tested_is_not_built_again() {
+  local state="$TEST_ROOT/merge ref state"
+  merge_ref_fixture nothing
+  BUDGET_DIR=$state FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "reading the merge ref" "trigger always: every merge of this repository is built"
+    return 0
+  fi
+  assert_eq "$MERGE_RC" 0 "the candidate the PR's run tested merges ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "$MERGE_REF_SAID nothing is left to run" "naming the run, its commit and the tree"
+  assert_eq "$(cat "$BUILD_PROBE_LOG")" "" "and nothing was built"
+  assert_eq "$(merge_calls)" 1 "one merge write follows"
+  assert_contains "$MERGE_CALLS" "--match-head-commit $BUILD_HEAD " "bound to the gated head"
+  assert_clone_untouched
+  # The same evidence with the job skipped covers nothing: the command runs.
+  RUN_JOBS=${RUN_JOBS/success/skipped}
+  BUDGET_DIR=$state FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  assert_eq "$MERGE_RC" 0 "a skipped job leaves the build to run ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "does not stand in for the build: unit in run 100 of ci.yml is completed/skipped" "saying why"
+  assert_eq "$(cat "$BUILD_PROBE_LOG")" "full $BUILD_TIP $BUILD_HEAD" "the full command ran"
+}
+
+test_a_checkpoint_holds_a_merge_the_prs_own_run_tested() {
+  merge_ref_fixture nothing
+  CHECKPOINT_COMMENTS="[$CHECKPOINT_BLOCKING]"
+  BUDGET_DIR="$TEST_ROOT/merge ref hold state" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  [ "$MERGE_BUILD_RUNS" -ne 0 ] || return 0
+  assert_eq "$MERGE_RC" 1 "the review checkpoint still holds it ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "$MERGE_REF_SAID" "the build was not repeated"
+  assert_contains "$MERGE_OUTPUT" "the review checkpoint holds it" "naming the hold"
+  assert_no_merge_call
+}
+
+test_a_base_that_moves_after_the_merge_ref_stood_in_is_rebuilt() {
+  merge_ref_fixture 'sh "$BUILD_PROBE" rest'
+  BUDGET_DIR="$TEST_ROOT/merge ref move state" BUILD_PROBE_MOVES="$BUILD_TIP $BUILD_LATER" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  [ "$MERGE_BUILD_RUNS" -ne 0 ] || return 0
+  assert_eq "$MERGE_RC" 0 "the refreshed candidate passes ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "$MERGE_REF_SAID left to run: sh \"\$BUILD_PROBE\" rest" "the first build ran the rest alone"
+  assert_eq "$(cat "$BUILD_PROBE_LOG")" \
+    "$(printf 'rest %s %s\nfull %s %s\n' "$BUILD_TIP" "$BUILD_HEAD" "$BUILD_LATER" "$BUILD_HEAD")" \
+    "and the refresh the full command, on the new base"
+  assert_eq "$(merge_calls)" 1 "only the refreshed candidate reaches the merge call"
   assert_clone_untouched
 }
 
@@ -5754,6 +5836,9 @@ tests=(
   test_a_merge_commit_that_does_not_build_is_refused
   test_a_merge_commit_that_builds_merges
   test_a_build_whose_base_moves_refreshes_with_the_full_command
+  test_a_merge_the_prs_own_run_tested_is_not_built_again
+  test_a_checkpoint_holds_a_merge_the_prs_own_run_tested
+  test_a_base_that_moves_after_the_merge_ref_stood_in_is_rebuilt
   test_two_green_heads_cannot_land_a_union_that_fails_to_compile
   test_a_refresh_with_a_plan_verdict_and_no_override_runs_recheck
   test_a_refresh_after_override_falls_back_to_full_command
