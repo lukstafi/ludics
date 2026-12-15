@@ -27,7 +27,9 @@
 # suite's own TMPDIR is left as it is. That directory of its own is all a run ever removes. A KILLed
 # run cannot remove its own, and nothing sweeps a home volume, so each later run names, on stderr,
 # every one there whose helper is gone; a suite the KILL orphaned may still run in it, so checking
-# that, and removing it, is the reader's.
+# that, and removing it, is the reader's. A directory whose name, or physical path, contains a
+# newline is refused (125). BOUNDARY: the directory is the caller's own, and is resolved once as the
+# run starts; renaming, replacing or re-linking it while a run is going is not provided for.
 #
 # Usage: run-against-base.sh [options] <suite-path> [options] [suite args...]
 #        run-against-base.sh [options] --command [options] -- <program> [args...]
@@ -1004,12 +1006,11 @@ if [ -z "$where" ]; then
   [ -n "$state" ] || die "HOME and XDG_STATE_HOME are both unset: name a directory for the base tree in RUN_AGAINST_BASE_DIR"
   where=$state/run-against-base
 fi
+case "$where" in *$'\n'*) die "$(printf '%q' "$where") contains a newline; name another directory in RUN_AGAINST_BASE_DIR" ;; esac
 mkdir -p -- "$where" || die "cannot make $(printf '%q' "$where") for the base tree; name another directory in RUN_AGAINST_BASE_DIR"
-# The directory used is the one mkdir made: `cd -P` takes a `..` after a symlink as mkdir does, and a
-# name ending in a newline, which the substitution strips, is refused rather than read as another's.
-TMP_ROOT=$(CDPATH= cd -P -- "$where/" && pwd -P) || die "cannot resolve $(printf '%q' "$where")"
-[ "$TMP_ROOT" -ef "$where" ] \
-  || die "$(printf '%q' "$where") cannot hold the base tree: its name ends in a newline; name another directory in RUN_AGAINST_BASE_DIR"
+# $PWD is read inside the substitution, which would strip a newline the path ends in.
+TMP_ROOT=$(CDPATH= cd -P -- "$where/" && [[ $PWD != *$'\n'* ]] && pwd -P) \
+  || die "cannot use $(printf '%q' "$where") for the base tree: it cannot be entered, or its physical path contains a newline; name another directory in RUN_AGAINST_BASE_DIR"
 # A live run's pid answers kill -0, so only a gone run's directory is named (a reused pid hides one).
 for left in "$TMP_ROOT"/run-against-base.*; do
   left_pid=${left#"$TMP_ROOT"/run-against-base.}

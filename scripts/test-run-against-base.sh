@@ -595,9 +595,8 @@ else
   ko "RUN_AGAINST_BASE_DIR: rc=$rc at [$at] -- $out"
 fi
 # The directory made is the one used (the checkpoint of #1795): a `..` after a symlink is the
-# symlink's target's parent, and a name ending in a newline is refused. Each has a decoy standing at
-# the path a careless reading would pick.
-mkdir -p "$TMP/where-real/work" "$TMP/where-links/scratch" "$TMP/where-nl"
+# symlink's target's parent, with a decoy standing at the path a logical reading would pick.
+mkdir -p "$TMP/where-real/work" "$TMP/where-links/scratch"
 ln -s "$TMP/where-real/work" "$TMP/where-links/link"
 where_run RUN_AGAINST_BASE_DIR="$TMP/where-links/link/../scratch" -- test-where.sh
 if [ "$rc" -eq 0 ] && case "$at" in "$TMP/where-real/scratch"/run-against-base.*) true ;; *) false ;; esac; then
@@ -605,12 +604,20 @@ if [ "$rc" -eq 0 ] && case "$at" in "$TMP/where-real/scratch"/run-against-base.*
 else
   ko "symlink and ..: rc=$rc at [$at] -- $out"
 fi
-where_run RUN_AGAINST_BASE_DIR="$TMP/where-nl"$'\n' -- test-where.sh
-if [ "$rc" -eq 125 ] && [ -z "$at" ] && grep -qF 'its name ends in a newline' <<<"$out"; then
-  ok "a directory name ending in a newline is refused, its newline-free sibling not used"
-else
-  ko "trailing newline: rc=$rc at [$at] -- $out"
-fi
+# A newline in the directory's path is refused with nothing made there: in the name given, which is
+# not created; in the name of one that a newline-free symlink beside it leads to, what is left when a
+# substitution strips the newline; and in the physical path behind that symlink, given by itself.
+NL="$TMP/where-nl"$'\n'
+for given in "$TMP/where-absent"$'\n' "$NL" "$TMP/where-nl"; do
+  [ "$given" = "$TMP/where-absent"$'\n' ] || { mkdir -p "$NL"; ln -sfn "$NL" "$TMP/where-nl"; }
+  where_run RUN_AGAINST_BASE_DIR="$given" -- test-where.sh
+  if [ "$rc" -eq 125 ] && [ -z "$at" ] && grep -qF 'contains a newline' <<<"$out" \
+    && [ ! -e "$TMP/where-absent"$'\n' ] && { [ ! -d "$NL" ] || [ -z "$(ls -A "$NL")" ]; }; then
+    ok "a newline in the directory's path is refused, nothing made: $(printf '%q' "${given##*/}")"
+  else
+    ko "newline, $(printf '%q' "${given##*/}"): rc=$rc at [$at] -- $out"
+  fi
+done
 # A umask that takes the owner's search permission: the directory just made cannot be entered, and
 # the refusal must not leave it behind (the confirm of #1795). Root enters it anyway.
 if [ "$(id -u)" -ne 0 ]; then
