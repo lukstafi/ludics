@@ -23,8 +23,9 @@ says otherwise, with the evidence.
   FIFO, a device, a descriptor path), how it handles each, and what any other kind gets. A PR that
   writes a multi-step or recovery procedure states its recovery/readiness boundary on its first
   push too. A finding past a stated boundary is rebutted on it or deferred, not fixed.
-- A checklist box whose site an earlier commit already removed is done, not open: say so in the PR
-  body, and at your close-out tick it in the issue's body as `Obsolete: <commit>`.
+- A checklist box whose site an earlier commit already removed is done, not open: write it down as
+  `Obsolete: <commit>` in the PR body and your hand-back, and after the merge tick it in the issue
+  with those words (where your task is one box of the issue, the coordinator ticks it).
 - Where your task names findings whose record lists the tests that pin them (an audit table's
   "Pinned by" column, say), run those tests by default, slow ones included: a reach tool's list
   need not flag them, and the review checkpoint checks them (lukstafi/ocannl-staging#2543).
