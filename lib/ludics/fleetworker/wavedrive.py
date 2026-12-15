@@ -668,7 +668,7 @@ from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
 from ludics.fleetworker.wave import (DELIVER, LAUNCH, USAGE, WINDOW, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave,
-                                     parse_wave, save_quiet, shim, turn_label as label, utc_now)
+                                     parse_wave, read_jsonl, save_quiet, shim, turn_label as label, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
@@ -1201,18 +1201,7 @@ class Driver:
     # --- the ledger and the lines -----------------------------------------------------------------
 
     def load(self) -> None:
-        self.ledger = []
-        try:
-            with open(self.ledger_path, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        entry: Any = json.loads(line)
-                    except ValueError:
-                        continue  # a torn last line: the step is taken again, and each step is a re-read
-                    if isinstance(entry, dict):
-                        self.ledger.append(cast(dict[str, Any], entry))
-        except FileNotFoundError:
-            pass
+        self.ledger = read_jsonl(self.ledger_path)  # a torn last line: the step is taken again, and each step is a re-read
 
     def turn_lines(self, worker: Worker, turn: int) -> list[dict[str, Any]]:
         """The ledger's lines of this turn of this worker's session, in order."""
@@ -1257,20 +1246,8 @@ class Driver:
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": "queue.json", "turn": LAUNCH, "why": why, "file": self.path("queue.json")})
 
-    def attention_records(self) -> Iterator[dict[str, Any]]:
-        """Every record of ``logs/attention.jsonl``; a torn line is skipped, as every reader skips it."""
-        try:
-            # errors="replace", as the heartbeat reads it: a line torn inside a character is skipped too.
-            with open(self.path("logs", "attention.jsonl"), encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    try:
-                        record: Any = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(record, dict):
-                        yield cast(dict[str, Any], record)
-        except FileNotFoundError:
-            return
+    def attention_records(self) -> list[dict[str, Any]]:
+        return read_jsonl(self.path("logs", "attention.jsonl"))
 
     def windows(self) -> None:
         """A LONG WINDOW (the header): each open measurement window past the wave's bound that suspends

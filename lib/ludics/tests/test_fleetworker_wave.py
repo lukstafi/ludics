@@ -7599,6 +7599,21 @@ class DriveWindows(DriveCase):
             self.assertEqual(captured(lambda: driver.round())[1], "")
         self.assertEqual(self.attention(), [])
 
+    def test_a_name_no_utf_8_file_can_hold_is_told_escaped_and_the_next_round_runs(self) -> None:
+        """Round 1: the registry keeps a worker's and a wave's name as the free text it was given, a lone
+        surrogate included; the driver stopped on it, encoding its record."""
+        self.anchor("run", {"request_id": "odd", "wave": "wv", "worker": "w\udcff", "transport": "cli", "agent_host": "far",
+                            "repository": "o/r", "execution_host": "far", "kind": "correctness", "requested_revision": A,
+                            "purpose": "iteration", "standing": True, "checkout": "/w/odd"})
+        self.window("m1", 18000, wave="w\ud800c", worker="m\udfff")
+        out = self.poll()
+        self.assertIn(r"measurement window m1 of wave w\ud800c, task m\udfff, due by ", out)
+        self.assertIn(r"suspends w\udcff of wv (odd): their", out)
+        out.encode("utf-8")
+        _, [line] = wave.driver_lines(wave.load_wave(self.path, "heartbeat"))
+        self.assertIn(r"suspends w\udcff of wv (odd): their", line)
+        self.assertEqual((self.poll(), len(self.attention())), ("", 1))
+
     def test_a_record_torn_inside_a_character_is_skipped(self) -> None:
         self.worker("t665")
         self.window("m1", 18000)

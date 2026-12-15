@@ -1448,13 +1448,16 @@ def owner_list(records: list[Record]) -> str:
                      for r in records)
 
 
-LINE_BREAKING = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# Every control and line separator, and the lone surrogates, which JSON text can carry and no UTF-8
+# file or stream can.
+LINE_BREAKING = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 
 def one_line(value: Any) -> str:
     """A request's free text (its wave, its worker) as one line of a refusal: every control or
-    line-separating character written as its ``\\uXXXX`` escape, so no payload splits the line a
-    reader keeps (waveloop's `NOT STARTED` line; THE HOLDER'S FACTS)."""
+    line-separating character, and every lone surrogate, written as its ``\\uXXXX`` escape, so no
+    payload splits the line a reader keeps (waveloop's `NOT STARTED` line; THE HOLDER'S FACTS) or
+    stops the writer encoding it (wavedrive.py's A LONG WINDOW)."""
     return LINE_BREAKING.sub(lambda found: f"\\u{ord(found.group()):04x}", str(value))
 
 

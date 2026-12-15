@@ -1057,6 +1057,24 @@ def nap(wave: Wave, seconds: float) -> None:
         sleep(min(ATTENTION_POLL, left))
 
 
+def read_jsonl(path: str) -> list[dict[str, Any]]:
+    """The JSON objects of a driver's append-only file (``logs/drive.jsonl``, ``logs/attention.jsonl``), in
+    order; none with no file. A torn line is skipped, one torn inside a character too."""
+    out: list[dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    entry: Any = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    out.append(cast(dict[str, Any], entry))
+    except FileNotFoundError:
+        pass
+    return out
+
+
 # The ``turn`` of a driver record that is no worker's turn, none of them one (turns count from 0).
 LAUNCH = -1  # a queued task's launch
 DELIVER = -2  # a deferred delivery (wavedeliver.py)
