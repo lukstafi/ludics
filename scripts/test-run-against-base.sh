@@ -606,7 +606,7 @@ else
   ko "symlink and ..: rc=$rc at [$at] -- $out"
 fi
 where_run RUN_AGAINST_BASE_DIR="$TMP/where-nl"$'\n' -- --command -- sh -c 'd=$(pwd -P; printf x); case "$d" in */where-nl?/run-against-base.*) echo IN=newline ;; *) echo IN=decoy ;; esac'
-if [ "$rc" -eq 0 ] && grep -qxF 'IN=newline' <<<"$out" && [ -z "$(ls -A "$TMP/where-nl" "$TMP/where-nl"$'\n' | grep run-against)" ]; then
+if [ "$rc" -eq 0 ] && grep -qxF 'IN=newline' <<<"$out" && [ -z "$(ls -A "$TMP/where-nl" "$TMP/where-nl"$'\n' | grep "run-against-base\.")" ]; then
   ok "a directory name ending in a newline keeps it, and the tree goes from there"
 else
   ko "trailing newline: rc=$rc -- $out"

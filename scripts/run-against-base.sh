@@ -996,8 +996,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 # WHERE (header). The root is resolved first and the scratch directory made under it, so SCRATCH is
-# physical from its first assignment (a child of a physical path is physical) and no later line can
-# overwrite it with an empty value the cleanup would then not know to remove.
+# physical from its first assignment (a child of a physical path is physical). It is resolved again
+# in the form check-scratch-dirs.sh reads, which changes nothing; were that to fail, the directory
+# left behind would be empty.
 where=${RUN_AGAINST_BASE_DIR:-}
 if [ -z "$where" ]; then
   state=${XDG_STATE_HOME:-${HOME:+$HOME/.local/state}}
@@ -1018,6 +1019,7 @@ for left in "$TMP_ROOT"/run-against-base.*; do
 done
 SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") \
   || die "cannot make a directory under $(printf '%q' "$TMP_ROOT") for the base tree; name another in RUN_AGAINST_BASE_DIR"
+SCRATCH=$(CDPATH= cd "$SCRATCH" && pwd -P) || die "cannot resolve the directory made under $(printf '%q' "$TMP_ROOT")"
 WT="$SCRATCH/base"
 
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
