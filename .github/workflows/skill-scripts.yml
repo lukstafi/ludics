@@ -520,9 +520,11 @@ jobs:
     # stands. A five-row trial (`execution leg` through `execution slot` in one row,
     # 743s, 5s under the rule's 748) ran that row at 771s of sections in run
     # 47782353750, so `execution leg`, the section still growing, has a row of its own.
-    # Re-measure with each row's own runs. `execution leg (windows, floor, close-out)` and
-    # `execution leg (gate)` (ludics#1662), split from `execution leg` at its 510s watchdog
-    # once every leg made one more registry read, share that row.
+    # Re-measure with each row's own runs. A section nearing its 510s watchdog is split, its
+    # parts staying in its row: `execution leg` in three (ludics#1662), then, over eight green
+    # main runs of 2026-12-15 (49588421437 to 49624853764), it took 369-505s, `execution
+    # slot` up to 460s and `wave kit` up to 449s, so #1649 split those three again, the cuts
+    # unmoved: no section is expected past 300s.
     # job-index/job-total refuses a missing matrix row; new sections enter one range.
     # fail-fast off keeps a red row from cancelling another row's verdict.
     strategy:
@@ -550,7 +552,7 @@ jobs:
         # the old 360 (the next, `execution slot`, p90 264 s). That `unstick` is two sections since
         # ludics#1439 (it reached 540 s on macOS). 510 since ludics#1616: over the runs measured
         # above the slowest sections are `execution leg` (p90 340 s, max 345), `wave kit` (331)
-        # and `execution slot` (330), x1.5. What it names inside the cap is a hang inside a
+        # and `execution slot` (330), x1.5; #1649 split those three and kept it. What it names inside the cap is a hang inside a
         # selected section (or the setup between two) at the measured start times: the last
         # section of each row started by 555/521/540/12/84/373 s (p90, setup included), so a
         # hang there is named by 1065 s, 75 s before the 1140. A hang after a row's last
