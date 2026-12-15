@@ -35,11 +35,11 @@
 #           server         run as <home>/.claude/remote/srv/<hex>/server, its first argument
 #                          --bridge or --serve (later arguments are not read)
 #         Any other process keeps the session counted, a `claude` under the server included, and so
-#         does a scope that cannot be read, has a child cgroup, or lists a process that is gone
-#         when its turn comes. An ssh tunnel or an sftp transfer with no app server is counted;
+#         does one that does not read while the scope still lists it, and a scope that cannot be
+#         read or has a child cgroup. An ssh tunnel or an sftp transfer with no app server is counted;
 #         a file the app itself is copying is not seen;
 #       - a closing one, unless its scope holds the app's `server --serve` and a process outside the
-#         list, or cannot be read. The app's first connection leaves that server behind in its own,
+#         list, or it or a process in it cannot be read. The app's first connection leaves that server behind in its own,
 #         now closing, scope, and later connections reach it through a --bridge, so that is where a
 #         Code session's `claude` runs.
 # A WSL box:
@@ -161,10 +161,12 @@ publish() {
 IFS= read -r -d '' PROBE <<'SH'
 own=${XDG_SESSION_ID:-}; n=0; words=
 name() { c=$(cat "/proc/$1/comm" 2>/dev/null | tr -cd 'A-Za-z0-9._:@()-'); case "$c" in ''|-) c='?' ;; esac; printf '%s' "$c"; }
-# plumbing <pid>: one of the recognised forms; sets app for the app's server, serve for --serve.
+# plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
+# --serve; 1 for another process, 2 for one that does not read.
 plumbing() {
-  args=$(cat "/proc/$1/cmdline" 2>/dev/null | tr '\0' '\n')
-  case "$(cat "/proc/$1/comm" 2>/dev/null)" in
+  args=$(cat "/proc/$1/cmdline" 2>/dev/null | tr '\0' '\n'); comm=$(cat "/proc/$1/comm" 2>/dev/null)
+  [ -n "$args" ] && [ -n "$comm" ] || return 2
+  case "$comm" in
     sshd-session) case "$args" in "sshd-session: "*" [priv]"|"sshd-session: "*"@notty") return 0 ;; esac ;;
     sftp-server) [ "$args" = /usr/lib/openssh/sftp-server ] && return 0 ;;
     server)
@@ -174,12 +176,23 @@ plumbing() {
   esac
   return 1
 }
-# scan <scope directory>: sets app, serve and other, the first process that is not plumbing.
+# scan <scope directory>: sets app, serve, unread (1: something in the scope did not read) and
+# other, the first process that is not plumbing.
 scan() {
-  app=0; serve=0; other=-
-  pids=$(cat "$1/cgroup.procs" 2>/dev/null) || { other='?'; return 1; }
-  for sub in "$1"/*/; do [ ! -d "$sub" ] || { other='?'; return 1; }; done
-  for p in $pids; do plumbing "$p" || [ "$other" != - ] || other=$(name "$p"); done
+  app=0; serve=0; unread=1; other='?'
+  pids=$(cat "$1/cgroup.procs" 2>/dev/null) || return
+  grep -qx 'nr_descendants 0' "$1/cgroup.stat" 2>/dev/null || return
+  unread=0; other=-
+  for p in $pids; do
+    plumbing "$p"
+    case $? in
+      0) continue ;;
+      2) # It ended since the list was read, or it cannot be inspected: the list says which.
+        left=$(cat "$1/cgroup.procs" 2>/dev/null) && ! printf '%s\n' "$left" | grep -qx "$p" && continue
+        unread=1 ;;
+    esac
+    [ "$other" != - ] || other=$(name "$p")
+  done
 }
 ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
 for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
@@ -190,11 +203,11 @@ for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
   about=$(TZ=UTC loginctl show-session "$id" -p User -p Remote -p Timestamp -p Leader 2>/dev/null)
   uid=$(printf '%s\n' "$about" | sed -n 's/^User=//p')
   scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
-  if scan "$scope"; then got=1; else got=0; fi
+  scan "$scope"
   if [ "$state" = closing ]; then
     # With no scope directory left there is no process left either.
-    if [ "$got" = 1 ]; then [ "$serve" = 1 ] && [ "$other" != - ] || continue
-    elif [ -n "$uid" ] && [ ! -d "$scope" ]; then continue; fi
+    [ -z "$uid" ] || [ -d "$scope" ] || continue
+    [ "$unread" = 1 ] || { [ "$serve" = 1 ] && [ "$other" != - ]; } || continue
   fi
   where=$(printf '%s\n' "$about" | sed -n 's/^Remote=yes$/remote/p; s/^Remote=no$/local/p')
   since=$(printf '%s\n' "$about" | sed -n 's/^Timestamp=[A-Z][a-z]* \([0-9-]*\) \([0-9:]*\) UTC$/\1T\2Z/p')
@@ -350,6 +363,7 @@ for box in "${boxes[@]}"; do
     say "$box: no idle_sleep_after_of row in $HOSTS_FILE; never put to sleep here"
     continue
   }
+  case "$quiet" in ''|*[!0-9]*) ;; *) quiet=$((10#$quiet)) ;; esac
   case "$quiet" in
     ''|*[!0-9]*|0) say "$box: idle_sleep_after_of gave '$quiet', not a positive number of seconds; skipped"; continue ;;
   esac

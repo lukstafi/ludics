@@ -19,8 +19,8 @@
 #     classes as the controls that are not counted;
 #   - an ssh session holding only the Claude app's idle plumbing is not counted, and the same one is
 #     with a `claude` or any other process beside it, a near miss of each recognised form, no app
-#     server, a child cgroup, a process that is gone or a scope that does not read; a closing
-#     session is counted for a process under the app's detached server, or a scope that is there and
+#     server, a child cgroup, or a process or scope that does not read; a closing session is
+#     counted for a process under the app's detached server, or when its scope or a process in it
 #     does not read; the busy line names each counted session;
 #   - <box>.json: parseable, its fields for a quiet, busy, not-up, parked and refused run, and its
 #     sessions, null when the probe was not read;
@@ -59,7 +59,7 @@ IDLE=$here/wake-lab-idle.sh
 mkdir -p "$tmp/bin"
 cat >"$tmp/hosts.sh" <<'HOSTS'
 kind_of() { case "$1" in rog|minix) echo linux ;; elite) echo wsl ;; *) return 1 ;; esac; }
-idle_sleep_after_of() { case "$1" in rog) echo 1800 ;; bad) echo soon ;; *) return 1 ;; esac; }
+idle_sleep_after_of() { case "$1" in rog) echo "${FAKE_QUIET:-1800}" ;; bad) echo soon ;; *) return 1 ;; esac; }
 HOSTS
 # The WSL cases' site file: elite alone has a row, so their bare runs look at nothing else.
 cat >"$tmp/hosts-wsl.sh" <<'HOSTS'
@@ -134,7 +134,15 @@ cat >"$tmp/bin/powershell" <<'POWERSHELL'
 cat >"$FAKE_PS_STDIN"
 printf '%s\r\n' 'some banner a profile printed' "${FAKE_WIN_PROBE-IDLE_PROBE load=0.34 users=0 ssh=0 guests=0}"
 POWERSHELL
-chmod +x "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl" "$tmp/bin/powershell"
+# The fake cat: the real one, after which the pid in FAKE_ENDS has left the process list just read.
+cat >"$tmp/bin/cat" <<'CAT'
+#!/usr/bin/env bash
+/bin/cat "$@" || exit
+case "${FAKE_ENDS:+${1:-}}" in
+  */cgroup.procs) left=$(grep -vx "$FAKE_ENDS" "$1"); printf '%s\n' "$left" >"$1" ;;
+esac
+CAT
+chmod +x "$tmp/wake-lab.sh" "$tmp/bin/ssh" "$tmp/bin/loginctl" "$tmp/bin/powershell" "$tmp/bin/cat"
 
 QUIET_STATUS='router-active=0  os=linux  linux=UP  sleep-blocks=0  lane-lock=free  hold-lock=free  reservations=0'
 state=$tmp/state
@@ -233,6 +241,7 @@ scope() { # scope <session id> <pid>...: the session's processes, the first its 
   local dir=$FAKE_ROOT/cgroup/user.slice/user-1000.slice/session-$1.scope
   mkdir -p "$dir"
   printf '%s\n' "${@:2}" >"$dir/cgroup.procs"
+  printf 'nr_descendants 0\nnr_dying_descendants 0\n' >"$dir/cgroup.stat"
   printf '%s\n' "$2" >"$FAKE_ROOT/leader-$1"
 }
 server=/home/lukstafi/.claude/remote/srv/b64ef881a84f/server
@@ -252,9 +261,9 @@ proc 112 - -
 APP="$BASE_SESSIONS 17149:user:active"
 # field <expression over d, the parsed state file> [box]
 field() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$state/${2:-rog}.json" "$1" 2>&1; }
-app_quiet() { # app_quiet <label> <sessions>
+app_quiet() { # app_quiet <label> <sessions> [env assignments...]
   rm -rf "$state"
-  run "FAKE_SESSIONS=$2" --
+  run "FAKE_SESSIONS=$2" "${@:3}" --
   contains "$out" 'rog: quiet; clock started' && ok "quiet: $1" || ko "quiet: $1 -- $out"
 }
 scope 17149 100 101 102 103 104
@@ -278,15 +287,19 @@ near_miss "a server outside the app's directory" server 109
 near_miss "another program under the server's command line" bash 110
 near_miss "another program under sshd-session's title" sleep 111
 near_miss "a process named -" '?' 112
-near_miss "a process that is gone" '?' 999
+near_miss "a process that does not read" '?' 999
+scope 17149 100 101 102 999
+app_quiet "control: the same process, ended since the scope was listed" "$APP" FAKE_ENDS=999
+proc 113 server; : >"$FAKE_ROOT/proc/113/cmdline"
+near_miss "a server whose command line does not read" server 113
 scope 17149 100 101 103
 busy_case "an sftp connection with no app server" \
   "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session))" "FAKE_SESSIONS=$APP"
 scope 17149 100 101 102
 app_scope=$FAKE_ROOT/cgroup/user.slice/user-1000.slice/session-17149.scope
-mkdir "$app_scope/child"
+printf 'nr_descendants 1\nnr_dying_descendants 0\n' >"$app_scope/cgroup.stat"
 busy_case "app plumbing with a child cgroup" "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs ?)" "FAKE_SESSIONS=$APP"
-rmdir "$app_scope/child"
+scope 17149 100 101 102
 # A list that is not there fails the read for any user, root included.
 mv "$app_scope/cgroup.procs" "$app_scope.procs"
 busy_case "a scope that cannot be read" "1 other user session(s): 17149 (remote, since 2026-12-13T11:49:05Z, leader sshd-session, runs ?)" "FAKE_SESSIONS=$APP"
@@ -300,6 +313,8 @@ scope 4 104 105
 printf '7612\n' >"$FAKE_ROOT/leader-4"
 busy_case "a claude under the app's detached server in a closing session" \
   "1 other user session(s): 4 (remote, since 2026-12-13T11:49:05Z, leader ?, runs claude))" "FAKE_SESSIONS=$APP 4:user:closing"
+scope 4 113 105
+busy_case "a closing session with a process that does not read" "1 other user session(s): 4 (" "FAKE_SESSIONS=$APP 4:user:closing"
 scope 4 105
 app_quiet "control: a closing session with a leftover process and no app server" "$BASE_SESSIONS 4:user:closing"
 scope 17149 100 101 111
@@ -318,6 +333,9 @@ run WAKE_LAB_IDLE_NOW=$((T0 + 600)) --
 run WAKE_LAB_IDLE_NOW=$((T0 + 1800)) --
 [ "$(field 'd["verdict"], d["quiet_since"], d["sessions"]')" = "('parked', None, [])" ] \
   && ok "state file: a parked box" || ko "parked state file: $(field d)"
+run FAKE_QUIET=01800 --
+[ "$(field 'd["park_after"]')" = 1800 ] \
+  && ok "state file: a period written with a leading zero is still a JSON number" || ko "leading zero state file: $(field d)"
 printf '%s %s\n' "$T0" "$((T0 + 3500))" >"$state/rog"
 run WAKE_LAB_IDLE_NOW=$((T0 + 4000)) FAKE_SLEEP_RC=1 --
 [ "$(field 'd["verdict"], d["reason"]')" = "('park-failed', 'wake-lab.sh sleep rog exited 1: sleep REFUSED on rog by a block inhibitor')" ] \
