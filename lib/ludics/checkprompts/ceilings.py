@@ -129,7 +129,9 @@ def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
         elif body is None:
             refused.append(f"{shell_quote(u(rel))}: cannot be read to count its words")
         else:
-            entries += [""] * bool(entries) + [f"{words(body)} {rel}"]
+            if entries:
+                entries.append("")
+            entries.append(f"{words(body)} {rel}")
     return lines + entries, refused
 
 
