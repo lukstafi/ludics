@@ -32,6 +32,7 @@ composition the near side does around it:
   STATUS_TREE, STATUS_SLOTS  ``status --tree`` / ``--slots``'s lines, each before STATUS (ludics#1745)
   HOLDERS_READ the box's ``execution slot --holders`` listing, for STATUS_SLOTS and OWN_HOLDS
   OWN_HOLDS    the slots held for a worker's own checkout, for UNSTICK's gemini interrupt (ludics#1756)
+  TURN_LOCK    whether anything an interrupted gemini turn started still runs, for UNSTICK (ludics#1789)
   TARGET_READER the meta's `target_repo=` line, for RECORD_TARGET, UNSTICK and CLOSE
   RECORD_TARGET the worker's GitHub repository, read under its lock by unstick and close before their lease gate
 
@@ -329,10 +330,13 @@ agy_message() {
   [ -n "$n" ] && [ "$n" -le "$AGY_BOUND" ] || { echo "the message is ${n:-an unreadable number of} bytes, past agy's one-message bound ($AGY_BOUND): agy would cut its end"; return 2; }
   jq -Rsc '{event: "user", message: {content: .}}' < "$1" > "$2" 2>/dev/null || return 1
 }
-# agy_run <dir> <cwd> <message.jsonl> <agy args...>: the run.sh of one turn.
+# agy_run <dir> <cwd> <message.jsonl> <agy args...>: the run.sh of one turn. It takes THE TURN LOCK
+# (TURN_LOCK) before agy starts and fails, exit 96, when it cannot: descriptor 7 of every process of the
+# turn is that lock's.
 agy_run() {
   local d="$1" cwd="$2" in="$3" a; shift 3
   printf 'cd %q || { echo 97 > %q; exit 97; }\n' "$cwd" "$d/exit"
+  printf 'exec 7>>%q && perl -MFcntl=:flock -e %q || { echo 96 > %q; exit 96; }\n' "$d/turn.lock" 'open(LOCK, ">>&=", 7) && flock(LOCK, LOCK_SH) or die "the turn lock: $!\n"' "$d/exit"
   printf 'agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --log-file %q' "$d/agy.log"
   for a in "$@"; do printf ' %q' "$a"; done
   printf ' < %q >> %q 2>> %q\n' "$in" "$d/stream.jsonl" "$d/stderr.log"
@@ -1800,6 +1804,80 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 """
 
 
+# THE TURN LOCK (ludics#1789), for UNSTICK's gemini interrupt. Stopping agy alone left its tool commands
+# reparented and running: a batch waiting for a slot then took one and ran beside the resumed turn. So a
+# gemini turn's run.sh (agy_run) holds a shared flock on the record's `turn.lock`, and every process the
+# turn starts inherits the descriptor, a detached one too (agy 1.5.31, on macOS and on Linux, passes it
+# to its tool commands). THE RULE: after an interrupt, a resume is clear only when an exclusive,
+# non-blocking flock on that file succeeds: one test, answered by the kernel. Held, missing, not to be
+# opened or any other error refuses. `$d/interrupted` marks the record from before the interrupt's first
+# signal until a resume is clear, so each later one asks the same; it is the only file this removes.
+#
+# turn_stop: TERM, saying each, to every process that holds THIS record's lock and is in one `ps` snapshot
+# below the CLI, which is what the one pane of the session runs (its run.sh's children). Only the lock
+# says whose a process is: no command line, worker name or session name does, since a worker of another
+# state directory can share the last two. With no holder listed, or not exactly one pane, nothing is
+# signalled. It only helps the lock come free and decides nothing, so a failure in it needs no handling. A `bg-run.sh` run still parented
+# under the turn goes with it; a spawned one has left it, is not signalled, and holds the lock.
+# turn_clear: THE RULE, given 10 s for what was stopped to end: nothing to ask only when the marker is
+# known to be absent, and clear only once it is removed. A refusal names the holders for information only, and prints the command that removes the marker: the coordinator's way past
+# it, having looked.
+# lock_pids: the pids that hold the lock's file, by its identity: those whose descriptor 7 it is (/proc),
+# else those that have it open (lsof); none when they cannot be listed.
+#
+# THE BOUNDARY, not seen: a process that closed the descriptor (a Python `subprocess` child, once its
+# Python parent has exited; `execution slot` passes it on to its batch), work on another box but
+# through its local ssh or leg process, and a batch that something other than the turn started for the
+# same checkout. A turn started by a run.sh from before the lock has none, so its interrupt refuses; and
+# a daemon the turn started refuses the resume until it is stopped or the marker is removed.
+TURN_LOCK = r"""lock_pids() {
+  local f
+  if [ -d /proc/self/fd ]; then
+    for f in /proc/[0-9]*/fd/7; do [ "$f" -ef "$d/turn.lock" ] && { f=${f#/proc/}; printf '%s ' "${f%%/*}"; }; done
+  else bounded 10 "$(command -v lsof || echo /usr/sbin/lsof)" -w -t -- "$d/turn.lock" | grep -E '^[0-9]+$' | tr '\n' ' '; fi
+}
+turn_stop() {
+  local pane pids; pane=$(tm list-panes -s -t "=$(sess "$name")" -F '#{pane_pid}' 2>/dev/null); pids=$(lock_pids)
+  case "$pane" in ''|*[!0-9]*) return 0 ;; esac
+  ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null | awk -v pane="$pane" -v ours=" $pids " '
+    { p = $1; kids[$2] = kids[$2] " " p; $1 = $2 = ""; args[p] = $0 }
+    END {
+      n = split(kids[pane], q, " "); for (i = 1; i <= n; i++) seen[q[i]] = 1
+      for (h = 1; h <= n; h++) {
+        m = split(kids[q[h]], k, " ")
+        for (j = 1; j <= m; j++) if (!(k[j] in seen)) { seen[k[j]] = 1; q[++n] = k[j]; if (index(ours, " " k[j] " ")) print k[j] args[k[j]] }
+      }
+    }' | while read -r p args; do
+      kill -TERM "$p" 2>/dev/null && echo "INTERRUPT STOPPING $BOX/$name pid $p: $(cut -c1-300 <<< "$args")"
+    done
+}
+lock_holders() {
+  local pids; pids=$(lock_pids); pids=${pids% }
+  [ -z "$pids" ] || ps -ww -o pid= -o args= -p "${pids// /,}" 2>/dev/null | while read -r p args; do printf 'pid %s (%s); ' "$p" "$(cut -c1-300 <<< "$args")"; done
+}
+turn_clear() {
+  local why names tries=0
+  while :; do
+    why=$(perl -MFcntl=:flock -MErrno -e '
+      my ($marker, $lock) = @ARGV;
+      sub refuse { print @_; exit 1 }
+      if (!lstat($marker)) { exit 0 if $!{ENOENT}; refuse("$marker cannot be looked up: $!") }
+      open(my $f, "<", $lock) or refuse("$lock cannot be opened: $!");
+      flock($f, LOCK_EX | LOCK_NB) or refuse($!{EWOULDBLOCK} ? "held" : "$lock cannot be tested: $!");
+      unlink($marker) or refuse("nothing holds $lock, but $marker cannot be removed: $!")' "$d/interrupted" "$d/turn.lock" 2>&1) && return 0
+    [ "$why" = held ] && [ "$tries" -lt 20 ] || break
+    tries=$((tries + 1)); sleep 0.5
+  done
+  if [ "$why" = held ]; then
+    names=$(lock_holders); names=${names%; }
+    why="its turn was interrupted, and something it started still runs: ${names:-its processes could not be listed, but they hold $d/turn.lock}"
+  else why="whether an interrupted turn of its left something running cannot be told: ${why:-$d/turn.lock cannot be tested}"; fi
+  echo "UNSTICK REFUSED $BOX/$name: $why -- a resume beside it gives the worktree two writers; nothing was resumed. Look, and stop what should stop (\`bg-run.sh stop <dir>\` for a \`bg-run.sh start <dir>\`), then \`unstick --message\`; to resume all the same, first run on $BOX: rm $(printf '%q' "$d/interrupted")"
+  exit 1
+}
+"""
+
+
 # `log`. Args: name lines.
 LOG = r"""name="$1" n="$2"; d="$WORKERS/$name"
 [ -f "$d/meta" ] || { echo "UNKNOWN $BOX/$name: never launched here"; exit 3; }
@@ -1943,7 +2021,7 @@ TARGET_READER = r"""target_line() {
 # When any of exp_sid/exp_res/exp_cnt is non-empty, verify inside the per-worker lock before
 # placing the message into $d/messages AND again at the append/resume boundary that the worker is
 # still parked at that exact basis.
-UNSTICK = _CLAUDE_STREAM_READERS + TARGET_READER + OWN_HOLDS + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}" exp_target="${11}" held="${12}"; shift 12
+UNSTICK = _CLAUDE_STREAM_READERS + TARGET_READER + OWN_HOLDS + TURN_LOCK + r"""name="$1" kill="$2" stamp="$3" mid="$4" dwait="$5" rid="$6" given="$7" exp_sid="$8" exp_res="${9}" exp_cnt="${10}" exp_target="${11}" held="${12}"; shift 12
 # "$@": the CLI args the unstick named; given=1 when it named any (`--`, even with none after it).
 # An empty stamp: a bare --interrupt, with no message staged or to place.
 d="$WORKERS/$name"; staged=""; [ -z "$stamp" ] || staged="$STATE/incoming/$name-$stamp.md"
@@ -2126,7 +2204,8 @@ fi
 # and exited between the opening check and the live-append check above).
 [ -z "$exp_sid$exp_res$exp_cnt" ] || check_basis "$(state_of "$name")" 1
 # THE GEMINI INTERRUPT (ludics#1756). An agy turn is one process, so --interrupt on a live gemini
-# worker stops that process and resumes the same conversation with the message, its first line
+# worker stops that process and its tool commands, and, THE TURN LOCK being free, resumes the same
+# conversation with the message, its first line
 # INTERRUPT_LINE: the kill-and-resume below, read first and refused, naming the record, while the
 # worker holds an open execution of its own -- a non-standing registry record whose request.worker
 # is this worker (a leg, a hold, a measurement: read on the anchor by the near side, handed in as
@@ -2191,6 +2270,8 @@ if [ -n "$rid" ]; then
     { echo "UNSTICK REFUSED $BOX/$name: its worktree $canon_cwd holds $(printf '%s' "$holds" | tr '\n' ';' | sed 's/;$//; s/;/; /g') on $BOX -- an interrupt would stop that batch mid-flight; nothing was stopped (interrupt it once the batch ends)"; exit 1; }
   running "$name" ||
     { echo "UNSTICK REFUSED $BOX/$name: its turn ended while the interrupt was being checked ($(state_of "$name")); nothing was stopped -- \`unstick --message\` resumes it"; exit 1; }
+  : > "$d/interrupted" || { echo "UNSTICK REFUSED $BOX/$name: cannot write $d/interrupted; nothing was stopped"; exit 1; }
+  turn_stop
 fi
 if alive "$name"; then
   if [ "$kill" != 1 ]; then
@@ -2219,6 +2300,8 @@ if pgrep -f -- "$pat" >/dev/null 2>&1; then
   echo "UNSTICK REFUSED $BOX/$name: a process still carries session $sid after TERM: $(pgrep -fl -- "$pat" | head -n 3 | tr '\n' ';')"; exit 1
 fi
 [ -z "$rid" ] || echo "INTERRUPTED $BOX/$name kind=gemini session=$sid from=$was: the turn's process was stopped"
+# No CLI of the worker runs now, whatever path led here.
+turn_clear
 # A resume creates a session too, with no preflight in front of it.
 msg=$(tmux_env_check) || { echo "UNSTICK REFUSED $BOX/$name: $msg"; exit 1; }
 tmux_gh_check || { echo "UNSTICK REFUSED $BOX/$name: $tmux_gh_msg"; exit 1; }

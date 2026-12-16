@@ -143,7 +143,9 @@
 #                          # checks the worker's basis under its lock before placing the message
 #   fleet-worker.sh unstick <box> <name> --interrupt [--message <file>]
 #                          # a live claude worker: stop its turn and tool call (INTERRUPTED), then
-#                          # append the message, if any, as its next turn; no restart
+#                          # append the message, if any, as its next turn; no restart. A live gemini
+#                          # worker: stop its turn and that turn's tool commands, then resume with the
+#                          # message; refused, naming it, while anything the turn started still runs
 #   fleet-worker.sh close <box> <name>     # end an IDLE claude worker (close its input), then
 #                          # print its final verdict; an ended worker's verdict as it stands
 #   fleet-worker.sh ls [<box> ...]
