@@ -741,8 +741,10 @@ not wait for it, is in its header's *WHEN TO DISPATCH*.
 **The Bash 5 record is CI's Ubuntu jobs** (#754): each suite's job in `skill-scripts.yml` runs it
 under the Ubuntu image's Bash 5. So a PR cites, for each suite its change reaches, the job that runs
 it: by name when the PR opens, with the run's link once that job is green at the head. A skipped job
-ran nothing and is no record: a PR whose only changes are Markdown files other than this README
-skips the suite jobs, so where its change reaches one, dispatch `gh workflow run skill-scripts.yml
+ran nothing and is no record. A PR whose only changes are Markdown skips the suite jobs unless it
+touches a file they read: this README, `issue-wave/templates/` or `.github/wave-brief.md` (the
+`changes` job's filter says why each). Where a skipped job's suite is owed all the same (a new
+top-level directory, which the launcher's suite judges), dispatch `gh workflow run skill-scripts.yml
 --ref <branch>`, which runs them all, and cite that run's job at the head. `pr-review.sh rerun <pr>` lists the head's runs and `rerun <pr> jobs
 <run-id>` a run's jobs; `test-fleet-worker.sh --list --shard I/N`, under the workflow's
 `FLEET_WORKER_TEST_CUTS`, names the sections of one launcher shard. No local Bash 5 run is asked
@@ -769,8 +771,9 @@ annotations through one escaping helper, `scripts/gh-annotation.sh` (#1541). The
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
 the YAML and a fourth time by hand in whatever buffer the next worker pre-flighted a push in. The suites
-run on every push to main and on a pull request that touches anything but Markdown (the top-level
-README counts as script input, since the fleet suite executes its install loops); two jobs run on
+run on every push to main and on a pull request that touches anything but Markdown, or Markdown
+those suites read (this README, whose install loops the fleet suite executes,
+`issue-wave/templates/` and `.github/wave-brief.md`); two jobs run on
 every head regardless, the lint and the small guards, so every PR's merge gate reads a verdict
 rather than `ABSENT`, a prompt-only PR included. The small guards job gathers the prompt hygiene
 check (`scripts/check-prompts.sh`) and the Ubuntu suites short enough not to deserve a runner of

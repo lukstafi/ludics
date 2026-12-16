@@ -1357,7 +1357,7 @@ fi
 
 # --- the pin has to actually run ----------------------------------------------------------------
 # The comparison above is only worth what CI runs. The diff classification in the workflow calls a
-# PR prompt-only when every file it touches is Markdown other than the top-level README -- and a PR
+# PR prompt-only when every file it touches is Markdown no suite conditioned on it reads -- and a PR
 # that adds or relabels a local routine can be exactly that (routines/README.md plus a prompt). So
 # this suite's job must carry no `if:` and no `needs:`, or the one check that compares the table
 # with LOCAL_ROUTINES is skipped on precisely the PRs that can break it. That job is `prompts`,
