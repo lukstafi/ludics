@@ -8590,6 +8590,11 @@ expect "a bare --wait-window batch is refused at once behind a window that needs
   "${FWS[@]}" execution slot --cpu --short --wait 1800 --wait-window -- echo past-the-long-window
 grep -q "^past-the-long-window$\|waiting up to" <<<"$out" && ko "the refused batch ran, or said it waits: $out" || ok "...running nothing, with no wait announced"
 [ -z "$(find "$HOME/.local/state/fleet-execution-slots/testbox" -name 'waiting.*' 2>/dev/null)" ] && ok "...and leaving no waiting record" || ko "a waiting record stayed"
+# Its heartbeat on the anchor is released asynchronously, so its removal is polled for.
+for wi in $(seq 40); do grep -l '"command": *"echo past-the-long-window"' "$ISSUE_WAVE_STATE"/waiters/*.json >/dev/null 2>&1 || break; sleep 0.25; done
+grep -l '"command": *"echo past-the-long-window"' "$ISSUE_WAVE_STATE"/waiters/*.json >/dev/null 2>&1 &&
+  ko "the refused batch's heartbeat is still on the anchor: $(cat "$ISSUE_WAVE_STATE"/waiters/*.json)" ||
+  ok "...and its heartbeat leaves the anchor well before it would expire"
 expect "a bare --wait-window batch whose --wait covers it returns its run directory at once behind a window due in two hours" 0 "^$TMP/slot-dl/run-1$" -- \
   env FLEET_SLOT_WINDOW_POLL=1 "${FWS[@]}" execution slot --bg "$TMP/slot-dl" --wait-window --wait 7200 -- echo after-the-long-window
 dbd="$TMP/slot-dl/run-1"

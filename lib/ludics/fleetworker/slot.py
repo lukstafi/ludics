@@ -54,7 +54,8 @@ brief:
 - THE LONG WAIT (ludics#1715): a bare ``--wait-window`` is refused at once, exit 1 (``LONG WINDOW``),
   when a measurement on the box still needs longer than the batch's ``--wait``: the batch would sit
   out hours another box could run it in. A 5 h window held four workers so. It is judged on every
-  read, the first before any wait is announced, so a raise and a following window count too. What a
+  successful read (``too_long``), the first before any wait is announced, a late one and the final
+  check included, so a raise and a window that follows the first one count too. What a
   window needs (``still_needs``) is its recorded ``deadline`` while its hold has not opened, since its
   listed time left then adds an hour for the launch and drain that no window is expected to use;
   once open, its time left. One that records no readable deadline, or is past it, says nothing and is
@@ -1762,11 +1763,13 @@ def still_needs(record: dict[str, Any]) -> int | None:
     return budget if unopened(record) and type(budget) is int else left
 
 
-def wait_out(record: dict[str, Any]) -> int:
+def wait_out(record: dict[str, Any], poll: float) -> int:
     """The explicit ``--wait-window=<seconds>`` THE LONG WAIT's line names, which no opening moves: the time
-    left, or, while the hold has not opened, the registry's launch allowance and the whole budget from now."""
+    left, or, while the hold has not opened, the registry's launch allowance and the whole budget from
+    now; and two polls more, since an exact bound reads nothing once it is spent: the window's conclusion
+    at its deadline is then still read, up to a poll after it, by a read that takes up to another."""
     needs = still_needs(record) or 0
-    return WINDOW_START_WAIT + needs if unopened(record) else needs
+    return needs + (WINDOW_START_WAIT if unopened(record) else 0) + math.ceil(2 * poll)
 
 
 def window_poll(cfg: Config) -> float:
@@ -1990,6 +1993,24 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
         shown = max(0, math.ceil(deadline - start))
         return True
 
+    def too_long(holding: list[dict[str, Any]] | Ended) -> bool:
+        """THE LONG WAIT (the header), over what a read just made says holds the box, whenever it came: the
+        refusal said when a window needs longer than ``patience``. Every successful read is judged here
+        once, after ``holders`` and before it may move the cutoff or be waited on."""
+        if patience is None or bound != BY_DEADLINE or isinstance(holding, Ended):
+            return False
+        long = [r for r in holding if (needs := still_needs(r)) is not None and needs > patience]
+        if not long:
+            return False
+        ids = ", ".join(jq_text(r.get("request_id")) for r in long)
+        cli.say(f"{voice.prefix} REFUSED {box}: LONG WINDOW: measurement {ids} needs longer than this batch's --wait"
+                f" {patience}, so it is not waited for; {voice.refused}: run the batch on another box (a standing leg,"
+                f" or an EXECUTION_REQUEST), or wait here all the same with"
+                f" --wait-window={max(wait_out(r, poll) for r in long)}{facts_of(long)}")
+        return True
+
+    if too_long(first):
+        return 1
     while True:
         holding = holding_in(records)
         if isinstance(holding, Ended):
@@ -2003,17 +2024,6 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             return records
         if pending:
             refresh_bounds(holding)
-        if patience is not None and bound == BY_DEADLINE and unread is None:
-            # THE LONG WAIT, before any wait is announced.
-            long = [r for r in holding if (needs := still_needs(r)) is not None and needs > patience]
-            if long:
-                held = aged(long, time.monotonic() - read_at)
-                ids = ", ".join(jq_text(r.get("request_id")) for r in long)
-                most = max(map(wait_out, held))
-                cli.say(f"{voice.prefix} REFUSED {box}: LONG WINDOW: measurement {ids} needs longer than this batch's --wait"
-                        f" {patience}, so it is not waited for; {voice.refused}: run the batch on another box (a standing leg,"
-                        f" or an EXECUTION_REQUEST), or wait here all the same with --wait-window={most}{facts_of(held)}")
-                return 1
         for record in holding:
             identity = jq_text(record.get("request_id"))
             if identity not in named:
@@ -2034,6 +2044,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                 else:
                     unread = None
                     final_holding = holding_in(final)
+                    if too_long(final_holding):
+                        return 1
                     if (not isinstance(final_holding, Ended) and refresh_bounds(final_holding)
                             and time.monotonic() < deadline):
                         records, read_at = final, time.monotonic()
@@ -2070,11 +2082,13 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                 continue
         beat = False
         read = read_registry(cfg, box, voice, waiter)
+        observed = None if isinstance(read, Unread) else holding_in(read)
+        if observed is not None and too_long(observed):
+            return 1
         if time.monotonic() >= deadline:
             # Only an original pending window's opening or raise can move admission past this cutoff.
             # Other late answers are used for the refusal only (ludics-lite#683).
-            if not isinstance(read, Unread):
-                observed = holding_in(read)
+            if not isinstance(read, Unread) and observed is not None:
                 if (pending and not isinstance(observed, Ended) and refresh_bounds(observed)
                         and time.monotonic() < deadline):
                     records, unread, read_at = read, None, time.monotonic()

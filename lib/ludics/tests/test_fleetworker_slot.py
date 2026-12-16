@@ -6,6 +6,7 @@ import fcntl
 import io
 import os
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -1297,7 +1298,7 @@ class WindowDeadline(unittest.TestCase):
         self.assertIn("still holds testbox after 1s (--wait-window, to measurement a's deadline", out)
 
     def paced(self, first: list[dict[str, Any]], read: Callable[[float], Any], patience: int | None = None,
-              bound: slot.WindowBound = slot.BY_DEADLINE) -> tuple[object, float, str, str]:
+              bound: slot.WindowBound = slot.BY_DEADLINE, registered: bool = False) -> tuple[object, float, str, str]:
         """``await_measurements`` on a fake clock, its reads ``read(<now>)``: the result, the clock at its end, its lines."""
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
         self.clock = clock = [0.0]
@@ -1316,7 +1317,7 @@ class WindowDeadline(unittest.TestCase):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             # Named only where a case sets it, so a tree from before THE LONG WAIT fails on what it does.
             extra: dict[str, Any] = {} if patience is None else {"patience": patience}
-            result = await_measurements(cfg, "testbox", first, bound, ["true"], **extra)
+            result = await_measurements(cfg, "testbox", first, bound, ["true"], registered=registered, **extra)
         return result, clock[0], out.getvalue(), err.getvalue()
 
     @staticmethod
@@ -1407,12 +1408,13 @@ class WindowDeadline(unittest.TestCase):
         self.assertEqual((result, at, err), (1, 0, ""))
         self.assertRegex(out, r"\AEXECUTION SLOT REFUSED testbox: LONG WINDOW: measurement win needs longer than this batch's"
                               r" --wait 1800, so it is not waited for; no slot taken: run the batch on another box .*"
-                              r" --wait-window=17000; measurement window win of wave wv, task w, due by \S+ \(in 284 min\)\n\Z")
+                              r" --wait-window=17030; measurement window win of wave wv, task w, due by \S+ \(in 284 min\)\n\Z")
 
     def test_the_bound_the_refusal_names_covers_a_hold_that_has_not_opened(self) -> None:
-        # Local review: 5000 s into its drain, 5800 s are listed, and the hold's whole 7200 s still lie ahead.
+        # Local review: 5000 s into its drain, 5800 s are listed, and the hold's whole 7200 s still lie ahead,
+        # after up to the launch allowance; two polls on top.
         out = self.paced([self.pending(5800, 7200)], lambda _now: [], patience=1800)[2]
-        self.assertIn("--wait-window=10800;", out)
+        self.assertIn("--wait-window=10830;", out)
 
     def test_what_is_waited_out_all_the_same(self) -> None:
         legacy = {**measurement("win", due_in=1800), "deadline": 18000}  # no hold_opened_at: its time left is all it says
@@ -1421,14 +1423,56 @@ class WindowDeadline(unittest.TestCase):
         for what, record, patience in (
                 ("at the wait", self.opened(1800, 18000), 1800), ("below it", self.opened(1799, 18000), 1800),
                 ("pending: its budget, not the launch allowance", self.pending(5400, 1800), 1800), ("a legacy record", legacy, 1800),
-                ("no deadline", measurement("win"), 0), ("an unreadable time left", unread, 1800),
-                ("past due, which the cutoff judges", self.pending(0, 18000), 0)):
+                ("no deadline", measurement("win"), 0), ("an unreadable time left", unread, 1800)):
             with self.subTest(what):
-                out = self.paced([record], lambda _now: [], patience=patience)[2]
-                self.assertNotIn("LONG WINDOW", out)
+                # Held at first, free at the next poll: admitted there.
+                result, at, out, err = self.paced([record], lambda now, record=record: [] if now else [record], patience=patience)
+                self.assertEqual((result, at, out), ([], 15.0, ""))
+                self.assertIn("waiting up to", err)
         for what, record in (("one second past", self.opened(1801, 18000)), ("pending", self.pending(5401, 1801))):
             with self.subTest(what):
                 self.assertIn("LONG WINDOW", self.paced([record], lambda _now: [], patience=1800)[2])
+
+    def test_a_window_past_due_is_refused_by_the_cutoff_never_as_a_long_one(self) -> None:
+        result, at, out, _ = self.paced([self.pending(0, 18000)], lambda _now: [], patience=0)
+        self.assertEqual((result, at), (1, 0))
+        self.assertIn("REFUSED testbox: wait cutoff elapsed after 0s", out)
+
+    def test_a_long_window_first_seen_past_the_cutoff_is_named_as_one(self) -> None:
+        """Round 1: the first window concluded and a long one followed it (``--no-gap``). Its first read came past
+        the first one's cutoff, where it can renew nothing, and the refusal was the generic timeout."""
+        following = self.opened(18000, 18000, "next")
+
+        def late(now: float) -> list[dict[str, Any]]:
+            if now == 45:  # an ordinary poll before the cutoff, answered past it
+                self.clock[0] = 61.0
+                return [following]
+            return [self.opened(60 - now, 60)]
+
+        def final(now: float) -> list[dict[str, Any]]:
+            return [following if now >= 10 else self.pending(10 - now, 60)]
+
+        for what, first, read, at in (("a late poll", self.opened(60, 60), late, 61.0),
+                                      ("the final check", self.pending(10, 60), final, 10.0)):
+            with self.subTest(what):
+                result, ended, out, err = self.paced([first], read, patience=1800)
+                self.assertEqual((result, ended), (1, at))
+                self.assertIn("LONG WINDOW: measurement next needs longer", out)
+                self.assertNotIn("measurement window next holds", err)
+
+    def test_the_bound_the_refusal_names_is_enough_to_read_the_windows_conclusion(self) -> None:
+        """Round 1: the line's own advice, followed as ``cmd_slot`` would. An exact bound reads nothing once spent, so
+        10 s left named 10 s, and the batch was refused unread behind a window concluded by then."""
+        for left in (1, 10, 15, 16, 2000, 17000):
+            with self.subTest(left=left):
+                window = self.opened(left, 18000)
+                out = self.paced([window], lambda _now: [], patience=0)[2]
+                named = re.search(r"--wait-window=(\d+);", out)
+                assert named is not None
+                result, at, _, _ = self.paced([window], lambda now, left=left: [] if now >= left else [self.opened(left - now, 18000)],
+                                              bound=int(named.group(1)), registered=True)
+                self.assertEqual(result, [])
+                self.assertLess(at, left + 15)
 
     def test_an_explicit_bound_and_a_caller_with_no_patience_are_never_refused_early(self) -> None:
         long = self.opened(17000, 18000)
@@ -1459,7 +1503,7 @@ class WindowDeadline(unittest.TestCase):
         for wait in ("1800", None):
             with self.subTest(wait=wait):
                 out = io.StringIO()
-                with mock.patch.object(slot, "read_registry", return_value=[self.opened(17000, 18000)]), \
+                with mock.patch.object(slot, "read_registry", return_value=[self.opened(17000, 18000)]) as read, \
                         mock.patch.object(slot, "registry_source"), mock.patch.object(slot, "release_waiter") as released, \
                         mock.patch.object(slot, "take_slot", side_effect=AssertionError("a slot was taken")), \
                         mock.patch.object(slot.time, "sleep", side_effect=AssertionError("it waited")), \
@@ -1467,7 +1511,9 @@ class WindowDeadline(unittest.TestCase):
                     rc = slot.cmd_slot(cfg, ["--cpu", "--short", *(["--wait", wait] if wait else []), "--wait-window", "--", "true"])
                 self.assertEqual(rc, 1)
                 self.assertIn(f"longer than this batch's --wait {wait or 600}", out.getvalue())
+                # The release names the heartbeat the read registered; the anchor's side is the shell suite's.
                 released.assert_called_once()
+                self.assertEqual(released.call_args.args[1]["id"], read.call_args.kwargs["waiter"]["id"])
                 self.assertEqual(os.listdir(os.path.join(state, "testbox")), [])
 
     def test_bg_passes_a_bare_wait_window_on_bare(self) -> None:
