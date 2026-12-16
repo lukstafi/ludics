@@ -165,7 +165,8 @@
 #                          # never takes one;
 #                          # inside a slot already held (FLEET_SLOT_HELD) it runs under that one;
 #                          # --wait-window waits out a measurement on this box (bare: to the
-#                          # window's recorded deadline, else 3600 s) instead of refusing, then waits for a slot as --wait says. The batch
+#                          # window's recorded deadline, else 3600 s, and refused at once, LONG WINDOW, when it
+#                          # needs longer than --wait; ludics#1715), then waits for a slot as --wait says. The batch
 #                          # leads a process group of its own, ended (exit 124) at --deadline, and
 #                          # when the wrapper is signalled or killed; --own-checkout <dir> refuses
 #                          # it (exit 5) beside a measurement owed by the worker whose standing

@@ -6,6 +6,7 @@ import fcntl
 import io
 import os
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 import unittest
 
+from collections.abc import Callable
 from typing import Any
 from unittest import mock
 
@@ -1185,7 +1187,7 @@ class WindowDeadline(unittest.TestCase):
                 other = measurement("m") if original_other else measurement("b", due_in=9000)
                 first = [pending, other] if original_other else [pending]
 
-                def read(*_args: object) -> list[dict[str, Any]]:
+                def read(*_args: object, **_kwargs: object) -> list[dict[str, Any]]:
                     clock[0] = max(clock[0], 3000.0)
                     return [opened, other]
 
@@ -1294,6 +1296,244 @@ class WindowDeadline(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertIn("measurement window b holds", err)
         self.assertIn("still holds testbox after 1s (--wait-window, to measurement a's deadline", out)
+
+    def paced(self, first: list[dict[str, Any]], read: Callable[[float], Any], patience: int | None = None,
+              bound: slot.WindowBound = slot.BY_DEADLINE, registered: bool = False) -> tuple[object, float, str, str]:
+        """``await_measurements`` on a fake clock, its reads ``read(<now>)``: the result, the clock at its end, its lines."""
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        self.clock = clock = [0.0]
+        out, err = io.StringIO(), io.StringIO()
+
+        def nap(seconds: float) -> None:
+            clock[0] += seconds
+
+        def answer(*_args: object, **_kwargs: object) -> Any:
+            return read(clock[0])
+
+        with mock.patch.object(slot.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(slot.time, "sleep", side_effect=nap), \
+                mock.patch.object(slot, "window_poll", return_value=15.0), \
+                mock.patch.object(slot, "read_registry", side_effect=answer), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            # Named only where a case sets it, so a tree from before THE LONG WAIT fails on what it does.
+            extra: dict[str, Any] = {} if patience is None else {"patience": patience}
+            result = await_measurements(cfg, "testbox", first, bound, ["true"], registered=registered, **extra)
+        return result, clock[0], out.getvalue(), err.getvalue()
+
+    @staticmethod
+    def pending(left: float, budget: int, identity: str = "win") -> dict[str, Any]:
+        """A window whose hold has not opened: ``budget`` recorded, ``left`` the listing's, allowance included."""
+        return {**measurement(identity, due_in=left), "deadline": budget, "hold_opened_at": None}
+
+    @staticmethod
+    def opened(left: float, budget: int, identity: str = "win") -> dict[str, Any]:
+        return {**measurement(identity, due_in=left), "deadline": budget, "hold_opened_at": "2026-12-15T00:00:00+00:00"}
+
+    def test_a_raise_of_a_pending_window_is_followed_and_its_opening_still_moves_the_cutoff_once(self) -> None:
+        """ludics#1715, from #1805's review: assigned at 60 s, a leg released with 18000 s, a drain past the
+        first cutoff (3660 s). The batch waited to 3660 s and was refused."""
+        def read(now: float) -> list[dict[str, Any]]:
+            if now < 600:
+                return [self.pending(3660 - now, 60)]
+            if now < 5000:
+                return [self.pending(21600 - now, 18000)]
+            # Opened at 5000; a later budget is no raise of an opened window, and moves nothing.
+            return [self.opened(max(0, 23000 - now), 18000 if now < 9000 else 99999)]
+
+        for patience in (None, 18000):
+            with self.subTest(patience=patience):
+                result, at, out, err = self.paced([self.pending(3660, 60)], read, patience=patience)
+                self.assertEqual((result, at), (1, 23000), "5000 s of drain, then the raised budget counted from the opening")
+                self.assertIn("after 23000s", out)
+                self.assertRegex(err, r"still waiting for measurement win \(6[0-9][0-9]s of 21600s")
+
+    def test_each_raise_is_followed_once_and_an_unmoved_budget_never_renews(self) -> None:
+        budgets = [(0, 60), (300, 600), (900, 1200)]
+
+        def read(now: float) -> list[dict[str, Any]]:
+            budget = max(b for at, b in budgets if at <= now)
+            return [self.pending(max(0, 3600 + budget - now), budget)]
+
+        self.assertEqual(self.paced([self.pending(3660, 60)], read)[:2], (1, 4800), "the last raise's provisional bound")
+
+    def test_a_raise_first_seen_by_a_late_read_or_the_final_check_renews_the_wait(self) -> None:
+        for slow in (False, True):
+            with self.subTest(slow=slow):
+                def read(now: float) -> list[dict[str, Any]]:
+                    if slow and now == 3645:  # the last poll's answer comes past the cutoff
+                        self.clock[0] = now = 3661.0
+                    return [self.pending(3660 - now, 60)] if now < 3660 else [] if now >= 4000 else [self.pending(5400 - now, 1800)]
+
+                result, at, _, _ = self.paced([self.pending(3660, 60)], read)
+                self.assertEqual(result, [], "renewed, then admitted by an ordinary read")
+                self.assertTrue(4000 <= at < 4030, at)
+
+    def test_a_hand_opened_windows_first_deadline_is_adopted(self) -> None:
+        # Opened with none: an hour. The hold that opens at 600 s names 7200 s.
+        def read(now: float) -> list[dict[str, Any]]:
+            return [measurement("win")] if now < 600 else [self.opened(max(0, 7800 - now), 7200)]
+
+        self.assertEqual(self.paced([measurement("win")], read)[:2], (1, 7800))
+        # One that never names any keeps its one hour, the final check included.
+        self.assertEqual(self.paced([measurement("win")], lambda _now: [measurement("win")])[:2], (1, 3600))
+
+    def test_a_late_raise_already_spent_renews_nothing(self) -> None:
+        """Local review: the read held from before such a late raise read as another one, and the wait began again."""
+        def read(now: float) -> list[dict[str, Any]]:
+            if now == 3645:  # the last poll's answer: raised, and the raise itself past due by then
+                self.clock[0] = 3700.0
+                return [self.pending(0, 90)]
+            return [self.pending(3660 - now, 60)] if now < 3660 else []  # free afterwards: never admitted
+
+        self.assertEqual(self.paced([self.pending(3660, 60)], read)[:2], (1, 3700))
+
+    def test_a_raise_moves_its_own_window_alone(self) -> None:
+        def read(now: float) -> list[dict[str, Any]]:
+            # "b" is an original with no pending update; "c" was not there at the start.
+            return [self.pending(max(0, (3660 if now < 600 else 4200) - now), 60 if now < 600 else 600, "a"),
+                    {**measurement("b", due_in=max(0, 1000 - now)), "deadline": 1000}, self.pending(99999, 1, "c")]
+
+        first = [self.pending(3660, 60, "a"), {**measurement("b", due_in=1000), "deadline": 1000}]
+        self.assertEqual(self.paced(first, read)[:2], (1, 4200))
+
+    def test_a_raise_whose_time_left_does_not_read_moves_nothing(self) -> None:
+        raised = self.pending(21600, 18000)
+        del raised["deadline_left"]
+        self.assertEqual(self.paced([self.pending(3660, 60)], lambda _now: [raised])[:2], (1, 3660))
+
+    def test_a_window_that_needs_longer_than_the_batchs_wait_is_refused_at_once(self) -> None:
+        """THE LONG WAIT (ludics#1715): no sleep, no read, and no wait announced."""
+        never = mock.Mock(side_effect=AssertionError("it waited"))
+        result, at, out, err = self.paced([self.opened(17000, 18000)], never, patience=1800)
+        self.assertEqual((result, at, err), (1, 0, ""))
+        self.assertRegex(out, r"\AEXECUTION SLOT REFUSED testbox: LONG WINDOW: measurement win needs longer than this batch's"
+                              r" --wait 1800, so it is not waited for; no slot taken: run the batch on another box .*"
+                              r" --wait-window=17045; measurement window win of wave wv, task w, due by \S+ \(in 284 min\)\n\Z")
+
+    def test_the_bound_the_refusal_names_covers_a_hold_that_has_not_opened(self) -> None:
+        # Local review: 5000 s into its drain, 5800 s are listed, and the hold's whole 7200 s still lie ahead,
+        # after up to the launch allowance; three polls on top.
+        out = self.paced([self.pending(5800, 7200)], lambda _now: [], patience=1800)[2]
+        self.assertIn("--wait-window=10845;", out)
+
+    def test_what_is_waited_out_all_the_same(self) -> None:
+        legacy = {**measurement("win", due_in=1800), "deadline": 18000}  # no hold_opened_at: its time left is all it says
+        unread = self.opened(17000, 18000)
+        del unread["deadline_left"]
+        for what, record, patience in (
+                ("at the wait", self.opened(1800, 18000), 1800), ("below it", self.opened(1799, 18000), 1800),
+                ("pending: its budget, not the launch allowance", self.pending(5400, 1800), 1800), ("a legacy record", legacy, 1800),
+                ("no deadline", measurement("win"), 0), ("an unreadable time left", unread, 1800)):
+            with self.subTest(what):
+                # Held at first, free at the next poll: admitted there.
+                result, at, out, err = self.paced([record], lambda now, record=record: [] if now else [record], patience=patience)
+                self.assertEqual((result, at, out), ([], 15.0, ""))
+                self.assertIn("waiting up to", err)
+        for what, record in (("one second past", self.opened(1801, 18000)), ("pending", self.pending(5401, 1801))):
+            with self.subTest(what):
+                self.assertIn("LONG WINDOW", self.paced([record], lambda _now: [], patience=1800)[2])
+
+    def test_a_window_past_due_is_refused_by_the_cutoff_never_as_a_long_one(self) -> None:
+        result, at, out, _ = self.paced([self.pending(0, 18000)], lambda _now: [], patience=0)
+        self.assertEqual((result, at), (1, 0))
+        self.assertIn("REFUSED testbox: wait cutoff elapsed after 0s", out)
+
+    def test_a_long_window_first_seen_past_the_cutoff_is_named_as_one(self) -> None:
+        """Round 1: the first window concluded and a long one followed it (``--no-gap``). Its first read came past
+        the first one's cutoff, where it can renew nothing, and the refusal was the generic timeout."""
+        following = self.opened(18000, 18000, "next")
+
+        def late(now: float) -> list[dict[str, Any]]:
+            if now == 45:  # an ordinary poll before the cutoff, answered past it
+                self.clock[0] = 61.0
+                return [following]
+            return [self.opened(60 - now, 60)]
+
+        def final(now: float) -> list[dict[str, Any]]:
+            return [following if now >= 10 else self.pending(10 - now, 60)]
+
+        for what, first, read, at in (("a late poll", self.opened(60, 60), late, 61.0),
+                                      ("the final check", self.pending(10, 60), final, 10.0)):
+            with self.subTest(what):
+                result, ended, out, err = self.paced([first], read, patience=1800)
+                self.assertEqual((result, ended), (1, at))
+                self.assertIn("LONG WINDOW: measurement next needs longer", out)
+                self.assertNotIn("measurement window next holds", err)
+
+    def test_the_bound_the_refusal_names_is_enough_to_read_the_windows_conclusion(self) -> None:
+        """Round 1: the line's own advice, followed as ``cmd_slot`` would. An exact bound reads nothing once spent, so
+        10 s left named 10 s, and the batch was refused unread behind a window concluded by then."""
+        for left in (1, 10, 15, 16, 2000, 17000):
+            with self.subTest(left=left):
+                window = self.opened(left, 18000)
+                out = self.paced([window], lambda _now: [], patience=0)[2]
+                named = re.search(r"--wait-window=(\d+);", out)
+                assert named is not None
+                result, at, _, _ = self.paced([window], lambda now, left=left: [] if now >= left else [self.opened(left - now, 18000)],
+                                              bound=int(named.group(1)), registered=True)
+                self.assertEqual(result, [])
+                self.assertLess(at, left + 15)
+
+    def test_the_named_bound_holds_while_each_read_returns_within_a_poll(self) -> None:
+        """Round 2's scope decision (ludics#1715), the bound's one model: the read before the conclusion and the
+        one that sees it both take time, each answering for the moment it was asked. With two polls named, 20 s
+        left and reads of 12 s were refused at 50 s, the free answer due at 54."""
+        for left in (1, 10, 20, 2000):
+            for takes in (1, 12, 15):
+                with self.subTest(left=left, takes=takes):
+                    window = self.opened(left, 18000)
+                    named = re.search(r"--wait-window=(\d+);", self.paced([window], lambda _now: [], patience=0)[2])
+                    assert named is not None
+
+                    def read(now: float, left: int = left, takes: int = takes) -> list[dict[str, Any]]:
+                        self.clock[0] = now + takes
+                        return [] if now >= left else [self.opened(left - now, 18000)]
+
+                    result, at, _, _ = self.paced([window], read, bound=int(named.group(1)), registered=True)
+                    self.assertEqual(result, [])
+                    self.assertLess(at, left + 45)
+
+    def test_an_explicit_bound_and_a_caller_with_no_patience_are_never_refused_early(self) -> None:
+        long = self.opened(17000, 18000)
+        self.assertEqual(self.paced([long], lambda _now: [], patience=0, bound=60)[0], [])
+        self.assertEqual(self.paced([long], lambda _now: [])[0], [], "execution leg's")
+
+    def test_a_raise_or_a_following_window_past_the_wait_ends_it(self) -> None:
+        raised, following = self.pending(21000, 18000), self.opened(18000, 18000, "next")
+        for what, later in (("raised", raised), ("following", following)):
+            with self.subTest(what):
+                def read(now: float, later: dict[str, Any] = later) -> list[dict[str, Any]]:
+                    return [later if now else self.pending(3660, 60)]
+
+                result, at, out, err = self.paced([self.pending(3660, 60)], read, patience=1800)
+                self.assertEqual((result, at), (1, 15.0), "the next read")
+                self.assertIn("LONG WINDOW: measurement " + later["request_id"], out)
+                self.assertNotIn("measurement window next holds", err)
+        # Seen first past the old cutoff, by the final check.
+        result, at, out, _ = self.paced([self.pending(10, 60)], lambda now: [raised if now >= 10 else self.pending(10 - now, 60)], patience=1800)
+        self.assertEqual((result, at), (1, 10.0))
+        self.assertIn("LONG WINDOW", out)
+
+    def test_cmd_slot_passes_its_wait_and_leaves_no_waiter(self) -> None:
+        state = tempfile.mkdtemp(prefix="ludics-long-wait-test.")
+        self.addCleanup(shutil.rmtree, state)
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox",
+                                                                     "FLEET_SLOT_STATE": state, "HOME": state}, host="testbox")
+        for wait in ("1800", None):
+            with self.subTest(wait=wait):
+                out = io.StringIO()
+                with mock.patch.object(slot, "read_registry", return_value=[self.opened(17000, 18000)]) as read, \
+                        mock.patch.object(slot, "registry_source"), mock.patch.object(slot, "release_waiter") as released, \
+                        mock.patch.object(slot, "take_slot", side_effect=AssertionError("a slot was taken")), \
+                        mock.patch.object(slot.time, "sleep", side_effect=AssertionError("it waited")), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    rc = slot.cmd_slot(cfg, ["--cpu", "--short", *(["--wait", wait] if wait else []), "--wait-window", "--", "true"])
+                self.assertEqual(rc, 1)
+                self.assertIn(f"longer than this batch's --wait {wait or 600}", out.getvalue())
+                # The release names the heartbeat the read registered; the anchor's side is the shell suite's.
+                released.assert_called_once()
+                self.assertEqual(released.call_args.args[1]["id"], read.call_args.kwargs["waiter"]["id"])
+                self.assertEqual(os.listdir(os.path.join(state, "testbox")), [])
 
     def test_bg_passes_a_bare_wait_window_on_bare(self) -> None:
         # The detached run works out its window's deadline itself, from its own first read.

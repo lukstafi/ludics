@@ -32,7 +32,10 @@ to a log you read afterwards:
 A batch that finishes in minutes (a type check, one alias, a formatter) adds `--short` before
 the `--`: the box's short-batch lane, which no full-suite leg takes, may then take it, and the
 batch is ended at @@SHORT_BOUND@@ s.
-`--wait-window` waits out a coordinator's measurement window on the box inside the batch.
+`--wait-window` waits out a coordinator's measurement window on the box inside the batch, but one
+that needs longer than `--wait` refuses the batch at once (`LONG WINDOW`): run it on another box (your
+standing leg, or an `EXECUTION_REQUEST`), and only where none can run it, wait with the
+`--wait-window=<seconds>` the line names.
 `--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
 your own measurement: run it and send its `EXECUTION_RESULT` first. The
 command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`. The `exit=` line is the

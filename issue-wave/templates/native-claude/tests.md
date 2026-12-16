@@ -27,8 +27,11 @@ outside scratch) and whose exact source is already pushed may move: run `bg-run.
 then `bg-run.sh wait <dir>`. Relaunch it as the leg at that SHA only when both read `STOPPED`; on
 `NOT RUNNING: rc=...` it finished, so use that result; on anything else leave it where it is. Any
 other batch, including one that gates uncommitted edits, stays here.
-`--wait-window` waits out a coordinator's measurement window on the box inside the batch: keep
-re-issuing the wait.
+`--wait-window` waits out a coordinator's measurement window on the box inside the batch, but one
+that needs longer than `--wait` refuses the batch at once (`LONG WINDOW`): run it on another box (your
+standing leg, or an `EXECUTION_REQUEST`), and only where none can run it, wait with the
+`--wait-window=<seconds>` the line names.
+While a batch waits, keep re-issuing `bg-run.sh wait`.
 `--own-checkout` refuses the batch at once (`OWN MEASUREMENT`, exit 5) when that window is
 your own measurement: run it and send its `EXECUTION_RESULT` first.
 The command after `--` is exec'd, so a shell builtin goes as `sh -c '...'`.

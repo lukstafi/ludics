@@ -204,13 +204,12 @@ only a window's record carries any of this; a measurement dispatched by `run` ke
 no deadline. A hold whose registry read failed at its start publishes nothing (slot.py, THE REQUEST KIND).
 A window opened by hand with no deadline gets its first one from the first hold or leg that names one,
 a later one included, since no bound moves. `execution assign` opens no such window. A batch already
-waiting behind a window is not told of a raise: it keeps the bound it read at its start until the
-window opens, when it reads the raised one, and behind a window that had none it keeps its hour
-(slot.py's THE WINDOW WAIT). Following a pending window's bound is ludics#1715's.
+waiting behind a window follows its raises until it opens, and a first deadline given to one that had
+none (slot.py's THE WINDOW WAIT; ludics#1715).
 This version's listing (`list`, `wait`) projects the effective hold deadline as deadline_at and
 adds deadline_left, rounded up by the anchor's clock; these listing fields are never persisted.
-A bare waiter follows only its original pending records' first openings. At their provisional
-cutoff it may make one bounded final check per successful opening handoff, for at most 15s plus
+A bare waiter follows only its original pending records' raises and first openings. At their
+provisional cutoff it makes a bounded final check, renewed only by one of those, for at most 15s plus
 5s of pipe drainage; a late free-box response alone cannot admit a batch. Explicit wait bounds
 remain exact. Publication failure refuses a known window's hold before its command runs; no
 deadline is inferred from local clocks, slot files, process output or arbitrary evidence text.
