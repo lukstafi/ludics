@@ -1132,10 +1132,11 @@ class Build(Repo):
         self.assertEqual(caught.exception.rc, 1, out.getvalue())
         self.assertEqual(Path(seen).read_text().splitlines(), ["merge main 1", "base main 1"])
 
-    def test_passed_candidate_does_not_reuse_across_target_branch_or_refresh(self) -> None:
+    def test_context_independent_full_refresh_pass_is_reused_on_retry(self) -> None:
+        """A project ignoring both variables (no recheck) keeps existing pass reuse after a full
+        refresh when a failed merge call is re-armed on the same candidate."""
         head, base1 = self.sides("keep", "seam() { :; }")
         git(self.work, "checkout", "-q", "--detach", base1)
-        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/release/1.3")
         Path(self.work, "sibling.md").write_text("disjoint\n")
         git(self.work, "add", "sibling.md")
         git(self.work, "commit", "-q", "-m", "advance")
@@ -1143,10 +1144,7 @@ class Build(Repo):
         base2 = git(self.work, "rev-parse", "HEAD")
 
         seen = os.path.join(self.dir, "seen")
-        command = (
-            f'printf "%s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)}'
-            ' && sh ./api.sh'
-        )
+        command = f'echo ran >> {shlex.quote(seen)} && sh ./api.sh'
         config = BuildConfig(command, ("*.sh",), 60)
         os.chdir(self.clone)
         out = io.StringIO()
@@ -1155,26 +1153,17 @@ class Build(Repo):
                 "owner/repo", "7", head, "main", base1, config, "test"
             )
             assert first is not None
-            # Same commit on another target branch must rebuild, not reuse main's pass.
-            other = mergebuild._build(  # pyright: ignore[reportPrivateUsage]
-                "owner/repo", "7", head, "release/1.3", base1, config, "test"
-            )
-            assert other is not None
-            # A refresh running full command must not leave a pass reused by a later first build.
             refreshed = mergebuild.refresh_build(
                 "owner/repo", "7", first, base2,
                 checkout=None, ceiling=None, prior_override_base=None,
             )
-            again = mergebuild._build(  # pyright: ignore[reportPrivateUsage]
+            retried = mergebuild._build(  # pyright: ignore[reportPrivateUsage]
                 "owner/repo", "7", head, "main", base2, config, "test"
             )
-            assert again is not None
+            assert retried is not None
         self.assertEqual(refreshed.base_sha, base2)
-        self.assertEqual(
-            Path(seen).read_text().splitlines(),
-            ["main 0", "release/1.3 0", "main 1", "main 0"],
-            out.getvalue(),
-        )
+        self.assertIn("NOT rebuilt", out.getvalue())
+        self.assertEqual(Path(seen).read_text().splitlines(), ["ran", "ran"], out.getvalue())
 
     def test_the_builds_git_writes_stay_in_its_own_repository(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")

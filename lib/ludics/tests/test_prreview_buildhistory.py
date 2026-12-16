@@ -88,7 +88,7 @@ class TheRecord(unittest.TestCase):
             os.chdir(cwd)
 
     def test_the_last_fresh_row_of_a_candidate_decides_whether_it_passed(self) -> None:
-        key = Candidate("h", "b", "m", "t", "main")
+        key = Candidate("h", "b", "m", "t")
         log_dir = os.path.join(self.dir, "build", "attempt")
         os.makedirs(log_dir)
         status = os.path.join(log_dir, "build.status")
@@ -109,7 +109,7 @@ class TheRecord(unittest.TestCase):
         self.assertEqual((found.seconds, found.log_dir), (7, log_dir))
         self.assertIsNone(passed("o/r", "make all", key))
         self.assertIsNone(passed("o/other", "make", key))
-        for field in ("head", "base_tree", "merge_bases", "tree", "base_ref"):
+        for field in ("head", "base_tree", "merge_bases", "tree"):
             self.assertIsNone(passed("o/r", "make", replace(key, **{field: "x"})), field)
         kept("1\n")
         self.assertIsNone(passed("o/r", "make", key), "its retained status does not say so")
@@ -143,28 +143,6 @@ class TheRecord(unittest.TestCase):
             self.assertIsNone(buildhistory.unresolved("o/r", "make all", key), "nor is one that never ran")
             record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
             self.assertIsNone(buildhistory.unresolved("o/r", "make", key))
-
-    def test_refresh_pass_never_stands_for_first_build_or_clears_a_failure(self) -> None:
-        key = Candidate("h", "b", "m", "t", "main")
-        log_dir = os.path.join(self.dir, "build", "refresh")
-        os.makedirs(log_dir)
-        with open(os.path.join(log_dir, "build.status"), "w", encoding="utf-8") as handle:
-            handle.write("0\n")
-        # A refresh pass never stands for a first build, even if a settling row exists.
-        record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key, refresh=True)
-        settle("o/r", "make", 7, log_dir, key)
-        self.assertIsNone(passed("o/r", "make", key))
-        self.assertIsNone(buildhistory.unresolved("o/r", "make", key))
-        # A refresh failure still blocks merge-ref reuse, and a later refresh pass does not clear it.
-        record("o/r", "make", "failed", 7, 100, log_dir=log_dir, candidate=key, refresh=True)
-        self.assertIn("recorded as failed", buildhistory.unresolved("o/r", "make", key) or "")
-        record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key, refresh=True)
-        self.assertIn("recorded as failed", buildhistory.unresolved("o/r", "make", key) or "")
-        # A first-build pass resolves it and stands for reuse.
-        record("o/r", "make", "passed", 7, 100, log_dir=log_dir, candidate=key)
-        settle("o/r", "make", 7, log_dir, key)
-        self.assertIsNone(buildhistory.unresolved("o/r", "make", key))
-        self.assertIsNotNone(passed("o/r", "make", key))
 
     def test_no_unresolved_attempt_needs_the_whole_history(self) -> None:
         """NO UNRESOLVED ATTEMPT (#1726): an absent file, or one read to its start, and nothing less."""

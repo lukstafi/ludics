@@ -4438,7 +4438,7 @@ moving_build_fixture() { # <kind> [overlap]
   BUILD_NEXT=$(git -C "$BUILD_WORK" rev-parse HEAD)
   build_git "$BUILD_WORK" push -q "$BUILD_LIVE_REMOTE" HEAD:refs/heads/future
   export BUILD_PROBE="$TEST_ROOT/build-probe.sh" BUILD_PROBE_LOG="$TEST_ROOT/build-parents"
-  export BUILD_PROBE_REMOTE="$BUILD_LIVE_REMOTE" BUILD_PROBE_MOVES="" BUILD_PROBE_RED="" BUILD_PROBE_FULL_RED="" BUILD_PROBE_COMPILER=""
+  export BUILD_PROBE_REMOTE="$BUILD_LIVE_REMOTE" BUILD_PROBE_REF="" BUILD_PROBE_ENV_LOG="" BUILD_PROBE_MOVES="" BUILD_PROBE_RED="" BUILD_PROBE_FULL_RED="" BUILD_PROBE_COMPILER=""
   : >"$BUILD_PROBE_LOG"
   # The ref move is evidence only if the command itself saw the candidate Git constructed.
   cat >"$BUILD_PROBE" <<'EOF'
@@ -4448,12 +4448,16 @@ head=$(git rev-parse HEAD^2)
 test "$base" = "$SHIP_PR_MERGE_BASE_SHA"
 test "$head" = "$SHIP_PR_MERGE_HEAD_SHA"
 printf '%s %s %s\n' "$1" "$base" "$head" >>"$BUILD_PROBE_LOG"
+if [ -n "${BUILD_PROBE_ENV_LOG:-}" ]; then
+  printf '%s %s %s %s\n' "$1" "${SHIP_PR_MERGE_BASE_REF-<unset>}" "${SHIP_PR_MERGE_REFRESH-<unset>}" "$SHIP_PR_MERGE_BASE_SHA" >>"$BUILD_PROBE_ENV_LOG"
+fi
 if [ -n "${BUILD_LEASE_RECORD:-}" ]; then
   cut -f2 "$BUILD_LEASE_RECORD" >>"$BUILD_LEASE_PROBE"
 fi
+ref="refs/heads/${BUILD_PROBE_REF:-main}"
 while IFS=' ' read -r from to; do
-  if [ "$base" = "$from" ] && [ "$(git --git-dir="$BUILD_PROBE_REMOTE" rev-parse refs/heads/main)" = "$from" ]; then
-    git --git-dir="$BUILD_PROBE_REMOTE" update-ref refs/heads/main "$to" "$from"
+  if [ "$base" = "$from" ] && [ "$(git --git-dir="$BUILD_PROBE_REMOTE" rev-parse "$ref")" = "$from" ]; then
+    git --git-dir="$BUILD_PROBE_REMOTE" update-ref "$ref" "$to" "$from"
   fi
 done <<END_MOVES
 $BUILD_PROBE_MOVES
@@ -4630,25 +4634,9 @@ test_a_merge_and_disjoint_recheck_pass_base_ref_and_refresh_to_plan_command_and_
   moving_build_fixture compatible
   PR_BASE=release/1.3
   git --git-dir="$BUILD_LIVE_REMOTE" update-ref "refs/heads/$PR_BASE" "$BUILD_TIP"
-  export BUILD_ENV_PROBE="$TEST_ROOT/env-probe.sh"
-  cat >"$BUILD_ENV_PROBE" <<'EOF'
-set -eu
-printf '%s %s %s %s\n' "$1" "${SHIP_PR_MERGE_BASE_REF-<unset>}" "${SHIP_PR_MERGE_REFRESH-<unset>}" "$SHIP_PR_MERGE_BASE_SHA" >>"$BUILD_PROBE_LOG"
-if [ "$1" = plan ]; then
-  printf '%s\n' 'ship-pr-merge-plan: nothing-owed'
-  exit 0
-fi
-base=$(git rev-parse HEAD^1)
-while IFS=' ' read -r from to; do
-  if [ "$base" = "$from" ] && [ "$(git --git-dir="$BUILD_PROBE_REMOTE" rev-parse refs/heads/release/1.3)" = "$from" ]; then
-    git --git-dir="$BUILD_PROBE_REMOTE" update-ref refs/heads/release/1.3 "$to" "$from"
-  fi
-done <<END_MOVES
-$BUILD_PROBE_MOVES
-END_MOVES
-sh ./api.sh
-EOF
-  MERGE_BUILD_CONFIG=$'plan sh "$BUILD_ENV_PROBE" plan\ncommand sh "$BUILD_ENV_PROBE" full\nrecheck sh "$BUILD_ENV_PROBE" recheck\ntrigger always\ntimeout 120'
+  export BUILD_PROBE_REF="$PR_BASE" BUILD_PROBE_ENV_LOG="$TEST_ROOT/build-env"
+  : >"$BUILD_PROBE_ENV_LOG"
+  MERGE_BUILD_CONFIG=$'plan printf "%s %s %s %s\\n" plan "${SHIP_PR_MERGE_BASE_REF-<unset>}" "${SHIP_PR_MERGE_REFRESH-<unset>}" "$SHIP_PR_MERGE_BASE_SHA" >>"$BUILD_PROBE_ENV_LOG" && printf "%s\\n" "ship-pr-merge-plan: nothing-owed"\ncommand sh "$BUILD_PROBE" full\nrecheck sh "$BUILD_PROBE" recheck\ntrigger always\ntimeout 120'
   SHIP_PR_MERGE_BASE_REF=inherited-branch SHIP_PR_MERGE_REFRESH=9 \
     BUILD_PROBE_MOVES=$(printf '%s %s\n' "$BUILD_TIP" "$BUILD_LATER" "$BUILD_LATER" "$BUILD_LAST") \
     FLEET_LOCAL_BOX=not-a-fleet-box run_merge
@@ -4657,7 +4645,7 @@ EOF
     return 0
   fi
   assert_eq "$MERGE_RC" 0 "first build and two disjoint refreshes on non-default branch succeed ($MERGE_OUTPUT)"
-  assert_eq "$(cat "$BUILD_PROBE_LOG")" \
+  assert_eq "$(cat "$BUILD_PROBE_ENV_LOG")" \
     "$(printf 'plan release/1.3 0 %s\nfull release/1.3 0 %s\nplan release/1.3 1 %s\nrecheck release/1.3 1 %s\nplan release/1.3 1 %s\nrecheck release/1.3 1 %s\n' \
       "$BUILD_TIP" "$BUILD_TIP" "$BUILD_LATER" "$BUILD_LATER" "$BUILD_LAST" "$BUILD_LAST")" \
     "plan, command and recheck each receive the non-default bare target branch and refresh flag, replacing inherited values"

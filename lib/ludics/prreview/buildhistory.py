@@ -60,31 +60,26 @@ a merge commit that differs only by its timestamp. So the row of a merge's own b
     merge_bases  every merge base of the two, space-separated: with the two above, all that a
                  command can diff each side by (mergebuild.py, THE COMMAND'S CONTRACT)
     tree         the merged tree, the one the command ran in
-    base_ref     the PR's target branch name (``SHIP_PR_MERGE_BASE_REF``), so a pass for one branch
-                 never stands for another branch at the same commit
 
 Reuse is an allowlist of one case. Of the rows of THE WHOLE HISTORY that name that candidate
-and this command's digest, the LATEST attempt is a ``passed`` first-build one (not a ``refresh``),
-no more than ``REUSE_SECONDS`` old and not from the future; a ``retained`` row after it names that
-same attempt, by its ``log_dir``; and that directory still holds a ``build.status`` of ``0``. Two
-merges can interleave their rows, so a ``retained`` row confirms its own attempt only, never
-outranking a later one. Anything else builds: a later failure, a refresh pass
-(``SHIP_PR_MERGE_REFRESH=1``), a pass whose retention the merge refused, a legacy row, a line after
-the attempt that does not decode (it could be a later attempt's), an unread file or stamp. The
-boundary: an unnecessary rebuild is always acceptable, a wrong reuse never is. Removing the
-``log_dir`` forces a rebuild. Not known here: an attempt whose own receipt could not be written.
-The key names neither commit ids of the base nor what the command reads outside the tree (other
-environment variables, the box's toolchain, a service), which the age bounds; and a pass is this
-box's and this command's, so a ``recheck`` pass never stands for ``command``. A CI run that stands
-in for a build (mergebuild.py, THE MERGE REF) leaves no row: it has no attempt on this box. Dry
-runs (``merge-build``) and THE BASE ALONE name no candidate.
+and this command's digest, the LATEST attempt is a ``passed`` one, no more than ``REUSE_SECONDS`` old
+and not from the future; a ``retained`` row after it names that same attempt, by its ``log_dir``; and
+that directory still holds a ``build.status`` of ``0``. Two merges can interleave their rows, so a
+``retained`` row confirms its own attempt only, never outranking a later one. Anything else builds: a
+later failure, a pass whose retention the merge refused, a legacy row, a line after the attempt that
+does not decode (it could be a later attempt's), an unread file or stamp. The boundary: an unnecessary
+rebuild is always acceptable, a wrong reuse never is. Removing the ``log_dir`` forces a rebuild. Not
+known here: an attempt whose own receipt could not be written. The key names neither commit ids of
+the base nor what the command reads outside the tree (its environment, the box's toolchain, a
+service), which the age bounds; and a pass is this box's and this command's, so a ``recheck`` pass
+never stands for ``command``. A CI run that stands in for a build (mergebuild.py, THE MERGE REF)
+leaves no row: it has no attempt on this box. Dry runs (``merge-build``) and THE BASE ALONE name no candidate.
 
 NO UNRESOLVED ATTEMPT (``unresolved``, #1726). Evidence from elsewhere stands in for a build only on
 a positive answer that this box holds no unresolved attempt of that candidate and command: THE WHOLE
 HISTORY is known, and either no started attempt of them is in it, with every line a row, or the latest
-one is a first-build pass with only rows after it. An ``unstarted`` attempt resolves nothing, and a
-``refresh`` pass cannot resolve an earlier failure (while a failed refresh still blocks). The boundary
-is what the box recorded: a receipt whose write failed, and a row that names no candidate (one from
+one is a pass with only rows after it. An ``unstarted`` attempt resolves nothing. The boundary is
+what the box recorded: a receipt whose write failed, and a row that names no candidate (one from
 before #1723, or of a build whose key git did not give), are not attempts it can find.
 """
 
@@ -116,13 +111,12 @@ class Row:
 
 @dataclass(frozen=True)
 class Candidate:
-    """THE PASSED CANDIDATE's key: what a merge build tested, by content and target branch."""
+    """THE PASSED CANDIDATE's key: what a merge build tested, by content."""
 
     head: str
     base_tree: str
     merge_bases: str
     tree: str
-    base_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -246,8 +240,6 @@ def _latest(lines: list[str], command: str, candidate: Candidate, *, started: bo
         if fields.get("retained") is True:
             settled = settled or (bool(latest) and fields.get("log_dir") == latest.get("log_dir"))
         elif not started or fields.get("outcome") != "unstarted":
-            if started and fields.get("refresh") is True and fields.get("outcome") == "passed":
-                continue
             latest, settled = fields, False
     return latest, settled
 
@@ -271,7 +263,7 @@ def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
     if isinstance(lines, str):
         return None
     latest, settled = _latest(lines, command, candidate)
-    if not settled or latest.get("outcome") != "passed" or latest.get("refresh") is True:
+    if not settled or latest.get("outcome") != "passed":
         return None
     at, seconds, log_dir = latest.get("at"), latest.get("seconds"), latest.get("log_dir")
     if not isinstance(at, str) or type(seconds) is not int or not isinstance(log_dir, str):
@@ -287,16 +279,11 @@ def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
 
 
 def record(repo: str, command: str, outcome: Recorded, seconds: int,
-           bound: int, *, log_dir: str | None = None, candidate: Candidate | None = None,
-           refresh: bool = False) -> None:
+           bound: int, *, log_dir: str | None = None, candidate: Candidate | None = None) -> None:
     """Append one row (the module's THE RECORD). ``candidate``: what a merge's own build tested
-    (THE PASSED CANDIDATE). ``refresh``: True for a refresh run (``SHIP_PR_MERGE_REFRESH=1``),
-    whose pass never stands for a first build."""
-    _append(repo, command, {
-        "outcome": outcome, "seconds": seconds, "bound": bound, "log_dir": log_dir,
-        **({"candidate": asdict(candidate)} if candidate else {}),
-        **({"refresh": True} if refresh else {}),
-    })
+    (THE PASSED CANDIDATE)."""
+    _append(repo, command, {"outcome": outcome, "seconds": seconds, "bound": bound, "log_dir": log_dir,
+                            **({"candidate": asdict(candidate)} if candidate else {})})
 
 
 def settle(repo: str, command: str, seconds: int, log_dir: str, candidate: Candidate) -> None:

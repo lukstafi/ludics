@@ -169,9 +169,8 @@ ambiguously and left the PR open, say) does not build the identical merge again:
 before the slot probe, a pass this box recorded for the same candidate and command stands for the
 build, in one ``NOT rebuilt`` line naming it and its log, and the merge proceeds on the tip as read now.
 buildhistory.py's header states the candidate's key (the head, the base's TREE, their merge bases, the
-merged tree, the target branch) and what makes a pass stand. Only a merge's first build takes one: a
-refresh (BASE FRESHNESS) always builds and never settles a reusable first-build pass, and a dry run
-neither takes nor leaves one. A configured plan that gave NO
+merged tree) and what makes a pass stand. Only a merge's first build takes one: a refresh (BASE
+FRESHNESS) always builds, and a dry run neither takes nor leaves one. A configured plan that gave NO
 VERDICT leaves admission to the command (THE PLAN), so the build runs.
 
 THE MERGE REF (#1726). A PR's CI often tested this very merge already. ``merge-ref-job`` lines name
@@ -263,7 +262,10 @@ So ``git merge-base "$SHIP_PR_MERGE_BASE_SHA" "$SHIP_PR_MERGE_HEAD_SHA"`` and a 
 against it work there. A command that picks its own tiers by what each side changed reads these,
 not its guess of the parent order. Its stdin is ``/dev/null``; its stdout and stderr are the
 build's log. Git's repository-selection variables are cleared (below); the rest of merge's
-environment is inherited.
+environment is inherited. Pass reuse (THE PASSED CANDIDATE, ``buildhistory.py``) and THE MERGE REF
+continue to key on git content and command text alone, not environment variables, while ``plan``
+always runs first with the current target branch and refresh flag (so target- or refresh-dependent
+admission belongs in ``plan``).
 
 THE PLAN (#1218). A build can owe what it does not run -- OCANNL's owes a cross-cutting change a
 recorded full-suite run, and refuses without one -- and a merge learned that only from the build,
@@ -1650,7 +1652,7 @@ def _build_in_scratch(
                 )
             else:
                 run_config = replace(config, command=config.recheck)
-        candidate = _candidate(quiet, tree, tip, gated, written, base_ref) if pr else None
+        candidate = _candidate(quiet, tree, tip, gated, written) if pr else None
         # A plan with no verdict left admission to the command, which then has to run.
         unplanned = config.plan is not None and plan_result is None
         if candidate is not None and not refresh and not unplanned:
@@ -1708,15 +1710,15 @@ def _build_in_scratch(
         _INTERRUPTS.check()
 
 
-def _candidate(quiet: list[str], tree: str, tip: str, gated: str, written: str, base_ref: str) -> buildhistory.Candidate | None:
-    """THE PASSED CANDIDATE's key for ``gated`` merged with ``tip`` as the tree ``written`` on
-    ``base_ref``; None when git does not answer, so the build runs and leaves no pass."""
+def _candidate(quiet: list[str], tree: str, tip: str, gated: str, written: str) -> buildhistory.Candidate | None:
+    """THE PASSED CANDIDATE's key for ``gated`` merged with ``tip`` as the tree ``written``; None
+    when git does not answer, so the build runs and leaves no pass."""
     base = _git([*quiet, "rev-parse", "--verify", f"{tip}^{{tree}}"], tree)
     bases = _git([*quiet, "merge-base", "--all", tip, gated], tree)
     base_tree, found = base.stdout.strip(), sorted(bases.stdout.split())
     if base.rc != 0 or not _SHA.fullmatch(base_tree) or bases.rc != 0 or not found:
         return None
-    return buildhistory.Candidate(gated, base_tree, " ".join(found), written, base_ref)
+    return buildhistory.Candidate(gated, base_tree, " ".join(found), written)
 
 
 def _passed_log(subject: _Subject, command: str, candidate: buildhistory.Candidate) -> str | None:
@@ -1748,7 +1750,7 @@ def _merge_ref(
     if isinstance(found, str):
         return found
     for one in found:
-        if _candidate(quiet, tree, one.base, gated, one.tree, candidate.base_ref) != candidate:
+        if _candidate(quiet, tree, one.base, gated, one.tree) != candidate:
             return (
                 f"{shlex.quote(one.job.name)} tested another merge: {one.sha[:8]} (tree {one.tree[:8]}, base {one.base[:8]}),"
                 f" where this one has tree {written[:8]} on {tip[:8]}"
@@ -2239,8 +2241,8 @@ def _run(
         if log_dir:
             cli.say(f"merge build {subject.label}: retained log/status in {shlex.quote(log_dir)}")
         buildhistory.record(subject.repo, config.command, outcome, took if ran_for is None else ran_for,
-                            config.timeout, log_dir=log_dir, candidate=candidate, refresh=refresh)
-    if candidate is not None and not refresh and outcome == "passed" and log_dir is not None and ran_for is not None:
+                            config.timeout, log_dir=log_dir, candidate=candidate)
+    if candidate is not None and outcome == "passed" and log_dir is not None and ran_for is not None:
         buildhistory.settle(subject.repo, config.command, ran_for, log_dir, candidate)  # the retention completed
     return _Ran("" if timed_out else rc_text, done, took if ran_for is None else ran_for,
                 log, log_dir, ran_for is not None, tuple(earlier), slot_wait)
