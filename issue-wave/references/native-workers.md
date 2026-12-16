@@ -78,14 +78,13 @@ two constraints of their own:
 - **An explicit command working directory for every shell call, and absolute assigned paths
   for edits.** Native workers share the coordinator's environment: cooperative cross-path reads
   are allowed, but each checkout has one writer, and inherited cwd is never isolation.
-- **Scratch files never in the worktree, and prefixed by issue number.** Every native worker
-  of a wave shares the COORDINATOR's scratchpad directory (it is keyed on the coordinator's
-  session, not the worker's), so the brief requires every scratch file there to carry the
-  issue number as a prefix (`<N>-pr-body.md`, or a per-issue subdirectory), never inside the
-  worktree - which must be clean of local and ignored data at close-out - and a body file
-  re-read immediately before the `gh` command that consumes it (2026-09-16: two workers
-  overwrote each other's `pr-body.md` minutes apart, and only timing kept the wrong body off
-  a PR). One exception, named in the brief only: a probe that can only live in the tree (a
+- **Scratch files in the task's own directory, never in the scratchpad or the worktree.** Every
+  native worker of a wave shares the COORDINATOR's scratchpad directory (it is keyed on the
+  coordinator's session, not the worker's), so the brief forbids it and names
+  `<wave dir>/scratch/<task>/` instead. The worktree must be clean of local and ignored data at
+  close-out, and a body file is re-read immediately before the `gh` command that consumes it
+  (2026-09-16: two workers overwrote each other's `pr-body.md` minutes apart, and only timing
+  kept the wrong body off a PR; 2026-12-15: one ran a sibling's script). One exception, named in the brief only: a probe that can only live in the tree (a
   compile against the project's libraries) gets a task-specific, uncommitted spot the brief
   names, removed before commit and hand-back, with the project's marker line beside it when its
   output must show a backend (lukstafi/ludics#1047).

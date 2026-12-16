@@ -48,7 +48,7 @@ a CLI worker) has no such cap, only the tool's 600 s maximum. So, in a native wo
   `pr-review.sh watch` (a live 👀 can stretch it to its 20-minute grace), `merge` and `merge-build`
   (a merge build holds a slot of its own, with or without `--wait`) and `local-review`, and every
   `execution leg` and `execution hold`; none of them runs in the foreground. `spawn` takes one absolute parent
-  for all your runs (under the scratchpad with the issue prefix), allocates a fresh
+  for all your runs (in your scratch directory), allocates a fresh
   `<parent>/run-<N>` no run has used, starts the command there detached, and prints that `<dir>`;
   a slot-held batch is `fleet-worker.sh execution slot --bg <parent>`, which does the same around
   the slot (inside an enclosing slot too), the one form

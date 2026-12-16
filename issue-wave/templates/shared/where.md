@@ -7,9 +7,12 @@
   under `@@CHECKOUT@@-worktrees/`.
 - Run every shell command with an explicit cwd: `cd "@@WT@@" && ...`, or `git -C "@@WT@@"`. Every edit
   uses an absolute path under `@@WT@@`. An inherited cwd does not isolate you.
-- Scratch files go in your own directory `@@SCR@@/` (create it; every worker of this wave shares
-  the parent). Never put scratch inside the worktree. Re-read a body file immediately before the
-  `gh` command that consumes it.
+- Scratch files (every helper script, log and body file) go in your own directory `@@SCR@@/`
+  (create it; every worker of this wave shares the parent). Your harness may name a session
+  scratchpad of its own (a path that ends in `/scratchpad`) and tell you to use it; a native worker
+  shares that directory with the coordinator and every sibling, so write and run nothing there.
+  Never put scratch inside the worktree. Re-read a body file immediately before the `gh` command
+  that consumes it.
 - **Never use `git stash`**: the stash is shared by every worktree of the repository, and a
   sibling's `stash pop` can apply yours. Make WIP commits; squash onto the merge base
   (`git reset --soft "$(git merge-base HEAD origin/@@MAIN@@)"`), never `git reset --soft
