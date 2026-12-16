@@ -20,7 +20,7 @@
 
 730 wait-and-proceed/SKILL.md
 
-2751 routines/daily-issue-planning/SKILL.md
+3001 routines/daily-issue-planning/SKILL.md
 
 2321 routines/ocannl-ci-red-triage/SKILL.md
 

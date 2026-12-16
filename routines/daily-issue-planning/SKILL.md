@@ -35,17 +35,36 @@ There is one plan per project group, at `~/self-improve/plans/<core>.md`, named 
 | `lukstafi.github.io` | `plans/lukstafi.github.io.md` | lukstafi/lukstafi.github.io, lukstafi/curious-ocaml |
 | `ppx_minidebug` | `plans/ppx_minidebug.md` | lukstafi/ppx_minidebug, and the user's open PRs to ocaml-community/notty-community (from the fork lukstafi/notty-community, whose issues are disabled): list each as a PR a worker would adopt, never as an issue, since a wave reads a wavefront number as an issue |
 
-Before delegating, read the fleet once, since every plan places its items on it: the current site's `kind_of` and fleet roster, and `wake-lab.sh status`. Then spawn one subagent per group, all in one message so they run in parallel. Each brief names the group's row of the table, carries the fleet reading, and tells the subagent to:
+Check yourself which groups moved; the others get no subagent, and their plans stay unread and unedited. First note this run's check time, `date -u +%Y-%m-%dT%H:%M:%SZ`. A group's `<since>` is the check time its plan was last built from, a trailer of the sync commit:
+
+    git -C ~/self-improve log -1 --grep='^Plans-checked: ' --format='%(trailers:key=Plans-checked,valueonly)' -- plans/<core>.md
+
+Then, for each of the group's repositories (`lukstafi/ocannl-staging` included), list the last push to its default branch and the issues and PRs filed, closed or reopened since (the push's time, not the commits', which can be older than the push):
+
+    gh api "repos/<repo>/activity?ref=<default branch>&per_page=1" --jq '.[] | select(.timestamp >= "<since>") | .after'
+    gh api "repos/<repo>/issues?state=all&per_page=100&since=<since>" --paginate \
+      --jq '.[] | select(.created_at >= "<since>" or (.closed_at // "") >= "<since>" or .state_reason == "reopened") | .number'
+
+A group moved when any of these prints a line, and also when a query failed or no trailer gives it a `<since>`; its brief then carries the date of the plan's last commit as `<since>`. Two exceptions:
+
+- `lukstafi/self-improve` counts by its issues alone, since routines push there daily.
+- `ocaml-community/notty-community` counts by the user's PRs alone: `gh search prs --author lukstafi --repo ocaml-community/notty-community --updated ">=<since>" --json number --jq '.[].number'`.
+
+If no group moved, push any sync commit an earlier run left unpushed, as below, and go to the report.
+
+Before delegating, read the fleet once, since every plan places its items on it: the current site's `kind_of` and fleet roster, and `wake-lab.sh status`. Then spawn one subagent per group that moved, all in one message so they run in parallel. Each brief names the group's row of the table, carries the fleet reading, the group's `<since>` and what the check printed for it, and tells the subagent to:
 
 - build its plan by section 3 of this prompt (`~/.claude/scheduled-tasks/daily-issue-planning/SKILL.md`), as an update of the group's current plan file;
 - write that one file and nothing else in `~/self-improve`, and neither commit nor push;
-- return the one-line "what changed" of its header, the narrative of the group's activity since the last run (what merged, what was filed, what closed), any milestone it corrected, and anything it could not do.
+- return the one-line "what changed" of its header, the narrative of the group's activity since `<since>` (what merged, what was filed, what closed), any milestone it corrected, and anything it could not do.
 
 An issue that waits on another group's issue names it as `owner/repo#N` and leaves its account to that group's plan. Wait for every subagent. A group whose subagent failed, or returned without writing, keeps yesterday's file: restore it (`git -C ~/self-improve checkout -- plans/<core>.md`) in case a partial write landed, say so in the report, and do not write that plan yourself.
 
-Then do one sync commit of the plans that succeeded, its message carrying each group's narrative under the group's core name, and push. If the push does not succeed — rejected, or failing for any other reason (auth, network, remote down) — run `git -C ~/self-improve pull --rebase` once and push again. If that still fails, do not leave it silent: end your report with an explicit final line saying the plans were updated locally but not pushed, and why (the error, and any rebase conflict you left behind) — other boxes read these files live and would otherwise keep working off stale plans.
+Then do one sync commit of the plans that succeeded, its message carrying each group's narrative under the group's core name and, among the trailers that end it, `Plans-checked: <this run's check time>`, and push. If the push does not succeed — rejected, or failing for any other reason (auth, network, remote down) — run `git -C ~/self-improve pull --rebase` once and push again. If that still fails, do not leave it silent: end your report with an explicit final line saying the plans were updated locally but not pushed, and why (the error, and any rebase conflict you left behind) — other boxes read these files live and would otherwise keep working off stale plans.
 
 ## 2. Report
+
+Name the groups skipped as unmoved in one line, each with its `<since>`.
 
 Close the report with the routine-drift finding from step 0, below step 1's lines on any group whose plan was not updated and on plans "updated locally but not pushed", when those apply, so none hides another. Report it even when everything is in sync, in one line: a check whose silence and whose absence look alike is not a check. When there is more to say, say it in this order.
 
@@ -104,4 +123,4 @@ Arrange the material without unhelpful redundancy, the following are needs, not 
 - Keep `nitpick` issues off the wavefront. They are polish with no behaviour change, worked in batches when a wave has a worker nearby; list at most a one-line count of them per area.
 - Keep an issue group's standing context when you rebuild its items: a deadline the work is bound to, a build prerequisite, the box that holds its checkout. A deadline stated there (a date the work must be done by, not the date something happened) orders that issue group's wavefront item ahead of the undated ones it competes with for the same box.
 
-Updating the plan means removing issues that are closed and adding issues that are missing. For OCANNL, also check the milestone of every issue filed since the last run, not only the ones missing one, by the rule in the issue-wave skill's *Close out* section (`~/.claude/skills/issue-wave/SKILL.md`, "Give each one a milestone"), and correct the filer's pick where it breaks that rule. This run is the one step every issue passes, so filers need not get it right. Leave older issues where they are, and any issue whose milestone has changed since filing: that is a deliberate move. Keep the file's "Last updated" header to a few lines — the date, the run number, and one line on what changed — because the issue-wave skill reads the whole file live at every invocation; the narrative of the previous day's activity goes into the sync commit message, through your return, not into the header.
+Updating the plan means removing issues that are closed and adding issues that are missing. For OCANNL, also check the milestone of every issue filed since your brief's `<since>`, not only the ones missing one, by the rule in the issue-wave skill's *Close out* section (`~/.claude/skills/issue-wave/SKILL.md`, "Give each one a milestone"), and correct the filer's pick where it breaks that rule. This routine is the one step every issue passes, so filers need not get it right. Leave older issues where they are, and any issue whose milestone has changed since filing: that is a deliberate move. Keep the file's "Last updated" header to a few lines — the date, the run number, and one line on what changed — because the issue-wave skill reads the whole file live at every invocation; the narrative of the previous day's activity goes into the sync commit message, through your return, not into the header.
