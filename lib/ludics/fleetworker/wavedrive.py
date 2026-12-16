@@ -84,10 +84,14 @@ forms holds, or the turn goes to the re-prompt or attention path:
 Two of them in one message (including a later ``HANDBACK`` line beside another marker or an earlier
 ``REVIEW_REQUEST``/``CONFIRM_REQUEST``) is attention. Unrecognised messages are named by the last
 line's first word. A paired worker's PLAN ENVELOPE is read first: a
-message with a line that is exactly ``PLAN_READY`` and a later one exactly ``END_PLAN_READY`` is a
-``plan`` turn (PAIRED PLANNING, below), whatever lines it holds, since a plan's Verification
-section may quote a marker (an ``EXECUTION_REQUEST`` example) that is no request. A handoff line
-outside the envelope makes it the coordinator's turn instead. A token is read from a line as a
+message with a line that is exactly ``PLAN_READY`` from its first column, trailing blanks allowed,
+and a later such ``END_PLAN_READY`` (``peerplan/transcript.py``'s ``marker``, the rule ``save-plan``
+extracts by) is a ``plan`` turn (PAIRED PLANNING, below), whatever lines it holds, since a plan's
+Verification section may quote a marker (an ``EXECUTION_REQUEST`` example) that is no request. A
+handoff line outside the envelope makes it the coordinator's turn instead, and so does an envelope
+whose marker lines are indented or padded: it is named, and no marker inside it is read. A ``plan``
+turn may still hold a plan ``save-plan`` refuses by name: blank, opened twice, or beside a marker
+line in a block excluded above, which ``save-plan`` reads. A token is read from a line as a
 whole word, here and in every form above (``handoff.handoff_token``: a stripped line starting with
 a ``HANDOFF_TOKENS`` token, no letter, digit or underscore after it, so ``PENDING_TTL`` and
 ``EXECUTION_RESULT_TTL`` are none). THE HANDOFF GRAMMAR (handoff.py, #1760) is the one
@@ -676,6 +680,7 @@ from ludics.fleetworker.waveprep import (
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
 from ludics.fleetworker.waveunprep import FENCE, legacy_reassignment
+from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 
 sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
@@ -1012,15 +1017,18 @@ def classify(message: str) -> Turn:
     positioned = [line.strip() if line is not None else None for line in marked]
     positioned = [line for line in positioned if line != ""]
     lines = [line for line in positioned if line is not None]
-    if "PLAN_READY" in lines and "END_PLAN_READY" in lines[lines.index("PLAN_READY"):]:
-        opened = lines.index("PLAN_READY")
-        closed = opened + lines[opened:].index("END_PLAN_READY")
+    marks = [marker(line) for line in marked if line is not None and line.strip()]  # beside ``lines``
+    if PLAN_OPEN in marks and PLAN_CLOSE in marks[marks.index(PLAN_OPEN):]:
+        opened = marks.index(PLAN_OPEN)
+        closed = opened + marks[opened:].index(PLAN_CLOSE)
         handoff = [token for line in lines[:opened] + lines[closed + 1:] if (token := handoff_token(line))]
         if handoff:
             # A marker beside a plan (PLAN_ESCALATION: the user's question; a request, a review) is one
             # the relay would drop: the turn is the coordinator's, whatever plan it carries.
             return Turn("other", f"a PLAN_READY plan beside another marker ({handoff[0]})")
         return Turn("plan")
+    if PLAN_OPEN in lines and PLAN_CLOSE in lines[lines.index(PLAN_OPEN):]:
+        return Turn("other", "a PLAN_READY envelope with an indented or padded marker line: save-plan reads both bare, from the first column")
     found: list[Turn] = []
     if "WINDOWS_WITNESS_REQUEST" in lines:
         found.append(Turn("windows"))

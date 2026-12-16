@@ -25,7 +25,7 @@ from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
                                        leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
-                                       read_blocks)
+                                       read_blocks, step as real_step)
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY
 from ludics.fleetworker.transport import UNREACHABLE, Done
@@ -50,7 +50,37 @@ def message(*blocks: dict[str, Any]) -> str:
     return "prose\n" + "".join(f"    EXECUTION_REQUEST\n{json.dumps(b)}\n    END_EXECUTION_REQUEST\n" for b in blocks)
 
 
+def refuse_real_steps() -> None:
+    """For a module's ``setUpModule``: ``cmd_assign`` with no fake fails here, before its real step or
+    unstick runs fleet-worker.sh, which on the fleet's anchor could reserve a box or resume a worker. A
+    case of the real step imports it by name (``real_step``) and runs a script of its own."""
+    for name in ("step", "unstick"):
+        guard = mock.patch.object(assign, name, side_effect=AssertionError(f"a unit test reached assign's real {name}: pass a fake"))
+        guard.start()
+        unittest.addModuleCleanup(guard.stop)
+
+
+def check_real_steps_refused(case: unittest.TestCase) -> None:
+    """``refuse_real_steps`` is in force in the calling module. The checkout is a fixture whose
+    fleet-worker.sh does nothing, so a missing guard fails this check and reaches no fleet."""
+    with tempfile.TemporaryDirectory() as d:
+        script, base, requests = (os.path.join(d, name) for name in ("fleet-worker.sh", "base.json", "r.txt"))
+        for path, text in ((script, "#!/bin/sh\nexit 1\n"), (base, json.dumps(BASE)), (requests, message(block("a")))):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        os.chmod(script, 0o755)
+        cfg = load_config(script, {"HOME": "/nowhere"})
+        args = [base, requests, "--message", os.path.join(d, "m.txt"), "--unstick", "box", "w"]
+        fakes: dict[str, Any] = {"step": {}, "unstick": {"call": mock.Mock(return_value=StepResult(0, "{}"))}}  # each leaves its own out
+        for name, given in fakes.items():
+            with (case.subTest(name), mock.patch.object(execution, "listing", return_value=Done(0, "[]")),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+                  case.assertRaisesRegex(AssertionError, f"reached assign's real {name}: pass a fake")):
+                cmd_assign(cfg, args, reach=mock.Mock(return_value=("up", "")), **given)
+
+
 def setUpModule() -> None:
+    refuse_real_steps()
     # THE PROBE asks no real box in this module: every host answers unless a case says otherwise.
     patcher = mock.patch.object(assign, "probe", return_value=("up", ""))
     patcher.start()
@@ -523,6 +553,8 @@ class AssignHarness(unittest.TestCase):
 
 
 class Outcomes(AssignHarness):
+    def test_a_call_with_no_fake_never_reaches_the_real_step_or_unstick(self) -> None:
+        check_real_steps_refused(self)
 
     def test_one_refused_among_two_leaves_the_other_assigned(self) -> None:
         requests = self.write("r.txt", message(block("a"), block("m", host="tuf", kind="measurement")))
@@ -563,7 +595,7 @@ class Outcomes(AssignHarness):
         missing = os.path.join(self.dir, "missing fleet-worker.sh")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            answer = assign.step(load_config(missing, {"HOME": "/nowhere"}), ["execution", "run"], block("a"))
+            answer = real_step(load_config(missing, {"HOME": "/nowhere"}), ["execution", "run"], block("a"))
         self.assertEqual((answer.rc, answer.out), (127, ""))
         self.assertIn(f"{shlex.quote(missing)}: No such file or directory", err.getvalue())
 
@@ -573,7 +605,7 @@ class Outcomes(AssignHarness):
         with (mock.patch.object(tempfile, "mkstemp", side_effect=problem),
               mock.patch.object(assign.subprocess, "Popen") as launch,
               contextlib.redirect_stderr(err)):
-            answer = assign.step(self.cfg, ["execution", "run"], block("a"))
+            answer = real_step(self.cfg, ["execution", "run"], block("a"))
         launch.assert_not_called()
         self.assertEqual((answer.rc, answer.out), (1, ""))
         self.assertIn("cannot stage the payload: fixture: no space for payload; nothing asked", err.getvalue())
@@ -606,7 +638,8 @@ class Outcomes(AssignHarness):
                       mock.patch.object(execution, "listing", return_value=Done(0, "[]")),
                       mock.patch.object(assign, "record_placement") as placement,
                       contextlib.redirect_stdout(out), contextlib.redirect_stderr(stream)):
-                    rc = cmd_assign(cfg, [self.base, requests, "--message", msg, "--unstick", "box", "w"], resend=resend)
+                    rc = cmd_assign(cfg, [self.base, requests, "--message", msg, "--unstick", "box", "w"],
+                                    call=real_step, resend=resend)
                 stream.write.assert_any_call("started\n")
                 self.assertEqual((rc, out.getvalue()), (4, ""))
                 placement.assert_not_called()
@@ -667,7 +700,7 @@ sys.exit(rc)
                 return super().write(text)
 
         with contextlib.redirect_stderr(Reader()):
-            answer = assign.step(load_config(script, {"HOME": "/nowhere"}), ["execution", "window"], block("m"))
+            answer = real_step(load_config(script, {"HOME": "/nowhere"}), ["execution", "window"], block("m"))
         self.assertEqual((answer.rc, answer.out), (3, "pending\n"))
 
     def test_action_required_survives_other_refusals_and_assignments_unless_the_outcome_is_unknown(self) -> None:

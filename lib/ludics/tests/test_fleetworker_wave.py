@@ -29,13 +29,19 @@ from ludics.fleetworker.supervision import cap_line, confirms_line, converge_lin
 from ludics.fleetworker.config import SHORT_BOUND, Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
+from ludics.peerplan import transcript
 from ludics.prreview.state import PR_FEED_FILTER
 from ludics.fleetworker.board import payload_of as board_payload_of
 from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.test_fleetworker_assign import check_real_steps_refused, refuse_real_steps
 from ludics.tests.test_fleetworker_registry import registry_call, supply_facts
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh")
 A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+def setUpModule() -> None:
+    refuse_real_steps()
 
 
 def captured(fn: Any, *args: Any) -> tuple[int, str, str]:
@@ -5246,7 +5252,7 @@ class ReservedLoop(unittest.TestCase):
                          {"execution_host": "rog", "standing": True, "slot_reservation": True, "checkout": "/home/u/integ",
                           "requested_revision": "head-of:master", "kind": "correctness", "transport": "coordinator"})
         self.assertNotIn("integration", self.payloads[0], "a reservation is no integration record")
-        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog: workers' batches there take 3 of 4 slots", out)
+        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog: workers' batches there take 2 of 4 slots; slot 3 is the short-batch lane (--short)", out)
         start = self.starts()[0]
         self.assertEqual(start[start.index("--reserved") + 1], "wv-cc-slot-rog-1")
         self.assertEqual(start[start.index("--checkout") + 1], "/home/u/integ")
@@ -5256,7 +5262,31 @@ class ReservedLoop(unittest.TestCase):
         self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")]
         rc, out = self.drive([A], [0], 1)
         self.assertEqual([c[:2] for c in self.calls if c[:2] == ["execution", "run"]], [])
-        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog (outstanding, kept)", out)
+        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog (outstanding, kept): workers' batches there take 2 of 4 slots;", out)
+
+    def test_the_reserved_line_counts_the_slots_the_slots_own_order_gives(self) -> None:
+        for slots, tokens, want, cpu, gpu, short in (
+                ("1", "1", "1 of 1 slots; no short-batch lane", [1], [1], None),
+                ("2", "2", "1 of 2 slots; no short-batch lane", [1], [1], None),
+                ("6", "6", "4 of 6 slots; slot 5 is the short-batch lane (--short)", [1, 2, 3, 4], [1, 2, 3, 4], (True, 5)),
+                ("6", "2", "2 of 6 slots with --cpu, 2 with a GPU; slot 5 is the short-batch lane (--cpu --short)", [4, 3], [1, 2], (True, 5)),
+                ("4", "2", "1 of 4 slots with --cpu, 2 with a GPU; no short-batch lane", [3], [1, 2], None),
+                ("4", "3", "0 of 4 slots with --cpu, 2 with a GPU; slot 3 is the short-batch lane (GPU --short)", [], [1, 2], (False, 3)),
+                ("x", "1", "one fewer of its slots", None, None, None), ("4", "x", "one fewer of its slots", None, None, None)):
+            with self.subTest(slots=slots, tokens=tokens):
+                cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": "rog", "FLEET_BOX_CORRECTNESS_SLOTS": f"rog={slots}",
+                                           "FLEET_BOX_GPU_TOKENS": f"rog={tokens}"})
+                self.assertEqual(waveloop.workers_slots(cfg, "rog"), want)
+                if cpu is None:
+                    continue
+                # The same box through a batch's own steps, the reservation read off a registry record.
+                cap, bound = int(slots), int(tokens) if int(tokens) < int(slots) else 0
+                kept = slot.Reservation(cap, "wv-cc-slot-rog-1", False) if cap > 1 else None
+                lane = slot.lane_slot(cap, bound, kept)
+                self.assertEqual([slot.slot_order(cap, bound, c, kept, lane, False) for c in (True, False)], [cpu, gpu])
+                self.assertEqual(lane, short and short[1])
+                if short:
+                    self.assertEqual(slot.slot_order(cap, bound, short[0], kept, lane, True)[0], lane)
 
     def test_the_loops_refusal_line_carries_the_windows_facts(self) -> None:
         # THE HOLDER'S FACTS (registry.py, ludics#1698): tip-run's own yield, whole on the loop's line.
@@ -5392,7 +5422,7 @@ class ReservedLoop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.concluded(), ["wv-cc-slot-rog-1"], "only the old home's, never the standby's")
         self.assertIn("RELEASED wv-cc-slot-rog-1 on rog: no longer the loop's home or standby", out)
-        self.assertIn("RESERVED wv-cc-slot-mx-1 on mx: workers' batches there take 1 of 2 slots", out)
+        self.assertIn("RESERVED wv-cc-slot-mx-1 on mx: workers' batches there take 1 of 2 slots; no short-batch lane", out)
         self.assertIn("RESUME failed over to tuf (wv-cc-slot-tuf-1 outstanding)", out)
         self.assertLess(out.index("RELEASED wv-cc-slot-rog-1"), out.index("RESERVED wv-cc-slot-mx-1"))
         self.assertEqual(sorted(r["request_id"] for r in self.records if r.get("slot_reservation")),
@@ -5409,7 +5439,7 @@ class ReservedLoop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.concluded(), ["wv-cc-slot-ROG-1"], "tip-run and the registry compare the host exactly")
         # next_id folds case, as the registry refuses an id differing from one it holds only by case.
-        self.assertIn("RESERVED wv-cc-slot-rog-2 on rog: workers' batches there take 3 of 4 slots", out)
+        self.assertIn("RESERVED wv-cc-slot-rog-2 on rog: workers' batches there take 2 of 4 slots; slot 3 is the short-batch lane (--short)", out)
         start = self.starts()[0]
         self.assertEqual(start[start.index("--reserved") + 1], "wv-cc-slot-rog-2")
 
@@ -5749,6 +5779,44 @@ class Markers(unittest.TestCase):
             got = wavedrive.classify(f"PLAN_READY\n> REVIEW_REQUEST 8 {A}\nEND_PLAN_READY\n{outside}")
             self.assertEqual((got.kind, got.why.startswith("a PLAN_READY plan beside another marker")), ("other", True), outside)
 
+    def test_classify_reads_a_plan_where_save_plan_extracts_one(self) -> None:
+        # One set of messages through both readers. ``why`` is the reason where they differ on purpose.
+        spaces = [chr(c) for c in range(0x110000) if chr(c).isspace() and chr(c) != "\n"]
+        plan = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY"
+        quoted = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST"
+        messages: list[tuple[str, str]] = [
+            *((text, "") for text in (
+                plan, f"Plan below.\n\n{plan}\nThat is the plan.", "PLAN_READY \t\r\nA.\nEND_PLAN_READY\r\n", "no plan", "PLAN_READY\ncut off",
+                "A.\nEND_PLAN_READY", "END_PLAN_READY\nA.\nPLAN_READY", f"PLAN_READY\n{quoted}\nEND_PLAN_READY", "PLAN_READY x\nA.\nEND_PLAN_READY",
+                "PLAN_READY\n  PLAN_READY quoted, indented\n  END_PLAN_READY\nA.\nEND_PLAN_READY", "the PLAN_READY line\nA.\nEND_PLAN_READY",
+                "> PLAN_READY\n> A.\n> END_PLAN_READY", f"  PLAN_READY\n{quoted}\n  END_PLAN_READY")),
+            *((f"{space}PLAN_READY\nA.\n{close}END_PLAN_READY", "") for space in spaces for close in ("", space)),
+            *((f"PLAN_READY\nA.\n{space}END_PLAN_READY", "") for space in spaces),
+            *((f"PLAN_READY{space}\nA.\nEND_PLAN_READY{space}", "") for space in spaces),
+            (f"```\n{plan}\n```", "a fence hides every marker from classify"),
+            (f"{plan}\n```\nEND_PLAN_READY", "a fence hides every marker from classify"),  # a real worker's, 2026-12-14
+            (f"{plan}\nPLAN_ESCALATION A or B?", "a handoff beside the plan is the coordinator's"),
+            (f"  PLAN_READY\n{plan}", "a handoff beside the plan is the coordinator's"),
+            (f"{plan}\n{plan}", "a second plan is a handoff beside the first"),
+            ("PLAN_READY\n \nEND_PLAN_READY", "save-plan refuses a blank plan, by name"),
+            ("PLAN_READY\nA.\nPLAN_READY\nB.\nEND_PLAN_READY", "save-plan refuses a plan opened twice, by name"),
+        ]
+        both = {True: 0, False: 0}
+        for text, why in messages:
+            with self.subTest(text=text, why=why):
+                try:
+                    extracted = bool(transcript.extract_plan(text))
+                except transcript.Refused:
+                    extracted = False
+                relayed = wavedrive.classify(text).kind == "plan"
+                self.assertEqual(relayed != extracted, bool(why))
+                both[relayed] += 1
+        self.assertGreater(min(both.values()), 5, both)
+        # An indented envelope is named, and the request it quotes is never assigned.
+        got = wavedrive.classify(f"  PLAN_READY\n{quoted}\n  END_PLAN_READY")
+        self.assertEqual((got.kind, got.markerless), ("other", False))
+        self.assertIn("a PLAN_READY envelope with an indented or padded marker line", got.why)
+
     @unittest.skipIf(shutil.which("bash") is None or shutil.which("jq") is None, "no bash or no jq: the jq reader is not run")
     def test_the_gemini_guard_and_classify_read_one_handoff_grammar(self) -> None:
         # #1760: farside.LOG_LAST_RESULT's gemini guard and classify read one handoff grammar. One
@@ -5793,7 +5861,7 @@ class Markers(unittest.TestCase):
                 whole = read == prefix + plan
                 kept[whole] += 1
                 relayed = wavedrive.classify(prefix + plan).kind == "plan"
-                if "PLAN_READY" in [line.strip() for line in wavedrive.marker_lines(prefix) if line is not None]:
+                if "PLAN_READY" in [transcript.marker(line) for line in wavedrive.marker_lines(prefix) if line is not None]:
                     # The one exception, harmless: an earlier line that is exactly PLAN_READY opens
                     # the envelope there, so classify reads one plan around both steps, and the guard,
                     # which reads that line as a handoff, keeps the whole response classify read.
@@ -6099,6 +6167,9 @@ class Drive(DriveCase):
         self.assertIn("--no-wait", gate_call, "the tick must never enter the base polling wait")
         self.assertFalse(any(c[:2] == ["wave", "prep"] for c in self.calls))
 
+    def test_an_assign_call_with_no_fake_never_reaches_the_real_step_or_unstick(self) -> None:
+        check_real_steps_refused(self)
+
     def test_a_long_windows_request_is_attention_on_the_first_tick_naming_the_workers(self) -> None:
         """ludics#1715's first case: assign's own answer, through the driver."""
         self.message = "EXECUTION_REQUEST\n" + json.dumps({
@@ -6111,7 +6182,7 @@ class Drive(DriveCase):
             json.dump({"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far", "repository": "o/staging"}, f)
         standing = [{"request_id": f"wv-{w}-iterate", "state": "launching", "request": {
             "wave": "wv", "worker": w, "transport": "cli", "execution_host": "far", "standing": True}} for w in ("w1-42", "w1-7", "w1-8")]
-        step, sent = mock.Mock(return_value=assign.StepResult(0, "{}")), mock.Mock(return_value=Done(0, ""))  # never a real one
+        step, sent = mock.Mock(return_value=assign.StepResult(0, "{}")), mock.Mock(return_value=Done(0, ""))
         with mock.patch.object(execution, "listing", return_value=Done(0, json.dumps(standing))):
             rc, out, err = captured(lambda: assign.cmd_assign(self.cfg, [
                 base, asked, "--wave", self.path, "--message", os.path.join(self.dir, "m.md"), "--unstick", "far", "w1-42"],
