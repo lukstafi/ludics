@@ -248,13 +248,21 @@ would proceed (PASSED, or no build), 1 refused, 2, 3 and 4 as below.
 
 THE COMMAND'S CONTRACT. The command runs with its cwd at the root of the merged tree, which is the
 work tree of a git repository whose ``HEAD`` is the merge commit, detached. Its FIRST parent is the
-base's tip and its SECOND the PR's gated head, and the environment names both:
-``SHIP_PR_MERGE_BASE_SHA`` (the base's tip, as the drift read it) and ``SHIP_PR_MERGE_HEAD_SHA``
-(the gated head), each a full SHA in that repository, so ``git merge-base "$SHIP_PR_MERGE_BASE_SHA"
-"$SHIP_PR_MERGE_HEAD_SHA"`` and a diff of either side against it work there. A command that picks
-its own tiers by what each side changed reads these, not its guess of the parent order. Its stdin
-is ``/dev/null``; its stdout and stderr are the build's log. Git's repository-selection variables
-are cleared (below); the rest of merge's environment is inherited.
+base's tip and its SECOND the PR's gated head, and the environment names both plus the target
+branch and whether this is a refresh (for ``plan``, ``command`` and ``recheck``, always set and
+replacing any value inherited from the caller's environment; an absent ``SHIP_PR_MERGE_BASE_REF``
+or ``SHIP_PR_MERGE_REFRESH`` means an older ship-pr):
+
+    SHIP_PR_MERGE_BASE_SHA     the base's tip, as the drift read it (full SHA in this repository)
+    SHIP_PR_MERGE_HEAD_SHA     the PR's gated head (full SHA in this repository)
+    SHIP_PR_MERGE_BASE_REF     the PR's target branch name, bare as GitHub reports it (in a dry run, ``--base`` as given)
+    SHIP_PR_MERGE_REFRESH      ``0`` on a first build (and dry runs), ``1`` on a refresh (re-check of a moved base)
+
+So ``git merge-base "$SHIP_PR_MERGE_BASE_SHA" "$SHIP_PR_MERGE_HEAD_SHA"`` and a diff of either side
+against it work there. A command that picks its own tiers by what each side changed reads these,
+not its guess of the parent order. Its stdin is ``/dev/null``; its stdout and stderr are the
+build's log. Git's repository-selection variables are cleared (below); the rest of merge's
+environment is inherited.
 
 THE PLAN (#1218). A build can owe what it does not run -- OCANNL's owes a cross-cutting change a
 recorded full-suite run, and refuses without one -- and a merge learned that only from the build,
@@ -570,6 +578,8 @@ COMMENT_BYTES = 4 * 1024 * 1024  # COMMENTS ONLY: a blob over this is read as ch
 TRIGGERS = ("same-input", "any-input", "always")
 BASE_SHA_VAR = "SHIP_PR_MERGE_BASE_SHA"  # THE COMMAND'S CONTRACT: the merge commit's first parent
 HEAD_SHA_VAR = "SHIP_PR_MERGE_HEAD_SHA"  # and its second
+BASE_REF_VAR = "SHIP_PR_MERGE_BASE_REF"  # the PR's target branch name, bare as GitHub reports it
+REFRESH_VAR = "SHIP_PR_MERGE_REFRESH"  # "0" on a first build, "1" on a refresh (re-check of a moved base)
 
 _LINE = re.compile(r"([a-z]+(?:-[a-z]+)*)(?:[ \t]+(.*))?")
 _FLOOR = re.compile(r"[1-9][0-9]{0,%d}" % (grammar.MAX_DIGITS - 1))  # THE GRAMMAR FLOOR's N
@@ -911,6 +921,17 @@ _GIT_REPO_VARS = frozenset({
 
 def _clean_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return {k: v for k, v in (os.environ if base is None else base).items() if k not in _GIT_REPO_VARS}
+
+
+def _command_env(base_ref: str, tip: str, gated: str, refresh: bool) -> dict[str, str]:
+    """THE COMMAND'S CONTRACT: git repo vars cleared; both parents, target branch and refresh flag set."""
+    return {
+        **_clean_env(),
+        BASE_SHA_VAR: tip,
+        HEAD_SHA_VAR: gated,
+        BASE_REF_VAR: base_ref,
+        REFRESH_VAR: "1" if refresh else "0",
+    }
 
 
 def _git(args: list[str], cwd: str, *, timeout: float = GIT_TIMEOUT, env: dict[str, str] | None = None) -> proc.Completed:
@@ -1608,7 +1629,10 @@ def _build_in_scratch(
         plan_result: PlanVerdict | None = None
         if config.plan is not None:
             # THE PLAN: before the slot probe, so a refusal takes no slot.
-            plan_result = _plan(subject, config, quiet, tree, scratch, merge_sha, tip, gated, objects, plan_only=plan_only)
+            plan_result = _plan(
+                subject, config, quiet, tree, scratch, merge_sha, base_ref, tip, gated, objects,
+                plan_only=plan_only, refresh=refresh,
+            )
         if plan_only:
             return None
         run_config = config
@@ -1645,8 +1669,9 @@ def _build_in_scratch(
                         return BuildVerdict(gated, base_ref, tip, config, log_paths=(log,))
         runner = _slot_runner()
         ran = _run(
-            subject, run_config, runner, ceiling, tree, scratch, "build", tip, gated,
+            subject, run_config, runner, ceiling, tree, scratch, "build", base_ref, tip, gated,
             f"{why}; building {gated[:8]} merged with {base_ref} at {tip[:8]} ({merge_sha[:8]})", candidate,
+            refresh=refresh,
         )
         if ran.log_dir is not None:
             log_paths = tuple(dict.fromkeys((*log_paths, os.path.join(ran.log_dir, "build.log"))))
@@ -1660,7 +1685,10 @@ def _build_in_scratch(
         cli.say(f"merge build {subject.label}: FAILED (exit {ran.status}) after {ran.took}s; its output:")
         for line in _shown(ran.log):
             cli.say(f"  | {line}")
-        shared = _against_base(subject, run_config, runner, ceiling, scratch, tree, objects, quiet, base_ref, tip, gated, ran, override)
+        shared = _against_base(
+            subject, run_config, runner, ceiling, scratch, tree, objects, quiet, base_ref, tip, gated, ran, override,
+            refresh=refresh,
+        )
         return replace(verdict, shared_failure=shared)
     except cli.Exit as exc:
         if previous_logs:
@@ -2133,7 +2161,8 @@ def _retain(
 
 def _run(
     subject: _Subject, config: BuildConfig, runner: str | None, ceiling: Ceiling | None, tree: str,
-    scratch: str, name: str, tip: str, gated: str, what: str, candidate: buildhistory.Candidate | None = None,
+    scratch: str, name: str, base_ref: str, tip: str, gated: str, what: str,
+    candidate: buildhistory.Candidate | None = None, *, refresh: bool = False,
 ) -> _Ran:
     """The command at the root of ``tree``, its output to ``<scratch>/<name>.log``, inside the
     box's slot when it has slots, bounded either way (HOW IT BUILDS). ``candidate`` goes into its
@@ -2170,8 +2199,8 @@ def _run(
     if runner:
         sys.stderr.write(f"merge build {subject.label}: awaiting execution slot\n")
         sys.stderr.flush()
-    # THE COMMAND'S CONTRACT: the merge commit's parents, by name.
-    env = {**_clean_env(), BASE_SHA_VAR: tip, HEAD_SHA_VAR: gated}
+    # THE COMMAND'S CONTRACT: the merge commit's parents, target branch and refresh state, by name.
+    env = _command_env(base_ref, tip, gated, refresh)
     started = time.monotonic()
     try:
         # Forwarded, not captured: the slot's lines (the measurement it waits for, by request id)
@@ -2216,8 +2245,8 @@ def _run(
                 log, log_dir, ran_for is not None, tuple(earlier), slot_wait)
 
 
-def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, scratch: str, merge_sha: str, tip: str,
-          gated: str, objects: str, *, plan_only: bool) -> PlanVerdict | None:
+def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, scratch: str, merge_sha: str,
+          base_ref: str, tip: str, gated: str, objects: str, *, plan_only: bool, refresh: bool) -> PlanVerdict | None:
     """THE PLAN (module docstring): run ``config.plan`` in a checkout of its own of the merge
     commit, bare, before the slot probe; return the ``PlanVerdict`` (or None on no verdict, with
     the build's ``tree`` untouched), or end the command with the refusal when the plan's verdict is
@@ -2234,7 +2263,7 @@ def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, s
     unstarted = _plan_checkout(quiet, checkout, scratch, tree, objects, merge_sha)
     if not unstarted:
         wrapped = ["sh", "-c", _PLAN_WRAPPER, _PLAN_WRAPPER_NAME, config.plan, log, status]
-        env = {**_clean_env(), BASE_SHA_VAR: tip, HEAD_SHA_VAR: gated}
+        env = _command_env(base_ref, tip, gated, refresh)
         try:
             done = _supervised(wrapped, checkout, float(config.plan_timeout), env, merged=True, end_group=True)
         except (ValueError, OSError) as exc:
@@ -2596,6 +2625,7 @@ def _failure_evidence(lines: list[str], runs: _Runs | None = None) -> Counter[tu
 def _against_base(
     subject: _Subject, config: BuildConfig, runner: str | None, ceiling: Ceiling | None, scratch: str,
     tree: str, objects: str, quiet: list[str], base_ref: str, tip: str, gated: str, merged: _Ran, override: str,
+    *, refresh: bool = False,
 ) -> str:
     """THE BASE ALONE (module docstring): after the merge's build FAILED, the same command on the
     base tip's tree with the merge's parents, and the verdict: a refusal, or -- under ``override``,
@@ -2628,8 +2658,9 @@ def _against_base(
         fail(1, *plain, f"and {base_ref} alone could not be built to compare ({err}). Merge {base_ref} in, fix the",
              "clash, push, and merge again.")
     base = _run(
-        subject, config, runner, ceiling, tree, scratch, "base", tip, gated,
+        subject, config, runner, ceiling, tree, scratch, "base", base_ref, tip, gated,
         f"does the base share the failure? building {base_ref} at {tip8} alone ({sha[:8]}: its tree, the merge's two parents)",
+        refresh=refresh,
     )
     if not base.status:
         if override:

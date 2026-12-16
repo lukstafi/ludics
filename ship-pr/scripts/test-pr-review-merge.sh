@@ -4625,6 +4625,46 @@ test_a_refresh_with_a_plan_verdict_and_no_override_runs_recheck() {
   assert_clone_untouched
 }
 
+test_a_merge_and_disjoint_recheck_pass_base_ref_and_refresh_to_plan_command_and_recheck() {
+  reset
+  moving_build_fixture compatible
+  PR_BASE=release/1.3
+  git --git-dir="$BUILD_LIVE_REMOTE" update-ref "refs/heads/$PR_BASE" "$BUILD_TIP"
+  export BUILD_ENV_PROBE="$TEST_ROOT/env-probe.sh"
+  cat >"$BUILD_ENV_PROBE" <<'EOF'
+set -eu
+printf '%s %s %s %s\n' "$1" "${SHIP_PR_MERGE_BASE_REF-<unset>}" "${SHIP_PR_MERGE_REFRESH-<unset>}" "$SHIP_PR_MERGE_BASE_SHA" >>"$BUILD_PROBE_LOG"
+if [ "$1" = plan ]; then
+  printf '%s\n' 'ship-pr-merge-plan: nothing-owed'
+  exit 0
+fi
+base=$(git rev-parse HEAD^1)
+while IFS=' ' read -r from to; do
+  if [ "$base" = "$from" ] && [ "$(git --git-dir="$BUILD_PROBE_REMOTE" rev-parse refs/heads/release/1.3)" = "$from" ]; then
+    git --git-dir="$BUILD_PROBE_REMOTE" update-ref refs/heads/release/1.3 "$to" "$from"
+  fi
+done <<END_MOVES
+$BUILD_PROBE_MOVES
+END_MOVES
+sh ./api.sh
+EOF
+  MERGE_BUILD_CONFIG=$'plan sh "$BUILD_ENV_PROBE" plan\ncommand sh "$BUILD_ENV_PROBE" full\nrecheck sh "$BUILD_ENV_PROBE" recheck\ntrigger always\ntimeout 120'
+  SHIP_PR_MERGE_BASE_REF=inherited-branch SHIP_PR_MERGE_REFRESH=9 \
+    BUILD_PROBE_MOVES=$(printf '%s %s\n' "$BUILD_TIP" "$BUILD_LATER" "$BUILD_LATER" "$BUILD_LAST") \
+    FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "passing target branch and refresh state" "trigger always: every merge of this repository is built"
+    return 0
+  fi
+  assert_eq "$MERGE_RC" 0 "first build and two disjoint refreshes on non-default branch succeed ($MERGE_OUTPUT)"
+  assert_eq "$(cat "$BUILD_PROBE_LOG")" \
+    "$(printf 'plan release/1.3 0 %s\nfull release/1.3 0 %s\nplan release/1.3 1 %s\nrecheck release/1.3 1 %s\nplan release/1.3 1 %s\nrecheck release/1.3 1 %s\n' \
+      "$BUILD_TIP" "$BUILD_TIP" "$BUILD_LATER" "$BUILD_LATER" "$BUILD_LAST" "$BUILD_LAST")" \
+    "plan, command and recheck each receive the non-default bare target branch and refresh flag, replacing inherited values"
+  assert_eq "$(merge_calls)" 1 "the refreshed candidate reaches the call"
+  assert_clone_untouched
+}
+
 test_a_refresh_after_override_falls_back_to_full_command() {
   # Part 1: a shared failure on a full-only tier still fails on the new base; recheck would miss it.
   reset
@@ -5841,6 +5881,7 @@ tests=(
   test_a_base_that_moves_after_the_merge_ref_stood_in_is_rebuilt
   test_two_green_heads_cannot_land_a_union_that_fails_to_compile
   test_a_refresh_with_a_plan_verdict_and_no_override_runs_recheck
+  test_a_merge_and_disjoint_recheck_pass_base_ref_and_refresh_to_plan_command_and_recheck
   test_a_refresh_after_override_falls_back_to_full_command
   test_a_refresh_after_plan_no_verdict_falls_back_to_full_command
   test_a_second_refresh_after_recheck_still_falls_back_to_full_command
