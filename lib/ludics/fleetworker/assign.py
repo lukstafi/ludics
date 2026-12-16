@@ -1254,9 +1254,11 @@ def moved(block: dict[str, Any], box: str, clone: str, checkout: str, request_id
             "placed_for": block["request_id"]}
 
 
-def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unstick = unstick, reach: Probe | None = None,
-               rouse: Wake | None = None) -> int:
-    ask = reach or probe  # read at call time, so a test patches the module's probe
+def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend: Unstick | None = None,
+               reach: Probe | None = None, rouse: Wake | None = None) -> int:
+    take = call or step  # each read at call time, so a test patches the module's step
+    tell = resend or unstick  # ... and its unstick
+    ask = reach or probe  # ... and its probe
     rise = rouse or wake  # ... and its wake
     hold = lease_held  # ... and its lease check
     parsed = parse(args)
@@ -1614,7 +1616,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                             if word == "asleep":
                                 dozing.append(box)
                             continue
-                answer = call(cfg, verb, payload_of(base_fields, asked))
+                answer = take(cfg, verb, payload_of(base_fields, asked))
                 if answer.rc == ASSIGN_CAPACITY and movable:
                     err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
                         " measurement holds it (above); asking the next box")
@@ -1702,7 +1704,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step = step, resend: Unsti
                 box, name = parsed.unstick
                 # A failed relay can leave the worker resumed with no observed result.
                 status.unstick = "failed"
-                sent = resend(cfg, box, name, parsed.message)
+                sent = tell(cfg, box, name, parsed.message)
                 status.unstick, status.tally = ("landed" if sent.rc == 0 else "failed"), said_lines(sent.out)
                 if sent.rc == LEASE_LOST_STATUS:
                     status.lost(f"the unstick of {box}/{name}")

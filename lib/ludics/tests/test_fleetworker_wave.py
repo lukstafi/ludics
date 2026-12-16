@@ -32,10 +32,15 @@ from ludics.fleetworker.wavebrief import Part, cmd_render, render
 from ludics.prreview.state import PR_FEED_FILTER
 from ludics.fleetworker.board import payload_of as board_payload_of
 from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.test_fleetworker_assign import check_real_steps_refused, refuse_real_steps
 from ludics.tests.test_fleetworker_registry import registry_call, supply_facts
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "issue-wave", "scripts", "fleet-worker.sh")
 A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+def setUpModule() -> None:
+    refuse_real_steps()
 
 
 def captured(fn: Any, *args: Any) -> tuple[int, str, str]:
@@ -6099,6 +6104,9 @@ class Drive(DriveCase):
         self.assertIn("--no-wait", gate_call, "the tick must never enter the base polling wait")
         self.assertFalse(any(c[:2] == ["wave", "prep"] for c in self.calls))
 
+    def test_an_assign_call_with_no_fake_never_reaches_the_real_step_or_unstick(self) -> None:
+        check_real_steps_refused(self)
+
     def test_a_long_windows_request_is_attention_on_the_first_tick_naming_the_workers(self) -> None:
         """ludics#1715's first case: assign's own answer, through the driver."""
         self.message = "EXECUTION_REQUEST\n" + json.dumps({
@@ -6111,7 +6119,7 @@ class Drive(DriveCase):
             json.dump({"wave": "wv", "worker": "w1-42", "transport": "cli", "agent_host": "far", "repository": "o/staging"}, f)
         standing = [{"request_id": f"wv-{w}-iterate", "state": "launching", "request": {
             "wave": "wv", "worker": w, "transport": "cli", "execution_host": "far", "standing": True}} for w in ("w1-42", "w1-7", "w1-8")]
-        step, sent = mock.Mock(return_value=assign.StepResult(0, "{}")), mock.Mock(return_value=Done(0, ""))  # never a real one
+        step, sent = mock.Mock(return_value=assign.StepResult(0, "{}")), mock.Mock(return_value=Done(0, ""))
         with mock.patch.object(execution, "listing", return_value=Done(0, json.dumps(standing))):
             rc, out, err = captured(lambda: assign.cmd_assign(self.cfg, [
                 base, asked, "--wave", self.path, "--message", os.path.join(self.dir, "m.md"), "--unstick", "far", "w1-42"],
