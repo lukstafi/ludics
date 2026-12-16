@@ -1813,42 +1813,47 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 # opened or any other error refuses. `$d/interrupted` marks the record from before the interrupt's first
 # signal until a resume is clear, so each later one asks the same; it is the only file this removes.
 #
-# turn_stop: TERM to the CLI's descendants in one `ps` snapshot, saying each; the CLI is what the one
-# pane of the worker's tmux session runs (its run.sh's children), told by pid and by no command line. With
-# no session or several panes nothing is signalled. It only helps the lock come free and decides
-# nothing, so a failure in it needs no handling. A `bg-run.sh` run still parented
+# turn_stop: TERM, saying each, to every process that holds THIS record's lock and is in one `ps` snapshot
+# below the CLI, which is what the one pane of the session runs (its run.sh's children). Only the lock
+# says whose a process is: no command line, worker name or session name does, since a worker of another
+# state directory can share the last two. With no holder listed, or not exactly one pane, nothing is
+# signalled. It only helps the lock come free and decides nothing, so a failure in it needs no handling. A `bg-run.sh` run still parented
 # under the turn goes with it; a spawned one has left it, is not signalled, and holds the lock.
 # turn_clear: THE RULE, given 10 s for what was stopped to end: nothing to ask only when the marker is
-# known to be absent, and clear only once it is removed. A refusal names the holders of descriptor 7
-# (/proc, by file identity) or of the file (lsof) for information only, and prints the command that removes the marker: the coordinator's way past
+# known to be absent, and clear only once it is removed. A refusal names the holders for information only, and prints the command that removes the marker: the coordinator's way past
 # it, having looked.
+# lock_pids: the pids that hold the lock's file, by its identity: those whose descriptor 7 it is (/proc),
+# else those that have it open (lsof); none when they cannot be listed.
 #
 # THE BOUNDARY, not seen: a process that closed the descriptor (a Python `subprocess` child, once its
 # Python parent has exited; `execution slot` passes it on to its batch), work on another box but
 # through its local ssh or leg process, and a batch that something other than the turn started for the
 # same checkout. A turn started by a run.sh from before the lock has none, so its interrupt refuses; and
 # a daemon the turn started refuses the resume until it is stopped or the marker is removed.
-TURN_LOCK = r"""turn_stop() {
-  local pane; pane=$(tm list-panes -s -t "=$(sess "$name")" -F '#{pane_pid}' 2>/dev/null)
+TURN_LOCK = r"""lock_pids() {
+  local f
+  if [ -d /proc/self/fd ]; then
+    for f in /proc/[0-9]*/fd/7; do [ "$f" -ef "$d/turn.lock" ] && { f=${f#/proc/}; printf '%s ' "${f%%/*}"; }; done
+  else bounded 10 "$(command -v lsof || echo /usr/sbin/lsof)" -w -t -- "$d/turn.lock" | grep -E '^[0-9]+$' | tr '\n' ' '; fi
+}
+turn_stop() {
+  local pane pids; pane=$(tm list-panes -s -t "=$(sess "$name")" -F '#{pane_pid}' 2>/dev/null); pids=$(lock_pids)
   case "$pane" in ''|*[!0-9]*) return 0 ;; esac
-  ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null | awk -v pane="$pane" '
+  ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null | awk -v pane="$pane" -v ours=" $pids " '
     { p = $1; kids[$2] = kids[$2] " " p; $1 = $2 = ""; args[p] = $0 }
     END {
       n = split(kids[pane], q, " "); for (i = 1; i <= n; i++) seen[q[i]] = 1
       for (h = 1; h <= n; h++) {
         m = split(kids[q[h]], k, " ")
-        for (j = 1; j <= m; j++) if (!(k[j] in seen)) { seen[k[j]] = 1; q[++n] = k[j]; print k[j] args[k[j]] }
+        for (j = 1; j <= m; j++) if (!(k[j] in seen)) { seen[k[j]] = 1; q[++n] = k[j]; if (index(ours, " " k[j] " ")) print k[j] args[k[j]] }
       }
     }' | while read -r p args; do
       kill -TERM "$p" 2>/dev/null && echo "INTERRUPT STOPPING $BOX/$name pid $p: $(cut -c1-300 <<< "$args")"
     done
 }
 lock_holders() {
-  local pids="" f
-  if [ -d /proc/self/fd ]; then
-    for f in /proc/[0-9]*/fd/7; do [ "$f" -ef "$1" ] && { f=${f#/proc/}; pids="$pids${f%%/*},"; }; done
-  else pids=$(bounded 10 "$(command -v lsof || echo /usr/sbin/lsof)" -w -t -- "$1" | grep -E '^[0-9]+$' | tr '\n' ','); fi
-  [ -z "$pids" ] || ps -ww -o pid= -o args= -p "${pids%,}" 2>/dev/null | while read -r p args; do printf 'pid %s (%s); ' "$p" "$(cut -c1-300 <<< "$args")"; done
+  local pids; pids=$(lock_pids); pids=${pids% }
+  [ -z "$pids" ] || ps -ww -o pid= -o args= -p "${pids// /,}" 2>/dev/null | while read -r p args; do printf 'pid %s (%s); ' "$p" "$(cut -c1-300 <<< "$args")"; done
 }
 turn_clear() {
   local why names tries=0
@@ -1864,7 +1869,7 @@ turn_clear() {
     tries=$((tries + 1)); sleep 0.5
   done
   if [ "$why" = held ]; then
-    names=$(lock_holders "$d/turn.lock"); names=${names%; }
+    names=$(lock_holders); names=${names%; }
     why="its turn was interrupted, and something it started still runs: ${names:-its processes could not be listed, but they hold $d/turn.lock}"
   else why="whether an interrupted turn of its left something running cannot be told: ${why:-$d/turn.lock cannot be tested}"; fi
   echo "UNSTICK REFUSED $BOX/$name: $why -- a resume beside it gives the worktree two writers; nothing was resumed. Look, and stop what should stop (\`bg-run.sh stop <dir>\` for a \`bg-run.sh start <dir>\`), then \`unstick --message\`; to resume all the same, first run on $BOX: rm $(printf '%q' "$d/interrupted")"

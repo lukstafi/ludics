@@ -3458,6 +3458,22 @@ expect "an interrupt whose turn has no lock file refuses the resume, saying so" 
 eval "$(sed -n 's/^UNSTICK REFUSED .* first run on testbox: \(rm .*\)$/\1/p' <<<"$out")"
 expect "...until the command it prints is run" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=7 " -- "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
 "$FW" attach testbox gi --interval 1 >/dev/null
+# A worker of the same name under another state directory has the same tmux session name: its tool
+# command holds its own record's lock, not this one's. (That the session itself is ended is the shared
+# name's, as for every session verb.)
+FWP=(env ISSUE_WAVE_STATE="$TMP/peer st" "$FW"); git init -q -b master "$TMP/peer-proj"
+gt_tool <<'TOOL'
+echo "$$" > "$T/gt-peer.new" && mv "$T/gt-peer.new" "$T/gt-peer.pid"
+exec sleep 600
+TOOL
+setup_step "could not claim the peer's lease (setup)" "${FWP[@]}" claim --repos example/project
+setup_step "could not launch the peer's gi (setup)" "${FWP[@]}" launch testbox gi --target-repo example/project --kind gemini --brief "$TMP/tool-brief.md" --cwd "$TMP/peer-proj" --no-cross
+gt_wait 30 test -s "$TMP/gt-peer.pid" || ko "the peer's tool command never started (setup)"
+gt_peer=$(cat "$TMP/gt-peer.pid")
+expect "an interrupt of a record whose session name a peer's worker holds" 0 "^INTERRUPTED testbox/gi " -- "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+! grep -q "INTERRUPT STOPPING" <<<"$out" && proc_alive "$gt_peer" && ok "...signals no tool command of the peer's" || ko "the peer's tool command $gt_peer: $out"
+kill "$gt_peer" 2>/dev/null
+"$FW" attach testbox gi --interval 1 >/dev/null
 }
 
 section "log --last-result (fixture streams)" && {

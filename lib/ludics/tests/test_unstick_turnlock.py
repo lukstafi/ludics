@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
@@ -40,16 +41,20 @@ class TurnLock(unittest.TestCase):
         done = self.far(naps + "turn_clear\n")
         return done.returncode, done.stdout
 
-    def turn(self, agy: str) -> subprocess.CompletedProcess[str]:
-        """The run.sh of one turn, ``agy`` the text of its CLI."""
+    def run_sh(self, agy: str) -> tuple[str, dict[str, str]]:
+        """The run.sh of one turn, ``agy`` the text of its CLI, and the environment to run it in."""
         os.makedirs(os.path.join(self.dir, "bin"), exist_ok=True)
         with open(os.path.join(self.dir, "bin", "agy"), "w") as f:
             f.write("#!/bin/bash\n" + agy)
         os.chmod(f.name, 0o755)
         open(os.path.join(self.dir, "in"), "w").close()
         run = self.far('agy_run "$d" "$d" "$d/in"\n').stdout
-        return subprocess.run(["/bin/bash", "-c", run], env={**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}"},
-                              text=True, capture_output=True, check=False, timeout=60)
+        return run, {**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}"}
+
+    def turn(self, agy: str) -> subprocess.CompletedProcess[str]:
+        """One turn, run to its end."""
+        run, env = self.run_sh(agy)
+        return subprocess.run(["/bin/bash", "-c", run], env=env, text=True, capture_output=True, check=False, timeout=60)
 
     def exit(self) -> str:
         with open(os.path.join(self.dir, "exit")) as f:
@@ -110,6 +115,31 @@ class TurnLock(unittest.TestCase):
         open(self.marker, "w").close()
         rc, said = self.clear(self.NO_NAPS + "lock_holders() { :; }\n")
         self.assertEqual((rc, f"its processes could not be listed, but they hold {self.lock} -- " in said), (1, True), said)
+
+    def test_only_a_listed_holder_below_the_cli_is_signalled(self) -> None:
+        # The CLI has a tool command, one that closed the descriptor, and a detached one out of its tree.
+        pids = os.path.join(self.dir, "pids")
+        run, env = self.run_sh("sleep 300 & a=$!; sleep 301 7>&- & b=$!\n"
+                               "c=$(perl -MPOSIX -e '$p = fork and do { print $p; exit }; POSIX::setsid(); open STDOUT, q(>/dev/null); exec @ARGV' sleep 302)\n"
+                               f"echo $$ $a $b $c > {shlex.quote(pids)}.new; mv {shlex.quote(pids)}.new {shlex.quote(pids)}; wait\n")
+        with subprocess.Popen(["/bin/bash", "-c", run], env=env) as pane:
+            for _ in range(100):
+                if os.path.exists(pids):
+                    break
+                time.sleep(0.1)
+            with open(pids) as f:
+                cli, tool, closed, detached = f.read().split()
+            try:
+                stop = f"tm() {{ echo {pane.pid}; }}\n"
+                self.assertEqual(self.far(stop + "lock_pids() { return 1; }\nturn_stop\n").stdout, "", "no holder listed")
+                self.assertEqual(self.far("tm() { printf '%s\\n' 1 2; }\nturn_stop\n").stdout, "", "two panes")
+                os.rename(self.lock, self.lock + ".mine")
+                open(self.lock, "w").close()
+                self.assertEqual(self.far(stop + "turn_stop\n").stdout, "", "a pane of a worker that holds another record's lock")
+                os.rename(self.lock + ".mine", self.lock)
+                self.assertEqual(self.far(stop + "turn_stop\n").stdout, f"INTERRUPT STOPPING far/w pid {tool}: sleep 300\n")
+            finally:
+                subprocess.run(["kill", "-9", cli, tool, closed, detached], stderr=subprocess.DEVNULL, check=False)
 
     def test_a_turn_that_cannot_take_its_lock_does_not_start(self) -> None:
         os.mkdir(self.lock)
