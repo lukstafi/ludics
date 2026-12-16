@@ -36,13 +36,12 @@ Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
 runner ratio measured in #1336), and refuses when any shard leaves less than
 MIN_HEADROOM_SECONDS (30.0 s) below the watchdog. Stale or invalid keys in
 MODULE_TIMINGS refuse fail-closed. A newly added module not yet recorded in
-MODULE_TIMINGS is charged UNRECORDED_MODULE_SECONDS (5.0 s) against that 30 s
-reserve, not against the limit that keeps it (#1632): the shard refuses for it
-only when recorded and default seconds together, scaled, pass the watchdog. So
-a module never turns the check red on the day it is added to a shard whose
-other modules are recorded (up to four fit any shard the recorded times allow),
-and unrecorded modules still cannot pile up without end. Updating MODULE_TIMINGS
-when an existing module grows remains an explicit edit from the elapsed rows below.
+MODULE_TIMINGS is charged UNRECORDED_MODULE_SECONDS (5.0 s) like recorded time,
+and a shard with no such module must keep room for one such charge beside the
+30 s (#1632). So the first new module in a shard never turns the check red,
+wherever it lands, and no plan that passes is expected past the limit. Updating
+MODULE_TIMINGS when an existing module grows remains an explicit edit from the
+elapsed rows below.
 
 Elapsed lines measure each loaded module suite with a monotonic clock, including
 fixture transitions performed there by unittest. A module's final class/module
@@ -185,11 +184,11 @@ class ShardPlan:
     index: int
     total: int
     modules: tuple[str, ...]
-    planned: float  # the recorded seconds; scaled and headroom are theirs too
+    planned: float
     scaled: float
     headroom: float
     unrecorded: tuple[str, ...]
-    charged_headroom: float  # what is left once each unrecorded module's default is charged too
+    floor: float  # the least headroom: min_headroom, and one default charge while unrecorded is empty
 
 
 def modules(root: Path) -> list[str]:
@@ -268,11 +267,12 @@ def check_headroom(
                 weight = float(unrecorded_seconds)
                 unrecorded.append(module)
             weights.append((weight, module))
-        charge = float(unrecorded_seconds) * len(unrecorded)
-        planned = sum(weight for weight, module in weights if module in table)
+        planned = sum(weight for weight, _ in weights)
         scaled = planned * slow_scale
         headroom = watchdog - scaled
-        charged_headroom = headroom - charge * slow_scale
+        # A module added to a shard without one spends the room kept here, so it cannot refuse.
+        new_module_room = 0.0 if unrecorded else unrecorded_seconds * slow_scale
+        floor = min_headroom + new_module_room
         plans.append(
             ShardPlan(
                 index=index,
@@ -282,25 +282,20 @@ def check_headroom(
                 scaled=scaled,
                 headroom=headroom,
                 unrecorded=tuple(unrecorded),
-                charged_headroom=charged_headroom,
+                floor=floor,
             )
         )
         # Allow a tiny floating-point tolerance so exact boundary equality passes.
-        heaviest = ", ".join(
-            f"{shlex.quote(mod)}={weight:.1f}s"
-            for weight, mod in sorted(weights, key=lambda item: (-item[0], item[1]))[:3]
-        )
-        if headroom + 1e-9 < min_headroom:
+        if headroom + 1e-9 < floor:
+            heaviest = ", ".join(
+                f"{shlex.quote(mod)}={weight:.1f}s"
+                for weight, mod in sorted(weights, key=lambda item: (-item[0], item[1]))[:3]
+            )
+            kept = f" ({new_module_room:.1f}s of it for a new module)" if new_module_room else ""
             violations.append(
                 f"shard {index}/{total}: planned {planned:.1f}s, scaled x{slow_scale:g} = {scaled:.1f}s, "
-                f"headroom {headroom:.1f}s < {min_headroom:.1f}s under {watchdog:g}s watchdog "
+                f"headroom {headroom:.1f}s < {floor:.1f}s{kept} under {watchdog:g}s watchdog "
                 f"(heaviest: {heaviest})"
-            )
-        elif charged_headroom + 1e-9 < 0:
-            violations.append(
-                f"shard {index}/{total}: planned {planned:.1f}s and {len(unrecorded)} modules not in MODULE_TIMINGS at "
-                f"{unrecorded_seconds:g}s each, scaled x{slow_scale:g} = {scaled + charge * slow_scale:.1f}s, "
-                f"past the {watchdog:g}s watchdog: record their times (heaviest: {heaviest})"
             )
     if violations:
         raise ValueError("insufficient shard headroom:\n  " + "\n  ".join(violations))
@@ -576,15 +571,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"run-python-tests.py: {error}", file=sys.stderr)
             return 1
         for plan in plans:
-            extra = (
-                f"; {plan.charged_headroom:.1f}s with {len(plan.unrecorded)} unrecorded "
-                f"at {UNRECORDED_MODULE_SECONDS:g}s each (min 0)"
-                if plan.unrecorded else ""
-            )
+            extra = f" ({len(plan.unrecorded)} unrecorded)" if plan.unrecorded else ""
             print(
-                f"shard {plan.index}/{plan.total}: {len(plan.modules)} modules, "
+                f"shard {plan.index}/{plan.total}: {len(plan.modules)} modules{extra}, "
                 f"planned {plan.planned:.1f}s, scaled x{SLOW_RUNNER_SCALE:g} = {plan.scaled:.1f}s, "
-                f"headroom {plan.headroom:.1f}s (min {MIN_HEADROOM_SECONDS:.1f}s){extra}"
+                f"headroom {plan.headroom:.1f}s (min {plan.floor:.1f}s)"
             )
         return 0
 

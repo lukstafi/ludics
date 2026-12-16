@@ -642,7 +642,7 @@ jobs:
     # 92.3s). Planned baselines 57.0/82.1/81.8/61.6/84.5/82.9/88.8/35.5/92.3/89.4s (the longest
     # x1.4 = 129.2s, leaving 70.8s headroom under the 200s watchdog).
     # scripts/test-python-shards.py pins coverage, absence of a workflow-only PYTHON_TEST_CUTS
-    # override, and >= 30s headroom at 1.4x of the recorded times under LUDICS_TEST_WATCHDOG.
+    # override, and >= 30s headroom at 1.4x under LUDICS_TEST_WATCHDOG, with room for one new module.
     timeout-minutes: 5
     strategy:
       fail-fast: false

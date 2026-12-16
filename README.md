@@ -716,7 +716,8 @@ its failing tests, one line each, which ship-pr's merge build compares a shared 
 `run-python-tests.py --check-headroom` (and `test-python-shards.py`)
 also scales each shard's recorded Ubuntu baseline total by `1.4` and refuses any plan that leaves
 less than 30 s headroom under `LUDICS_TEST_WATCHDOG` (#1336). A module with no recorded time is
-charged 5 s against that 30 s, so a new module does not turn the check red (#1632).
+charged 5 s, and a shard without one must leave room for that charge too, so the first new module
+in a shard does not turn the check red (#1632).
 
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every pull request and every push to `main`. No job there

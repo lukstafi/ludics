@@ -14,6 +14,7 @@ A temporary copy of this checker and runner probes bytecode-free importing.
 """
 
 from collections import Counter
+from collections.abc import Sequence
 import contextlib
 import importlib.util
 import io
@@ -62,6 +63,26 @@ def _workflow_python_unit(workflow_text: str | None = None) -> tuple[list[int], 
     return rows, cuts, float(watchdog[1])
 
 
+def _main_over(
+    known: list[str], argv: Sequence[str], *, cuts: list[str] | None = None,
+) -> tuple[int, str, mock.Mock]:
+    """The runner's command line over the modules ``known``, with a passing run in place of
+    unittest's: its exit status, its stderr and the mock of run_modules."""
+    stderr = io.StringIO()
+    passed = mock.Mock(wasSuccessful=lambda: True)
+    with mock.patch.object(shards, "modules", return_value=known), \
+            mock.patch.object(shards, "resolve_cuts", return_value=cuts or []), \
+            mock.patch.object(shards, "run_modules", return_value=passed) as ran, \
+            mock.patch.object(sys, "path", list(sys.path)), \
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+        try:
+            rc = shards.main(list(argv))
+        except SystemExit as exited:
+            assert isinstance(exited.code, int)
+            rc = exited.code
+    return rc, stderr.getvalue(), ran
+
+
 class Shards(unittest.TestCase):
     def test_workflow_covers_every_module_once(self):
         rows, cuts, _watchdog = _workflow_python_unit()
@@ -81,9 +102,10 @@ class Shards(unittest.TestCase):
         self.assertEqual(len(plans), len(rows))
         for plan in plans:
             self.assertGreaterEqual(plan.headroom + 1e-9, shards.MIN_HEADROOM_SECONDS)
-            self.assertGreaterEqual(plan.charged_headroom + 1e-9, 0.0)
+            self.assertGreaterEqual(plan.headroom + 1e-9, plan.floor)
 
     def test_headroom_boundary_and_refusal(self):
+        # The 30 s floor itself, with no default charge to keep room for (the cases below do).
         # Exact boundary passes (100.0 * 1.7 = 170.0 -> 30.0s headroom).
         plans = shards.check_headroom(
             ["a", "b"],
@@ -92,6 +114,7 @@ class Shards(unittest.TestCase):
             {"a": 100.0, "b": 100.0},
             slow_scale=1.7,
             min_headroom=30.0,
+            unrecorded_seconds=0.0,
         )
         self.assertEqual(len(plans), 2)
         self.assertAlmostEqual(plans[0].headroom, 30.0)
@@ -105,6 +128,7 @@ class Shards(unittest.TestCase):
                 {"a": 10.0, "b": 112.0, "c": 50.0},
                 slow_scale=1.4,
                 min_headroom=30.0,
+                unrecorded_seconds=0.0,
             )
         message = str(error.exception)
         self.assertIn("shard 0/2", message)
@@ -214,31 +238,47 @@ class Shards(unittest.TestCase):
             min_headroom=30.0,
             unrecorded_seconds=5.0,
         )
-        self.assertAlmostEqual(plans[0].planned, 100.0)
-        self.assertAlmostEqual(plans[0].headroom, 60.0)
-        self.assertAlmostEqual(plans[0].charged_headroom, 53.0)
+        self.assertAlmostEqual(plans[0].planned, 105.0)
         self.assertEqual(plans[0].unrecorded, ("new_mod",))
 
-    def test_a_new_module_does_not_turn_a_full_shard_red(self):
-        """#1632: the default charge comes out of the 30 s reserve. At the shipped constants a shard
-        the recorded times fill to the limit takes four new modules, and the fifth refuses."""
-        full = {"a": (200.0 - shards.MIN_HEADROOM_SECONDS) / shards.SLOW_RUNNER_SCALE}
-        new = [f"new_{i}" for i in range(5)]
-        for count in range(1, 5):
-            with self.subTest(count=count):
-                (plan,) = shards.check_headroom(["a", *new[:count]], [], 200.0, full)
-                self.assertAlmostEqual(plan.headroom, shards.MIN_HEADROOM_SECONDS)
-                self.assertEqual(plan.unrecorded, tuple(new[:count]))
         with self.assertRaises(ValueError) as error:
-            shards.check_headroom(["a", *new], [], 200.0, full)
-        message = str(error.exception)
-        self.assertIn("shard 0/1: planned 121.4s and 5 modules not in MODULE_TIMINGS at 5s each", message)
-        self.assertIn("= 205.0s, past the 200s watchdog: record their times", message)
+            shards.check_headroom(
+                ["a", "new_1", "new_2", "new_3"],
+                [],
+                200.0,
+                {"a": 110.0},
+                slow_scale=1.4,
+                min_headroom=30.0,
+                unrecorded_seconds=5.0,
+            )
+        self.assertIn("shard 0/1", str(error.exception))
 
-        # An unrecorded module excuses nothing the recorded ones already refuse.
-        with self.assertRaises(ValueError) as over:
-            shards.check_headroom(["a", "new_0"], [], 200.0, {"a": 122.0})
-        self.assertIn("headroom 29.2s < 30.0s", str(over.exception))
+    def test_the_first_new_module_passes_and_the_ceiling_holds(self):
+        """#1632: a fully recorded shard keeps room for one default charge, so the first module added
+        to it passes; every charge counts against the 170 s ceiling, so more of them refuse."""
+        def check(recorded: float, new: int) -> float:
+            (plan,) = shards.check_headroom(
+                ["a", *(f"new_{i}" for i in range(new))], [], 200.0, {"a": recorded})
+            return plan.scaled
+
+        ceiling = 200.0 - shards.MIN_HEADROOM_SECONDS
+        fullest = ceiling / shards.SLOW_RUNNER_SCALE - shards.UNRECORDED_MODULE_SECONDS
+        self.assertAlmostEqual(check(fullest, 0), ceiling - 7.0)
+        self.assertAlmostEqual(check(fullest, 1), ceiling)
+        with self.assertRaises(ValueError) as second:
+            check(fullest, 2)
+        self.assertIn("headroom 23.0s < 30.0s under", str(second.exception))
+
+        # Under the ceiling, but with no room for a new module: refused while it is fully recorded.
+        with self.assertRaises(ValueError) as tight:
+            check(fullest + 1.0, 0)
+        self.assertIn("headroom 35.6s < 37.0s (7.0s of it for a new module) under", str(tight.exception))
+
+        # The longest shard of the #1823 cut takes five new modules, and the sixth is past 170 s.
+        self.assertLessEqual(check(92.3, 5), ceiling)
+        with self.assertRaises(ValueError) as sixth:
+            check(92.3, 6)
+        self.assertIn("scaled x1.4 = 171.2s", str(sixth.exception))
 
     def test_headroom_refuses_stale_or_invalid_inputs(self):
         with self.assertRaises(ValueError) as stale:
@@ -488,18 +528,7 @@ class Shards(unittest.TestCase):
         """post-1-task-7 (from PR #1816): argparse kept the last --shard alone, so the earlier
         ones were dropped and the run exited 0."""
         def run(*argv: str) -> tuple[int, str, mock.Mock]:
-            stderr = io.StringIO()
-            with mock.patch.object(shards, "modules", return_value=["a", "b"]), \
-                    mock.patch.object(shards, "resolve_cuts", return_value=["b"]), \
-                    mock.patch.object(shards, "run_modules", return_value=mock.Mock(wasSuccessful=lambda: True)) as ran, \
-                    mock.patch.object(sys, "path", list(sys.path)), \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
-                try:
-                    rc = shards.main(list(argv))
-                except SystemExit as exited:
-                    assert isinstance(exited.code, int)
-                    rc = exited.code
-            return rc, stderr.getvalue(), ran
+            return _main_over(["a", "b"], argv, cuts=["b"])
 
         for argv in (
             ["--shard", "0/2", "--shard", "1/2"],
@@ -590,17 +619,7 @@ class Shards(unittest.TestCase):
             return run_argv("--modules", *names)
 
         def run_argv(*argv: str) -> tuple[int, str, mock.Mock]:
-            stderr = io.StringIO()
-            passed = mock.Mock(wasSuccessful=lambda: True)
-            with mock.patch.object(shards, "modules", return_value=known), \
-                    mock.patch.object(shards, "run_modules", return_value=passed) as ran, \
-                    mock.patch.object(sys, "path", list(sys.path)), contextlib.redirect_stderr(stderr):
-                try:
-                    rc = shards.main(list(argv))
-                except SystemExit as exited:
-                    assert isinstance(exited.code, int)
-                    rc = exited.code
-            return rc, stderr.getvalue(), ran
+            return _main_over(known, argv)
 
         for name, full in (
             ("ludics.tests.test_a", "ludics.tests.test_a"),
