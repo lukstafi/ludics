@@ -39,18 +39,18 @@ Check yourself which groups moved; the others get no subagent, and their plans s
 
     git -C ~/self-improve log -1 --grep='^Plans-checked: ' --format='%(trailers:key=Plans-checked,valueonly)' -- plans/<core>.md
 
-Then, for each of the group's repositories (`lukstafi/ocannl-staging` included), list the default branch's commits and the issues and PRs filed or closed since:
+Then, for each of the group's repositories (`lukstafi/ocannl-staging` included), list the last push to its default branch and the issues and PRs filed, closed or reopened since (the push's time, not the commits', which can be older than the push):
 
-    gh api "repos/<repo>/commits?since=<since>&per_page=100" --jq '.[].sha'
+    gh api "repos/<repo>/activity?ref=<default branch>&per_page=1" --jq '.[] | select(.timestamp >= "<since>") | .after'
     gh api "repos/<repo>/issues?state=all&per_page=100&since=<since>" --paginate \
-      --jq '.[] | select(.created_at >= "<since>" or (.closed_at // "") >= "<since>") | .number'
+      --jq '.[] | select(.created_at >= "<since>" or (.closed_at // "") >= "<since>" or .state_reason == "reopened") | .number'
 
-A group moved when any of these prints a line, and also when it has no `<since>` or a query failed. Two exceptions:
+A group moved when any of these prints a line, and also when a query failed or no trailer gives it a `<since>`; its brief then carries the date of the plan's last commit as `<since>`. Two exceptions:
 
-- `lukstafi/self-improve` counts by its issues alone, since routines commit there daily.
-- `ocaml-community/notty-community` counts by the user's PRs alone: `gh search prs --author lukstafi --repo ocaml-community/notty-community --updated ">=<since>" --json number`.
+- `lukstafi/self-improve` counts by its issues alone, since routines push there daily.
+- `ocaml-community/notty-community` counts by the user's PRs alone: `gh search prs --author lukstafi --repo ocaml-community/notty-community --updated ">=<since>" --json number --jq '.[].number'`.
 
-If no group moved, go straight to the report.
+If no group moved, push any sync commit an earlier run left unpushed, as below, and go to the report.
 
 Before delegating, read the fleet once, since every plan places its items on it: the current site's `kind_of` and fleet roster, and `wake-lab.sh status`. Then spawn one subagent per group that moved, all in one message so they run in parallel. Each brief names the group's row of the table, carries the fleet reading, the group's `<since>` and what the check printed for it, and tells the subagent to:
 
