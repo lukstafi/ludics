@@ -4438,7 +4438,7 @@ moving_build_fixture() { # <kind> [overlap]
   BUILD_NEXT=$(git -C "$BUILD_WORK" rev-parse HEAD)
   build_git "$BUILD_WORK" push -q "$BUILD_LIVE_REMOTE" HEAD:refs/heads/future
   export BUILD_PROBE="$TEST_ROOT/build-probe.sh" BUILD_PROBE_LOG="$TEST_ROOT/build-parents"
-  export BUILD_PROBE_REMOTE="$BUILD_LIVE_REMOTE" BUILD_PROBE_MOVES="" BUILD_PROBE_RED="" BUILD_PROBE_FULL_RED="" BUILD_PROBE_COMPILER=""
+  export BUILD_PROBE_REMOTE="$BUILD_LIVE_REMOTE" BUILD_PROBE_REF="" BUILD_PROBE_ENV_LOG="" BUILD_PROBE_MOVES="" BUILD_PROBE_RED="" BUILD_PROBE_FULL_RED="" BUILD_PROBE_COMPILER=""
   : >"$BUILD_PROBE_LOG"
   # The ref move is evidence only if the command itself saw the candidate Git constructed.
   cat >"$BUILD_PROBE" <<'EOF'
@@ -4448,12 +4448,16 @@ head=$(git rev-parse HEAD^2)
 test "$base" = "$SHIP_PR_MERGE_BASE_SHA"
 test "$head" = "$SHIP_PR_MERGE_HEAD_SHA"
 printf '%s %s %s\n' "$1" "$base" "$head" >>"$BUILD_PROBE_LOG"
+if [ -n "${BUILD_PROBE_ENV_LOG:-}" ]; then
+  printf '%s %s %s %s\n' "$1" "${SHIP_PR_MERGE_BASE_REF-<unset>}" "${SHIP_PR_MERGE_REFRESH-<unset>}" "$SHIP_PR_MERGE_BASE_SHA" >>"$BUILD_PROBE_ENV_LOG"
+fi
 if [ -n "${BUILD_LEASE_RECORD:-}" ]; then
   cut -f2 "$BUILD_LEASE_RECORD" >>"$BUILD_LEASE_PROBE"
 fi
+ref="refs/heads/${BUILD_PROBE_REF:-main}"
 while IFS=' ' read -r from to; do
-  if [ "$base" = "$from" ] && [ "$(git --git-dir="$BUILD_PROBE_REMOTE" rev-parse refs/heads/main)" = "$from" ]; then
-    git --git-dir="$BUILD_PROBE_REMOTE" update-ref refs/heads/main "$to" "$from"
+  if [ "$base" = "$from" ] && [ "$(git --git-dir="$BUILD_PROBE_REMOTE" rev-parse "$ref")" = "$from" ]; then
+    git --git-dir="$BUILD_PROBE_REMOTE" update-ref "$ref" "$to" "$from"
   fi
 done <<END_MOVES
 $BUILD_PROBE_MOVES
@@ -4621,6 +4625,30 @@ test_a_refresh_with_a_plan_verdict_and_no_override_runs_recheck() {
     "$(printf 'full %s %s\ncheap %s %s\ncheap %s %s\n' "$BUILD_TIP" "$BUILD_HEAD" "$BUILD_LATER" "$BUILD_HEAD" "$BUILD_LAST" "$BUILD_HEAD")" \
     "initial build ran full and both refreshed candidates with plan verdicts ran recheck"
   assert_not_contains "$MERGE_STDOUT" "running full command instead of recheck" "no fallback when the plan gives a verdict"
+  assert_eq "$(merge_calls)" 1 "the refreshed candidate reaches the call"
+  assert_clone_untouched
+}
+
+test_a_merge_and_disjoint_recheck_pass_base_ref_and_refresh_to_plan_command_and_recheck() {
+  reset
+  moving_build_fixture compatible
+  PR_BASE=release/1.3
+  git --git-dir="$BUILD_LIVE_REMOTE" update-ref "refs/heads/$PR_BASE" "$BUILD_TIP"
+  export BUILD_PROBE_REF="$PR_BASE" BUILD_PROBE_ENV_LOG="$TEST_ROOT/build-env"
+  : >"$BUILD_PROBE_ENV_LOG"
+  MERGE_BUILD_CONFIG=$'plan printf "%s %s %s %s\\n" plan "${SHIP_PR_MERGE_BASE_REF-<unset>}" "${SHIP_PR_MERGE_REFRESH-<unset>}" "$SHIP_PR_MERGE_BASE_SHA" >>"$BUILD_PROBE_ENV_LOG" && printf "%s\\n" "ship-pr-merge-plan: nothing-owed"\ncommand sh "$BUILD_PROBE" full\nrecheck sh "$BUILD_PROBE" recheck\ntrigger always\ntimeout 120'
+  SHIP_PR_MERGE_BASE_REF=inherited-branch SHIP_PR_MERGE_REFRESH=9 \
+    BUILD_PROBE_MOVES=$(printf '%s %s\n' "$BUILD_TIP" "$BUILD_LATER" "$BUILD_LATER" "$BUILD_LAST") \
+    FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "passing target branch and refresh state" "trigger always: every merge of this repository is built"
+    return 0
+  fi
+  assert_eq "$MERGE_RC" 0 "first build and two disjoint refreshes on non-default branch succeed ($MERGE_OUTPUT)"
+  assert_eq "$(cat "$BUILD_PROBE_ENV_LOG")" \
+    "$(printf 'plan release/1.3 0 %s\nfull release/1.3 0 %s\nplan release/1.3 1 %s\nrecheck release/1.3 1 %s\nplan release/1.3 1 %s\nrecheck release/1.3 1 %s\n' \
+      "$BUILD_TIP" "$BUILD_TIP" "$BUILD_LATER" "$BUILD_LATER" "$BUILD_LAST" "$BUILD_LAST")" \
+    "plan, command and recheck each receive the non-default bare target branch and refresh flag, replacing inherited values"
   assert_eq "$(merge_calls)" 1 "the refreshed candidate reaches the call"
   assert_clone_untouched
 }
@@ -5841,6 +5869,7 @@ tests=(
   test_a_base_that_moves_after_the_merge_ref_stood_in_is_rebuilt
   test_two_green_heads_cannot_land_a_union_that_fails_to_compile
   test_a_refresh_with_a_plan_verdict_and_no_override_runs_recheck
+  test_a_merge_and_disjoint_recheck_pass_base_ref_and_refresh_to_plan_command_and_recheck
   test_a_refresh_after_override_falls_back_to_full_command
   test_a_refresh_after_plan_no_verdict_falls_back_to_full_command
   test_a_second_refresh_after_recheck_still_falls_back_to_full_command

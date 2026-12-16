@@ -860,7 +860,7 @@ class Build(Repo):
                     mock.patch.object(mergebuild.time, "monotonic", side_effect=[10.0, 17.0]):
                 ran = mergebuild._run(  # pyright: ignore[reportPrivateUsage]
                     subject, BuildConfig("true", ("*",), 60), "unused-runner", None,
-                    self.dir, self.dir, "build", "b" * 40, head, "fixture",
+                    self.dir, self.dir, "build", "main", "b" * 40, head, "fixture",
                 )
                 self.assertFalse(ran.started)
                 rows = [json.loads(line) for line in
@@ -1014,6 +1014,156 @@ class Build(Repo):
             del os.environ[mergebuild.BASE_SHA_VAR]
         self.assertEqual(rc, 0, out)
         self.assertIn("PASSED", out)
+
+    def test_first_build_sets_base_ref_and_refresh_for_plan_and_command(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        seen = os.path.join(self.dir, "seen")
+        plan = (
+            f'printf "plan %s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)}'
+            ' && echo "ship-pr-merge-plan: nothing-owed"'
+        )
+        command = (
+            f'printf "command %s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)}'
+            ' && sh ./api.sh'
+        )
+        config = BuildConfig(command, ("*.sh",), 60, plan=plan)
+        os.chdir(self.clone)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {mergebuild.BASE_REF_VAR: "inherited-branch", mergebuild.REFRESH_VAR: "1"}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(out),
+        ):
+            verdict = mergebuild._build(  # pyright: ignore[reportPrivateUsage]
+                "owner/repo", "7", head, "main", self.tip, config, "test"
+            )
+        self.assertIsNotNone(verdict, out.getvalue())
+        self.assertEqual(Path(seen).read_text().splitlines(), ["plan main 0", "command main 0"])
+
+    def test_non_default_target_branch_reaches_plan_command_and_recheck(self) -> None:
+        """A PR targeting a non-default branch (with a slash) passes that bare name to plan,
+        command and recheck on both the first build and a disjoint refresh."""
+        # Branch release/1.3 off the initial commit before advancing main elsewhere.
+        git(self.work, "checkout", "-q", "-b", "release/1.3")
+        self.write(["seam() { :; }", *API[1:]])
+        git(self.work, "commit", "-q", "-a", "-m", "release base")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/release/1.3")
+        base1 = git(self.work, "rev-parse", "HEAD")
+
+        git(self.work, "checkout", "-q", "--detach", base1)
+        self.write(["seam() { :; }", *API[1:], "keep"])
+        git(self.work, "commit", "-q", "-a", "-m", "pr on release/1.3")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/pull/7/head")
+        head = git(self.work, "rev-parse", "HEAD")
+
+        git(self.work, "checkout", "-q", "release/1.3")
+        Path(self.work, "sibling.md").write_text("disjoint\n")
+        git(self.work, "add", "sibling.md")
+        git(self.work, "commit", "-q", "-m", "disjoint release advance")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/release/1.3")
+        base2 = git(self.work, "rev-parse", "HEAD")
+
+        seen = os.path.join(self.dir, "seen")
+        cfg_text = "\n".join([
+            "trigger always",
+            f'plan printf "plan %s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)} && echo "ship-pr-merge-plan: nothing-owed"',
+            f'command printf "command %s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)} && sh ./api.sh',
+            f'recheck printf "recheck %s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)} && sh ./api.sh',
+            "timeout 60",
+            "",
+        ])
+        session = GhSession(
+            load_config({"SHIP_PR_API_ATTEMPTS": "1"}),
+            run=lambda _name, _args: proc.Completed(0, cfg_text, ""),
+            sleep=lambda _: None,
+        )
+        os.chdir(self.clone)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {mergebuild.BASE_REF_VAR: "main", mergebuild.REFRESH_VAR: "9"}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(out),
+        ):
+            initial = mergebuild.merge_build(
+                session, "owner/repo", "7", head, drift.Drift(0, "release/1.3", head, base1), 100
+            )
+            assert initial is not None
+            self.assertEqual(initial.base_ref, "release/1.3")
+            refreshed = mergebuild.refresh_build(
+                "owner/repo", "7", initial, base2,
+                checkout=None, ceiling=None, prior_override_base=None, require_disjoint=True,
+            )
+        self.assertEqual(refreshed.base_ref, "release/1.3")
+        self.assertEqual(
+            Path(seen).read_text().splitlines(),
+            ["plan release/1.3 0", "command release/1.3 0", "plan release/1.3 1", "recheck release/1.3 1"],
+            out.getvalue(),
+        )
+
+    def test_base_alone_receives_base_ref_and_refresh_on_refresh_failure(self) -> None:
+        head, base1 = self.sides("keep", "seam() { :; }")
+        git(self.work, "checkout", "-q", "--detach", base1)
+        Path(self.work, "sibling.md").write_text("disjoint\n")
+        git(self.work, "add", "sibling.md")
+        git(self.work, "commit", "-q", "-m", "advance")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        base2 = git(self.work, "rev-parse", "HEAD")
+
+        seen = os.path.join(self.dir, "seen")
+        recheck = (
+            f'side=$(if git diff --quiet HEAD^1 HEAD; then echo base; else echo merge; fi); '
+            f'printf "%s %s %s\\n" "$side" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)}; '
+            'echo "shared red"; exit 1'
+        )
+        config = BuildConfig("true", ("*.sh",), 60, recheck=recheck)
+        initial = mergebuild.BuildVerdict(head, "main", base1, config)
+        os.chdir(self.clone)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {mergebuild.BASE_REF_VAR: "wrong", mergebuild.REFRESH_VAR: "0"}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(out),
+            self.assertRaises(cli.Exit) as caught,
+        ):
+            mergebuild.refresh_build(
+                "owner/repo", "7", initial, base2,
+                checkout=None, ceiling=None, prior_override_base=None,
+            )
+        self.assertEqual(caught.exception.rc, 1, out.getvalue())
+        self.assertEqual(Path(seen).read_text().splitlines(), ["merge main 1", "base main 1"])
+
+    def test_context_independent_full_refresh_pass_is_reused_on_retry(self) -> None:
+        """A project ignoring both variables (no recheck) keeps existing pass reuse after a full
+        refresh when a failed merge call is re-armed on the same candidate."""
+        head, base1 = self.sides("keep", "seam() { :; }")
+        git(self.work, "checkout", "-q", "--detach", base1)
+        Path(self.work, "sibling.md").write_text("disjoint\n")
+        git(self.work, "add", "sibling.md")
+        git(self.work, "commit", "-q", "-m", "advance")
+        git(self.work, "push", "-q", self.remote, "HEAD:refs/heads/main")
+        base2 = git(self.work, "rev-parse", "HEAD")
+
+        seen = os.path.join(self.dir, "seen")
+        command = f'echo ran >> {shlex.quote(seen)} && sh ./api.sh'
+        config = BuildConfig(command, ("*.sh",), 60)
+        os.chdir(self.clone)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            first = mergebuild._build(  # pyright: ignore[reportPrivateUsage]
+                "owner/repo", "7", head, "main", base1, config, "test"
+            )
+            assert first is not None
+            refreshed = mergebuild.refresh_build(
+                "owner/repo", "7", first, base2,
+                checkout=None, ceiling=None, prior_override_base=None,
+            )
+            retried = mergebuild._build(  # pyright: ignore[reportPrivateUsage]
+                "owner/repo", "7", head, "main", base2, config, "test"
+            )
+            assert retried is not None
+        self.assertEqual(refreshed.base_sha, base2)
+        self.assertIn("NOT rebuilt", out.getvalue())
+        self.assertEqual(Path(seen).read_text().splitlines(), ["ran", "ran"], out.getvalue())
 
     def test_the_builds_git_writes_stay_in_its_own_repository(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -2782,6 +2932,43 @@ class Refresh(Repo):
         assert after2 is not None
         self.assertEqual(Path(seen).read_text().splitlines(), ["recheck", "full"])
 
+    def test_refresh_after_disjoint_move_sets_base_ref_and_refresh_for_plan_recheck_and_fallback(self) -> None:
+        head, base1 = self.sides("keep", "seam() { :; }")
+        base2 = self.advance_base("sibling1.md")
+        base3 = self.advance_base("sibling2.md")
+        seen = os.path.join(self.dir, "seen")
+        rec = f'printf "%s %s %s\\n" "$1" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)}'
+        full = f'sh -c {shlex.quote(rec)} _ full && sh ./api.sh'
+        cheap = f'sh -c {shlex.quote(rec)} _ recheck && sh ./api.sh'
+        plan = (
+            f'sh -c {shlex.quote(rec)} _ plan; '
+            f'if [ "$SHIP_PR_MERGE_BASE_SHA" = {shlex.quote(base3)} ]; then exit 2; fi; '
+            'echo "ship-pr-merge-plan: nothing-owed"'
+        )
+        config = BuildConfig(full, ("*.sh",), 60, plan=plan, recheck=cheap)
+        os.chdir(self.clone)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {mergebuild.BASE_REF_VAR: "inherited-ref", mergebuild.REFRESH_VAR: "1"}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(out),
+        ):
+            initial = mergebuild._build(  # pyright: ignore[reportPrivateUsage]
+                "owner/repo", "7", head, "main", base1, config, "test"
+            )
+        assert initial is not None
+        with mock.patch.dict(os.environ, {mergebuild.BASE_REF_VAR: "inherited-ref", mergebuild.REFRESH_VAR: "0"}):
+            rc1, out1, after1 = self.refresh(initial, base2)
+            self.assertEqual(rc1, 0, out1)
+            assert after1 is not None
+            rc2, out2, after2 = self.refresh(after1, base3, require_disjoint=True)
+            self.assertEqual(rc2, 0, out2)
+            assert after2 is not None
+        self.assertEqual(
+            Path(seen).read_text().splitlines(),
+            ["plan main 0", "full main 0", "plan main 1", "recheck main 1", "plan main 1", "full main 1"],
+        )
+
 
 class _Actions:
     """GitHub as THE MERGE REF reads it, each answer already through its ``--jq`` (the shell suite
@@ -3380,7 +3567,8 @@ exit 1
 class DryRun(Repo):
     """``merge-build`` (#751): the build alone, for two revisions in a checkout."""
 
-    def dry(self, *args: str, repo: str = "", cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    def dry(self, *args: str, repo: str = "", cwd: str | None = None,
+            extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         bindir = os.path.join(self.dir, "bin")
         os.makedirs(bindir, exist_ok=True)
         gh = os.path.join(bindir, "gh")
@@ -3392,6 +3580,8 @@ class DryRun(Repo):
         env.update({"PATH": bindir + os.pathsep + os.environ.get("PATH", ""), "REPO": repo,
                     "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0",
                     "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state")})
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run([os.path.join(root, "ship-pr", "scripts", "pr-review.sh"), "merge-build", *args],
                               capture_output=True, text=True, env=env, cwd=cwd or self.clone, check=False)
 
@@ -3573,6 +3763,26 @@ class DryRun(Repo):
         self.assertIn(done.returncode, (2, 3), done.stdout + done.stderr)
         self.assertIn("contents/.github/ship-pr-merge-build", self.gh_calls())
         self.assertIn("merge-build: could not read owner/repo's .github/ship-pr-merge-build", done.stderr)
+
+    def test_dry_run_sets_base_ref_and_refresh_and_overrides_inherited_values(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        seen = os.path.join(self.dir, "dry-seen")
+        cfg = self.config("\n".join([
+            f'plan printf "plan %s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)} && echo "ship-pr-merge-plan: nothing-owed"',
+            f'command printf "command %s %s\\n" "${{SHIP_PR_MERGE_BASE_REF-<unset>}}" "${{SHIP_PR_MERGE_REFRESH-<unset>}}" >> {shlex.quote(seen)} && sh ./api.sh',
+            "input *.sh",
+            "",
+        ]))
+        inherited = {mergebuild.BASE_REF_VAR: "inherited-ref", mergebuild.REFRESH_VAR: "1"}
+        done = self.dry("--base", "origin/main", "--head", head, "--config", cfg, extra_env=inherited)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(Path(seen).read_text().splitlines(), ["plan origin/main 0", "command origin/main 0"])
+
+        os.unlink(seen)
+        done = self.dry("--plan-only", "--base", "origin/main", "--head", head, "--config", cfg, extra_env=inherited)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(Path(seen).read_text().splitlines(), ["plan origin/main 0"])
 
 
 
