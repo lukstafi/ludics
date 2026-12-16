@@ -26,6 +26,8 @@ followed by a .Class or .Class.test_method. Any other name, and a bare one two m
 of them may be lib/test_x.py itself, which then only --shard and --all run), exits 2 with no
 unittest run. A repeated --modules adds its names to the earlier ones. Whether the class or
 method exists is not checked: that takes the import, so a wrong one is an error inside the run.
+A repeated --shard is refused instead (exit 2, nothing loaded): one process is one shard under one
+watchdog.
 With --token (--all's children) the names are the list --all validated and froze, and are run as
 given, without reading lib/ again.
 
@@ -480,7 +482,7 @@ def run_all_shards(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--shard", help="0-based I/N shard to list or run")
+    mode.add_argument("--shard", action="append", help="0-based I/N shard to list or run (one; --all runs every shard)")
     mode.add_argument(
         "--all",
         action="store_true",
@@ -512,6 +514,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.token is not None and (args.modules is None or not re.fullmatch(r"[0-9a-f]{16}", args.token)):
         parser.error("--token takes 16 lowercase hex digits and requires --modules")
+    if args.shard is not None and len(args.shard) > 1:
+        parser.error(
+            f"--shard given {len(args.shard)} times: a run is one shard under one watchdog; --all runs every shard"
+        )
     if args.list and not args.shard:
         parser.error("--list requires --shard")
     if args.watchdog is not None and not args.check_headroom:
@@ -563,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        selected = select(modules(root), cuts, args.shard)
+        selected = select(modules(root), cuts, args.shard[0])
     except ValueError as error:
         parser.error(str(error))
     if args.list:
@@ -571,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # A shard run alone prints its header in one spelling and without a token: no exit record
     # follows it, so ship-pr's merge build reads none of its run (only --all's).
-    index, total = map(int, args.shard.split("/"))
+    index, total = map(int, args.shard[0].split("/"))
     record(f"Python shard {index}/{total}: {len(selected)} modules")
     sys.path.insert(0, str(root))
     return 0 if run_modules(selected).wasSuccessful() else 1

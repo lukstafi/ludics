@@ -453,6 +453,37 @@ class Shards(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "\nPython shard 0/2: 1 modules\n")
         run.assert_called_once_with(["a"])
 
+    def test_a_repeated_shard_refuses_and_a_single_one_runs(self):
+        """post-1-task-7 (from PR #1816): argparse kept the last --shard alone, so the earlier
+        ones were dropped and the run exited 0."""
+        def run(*argv: str) -> tuple[int, str, mock.Mock]:
+            stderr = io.StringIO()
+            with mock.patch.object(shards, "modules", return_value=["a", "b"]), \
+                    mock.patch.object(shards, "resolve_cuts", return_value=["b"]), \
+                    mock.patch.object(shards, "run_modules", return_value=mock.Mock(wasSuccessful=lambda: True)) as ran, \
+                    mock.patch.object(sys, "path", list(sys.path)), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                try:
+                    rc = shards.main(list(argv))
+                except SystemExit as exited:
+                    assert isinstance(exited.code, int)
+                    rc = exited.code
+            return rc, stderr.getvalue(), ran
+
+        for argv in (
+            ["--shard", "0/2", "--shard", "1/2"],
+            ["--shard", "1/2", "--shard", "1/2"],
+            ["--shard", "0/2", "--shard", "1/2", "--list"],
+        ):
+            with self.subTest(argv=argv):
+                rc, stderr, ran = run(*argv)
+                self.assertEqual(rc, 2, stderr)
+                self.assertIn("--shard given 2 times: a run is one shard under one watchdog; --all runs every shard", stderr)
+                ran.assert_not_called()
+        rc, stderr, ran = run("--shard", "1/2")
+        self.assertEqual(rc, 0, stderr)
+        ran.assert_called_once_with(["b"])
+
     def test_records_start_on_a_line_of_their_own(self):
         """#1536: a child that writes with no final newline as it starts and exits leaves its text on
         lines of its own, and every --all record, the begin line and the summary are whole lines."""
