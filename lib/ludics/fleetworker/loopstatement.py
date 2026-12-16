@@ -77,7 +77,9 @@ fetched; every ``integration-loop: v1`` line parses, with one ``loop`` and one `
 not ahead of the reader's clock by more than its skew allowance; the reader's clock is before
 ``valid-until``; and the commit's only parent is ``judged``'s sha when a ``judged`` stands.
 Anything else is no live loop, the rule without a loop. A project may hold a tighter bound of its
-own on ``written``. ``parse`` and ``live`` below are this reader, for the tests and as a reference.
+own on ``written``. ``parse`` and ``live`` below are this reader; a project's tool reads the
+statement through ``fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>``
+(THE VERB below) rather than re-implementing this allowlist.
 
 THE BOUNDARY. The statement says a driver held the loop and wrote by ``written``, which tip its last
 full-loop run judged, with which verdict and when; it says the far side checked that each start's
@@ -91,6 +93,62 @@ and each GitHub call by FLEET_GH_TIMEOUT: a reader then finds the statement
 expiring, which is the rule without a loop. Two drivers of one backend and branch in one
 repository at once (two waves) overwrite each other's statement; one wave runs one cc loop. A
 failover to the loop's standby changes only the ``box`` words: home and standby write the same ref.
+
+THE VERB (ludics#1851). ``fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>``
+is the CLI caller for ``parse`` and ``live``. It fetches ``refs/integration-loop/<backend>/<branch>``
+from ``https://github.com/<owner/repo>.git`` with ``git`` alone (``ls-remote``, ``fetch --no-tags
+--depth=1 --filter=tree:0``, ``cat-file``, ``rev-parse``) inside a fresh temporary bare repository
+with ``GIT_TERMINAL_PROMPT=0``, ``GCM_INTERACTIVE=never`` and repository-targeting ``GIT_*``
+variables cleared, bounded as a whole by ``FLEET_FETCH_TIMEOUT`` (default 300 s). It needs no
+lease, anchor, registry or ``gh``, works from any directory on a box with no coordinator state, and
+leaves no ref and no file in the caller's repository. It runs ``parse`` and ``live`` with no second
+reading of THE FORMAT.
+
+Output grammar (stdout on exit 0 only; stderr empty): one ``<key>=<value>`` fact per line, keys
+``[a-z]+(-[a-z]+)*``, the first ``=`` separating key and value, every value a single line:
+
+  commit=<40 hex>
+  repository=<owner/repo>
+  branch=<branch>
+  backend=<backend>
+  wave=<wave>
+  loop=<name>
+  cmd=<the loop's command, shell-quoted>
+  written=<UTC>
+  valid-until=<UTC>
+
+Followed, when the statement carries each optional line, by:
+
+  judged-sha=<40 hex>
+  judged-verdict=<pass|fail|timeout>
+  judged-at=<UTC>
+  judged-record=<request id>
+  judged-box=<box>
+  started-sha=<40 hex>
+  started-at=<UTC>
+  started-record=<request id>
+  started-box=<box>
+  green-sha=<40 hex>
+  green-record=<request id>
+
+Exit codes:
+  0  live; facts on stdout, stderr empty.
+  1  not live (no matching ref on the remote, ref names a non-commit or non-40-hex object, commit
+     has no message or fails ``parse``, or fails ``live``: stopped, expired, ahead of clock,
+     foreign repository/branch/backend, or parent mismatch); stdout empty,
+     ``EXECUTION LOOP-STATEMENT NOT LIVE <repo> <backend> <branch>: <reason>`` on stderr.
+  2  usage (wrong argument count or shape, or malformed ``FLEET_FETCH_TIMEOUT``).
+  3  unreadable (scratch directory, ``git ls-remote``, ``git fetch``, ``git cat-file`` or
+     ``git rev-parse`` failed or timed out, or ``git`` missing); stdout empty,
+     ``EXECUTION LOOP-STATEMENT UNREADABLE <repo> <backend> <branch>: <reason>`` on stderr.
+A fetch failure is never 1, and a missing ref (a clean ``ls-remote`` without the ref) is never 3.
+
+Boundary (fail-closed allowlist): accepts only ``<owner/repo>`` matching
+``[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+`` (neither part ``.`` or ``..``), ``<backend>`` matching
+``[A-Za-z0-9][A-Za-z0-9_-]*``, and ``<branch>`` passing ``registry.ref_name_ok``; reads only the
+exact ref ``refs/integration-loop/<backend>/<branch>`` from GitHub over ``git`` and ignores any
+local clone, local ref or coordinator state; prints ``cmd`` verbatim without judging whether it
+covers what the caller needs.
 
 THE RED SPAN. On a red (``fail``, ``timeout``), fresh or recorded at THE RECOVERY, the driver lists
 in its log, on ``SPAN <id>:`` lines before the ``LOOP RED`` line (never ``RED`` first: ``wave
@@ -107,18 +165,26 @@ no merge lies between) each say so on a line of their own, never a guessed range
 starting point of *On a red at the tip*'s attribution, not the attribution.
 """
 
+import os
 import re
 import shlex
 import subprocess
+import sys
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, assert_never
 
-from ludics import proc
+from ludics import cli, proc
+from ludics.fleetworker.config import Config, fetch_timeout_s
+from ludics.fleetworker.identity import die
+from ludics.fleetworker.registry import ref_name_ok
+from ludics.fleetworker.revision import REPOSITORY
 
-clock: Callable[[], float] = time.monotonic  # THE RED SPAN's deadline clock (the tests' seam)
+clock: Callable[[], float] = time.monotonic  # THE RED SPAN's and THE VERB's deadline clock (the tests' seam)
+wall: Callable[[], float] = time.time  # THE VERB's wall clock (the tests' seam)
 HEARTBEAT = 600  # seconds between the driver's live writes (THE BOUND)
 VALID_FACTOR = 3  # valid-until = written + VALID_FACTOR * HEARTBEAT + poll
 WALK_BOUND = 100  # first-parent commits THE RED SPAN reads at most
@@ -127,8 +193,21 @@ LINE = "integration-loop: v1 "
 SHA40 = re.compile(r"[0-9a-f]{40}")
 UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 WORD = re.compile(r"[^\s=]+=\S+")
+BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 STOP_WHY = ("stop-file", "red", "cancelled", "refused", "unknown", "release")
 JUDGED = ("pass", "fail", "timeout")
+VERB_USAGE = "execution loop-statement <owner/repo> <backend> <branch>"
+_GIT_REPO_ENV = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_SUPER_PREFIX",
+    "GIT_CEILING_DIRECTORIES",
+)
 
 
 def ref_name(backend: str, branch: str) -> str:
@@ -388,3 +467,212 @@ def red_span(repository: str, red: str, greens: set[str], timeout: float,
 
 def command_line(command: list[str]) -> str:
     return shlex.join(command)
+
+
+# --- THE VERB ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Fetched:
+    """A statement commit fetched from the remote ref."""
+
+    commit: str
+    parent: str
+    message: str
+
+
+@dataclass(frozen=True)
+class MissingRef:
+    """The remote answered cleanly without the statement ref."""
+
+
+@dataclass(frozen=True)
+class MalformedObject:
+    """The remote ref existed, but did not name a valid statement commit."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """The remote could not be read (git failure, timeout, or scratch error)."""
+
+    why: str
+
+
+ReadResult = Fetched | MissingRef | MalformedObject | Unreadable
+
+
+def repo_url(repository: str) -> str:
+    """The anonymous HTTPS URL ``execution loop-statement`` fetches from (the tests' seam)."""
+    return f"https://github.com/{repository}.git"
+
+
+def _err(text: str) -> None:
+    sys.stdout.flush()
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
+def _repo_ok(repo: str) -> bool:
+    if not REPOSITORY.fullmatch(repo):
+        return False
+    owner, name = repo.split("/", 1)
+    return owner not in (".", "..") and name not in (".", "..")
+
+
+def _git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ if base is None else base)
+    for name in _GIT_REPO_ENV:
+        env.pop(name, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    return env
+
+
+def _git_said(done: proc.Completed) -> str:
+    lines = done.stderr.strip().splitlines()
+    return lines[-1].strip() if lines else f"git exit {done.rc}"
+
+
+def _run_git(cwd: str, args: list[str], deadline: float) -> proc.Completed | Unreadable:
+    left = deadline - clock()
+    if left <= 0:
+        return Unreadable("timed out (FLEET_FETCH_TIMEOUT)")
+    return proc.run_tool("git", args, cwd=cwd, env=_git_env(), stdin=subprocess.DEVNULL, timeout=left)
+
+
+def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
+    """Fetch ``ref`` from ``url`` with ``git`` alone in a private scratch repository."""
+    deadline = clock() + timeout
+    try:
+        scratch_dir = tempfile.TemporaryDirectory(prefix="fw-loop-statement.")
+    except OSError as exc:
+        return Unreadable(f"could not create scratch directory ({exc})")
+    with scratch_dir as scratch:
+        done = _run_git(scratch, ["init", "-q", "--bare"], deadline)
+        if isinstance(done, Unreadable):
+            return done
+        if done.rc != 0:
+            return Unreadable(f"git init failed ({_git_said(done)})")
+        done = _run_git(scratch, ["remote", "add", "--", "origin", url], deadline)
+        if isinstance(done, Unreadable):
+            return done
+        if done.rc != 0:
+            return Unreadable(f"git remote add failed ({_git_said(done)})")
+        done = _run_git(scratch, ["ls-remote", "origin", ref], deadline)
+        if isinstance(done, Unreadable):
+            return done
+        if done.rc != 0:
+            return Unreadable(f"git ls-remote failed ({_git_said(done)})")
+        matched = False
+        for line in done.stdout.splitlines():
+            oid, sep, name = line.partition("\t")
+            if sep and name == ref:
+                if not SHA40.fullmatch(oid):
+                    return MalformedObject(f"ref {ref} does not name a 40-hex object")
+                matched = True
+                break
+        if not matched:
+            return MissingRef()
+        done = _run_git(scratch, ["fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", ref], deadline)
+        if isinstance(done, Unreadable):
+            return done
+        if done.rc != 0:
+            return Unreadable(f"git fetch failed ({_git_said(done)})")
+        done = _run_git(scratch, ["cat-file", "-t", "FETCH_HEAD"], deadline)
+        if isinstance(done, Unreadable):
+            return done
+        if done.rc != 0:
+            return Unreadable(f"git cat-file -t failed ({_git_said(done)})")
+        kind = done.stdout.strip()
+        if kind != "commit":
+            return MalformedObject(f"ref {ref} names a {kind or 'non-commit'}, not a commit")
+        done = _run_git(scratch, ["rev-parse", "--verify", "FETCH_HEAD"], deadline)
+        if isinstance(done, Unreadable):
+            return done
+        if done.rc != 0:
+            return Unreadable(f"git rev-parse failed ({_git_said(done)})")
+        commit = done.stdout.strip()
+        if not SHA40.fullmatch(commit):
+            return MalformedObject(f"ref {ref} does not name a 40-hex commit")
+        done = _run_git(scratch, ["cat-file", "commit", "FETCH_HEAD"], deadline)
+        if isinstance(done, Unreadable):
+            return done
+        if done.rc != 0:
+            return Unreadable(f"git cat-file commit failed ({_git_said(done)})")
+        head, sep, message = done.stdout.partition("\n\n")
+        if not sep:
+            return MalformedObject("statement commit has no message")
+        parents = [line.split(" ", 1)[1] for line in head.split("\n") if line.startswith("parent ")]
+        parent = parents[0] if len(parents) == 1 and SHA40.fullmatch(parents[0]) else ""
+        return Fetched(commit, parent, message)
+
+
+def format_facts(commit: str, st: Statement) -> str:
+    """THE VERB's stdout for a live statement: one ``<key>=<value>`` fact per line."""
+    lines = [
+        f"commit={commit}",
+        f"repository={st.repository}",
+        f"branch={st.branch}",
+        f"backend={st.backend}",
+        f"wave={st.wave}",
+        f"loop={st.loop}",
+        f"cmd={st.command}",
+        f"written={st.written}",
+        f"valid-until={st.valid_until}",
+    ]
+    if st.judged:
+        lines += [
+            f"judged-sha={st.judged.sha}",
+            f"judged-verdict={st.judged.verdict}",
+            f"judged-at={st.judged.at}",
+            f"judged-record={st.judged.record}",
+            f"judged-box={st.judged.box}",
+        ]
+    if st.started:
+        lines += [
+            f"started-sha={st.started.sha}",
+            f"started-at={st.started.at}",
+            f"started-record={st.started.record}",
+            f"started-box={st.started.box}",
+        ]
+    if st.green:
+        lines += [
+            f"green-sha={st.green[0]}",
+            f"green-record={st.green[1]}",
+        ]
+    return "\n".join(lines)
+
+
+def cmd_loop_statement(cfg: Config, args: list[str]) -> int:
+    """``execution loop-statement <owner/repo> <backend> <branch>`` (THE VERB, ludics#1851)."""
+    if len(args) != 3 or not _repo_ok(args[0]) or not BACKEND.fullmatch(args[1]) or not ref_name_ok(args[2]):
+        die(VERB_USAGE)
+    repo, backend, branch = args
+    timeout = float(fetch_timeout_s(cfg))
+    ref = ref_name(backend, branch)
+    result = fetch_statement(repo_url(repo), ref, timeout)
+    match result:
+        case Unreadable(why=why):
+            _err(f"EXECUTION LOOP-STATEMENT UNREADABLE {repo} {backend} {branch}: {why}")
+            return 3
+        case MissingRef():
+            _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: no statement ref {ref}")
+            return 1
+        case MalformedObject(why=why):
+            _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: {why}")
+            return 1
+        case Fetched(commit=commit, parent=parent, message=message):
+            parsed = parse(message)
+            if isinstance(parsed, str):
+                _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: malformed statement: {parsed}")
+                return 1
+            why = live(parsed, repo, branch, backend, wall(), parent)
+            if why is not None:
+                _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: {why}")
+                return 1
+            cli.say(format_facts(commit, parsed))
+            return 0
+        case _:
+            assert_never(result)

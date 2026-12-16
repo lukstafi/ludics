@@ -61,8 +61,8 @@ worker's leg on the box still holds it back as before
 ([executions.md](executions.md#exclusivity-and-the-run-time-slots), *The measurement window*).
 Neither a stop, a red nor a restart releases the home slot: at close-out run `wave loop <wave.json>
 <name> --release` after the loop's driver has stopped; to move the home, stop the loop, edit its
-entry and restart it. The GPU loops keep the yield (below). An entry naming the `"backend"` its
-command pins (OCANNL: `"cc"`) also publishes the loop's statement, which a project's merge plan reads
+entry and restart it. The GPU loops keep the yield (below). An entry naming its pinned `"backend"` (OCANNL: `"cc"`) publishes the loop's statement, read via
+`fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>`
 (`lib/ludics/fleetworker/loopstatement.py`).
 
 ### On a red at the tip

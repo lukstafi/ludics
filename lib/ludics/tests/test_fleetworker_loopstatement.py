@@ -8,14 +8,16 @@ nothing but git against that repository (``ls-remote``, ``fetch``, ``cat-file``)
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from typing import Any
 from unittest import mock
 
 from ludics import proc
-from ludics.fleetworker import loopstatement, revision, tiprun, wave, waveloop
+from ludics.fleetworker import execution, loopstatement, revision, tiprun, wave, waveloop
 from ludics.tests import test_fleetworker_tiprun as tt
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.loopstatement import HEARTBEAT, Event, Statement
@@ -957,6 +959,239 @@ class WaveEntry(unittest.TestCase):
             with open(path, "w") as f:
                 json.dump(data, f)
             self.assertEqual(wave.load_wave(path, "loop").loops["cc"].backend, "cc")
+
+
+class Verb(Case):
+    """``execution loop-statement`` (ludics#1851): git-only reader on the existing fixture."""
+
+    def invoke(self, *args: str, now: float | None = None, url: str | None = None,
+               env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        cfg = self.cfg if env is None else load_config(SCRIPT, {"HOME": self.dir, **env})
+        with (mock.patch.object(loopstatement, "repo_url", return_value=self.origin if url is None else url),
+              mock.patch.object(loopstatement, "wall", return_value=self.now if now is None else now)):
+            return captured(execution.cmd_execution, cfg, ["loop-statement", *args])
+
+    def publish_direct(self, st: Statement, parent: str | None = None, *, extra_parent: str = "",
+                       ref: str = REF, message: str | None = None) -> str:
+        """Commit a statement object directly into ``self.origin`` and point ``ref`` at it."""
+        p = self.sha["G"] if parent is None else parent
+        tree = git(self.origin, "rev-parse", f"{p or self.sha['G']}^{{tree}}")
+        args = ["commit-tree", tree]
+        if p:
+            args += ["-p", p]
+        if extra_parent:
+            args += ["-p", extra_parent]
+        commit = git(self.origin, *args, stdin=loopstatement.render(st) if message is None else message)
+        git(self.origin, "update-ref", ref, commit)
+        return commit
+
+    def live_statement(self, **more: Any) -> Statement:
+        base: dict[str, Any] = dict(
+            repository=REPO, branch="master", backend="cc", wave="wv", loop="cc",
+            command="tools/run all", state="live", written=loopstatement.utc(T0),
+            valid_until=loopstatement.utc(T0 + loopstatement.VALID_FACTOR * HEARTBEAT + 5),
+            judged=Event(self.sha["G"], "2026-12-10T10:30:00Z", "wv-cc-1", "rog", "pass"),
+            started=Event(self.sha["G"], "2026-12-10T10:00:00Z", "wv-cc-1", "rog"),
+        )
+        base.update(more)
+        return Statement(**base)
+
+    def parse_facts(self, out: str) -> dict[str, str]:
+        facts: dict[str, str] = {}
+        for line in out.splitlines():
+            key, sep, value = line.partition("=")
+            self.assertEqual(sep, "=", f"fact line missing '=': {line!r}")
+            self.assertNotIn(key, facts, f"duplicate key {key!r}")
+            facts[key] = value
+        return facts
+
+    def test_live_statement_prints_every_fact_and_exits_0(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+        live_ref: list[str] = []
+
+        def snap(*_: Any) -> None:
+            live_ref.append(git(self.scratch, "ls-remote", self.origin, REF))
+
+        self.on_sleep = snap
+        self.drive()
+        live_sha = live_ref[0].split()[0]
+        git(self.origin, "update-ref", REF, live_sha)
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, err), (0, ""))
+        facts = self.parse_facts(out)
+        self.assertEqual(facts, {
+            "commit": live_sha,
+            "repository": REPO,
+            "branch": "master",
+            "backend": "cc",
+            "wave": "wv",
+            "loop": "cc",
+            "cmd": "tools/run all",
+            "written": loopstatement.utc(T0),
+            "valid-until": loopstatement.utc(T0 + loopstatement.VALID_FACTOR * HEARTBEAT + 5),
+            "judged-sha": self.sha["G"],
+            "judged-verdict": "pass",
+            "judged-at": "2026-12-10T10:30:00Z",
+            "judged-record": "wv-cc-1",
+            "judged-box": "rog",
+            "started-sha": self.sha["G"],
+            "started-at": "2026-12-10T10:00:00Z",
+            "started-record": "wv-cc-1",
+            "started-box": "rog",
+        })
+        # A live loop whose first run has not yet judged a tip omits judged-* cleanly.
+        unjudged_sha = self.publish_direct(self.live_statement(judged=None))
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, err), (0, ""))
+        facts = self.parse_facts(out)
+        self.assertEqual(facts["commit"], unjudged_sha)
+        self.assertNotIn("judged-sha", facts)
+        self.assertNotIn("judged-verdict", facts)
+
+    def test_missing_ref_exits_1_never_3(self) -> None:
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn(f"EXECUTION LOOP-STATEMENT NOT LIVE {REPO} cc master: no statement ref {REF}", err)
+
+    def test_stopped_statement_exits_1_with_reason(self) -> None:
+        self.write_wave()
+        self.pass_at("G", 1)
+        self.drive()  # ends stopped (stop-file)
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("EXECUTION LOOP-STATEMENT NOT LIVE", err)
+        self.assertIn("the loop stopped (stop-file)", err)
+
+    def test_expired_statement_exits_1_with_reason(self) -> None:
+        self.publish_direct(self.live_statement())
+        bound = loopstatement.VALID_FACTOR * HEARTBEAT + 5
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + bound)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("stale: valid until", err)
+
+    def test_malformed_statement_and_non_commit_object_exit_1(self) -> None:
+        self.publish_direct(self.live_statement(), message="integration-loop cc master: broken\n\nno statement lines\n")
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("malformed statement:", err)
+        # An annotated tag object at the ref is refused as not a commit (exit 1, not 3).
+        git(self.origin, "tag", "-a", "-m", "not a commit", "bad-tag", self.sha["G"])
+        tag_sha = git(self.origin, "rev-parse", "bad-tag")
+        git(self.origin, "update-ref", REF, tag_sha)
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("names a tag, not a commit", err)
+
+    def test_foreign_repository_branch_backend_and_parent_mismatch_exit_1(self) -> None:
+        cases = (
+            ("other repository", self.live_statement(repository="other/repo"), self.sha["G"], "", "another loop's"),
+            ("other branch", self.live_statement(branch="main"), self.sha["G"], "", "another loop's"),
+            ("other backend", self.live_statement(backend="hip"), self.sha["G"], "", "another loop's"),
+            ("wrong parent", self.live_statement(), self.sha["M1"], "", "does not stand on the judged tip"),
+            ("merge commit", self.live_statement(), self.sha["G"], self.sha["S"], "does not stand on the judged tip"),
+        )
+        for label, st, parent, extra_parent, why in cases:
+            with self.subTest(label=label):
+                self.publish_direct(st, parent=parent, extra_parent=extra_parent)
+                rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+                self.assertEqual((rc, out), (1, ""))
+                self.assertIn(why, err)
+
+    def test_fetch_failure_exits_3_never_1(self) -> None:
+        # Unreachable remote (ls-remote fails).
+        missing = os.path.join(self.dir, "does-not-exist")
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60, url=missing)
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("EXECUTION LOOP-STATEMENT UNREADABLE", err)
+        self.assertIn("git ls-remote failed", err)
+        # ls-remote sees the ref, then git fetch fails.
+        self.publish_direct(self.live_statement())
+        real_run = proc.run_tool
+
+        def fail_fetch(name: str, args: Any, **kw: Any) -> proc.Completed:
+            if name == "git" and list(args)[:1] == ["fetch"]:
+                return proc.Completed(128, "", "fatal: early EOF\n")
+            return real_run(name, args, **kw)
+
+        with mock.patch.object(proc, "run_tool", side_effect=fail_fetch):
+            rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("EXECUTION LOOP-STATEMENT UNREADABLE", err)
+        self.assertIn("git fetch failed", err)
+
+    def test_usage_refuses_bad_arguments_with_exit_2(self) -> None:
+        for bad in ([], [REPO], [REPO, "cc"], [REPO, "cc", "master", "extra"],
+                    ["noslash", "cc", "master"], ["../bad", "cc", "master"], ["a/..", "cc", "master"],
+                    [REPO, "cc.lock", "master"], [REPO, "c c", "master"],
+                    [REPO, "cc", "ma..ster"], [REPO, "cc", "-bad"], [REPO, "cc", "HEAD"]):
+            with self.subTest(bad=bad):
+                rc, out, err = self.invoke(*bad)
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn(loopstatement.VERB_USAGE, err)
+        rc, out, err = self.invoke(REPO, "cc", "master", env={"FLEET_FETCH_TIMEOUT": "0"})
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("FLEET_FETCH_TIMEOUT", err)
+
+    def test_shim_works_from_any_directory_without_coordinator_state_gh_or_repo_side_effects(self) -> None:
+        now = time.time()
+        st = self.live_statement(
+            command="env OCANNL_BACKEND=cc tools/test-run.sh run @runtest",
+            written=loopstatement.utc(now - 30),
+            valid_until=loopstatement.utc(now + 1800),
+        )
+        live_sha = self.publish_direct(st)
+        fake_bin = os.path.join(self.dir, "fake-bin")
+        empty_home = os.path.join(self.dir, "empty-home")
+        non_git_cwd = os.path.join(self.dir, "non-git")
+        caller_repo = os.path.join(self.dir, "caller-repo")
+        for d in (fake_bin, empty_home, non_git_cwd, caller_repo):
+            os.makedirs(d)
+        for tool in ("gh", "ssh"):
+            path = os.path.join(fake_bin, tool)
+            with open(path, "w") as f:
+                f.write(f"#!/bin/sh\necho 'must not call {tool}' >&2\nexit 99\n")
+            os.chmod(path, stat.S_IRWXU)
+        git(caller_repo, "init", "-q")
+        git(caller_repo, "commit", "-q", "--allow-empty", "-m", "caller work")
+        refs_before = git(caller_repo, "for-each-ref")
+        objs_before = sorted(os.path.join(r, fn) for r, _, fs in os.walk(os.path.join(caller_repo, ".git", "objects")) for fn in fs)
+
+        base_env = {
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+            "HOME": empty_home,
+            "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.{self.origin}.insteadOf",
+            "GIT_CONFIG_VALUE_0": f"https://github.com/{REPO}.git",
+        }
+        # 1. From a non-git directory with zero coordinator state, no gh and no ssh.
+        done = subprocess.run(
+            [SCRIPT, "execution", "loop-statement", REPO, "cc", "master"],
+            cwd=non_git_cwd, env=base_env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stderr)
+        facts = self.parse_facts(done.stdout)
+        self.assertEqual(facts["commit"], live_sha)
+        self.assertEqual(facts["cmd"], "env OCANNL_BACKEND=cc tools/test-run.sh run @runtest")
+        self.assertEqual((facts["wave"], facts["loop"], facts["judged-sha"], facts["judged-verdict"]),
+                         ("wv", "cc", self.sha["G"], "pass"))
+        self.assertEqual(os.listdir(non_git_cwd), [], "no file left in non-git cwd")
+
+        # 2. From inside a caller's git repository (even with GIT_DIR/GIT_WORK_TREE exported):
+        # leaves no ref, no FETCH_HEAD, no object and no file in the caller's repository.
+        repo_env = {**base_env, "GIT_DIR": os.path.join(caller_repo, ".git"), "GIT_WORK_TREE": caller_repo}
+        done2 = subprocess.run(
+            [SCRIPT, "execution", "loop-statement", REPO, "cc", "master"],
+            cwd=caller_repo, env=repo_env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((done2.returncode, done2.stderr), (0, ""), done2.stderr)
+        self.assertEqual(done2.stdout, done.stdout)
+        self.assertEqual(git(caller_repo, "for-each-ref"), refs_before)
+        self.assertFalse(os.path.exists(os.path.join(caller_repo, ".git", "FETCH_HEAD")))
+        self.assertEqual(git(caller_repo, "status", "--porcelain"), "")
+        objs_after = sorted(os.path.join(r, fn) for r, _, fs in os.walk(os.path.join(caller_repo, ".git", "objects")) for fn in fs)
+        self.assertEqual(objs_after, objs_before, "no object added to caller's repository")
 
 
 if __name__ == "__main__":

@@ -157,6 +157,12 @@
 #                          # the GPU loop's full-loop runs of that backend), one
 #                          # sha/verdict/id/time row each,
 #                          # --shas the SHAs alone for base --last-green --greens; exit 3 unread
+#   fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>
+#                          # read a repository's published integration-loop statement with git
+#                          # alone (no lease, anchor, registry or gh), through loopstatement.py's
+#                          # parse and live; one key=value fact per line on exit 0 (live), exit 1
+#                          # not live (no ref, stopped, expired, malformed, foreign), 2 usage,
+#                          # 3 unreadable (fetch failed)
 #   fleet-worker.sh execution slot [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>]
 #                          [--short] -- <command...>
 #                          # --short: a batch of minutes, which may take the box's short-batch
