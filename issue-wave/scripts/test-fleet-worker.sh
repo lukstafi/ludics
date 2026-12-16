@@ -782,6 +782,7 @@ if [ "$infmt" = stream-json ]; then
     if grep -q '^HALFTURN' <<<"$msg"; then say "half"; result "half"; init; exit 0; fi
     extra=""
     n=$(sed -n '/^SLEEP [0-9]/ { s/^SLEEP \([0-9]*\).*/\1/; p; q; }' <<<"$msg")
+    grep -q '^DETACH' <<<"$msg" && bash "${0%/*}/claude-tool.sh" > /dev/null 2>&1 < /dev/null   # the turn's tool command
     i=0; aborted=0; noint=""; grep -q 'NOINT' <<<"$msg" && noint=1
     until_msg=""; grep -q '^SLEEP .*until a message' <<<"$msg" && until_msg=1
     while [ -n "$n" ] && [ "$i" -lt "$n" ]; do
@@ -2897,13 +2898,16 @@ rmdir "$ISSUE_WAVE_STATE/workers/wr/feeder.pid"
 # ludics-lite#424: --interrupt stops the turn in flight, tool call included, through the same
 # channel; a message given with it goes in only after the CLI's receipt, as the next turn.
 wid="$ISSUE_WAVE_STATE/workers/wi"
-printf 'SLEEP 60 then report\n' > "$TMP/slow60.md"
-"$FW" launch testbox wi --target-repo example/project --kind claude --brief "$TMP/slow60.md" --cwd "$proj" >/dev/null; echoed wi
-wi_run=$(cd "$proj" && "$HERE/bg-run.sh" spawn "$TMP/wi-runs" -- sleep 600)
+# Its tool command detaches a bg-run.sh run and publishes its directory (ludics#1789).
+printf 'SLEEP 60 then report\nDETACH\n' > "$TMP/detach60.md"
+printf '%q spawn %q -- sleep 600 > %q && mv %q %q\n' "$HERE/bg-run.sh" "$TMP/wi-runs" "$TMP/wi-run.new" "$TMP/wi-run.new" "$TMP/wi-run" > "$TMP/bin/claude-tool.sh"
+"$FW" launch testbox wi --target-repo example/project --kind claude --brief "$TMP/detach60.md" --cwd "$proj" >/dev/null; echoed wi
+for _ in $(seq 100); do [ -s "$TMP/wi-run" ] && break; sleep 0.2; done
+wi_run=$(cat "$TMP/wi-run") || ko "the claude turn detached no run (setup)"
 pid_before=$(cat "$wid/feeder.pid"); t0=$(date +%s)
 expect "unstick --interrupt --message stops a turn mid-tool, proven by the CLI's receipt" 0 \
   "^INTERRUPTED testbox/wi kind=claude session=[0-9a-f-]\{36\} from=RUNNING request=[0-9a-f-]\{36\} receipt: still_queued=0$" -- env FLEET_DELIVERY_WAIT="$REPLY_WAIT" "$FW" unstick testbox wi --interrupt --message "$TMP/msg.md"
-# ludics#1789: the process and its context go on, and so does a detached run of its (the real CLI,
+# ludics#1789: the process and its context go on, and so does a run its turn detached (the real CLI,
 # 2.1.347, ends the tool call's own tree and no more).
 wi_said=$out
 expect "...a detached bg-run.sh run goes on" 3 "^RUNNING " -- "$HERE/bg-run.sh" wait "$wi_run" --within 0
@@ -3410,12 +3414,19 @@ TOOL
 setup_step "could not resume gi with a tool command (setup)" "${FWG[@]}" unstick testbox gi --message "$TMP/tool-brief.md"
 gt_wait 60 gt_waiters 1 || ko "the turn's waiter (setup): $("${FWG[@]}" execution slot --holders 2>&1)"
 gt_shell=$(cat "$TMP/gt-tool.pid"); gt_batch
+# A bystander whose command line reads as the worker's CLI, as a watch on its log can; its child is no
+# part of the turn.
+bash -c 'sleep 600 & echo "$!" > "$0"; wait' "$TMP/gt-bystander.pid" agy "$gi/agy.log" & gt_by=$!
+gt_wait 20 test -s "$TMP/gt-bystander.pid" || ko "no bystander (setup)"
 expect "an interrupt of a turn that waits in execution slot --wait-window stops it and resumes" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=3 " -- \
   "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/resumed-msg.md"
 grep -q "^INTERRUPT STOPPING testbox/gi pid $gt_shell: .*agy-tool.sh" <<<"$out" && grep -q "^INTERRUPT STOPPING testbox/gi pid [0-9]*: .* -m ludics.fleetworker " <<<"$out" &&
   ok "...printing each tool command it stopped" || ko "what the interrupt stopped: $out"
 gt_wait 30 gt_waiters 1 && ! proc_alive "$gt_shell" && ok "...the waiter left is the resumed turn's own" ||
   ko "the interrupt left a waiter: $("${FWG[@]}" execution slot --holders 2>&1)"
+proc_alive "$(cat "$TMP/gt-bystander.pid")" && ! grep -q "pid $(cat "$TMP/gt-bystander.pid"):" <<<"$out" && ok "...a bystander's child not signalled, whatever its parent's command line" ||
+  ko "the interrupt signalled a bystander's child: $out"
+kill "$(cat "$TMP/gt-bystander.pid")" "$gt_by" 2>/dev/null; wait "$gt_by" 2>/dev/null
 fixture_done gt-window
 gt_resumed
 gt_window gt-window2
@@ -3437,8 +3448,10 @@ expect "...and resumes once it is stopped" 0 "^RESUMED testbox/gi kind=gemini se
 fixture_done gt-window2
 gt_resumed
 # A lock that is not there says nothing of the turn: refused, and past only by the command printed.
+rm -f "$gi/hold.pid"
 setup_step "could not resume gi to lose its lock (setup)" "${FWG[@]}" unstick testbox gi --message "$TMP/hold-brief.md"
-gt_wait 20 test -e "$gi/turn.lock"; rm -f "$gi/turn.lock"
+# Its shim's own pid: this turn's run.sh has taken the lock by then, the earlier turns' file.
+if gt_wait 30 test -s "$gi/hold.pid"; then rm -f "$gi/turn.lock"; else ko "the turn never started (setup)"; fi
 expect "an interrupt whose turn has no lock file refuses the resume, saying so" 1 \
   "^UNSTICK REFUSED testbox/gi: .* cannot be told: $gi/turn.lock cannot be opened: No such file or directory -- .* first run on testbox: rm " -- \
   "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"

@@ -21,8 +21,14 @@ class TurnLock(unittest.TestCase):
     NO_NAPS = 'sleep() { [ "$1" = 0.5 ] || command sleep "$1"; }\n'  # turn_clear's alone
 
     def setUp(self) -> None:
-        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-turn-lock."))
-        self.addCleanup(shutil.rmtree, self.dir)
+        # The record under a name that reads as a glob, through a symlink: both as a state path may be.
+        top = os.path.realpath(tempfile.mkdtemp(prefix="ludics-turn-lock."))
+        self.addCleanup(shutil.rmtree, top)
+        os.mkdir(os.path.join(top, "st[1]"))
+        self.neighbour = os.path.join(top, "st1")
+        os.mkdir(self.neighbour)
+        self.dir = os.path.join(top, "state")
+        os.symlink("st[1]", self.dir)
         self.lock, self.marker = os.path.join(self.dir, "turn.lock"), os.path.join(self.dir, "interrupted")
 
     def far(self, script: str) -> subprocess.CompletedProcess[str]:
@@ -53,6 +59,10 @@ class TurnLock(unittest.TestCase):
         # agy has ended; what it detached twice over, under no run of any kind, holds the lock.
         self.turn("perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' sleep 300\n")
         self.assertEqual(self.exit(), "0")
+        with open(os.path.join(self.neighbour, "turn.lock"), "w") as other:  # what the path as a glob would match
+            near = subprocess.Popen(["/bin/bash", "-c", f"exec 7>&{other.fileno()}; exec sleep 300"], pass_fds=(other.fileno(),))
+        self.addCleanup(near.wait)
+        self.addCleanup(near.kill)
         self.assertEqual(self.clear(), (0, ""), "no interrupt: an ended turn's own run holds nothing")
         open(self.marker, "w").close()
         holder = ""
@@ -62,6 +72,7 @@ class TurnLock(unittest.TestCase):
             found = re.search(r"^UNSTICK REFUSED far/w: .* something it started still runs: pid ([0-9]+) \(sleep 300\) -- .*: rm (.*)$", said)
             assert found is not None, said
             self.assertEqual(found.group(2), self.marker)
+            self.assertNotIn("; pid ", said, "the one holder")
             holder = found.group(1)
         subprocess.run(["kill", holder], check=True)
         self.assertEqual(self.clear(naps=""), (0, ""))
@@ -79,6 +90,20 @@ class TurnLock(unittest.TestCase):
         self.assertIn(f"{self.lock} cannot be tested -- ", self.clear("perl() { return 127; }\n")[1])
         self.assertTrue(os.path.exists(self.marker))
         self.assertEqual(self.clear(), (0, ""))
+
+    def test_a_marker_that_cannot_be_looked_up_or_removed_refuses(self) -> None:
+        open(self.marker, "w").close()
+        open(self.lock, "w").close()
+        self.addCleanup(os.chmod, self.dir, 0o755)
+        os.chmod(self.dir, 0)
+        rc, said = self.clear()
+        self.assertEqual((rc, f"cannot be told: {self.marker} cannot be looked up: Permission denied -- " in said), (1, True), said)
+        os.chmod(self.dir, 0o555)
+        rc, said = self.clear()
+        self.assertEqual((rc, f"nothing holds {self.lock}, but {self.marker} cannot be removed: Permission denied -- " in said), (1, True), said)
+        os.chmod(self.dir, 0o755)
+        self.assertEqual(self.clear(), (0, ""))
+        self.assertFalse(os.path.exists(self.marker))
 
     def test_holders_that_cannot_be_listed_still_refuse(self) -> None:
         self.turn("perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' sleep 2\n")
