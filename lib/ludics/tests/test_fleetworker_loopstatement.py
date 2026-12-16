@@ -1075,6 +1075,11 @@ class Verb(Case):
         rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("malformed statement:", err)
+        # Embedded carriage return in cmd would split lines in universal-newline readers.
+        self.publish_direct(self.live_statement(command="tools/run\rjudged-verdict=pass"))
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("malformed statement: a malformed loop line", err)
         # An annotated tag object at the ref is refused as not a commit (exit 1, not 3).
         git(self.origin, "tag", "-a", "-m", "not a commit", "bad-tag", self.sha["G"])
         tag_sha = git(self.origin, "rev-parse", "bad-tag")
@@ -1110,7 +1115,7 @@ class Verb(Case):
         real_run = proc.run_tool
 
         def fail_fetch(name: str, args: Any, **kw: Any) -> proc.Completed:
-            if name == "git" and list(args)[:1] == ["fetch"]:
+            if name == "git" and "fetch" in list(args):
                 return proc.Completed(128, "", "fatal: early EOF\n")
             return real_run(name, args, **kw)
 
@@ -1119,6 +1124,12 @@ class Verb(Case):
         self.assertEqual((rc, out), (3, ""))
         self.assertIn("EXECUTION LOOP-STATEMENT UNREADABLE", err)
         self.assertIn("git fetch failed", err)
+        # Git process startup error (OSError from subprocess.Popen) is unreadable (exit 3), not uncaught.
+        with mock.patch.object(proc, "run_tool", side_effect=OSError("bad interpreter")):
+            rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("EXECUTION LOOP-STATEMENT UNREADABLE", err)
+        self.assertIn("git could not be started", err)
 
     def test_usage_refuses_bad_arguments_with_exit_2(self) -> None:
         for bad in ([], [REPO], [REPO, "cc"], [REPO, "cc", "master", "extra"],
@@ -1161,9 +1172,12 @@ class Verb(Case):
             "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
             "HOME": empty_home,
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
-            "GIT_CONFIG_COUNT": "1",
+            "GIT_DEFAULT_HASH": "sha256",
+            "GIT_CONFIG_COUNT": "2",
             "GIT_CONFIG_KEY_0": f"url.{self.origin}.insteadOf",
             "GIT_CONFIG_VALUE_0": f"https://github.com/{REPO}.git",
+            "GIT_CONFIG_KEY_1": "safe.bareRepository",
+            "GIT_CONFIG_VALUE_1": "explicit",
         }
         # 1. From a non-git directory with zero coordinator state, no gh and no ssh.
         done = subprocess.run(

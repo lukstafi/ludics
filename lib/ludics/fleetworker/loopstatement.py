@@ -320,7 +320,7 @@ def parse(message: str) -> Statement | str:
         return "not exactly one loop and one state line (and at most one of each other)"
     head, _, cmd = found["loop"][0].partition(" coverage=full cmd=")
     loop = _words(head, ("repository", "branch", "backend", "wave", "loop"))
-    if loop is None or not cmd:
+    if loop is None or not cmd or cmd.splitlines() != [cmd]:
         return "a malformed loop line"
     word, _, rest = found["state"][0].partition(" ")
     state = _words(rest, ("written", "valid-until") if word == "live" else ("written", "why"))
@@ -539,7 +539,10 @@ def _run_git(cwd: str, args: list[str], deadline: float) -> proc.Completed | Unr
     left = deadline - clock()
     if left <= 0:
         return Unreadable("timed out (FLEET_FETCH_TIMEOUT)")
-    return proc.run_tool("git", args, cwd=cwd, env=_git_env(), stdin=subprocess.DEVNULL, timeout=left)
+    try:
+        return proc.run_tool("git", args, cwd=cwd, env=_git_env(), stdin=subprocess.DEVNULL, timeout=left)
+    except OSError as exc:
+        return Unreadable(f"git could not be started ({exc})")
 
 
 def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
@@ -550,17 +553,18 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
     except OSError as exc:
         return Unreadable(f"could not create scratch directory ({exc})")
     with scratch_dir as scratch:
-        done = _run_git(scratch, ["init", "-q", "--bare"], deadline)
+        done = _run_git(scratch, ["init", "-q", "--bare", "--object-format=sha1", "--", scratch], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
             return Unreadable(f"git init failed ({_git_said(done)})")
-        done = _run_git(scratch, ["remote", "add", "--", "origin", url], deadline)
+        git_dir = ["--git-dir", scratch]
+        done = _run_git(scratch, [*git_dir, "remote", "add", "--", "origin", url], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
             return Unreadable(f"git remote add failed ({_git_said(done)})")
-        done = _run_git(scratch, ["ls-remote", "origin", ref], deadline)
+        done = _run_git(scratch, [*git_dir, "ls-remote", "origin", ref], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
@@ -575,12 +579,12 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
                 break
         if not matched:
             return MissingRef()
-        done = _run_git(scratch, ["fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", ref], deadline)
+        done = _run_git(scratch, [*git_dir, "fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", ref], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
             return Unreadable(f"git fetch failed ({_git_said(done)})")
-        done = _run_git(scratch, ["cat-file", "-t", "FETCH_HEAD"], deadline)
+        done = _run_git(scratch, [*git_dir, "cat-file", "-t", "FETCH_HEAD"], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
@@ -588,7 +592,7 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
         kind = done.stdout.strip()
         if kind != "commit":
             return MalformedObject(f"ref {ref} names a {kind or 'non-commit'}, not a commit")
-        done = _run_git(scratch, ["rev-parse", "--verify", "FETCH_HEAD"], deadline)
+        done = _run_git(scratch, [*git_dir, "rev-parse", "--verify", "FETCH_HEAD"], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
@@ -596,7 +600,7 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
         commit = done.stdout.strip()
         if not SHA40.fullmatch(commit):
             return MalformedObject(f"ref {ref} does not name a 40-hex commit")
-        done = _run_git(scratch, ["cat-file", "commit", "FETCH_HEAD"], deadline)
+        done = _run_git(scratch, [*git_dir, "cat-file", "commit", "FETCH_HEAD"], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
