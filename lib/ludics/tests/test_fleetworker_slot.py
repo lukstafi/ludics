@@ -1408,13 +1408,13 @@ class WindowDeadline(unittest.TestCase):
         self.assertEqual((result, at, err), (1, 0, ""))
         self.assertRegex(out, r"\AEXECUTION SLOT REFUSED testbox: LONG WINDOW: measurement win needs longer than this batch's"
                               r" --wait 1800, so it is not waited for; no slot taken: run the batch on another box .*"
-                              r" --wait-window=17030; measurement window win of wave wv, task w, due by \S+ \(in 284 min\)\n\Z")
+                              r" --wait-window=17045; measurement window win of wave wv, task w, due by \S+ \(in 284 min\)\n\Z")
 
     def test_the_bound_the_refusal_names_covers_a_hold_that_has_not_opened(self) -> None:
         # Local review: 5000 s into its drain, 5800 s are listed, and the hold's whole 7200 s still lie ahead,
-        # after up to the launch allowance; two polls on top.
+        # after up to the launch allowance; three polls on top.
         out = self.paced([self.pending(5800, 7200)], lambda _now: [], patience=1800)[2]
-        self.assertIn("--wait-window=10830;", out)
+        self.assertIn("--wait-window=10845;", out)
 
     def test_what_is_waited_out_all_the_same(self) -> None:
         legacy = {**measurement("win", due_in=1800), "deadline": 18000}  # no hold_opened_at: its time left is all it says
@@ -1473,6 +1473,25 @@ class WindowDeadline(unittest.TestCase):
                                               bound=int(named.group(1)), registered=True)
                 self.assertEqual(result, [])
                 self.assertLess(at, left + 15)
+
+    def test_the_named_bound_holds_while_each_read_returns_within_a_poll(self) -> None:
+        """Round 2's scope decision (ludics#1715), the bound's one model: the read before the conclusion and the
+        one that sees it both take time, each answering for the moment it was asked. With two polls named, 20 s
+        left and reads of 12 s were refused at 50 s, the free answer due at 54."""
+        for left in (1, 10, 20, 2000):
+            for takes in (1, 12, 15):
+                with self.subTest(left=left, takes=takes):
+                    window = self.opened(left, 18000)
+                    named = re.search(r"--wait-window=(\d+);", self.paced([window], lambda _now: [], patience=0)[2])
+                    assert named is not None
+
+                    def read(now: float, left: int = left, takes: int = takes) -> list[dict[str, Any]]:
+                        self.clock[0] = now + takes
+                        return [] if now >= left else [self.opened(left - now, 18000)]
+
+                    result, at, _, _ = self.paced([window], read, bound=int(named.group(1)), registered=True)
+                    self.assertEqual(result, [])
+                    self.assertLess(at, left + 45)
 
     def test_an_explicit_bound_and_a_caller_with_no_patience_are_never_refused_early(self) -> None:
         long = self.opened(17000, 18000)

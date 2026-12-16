@@ -1766,10 +1766,13 @@ def still_needs(record: dict[str, Any]) -> int | None:
 def wait_out(record: dict[str, Any], poll: float) -> int:
     """The explicit ``--wait-window=<seconds>`` THE LONG WAIT's line names, which no opening moves: the time
     left, or, while the hold has not opened, the registry's launch allowance and the whole budget from
-    now; and two polls more, since an exact bound reads nothing once it is spent: the window's conclusion
-    at its deadline is then still read, up to a poll after it, by a read that takes up to another."""
+    now; and three polls more, since an exact bound admits nothing once it is spent. Advice, under one
+    model (ludics#1715): each registry read returns within a poll interval. A read asked just before the
+    window concludes then takes one interval at most, the sleep after it another, and the read that sees
+    the conclusion the third, so a window concluded by its deadline is read as concluded. Slower reads,
+    or a window that overruns, may still meet the cutoff's ordinary refusal."""
     needs = still_needs(record) or 0
-    return needs + (WINDOW_START_WAIT if unopened(record) else 0) + math.ceil(2 * poll)
+    return needs + (WINDOW_START_WAIT if unopened(record) else 0) + math.ceil(3 * poll)
 
 
 def window_poll(cfg: Config) -> float:
