@@ -27,9 +27,11 @@ Until the coordinator concludes the measurement, `pr-review.sh merge` refuses an
 repository that changes one of them; your own PR on @@BR@@ is not held. A retry of the request
 repeats the same list.
 
-Name a measurement's `"deadline":<seconds>` too, when it can pass an hour (the default): its whole
-time from its hold's opening, conclusion included. Your wait on it is read as a stall after that. A
-longer `--deadline` on the hold or leg itself raises it.
+Always name a measurement's `"deadline":<seconds>`: its whole time from its hold's opening to its
+conclusion. 1800 or less (the default bound; a wave file may set another) is assigned without
+asking; a longer one may wait for the coordinator's approval, and a block without one counts as
+3600. Do not understate it: your wait on it is read as a stall after that. A longer `--deadline` on
+the hold or leg itself, `leg_options` included, raises it (`--control` doubles a leg's).
 
 For a native Windows witness, use this separate block instead of an `EXECUTION_REQUEST` for a
 `-win` host. Name `elite-nv-wsl` and `elite-nv-win`: `elite` boots Windows alone, so nothing
