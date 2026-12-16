@@ -26,6 +26,8 @@ followed by a .Class or .Class.test_method. Any other name, and a bare one two m
 of them may be lib/test_x.py itself, which then only --shard and --all run), exits 2 with no
 unittest run. A repeated --modules adds its names to the earlier ones. Whether the class or
 method exists is not checked: that takes the import, so a wrong one is an error inside the run.
+A repeated --shard is refused instead (exit 2, nothing loaded): one process is one shard under one
+watchdog.
 With --token (--all's children) the names are the list --all validated and froze, and are run as
 given, without reading lib/ again.
 
@@ -33,10 +35,13 @@ Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
 runner ratio measured in #1336), and refuses when any shard leaves less than
 MIN_HEADROOM_SECONDS (30.0 s) below the watchdog. Stale or invalid keys in
-MODULE_TIMINGS refuse fail-closed; a newly added module not yet recorded in
-MODULE_TIMINGS is charged UNRECORDED_MODULE_SECONDS (5.0 s) so new modules still
-land automatically while consuming headroom. Updating MODULE_TIMINGS when an
-existing module grows remains an explicit edit from the elapsed rows below.
+MODULE_TIMINGS refuse fail-closed. A newly added module not yet recorded in
+MODULE_TIMINGS is charged UNRECORDED_MODULE_SECONDS (5.0 s) like recorded time,
+and a shard with no such module must keep room for one such charge beside the
+30 s (#1632). So the first new module in a shard never turns the check red,
+wherever it lands, and no plan that passes is expected past the limit. Updating
+MODULE_TIMINGS when an existing module grows remains an explicit edit from the
+elapsed rows below.
 
 Elapsed lines measure each loaded module suite with a monotonic clock, including
 fixture transitions performed there by unittest. A module's final class/module
@@ -89,86 +94,88 @@ SLOW_RUNNER_SCALE = 1.4
 MIN_HEADROOM_SECONDS = 30.0
 UNRECORDED_MODULE_SECONDS = 5.0
 
-# Recorded Ubuntu baseline seconds per module: medians over the python-unit jobs of ten green
-# main-branch runs (47435352201, 47500103757, 47525176103, 47528440408, 47530130135,
-# 47531752160, 47533977500, 47540034302, 47543176162, 47544715091), all refreshed together
-# in #1455. test_peerplan and test_peerplan_runs are the two halves of the pre-#1455
-# test_peerplan (10-run median 122.4s): each run's module time apportioned by its per-test
-# durations (the gaps between unittest's verbose result lines), then the median per half.
-# test_tests_package, newer than that window, is the one sample of PR #1518's green run
-# 47543204912, and test_fleetworker_stream that of PR #1515's run 47547388614.
-# test_prreview_merge and test_peerplan_runs are re-recorded as medians over three
-# python-unit attempts at PR #1520's head 4fbcf932 (47550357029, 47552294659, 47554155337),
-# where they ran 54.0/73.7/62.6s and 44.7/53.6/55.6s (#1455, issuecomment-7443436871).
-# test_checkpspipe (#926), a new module in shard 0 whose 5.0s unrecorded default would leave that
-# shard under its headroom, is the one Ubuntu sample of PR #1615's run 47763116283 (shard 0, job
-# 146442276530, head 749bdef8): 0.186s, recorded as 0.2 for the cases the review added after it.
+# Recorded Ubuntu baseline seconds per module: each one's median over the python-unit jobs of twelve
+# green main-branch runs of 2026-12-15 and 16, all refreshed together in #1823 (49618139511,
+# 49620288081, 49624853764, 49633388881, 49636225414, 49641467962, 49651862519, 49658869981,
+# 49660799265, 49669649997, 49672243289, 49698195489). test_mutants is in the last six only.
 MODULE_TIMINGS: dict[str, float] = {
-    "ludics.tests.test_bash_fragments": 1.3,
+    "ludics.tests.test_bash_fragments": 1.5,
     "ludics.tests.test_bgrun": 1.2,
+    "ludics.tests.test_cachemisses": 0.0,
     "ludics.tests.test_checkbidi": 0.1,
+    "ludics.tests.test_checkmkdir": 0.1,
+    "ludics.tests.test_checkprompts": 0.7,
+    "ludics.tests.test_checkprompts_cli": 53.4,
+    "ludics.tests.test_checkprompts_cli_checks": 79.0,
     "ludics.tests.test_checkpspipe": 0.2,
-    "ludics.tests.test_checkprompts": 0.5,
-    "ludics.tests.test_checkprompts_cli": 48.1,
-    "ludics.tests.test_checkprompts_cli_checks": 58.5,
     "ludics.tests.test_claude": 0.0,
-    "ludics.tests.test_fake": 0.4,
-    "ludics.tests.test_fleetworker_assign": 0.8,
+    "ludics.tests.test_fake": 1.0,
+    "ludics.tests.test_fleetworker_assign": 0.9,
     "ludics.tests.test_fleetworker_board": 1.0,
-    "ludics.tests.test_fleetworker_closeout": 0.0,
+    "ludics.tests.test_fleetworker_closeout": 0.1,
     "ludics.tests.test_fleetworker_config": 0.0,
     "ludics.tests.test_fleetworker_cotenants": 0.2,
-    "ludics.tests.test_fleetworker_deliver": 1.1,
-    "ludics.tests.test_fleetworker_execution": 3.6,
-    "ludics.tests.test_fleetworker_farsideclose": 12.1,
-    "ludics.tests.test_fleetworker_gate": 0.0,
+    "ludics.tests.test_fleetworker_deliver": 1.0,
+    "ludics.tests.test_fleetworker_execution": 4.2,
+    "ludics.tests.test_fleetworker_farsideclose": 10.9,
+    "ludics.tests.test_fleetworker_gate": 0.3,
     "ludics.tests.test_fleetworker_graces": 0.7,
-    "ludics.tests.test_fleetworker_group": 14.1,
-    "ludics.tests.test_fleetworker_holders": 0.8,
-    "ludics.tests.test_fleetworker_leg": 14.7,
-    "ludics.tests.test_fleetworker_registry": 6.4,
-    "ludics.tests.test_fleetworker_siblingscan": 0.4,
-    "ludics.tests.test_fleetworker_slot": 17.6,
-    "ludics.tests.test_fleetworker_status": 4.6,
-    "ludics.tests.test_fleetworker_stream": 5.9,
+    "ludics.tests.test_fleetworker_group": 14.0,
+    "ludics.tests.test_fleetworker_holders": 0.7,
+    "ludics.tests.test_fleetworker_holdrecord": 0.5,
+    "ludics.tests.test_fleetworker_idleleg": 7.9,
+    "ludics.tests.test_fleetworker_leg": 41.3,
+    "ludics.tests.test_fleetworker_loopstatement": 2.9,
+    "ludics.tests.test_fleetworker_registry": 6.6,
+    "ludics.tests.test_fleetworker_siblingscan": 0.3,
+    "ludics.tests.test_fleetworker_slot": 24.4,
+    "ludics.tests.test_fleetworker_stalltree": 0.0,
+    "ludics.tests.test_fleetworker_status": 6.2,
+    "ludics.tests.test_fleetworker_stream": 9.3,
     "ludics.tests.test_fleetworker_suitecalls": 0.0,
-    "ludics.tests.test_fleetworker_supervision": 1.8,
-    "ludics.tests.test_fleetworker_takeover": 4.3,
-    "ludics.tests.test_fleetworker_tiprun": 3.4,
+    "ludics.tests.test_fleetworker_supervision": 3.5,
+    "ludics.tests.test_fleetworker_takeover": 4.0,
+    "ludics.tests.test_fleetworker_tiprun": 3.3,
     "ludics.tests.test_fleetworker_tokenfile": 0.1,
-    "ludics.tests.test_fleetworker_transport": 1.2,
-    "ludics.tests.test_fleetworker_wave": 47.4,
-    "ludics.tests.test_fleetworker_waveab": 1.9,
-    "ludics.tests.test_fleetworker_waveabjudge": 1.7,
+    "ludics.tests.test_fleetworker_transport": 1.0,
+    "ludics.tests.test_fleetworker_wave": 84.5,
+    "ludics.tests.test_fleetworker_waveab": 1.8,
+    "ludics.tests.test_fleetworker_waveabjudge": 0.7,
     "ludics.tests.test_fleetworker_waveabpairs": 3.6,
-    "ludics.tests.test_fleetworker_wavecritiques": 1.5,
+    "ludics.tests.test_fleetworker_wavecritiques": 1.7,
     "ludics.tests.test_fleetworker_winwitness": 0.1,
     "ludics.tests.test_fleetworker_winwitness_staging": 0.4,
-    "ludics.tests.test_fleetworker_workers": 4.2,
-    "ludics.tests.test_peerplan": 52.8,
-    "ludics.tests.test_peerplan_runs": 53.6,
-    "ludics.tests.test_postmergecleanup": 5.2,
+    "ludics.tests.test_fleetworker_workers": 4.3,
+    "ludics.tests.test_mutants": 0.4,
+    "ludics.tests.test_peerplan": 69.9,
+    "ludics.tests.test_peerplan_runs": 88.8,
+    "ludics.tests.test_postmergecleanup": 5.4,
     "ludics.tests.test_proc": 0.1,
-    "ludics.tests.test_prreview_base": 3.3,
-    "ludics.tests.test_prreview_body": 4.5,
+    "ludics.tests.test_prreview_advisoryreds": 0.3,
+    "ludics.tests.test_prreview_base": 6.5,
+    "ludics.tests.test_prreview_body": 19.3,
     "ludics.tests.test_prreview_budget": 0.0,
     "ludics.tests.test_prreview_buildhistory": 0.0,
     "ludics.tests.test_prreview_commentonly": 0.0,
-    "ludics.tests.test_prreview_core": 1.5,
-    "ludics.tests.test_prreview_gate": 0.5,
+    "ludics.tests.test_prreview_core": 2.0,
+    "ludics.tests.test_prreview_gate": 0.6,
     "ludics.tests.test_prreview_images": 0.0,
     "ludics.tests.test_prreview_jobsteps": 0.0,
-    "ludics.tests.test_prreview_localreview": 1.0,
-    "ludics.tests.test_prreview_merge": 62.6,
-    "ludics.tests.test_prreview_mergebuild": 46.1,
+    "ludics.tests.test_prreview_localreview": 1.3,
+    "ludics.tests.test_prreview_measurement": 0.0,
+    "ludics.tests.test_prreview_merge": 92.3,
+    "ludics.tests.test_prreview_mergebuild": 66.7,
     "ludics.tests.test_prreview_mergelease": 1.2,
-    "ludics.tests.test_prreview_pathargs": 1.2,
+    "ludics.tests.test_prreview_parity": 3.2,
+    "ludics.tests.test_prreview_pathargs": 1.4,
     "ludics.tests.test_prreview_readers": 0.1,
-    "ludics.tests.test_prreview_rerun": 0.0,
-    "ludics.tests.test_prreview_runners": 0.3,
-    "ludics.tests.test_prreview_watch": 10.5,
+    "ludics.tests.test_prreview_rerun": 0.1,
+    "ludics.tests.test_prreview_runners": 0.4,
+    "ludics.tests.test_prreview_scan": 2.5,
+    "ludics.tests.test_prreview_scratchspace": 0.0,
+    "ludics.tests.test_prreview_watch": 11.7,
     "ludics.tests.test_prreview_writers": 1.1,
-    "ludics.tests.test_tests_package": 0.8,
+    "ludics.tests.test_tests_package": 1.0,
 }
 
 
@@ -181,6 +188,7 @@ class ShardPlan:
     scaled: float
     headroom: float
     unrecorded: tuple[str, ...]
+    floor: float  # the least headroom: min_headroom, and one default charge while unrecorded is empty
 
 
 def modules(root: Path) -> list[str]:
@@ -262,6 +270,9 @@ def check_headroom(
         planned = sum(weight for weight, _ in weights)
         scaled = planned * slow_scale
         headroom = watchdog - scaled
+        # A module added to a shard without one spends the room kept here, so it cannot refuse.
+        new_module_room = 0.0 if unrecorded else unrecorded_seconds * slow_scale
+        floor = min_headroom + new_module_room
         plans.append(
             ShardPlan(
                 index=index,
@@ -271,17 +282,19 @@ def check_headroom(
                 scaled=scaled,
                 headroom=headroom,
                 unrecorded=tuple(unrecorded),
+                floor=floor,
             )
         )
         # Allow a tiny floating-point tolerance so exact boundary equality passes.
-        if headroom + 1e-9 < min_headroom:
+        if headroom + 1e-9 < floor:
             heaviest = ", ".join(
                 f"{shlex.quote(mod)}={weight:.1f}s"
                 for weight, mod in sorted(weights, key=lambda item: (-item[0], item[1]))[:3]
             )
+            kept = f" ({new_module_room:.1f}s of it for a new module)" if new_module_room else ""
             violations.append(
                 f"shard {index}/{total}: planned {planned:.1f}s, scaled x{slow_scale:g} = {scaled:.1f}s, "
-                f"headroom {headroom:.1f}s < {min_headroom:.1f}s under {watchdog:g}s watchdog "
+                f"headroom {headroom:.1f}s < {floor:.1f}s{kept} under {watchdog:g}s watchdog "
                 f"(heaviest: {heaviest})"
             )
     if violations:
@@ -480,7 +493,7 @@ def run_all_shards(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--shard", help="0-based I/N shard to list or run")
+    mode.add_argument("--shard", action="append", help="0-based I/N shard to list or run (one; --all runs every shard)")
     mode.add_argument(
         "--all",
         action="store_true",
@@ -512,6 +525,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.token is not None and (args.modules is None or not re.fullmatch(r"[0-9a-f]{16}", args.token)):
         parser.error("--token takes 16 lowercase hex digits and requires --modules")
+    if args.shard is not None and len(args.shard) > 1:
+        parser.error(
+            f"--shard given {len(args.shard)} times: a run is one shard under one watchdog; --all runs every shard"
+        )
     if args.list and not args.shard:
         parser.error("--list requires --shard")
     if args.watchdog is not None and not args.check_headroom:
@@ -558,12 +575,12 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"shard {plan.index}/{plan.total}: {len(plan.modules)} modules{extra}, "
                 f"planned {plan.planned:.1f}s, scaled x{SLOW_RUNNER_SCALE:g} = {plan.scaled:.1f}s, "
-                f"headroom {plan.headroom:.1f}s (min {MIN_HEADROOM_SECONDS:.1f}s)"
+                f"headroom {plan.headroom:.1f}s (min {plan.floor:.1f}s)"
             )
         return 0
 
     try:
-        selected = select(modules(root), cuts, args.shard)
+        selected = select(modules(root), cuts, args.shard[0])
     except ValueError as error:
         parser.error(str(error))
     if args.list:
@@ -571,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     # A shard run alone prints its header in one spelling and without a token: no exit record
     # follows it, so ship-pr's merge build reads none of its run (only --all's).
-    index, total = map(int, args.shard.split("/"))
+    index, total = map(int, args.shard[0].split("/"))
     record(f"Python shard {index}/{total}: {len(selected)} modules")
     sys.path.insert(0, str(root))
     return 0 if run_modules(selected).wasSuccessful() else 1
