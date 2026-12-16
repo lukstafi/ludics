@@ -1314,7 +1314,9 @@ class WindowDeadline(unittest.TestCase):
                 mock.patch.object(slot, "window_poll", return_value=15.0), \
                 mock.patch.object(slot, "read_registry", side_effect=answer), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            result = await_measurements(cfg, "testbox", first, bound, ["true"], patience=patience)
+            # Named only where a case sets it, so a tree from before THE LONG WAIT fails on what it does.
+            extra: dict[str, Any] = {} if patience is None else {"patience": patience}
+            result = await_measurements(cfg, "testbox", first, bound, ["true"], **extra)
         return result, clock[0], out.getvalue(), err.getvalue()
 
     @staticmethod
@@ -1337,10 +1339,12 @@ class WindowDeadline(unittest.TestCase):
             # Opened at 5000; a later budget is no raise of an opened window, and moves nothing.
             return [self.opened(max(0, 23000 - now), 18000 if now < 9000 else 99999)]
 
-        result, at, out, err = self.paced([self.pending(3660, 60)], read, patience=18000)
-        self.assertEqual((result, at), (1, 23000), "5000 s of drain, then the raised budget counted from the opening")
-        self.assertIn("after 23000s", out)
-        self.assertRegex(err, r"still waiting for measurement win \(6[0-9][0-9]s of 21600s")
+        for patience in (None, 18000):
+            with self.subTest(patience=patience):
+                result, at, out, err = self.paced([self.pending(3660, 60)], read, patience=patience)
+                self.assertEqual((result, at), (1, 23000), "5000 s of drain, then the raised budget counted from the opening")
+                self.assertIn("after 23000s", out)
+                self.assertRegex(err, r"still waiting for measurement win \(6[0-9][0-9]s of 21600s")
 
     def test_each_raise_is_followed_once_and_an_unmoved_budget_never_renews(self) -> None:
         budgets = [(0, 60), (300, 600), (900, 1200)]
@@ -1458,6 +1462,7 @@ class WindowDeadline(unittest.TestCase):
                 with mock.patch.object(slot, "read_registry", return_value=[self.opened(17000, 18000)]), \
                         mock.patch.object(slot, "registry_source"), mock.patch.object(slot, "release_waiter") as released, \
                         mock.patch.object(slot, "take_slot", side_effect=AssertionError("a slot was taken")), \
+                        mock.patch.object(slot.time, "sleep", side_effect=AssertionError("it waited")), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                     rc = slot.cmd_slot(cfg, ["--cpu", "--short", *(["--wait", wait] if wait else []), "--wait-window", "--", "true"])
                 self.assertEqual(rc, 1)
