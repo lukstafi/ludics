@@ -8,6 +8,8 @@ nothing but git against that repository (``ls-remote``, ``fetch``, ``cat-file``)
 import json
 import os
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -1040,6 +1042,20 @@ class Verb(Case):
             "started-record": "wv-cc-1",
             "started-box": "rog",
         })
+        # A live loop running a newer tip prints distinct judged-* and started-* facts.
+        distinct = self.live_statement(
+            judged=Event(self.sha["G"], "2026-12-10T10:30:00Z", "wv-cc-1", "rog", "pass"),
+            started=Event(self.sha["M1"], "2026-12-10T10:35:00Z", "wv-cc-2", "tuf"),
+        )
+        distinct_sha = self.publish_direct(distinct, parent=self.sha["G"])
+        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+        self.assertEqual((rc, err), (0, ""))
+        facts = self.parse_facts(out)
+        self.assertEqual(facts["commit"], distinct_sha)
+        self.assertEqual((facts["judged-sha"], facts["judged-verdict"], facts["judged-at"], facts["judged-record"], facts["judged-box"]),
+                         (self.sha["G"], "pass", "2026-12-10T10:30:00Z", "wv-cc-1", "rog"))
+        self.assertEqual((facts["started-sha"], facts["started-at"], facts["started-record"], facts["started-box"]),
+                         (self.sha["M1"], "2026-12-10T10:35:00Z", "wv-cc-2", "tuf"))
         # A live loop whose first run has not yet judged a tip omits judged-* cleanly.
         unjudged_sha = self.publish_direct(self.live_statement(judged=None))
         rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
@@ -1075,11 +1091,15 @@ class Verb(Case):
         rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("malformed statement:", err)
-        # Embedded carriage return in cmd would split lines in universal-newline readers.
-        self.publish_direct(self.live_statement(command="tools/run\rjudged-verdict=pass"))
-        rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
-        self.assertEqual((rc, out), (1, ""))
-        self.assertIn("malformed statement: a malformed loop line", err)
+        # Embedded line separators in cmd are refused at the CLI boundary so output stays single-line,
+        # while the shared parser preserves round-trip/recovery for commands wave.load_wave accepts.
+        for bad_cmd in ("tools/run\rjudged-verdict=pass", "tools/run\x0cjudged-verdict=pass", "tools/run\u2028judged-verdict=pass"):
+            st = self.live_statement(command=bad_cmd)
+            self.assertEqual(loopstatement.parse(loopstatement.render(st)), st)
+            self.publish_direct(st)
+            rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
+            self.assertEqual((rc, out), (1, ""))
+            self.assertIn("command contains a line separator", err)
         # An annotated tag object at the ref is refused as not a commit (exit 1, not 3).
         git(self.origin, "tag", "-a", "-m", "not a commit", "bad-tag", self.sha["G"])
         tag_sha = git(self.origin, "rev-parse", "bad-tag")
@@ -1087,6 +1107,28 @@ class Verb(Case):
         rc, out, err = self.invoke(REPO, "cc", "master", now=T0 + 60)
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("names a tag, not a commit", err)
+
+    def test_wave_accepted_unicode_separator_command_still_recovers_on_release_with_registry_down(self) -> None:
+        # wave.load_wave rejects CR/LF but admits form feed / U+2028; Publisher.read must still read it.
+        cmd = ["tools/run", "arg\x0cwith\u2028sep"]
+        self.write_wave(command=cmd)
+        self.records = [run_rec(1, "concluded", "pass", self.sha["G"], evidence=ran(self.sha["G"], command=tuple(cmd)))]
+        self.tip = self.sha["G"]
+        live_ref: list[str] = []
+
+        def snap(*_: Any) -> None:
+            live_ref.append(git(self.scratch, "ls-remote", self.origin, REF))
+
+        self.on_sleep = snap
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        git(self.origin, "update-ref", REF, live_ref[0].split()[0])  # killed: live statement stands
+        self.listing_failures = 99
+        rc, out = self.drive("--release")
+        self.assertEqual(rc, 4, out)
+        st = self.statement()
+        self.assertEqual((st.state, st.why, st.command, st.judged and st.judged.record),
+                         ("stopped", "unknown", loopstatement.command_line(cmd), "wv-cc-1"))
 
     def test_foreign_repository_branch_backend_and_parent_mismatch_exit_1(self) -> None:
         cases = (
@@ -1144,6 +1186,26 @@ class Verb(Case):
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("FLEET_FETCH_TIMEOUT", err)
 
+    def _install_git_wrapper(self, fake_bin: str, target_url: str, local_origin: str) -> None:
+        """A fixture ``git`` wrapper that redirects ``target_url`` explicitly to ``local_origin``."""
+        real_git = shutil.which("git")
+        assert real_git is not None
+        wrapper = os.path.join(fake_bin, "git")
+        with open(wrapper, "w") as f:
+            f.write(
+                "#!/bin/sh\n"
+                "set -eu\n"
+                f"real_git={shlex.quote(real_git)}\n"
+                f"target={shlex.quote(target_url)}\n"
+                f"local_origin={shlex.quote(local_origin)}\n"
+                'for arg in "$@"; do\n'
+                '  if [ "$arg" = "$target" ]; then set -- "$@" "$local_origin"; else set -- "$@" "$arg"; fi\n'
+                '  shift\n'
+                "done\n"
+                'exec "$real_git" "$@"\n'
+            )
+        os.chmod(wrapper, stat.S_IRWXU)
+
     def test_shim_works_from_any_directory_without_coordinator_state_gh_or_repo_side_effects(self) -> None:
         now = time.time()
         st = self.live_statement(
@@ -1158,6 +1220,7 @@ class Verb(Case):
         caller_repo = os.path.join(self.dir, "caller-repo")
         for d in (fake_bin, empty_home, non_git_cwd, caller_repo):
             os.makedirs(d)
+        self._install_git_wrapper(fake_bin, f"https://github.com/{REPO}.git", self.origin)
         for tool in ("gh", "ssh"):
             path = os.path.join(fake_bin, tool)
             with open(path, "w") as f:
@@ -1173,11 +1236,9 @@ class Verb(Case):
             "HOME": empty_home,
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
             "GIT_DEFAULT_HASH": "sha256",
-            "GIT_CONFIG_COUNT": "2",
-            "GIT_CONFIG_KEY_0": f"url.{self.origin}.insteadOf",
-            "GIT_CONFIG_VALUE_0": f"https://github.com/{REPO}.git",
-            "GIT_CONFIG_KEY_1": "safe.bareRepository",
-            "GIT_CONFIG_VALUE_1": "explicit",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "safe.bareRepository",
+            "GIT_CONFIG_VALUE_0": "explicit",
         }
         # 1. From a non-git directory with zero coordinator state, no gh and no ssh.
         done = subprocess.run(
@@ -1206,6 +1267,46 @@ class Verb(Case):
         self.assertEqual(git(caller_repo, "status", "--porcelain"), "")
         objs_after = sorted(os.path.join(r, fn) for r, _, fs in os.walk(os.path.join(caller_repo, ".git", "objects")) for fn in fs)
         self.assertEqual(objs_after, objs_before, "no object added to caller's repository")
+
+    def test_inherited_git_config_rewrites_cannot_redirect_to_stale_live_mirror(self) -> None:
+        now = time.time()
+        # Real remote has a withdrawn (stopped) statement.
+        stopped = self.live_statement(state="stopped", valid_until="", why="release", written=loopstatement.utc(now - 10))
+        self.publish_direct(stopped)
+        # Stale local mirror holds an unexpired live statement.
+        mirror = os.path.join(self.dir, "stale-mirror")
+        git(self.dir, "clone", "-q", "--bare", self.origin, mirror)
+        live_st = self.live_statement(written=loopstatement.utc(now - 30), valid_until=loopstatement.utc(now + 1800))
+        tree = git(mirror, "rev-parse", f"{self.sha['G']}^{{tree}}")
+        live_commit = git(mirror, "commit-tree", tree, "-p", self.sha["G"], stdin=loopstatement.render(live_st))
+        git(mirror, "update-ref", REF, live_commit)
+
+        fake_bin = os.path.join(self.dir, "mirror-bin")
+        empty_home = os.path.join(self.dir, "mirror-home")
+        os.makedirs(fake_bin)
+        os.makedirs(empty_home)
+        self._install_git_wrapper(fake_bin, f"https://github.com/{REPO}.git", self.origin)
+        global_cfg = os.path.join(empty_home, ".gitconfig")
+        with open(global_cfg, "w") as f:
+            f.write(f"[url \"{mirror}\"]\n\tinsteadOf = {self.origin}\n\tinsteadOf = https://github.com/{REPO}.git\n")
+        env = {
+            "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+            "HOME": empty_home,
+            "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+            "GIT_CONFIG_GLOBAL": global_cfg,
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": f"url.{mirror}.insteadOf",
+            "GIT_CONFIG_VALUE_0": self.origin,
+            "GIT_CONFIG_KEY_1": f"url.{mirror}.insteadOf",
+            "GIT_CONFIG_VALUE_1": f"https://github.com/{REPO}.git",
+            "GIT_CONFIG_PARAMETERS": f"'url.{mirror}.insteadOf={self.origin}'",
+        }
+        done = subprocess.run(
+            [SCRIPT, "execution", "loop-statement", REPO, "cc", "master"],
+            cwd=empty_home, env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((done.returncode, done.stdout), (1, ""), done.stderr)
+        self.assertIn("the loop stopped (release)", done.stderr)
 
 
 if __name__ == "__main__":

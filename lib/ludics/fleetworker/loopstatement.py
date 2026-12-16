@@ -97,12 +97,18 @@ failover to the loop's standby changes only the ``box`` words: home and standby 
 THE VERB (ludics#1851). ``fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>``
 is the CLI caller for ``parse`` and ``live``. It fetches ``refs/integration-loop/<backend>/<branch>``
 from ``https://github.com/<owner/repo>.git`` with ``git`` alone (``ls-remote``, ``fetch --no-tags
---depth=1 --filter=tree:0``, ``cat-file``, ``rev-parse``) inside a fresh temporary bare repository
-with ``GIT_TERMINAL_PROMPT=0``, ``GCM_INTERACTIVE=never`` and repository-targeting ``GIT_*``
-variables cleared, bounded as a whole by ``FLEET_FETCH_TIMEOUT`` (default 300 s). It needs no
-lease, anchor, registry or ``gh``, works from any directory on a box with no coordinator state, and
-leaves no ref and no file in the caller's repository. It runs ``parse`` and ``live`` with no second
-reading of THE FORMAT.
+--depth=1 --filter=tree:0``, ``cat-file``, ``rev-parse``) inside a fresh temporary bare SHA-1
+repository (``--object-format=sha1 --template=``, addressed explicitly via ``--git-dir``) with
+``GIT_TERMINAL_PROMPT=0``, ``GCM_INTERACTIVE=never``, ``GIT_CONFIG_GLOBAL`` and
+``GIT_CONFIG_SYSTEM`` pointed at ``os.devnull``, ``GIT_CONFIG_NOSYSTEM=1``, and inherited
+``GIT_CONFIG*``, ``GIT_TEMPLATE_DIR`` and repository-targeting ``GIT_*`` variables cleared, so user
+or inherited Git configuration (such as ``url.*.insteadOf`` mirrors or SSH rewrites) cannot
+redirect or break the anonymous read; bounded as a whole by ``FLEET_FETCH_TIMEOUT`` (default
+300 s). It needs no lease, anchor, registry or ``gh``, works from any directory on a box with no
+coordinator state, and leaves no ref and no file in the caller's repository. It runs ``parse`` and
+``live`` with no second reading of THE FORMAT, and refuses at the CLI boundary (exit 1) any
+command containing a line separator (``splitlines() != [cmd]``) so the single-line output grammar
+cannot be split, without narrowing ``parse`` for ``Publisher.read``.
 
 Output grammar (stdout on exit 0 only; stderr empty): one ``<key>=<value>`` fact per line, keys
 ``[a-z]+(-[a-z]+)*``, the first ``=`` separating key and value, every value a single line:
@@ -169,7 +175,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping
@@ -182,6 +187,8 @@ from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import ref_name_ok
 from ludics.fleetworker.revision import REPOSITORY
+from ludics.fleetworker.transport import err
+from ludics.fleetworker.wave import LOOP_BACKEND
 
 clock: Callable[[], float] = time.monotonic  # THE RED SPAN's and THE VERB's deadline clock (the tests' seam)
 wall: Callable[[], float] = time.time  # THE VERB's wall clock (the tests' seam)
@@ -193,7 +200,6 @@ LINE = "integration-loop: v1 "
 SHA40 = re.compile(r"[0-9a-f]{40}")
 UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 WORD = re.compile(r"[^\s=]+=\S+")
-BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 STOP_WHY = ("stop-file", "red", "cancelled", "refused", "unknown", "release")
 JUDGED = ("pass", "fail", "timeout")
 VERB_USAGE = "execution loop-statement <owner/repo> <backend> <branch>"
@@ -207,6 +213,7 @@ _GIT_REPO_ENV = (
     "GIT_NAMESPACE",
     "GIT_SUPER_PREFIX",
     "GIT_CEILING_DIRECTORIES",
+    "GIT_TEMPLATE_DIR",
 )
 
 
@@ -320,7 +327,7 @@ def parse(message: str) -> Statement | str:
         return "not exactly one loop and one state line (and at most one of each other)"
     head, _, cmd = found["loop"][0].partition(" coverage=full cmd=")
     loop = _words(head, ("repository", "branch", "backend", "wave", "loop"))
-    if loop is None or not cmd or cmd.splitlines() != [cmd]:
+    if loop is None or not cmd:
         return "a malformed loop line"
     word, _, rest = found["state"][0].partition(" ")
     state = _words(rest, ("written", "valid-until") if word == "live" else ("written", "why"))
@@ -374,9 +381,9 @@ def gh_api(args: list[str], timeout: float) -> proc.Completed:
     return proc.run_tool("gh", ["api", "--hostname", "github.com", *args], stdin=subprocess.DEVNULL, timeout=timeout)
 
 
-def _said(done: proc.Completed) -> str:
+def _said(done: proc.Completed, tool: str = "gh") -> str:
     lines = done.stderr.strip().splitlines()
-    return lines[-1].strip() if lines else f"gh exit {done.rc}"
+    return lines[-1].strip() if lines else f"{tool} exit {done.rc}"
 
 
 @dataclass
@@ -508,12 +515,6 @@ def repo_url(repository: str) -> str:
     return f"https://github.com/{repository}.git"
 
 
-def _err(text: str) -> None:
-    sys.stdout.flush()
-    sys.stderr.write(text + "\n")
-    sys.stderr.flush()
-
-
 def _repo_ok(repo: str) -> bool:
     if not REPOSITORY.fullmatch(repo):
         return False
@@ -525,14 +526,14 @@ def _git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     env = dict(os.environ if base is None else base)
     for name in _GIT_REPO_ENV:
         env.pop(name, None)
+    for name in [key for key in env if key == "GIT_CONFIG" or key.startswith("GIT_CONFIG_")]:
+        env.pop(name, None)
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_SYSTEM"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GCM_INTERACTIVE"] = "never"
     return env
-
-
-def _git_said(done: proc.Completed) -> str:
-    lines = done.stderr.strip().splitlines()
-    return lines[-1].strip() if lines else f"git exit {done.rc}"
 
 
 def _run_git(cwd: str, args: list[str], deadline: float) -> proc.Completed | Unreadable:
@@ -553,22 +554,22 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
     except OSError as exc:
         return Unreadable(f"could not create scratch directory ({exc})")
     with scratch_dir as scratch:
-        done = _run_git(scratch, ["init", "-q", "--bare", "--object-format=sha1", "--", scratch], deadline)
+        done = _run_git(scratch, ["init", "-q", "--bare", "--object-format=sha1", "--template=", "--", scratch], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
-            return Unreadable(f"git init failed ({_git_said(done)})")
+            return Unreadable(f"git init failed ({_said(done, 'git')})")
         git_dir = ["--git-dir", scratch]
         done = _run_git(scratch, [*git_dir, "remote", "add", "--", "origin", url], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
-            return Unreadable(f"git remote add failed ({_git_said(done)})")
+            return Unreadable(f"git remote add failed ({_said(done, 'git')})")
         done = _run_git(scratch, [*git_dir, "ls-remote", "origin", ref], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
-            return Unreadable(f"git ls-remote failed ({_git_said(done)})")
+            return Unreadable(f"git ls-remote failed ({_said(done, 'git')})")
         matched = False
         for line in done.stdout.splitlines():
             oid, sep, name = line.partition("\t")
@@ -583,12 +584,12 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
-            return Unreadable(f"git fetch failed ({_git_said(done)})")
+            return Unreadable(f"git fetch failed ({_said(done, 'git')})")
         done = _run_git(scratch, [*git_dir, "cat-file", "-t", "FETCH_HEAD"], deadline)
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
-            return Unreadable(f"git cat-file -t failed ({_git_said(done)})")
+            return Unreadable(f"git cat-file -t failed ({_said(done, 'git')})")
         kind = done.stdout.strip()
         if kind != "commit":
             return MalformedObject(f"ref {ref} names a {kind or 'non-commit'}, not a commit")
@@ -596,7 +597,7 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
-            return Unreadable(f"git rev-parse failed ({_git_said(done)})")
+            return Unreadable(f"git rev-parse failed ({_said(done, 'git')})")
         commit = done.stdout.strip()
         if not SHA40.fullmatch(commit):
             return MalformedObject(f"ref {ref} does not name a 40-hex commit")
@@ -604,7 +605,7 @@ def fetch_statement(url: str, ref: str, timeout: float) -> ReadResult:
         if isinstance(done, Unreadable):
             return done
         if done.rc != 0:
-            return Unreadable(f"git cat-file commit failed ({_git_said(done)})")
+            return Unreadable(f"git cat-file commit failed ({_said(done, 'git')})")
         head, sep, message = done.stdout.partition("\n\n")
         if not sep:
             return MalformedObject("statement commit has no message")
@@ -651,7 +652,7 @@ def format_facts(commit: str, st: Statement) -> str:
 
 def cmd_loop_statement(cfg: Config, args: list[str]) -> int:
     """``execution loop-statement <owner/repo> <backend> <branch>`` (THE VERB, ludics#1851)."""
-    if len(args) != 3 or not _repo_ok(args[0]) or not BACKEND.fullmatch(args[1]) or not ref_name_ok(args[2]):
+    if len(args) != 3 or not _repo_ok(args[0]) or not LOOP_BACKEND.fullmatch(args[1]) or not ref_name_ok(args[2]):
         die(VERB_USAGE)
     repo, backend, branch = args
     timeout = float(fetch_timeout_s(cfg))
@@ -659,22 +660,25 @@ def cmd_loop_statement(cfg: Config, args: list[str]) -> int:
     result = fetch_statement(repo_url(repo), ref, timeout)
     match result:
         case Unreadable(why=why):
-            _err(f"EXECUTION LOOP-STATEMENT UNREADABLE {repo} {backend} {branch}: {why}")
+            err(f"EXECUTION LOOP-STATEMENT UNREADABLE {repo} {backend} {branch}: {why}")
             return 3
         case MissingRef():
-            _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: no statement ref {ref}")
+            err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: no statement ref {ref}")
             return 1
         case MalformedObject(why=why):
-            _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: {why}")
+            err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: {why}")
             return 1
         case Fetched(commit=commit, parent=parent, message=message):
             parsed = parse(message)
             if isinstance(parsed, str):
-                _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: malformed statement: {parsed}")
+                err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: malformed statement: {parsed}")
                 return 1
             why = live(parsed, repo, branch, backend, wall(), parent)
             if why is not None:
-                _err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: {why}")
+                err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: {why}")
+                return 1
+            if parsed.command.splitlines() != [parsed.command]:
+                err(f"EXECUTION LOOP-STATEMENT NOT LIVE {repo} {backend} {branch}: command contains a line separator")
                 return 1
             cli.say(format_facts(commit, parsed))
             return 0
