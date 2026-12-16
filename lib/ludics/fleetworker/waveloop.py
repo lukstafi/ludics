@@ -76,8 +76,12 @@ THE RESERVED SLOT (ludics#1187). A loop whose entry says ``reserve_slot`` (the c
     box, its ``run`` payload (``logs/loop-<name>-slot-<box>.json``) carrying ``"slot_reservation":
     true`` (registry.py, THE SLOT RESERVATION), the loop's checkout and ``head-of:<tip>``. The driver
     takes it before its first step, reuses the one outstanding there on a restart (two are ``LOOP
-    UNKNOWN``, exit 4), and says ``RESERVED <id> on <box>: workers' batches there take <n-1> of <n>
-    slots``. Stopping, a red or a restart never releases it: ``wave loop <wave.json> <name>
+    UNKNOWN``, exit 4), and says ``RESERVED <id> on <box>: workers' batches there take <k> of <n>
+    slots; <the short-batch lane, or none>`` (``workers_slots``): ``<k>`` is the slots an ordinary
+    batch can take beside the reservation, by the slot's own ``lane_slot`` and ``slot_order``, given
+    for a ``--cpu`` and a GPU batch where the box's GPU tokens bind, and the lane's clause says which
+    ``--short`` batch takes it. A specification that does not read is ``one fewer of its slots``.
+    Stopping, a red or a restart never releases it: ``wave loop <wave.json> <name>
     --release`` concludes every outstanding reservation of the loop, on whatever box it stands, the
     wave file's or not (``not-launched``: it names no run), the close-out step. Its id never matches
     the runs' ``<wave>-<name>-<n>``. The loop's reservations, read on every box, are the outstanding
@@ -148,10 +152,11 @@ from typing import Any, TextIO, cast
 
 from ludics import cli
 from ludics.fleetworker import gate, loopstatement, revision
-from ludics.fleetworker.config import Config, SpecError, box_correctness_slots
+from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
 from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.slot import Reservation, lane_slot, slot_order
 from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, pin_checked, ran_head, started_run
 from ludics.fleetworker.transport import Done, run
 from ludics.fleetworker.wave import USAGE, Loop, Wave, acquire_startup_lock, load_wave, loop_lock, loop_log, shim
@@ -166,6 +171,29 @@ sleep: Callable[[float], None] = time.sleep  # the tests' seam
 clock: Callable[[], float] = time.monotonic  # the failover streak's clock, the tests' seam too
 wall: Callable[[], float] = time.time  # THE STATEMENT's clock (written, valid-until, the heartbeat)
 STATEMENT_READ = 60  # seconds a statement write's registry read may take (a stalled anchor: the facts it has)
+
+
+def workers_slots(cfg: Config, box: str) -> str:
+    """The slots of ``box`` that workers' batches can take beside the loop's reservation (THE RESERVED
+    SLOT), by the slot's own rules."""
+    try:
+        cap, tokens = box_correctness_slots(cfg, box), box_gpu_tokens(cfg, box)
+    except SpecError:
+        return "one fewer of its slots"
+    tokens = tokens if tokens < cap else 0  # as many tokens as slots never bind (slot.py)
+    reservation = Reservation(cap, "", False) if cap >= 2 else None  # one slot reserves nothing (slot.py)
+    lane = lane_slot(cap, tokens, reservation)
+
+    def order(cpu: bool, short: bool) -> list[int]:
+        return slot_order(cap, tokens, cpu, reservation, lane, short)
+
+    count = f"{len(order(True, False))} of {cap} slots"
+    if tokens:
+        count += f" with --cpu, {len(order(False, False))} with a GPU"
+    if lane is None:
+        return f"{count}; no short-batch lane"
+    kind = "" if not tokens else "--cpu " if lane in order(True, True) else "GPU "
+    return f"{count}; slot {lane} is the short-batch lane ({kind}--short)"
 
 
 class End(Exception):
@@ -430,12 +458,9 @@ class Driver:
         if len(held) > 1:
             raise self.end(4, f"UNKNOWN: {', '.join(str(r.get('request_id')) for r in held)} are all outstanding"
                               f" on {box}; reconcile them to one, nothing started")
-        try:
-            slots = f"{box_correctness_slots(self.cfg, box) - 1} of {box_correctness_slots(self.cfg, box)}"
-        except SpecError:
-            slots = "one fewer of its"
+        slots = workers_slots(self.cfg, box)
         if held:
-            self.say(f"RESERVED {held[0]['request_id']} on {box} (outstanding, kept): workers' batches there take {slots} slots")
+            self.say(f"RESERVED {held[0]['request_id']} on {box} (outstanding, kept): workers' batches there take {slots}")
             return str(held[0]["request_id"])
         listed = listing(self.cfg)
         records = records_of(listed.out) if listed.rc == 0 else []
@@ -452,7 +477,7 @@ class Driver:
             word = "UNKNOWN" if done.rc == 4 else "REFUSED"
             raise self.end(4 if done.rc == 4 else 1, f"{word}: the slot reservation {rid} on {box} was not taken"
                                                     f" (execution run exited {done.rc}): {done.out.strip()[-300:]!r}")
-        self.say(f"RESERVED {rid} on {box}: workers' batches there take {slots} slots")
+        self.say(f"RESERVED {rid} on {box}: workers' batches there take {slots}")
         return rid
 
     def release(self, held: list[dict[str, Any]], why: str = "") -> None:

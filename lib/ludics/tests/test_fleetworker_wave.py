@@ -5251,7 +5251,7 @@ class ReservedLoop(unittest.TestCase):
                          {"execution_host": "rog", "standing": True, "slot_reservation": True, "checkout": "/home/u/integ",
                           "requested_revision": "head-of:master", "kind": "correctness", "transport": "coordinator"})
         self.assertNotIn("integration", self.payloads[0], "a reservation is no integration record")
-        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog: workers' batches there take 3 of 4 slots", out)
+        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog: workers' batches there take 2 of 4 slots; slot 3 is the short-batch lane (--short)", out)
         start = self.starts()[0]
         self.assertEqual(start[start.index("--reserved") + 1], "wv-cc-slot-rog-1")
         self.assertEqual(start[start.index("--checkout") + 1], "/home/u/integ")
@@ -5261,7 +5261,31 @@ class ReservedLoop(unittest.TestCase):
         self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")]
         rc, out = self.drive([A], [0], 1)
         self.assertEqual([c[:2] for c in self.calls if c[:2] == ["execution", "run"]], [])
-        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog (outstanding, kept)", out)
+        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog (outstanding, kept): workers' batches there take 2 of 4 slots;", out)
+
+    def test_the_reserved_line_counts_the_slots_the_slots_own_order_gives(self) -> None:
+        for slots, tokens, want, cpu, gpu, short in (
+                ("1", "1", "1 of 1 slots; no short-batch lane", [1], [1], None),
+                ("2", "2", "1 of 2 slots; no short-batch lane", [1], [1], None),
+                ("6", "6", "4 of 6 slots; slot 5 is the short-batch lane (--short)", [1, 2, 3, 4], [1, 2, 3, 4], (True, 5)),
+                ("6", "2", "2 of 6 slots with --cpu, 2 with a GPU; slot 5 is the short-batch lane (--cpu --short)", [4, 3], [1, 2], (True, 5)),
+                ("4", "2", "1 of 4 slots with --cpu, 2 with a GPU; no short-batch lane", [3], [1, 2], None),
+                ("4", "3", "0 of 4 slots with --cpu, 2 with a GPU; slot 3 is the short-batch lane (GPU --short)", [], [1, 2], (False, 3)),
+                ("x", "1", "one fewer of its slots", None, None, None), ("4", "x", "one fewer of its slots", None, None, None)):
+            with self.subTest(slots=slots, tokens=tokens):
+                cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": "rog", "FLEET_BOX_CORRECTNESS_SLOTS": f"rog={slots}",
+                                           "FLEET_BOX_GPU_TOKENS": f"rog={tokens}"})
+                self.assertEqual(waveloop.workers_slots(cfg, "rog"), want)
+                if cpu is None:
+                    continue
+                # The same box through a batch's own steps, the reservation read off a registry record.
+                cap, bound = int(slots), int(tokens) if int(tokens) < int(slots) else 0
+                kept = slot.Reservation(cap, "wv-cc-slot-rog-1", False) if cap > 1 else None
+                lane = slot.lane_slot(cap, bound, kept)
+                self.assertEqual([slot.slot_order(cap, bound, c, kept, lane, False) for c in (True, False)], [cpu, gpu])
+                self.assertEqual(lane, short and short[1])
+                if short:
+                    self.assertEqual(slot.slot_order(cap, bound, short[0], kept, lane, True)[0], lane)
 
     def test_the_loops_refusal_line_carries_the_windows_facts(self) -> None:
         # THE HOLDER'S FACTS (registry.py, ludics#1698): tip-run's own yield, whole on the loop's line.
@@ -5397,7 +5421,7 @@ class ReservedLoop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.concluded(), ["wv-cc-slot-rog-1"], "only the old home's, never the standby's")
         self.assertIn("RELEASED wv-cc-slot-rog-1 on rog: no longer the loop's home or standby", out)
-        self.assertIn("RESERVED wv-cc-slot-mx-1 on mx: workers' batches there take 1 of 2 slots", out)
+        self.assertIn("RESERVED wv-cc-slot-mx-1 on mx: workers' batches there take 1 of 2 slots; no short-batch lane", out)
         self.assertIn("RESUME failed over to tuf (wv-cc-slot-tuf-1 outstanding)", out)
         self.assertLess(out.index("RELEASED wv-cc-slot-rog-1"), out.index("RESERVED wv-cc-slot-mx-1"))
         self.assertEqual(sorted(r["request_id"] for r in self.records if r.get("slot_reservation")),
@@ -5414,7 +5438,7 @@ class ReservedLoop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.concluded(), ["wv-cc-slot-ROG-1"], "tip-run and the registry compare the host exactly")
         # next_id folds case, as the registry refuses an id differing from one it holds only by case.
-        self.assertIn("RESERVED wv-cc-slot-rog-2 on rog: workers' batches there take 3 of 4 slots", out)
+        self.assertIn("RESERVED wv-cc-slot-rog-2 on rog: workers' batches there take 2 of 4 slots; slot 3 is the short-batch lane (--short)", out)
         start = self.starts()[0]
         self.assertEqual(start[start.index("--reserved") + 1], "wv-cc-slot-rog-2")
 
