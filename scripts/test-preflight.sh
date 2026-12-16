@@ -1748,6 +1748,31 @@ expect "ps-pipes is registered in preflight steps" \
 expect "...including ps-pipe-fixtures" \
   0 'ps-pipe-fixtures	scripts/test-check-ps-pipes.sh' -- "$PF" steps
 
+# --- silent-setup step end to end ------------------------------------------------------------
+#
+# Runs the real scripts/check-silent-setup.sh through preflight.sh: a launcher suite whose setup
+# step goes through setup_step passes, and the same step with both streams discarded fails the step
+# naming file and line (#1100). Beside it, each half of the grammar alone, which the guard's header
+# puts outside its boundary, and a suite that is not there, which is no pass.
+
+tree silent_step
+cp "$ROOT/scripts/check-silent-setup.sh" "$T/scripts/check-silent-setup.sh"
+expect "silent-setup with no launcher suite to read fails, not passes" \
+  1 'check-silent-setup.sh: could not read issue-wave/scripts/test-fleet-worker.sh' -- "$PF" --root "$T" silent-setup
+mkdir -p "$T/issue-wave/scripts"
+launcher="$T/issue-wave/scripts/test-fleet-worker.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'setup_step "no clone (setup)" git clone a b' \
+  'git clone a b >/dev/null 2>&1 || ko "the clone under test"' 'git clone a b >/dev/null || ko "no clone (setup)"' >"$launcher"
+expect "a setup_step, a silent step with no tag and a tagged one that keeps stderr pass silent-setup" \
+  0 'silent-setup: PASS' -- "$PF" --root "$T" silent-setup
+printf '%s\n' 'git clone a b >/dev/null 2>&1 || ko "no clone (setup)"' >>"$launcher"
+expect "a silent setup step fails preflight silent-setup naming its location" \
+  1 'issue-wave/scripts/test-fleet-worker.sh:5: silent setup step, use setup_step: git clone a b' -- "$PF" --root "$T" silent-setup
+expect "...and reports silent-setup: FAIL" \
+  1 'silent-setup: FAIL' -- "$PF" --root "$T" silent-setup
+expect "silent-setup is registered in preflight steps" \
+  0 'silent-setup	scripts/check-silent-setup.sh' -- "$PF" steps
+
 # --- the recursion guard on this very suite ---------------------------------------------------
 #
 # preflight runs this file as its `preflight-fixtures` step, and this file runs preflight. The

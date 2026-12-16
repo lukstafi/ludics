@@ -272,6 +272,12 @@ jobs:
         run: scripts/check-ps-pipes.sh
       - name: ps pipe guard fixtures
         run: scripts/test-check-ps-pipes.sh
+      - name: silent setup guard
+        # Refuses a fixture step of test-fleet-worker.sh that discards both its streams before a
+        # `(setup` ko (#1100). The suite's own section runs it too; here it is preflight's step, so
+        # a push meets it before the launcher's shards do (#1799). Its cases are the preflight
+        # fixtures'.
+        run: scripts/check-silent-setup.sh
       - name: preflight fixtures
         # The controls for the five steps above, and the pin that keeps this job and the script
         # the same set of checks: a step added here and not to the script's table fails it.

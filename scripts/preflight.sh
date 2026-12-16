@@ -37,6 +37,9 @@
 #                      while ps writes, such as an awk exit outside END: a latent pipefail 141,
 #                      ludics#926)
 #   - ps-pipe-fixtures scripts/test-check-ps-pipes.sh
+#   - silent-setup     scripts/check-silent-setup.sh (refuses a fixture step of the fleet launcher's
+#                      suite that discards both streams before a `(setup` ko, #1100; its cases are
+#                      this script's own controls)
 #   - preflight-fixtures scripts/test-preflight.sh (this script's own controls; the lint job runs
 #                      them too, so leaving them out here made the local command a subset of CI)
 #   - jq-version       the jq on PATH is the fleet's minor, 1.8 (ludics-lite#508), and says which
@@ -168,6 +171,7 @@ STEPS=(
   'mkdir-fixtures:scripts/test-check-mkdir-claims.sh'
   'ps-pipes:scripts/check-ps-pipes.sh'
   'ps-pipe-fixtures:scripts/test-check-ps-pipes.sh'
+  'silent-setup:scripts/check-silent-setup.sh'
   'preflight-fixtures:scripts/test-preflight.sh'
   'jq-version:-'
 )

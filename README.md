@@ -765,8 +765,9 @@ shape guard (`scripts/check-jq-shapes.sh`, with `scripts/test-check-jq-shapes.sh
 scratch directory guard (`scripts/check-scratch-dirs.sh`, with `scripts/test-check-scratch-dirs.sh`
 beside it), the bidi control guard (`scripts/check-bidi-controls.sh`, with
 `scripts/test-check-bidi-controls.sh` beside it), the mkdir claim guard
-(`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it), and the ps
-pipe guard (`scripts/check-ps-pipes.sh`, with `scripts/test-check-ps-pipes.sh` beside it). The three shell guards print their `::error`
+(`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it), the ps
+pipe guard (`scripts/check-ps-pipes.sh`, with `scripts/test-check-ps-pipes.sh` beside it), and the
+silent setup guard (`scripts/check-silent-setup.sh`, its cases in `scripts/test-preflight.sh`). The three shell guards print their `::error`
 annotations through one escaping helper, `scripts/gh-annotation.sh` (#1541). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
@@ -986,6 +987,11 @@ checkout, over a literal site with an exit added to its awk, and over the annota
 #917's probe, run-against-base.sh, bg-run.sh and wake-lab-wsl.sh with their annotations taken
 away, where it must refuse at the `ps`; the grammar's cases, each beside its refused control,
 are `lib/ludics/tests/test_checkpspipe.py`'s.
+
+`check-silent-setup.sh` is the silent setup guard, run in the lint job on every head and by
+`test-fleet-worker.sh`'s section `section call listing`: a fixture step of that suite that discards
+both its streams before a `(setup` ko hides why the setup failed, so it goes through `setup_step`
+instead (#1100). It is one `grep` over that one file, and its header states the closed grammar.
 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.
