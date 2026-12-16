@@ -9760,13 +9760,10 @@ expect "listing finds helper callers" 0 "^base gate$" -- /bin/bash "$0" --sectio
 expect "listing finds wrapped execution calls" 0 "^execution revisions resolve$" -- /bin/bash "$0" --sections-calling execution rebind
 expect "listing refuses an unrecognised verb" 1 "no recognised call" -- /bin/bash "$0" --sections-calling no-such-verb
 expect "listing requires a verb" 2 "usage:" -- /bin/bash "$0" --sections-calling
-# No silent setup step (#1100): a fixture step that discards both its streams before its ko hides
-# the cause of its own failure, which setup_step keeps. The boundary, a fail-closed allowlist: it
-# reads this file's lines and flags each one holding both the both-streams discard followed by
-# `|| ko "` and the `(setup` tag; a step that keeps stderr, or spans lines, is outside it.
-discard='>/dev/null 2>&1'; tag='(setup'
-silent=$(grep -nF "$discard || ko \"" "$0" | grep -F "$tag")
-[ -z "$silent" ] && ok "no silent setup step: a fixture step goes through setup_step" || ko "silent setup step(s), use setup_step: $silent"
+# No silent setup step (#1100): the guard, and its boundary, are the script's, which preflight runs
+# too, before a push.
+silent=$("$HERE/../../scripts/check-silent-setup.sh" "$0" 2>&1) &&
+  ok "no silent setup step: a fixture step goes through setup_step" || ko "silent setup step(s): $silent"
 }
 
 section "shard selection" && {
@@ -9819,7 +9816,7 @@ lc="$TMP/leftover"; mir="$TMP/leftover/copy"
 mkdir -p "$mir/issue-wave/scripts" "$mir/scripts" "$lc/tmp"
 cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$mir/issue-wave/scripts/"
 [ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$mir/issue-wave/scripts/"
-cp "$HERE/../../scripts/py" "$mir/scripts/py"
+cp "$HERE/../../scripts/py" "$HERE/../../scripts/check-silent-setup.sh" "$mir/scripts/"
 copy_package "$mir/lib" || ko "could not copy the package into the mirror (setup)"
 plant='need_lease; jq -n '\''{request_id:"leak-other", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"second-host leak control", agent_host:"testbox", execution_host:"other", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-other.json"; setup_step "could not reserve second-host leak control (setup)" env FLEET_BOXES="testbox other" "$FW" execution reserve "$TMP/leak-other.json"; jq -n '\''{request_id:"leak-third", wave:"w", worker:"w", transport:"subagent", issue:"o/r#1384", purpose:"third-host leak control", agent_host:"testbox", execution_host:"thirdbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}'\'' > "$TMP/leak-third.json"; setup_step "could not reserve third-host leak control (setup)" env FLEET_BOXES="testbox other thirdbox" "$FW" execution reserve "$TMP/leak-third.json"'
 PLANT="$plant" awk '{ print } $0 == "section \"load\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \

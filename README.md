@@ -741,8 +741,10 @@ not wait for it, is in its header's *WHEN TO DISPATCH*.
 **The Bash 5 record is CI's Ubuntu jobs** (#754): each suite's job in `skill-scripts.yml` runs it
 under the Ubuntu image's Bash 5. So a PR cites, for each suite its change reaches, the job that runs
 it: by name when the PR opens, with the run's link once that job is green at the head. A skipped job
-ran nothing and is no record: a PR whose only changes are Markdown files other than this README
-skips the suite jobs, so where its change reaches one, dispatch `gh workflow run skill-scripts.yml
+ran nothing and is no record. A PR whose only changes are Markdown skips the suite jobs unless it
+touches a file they read: this README, `issue-wave/templates/` or `.github/wave-brief.md` (the
+`changes` job's filter says why each). Where a skipped job's suite is owed all the same (a new
+top-level directory, which the launcher's suite judges), dispatch `gh workflow run skill-scripts.yml
 --ref <branch>`, which runs them all, and cite that run's job at the head. `pr-review.sh rerun <pr>` lists the head's runs and `rerun <pr> jobs
 <run-id>` a run's jobs; `test-fleet-worker.sh --list --shard I/N`, under the workflow's
 `FLEET_WORKER_TEST_CUTS`, names the sections of one launcher shard. No local Bash 5 run is asked
@@ -763,14 +765,16 @@ shape guard (`scripts/check-jq-shapes.sh`, with `scripts/test-check-jq-shapes.sh
 scratch directory guard (`scripts/check-scratch-dirs.sh`, with `scripts/test-check-scratch-dirs.sh`
 beside it), the bidi control guard (`scripts/check-bidi-controls.sh`, with
 `scripts/test-check-bidi-controls.sh` beside it), the mkdir claim guard
-(`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it), and the ps
-pipe guard (`scripts/check-ps-pipes.sh`, with `scripts/test-check-ps-pipes.sh` beside it). The three shell guards print their `::error`
+(`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it), the ps
+pipe guard (`scripts/check-ps-pipes.sh`, with `scripts/test-check-ps-pipes.sh` beside it), and the
+silent setup guard (`scripts/check-silent-setup.sh`, its cases in `scripts/test-preflight.sh`). The three shell guards print their `::error`
 annotations through one escaping helper, `scripts/gh-annotation.sh` (#1541). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
 the YAML and a fourth time by hand in whatever buffer the next worker pre-flighted a push in. The suites
-run on every push to main and on a pull request that touches anything but Markdown (the top-level
-README counts as script input, since the fleet suite executes its install loops); two jobs run on
+run on every push to main and on a pull request that touches anything but Markdown, or Markdown
+those suites read (this README, whose install loops the fleet suite executes,
+`issue-wave/templates/` and `.github/wave-brief.md`); two jobs run on
 every head regardless, the lint and the small guards, so every PR's merge gate reads a verdict
 rather than `ABSENT`, a prompt-only PR included. The small guards job gathers the prompt hygiene
 check (`scripts/check-prompts.sh`) and the Ubuntu suites short enough not to deserve a runner of
@@ -983,6 +987,11 @@ checkout, over a literal site with an exit added to its awk, and over the annota
 #917's probe, run-against-base.sh, bg-run.sh and wake-lab-wsl.sh with their annotations taken
 away, where it must refuse at the `ps`; the grammar's cases, each beside its refused control,
 are `lib/ludics/tests/test_checkpspipe.py`'s.
+
+`check-silent-setup.sh` is the silent setup guard, run in the lint job on every head and by
+`test-fleet-worker.sh`'s section `section call listing`: a fixture step of that suite that discards
+both its streams before a `(setup` ko hides why the setup failed, so it goes through `setup_step`
+instead (#1100). It is one `grep` over that one file, and its header states the closed grammar.
 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.

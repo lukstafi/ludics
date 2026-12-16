@@ -272,6 +272,12 @@ jobs:
         run: scripts/check-ps-pipes.sh
       - name: ps pipe guard fixtures
         run: scripts/test-check-ps-pipes.sh
+      - name: silent setup guard
+        # Refuses a fixture step of test-fleet-worker.sh that discards both its streams before a
+        # `(setup` ko (#1100). The suite's own section runs it too; here it is preflight's step, so
+        # a push meets it before the launcher's shards do (#1799). Its cases are the preflight
+        # fixtures'.
+        run: scripts/check-silent-setup.sh
       - name: preflight fixtures
         # The controls for the five steps above, and the pin that keeps this job and the script
         # the same set of checks: a step added here and not to the script's table fails it.
@@ -298,10 +304,20 @@ jobs:
         id: filter
         with:
           # "Script-related" is defined by its complement: a PR is prompt-only when every file it
-          # touches is Markdown other than the top-level README. The README counts as script
-          # input because the fleet launcher's suite extracts and executes its install loops.
-          # Patterns are OR-ed (dorny's default `some` quantifier), so the two lines read: any
-          # non-Markdown file, plus README.md. A rename needs no line of its own: on a pull
+          # touches is Markdown that no suite conditioned on this job reads. THE MARKDOWN THAT
+          # COUNTS AS SCRIPT INPUT, each because such a suite reads the live file:
+          #   - README.md: the fleet launcher's suite extracts and executes its install loops;
+          #   - issue-wave/templates/**: the unit shards and the launcher's "wave kit" section
+          #     render the shipped brief and review parts and assert their wording (#1808 was
+          #     green here while `run-python-tests.py --all` failed at the same head);
+          #   - .github/wave-brief.md: test_fleetworker_wave.py renders briefs with it as their
+          #     project part.
+          # Left out: every other Markdown file (SKILL.md, references/, routines/,
+          # lib/ludics/README.md, docs/). The unit shards read those only through the two
+          # prompt-checker CLI modules, which the `prompts` job runs on every head. A new live read
+          # of another Markdown file adds its line here; choosing suites more finely is #938.
+          # Patterns are OR-ed (dorny's default `some` quantifier), so the lines read: any
+          # non-Markdown file, plus each one named. A rename needs no line of its own: on a pull
           # request the action expands one into a delete of the previous path and an add of
           # the new (src/main.ts, "Rename is replaced by delete of original filename and add
           # of new filename"), so a script renamed to a Markdown path is classified by the
@@ -310,6 +326,8 @@ jobs:
             scripts:
               - '!**/*.md'
               - 'README.md'
+              - 'issue-wave/templates/**'
+              - '.github/wave-brief.md'
 
   # ---- the expensive script suites on Ubuntu, one job per concern -------------------------
   # Each carries the same `needs`/`if` pair: run on any event but a pull request, and on a pull
