@@ -29,6 +29,7 @@ from ludics.fleetworker.supervision import cap_line, confirms_line, converge_lin
 from ludics.fleetworker.config import SHORT_BOUND, Config, load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
+from ludics.peerplan import transcript
 from ludics.prreview.state import PR_FEED_FILTER
 from ludics.fleetworker.board import payload_of as board_payload_of
 from ludics.tests.fake import Answer, FakeTool, When
@@ -5778,6 +5779,44 @@ class Markers(unittest.TestCase):
             got = wavedrive.classify(f"PLAN_READY\n> REVIEW_REQUEST 8 {A}\nEND_PLAN_READY\n{outside}")
             self.assertEqual((got.kind, got.why.startswith("a PLAN_READY plan beside another marker")), ("other", True), outside)
 
+    def test_classify_reads_a_plan_where_save_plan_extracts_one(self) -> None:
+        # One set of messages through both readers. ``why`` is the reason where they differ on purpose.
+        spaces = [chr(c) for c in range(0x110000) if chr(c).isspace() and chr(c) != "\n"]
+        plan = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY"
+        quoted = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST"
+        messages: list[tuple[str, str]] = [
+            *((text, "") for text in (
+                plan, f"Plan below.\n\n{plan}\nThat is the plan.", "PLAN_READY \t\r\nA.\nEND_PLAN_READY\r\n", "no plan", "PLAN_READY\ncut off",
+                "A.\nEND_PLAN_READY", "END_PLAN_READY\nA.\nPLAN_READY", f"PLAN_READY\n{quoted}\nEND_PLAN_READY", "PLAN_READY x\nA.\nEND_PLAN_READY",
+                "PLAN_READY\n  PLAN_READY quoted, indented\n  END_PLAN_READY\nA.\nEND_PLAN_READY", "the PLAN_READY line\nA.\nEND_PLAN_READY",
+                "> PLAN_READY\n> A.\n> END_PLAN_READY", f"  PLAN_READY\n{quoted}\n  END_PLAN_READY")),
+            *((f"{space}PLAN_READY\nA.\n{close}END_PLAN_READY", "") for space in spaces for close in ("", space)),
+            *((f"PLAN_READY\nA.\n{space}END_PLAN_READY", "") for space in spaces),
+            *((f"PLAN_READY{space}\nA.\nEND_PLAN_READY{space}", "") for space in spaces),
+            (f"```\n{plan}\n```", "a fence hides every marker from classify"),
+            (f"{plan}\n```\nEND_PLAN_READY", "a fence hides every marker from classify"),  # a real worker's, 2026-12-14
+            (f"{plan}\nPLAN_ESCALATION A or B?", "a handoff beside the plan is the coordinator's"),
+            (f"  PLAN_READY\n{plan}", "a handoff beside the plan is the coordinator's"),
+            (f"{plan}\n{plan}", "a second plan is a handoff beside the first"),
+            ("PLAN_READY\n \nEND_PLAN_READY", "save-plan refuses a blank plan, by name"),
+            ("PLAN_READY\nA.\nPLAN_READY\nB.\nEND_PLAN_READY", "save-plan refuses a plan opened twice, by name"),
+        ]
+        both = {True: 0, False: 0}
+        for text, why in messages:
+            with self.subTest(text=text, why=why):
+                try:
+                    extracted = bool(transcript.extract_plan(text))
+                except transcript.Refused:
+                    extracted = False
+                relayed = wavedrive.classify(text).kind == "plan"
+                self.assertEqual(relayed != extracted, bool(why))
+                both[relayed] += 1
+        self.assertGreater(min(both.values()), 5, both)
+        # An indented envelope is named, and the request it quotes is never assigned.
+        got = wavedrive.classify(f"  PLAN_READY\n{quoted}\n  END_PLAN_READY")
+        self.assertEqual((got.kind, got.markerless), ("other", False))
+        self.assertIn("a PLAN_READY envelope with an indented or padded marker line", got.why)
+
     @unittest.skipIf(shutil.which("bash") is None or shutil.which("jq") is None, "no bash or no jq: the jq reader is not run")
     def test_the_gemini_guard_and_classify_read_one_handoff_grammar(self) -> None:
         # #1760: farside.LOG_LAST_RESULT's gemini guard and classify read one handoff grammar. One
@@ -5822,7 +5861,7 @@ class Markers(unittest.TestCase):
                 whole = read == prefix + plan
                 kept[whole] += 1
                 relayed = wavedrive.classify(prefix + plan).kind == "plan"
-                if "PLAN_READY" in [line.strip() for line in wavedrive.marker_lines(prefix) if line is not None]:
+                if "PLAN_READY" in [transcript.marker(line) for line in wavedrive.marker_lines(prefix) if line is not None]:
                     # The one exception, harmless: an earlier line that is exactly PLAN_READY opens
                     # the envelope there, so classify reads one plan around both steps, and the guard,
                     # which reads that line as a handoff, keeps the whole response classify read.
