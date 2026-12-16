@@ -1100,8 +1100,8 @@ one matrix row refuses against the cut count; new modules enter a range automati
 `scripts/test-python-shards.py` pins the workflow's shard rows, cut count, complete
 module coverage, absence of a workflow-only `PYTHON_TEST_CUTS` override, and >= 30 s headroom
 at 1.4x slow-runner scale under `LUDICS_TEST_WATCHDOG`
-(#1336). Its module-path boundary is stated in the checker header. Pyright runs
-in one independent job; the checker is registered among preflight's guards, with triggers
+(#1336) on the recorded times, a module without one being charged to that reserve (#1632). Its
+module-path boundary is stated in the checker header. Pyright runs in one independent job; the checker is registered among preflight's guards, with triggers
 for the checker, runner, cuts file, workflow and package paths.
 The tmux setup is shared by fleet jobs through `.github/actions/setup-tmux`, retaining
 both callers' one-minute ceilings and the fallback's 45s timeout plus 5s kill grace.

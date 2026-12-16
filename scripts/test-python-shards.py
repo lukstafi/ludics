@@ -9,7 +9,7 @@ shape, cuts-file syntax, and recorded-timing headroom, not general YAML, live
 CI logs, or application test source. Synthetic lists and temp files exercise
 additions, cuts-file parsing and refusals, env override vs file default,
 --all orchestration, bad cuts, and headroom refusals (including the pre-#1336
-4-shard plan); a fake clock exercises timing, load order and failure semantics.
+4-shard plan and the pre-#1823 6-shard one); a fake clock exercises timing, load order and failure semantics.
 A temporary copy of this checker and runner probes bytecode-free importing.
 """
 
@@ -81,6 +81,7 @@ class Shards(unittest.TestCase):
         self.assertEqual(len(plans), len(rows))
         for plan in plans:
             self.assertGreaterEqual(plan.headroom + 1e-9, shards.MIN_HEADROOM_SECONDS)
+            self.assertGreaterEqual(plan.charged_headroom + 1e-9, 0.0)
 
     def test_headroom_boundary_and_refusal(self):
         # Exact boundary passes (100.0 * 1.7 = 170.0 -> 30.0s headroom).
@@ -184,6 +185,25 @@ class Shards(unittest.TestCase):
         self.assertIn("shard 3/5", message)
         self.assertIn("ludics.tests.test_peerplan", message)
 
+    def test_stale_six_shard_plan_fails_headroom(self):
+        # The six shards that hit the watchdog on 2026-12-15 (#1823), frozen: each key stands for
+        # its whole shard, at the sum of the medians MODULE_TIMINGS took in #1823 from twelve green
+        # main runs (49618139511..49698195489). Those cuts passed on the times recorded before it.
+        snapshot_timings = {
+            "ludics.tests.test_bash_fragments": 136.2,
+            "ludics.tests.test_claude": 146.3,
+            "ludics.tests.test_fleetworker_wave": 167.4,
+            "ludics.tests.test_peerplan_runs": 124.3,
+            "ludics.tests.test_prreview_merge": 92.3,
+            "ludics.tests.test_prreview_mergebuild": 89.4,
+        }
+        snapshot_modules = sorted(snapshot_timings)
+        with self.assertRaises(ValueError) as error:
+            shards.check_headroom(snapshot_modules, snapshot_modules[1:], 200.0, snapshot_timings)
+        message = str(error.exception)
+        for index in range(6):
+            (self.assertIn if index < 4 else self.assertNotIn)(f"shard {index}/6", message)
+
     def test_headroom_charges_unrecorded_module_default(self):
         plans = shards.check_headroom(
             ["a", "new_mod"],
@@ -194,20 +214,31 @@ class Shards(unittest.TestCase):
             min_headroom=30.0,
             unrecorded_seconds=5.0,
         )
-        self.assertAlmostEqual(plans[0].planned, 105.0)
+        self.assertAlmostEqual(plans[0].planned, 100.0)
+        self.assertAlmostEqual(plans[0].headroom, 60.0)
+        self.assertAlmostEqual(plans[0].charged_headroom, 53.0)
         self.assertEqual(plans[0].unrecorded, ("new_mod",))
 
+    def test_a_new_module_does_not_turn_a_full_shard_red(self):
+        """#1632: the default charge comes out of the 30 s reserve. At the shipped constants a shard
+        the recorded times fill to the limit takes four new modules, and the fifth refuses."""
+        full = {"a": (200.0 - shards.MIN_HEADROOM_SECONDS) / shards.SLOW_RUNNER_SCALE}
+        new = [f"new_{i}" for i in range(5)]
+        for count in range(1, 5):
+            with self.subTest(count=count):
+                (plan,) = shards.check_headroom(["a", *new[:count]], [], 200.0, full)
+                self.assertAlmostEqual(plan.headroom, shards.MIN_HEADROOM_SECONDS)
+                self.assertEqual(plan.unrecorded, tuple(new[:count]))
         with self.assertRaises(ValueError) as error:
-            shards.check_headroom(
-                ["a", "new_1", "new_2", "new_3"],
-                [],
-                200.0,
-                {"a": 110.0},
-                slow_scale=1.4,
-                min_headroom=30.0,
-                unrecorded_seconds=5.0,
-            )
-        self.assertIn("shard 0/1", str(error.exception))
+            shards.check_headroom(["a", *new], [], 200.0, full)
+        message = str(error.exception)
+        self.assertIn("shard 0/1: planned 121.4s and 5 modules not in MODULE_TIMINGS at 5s each", message)
+        self.assertIn("= 205.0s, past the 200s watchdog: record their times", message)
+
+        # An unrecorded module excuses nothing the recorded ones already refuse.
+        with self.assertRaises(ValueError) as over:
+            shards.check_headroom(["a", "new_0"], [], 200.0, {"a": 122.0})
+        self.assertIn("headroom 29.2s < 30.0s", str(over.exception))
 
     def test_headroom_refuses_stale_or_invalid_inputs(self):
         with self.assertRaises(ValueError) as stale:

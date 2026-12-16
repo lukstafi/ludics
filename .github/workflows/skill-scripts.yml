@@ -632,23 +632,22 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
     runs-on: ubuntu-latest
-    # Six contiguous module ranges, with the matrix size checked against the cut count in
+    # Ten contiguous module ranges, with the matrix size checked against the cut count in
     # scripts/python-test-cuts.txt: deleting a row refuses, and new test modules land in a range
     # without editing this job.
-    # Rebalanced in #1336: PR #1371 split test_checkprompts_cli into two modules and moved to five
-    # shards. #1455 split test_peerplan (122.4s: x1.4 leaves 28.6s even in a shard of its own) into
-    # test_peerplan and test_peerplan_runs and refreshed all MODULE_TIMINGS from ten green main runs
-    # (47435352201..47544715091). Three attempts at five shards then measured the merge shard's
-    # median at 123.5s (> 121.43s), so test_prreview_merge got a sixth shard of its own (the
-    # maintainer-side decision on #1455). Planned baselines 109.7/95.2/111.9/69.7/62.6/61.3s
-    # (x1.4 = 153.6/133.3/156.7/97.6/87.6/85.8s, leaving >= 43.3s headroom under the 200s watchdog).
+    # Cut again in #1823, when shards 0 and 2 of six hit the watchdog with no test failing: the
+    # modules had grown past the times recorded in #1455. Ten is the least number of shards that
+    # gives the fastest-growing heavy module, test_fleetworker_wave (47s to 84s in ten days), a
+    # shard of its own with no shard longer than the heaviest module alone (test_prreview_merge,
+    # 92.3s). Planned baselines 57.0/82.1/81.8/61.6/84.5/82.9/88.8/35.5/92.3/89.4s (the longest
+    # x1.4 = 129.2s, leaving 70.8s headroom under the 200s watchdog).
     # scripts/test-python-shards.py pins coverage, absence of a workflow-only PYTHON_TEST_CUTS
-    # override, and >= 30s headroom at 1.4x under LUDICS_TEST_WATCHDOG.
+    # override, and >= 30s headroom at 1.4x of the recorded times under LUDICS_TEST_WATCHDOG.
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
