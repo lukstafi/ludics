@@ -465,7 +465,8 @@ A fail-closed allowlist, read each tick (the coordinator may add tasks while the
 other key, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
 whole number of at least 0 (A DRAINED BOX, below), a ``host`` that is no box name, a ``hosts`` that is no
 nonempty list of distinct box names or stands beside a ``host``, a box a CLI entry not yet launched
-may be placed on with no ``capacity``, such an entry with no box at all (THE PLACEMENT AT LAUNCH,
+may launch on with no ``capacity`` (the box a prepared one's pending row names, alone; else each box it
+may be placed on), an entry not yet prepared with no box at all (THE PLACEMENT AT LAUNCH,
 below), a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
 an ``acceptance`` that is no value of ``wave prep --acceptance`` (or ``measurement`` when the wave
 file names no reviewer for the task's worker kind),
@@ -491,8 +492,8 @@ task that is not queued needs no row yet: it may be a native task the coordinato
 launch. With no file the driver launches nothing.
 A DRAINED BOX (ludics#1753) is one whose ``capacity`` is 0: no queued task is prepared or launched on
 it, and the workers it already has run on. An entry (no triage entry) every box of which is drained
--- the ``host`` it names; for one that names none, the box its pending row was prepared on, when the
-queue gives that box a capacity, else THE BOXES it may be placed on -- whose ``after`` tasks
+-- the ``host`` it names; for one that names none, the box its pending row was prepared on, else THE
+BOXES it may be placed on -- whose ``after`` tasks
 have all landed is refused with one non-final attention line, whatever the halt and THE GATE say, and
 the scan goes on past it before it reads the entry's prepared record: a record the entry disagrees
 with is told, and the task launched, as for any entry once the capacity is raised. The line is said
@@ -581,7 +582,8 @@ by hand past the capacities put 8 workers on a box of 4.
   THE CHOICE  the box of THE BOXES with the most free places, the first of them on a tie. With no
               free place the task waits, silently, as it does for a full host.
   PREPARED    a task with a prepared record launches on its record's box (A PREPARED task, below),
-              and is placed no second time. An approved re-prep (the ledger's ``reassignment``)
+              and is placed no second time: a pending row's box is asked for its ``capacity``
+              and for nothing THE BOXES ask (a box not open, a leg, a ``hosts`` list without it). An approved re-prep (the ledger's ``reassignment``)
               goes back to the box its approval names, when that is one of THE BOXES: they are
               that box alone then, for A DRAINED BOX's line too.
   THE PROBE   a box chosen for an entry that names no ``host`` is asked before the prep, unless it
@@ -651,8 +653,8 @@ has not been told (kept in memory: a restarted driver tells it again), and the g
 after ``RETRY`` seconds.
 A PREPARED task (a ``pending`` row) is launched where and at what its prep recorded, the manifest's
 launch record (wavelaunch.py), never the queue's entry: an entry whose ``host`` or ``hosts`` do not
-name the record's box, or one naming none whose record's box has no ``capacity``, is attention,
-final, and leaves the task to the coordinator. A STALE PREPARED TASK, one
+name the record's box, or one naming none whose record names a box with no ``capacity`` (not its
+row's, which refuses the queue), is attention, final, and leaves the task to the coordinator. A STALE PREPARED TASK, one
 whose record's base is no longer the branch's tip (prepared, its launch refused or not yet made,
 and the branch moved), is un-prepared with ``wave unprep`` (waveunprep.py, under its own refusals:
 a launch on record, a ledger line holding a slot, a reservation of its standing ids, a row that
@@ -2359,24 +2361,29 @@ class Driver:
             return [queued.host]
         return [box for box in (queued.hosts or open_boxes) if box not in queued.legs]
 
-    def launch_boxes(self, queued: Queued, capacity: dict[str, int], open_boxes: list[str], row: dict[str, str] | None,
-                     last: dict[str, Any] | None) -> list[str]:
+    def launch_boxes(self, queued: Queued, open_boxes: list[str], row: dict[str, str] | None, last: dict[str, Any] | None) -> list[str]:
         """Where a waiting entry may still launch: the host it names; else the box its pending row was prepared
-        on, when the queue gives that one a capacity; else the boxes it may be placed on, which an approved
-        re-prep (``last``: the ledger's ``reassignment``) narrows to the box its approval names."""
+        on (a prepared task is placed no second time, so no placement rule is asked of that box); else the boxes
+        it may be placed on, which an approved re-prep (``last``: the ledger's ``reassignment``) narrows to the
+        box its approval names."""
         prepared = (row or {}).get("agent_host", "")
-        if not queued.host and prepared in capacity:
+        if not queued.host and prepared:
             return [prepared]
         boxes = self.boxes_of(queued, open_boxes)
         again: Any = last.get("reassignment") if last is not None and last.get("status") in ("unpreparing", "unprepared") else None
         approved: Any = cast(dict[str, Any], again).get("host") if isinstance(again, dict) else None
         return [approved] if approved in boxes else boxes
 
-    def unplaced(self, capacity: dict[str, int], waiting: list[Queued], open_boxes: list[str]) -> str:
+    def unplaced(self, capacity: dict[str, int], waiting: list[Queued], open_boxes: list[str], rows: dict[str, dict[str, str]]) -> str:
         """Why the queue is refused for a CLI task not yet launched (``waiting``) with a box that has no capacity,
-        or no box at all, or ""."""
+        or no box at all, or "". A task prepared already is read by the box it was prepared on, alone."""
         for queued in waiting:
             what = f"{self.path('queue.json')}: task {json.dumps(queued.task)}"
+            prepared = self.launch_boxes(queued, open_boxes, rows.get(queued.task), None)
+            if not queued.host and rows.get(queued.task, {}).get("agent_host"):
+                if prepared[0] not in capacity:
+                    return f"{what} is prepared on {prepared[0]!r}, which has no capacity"
+                continue
             boxes = self.boxes_of(queued, open_boxes)
             for box in boxes:
                 if box not in capacity:
@@ -2395,7 +2402,7 @@ class Driver:
         """A DRAINED BOX (the header): each due entry it refuses, told once. A pass of its own, since the
         launch scan ends at the first task the halt or THE GATE turns away."""
         held = {q.task: ",".join(boxes) for q in waiting if not q.triage
-                for boxes in [self.launch_boxes(q, capacity, open_boxes, rows.get(q.task), self.last(Worker(q.task, "", q.host, {}), LAUNCH))]
+                for boxes in [self.launch_boxes(q, open_boxes, rows.get(q.task), self.last(Worker(q.task, "", q.host, {}), LAUNCH))]
                 if all(capacity[box] == 0 for box in boxes)}
         self.drain_told = {task: boxes for task, boxes in held.items() if self.drain_told.get(task) == boxes}
         for queued in waiting:
@@ -2447,7 +2454,7 @@ class Driver:
                        and not past_launch(self.last(Worker(q.task, "", q.host, {}), LAUNCH), rows.get(q.task), BEGUN)]
             try:
                 open_boxes = self.open_boxes(queue[0]) if any(not q.host and not q.hosts for q in waiting) else []
-                queue = self.unplaced(queue[0], waiting, open_boxes) or queue
+                queue = self.unplaced(queue[0], waiting, open_boxes, rows) or queue
             except SpecError as exc:
                 queue = f"{self.path('queue.json')}: a task that names no host cannot be placed: {exc}"
         if not self.wave.vars.get("MAIN"):
@@ -2549,7 +2556,7 @@ class Driver:
                                        f" wave prep{prep_flags}, then gate --wait right before the spawn")
                 self.note(slot, LAUNCH, "launch", CUED, f"{queued.task} is due ({merged}); the coordinator launches it")
                 continue  # a cue starts nothing: the scan goes on
-            boxes = self.launch_boxes(queued, capacity, open_boxes, row, last)
+            boxes = self.launch_boxes(queued, open_boxes, row, last)
             if all(capacity[box] == 0 for box in boxes):
                 continue  # A DRAINED BOX (the header): ``tell_drained`` told it, and its prepared record is read once the capacity is raised
             record = self.prepared(queued.task) if row is not None else None

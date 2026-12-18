@@ -9619,9 +9619,9 @@ class Queue(DriveCase):
         assert isinstance(read, tuple)
         [entry] = read[1]
         approved = {"status": "unprepared", "reassignment": {"host": "far"}}
-        self.assertEqual(driver.launch_boxes(entry, {"far": 0, "mac": 1}, [], None, approved), ["far"])
-        self.assertEqual(driver.launch_boxes(entry, {"far": 0, "mac": 1}, [], None, {"status": "retry"}), ["mac", "far"])
-        self.assertEqual(driver.launch_boxes(entry, {"far": 0, "mac": 1}, [], None, {**approved, "reassignment": {"host": "rog"}}),
+        self.assertEqual(driver.launch_boxes(entry, [], None, approved), ["far"])
+        self.assertEqual(driver.launch_boxes(entry, [], None, {"status": "retry"}), ["mac", "far"])
+        self.assertEqual(driver.launch_boxes(entry, [], None, {**approved, "reassignment": {"host": "rog"}}),
                          ["mac", "far"], "an approval for a box the entry no longer names narrows nothing")
         with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
             f.write(json.dumps({"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", **approved}) + "\n")
@@ -9719,6 +9719,26 @@ class Queue(DriveCase):
             self.tick(driver)
             self.assertEqual((self.placed(), self.calls.count(["refresh", "far"])), (["mac"], 0), "t50 waits out its retry where it is prepared")
 
+    def test_a_task_prepared_on_a_box_no_placement_would_choose_still_launches_there(self) -> None:
+        """A prepared task is placed no second time: its box is asked for a capacity, and for nothing a new placement asks.
+        (PR #1861, round 1: with the one capacity box token-bound, the prepared task refused the whole queue.)"""
+        self.cfg = dataclasses.replace(self.cfg, boxes="mac far", slots="far=3", gpu_tokens="far=1")
+        self.manifest("t50", "far", B)
+        self.manifest("t52", "far", B)
+        self.rows = [row("t50", state="pending"), row("t52", state="pending")]
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol", "host": "far"},
+                   {"task": "t52", "profile": "sol", "legs": ["far"]}, capacity={"far": 3})
+        with self.world():
+            out = self.once()[1]
+            self.assertNotIn("DRIVE QUEUE REFUSED", out)
+            self.assertEqual([c[1:4:2] for c in self.launched()],
+                             [["launch", "t50"], ["prep", "t51"], ["launch", "t51"], ["launch", "t52"]],
+                             "the prepared tasks launch on far, token-bound or a leg of theirs, and the named one beside them")
+            self.rows = []
+            os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+            self.assertIn("task \"t50\" names no host, and no box with a capacity is open to it", self.once()[1],
+                          "not yet prepared, the same entry has no box")
+
     def test_a_placed_task_is_told_when_every_box_it_may_launch_on_is_drained(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "hosts": ["far", "mac"]}, {"task": "t51", "profile": "sol"}, capacity={"far": 0, "mac": 0})
         drained = ("launch: the queued task is due, and every box it may launch on is drained (capacity 0 in queue.json: far,mac), so it"
@@ -9735,14 +9755,15 @@ class Queue(DriveCase):
         self.manifest("t50", "far", B)
         self.rows = [row("t50", state="pending")]
         with self.world():
-            for entry, capacity, why in (
-                    ({"hosts": ["mac"]}, {"far": 1, "mac": 5}, "the task is prepared on far, and the queue names mac for it"),
-                    ({}, {"mac": 5}, "the task is prepared on far, and queue.json gives that box no capacity")):
-                with self.subTest(entry=entry):
-                    self.queue({"task": "t50", "profile": "sol", **entry}, capacity=capacity)
-                    self.assertIn(f"DRIVE ATTENTION t50 launch: {why}: a prepared task launches where it was prepared", self.once()[1])
-                    self.assertEqual(self.launched(), [])
-                    os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+            self.queue({"task": "t50", "profile": "sol", "hosts": ["mac"]}, capacity={"far": 1, "mac": 5})
+            self.assertIn("DRIVE ATTENTION t50 launch: the task is prepared on far, and the queue names mac for it: a prepared task"
+                          " launches where it was prepared", self.once()[1])
+            self.assertEqual(self.launched(), [])
+            os.remove(os.path.join(self.wavedir, "logs", "drive.jsonl"))
+            self.queue({"task": "t50", "profile": "sol"}, capacity={"mac": 5})
+            self.assertIn("DRIVE QUEUE REFUSED wv: ", self.once()[1])
+            self.assertIn("task \"t50\" is prepared on 'far', which has no capacity", self.attention()[-1],
+                          "as a host with no capacity refuses the file for a task that names it")
             self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 0, "mac": 5})
             self.assertIn("every box it may launch on is drained (capacity 0 in queue.json: far)", self.once()[1],
                           "a placed task whose box was drained since its prep is told, not moved")
