@@ -96,12 +96,13 @@ computes the same object from the file it loaded and, on any difference, refuses
 making anything, with its own exit status ``CONFIG_CHANGED`` (3) and one line naming each changed
 key with the driver's value and the file's. The compared keys
 are a fail-closed allowlist: ``wave``, ``repository``, ``issue_repository``, ``checkout``,
-``agent_host``, ``vars.MAIN`` and the named profile's ``transport``, ``kind``, ``model`` and
-``effort``. A profile or var that is absent reads as ``absent``, and a file that no longer parses
-is the same refusal (``unreadable_wave``), not a usage exit. Every other key (other profiles,
-``hosts``, ``legs``, ``loops``, ``review``, other ``vars``, the wave's own ``transport`` and
-``kind``) is not compared: the driver reads none of them to decide or build a queued CLI task's
-prep call, so only prep's own read of them counts. A prep run by hand passes no such object and is
+``agent_host``, ``vars.MAIN``, ``hosts`` (its box names, sorted: the driver places a task among
+them, wavedrive.py's THE PLACEMENT AT LAUNCH, ludics#1853) and the named profile's ``transport``,
+``kind``, ``model`` and ``effort``. A profile or var that is absent reads as ``absent``, and a file
+that no longer parses is the same refusal (``unreadable_wave``), not a usage exit. Every other key
+(other profiles, a host's ``checkout`` and ``scratch``, ``legs``, ``loops``, ``review``, other
+``vars``, the wave's own ``transport`` and ``kind``) is not compared: the driver reads none of them
+to decide or build a queued CLI task's prep call, so only prep's own read of them counts. A prep run by hand passes no such object and is
 not compared.
 
 A CLI TASK (transport ``cli``) is prepared and not made. ``fleet-worker.sh launch`` makes a CLI
@@ -549,7 +550,7 @@ def launch_config(wave: Wave, profile: str) -> dict[str, str | None]:
     """THE DRIVER'S CONFIG (the header): the compared keys, None for a profile or var the file lacks."""
     chosen = wave.profiles.get(profile)
     return {"wave": wave.wave, "repository": wave.repository, "issue_repository": wave.issue_repository, "checkout": wave.checkout,
-            "agent_host": wave.agent_host, "vars.MAIN": wave.vars.get("MAIN"),
+            "agent_host": wave.agent_host, "vars.MAIN": wave.vars.get("MAIN"), "hosts": " ".join(sorted(wave.hosts)),
             **{f"profiles.{profile}.{key}": getattr(chosen, key) if chosen else None for key in PROFILE_KEYS}}
 
 

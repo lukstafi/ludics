@@ -1,6 +1,6 @@
 ---
 name: issue-wave
-description: Run a delegation wave over the issue backlog with one coordinator per set of repositories, on a fleet several waves share - read the daily sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning) with a box per issue from the plan's placement table, launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog.
+description: Run a delegation wave over the issue backlog with one coordinator per set of repositories, on a fleet several waves share - read the daily sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning), launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog.
 ---
 
 # Issue wave
@@ -26,8 +26,8 @@ For the default mode, read [Post-wave coordination](references/post-wave.md) at 
 **One coordinator per wave, and a wave owns a set of repositories** (ludics-lite#4, ludics#1429),
 its core project first: the core names the wave (`wave-<date>-<core>`: its id, directory and
 board), as it names the plan. The coordinator owns scoping, the decision gate, placement, the
-integration loops, its wave's halt and close-out, and launches workers onto whichever box the plan
-places them on, its own or remote, with the same brief and ship-pr lifecycle. Several waves run at
+integration loops, its wave's halt and close-out, and launches workers onto whichever box has
+room, its own or remote, with the same brief and ship-pr lifecycle. Several waves run at
 once when their repository sets are disjoint: they share the boxes, the run-time slots, the
 execution registry, the merge leases and the lab locks, and cannot race to an issue, since only
 the wave that holds a repository launches into it. The box a coordinator runs on does not set its
@@ -47,8 +47,9 @@ One term per concept, used in this file and in every reference it links:
   explicit choice: a Codex app thread created with `create_thread`, or a Claude desktop app session
   started on a saved SSH connection with `start_session`.
 - **Agent host**: the box the worker's process runs on. **Execution host**: the box a test or
-  measurement runs on. The plan places execution only (a home box and legs); the agent host
-  follows from the transport chosen at launch; the board and every reservation carry both.
+  measurement runs on. The plan names a box only where an item's hardware needs one; the agent
+  host follows from the transport and the placement at launch; the board and every reservation
+  carry both.
 - **Anchor**: the box (mac-studio) holding the coordinator leases, the halts, the boards and the
   execution registry under `FLEET_ANCHOR_STATE`.
 - **Board**: the coordinator-maintained record on the anchor of every worker of the wave:
@@ -110,7 +111,7 @@ script; they are what the coordinator tells its workers.
   repository by its `wave.json`, so read the plan of the group holding that repository live at every
   invocation, never from a remembered copy. Asked for a wave with no project named, read them all
   to choose the repository, then scope from that one. It supplies difficulty classes (D1/D2/D3), a dependency graph,
-  a parallelism analysis, machine placement, and a ready-now wavefront. If it has a design
+  a parallelism analysis, each item's hardware needs, and a ready-now wavefront. If it has a design
   questions section (see Decision gate), that too.
 - **The fleet**: `mac-studio` (Metal + cc, the reference dev box), `macbook-pro` (Metal, M4 Pro;
   wakes over Wi-Fi), `rog-nv-linux` (CUDA, 24
@@ -126,18 +127,15 @@ script; they are what the coordinator tells its workers.
   that suffix to the current `-linux` alias in the roster before dispatch and in the request
   before reserving it, and record the translation in the wave board. Never translate
   to an endpoint that `status` did not reach. A WSL boot uses the `-wsl` alias and the
-  [WSL setup](references/wsl-boxes.md). Placement is a lookup, never a re-derivation of
-  hardware needs from issue bodies: where the plan's wavefront list carries a box per item,
-  that column is the **dispatch table**. Where it still places by prose - the Machine-placement
-  paragraphs, one per box, listing *legs* of issues rather than issues (ludics-lite#13) - derive
-  one box per issue from them before proposing the wave: an issue's home is the box where its
-  iteration happens, an issue with legs on two boxes goes to its home box with the other leg
-  driven over ssh under an execution reservation, and everything the paragraphs do not name
-  runs on mac-studio. This selects the default iteration placement, not an exclusive
-  one-box-per-issue constraint: checks on additional boxes each receive their own reservation,
-  and the agent host is recorded separately from the execution host. Put the derived table in
-  the wave summary so the user corrects a misread before a CUDA-iterating issue lands on the
-  wrong box. `fleet-worker.sh load` (flotilla, `http://mac-studio:7799/api/fleet`) gives
+  [WSL setup](references/wsl-boxes.md). **A task names a box only where the plan's item does.** The
+  plan gives an item a `needs` field where a box's hardware is the point of the work (a GPU backend
+  it iterates on, a memory model, AVX-512, an OS, a measurement's box, a checkout only that box
+  holds), with the boxes that meet it: copy them to the task's `host`, or `hosts` for several, and
+  its legs to `legs`, never re-deriving a need from the issue body. A task with no `needs` names no
+  box, and the driver places it at launch on a box with room (*Launch*). From an older plan,
+  which gives every item a home box, keep a box only where the plan states a hardware reason
+  for it. Checks on additional boxes each receive their own
+  reservation. `fleet-worker.sh load` (flotilla, `http://mac-studio:7799/api/fleet`) gives
   reachability and current load per box; `fleet-worker.sh ls` lists CLI workers; the board
   lists the rest.
 - **`tuf-amd-linux` is the discrete-memory AMD box** (role set by the user on 2026-09-23). An ASUS
@@ -145,11 +143,11 @@ script; they are what the coordinator tells its workers.
   Ryzen 7 7435HS (16 threads), 30 GB RAM, Ubuntu 26.04.1. It exists in the plan to develop and
   benchmark HIP against discrete device memory: minix's `gfx1151` shares system memory with the
   CPU, which can mask host↔device transfer, buffer-placement and pinned/zero-copy bugs that a
-  discrete card exposes. So the daily plan homes HIP work whose behaviour depends on the memory
-  model on TUF, or gives it a TUF leg beside minix's (the placement stays a lookup in the plan),
-  and a HIP measurement says which memory model it ran on. It is
+  discrete card exposes. So the daily plan names TUF for HIP work whose behaviour depends on the
+  memory model, or gives it a TUF leg beside minix's, and a HIP measurement says which memory
+  model it ran on. It is
   cabled, but none of its NICs wakes it on LAN, so neither `wake-lab.sh` nor flotilla's wake can
-  reach it: a person wakes it by hand. **Placement consequence:** a TUF-homed item, or a TUF leg, is gated on the box being up.
+  reach it: a person wakes it by hand. **Placement consequence:** a task that names TUF, or a TUF leg, is gated on the box being up.
   When `wake-lab.sh status` shows it down, ask the user to wake it, or defer the item with the
   gate recorded on the board. Asleep is a placement fact, never a failure of the item, and never a
   reason to move a memory-model leg to minix, where the bug it exists to catch can hide. A silent
@@ -208,13 +206,12 @@ so the bill grows with context size times requests, roughly with the square of a
 **Regular mode** keeps the wave at the size the coordinator answers promptly, and each worker's
 context lean:
 
-- **An adaptive worker count, not a fixed cap.** Start with up to about 12 workers, about 6 while
-  another wave is live. Launch the next
-  queued one only while every returned turn has been answered within a few minutes; while any
-  returned turn has waited more than 10 minutes for its answer, launch nothing. The count is of
-  the workers whose turns you answer yourself: a CLI worker under the handoff driver waits on no
-  coordinator for a routine turn, so its bound is its box's slots.
-- **A measurement window does not strand its requester.** When the home box is contended
+- **The worker count limits your own answering.** Of workers whose turns you answer yourself
+  (native, app, CLI with no driver), start with about 12, about 6 while another wave is live, and
+  launch the next only while every returned turn was answered within a few minutes, none while one
+  has waited over 10. A driver-served CLI worker counts only against its box's `capacity`
+  (*Launch*).
+- **A measurement window does not strand its requester.** When its box is contended
   and its window will not open within the hour, the coordinator refuses the request with an offer:
   `EXECUTION_REFUSED <request_id>` naming another box that runs the same backend and when it is free
   (wave-20261023: ahrefs/ocannl#1482's cc measurement, offered minix-amd-linux in place of a
@@ -223,7 +220,7 @@ context lean:
   past the harness's box check, and a worker rightly declines such numbers as not
   measurement-grade (wave-20261102: macbook-pro offers, ahrefs/ocannl#1630). The box is a variable of the measurement, so only the
   worker can accept: it sends a new `EXECUTION_REQUEST` built for that box (its request id,
-  `execution_host` and checkout), or keeps the home box and waits. The coordinator
+  `execution_host` and checkout), or keeps its box and waits. The coordinator
   makes no offer for a leg whose box is its point (TUF's discrete memory, a backend only one box
   has).
 - **After each returned turn, first:** every `EXECUTION_RESULT` is concluded and its worker resumed
@@ -247,13 +244,13 @@ own latency. It keeps the after-each-turn checklist, since a concluded run whose
 lost throughput too, and close-out reports `cache-misses.py` as before. Wave-20261102, the first
 sprint, settled five more rules (ludics#867):
 
-- **Native or CLI by home box.** Where the user left transport open, every issue whose home box
-  (the plan's placement table) is the coordinator's agent host runs as a native worker, up to the
-  native limit, and every issue homed on another box runs as a CLI worker on that box
-  ([cli-claude.md](references/cli-claude.md)), where it counts against no native limit and its
-  batches take that box's slots. The agent host's correctness slots do not cap the native count.
-  The wave summary says which workers run where. Under an explicit native choice the sprint stops
-  at the native limit (*Launch*).
+- **Native to the limit, CLI past it.** Where the user left transport open, a task that names a
+  box other than the coordinator's agent host runs as a CLI worker there, the others as native
+  workers up to the native limit, and the rest as CLI workers the driver places
+  ([cli-claude.md](references/cli-claude.md)), which count against no native limit and whose
+  batches take their own box's slots. The agent host's correctness slots do not cap the native
+  count. The wave summary says which workers run as which. Under an explicit native choice the
+  sprint stops at the native limit (*Launch*).
 - **The pre-push scope** is the project part's (the tests the change reaches, less the slow and
   training members CI runs). A sprint's loaded boxes are where the full set ran into the runner's
   caps.
@@ -271,8 +268,8 @@ sprint, settled five more rules (ludics#867):
   below; a request that names a need is [placed among them](references/coordinator-kit.md#owed-runs-placed-by-need).
 - **One box for the integration loop alone.** Where the project's integration loop is a local run
   ([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)),
-  the sprint reserves that loop's box for it: no worker is
-  homed there, no worker's leg or long run is assigned there, and the wave summary names it. Since
+  the sprint reserves that loop's box for it: its `capacity` is 0, no worker's leg or long run
+  is assigned there, and the wave summary names it. Since
   ahrefs/ocannl#1816 one integration tip-run per merge is the base gate's critical path (*Base
   gate*), and at wave-20261102's first merge every quiet Linux box held workers' full-suite runs,
   so the cc loop went to macbook-pro.
@@ -301,7 +298,7 @@ or two coordinator contexts' worth, when the handoff driver answers the CLI work
 turns (wave-20261111-ocannl closed 48 issues in 61 PRs in a night; the maintainer's call of
 2026-11-13 is to keep that reach).
 
-Propose a wave to the user in one exchange: the issues, each with its box, the parallel groups,
+Propose a wave to the user in one exchange: the issues, the box any of them names, the parallel groups,
 and what is deferred to a later wave and why. Take the plan's Parallelism and Dependencies
 sections as the starting truth, then adjust for churn surfaces the plan does not model: two
 issues editing the same file or golden serialize even if logically independent, and an issue
@@ -392,9 +389,9 @@ step 10).
 Most waves should have an empty tier 3. If every question keeps landing in tier 3, the
 triage is wrong, not the backlog.
 
-The wave summary names the wave mode (*Wave mode*): regular, with its starting worker count, unless
-the user asked for a sprint, whose summary names its agent count, which workers run as CLI
-workers on their home boxes, and its integration box. It also names the cc integration loop's home
+The wave summary names the wave mode (*Wave mode*): regular, with its starting worker count and
+each box's `capacity`, unless the user asked for a sprint, whose summary names its agent count,
+which workers run as CLI workers, and its integration box. It also names the cc integration loop's home
 box and its standby, and says workers on the home box get one slot fewer (a four-slot box: 3 of 4).
 
 ### Planning mode, per issue
@@ -429,8 +426,9 @@ task's profile in the wave summary, where the user can veto it. Its keys:
 
 - **Profiles** (`profiles`, beside the wave's own `transport` and `kind`): the kinds of worker the
   wave runs. The site's follow the tier: `light` up to D2, `strong` from D2/D3 (or its `-native`
-  alias). A CLI profile's worker runs on its issue's home box (the sprint's *Native or CLI by
-  home box* rule places Claude workers), and the handoff driver answers its routine turns
+  alias). A CLI profile's worker runs on the box its task names, else where the driver places it
+  (the sprint's *Native to the limit* rule says which Claude workers are CLI), and the handoff
+  driver answers its routine turns
   ([coordinator-kit.md](references/coordinator-kit.md#a-mixed-wave)).
 - **Split** (`split`): the user's choice alone, an A/B of two profiles with each issue assigned by
   its number, never by tier or fit: [ab-testing.md](references/ab-testing.md).
@@ -456,18 +454,20 @@ coordinator launching no Codex workers can skip it.
 | App worker (Codex) | Codex, on a box the app has as a project host; the user's explicit choice | [separate-codex.md](references/separate-codex.md). An ordinary supervised wave never implies it. |
 | App worker (Claude) | Claude, on a box that is one of the user's saved SSH connections in the Claude desktop app, with the coordinator in that app; the user's explicit choice | `start_session` with `target: "ssh"`: [app-claude.md](references/app-claude.md). An ordinary supervised wave never implies it. |
 
-**What you decide, and which verb launches.** Per task you decide its profile, tier and host (the
-plan's placement table), its legs and planning mode, its order and what it waits for, and you
+**What you decide, and which verb launches.** Per task you decide its profile and tier, the box
+its `needs` name if any, its legs and planning mode, its order and what it waits for, and you
 search the open PRs by its topic first (prep's own check covers only the issue number and the
 branch). The verbs do the rest, on one of three routes
 ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb)):
 
 - **A queued CLI task**: its part in `tasks/<task>.md` and an entry in the wave directory's
-  `queue.json` (file order, `after`, `tier`, optional `acceptance`, a `capacity` per host), served by `fleet-worker.sh wave drive
-  <wave.json>`. Each tick the driver reads the launch gate, prepares the first due task at the main
-  branch's tip as fetched then (so a dependent starts from the base its prerequisite merged into),
-  and launches it. A prep that refuses, or a launch that ended in doubt, is an attention line, and
-  that task is then yours. Post a paired entry's decisions before queueing it: its planner reads the
+  `queue.json` (file order, `after`, `tier`, optional `acceptance`, a `host` or `hosts` only where
+  the task needs one, and per box a `capacity`: the workers its slots carry), served by
+  `fleet-worker.sh wave drive <wave.json>`. Each tick the driver reads the launch gate and starts
+  every due task that has a box with a free place, the emptiest where the task leaves a choice, each
+  prepared at the main branch's tip as fetched then (so a dependent starts from the base its
+  prerequisite merged into). So launch no queued task by hand to fill a box. A prep that refuses,
+  or a launch that ended in doubt, is an attention line, and that task is then yours. Post a paired entry's decisions before queueing it: its planner reads the
   issue at launch.
 - **A CLI task you launch yourself**: `fleet-worker.sh wave prep <wave.json> <task> --base <sha>
   --profile <name> --tier <tier> [--acceptance measurement] [--host <box>]`, then `wave launch <wave.json> <task>`, which runs `launch` (the

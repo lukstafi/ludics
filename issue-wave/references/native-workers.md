@@ -19,8 +19,8 @@ provider's tool names into a brief for the other's worker.
 ## Placement and launch
 
 Record **agent host** and **execution host** as separate facts on the board and in each
-reservation: the plan places execution only (a home box and legs), and the agent host follows
-from the transport chosen at launch. A local native worker can drive a reserved CUDA leg on
+reservation: the plan names a box only where an item's hardware needs one, and the agent host
+follows from the transport and the placement at launch. A local native worker can drive a reserved CUDA leg on
 ROG or HIP leg on Minix over ssh; required hardware constrains execution, not necessarily where
 the agent runs. **ssh reach, or the app's Control-other-devices connectivity, does not
 establish remote native-worker support**: a native worker runs where the coordinator's runtime

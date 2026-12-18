@@ -457,14 +457,17 @@ credited the worker with another's slot, would hide the stall this exists for.
 THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided and left to the driver:
 
     {"capacity": {"<box>": <n>, ...},
-     "tasks": [{"task", "profile", "host"[, "legs": [<box>, ...]][, "mode"][, "after": [<task>, ...]]
+     "tasks": [{"task", "profile"[, "host" | "hosts": [<box>, ...]][, "legs": [<box>, ...]][, "mode"][, "after": [<task>, ...]]
                 [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"][, "stage"]
                 [, "triage"[, "triage_boxes": [<box>, ...]]]}, ...]}
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
 other key, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
-whole number of at least 0 (A DRAINED BOX, below), the host of a CLI entry not yet launched with
-no ``capacity``, a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
+whole number of at least 0 (A DRAINED BOX, below), a ``host`` that is no box name, a ``hosts`` that is no
+nonempty list of distinct box names or stands beside a ``host``, a box a CLI entry not yet launched
+may launch on with no ``capacity`` (the box a prepared one's pending row names, alone; else each box it
+may be placed on), an entry not yet prepared with no box at all (THE PLACEMENT AT LAUNCH,
+below), a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
 an ``acceptance`` that is no value of ``wave prep --acceptance`` (or ``measurement`` when the wave
 file names no reviewer for the task's worker kind),
 a ``reassignment_reason`` that is no nonblank single line of printable text, a ``stage`` that is no
@@ -488,15 +491,18 @@ So does a wave file with no ``vars.MAIN``, the branch a queued task is prepared 
 task that is not queued needs no row yet: it may be a native task the coordinator has still to
 launch. With no file the driver launches nothing.
 A DRAINED BOX (ludics#1753) is one whose ``capacity`` is 0: no queued task is prepared or launched on
-it, and the workers it already has run on. An entry naming it (no triage entry) whose ``after`` tasks
+it, and the workers it already has run on. An entry (no triage entry) every box of which is drained
+-- the ``host`` it names; for one that names none, the box its pending row was prepared on, else THE
+BOXES it may be placed on -- whose ``after`` tasks
 have all landed is refused with one non-final attention line, whatever the halt and THE GATE say, and
 the scan goes on past it before it reads the entry's prepared record: a record the entry disagrees
 with is told, and the task launched, as for any entry once the capacity is raised. The line is said
-once per entry and box while the box stays drained (in memory: a restarted driver says it again). An
+once per entry and boxes while they stay drained (in memory: a restarted driver says it again). An
 entry already launched (a row past ``pending``, or a last launch line that is final, ``cued`` or
-``launching``) needs no capacity for its host, so a finished task pins no key. BOUNDARY: only the ``host`` of a CLI entry is
-read against the capacities, not its ``legs`` or ``triage_boxes``, and only this driver's launches are
-held: a launch by hand, a resume or a leg on the box is not.
+``launching``) needs no capacity for its boxes, so a finished task pins no key. BOUNDARY: only the boxes
+a CLI entry may launch on are read against the capacities, not its ``legs`` or ``triage_boxes``
+(ludics#1838), and only this driver's launches are held: a launch by hand, a resume or a leg on the
+box is not.
 A NATIVE ENTRY is one whose worker is not a CLI worker: it names a profile whose ``transport`` is not
 ``cli``, or it names no profile and the wave file's own ``transport`` is not ``cli`` (a wave whose
 native workers are its default worker has no native profile to name). It takes ``task`` and
@@ -508,15 +514,16 @@ and the prepared record: no row or a ``pending`` one, every ``after`` row landed
 GATE open) it CUES it: one attention line, ``<task> is due: launch it``, then a ledger line
 ``cued`` (told first and recorded after, as ``attention`` does). A task with a ``cued`` line is
 never cued again, so a restarted driver does not repeat it; ``cued`` is no final status, so no
-reader takes it for a launch decision, and it holds no slot. A cue starts nothing, so it takes
-no tick's launch: the scan goes on past it. A native row past ``pending`` (the coordinator
+reader takes it for a launch decision, and it holds no slot. A cue starts nothing: the scan
+goes on past it. A native row past ``pending`` (the coordinator
 launched it, cue or no cue) is not cued; a CLI task ``after`` a native entry waits on its row.
-After the workers' turns, each tick takes the FIRST CLI task in file order that is due and starts
-it, one a tick (THE GATE and the halt are read once a tick, for the cues and the start alike):
+After the workers' turns, each tick starts every CLI task that is due, in file order (THE FILL,
+below; THE GATE and the halt are read once a tick, for the cues and the starts alike):
   due       no row yet, or a ``pending`` row (prepared, its launch refused so far); every ``after``
-            task's row ``merged`` or ``done``; fewer CLI rows of this wave holding a slot on its
-            host (``slots_held``: any kind, past ``pending`` and not done) than the host's
-            capacity; no final ``launch`` line in the ledger; launches not halted (``halted``,
+            task's row ``merged`` or ``done``; a box with a free place for it (THE PLACEMENT AT
+            LAUNCH, below: for an entry that names its ``host``, fewer CLI rows of this wave holding
+            a slot there than the host's capacity); no final ``launch`` line in the ledger; launches
+            not halted (``halted``,
             read once a tick: a halt is waited out, silently, and the scan goes on past an entry
             it holds, to A TRIAGE ENTRY's cue); THE GATE open
   started   with no row, ``refresh <agent host>`` (THE REFRESH), then ``wave prep <task> --base
@@ -527,6 +534,72 @@ it, one a tick (THE GATE and the halt are read once a tick, for the cues and the
             Stale re-prep carries the manifest's approval across a restart by recording it in the ledger before unprep.
             It checks the wave, issue or source, effective profile, host and reason against the pending row and queue.
             Unprep compares the approved board fields when removing the row. Prep rechecks its resolved configuration.
+THE FILL (ludics#1853). A tick's launch pass starts each due task in turn, where it used to start
+one: at one launch a tick wave-20261216-ocannl paid about 95 s a launch, each merge closed THE GATE
+for some six minutes, and its running workers fell from 18-20 to 12 while 15 tasks were due. Each
+start is still one task's own ``wave launch``, with its own ``launching`` hold, launch id, status
+file, retry and un-prepare. A place a start took counts for the rest of the pass: a launch answered,
+one that ended holding its slot (A SLOT HELD), and a stale task un-prepared, which keeps its place
+in the file's order for the tick that prepares it again. The pass ends:
+  - at a halt that did not answer, a closed gate or an unreachable anchor, as before;
+  - before any start past the first, at a halt: ``halted`` is read again there, since prep and
+    un-prepare refuse under one, and a refused prep is final. A halt raised inside one start is
+    that start's, as it was the one launch's;
+  - after a start that wrote no ledger line (a remote, an anchor or a prep that did not answer; a
+    wave file prep found changed), or whose last line is none of ``answered``, ``attention`` and
+    ``unprepared``: a ``retry`` above all, the launch's own gates refusing, which a base that
+    turned red does to every task after it;
+  - before a start, once the pass has run ``FILL`` (300) seconds since its first start began,
+    THE PROBE's reads included: the returned turns are answered first, and the next tick goes on.
+    At about a minute a start, a pass delays every answer by five minutes at most.
+BOUNDARY: the bound is read before a start and never inside one, so a pass runs past it by one
+slow start, its probes (30 s a box that does not answer, FLEET_REFRESH_TIMEOUT) and its launch. NOT ``wave launch``'s batch form (wavelaunch.py, THE BATCH), which reads one gate and
+one preflight a box for all its tasks: its refusals are the batch's (a held task lock, a rival PR
+or one box's preflight refuses every task), where each task's own retry, un-prepare and hold keep
+them apart here, and a batch prepared at one tip is stale whole when the tip moves before its gate
+read.
+THE PLACEMENT AT LAUNCH (ludics#1853). The box of a queued CLI task is chosen when the task is
+started, from the places free then. wave-20261216-ocannl copied each task's home box from the
+plan: by the time a task was due its box was full while another stood empty, and a batch launched
+by hand past the capacities put 8 workers on a box of 4.
+  THE BOXES   of an entry: its ``host``, one box; else its ``hosts``, in their order; else every
+              OPEN box of ``capacity``, in the file's order. A ``hosts`` box the wave file cannot
+              host a worker on refuses the queue. A box is open when the wave file can
+              host a worker there (its ``agent_host``, or a key of its ``hosts``) and the site
+              gives it a GPU token for every correctness slot (FLEET_BOX_GPU_TOKENS and
+              FLEET_BOX_CORRECTNESS_SLOTS, config.py). A box whose tokens bind runs one ordinary
+              CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it
+              would queue its batches there (that wave's rog-nv-linux: eight CPU-only tasks moved
+              by hand); it takes the entries that name it. A spec that does not read refuses the
+              queue. A box the entry's ``legs`` name is never one of a ``hosts`` or open list:
+              prep refuses a leg on the worker's own host.
+  FREE        is a count of workers: the box's ``capacity`` less the wave's CLI rows holding a
+              slot there (``slots_held``: any kind, past ``pending`` and not done) and A SLOT
+              HELD's launches, as the capacity was always counted. NOT read: the box's run-time
+              slots in use and its queued batches. Those move by the minute and are every wave's,
+              and a worker stays for hours; a capacity sized to the box's slots is how a box with
+              room for a worker has room for its tests.
+  THE CHOICE  the box of THE BOXES with the most free places, the first of them on a tie. With no
+              free place the task waits, silently, as it does for a full host.
+  PREPARED    a task with a prepared record launches on its record's box (A PREPARED task, below),
+              and is placed no second time: a pending row's box is asked for its ``capacity``
+              and for nothing THE BOXES ask (a box not open, a leg, a ``hosts`` list without it). An approved re-prep (the ledger's ``reassignment``)
+              goes back to the box its approval names, when that is one of THE BOXES: they are
+              that box alone then, for A DRAINED BOX's line too.
+  THE PROBE   a box chosen for an entry that names no ``host`` is asked before the prep, unless it
+              is the agent host: ``refresh <box>``, the freshness check a launch's preflight
+              begins with. Any exit but 0 (4: asleep or off the network; 1: a checkout the
+              preflight would refuse) SHUTS the box for ``RETRY`` seconds: no task is placed
+              there, the next choice is taken in the same tick, and the coordinator is told once
+              per box and answer (non-final). A launch on a sleeping box would end ``WAVE LAUNCH
+              UNKNOWN``, final and the coordinator's, and the emptiest box is the likeliest to
+              have gone to sleep. A launch whose own gates refuse (``LAUNCH REFUSED``, a preflight)
+              shuts its box the same way, untold beside the retry's own line.
+BOUNDARY: a ``host`` is the coordinator's choice, never probed or shut, and its launch's refusals
+are told as before. A task prepared on a box that then sleeps, refuses or is drained stays there,
+retried or told as A DRAINED BOX's, and is not moved: ``wave unprep`` places it again. A box that
+answers the probe and fails the preflight costs one retry. The shut list and its told lines are in
+memory: a restarted driver probes and tells again. The driver wakes no box for a launch.
 A PAIRED LAUNCH starts its peer planner on the launched sha once the launch answers (PAIRED
 PLANNING, above): both plans read one tree. It is paired by the entry's ``mode`` when this tick
 prepared it, and by the pending row's ``planning`` when it was prepared before (the brief launched
@@ -579,8 +652,9 @@ for each refusal it
 has not been told (kept in memory: a restarted driver tells it again), and the gate is read again
 after ``RETRY`` seconds.
 A PREPARED task (a ``pending`` row) is launched where and at what its prep recorded, the manifest's
-launch record (wavelaunch.py), never the queue's entry: an entry that names another host than the
-record's is attention, final, and leaves the task to the coordinator. A STALE PREPARED TASK, one
+launch record (wavelaunch.py), never the queue's entry: an entry whose ``host`` or ``hosts`` do not
+name the record's box, or one naming none whose record names a box with no ``capacity`` (not its
+row's, which refuses the queue), is attention, final, and leaves the task to the coordinator. A STALE PREPARED TASK, one
 whose record's base is no longer the branch's tip (prepared, its launch refused or not yet made,
 and the branch moved), is un-prepared with ``wave unprep`` (waveunprep.py, under its own refusals:
 a launch on record, a ledger line holding a slot, a reservation of its standing ids, a row that
@@ -630,7 +704,8 @@ non-final ``lease-lost`` line without ``holds`` (releasing the slot hold so the 
 on that host) before stopping; a post-start loss (``started``), a post-reservation loss
 (``reserved``), or a missing/malformed/mismatched status keeps the ``launching`` hold as before. An anchor, a remote or GitHub that does not answer is the next tick's.
 
-WHAT IT DOES NOT DO. It scopes nothing and orders nothing (the queue is the coordinator's), reads
+WHAT IT DOES NOT DO. It scopes nothing and orders nothing (the queue is the coordinator's; it places
+a task only among the boxes its entry leaves it), reads
 no hand-back's proposals (the editorial pass is the
 coordinator's, at close-out, over ``handbacks/``), and decides nothing a marker does not state.
 The driver requests ``--lease-status`` for unstick, execution conclude, board close, gate and
@@ -660,7 +735,7 @@ from ludics.fleetworker import execution
 from ludics.fleetworker.assign import (ACTION_REQUIRED_LINE, CLOSE as REQUEST_CLOSE, OPEN as REQUEST_OPEN, WAKE_NEEDS_A_PERSON,
                                        roster_split, wake_argv, wake_plan)
 from ludics.fleetworker.boardstore import LAUNCH_ID
-from ludics.fleetworker.config import Config
+from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, box_key, displaced_workers, endpoint_boxes, holder_facts, one_line
@@ -709,6 +784,7 @@ def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str
 POLL = 30
 ATTACH_WAIT = 60.0  # attach answers at once for an exited worker; one that started running since is left for the next tick
 RETRY, TRIES = 300, 6
+FILL = 300.0  # THE FILL: a tick's launch pass starts no further task once it has run this long
 FINAL = ("answered", "attention")
 WAKING = "waking"  # THE WAKE's ledger status: not final
 OPEN_REVIEW = ("reviewing", "review-interrupted")
@@ -782,9 +858,9 @@ LANDED = ("merged", "done")  # the row states of an ``after`` task that let its 
 # A launch its own gates refused before anything started, which may clear (THE QUEUE): the launch
 # verb's refusal as stdout's last line, or the base gate's, which it writes to stderr.
 PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
-QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile", "host")
-QUEUED_OPTIONAL = ("legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage", "triage",
-                   "triage_boxes")
+QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile")
+QUEUED_OPTIONAL = ("host", "hosts", "legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage",
+                   "triage", "triage_boxes")
 NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "triage_boxes")  # beside ``task`` (A NATIVE ENTRY, the header)
 # ``halted``'s line for a standing halt with an id (A TRIAGE ENTRY, the header): the marker's first line is
 # ``<stamp> id=<generation> <reason>``, read as the anchor's own sed reads it; any other line names no generation.
@@ -797,7 +873,7 @@ BEGUN = (*FINAL, CUED, "launching")  # a launch line of a task that is past "not
 class Queued:
     task: str
     profile: str
-    host: str
+    host: str  # the one box the entry names; "" when it names none (THE PLACEMENT AT LAUNCH, the header)
     legs: tuple[str, ...]
     mode: str
     after: tuple[str, ...]
@@ -810,6 +886,7 @@ class Queued:
     stage: str = ""  # wave prep's --stage (waveprep.py's THE STAGE); "" when absent
     triage: str = ""  # A TRIAGE ENTRY (the header): the triage reason; "" for every other entry
     triage_boxes: tuple[str, ...] = ()  # ...and the boxes its triage names
+    hosts: tuple[str, ...] = ()  # the boxes the entry may be placed on; () with ``host``, or for any open box
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -861,12 +938,12 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                         " nothing for it, so prep's flags are yours when you launch it")
         elif set(item) - set(QUEUED_REQUIRED) - set(QUEUED_OPTIONAL) or any(key not in item for key in QUEUED_REQUIRED):
             return f"{what} takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}"
-        lists = {key: item.get(key, []) for key in ("legs", "after", "triage_boxes")}
+        lists = {key: item.get(key, []) for key in ("legs", "after", "triage_boxes", "hosts")}
         texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "acceptance",
                                                     "reassignment_reason", "stage", "triage")}
         if not all(isinstance(v, str) for v in texts.values()) or not all(
                 isinstance(v, list) and all(isinstance(x, str) and x for x in cast(list[Any], v)) for v in lists.values()):
-            return f"{what}: its values are text, and legs, after and triage_boxes lists of text"
+            return f"{what}: its values are text, and legs, after, triage_boxes and hosts lists of text"
         if not TASK.fullmatch(texts["task"]) or any(q.task == texts["task"] for q in tasks):
             return f"{what} is no task id ({TASK.pattern}), or is queued twice"
         chosen = wave.profiles.get(texts["profile"])
@@ -875,6 +952,12 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         elif chosen is None:
             return (f"{what}: profile {texts['profile']!r} is no profile of the wave file (a cli profile's task is launched,"
                     " a native one's cued)")
+        among = cast(list[str], lists["hosts"])
+        if "hosts" in item and ("host" in item or not among or len(set(among)) != len(among)
+                                or not all(WORD.fullmatch(box) for box in among)):
+            return f"{what}: hosts is a nonempty list of distinct box names, in place of host"
+        if "host" in item and not WORD.fullmatch(texts["host"]):
+            return f"{what}: host is a box name; leave it out for the driver to place the task"
         if texts["issue"] and texts["source"]:
             return f"{what} names both an issue and a source"
         if "tier" in item and texts["tier"] not in TIERS:
@@ -903,7 +986,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                     " order, so a task's queued prerequisites are above it")
         tasks.append(Queued(texts["task"], texts["profile"], texts["host"], tuple(cast(list[str], lists["legs"])), texts["mode"],
                             tuple(cast(list[str], lists["after"])), texts["issue"], texts["source"], native, texts["tier"],
-                            texts["reassignment_reason"], texts["acceptance"], texts["stage"], texts["triage"], tuple(boxes)))
+                            texts["reassignment_reason"], texts["acceptance"], texts["stage"], texts["triage"], tuple(boxes),
+                            tuple(among)))
     return capacity, tasks
 
 
@@ -1181,7 +1265,9 @@ class Driver:
         self.queue_missing: dict[str, tuple[str, ...]] = {}  # each task's missing prerequisites last told
         self.stage_told: dict[str, str] = {}  # each prepared task's stage difference last told (THE QUEUE, the header)
         self.triage_told: dict[str, str] = {}  # each triage entry's wait last told (A TRIAGE ENTRY, the header)
-        self.drain_told: dict[str, str] = {}  # each refused task's drained box last told (A DRAINED BOX, the header)
+        self.drain_told: dict[str, str] = {}  # each refused task's drained box(es) last told (A DRAINED BOX, the header)
+        self.shut: dict[str, float] = {}  # THE PLACEMENT AT LAUNCH: each box no task is placed on, and until when
+        self.shut_told: dict[str, str] = {}  # ...and why, as last told
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
         self.gate_refusal, self.gate_next = "", 0.0  # THE GATE's refusal last told, and when it is read again
@@ -2263,38 +2349,114 @@ class Driver:
 
     # --- the queue ----------------------------------------------------------------------------------
 
-    def unplaced(self, capacity: dict[str, int], waiting: list[Queued]) -> str:
-        """Why the queue is refused for a CLI task not yet launched (``waiting``) whose host has no capacity, or ""."""
+    def open_boxes(self, capacity: dict[str, int]) -> list[str]:
+        """THE PLACEMENT AT LAUNCH (the header): the boxes an entry that names none may go to, in the capacity's order."""
+        return [box for box in capacity if (box == self.wave.agent_host or box in self.wave.hosts)
+                and box_gpu_tokens(self.cfg, box) >= box_correctness_slots(self.cfg, box)]
+
+    @staticmethod
+    def boxes_of(queued: Queued, open_boxes: list[str]) -> list[str]:
+        """THE PLACEMENT AT LAUNCH (the header): the boxes the entry may be placed on, in its order."""
+        if queued.host:
+            return [queued.host]
+        return [box for box in (queued.hosts or open_boxes) if box not in queued.legs]
+
+    def launch_boxes(self, queued: Queued, open_boxes: list[str], row: dict[str, str] | None, last: dict[str, Any] | None) -> list[str]:
+        """Where a waiting entry may still launch: the host it names; else the box its pending row was prepared
+        on (a prepared task is placed no second time, so no placement rule is asked of that box); else the boxes
+        it may be placed on, which an approved re-prep (``last``: the ledger's ``reassignment``) narrows to the
+        box its approval names."""
+        prepared = (row or {}).get("agent_host", "")
+        if not queued.host and prepared:
+            return [prepared]
+        boxes = self.boxes_of(queued, open_boxes)
+        again: Any = last.get("reassignment") if last is not None and last.get("status") in ("unpreparing", "unprepared") else None
+        approved: Any = cast(dict[str, Any], again).get("host") if isinstance(again, dict) else None
+        return [approved] if approved in boxes else boxes
+
+    def unplaced(self, capacity: dict[str, int], waiting: list[Queued], open_boxes: list[str], rows: dict[str, dict[str, str]]) -> str:
+        """Why the queue is refused for a CLI task not yet launched (``waiting``) with a box that has no capacity,
+        or no box at all, or "". A task prepared already is read by the box it was prepared on, alone."""
         for queued in waiting:
-            if queued.host not in capacity:
-                return f"{self.path('queue.json')}: task {json.dumps(queued.task)}: host {queued.host!r} has no capacity"
+            what = f"{self.path('queue.json')}: task {json.dumps(queued.task)}"
+            prepared = self.launch_boxes(queued, open_boxes, rows.get(queued.task), None)
+            if not queued.host and rows.get(queued.task, {}).get("agent_host"):
+                if prepared[0] not in capacity:
+                    return f"{what} is prepared on {prepared[0]!r}, which has no capacity"
+                continue
+            boxes = self.boxes_of(queued, open_boxes)
+            for box in boxes:
+                if box not in capacity:
+                    return f"{what}: host {box!r} has no capacity"
+                if queued.hosts and box != self.wave.agent_host and box not in self.wave.hosts:
+                    return (f"{what}: hosts names {box!r}, which is neither the wave file's agent host nor one of its hosts"
+                            f" (it has: {', '.join(self.wave.hosts) or 'none'}), so no worker can be placed there")
+            if not boxes:
+                return (f"{what}: its hosts are all legs of it" if queued.hosts else
+                        f"{what} names no host, and no box with a capacity is open to it: one the wave file hosts, with a GPU"
+                        " token for every slot, that is no leg of the task (name its host, or hosts)")
         return ""
 
-    def tell_drained(self, capacity: dict[str, int], waiting: list[Queued], rows: dict[str, dict[str, str]]) -> None:
+    def tell_drained(self, capacity: dict[str, int], waiting: list[Queued], rows: dict[str, dict[str, str]],
+                     open_boxes: list[str]) -> None:
         """A DRAINED BOX (the header): each due entry it refuses, told once. A pass of its own, since the
         launch scan ends at the first task the halt or THE GATE turns away."""
-        held = [q for q in waiting if not q.triage and capacity[q.host] == 0]
-        self.drain_told = {q.task: q.host for q in held if self.drain_told.get(q.task) == q.host}
-        for queued in held:
-            if queued.task in self.drain_told or any(
+        held = {q.task: ",".join(boxes) for q in waiting if not q.triage
+                for boxes in [self.launch_boxes(q, open_boxes, rows.get(q.task), self.last(Worker(q.task, "", q.host, {}), LAUNCH))]
+                if all(capacity[box] == 0 for box in boxes)}
+        self.drain_told = {task: boxes for task, boxes in held.items() if self.drain_told.get(task) == boxes}
+        for queued in waiting:
+            if queued.task not in held or queued.task in self.drain_told or any(
                     state_word(rows.get(dep, {}).get("state", "")) not in LANDED for dep in queued.after):
                 continue
-            self.tell(Worker(queued.task, "", queued.host, {}), LAUNCH,
-                      f"the queued task is due, and its host {queued.host} is drained (capacity 0 in queue.json), so it is not launched"
-                      " there; it waits until the capacity is raised or its entry names another host")
-            self.drain_told[queued.task] = queued.host
+            where = (f"its host {queued.host} is drained (capacity 0 in queue.json), so it is not launched there; it waits until the"
+                     " capacity is raised or its entry names another host" if queued.host else
+                     f"every box it may launch on is drained (capacity 0 in queue.json: {held[queued.task]}), so it is not"
+                     " launched; it waits until a capacity is raised")
+            self.tell(Worker(queued.task, "", queued.host, {}), LAUNCH, f"the queued task is due, and {where}")
+            self.drain_told[queued.task] = held[queued.task]
+
+    def place(self, queued: Queued, boxes: list[str], capacity: dict[str, int], live: dict[str, int], probe: bool = False) -> str:
+        """THE PLACEMENT AT LAUNCH (the header): the box of ``boxes`` with the most free places, the first of them
+        on a tie, or "" when none has room. ``probe``: the choice is asked first (THE PROBE), and the next taken
+        when it does not answer or refuses."""
+        left = [box for box in boxes if queued.host or now() >= self.shut.get(box, 0)]
+        while left:
+            free, _, host = max((capacity[box] - live.get(box, 0), -i, box) for i, box in enumerate(left))
+            if free <= 0:
+                return ""
+            if not probe or queued.host or host == self.wave.agent_host:
+                return host
+            done = self.call("refresh", host)
+            if done.rc == 0:
+                self.shut_told.pop(host, None)
+                return host
+            why = (substitution(done.out).splitlines() or [f"refresh exit {done.rc}"])[-1][:300]
+            self.shut[host] = now() + RETRY
+            if self.shut_told.get(host) != why:
+                self.tell(Worker(queued.task, "", host, {}), LAUNCH,
+                          f"no task is placed on {host} (asked again every {RETRY} s): {why}; wake or repair the box, or drain it"
+                          " (capacity 0 in queue.json)")
+                self.shut_told[host] = why
+            left.remove(host)
+        return ""
 
     def launches(self, doc: dict[str, Any]) -> None:
-        """THE QUEUE (the header): the first due task started, at most one a tick."""
+        """THE QUEUE (the header): every due task started, each on a box with room (THE FILL)."""
         rows = dict(rows_of(doc))
         queue = read_queue(self.wave)
         if queue is None:
             return
         waiting: list[Queued] = []  # the CLI tasks not yet launched (A DRAINED BOX, the header)
+        open_boxes: list[str] = []  # THE PLACEMENT AT LAUNCH: where an entry that names no box may go
         if isinstance(queue, tuple):
             waiting = [q for q in queue[1] if not q.native
                        and not past_launch(self.last(Worker(q.task, "", q.host, {}), LAUNCH), rows.get(q.task), BEGUN)]
-            queue = self.unplaced(queue[0], waiting) or queue
+            try:
+                open_boxes = self.open_boxes(queue[0]) if any(not q.host and not q.hosts for q in waiting) else []
+                queue = self.unplaced(queue[0], waiting, open_boxes, rows) or queue
+            except SpecError as exc:
+                queue = f"{self.path('queue.json')}: a task that names no host cannot be placed: {exc}"
         if not self.wave.vars.get("MAIN"):
             queue = f"{self.wave.path} names no vars.MAIN, the branch a queued task is prepared at"
         if isinstance(queue, str):
@@ -2306,13 +2468,14 @@ class Driver:
         self.queue_refusal = ""
         capacity, tasks = queue
         queued_tasks = {task.task for task in tasks}
-        self.tell_drained(capacity, waiting, rows)
+        self.tell_drained(capacity, waiting, rows, open_boxes)
         live = slots_held(doc)
         # A SLOT HELD (the header): a launch that may have started a worker whose row does not say so yet.
         launch_ends: dict[str, dict[str, Any]] = {str(e.get("task")): e for e in self.ledger if e.get("turn") == LAUNCH}
         for task, entry in launch_ends.items():
             if entry.get("holds") and state_word(rows.get(task, {}).get("state", "pending")) == "pending":
                 live[str(entry["holds"])] = live.get(str(entry["holds"]), 0) + 1
+        began: float | None = None  # THE FILL: when this tick's first start began
         admitted: bool | None = None  # launches not halted and THE GATE open, read once a tick and only when wanted
         halt: tuple[int, str] | None = None  # ``halted``'s exit and a standing halt's generation (A TRIAGE ENTRY), once a tick
 
@@ -2373,7 +2536,7 @@ class Driver:
                 boxes = f", its triage boxes {','.join(queued.triage_boxes)}" if queued.triage_boxes else ""
                 self.attention(slot, LAUNCH, "launch", f"{queued.task} is due as the triage owner of halt {generation}: its triage reason"
                                                        f" {queued.triage!r}{boxes}")
-                continue  # a cue starts nothing, so it takes no tick's launch
+                continue  # a cue starts nothing: the scan goes on
             if queued.native:
                 # A NATIVE ENTRY (the header): cued once when due, and never prepared, launched or counted.
                 if missing and self.queue_missing.get(queued.task) == missing:
@@ -2392,12 +2555,15 @@ class Driver:
                 self.tell(slot, LAUNCH, f"{queued.task} is due: launch it ({merged}, launches not halted, the launch gate open):"
                                        f" wave prep{prep_flags}, then gate --wait right before the spawn")
                 self.note(slot, LAUNCH, "launch", CUED, f"{queued.task} is due ({merged}); the coordinator launches it")
-                continue  # a cue starts nothing, so it takes no tick's launch
-            if capacity[queued.host] == 0:
+                continue  # a cue starts nothing: the scan goes on
+            boxes = self.launch_boxes(queued, open_boxes, row, last)
+            if all(capacity[box] == 0 for box in boxes):
                 continue  # A DRAINED BOX (the header): ``tell_drained`` told it, and its prepared record is read once the capacity is raised
             record = self.prepared(queued.task) if row is not None else None
-            if record is not None and record.host != queued.host:
-                self.attention(slot, LAUNCH, "launch", f"the task is prepared on {record.host}, and the queue names {queued.host} for it:"
+            given = [queued.host] if queued.host else list(queued.hosts)
+            if record is not None and record.host not in (given or capacity):
+                names = f"the queue names {', '.join(given)} for it" if given else "queue.json gives that box no capacity"
+                self.attention(slot, LAUNCH, "launch", f"the task is prepared on {record.host}, and {names}:"
                                                        " a prepared task launches where it was prepared; launch it by hand")
                 continue
             # Check saved prep manifest even when the board row is already absent (a rowless fenced unprep).
@@ -2423,7 +2589,10 @@ class Driver:
                         self.stage_told[queued.task] = why
                     continue
                 self.stage_told.pop(queued.task, None)
-            if live.get(queued.host, 0) >= capacity[queued.host]:
+            # A prepared task launches where its record says; any other is placed (THE PLACEMENT AT LAUNCH, the header).
+            host = ((record.host if live.get(record.host, 0) < capacity.get(record.host, 0) else "") if record is not None
+                    else self.place(queued, boxes, capacity, live))
+            if not host:
                 continue
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):
                 continue
@@ -2433,12 +2602,28 @@ class Driver:
                 continue  # THE DRIVER'S CONFIG (the header): nothing is prepared, and the next task may start
             if halt_read()[0] == 1:
                 continue  # A TRIAGE ENTRY (the header): a halt holds this entry, not the scan
-            if admits(slot):
-                if missing:
-                    self.tell_missing(slot, queued, missing)
-                    continue  # a missing prerequisite must not hold up another due task
-                self.start(queued, slot, row, record, last)
-            return  # one launch a tick, and a closed gate or an unreachable anchor (or halt) is the next tick's
+            if not admits(slot):
+                return  # a closed gate or an unreachable anchor (or halt) is the next tick's, for every task
+            if missing:
+                self.tell_missing(slot, queued, missing)
+                continue  # a missing prerequisite must not hold up another due task
+            if began is not None:
+                if now() - began >= FILL:
+                    return  # THE FILL (the header): the returned turns are answered before the next start
+                halt = None
+                if halt_read()[0] != 0:
+                    return  # ...and a halt raised since the pass began ends it: a prep under one is refused, final
+            began = now() if began is None else began
+            if record is None and not (host := self.place(queued, boxes, capacity, live, probe=True)):
+                continue  # THE PROBE (the header): no box that answers has room for it
+            lines = len(self.ledger)
+            self.start(queued, slot, row, record, last, host)
+            end = self.ledger[-1] if len(self.ledger) > lines else {}
+            if end.get("status") in ("answered", "unprepared") or end.get("holds"):
+                # THE FILL (the header): launched, A SLOT HELD, or un-prepared and due again: the place is taken for the pass.
+                live[host] = live.get(host, 0) + 1
+            if end.get("status") not in ("answered", "attention", "unprepared"):
+                return  # a refusal that may clear, or a read that did not answer: the next tick's, for every task
 
     def drifted(self, slot: Worker, queued: Queued) -> bool:
         """THE DRIVER'S CONFIG (the header): the wave file differs from this driver's copy, told once per difference."""
@@ -2489,7 +2674,7 @@ class Driver:
             return {}
         return cast(dict[str, Any], data) if isinstance(data, dict) else {}
 
-    def approved_reassignment(self, queued: Queued, saved: object) -> dict[str, str] | None:
+    def approved_reassignment(self, queued: Queued, saved: object, host: str) -> dict[str, str] | None:
         """The matching saved approval, or None when the queue's resolved inputs require attention."""
         if not isinstance(saved, dict):
             return None
@@ -2501,7 +2686,7 @@ class Driver:
             _, issue, source = resolve_subject(self.wave, queued.task, queued.issue, queued.source)
         except ValueError:
             return None
-        expected = reassignment_of(self.wave.wave, reason, issue, source, self.wave.profiles[queued.profile], queued.host)
+        expected = reassignment_of(self.wave.wave, reason, issue, source, self.wave.profiles[queued.profile], host)
         return expected if expected == approval else None
 
     def gate_open(self, slot: Worker) -> bool:
@@ -2552,7 +2737,9 @@ class Driver:
                 highest = max(highest, int(m.group(1)))
         return launch_attempt_id(self.wave.wave, task, max(seen, highest) + 1)
 
-    def start(self, queued: Queued, slot: Worker, row: dict[str, str] | None, record: Record | None, last: dict[str, Any] | None) -> None:
+    def start(self, queued: Queued, slot: Worker, row: dict[str, str] | None, record: Record | None, last: dict[str, Any] | None,
+              host: str) -> None:
+        """One due task on ``host``: its prepared record's box, else the one THE PLACEMENT AT LAUNCH chose."""
         main = self.wave.vars["MAIN"]
         checkout = self.wave.checkout
         fetched = execute(["git", "-C", checkout, "fetch", "-q", "origin", main])[0]
@@ -2568,12 +2755,12 @@ class Driver:
         approval: dict[str, str] | None = None
         if (stale and ("reassignment" in manifest or (row and row.get("reassignment_reason")))) or checkpoint is not None:
             if checkpoint is not None and not manifest and row is None:
-                approval = self.approved_reassignment(queued, checkpoint["reassignment"])
+                approval = self.approved_reassignment(queued, checkpoint["reassignment"], host)
             elif manifest.get("task") == queued.task and manifest.get("wave") == self.wave.wave:
                 saved = manifest.get("reassignment")
                 if "reassignment" not in manifest and record is not None and queued.reassignment_reason:
                     saved = legacy_reassignment(self.wave, record, queued.reassignment_reason)
-                approval = self.approved_reassignment(queued, saved)
+                approval = self.approved_reassignment(queued, saved, host)
             if (approval is None
                     or (checkpoint is not None and checkpoint["reassignment"] != approval)
                     or (row is not None and any(row.get(key, "") != value for key, value in reassignment_row(approval).items()))):
@@ -2605,7 +2792,7 @@ class Driver:
             fresh = "" if refreshed.rc == 0 else (substitution(refreshed.out).splitlines() or [f"refresh exit {refreshed.rc}"])[-1]
             manual = ["--reassignment-reason", queued.reassignment_reason] if queued.reassignment_reason else []
             done = self.call("wave", "prep", self.wave.path, queued.task, "--base", sha.strip(), "--profile", queued.profile,
-                             *(["--host", queued.host] if queued.host != self.wave.agent_host else []),
+                             *(["--host", host] if host != self.wave.agent_host else []),
                              *(["--legs", ",".join(queued.legs)] if queued.legs else []),
                              *(["--mode", queued.mode] if queued.mode else []),
                              *(["--issue", queued.issue] if queued.issue else []),
@@ -2626,7 +2813,6 @@ class Driver:
                 said = (substitution(done.out).splitlines() or [f"wave prep exit {done.rc}"])[-1]
                 return self.attention(slot, LAUNCH, "launch", f"the queued task was not prepared: {said[:300]}; launch it by hand"
                                       + (f" (the refresh of {self.wave.agent_host}'s skills checkout before it: {fresh[:300]})" if fresh else ""))
-        host = record.host if record is not None else queued.host
         launch_id = self.next_launch_id(queued.task)
         with tempfile.TemporaryDirectory(prefix="ludics-drive-launch-") as status_dir:
             status_file = os.path.join(status_dir, "status.json")
@@ -2658,6 +2844,8 @@ class Driver:
             tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
             if tries == 1:
                 self.tell(slot, LAUNCH, f"the queued launch was refused and is tried again every {RETRY} s: {said[:300]}")
+            if said.startswith("LAUNCH REFUSED "):
+                self.shut[host] = now() + RETRY  # THE PROBE (the header): the launch's own gates refused on this box
             return self.note(slot, LAUNCH, "launch", "retry", said[:300], tries=tries, next=now() + RETRY, launch_id=launch_id)
         # A SLOT HELD (the header): only wave launch's own refusal is known to have started nothing.
         started_nothing = done.rc == 1 and said.startswith("WAVE LAUNCH REFUSED ")

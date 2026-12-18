@@ -114,8 +114,8 @@ exit <rc> (<outcome>)...``, or ``WAVE LAUNCH BATCH REFUSED <tasks>: nothing laun
 for a refusal in a-c. ``--status`` and ``--launch-id`` are one task's (the driver's) and a usage
 error with several. Exit: 4 when any task's outcome is ``uncertain``; else 6 when any lost the
 lease; else the first task's nonzero exit; else 0.
-The driver (wavedrive.py) still launches one task a call: it starts one task a tick, writes each
-launch's ``launching`` hold and ``--launch-id`` before the call, and retries or unprepares each
+The driver (wavedrive.py) still launches one task a call, several a tick (its THE FILL): it writes
+each launch's ``launching`` hold and ``--launch-id`` before the call, and retries or unprepares each
 task on its own refusal, which a batch's one refusal for all would merge.
 
 Exit: 0 launched; 1 refused; 2 usage; 3 launched, with a NOTE to reconcile; 4 unknown; 6 lease lost (under ``--lease-status``).

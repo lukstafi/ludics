@@ -1228,7 +1228,7 @@ class SlotCountTest(Case):
 
 
 # --- the fleet roster's prose lists (#853) ------------------------------------------------------
-# The planner's home-box sentence and issue-wave's fleet bullet, held to DEFAULT_BOXES in the
+# The planner's box-name sentence and issue-wave's fleet bullet, held to DEFAULT_BOXES in the
 # worker's config.py. The tree is the real files, copied, as the slot tree is: both READMEs for the
 # index lookup, link_targets() for the link check, and no fleet-worker.sh or fixture, so neither of
 # those agreements applies.
@@ -1260,7 +1260,7 @@ def roster_value(root: str, *, to: str) -> None:
 
 
 class RosterListsTest(Case):
-    AGREE = "the planner's home-box list and issue-wave's fleet list name DEFAULT_BOXES"
+    AGREE = "the planner's box-name list and issue-wave's fleet list name DEFAULT_BOXES"
 
     def setUp(self) -> None:
         super().setUp()
@@ -1278,7 +1278,7 @@ class RosterListsTest(Case):
             "a box added to DEFAULT_BOXES alone leaves both lists refused",
             1,
             result,
-            f"FAIL: {PLANNER}: the home-box sentence leaves out `{SPARE}`",
+            f"FAIL: {PLANNER}: the box-name sentence leaves out `{SPARE}`",
             f"FAIL: {FLEET}: the fleet bullet leaves out `{SPARE}`",
         )
         self.lacks("...and no agreement is claimed", self.AGREE, result)
@@ -1290,14 +1290,14 @@ class RosterListsTest(Case):
             "a box retired from DEFAULT_BOXES alone leaves both lists refused",
             1,
             run(CP, self.root),
-            f"FAIL: {PLANNER}: the home-box sentence names `{gone}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES",
+            f"FAIL: {PLANNER}: the box-name sentence names `{gone}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES",
             f"FAIL: {FLEET}: the fleet bullet names `{gone}`, which",
         )
 
     def test_a_list_moving_alone(self) -> None:
         R, last = self.root, self.boxes[-1]
         rewrite(R, PLANNER, pattern=rf"`{re.escape(last)}`", repl=f"`{last}`, `{SPARE}`")
-        self.expect("an extra box in the planner's list is refused", 1, f"{PLANNER}: the home-box sentence names `{SPARE}`")
+        self.expect("an extra box in the planner's list is refused", 1, f"{PLANNER}: the box-name sentence names `{SPARE}`")
         roster_tree(R)
         rewrite(R, FLEET, pattern=rf"`{re.escape(last)}`", repl=f"`{SPARE}`")
         result = self.expect("a box renamed in the fleet bullet is refused", 1, f"{FLEET}: the fleet bullet names `{SPARE}`")
@@ -1316,13 +1316,13 @@ class RosterListsTest(Case):
         self.expect("a span past the sentence's end is not in the list", 0, self.AGREE)
         # The anchor's words may wrap where the prose wraps.
         roster_tree(R)
-        rewrite(R, PLANNER, pattern=r"every item: exactly", repl="every\n    item: exactly")
+        rewrite(R, PLANNER, pattern=r"box name is exactly", repl="box name\n    is exactly")
         self.expect("a wrapped anchor is still the anchor", 0, self.AGREE)
 
     def test_the_anchors(self) -> None:
         R = self.root
         rewrite(R, PLANNER, pattern=r"exactly one of", repl="one of")
-        self.expect("an anchor edited away is refused", 1, f"{PLANNER}: has no 'home-box field on every item: exactly one of'")
+        self.expect("an anchor edited away is refused", 1, f"{PLANNER}: has no 'box name is exactly one of'")
         roster_tree(R)
         append(f"{R}/{FLEET}", "\n- **The fleet**: `x`.\n")
         self.expect("a repeated anchor is refused", 1, f"{FLEET}: has 2 of '- **The fleet**:'")

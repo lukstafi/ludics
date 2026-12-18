@@ -14,13 +14,13 @@
 
 974 after-merge/SKILL.md
 
-13380 issue-wave/SKILL.md
+13369 issue-wave/SKILL.md
 
 14463 ship-pr/SKILL.md
 
 730 wait-and-proceed/SKILL.md
 
-3001 routines/daily-issue-planning/SKILL.md
+2939 routines/daily-issue-planning/SKILL.md
 
 2321 routines/ocannl-ci-red-triage/SKILL.md
 
@@ -28,7 +28,7 @@
 
 1132 issue-wave/references/ab-judging.md
 
-1111 issue-wave/references/ab-testing.md
+1110 issue-wave/references/ab-testing.md
 
 1627 issue-wave/references/app-claude.md
 
@@ -38,7 +38,7 @@
 
 419 issue-wave/references/cli-codex.md
 
-5236 issue-wave/references/coordinator-kit.md
+5233 issue-wave/references/coordinator-kit.md
 
 10784 issue-wave/references/executions.md
 
@@ -52,7 +52,7 @@
 
 974 issue-wave/references/native-codex.md
 
-2288 issue-wave/references/native-workers.md
+2282 issue-wave/references/native-workers.md
 
 2071 issue-wave/references/paired-planning.md
 
