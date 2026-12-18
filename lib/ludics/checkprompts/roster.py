@@ -12,7 +12,7 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
   column zero, a plain double-quoted literal (no quote or backslash inside), its blank-separated
   words the boxes. No such line, two of them, or an empty value is a refusal, not a pass.
 - the two anchors in ``ROSTER_LISTS``, each of which must occur exactly once in its file: the
-  planner's ``home-box field on every item: exactly one of`` (its words may wrap across lines), and
+  planner's ``box name is exactly one of`` (its words may wrap across lines), and
   issue-wave's bullet opening ``- **The fleet**:`` at column zero. A file that is missing, or an
   anchor that is absent or repeated, is a refusal.
 - after each anchor, the rest of its SENTENCE: up to the first ``.`` outside parentheses and code
@@ -60,9 +60,9 @@ class RosterList:
 ROSTER_LISTS = (
     RosterList(
         "routines/daily-issue-planning/SKILL.md",
-        "the home-box sentence",
-        re.compile(_W.join(("home-box", "field", "on", "every", "item:", "exactly", "one", "of"))),
-        "home-box field on every item: exactly one of",
+        "the box-name sentence",
+        re.compile(_W.join(("box", "name", "is", "exactly", "one", "of"))),
+        "box name is exactly one of",
     ),
     RosterList(
         "issue-wave/SKILL.md",
@@ -257,7 +257,7 @@ def check_roster(report: Report, tree: Tree) -> None:
             report.ko(lst.file, f"{lst.label} leaves out `{box}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES lists")
             bad = True
     if not bad:
-        report.ok(f"the planner's home-box list and issue-wave's fleet list name DEFAULT_BOXES: {shown}")
+        report.ok(f"the planner's box-name list and issue-wave's fleet list name DEFAULT_BOXES: {shown}")
     check_code_copies(report, tree)
 
 

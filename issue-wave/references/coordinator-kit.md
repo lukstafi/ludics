@@ -468,35 +468,35 @@ driver hands you as an attention line.
    list the tasks in `queue.json`, in the order you want them started:
 
    ```json
-   {"capacity": {"mac-studio": 4, "rog-nv-linux": 2},
-    "tasks": [{"task": "t2130", "profile": "sol", "host": "mac-studio", "tier": "D1"},
-              {"task": "t2136", "profile": "sol", "host": "mac-studio", "after": ["t2130"]},
+   {"capacity": {"mac-studio": 4, "macbook-pro": 4, "rog-nv-linux": 2},
+    "tasks": [{"task": "t2130", "profile": "sol", "tier": "D1"},
+              {"task": "t2136", "profile": "sol", "after": ["t2130"]},
               {"task": "t2151", "profile": "sol", "host": "rog-nv-linux", "legs": ["minix-amd-linux"]},
               {"task": "t2140", "after": ["t2136"]}]}
    ```
 
-   Each tick it starts the first task that is due: its `after` tasks merged, its host under its
-   capacity, launches not halted, and the launch gate open. It reads the gate before it prepares
-   anything, using `gate --no-wait`, which holds no base observer; no verdict leaves the task for a
-   later tick. Your waiting native gate or integration-loop `base --wait` can keep the branch's one
-   observer: CLI launch also takes a fresh snapshot and refuses pending or unknown without claiming it.
-   Launch confirms the fetched SHA again; no saved verdict admits it. Under a red base the queued
-   tasks wait unprepared (you are told once). It then prepares the task at the main branch's tip as fetched then, so
-   a dependent starts from the base its prerequisite merged into, and launches it. A prep that
-   refuses (a rival PR, say) is an attention line and that task is yours; a launch its own gates
+   Each tick it starts every due task: its `after` tasks merged, a box with a free place, launches
+   not halted, the launch gate open. A task names a box (`host`, or `hosts` for several) only
+   where it needs one; any other goes to the box with the most free places, its `capacity` less
+   the wave's CLI workers there, so size a capacity to the workers the box's slots carry. A box
+   whose GPU tokens bind its slots (rog-nv-linux) takes only tasks that name it, and one that does
+   not answer is passed over and told. It reads the gate before preparing anything, with `gate
+   --no-wait`, which holds no base observer; no verdict leaves the tasks for a later tick. Under a
+   red base they wait unprepared (told once). Each is prepared at the main branch's tip as fetched then, so
+   a dependent starts from its prerequisite's merge. A prep that
+   refuses (a rival PR) is an attention line and that task is yours; a launch its own gates
    refuse (a preflight) is told once and tried again every five minutes. A task you prepared
-   yourself on another host than its queue entry's is an attention line and yours. A launch
+   yourself on another host than its queue entry allows is an attention line and yours. A launch
    that ended in doubt (a NOTE, an unknown outcome, a driver stopped inside it) is an attention
    line too, and keeps its host's slot until you set its row `launched` or close it. An entry's
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
    every entry one. An optional `"acceptance": "measurement"` marks a measurement-accepted task
-   (passed as `--acceptance measurement`, persisted in the prep manifest and board row, requiring a
-   configured reviewer for the worker kind; any disagreement between `queue.json` and a pending
-   prep manifest raises attention before launch or re-prep, and hand-back flags any merge lacking
-   head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`
+   (passed as `--acceptance measurement`: it needs a configured reviewer for the worker kind, a
+   pending prep that disagrees with the entry is an attention line, and hand-back flags a merge
+   lacking head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`
    is cued once as its triage owner, for you to prepare and launch (wavedrive.py's A TRIAGE ENTRY). You may add tasks to the file while the driver runs.
-   A `capacity` of 0 drains a box: its workers run on, and a queued task due there is refused with
-   one attention line and waits until you raise it. A launched task's host needs no `capacity`. The driver keeps the
+   A `capacity` of 0 drains a box: its workers run on, and a queued task due only there waits,
+   told once, until you raise it. A launched task's host needs no `capacity`. The driver keeps the
    `wave.json` it started with. When the file's `wave`, `repository`, `issue_repository`, `checkout`,
    `agent_host` or `vars.MAIN`, or the profile a queued task names, no longer matches that copy, it prepares nothing
    for the task and writes one attention line naming each key with both values (one per edit, not one a task). Revert the edit, or

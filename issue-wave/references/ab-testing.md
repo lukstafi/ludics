@@ -60,7 +60,7 @@ The 2026-11-13 split rested on qualitative observations. A retrospective of past
 separate the model from its wave, project, box and era. Assigning both arms within the same waves
 removes the wave, project and era. Arms of two providers still differ in the CLI that runs the
 model (codex against agy), so read a result as a comparison of the two worker profiles, not of the
-models alone. The issue number picks the arm and the placement table the box, so the arms' boxes
+models alone. The issue number picks the arm and the placement the box, so the arms' boxes
 can differ: read `agent_host` first, and compare within a box or report the imbalance. Read it
 within a tier group (D1 with D1/D2, D2, D2/D3 with D3) once each arm has ten merged tasks in the
 group: a smaller count is a description. When a reading is in, the maintainer sets the default for
