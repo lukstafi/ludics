@@ -132,8 +132,9 @@ script; they are what the coordinator tells its workers.
   it iterates on, a memory model, AVX-512, an OS, a measurement's box, a checkout only that box
   holds), with the boxes that meet it: copy them to the task's `host`, or `hosts` for several, and
   its legs to `legs`, never re-deriving a need from the issue body. A task with no `needs` names no
-  box (an older plan's home-box field on such an item included), and the driver places it at
-  launch on a box with room (*Launch*). Checks on additional boxes each receive their own
+  box, and the driver places it at launch on a box with room (*Launch*). From an older plan,
+  which gives every item a home box, keep a box only where the plan states a hardware reason
+  for it. Checks on additional boxes each receive their own
   reservation. `fleet-worker.sh load` (flotilla, `http://mac-studio:7799/api/fleet`) gives
   reachability and current load per box; `fleet-worker.sh ls` lists CLI workers; the board
   lists the rest.
@@ -267,7 +268,7 @@ sprint, settled five more rules (ludics#867):
   below; a request that names a need is [placed among them](references/coordinator-kit.md#owed-runs-placed-by-need).
 - **One box for the integration loop alone.** Where the project's integration loop is a local run
   ([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)),
-  the sprint reserves that loop's box for it: it gets no `capacity`, no worker's leg or long run
+  the sprint reserves that loop's box for it: its `capacity` is 0, no worker's leg or long run
   is assigned there, and the wave summary names it. Since
   ahrefs/ocannl#1816 one integration tip-run per merge is the base gate's critical path (*Base
   gate*), and at wave-20261102's first merge every quiet Linux box held workers' full-suite runs,

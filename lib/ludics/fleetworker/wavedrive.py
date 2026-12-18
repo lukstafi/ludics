@@ -541,15 +541,18 @@ file, retry and un-prepare. A place a start took counts for the rest of the pass
 one that ended holding its slot (A SLOT HELD), and a stale task un-prepared, which keeps its place
 in the file's order for the tick that prepares it again. The pass ends:
   - at a halt that did not answer, a closed gate or an unreachable anchor, as before;
+  - before any start past the first, at a halt: ``halted`` is read again there, since prep and
+    un-prepare refuse under one, and a refused prep is final. A halt raised inside one start is
+    that start's, as it was the one launch's;
   - after a start that wrote no ledger line (a remote, an anchor or a prep that did not answer; a
     wave file prep found changed), or whose last line is none of ``answered``, ``attention`` and
     ``unprepared``: a ``retry`` above all, the launch's own gates refusing, which a base that
     turned red does to every task after it;
-  - before a start, once the pass has run ``FILL`` (300) seconds since its first start began: the
-    returned turns are answered first, and the next tick goes on. At about a minute a start, a
-    pass delays every answer by five minutes at most.
+  - before a start, once the pass has run ``FILL`` (300) seconds since its first start began,
+    THE PROBE's reads included: the returned turns are answered first, and the next tick goes on.
+    At about a minute a start, a pass delays every answer by five minutes at most.
 BOUNDARY: the bound is read before a start and never inside one, so a pass runs past it by one
-slow start. NOT ``wave launch``'s batch form (wavelaunch.py, THE BATCH), which reads one gate and
+slow start, its probes (30 s a box that does not answer, FLEET_REFRESH_TIMEOUT) and its launch. NOT ``wave launch``'s batch form (wavelaunch.py, THE BATCH), which reads one gate and
 one preflight a box for all its tasks: its refusals are the batch's (a held task lock, a rival PR
 or one box's preflight refuses every task), where each task's own retry, un-prepare and hold keep
 them apart here, and a batch prepared at one tip is stale whole when the tip moves before its gate
@@ -559,7 +562,8 @@ started, from the places free then. wave-20261216-ocannl copied each task's home
 plan: by the time a task was due its box was full while another stood empty, and a batch launched
 by hand past the capacities put 8 workers on a box of 4.
   THE BOXES   of an entry: its ``host``, one box; else its ``hosts``, in their order; else every
-              OPEN box of ``capacity``, in the file's order. A box is open when the wave file can
+              OPEN box of ``capacity``, in the file's order. A ``hosts`` box the wave file cannot
+              host a worker on refuses the queue. A box is open when the wave file can
               host a worker there (its ``agent_host``, or a key of its ``hosts``) and the site
               gives it a GPU token for every correctness slot (FLEET_BOX_GPU_TOKENS and
               FLEET_BOX_CORRECTNESS_SLOTS, config.py). A box whose tokens bind runs one ordinary
@@ -578,7 +582,8 @@ by hand past the capacities put 8 workers on a box of 4.
               free place the task waits, silently, as it does for a full host.
   PREPARED    a task with a prepared record launches on its record's box (A PREPARED task, below),
               and is placed no second time. An approved re-prep (the ledger's ``reassignment``)
-              goes back to the box its approval names, when that is one of THE BOXES.
+              goes back to the box its approval names, when that is one of THE BOXES: they are
+              that box alone then, for A DRAINED BOX's line too.
   THE PROBE   a box chosen for an entry that names no ``host`` is asked before the prep, unless it
               is the agent host: ``refresh <box>``, the freshness check a launch's preflight
               begins with. Any exit but 0 (4: asleep or off the network; 1: a checkout the
@@ -2354,11 +2359,18 @@ class Driver:
             return [queued.host]
         return [box for box in (queued.hosts or open_boxes) if box not in queued.legs]
 
-    def launch_boxes(self, queued: Queued, capacity: dict[str, int], open_boxes: list[str], row: dict[str, str] | None) -> list[str]:
+    def launch_boxes(self, queued: Queued, capacity: dict[str, int], open_boxes: list[str], row: dict[str, str] | None,
+                     last: dict[str, Any] | None) -> list[str]:
         """Where a waiting entry may still launch: the host it names; else the box its pending row was prepared
-        on, when the queue gives that one a capacity; else the boxes it may be placed on."""
+        on, when the queue gives that one a capacity; else the boxes it may be placed on, which an approved
+        re-prep (``last``: the ledger's ``reassignment``) narrows to the box its approval names."""
         prepared = (row or {}).get("agent_host", "")
-        return [prepared] if not queued.host and prepared in capacity else self.boxes_of(queued, open_boxes)
+        if not queued.host and prepared in capacity:
+            return [prepared]
+        boxes = self.boxes_of(queued, open_boxes)
+        again: Any = last.get("reassignment") if last is not None and last.get("status") in ("unpreparing", "unprepared") else None
+        approved: Any = cast(dict[str, Any], again).get("host") if isinstance(again, dict) else None
+        return [approved] if approved in boxes else boxes
 
     def unplaced(self, capacity: dict[str, int], waiting: list[Queued], open_boxes: list[str]) -> str:
         """Why the queue is refused for a CLI task not yet launched (``waiting``) with a box that has no capacity,
@@ -2369,6 +2381,9 @@ class Driver:
             for box in boxes:
                 if box not in capacity:
                     return f"{what}: host {box!r} has no capacity"
+                if queued.hosts and box != self.wave.agent_host and box not in self.wave.hosts:
+                    return (f"{what}: hosts names {box!r}, which is neither the wave file's agent host nor one of its hosts"
+                            f" (it has: {', '.join(self.wave.hosts) or 'none'}), so no worker can be placed there")
             if not boxes:
                 return (f"{what}: its hosts are all legs of it" if queued.hosts else
                         f"{what} names no host, and no box with a capacity is open to it: one the wave file hosts, with a GPU"
@@ -2380,7 +2395,8 @@ class Driver:
         """A DRAINED BOX (the header): each due entry it refuses, told once. A pass of its own, since the
         launch scan ends at the first task the halt or THE GATE turns away."""
         held = {q.task: ",".join(boxes) for q in waiting if not q.triage
-                for boxes in [self.launch_boxes(q, capacity, open_boxes, rows.get(q.task))] if all(capacity[box] == 0 for box in boxes)}
+                for boxes in [self.launch_boxes(q, capacity, open_boxes, rows.get(q.task), self.last(Worker(q.task, "", q.host, {}), LAUNCH))]
+                if all(capacity[box] == 0 for box in boxes)}
         self.drain_told = {task: boxes for task, boxes in held.items() if self.drain_told.get(task) == boxes}
         for queued in waiting:
             if queued.task not in held or queued.task in self.drain_told or any(
@@ -2393,14 +2409,10 @@ class Driver:
             self.tell(Worker(queued.task, "", queued.host, {}), LAUNCH, f"the queued task is due, and {where}")
             self.drain_told[queued.task] = held[queued.task]
 
-    def place(self, queued: Queued, boxes: list[str], capacity: dict[str, int], live: dict[str, int], last: dict[str, Any] | None,
-              probe: bool = False) -> str:
+    def place(self, queued: Queued, boxes: list[str], capacity: dict[str, int], live: dict[str, int], probe: bool = False) -> str:
         """THE PLACEMENT AT LAUNCH (the header): the box of ``boxes`` with the most free places, the first of them
         on a tie, or "" when none has room. ``probe``: the choice is asked first (THE PROBE), and the next taken
         when it does not answer or refuses."""
-        again: Any = last.get("reassignment") if last is not None and last.get("status") in ("unpreparing", "unprepared") else None
-        if isinstance(again, dict) and cast(dict[str, Any], again).get("host") in boxes:
-            boxes = [cast(dict[str, str], again)["host"]]  # an approved re-prep is for the box its approval names
         left = [box for box in boxes if queued.host or now() >= self.shut.get(box, 0)]
         while left:
             free, _, host = max((capacity[box] - live.get(box, 0), -i, box) for i, box in enumerate(left))
@@ -2537,7 +2549,7 @@ class Driver:
                                        f" wave prep{prep_flags}, then gate --wait right before the spawn")
                 self.note(slot, LAUNCH, "launch", CUED, f"{queued.task} is due ({merged}); the coordinator launches it")
                 continue  # a cue starts nothing: the scan goes on
-            boxes = self.launch_boxes(queued, capacity, open_boxes, row)
+            boxes = self.launch_boxes(queued, capacity, open_boxes, row, last)
             if all(capacity[box] == 0 for box in boxes):
                 continue  # A DRAINED BOX (the header): ``tell_drained`` told it, and its prepared record is read once the capacity is raised
             record = self.prepared(queued.task) if row is not None else None
@@ -2572,7 +2584,7 @@ class Driver:
                 self.stage_told.pop(queued.task, None)
             # A prepared task launches where its record says; any other is placed (THE PLACEMENT AT LAUNCH, the header).
             host = ((record.host if live.get(record.host, 0) < capacity.get(record.host, 0) else "") if record is not None
-                    else self.place(queued, boxes, capacity, live, last))
+                    else self.place(queued, boxes, capacity, live))
             if not host:
                 continue
             if last is not None and last.get("status") == "retry" and now() < float(last.get("next", 0)):
@@ -2588,11 +2600,15 @@ class Driver:
             if missing:
                 self.tell_missing(slot, queued, missing)
                 continue  # a missing prerequisite must not hold up another due task
-            if began is not None and now() - began >= FILL:
-                return  # THE FILL (the header): the returned turns are answered before the next start
-            if record is None and not (host := self.place(queued, boxes, capacity, live, last, probe=True)):
-                continue  # THE PROBE (the header): no box that answers has room for it
+            if began is not None:
+                if now() - began >= FILL:
+                    return  # THE FILL (the header): the returned turns are answered before the next start
+                halt = None
+                if halt_read()[0] != 0:
+                    return  # ...and a halt raised since the pass began ends it: a prep under one is refused, final
             began = now() if began is None else began
+            if record is None and not (host := self.place(queued, boxes, capacity, live, probe=True)):
+                continue  # THE PROBE (the header): no box that answers has room for it
             lines = len(self.ledger)
             self.start(queued, slot, row, record, last, host)
             end = self.ledger[-1] if len(self.ledger) > lines else {}

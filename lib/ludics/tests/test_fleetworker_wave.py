@@ -9576,6 +9576,59 @@ class Queue(DriveCase):
             self.once()
             self.assertEqual([c[3] for c in self.launched() if c[1] == "launch"], ["t52", "t53"], "the next tick goes on")
 
+    def test_a_halt_raised_inside_a_pass_ends_it_before_the_next_prep(self) -> None:
+        """Prep refuses under a halt, and a refused prep is final: the pass reads ``halted`` again before each further start."""
+        self.queue(*({"task": f"t5{n}", "profile": "sol", "host": "far"} for n in range(3)), capacity={"far": 9})
+        execute = self.execute
+
+        def halting(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+            done = execute(argv, timeout)
+            if argv[1:4] == ["--lease-status", "wave", "launch"]:
+                self.rc["halted"] = 1
+            return done
+
+        with self.world(), mock.patch.object(wavedrive, "execute", side_effect=halting):
+            self.once()
+            self.assertEqual([c[1:4:2] for c in self.launched()], [["prep", "t50"], ["launch", "t50"]], "no prep under the halt")
+            self.assertEqual((self.calls.count(["halted"]), self.attention()), (2, []), "read again, and nothing made final")
+        self.rc, self.rows = {}, [row("t50")]
+        self.state = "RUNNING"
+        with self.world():
+            self.once()
+            self.assertEqual([c[3] for c in self.launched() if c[1] == "launch"], ["t51", "t52"], "the halt over, the pass goes on")
+
+    def test_the_bound_counts_a_starts_probes(self) -> None:
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, capacity={"far": 9})
+        execute = self.execute
+
+        def slow(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+            if argv[-2:] == ["refresh", "far"]:
+                self.clock += wavedrive.FILL
+            return execute(argv, timeout)
+
+        with self.world(), mock.patch.object(wavedrive, "execute", side_effect=slow):
+            self.once()
+            self.assertEqual(self.placed(), ["far"], "t50's probe spent the bound: t51 is the next tick's")
+
+    def test_an_approved_re_prep_may_launch_on_its_approvals_box_alone(self) -> None:
+        """A DRAINED BOX's line reads the same boxes the placement does: the approval's box, drained, is told."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        self.queue({"task": "t50", "profile": "sol", "hosts": ["mac", "far"]}, capacity={"far": 0, "mac": 1})
+        read = wavedrive.read_queue(driver.wave)
+        assert isinstance(read, tuple)
+        [entry] = read[1]
+        approved = {"status": "unprepared", "reassignment": {"host": "far"}}
+        self.assertEqual(driver.launch_boxes(entry, {"far": 0, "mac": 1}, [], None, approved), ["far"])
+        self.assertEqual(driver.launch_boxes(entry, {"far": 0, "mac": 1}, [], None, {"status": "retry"}), ["mac", "far"])
+        self.assertEqual(driver.launch_boxes(entry, {"far": 0, "mac": 1}, [], None, {**approved, "reassignment": {"host": "rog"}}),
+                         ["mac", "far"], "an approval for a box the entry no longer names narrows nothing")
+        with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+            f.write(json.dumps({"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", **approved}) + "\n")
+        with self.world():
+            self.assertIn("every box it may launch on is drained (capacity 0 in queue.json: far)", self.once()[1])
+            self.assertEqual(self.launched(), [])
+
     def placed(self) -> list[str]:
         """Each prep's box: its --host, or the agent host with none."""
         return [c[c.index("--host") + 1] if "--host" in c else "mac" for c in self.launched() if c[1] == "prep"]
@@ -10371,15 +10424,20 @@ class Queue(DriveCase):
         def default_host(data: dict[str, Any]) -> None:
             data["agent_host"] = "mini"
 
+        def no_hosts(data: dict[str, Any]) -> None:
+            data["hosts"] = {}
+
         drifts = {"profile": (model, "profiles.sol.model is \"gpt-6.1-sol\" in the driver's config and \"gpt-7-sol\" in the file", ["t50"]),
-                  "default host": (default_host, "agent_host is \"mac\" in the driver's config and \"mini\" in the file", ["t50", "t51"])}
+                  "default host": (default_host, "agent_host is \"mac\" in the driver's config and \"mini\" in the file", ["t50", "t51"]),
+                  # THE PLACEMENT AT LAUNCH reads the hosts' names, so a box taken out of the file is no final prep refusal.
+                  "hosts": (no_hosts, "hosts is \"far\" in the driver's config and \"\" in the file", ["t50", "t51"])}
         for made in ("logs", "msgs"):  # what wave drive's lock makes before its first tick
             os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
         for name, (change, said, drifted) in drifts.items():
             for resolution in ("revert", "restart"):
                 with self.subTest(change=name, resolution=resolution):
                     self.edit_wave(lambda data: data.update(profiles={**MIXED["profiles"], "neon": {"transport": "cli", "kind": "gemini"}},
-                                                            agent_host="mac"))
+                                                            agent_host="mac", hosts=MIXED["hosts"]))
                     for log in ("drive.jsonl", "attention.jsonl"):
                         with contextlib.suppress(FileNotFoundError):
                             os.remove(os.path.join(self.wavedir, "logs", log))
@@ -10403,7 +10461,8 @@ class Queue(DriveCase):
                                                                 f" differs for is prepared: {said}; revert the edit, or restart the driver"
                                                                 " to take it"], "told once per difference, whichever tasks it holds")
                         if resolution == "revert":
-                            self.edit_wave(lambda data: data["profiles"]["sol"].update(model="gpt-6.1-sol") or data.update(agent_host="mac"))
+                            self.edit_wave(lambda data: data["profiles"]["sol"].update(model="gpt-6.1-sol")
+                                           or data.update(agent_host="mac", hosts=MIXED["hosts"]))
                             self.tick(driver)
                             expected = started
                         else:
@@ -10689,6 +10748,8 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol", "hosts": "far"}], None, "triage_boxes and hosts lists of text"),
                                          ([{**good, "host": ""}], None, "host is a box name; leave it out for the driver to place the task"),
                                          ([{"task": "t50", "profile": "sol", "hosts": ["far", "rog"]}], None, "host 'rog' has no capacity"),
+                                         ([{"task": "t50", "profile": "sol", "hosts": ["far", "rog"]}], {"far": 1, "rog": 1},
+                                          "hosts names 'rog', which is neither the wave file's agent host nor one of its hosts (it has: far)"),
                                          ([{"task": "t50", "profile": "sol", "hosts": ["far"], "legs": ["far"]}], None,
                                           "its hosts are all legs of it"),
                                          ([{"task": "t50", "profile": "sol", "legs": ["far"]}], {"far": 1},

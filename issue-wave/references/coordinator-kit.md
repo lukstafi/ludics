@@ -498,8 +498,8 @@ driver hands you as an attention line.
    A `capacity` of 0 drains a box: its workers run on, and a queued task due only there waits,
    told once, until you raise it. A launched task's host needs no `capacity`. The driver keeps the
    `wave.json` it started with. When the file's `wave`, `repository`, `issue_repository`, `checkout`,
-   `agent_host` or `vars.MAIN`, or the profile a queued task names, no longer matches that copy, it prepares nothing
-   for the task and writes one attention line naming each key with both values (one per edit, not one a task). Revert the edit, or
+   `agent_host`, `vars.MAIN` or `hosts` boxes, or the profile a queued task names, no longer matches that copy, it prepares nothing
+   for the task and writes one attention line naming each key with both values (one per edit). Revert the edit, or
    restart the driver to take it: `touch <wave dir>/drive.stop`, and once it has exited, remove
    that file and start `wave drive` again. A task's queued `after` tasks are above it in the file; an `after`
    task that is not queued is one you launch yourself (a native worker's).
