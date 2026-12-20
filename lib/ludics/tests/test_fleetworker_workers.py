@@ -1595,7 +1595,7 @@ class TmWorker(unittest.TestCase):
     STAND_IN = r"""#!/bin/sh
 case " $* " in *" new-session "*)
   n=0; [ ! -e "$0.calls" ] || n=$(($(wc -l < "$0.calls")))
-  for a; do last=$a; done; printf '%s\n' "$last" >> "$0.calls"
+  for a; do [ "$a" = ';' ] && break; last=$a; done; printf '%s\n' "$last" >> "$0.calls"
   how=$(cat "$(dirname "$0")/answer$n" 2>/dev/null)
   case "$how" in
     none) echo "server exited unexpectedly" >&2; exit 1 ;;
@@ -1678,6 +1678,30 @@ exec "$REAL_TMUX" "$@"
         rc, _, calls = self.start(["created"])
         self.assertEqual((rc, len(calls)), (0, 1))
         self.assertEqual((self.runs(1), self.sessions()), (1, 1))
+
+    def test_exiting_server_with_another_records_session_is_not_success(self) -> None:
+        peer = [self.real, "-L", self.sock]
+        subprocess.run([*peer, "new-session", "-d", "-s", "iw-w", "sleep 30", ";",
+                        "set-option", "-t", "=iw-w:", "@iw-owner", "peer"], check=True)
+        rc, err, calls = self.start(["none"])
+        self.assertEqual((rc, len(calls), self.runs(), self.fences()), (1, 2, 0, []), err)
+        owner = subprocess.check_output([*peer, "show-options", "-v", "-t", "=iw-w:", "@iw-owner"], text=True)
+        self.assertEqual(owner.strip(), "peer")
+
+    def test_owner_follows_the_record_through_an_alias_and_is_rechecked_at_stop(self) -> None:
+        os.symlink(self.rec, os.path.join(self.dir, "w"))
+        rc, err, _ = self.start([])
+        self.assertEqual(rc, 0, err)
+        done = subprocess.run(
+            ["bash", "-c", farside.HELPERS + r"""
+WORKERS=$STATE
+alive w && owner=$(session_owner w) && [ -n "$owner" ] || exit 2
+tm set-option -t =iw-w: @iw-owner peer || exit 3
+stop_owned iw-w "$owner"
+"""], env={**os.environ, "STATE": self.dir, "TMUX_SOCKET": self.sock},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((done.returncode, self.sessions()), (1, 1), done.stderr)
 
     def test_a_run_that_started_before_its_session_went_is_not_retried(self) -> None:
         rc, err, calls = self.start(["ran"])
