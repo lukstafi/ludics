@@ -625,20 +625,28 @@ class Starting(unittest.TestCase):
 
     def start(self, req: dict[str, Any], far: str, env: dict[str, str] | None = None,
               flags: list[str] | None = None,
-              command: list[str] | None = None) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
+              command: list[str] | None = None, credit_rc: int = 0) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", env or {}, host="h")
         calls: list[tuple[list[str], dict[str, Any] | None]] = []
         far_args: list[str] = []
 
         def listing(_cfg: object) -> Done:
-            return Done(0, json.dumps([outstanding(req["request_id"])]) if calls else "[]")
+            dispatched = calls[0][1] if calls else None
+            return Done(0, json.dumps([outstanding(dispatched["request_id"])]) if dispatched else "[]")
 
         def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
                    refusal: list[str] | None = None) -> int:
             calls.append((args, body))
+            if body and "credit" in body and credit_rc:
+                if credit_rc == 1 and refusal is not None:
+                    refusal.append("halt")
+                return credit_rc
             return 0
 
         def on_box(_cfg: object, _box: str, _script: str, args: list[str], capture: bool = False) -> Done:
+            if far_args and credit_rc:
+                self.assertEqual(args[12:15], ["", "", ""])
+                return Done(0, "dir=/runs/one\nslot=held\n")
             far_args.extend(args)
             return Done(1 if far.startswith("TIP-RUN REFUSED") else 0, far)
 
@@ -671,6 +679,14 @@ class Credits(Starting):
         self.assertEqual(far[12:], ["main", "", "", "cc"])
         self.assertEqual([c[0][-1] for c in calls], ["run", "conclude"])
         self.assertEqual((calls[1][1] or {})["credit"], {"sha": tested, "record": "worker:/runs/one"})
+
+    def test_only_a_definite_refusal_retries_the_start(self) -> None:
+        req = request(wave="w", purpose="cc loop", integration=True)
+        del req["request_id"], req["requested_revision"]
+        answer = f"credit={'b' * 40} worker:/runs/one\n"
+        for status, want, last in ((1, 0, "record"), (4, 4, "conclude")):
+            rc, calls, _ = self.start(req, answer, flags=self.flags, command=["cc"], credit_rc=status)
+            self.assertEqual((rc, calls[-1][0][-1]), (want, last))
 
     def test_ineligible_and_credited_passes_are_not_offered_and_red_forces_a_run(self) -> None:
         parsed = parse(["p", *self.flags, "--checkout", "/co", "--", "cc"])
