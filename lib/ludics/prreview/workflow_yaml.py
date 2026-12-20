@@ -9,8 +9,8 @@ Positive push filters (#1859), closed list for ``push_paths`` only:
 * Items are one-line plain or single/double quoted paths, with ASCII letters, digits, dot,
   slash, underscore, hyphen and the * and ** wildcards. Quote a leading star. No empty, . or
   .. path components, escapes, item aliases, negation, other glob syntax, merge keys or
-  general YAML expansion. The scanner
-  assumes valid mappings and indentation, skips comments and stops after the on block.
+  general YAML expansion. The scanner assumes valid mappings, requires aligned list items,
+  skips comments and stops after the on block.
 * An unrecognised mapping gives no proof. An unsupported list raises UnsupportedPaths.
   Dropping even one unsupported pattern could turn a match into a proof of absence.
 
@@ -23,8 +23,8 @@ Two narrow state machines over a workflow file's text, and the path-filter trans
 
 Every one of them REFUSES (returns None or False) rather than guesses, for the reason the shell's
 comments give at length: a refusal costs the absence grace, a guess settles for an older green
-over an unbuilt tip. The shell ran the two readers as awk programs; these are line-for-line ports
-of those programs, including where awk's semantics are unusual (``split`` of an empty string
+over an unbuilt tip. The shell ran the two readers as awk programs. Both now treat a comment
+after on: as an empty value. They keep awk's unusual semantics (``split`` of an empty string
 yields nothing; ``exit`` inside a rule still runs the END block). ``head_within_paths_ignore``
 (``checks``/``merge``, ludics-lite#176) reads files with the same two programs.
 """
@@ -202,7 +202,7 @@ def workflow_keys(text: str, want: str = "") -> list[str] | None:
         if state == 0:
             if ln.ind == 0 and _ON_KEY.match(ln.key):
                 on_ind = ln.ind
-                if ln.rest == "":
+                if _no_value(ln.rest):
                     state = 1
                     continue
                 # `on: push` and `on: [push, ...]` declare events and NOTHING under them.
@@ -318,7 +318,7 @@ def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
     """The paths value and its block items. Only direct children can define an anchor
     or use it. For an alias source, stop before push so a forward reference cannot bind."""
     on = False
-    event_ind = key_ind = paths_ind = -1
+    event_ind = key_ind = paths_ind = item_ind = -1
     active = False
     items: list[str] = []
     value = ""
@@ -335,7 +335,10 @@ def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
         if paths_ind >= 0:
             if line.ind <= paths_ind:
                 break
-            if not line.key.startswith("- "):
+            # A deeper dash can continue the preceding plain scalar.
+            if item_ind < 0:
+                item_ind = line.ind
+            if line.ind != item_ind or not line.key.startswith("- "):
                 raise UnsupportedPaths("expected one path per list item")
             items.append(re.sub(r" +#.*$", "", line.key[2:]).strip(" "))
         elif line.ind == event_ind:

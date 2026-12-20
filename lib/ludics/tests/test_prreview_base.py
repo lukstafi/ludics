@@ -369,6 +369,8 @@ class WaitLoop(unittest.TestCase):
         alias = "on:\n  pull_request:\n    paths: &inputs [lean/**, 'src/*.ml']\n  push:\n    paths: *inputs"
         for text, path, expected, note in (
             (direct + "[lean/**, 'src/*.ml']", "src/sub/a.ml", 0, "outside the paths filter of ci"),
+            (direct.replace("on:", "on: # triggers") + "[src/**]", "docs/a", 0, "outside the paths filter"),
+            (direct + "\n      - release\n        - notes.md", "release - notes.md", 4, "one path per list item"),
             (direct + "&inputs\n      - lean/**\n      - lakefile.toml", "lakefile.toml", 4, ""),
             (alias, "docs/index.md", 0, "outside the paths filter of ci"),
             (alias, "src/a.ml", 4, ""),
