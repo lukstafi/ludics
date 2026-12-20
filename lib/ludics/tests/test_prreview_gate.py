@@ -1046,6 +1046,21 @@ class GateLoop(unittest.TestCase):
                 self.assertFalse(any("actions/runs/100/jobs" in " ".join(c) for c in gh.calls))
                 self.assertIn("superseded  workflow run 100 (ci) by pull_request run 200", gate.check_lines)
 
+    def test_reopening_advice_follows_the_failed_run_even_without_checks(self) -> None:
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            for checks in ("", "build\tfailure\tu\t1\tcompleted"):
+                with self.subTest(event=event, checks=checks):
+                    gh = FakeGh()
+                    self.quiet_head(gh, checks=checks)
+                    gh.on("actions/runs?head_sha=h1", out=(
+                        f"2026-01-01T00:00:00Z\t100\t1\t{event}\tci\tcompleted\tfailure\t1\t1\t7\n"
+                        "2026-01-01T00:00:01Z\t200\t2\tpull_request\tci\tcompleted\tsuccess\t2\t1\t7"
+                    ))
+                    gh.on("actions/runs/100/jobs", out="")
+                    gate = make_gate(gh, FakeClock())
+                    self.assertEqual(gate.check("7", 0), 1)
+                    self.assertEqual(gate.has_red_pr_run(), event == "pull_request")
+
     def test_only_the_replacement_red_is_a_rerun_target(self) -> None:
         # Same second, lower id first, repeated across pages. A rerun attempt is no newer run.
         old = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tfailure\t1\t2\t-"

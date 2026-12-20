@@ -26,7 +26,9 @@ run IDs and suites, newest by creation time then higher ID. Both runs name this 
 both list no PR (merged heads can lose that association, so two unlisted PRs cannot be told
 apart). Conflicting rows or shared suites cannot justify dropping a check. Push and dispatch
 keep their independent checks and in-flight holds. A matched ``--check`` still judges the
-selected checks alone without reading workflow runs.
+selected checks alone without reading workflow runs. The event does not distinguish a reopen
+from a label change. A workflow that also runs on labels can therefore replace a failed build
+with skipped checks, which the ordinary fold counts as green.
 
 The shell's comments above each of those functions carry the incident history and every review
 round's reason; read them there before changing a rule here. What changed in the port is the
@@ -817,8 +819,9 @@ class Gate:
         return replaced
 
     def read_runs(self, sha: str, pr: str) -> list[HeadRun] | None:
-        """The head's workflow runs, newest first, one projection row each; None when the read
-        failed. Kept for the round (``_round_runs``) for the orphan scan."""
+        """Return the retained runs newest first, or None on a failed read. The round keeps
+        them in ``_round_runs`` and records each excluded run and its replacement ID in
+        ``_superseded_runs`` for the check fold, report and recovery."""
         result = self.session.retry(
             "read",
             [
@@ -1297,6 +1300,13 @@ class Gate:
                         " leaves nothing in the check list\n"
                     )
         return red
+
+    def has_red_pr_run(self) -> bool:
+        """Reopening can only replace a pull_request failure. A green PR run beside a
+        failed push is no reason to suggest reopening, even on the same workflow."""
+        suites = {job.suite for job in self.red_jobs if job.suite != "-"}
+        return any(run.event == "pull_request" and (run.suite in suites or run.rid in self.red_runs)
+                   for run in self._round_runs or [])
 
     def failed_runs(self) -> tuple[list[tuple[str, str]], str]:
         """``merge --wait --rerun-failed-once``'s targets (#1065), for a red round: the workflow run

@@ -1168,7 +1168,7 @@ class Merge:
                         f"REFUSING to merge {repo}#{pr}: {gate.check_red} build check(s) concluded failure on the",
                         "head commit (listed above).",
                         *(recovery.rerun_lines() if opts.rerun_failed_once else []),
-                        INHERITED_RED,
+                        *([INHERITED_RED] if gate.has_red_pr_run() else []),
                         "Fix it, or — only if that red is genuinely not about this",
                         "change — re-run with --override '<why this red is unrelated>'.",
                     )

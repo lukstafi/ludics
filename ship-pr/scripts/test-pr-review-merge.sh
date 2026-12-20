@@ -3946,6 +3946,14 @@ $(row red build failure 2)"
   assert_contains "$MERGE_STDERR" "close and reopen the PR" "how to pick up the repaired base"
   assert_no_merge_call
   reset
+  HEAD_RUNS=$(head_runs "$(jq -c '.event = "push"' <<<"$old")" "$(head_run 200 completed success 2026-09-01T00:30:00Z 2)")
+  CHECK_ROWS="$(row red old failure 1)
+$(row green build success 2)"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "the PR run cannot clear a push failure"
+  assert_not_contains "$MERGE_STDERR" "close and reopen" "reopening cannot replace the failed push"
+  assert_no_merge_call
+  reset
   HEAD_RUNS=$(head_runs "$old" "$(head_run 200 in_progress null 2026-09-01T00:30:00Z 2)")
   CHECK_ROWS=$(row red old failure 1)
   run_merge
