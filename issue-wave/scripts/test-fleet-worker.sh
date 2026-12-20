@@ -7504,6 +7504,8 @@ drained_leg() {
   local mode="$1" root="$2" rev="$3" sha="$4" id="drain-$1" measurement="measure-$1"
   local dir="$TMP/drain-$1" outer queued lock i ready="" start rc
   local -a box
+  local wait_s=25 poll_s=0.2
+  if [ "$mode" = timeout ]; then wait_s=5; poll_s=8; fi
   mkdir -p "$dir"
   box=("${FWL_ENV[@]}" FLEET_SKILLS_REPO="$root" FLEET_SLOT_STATE="$dir/slots")
   jq --arg id "$id" '.request_id=$id | .worker=$id' "$TMP/leg-y.json" > "$dir/request"
@@ -7520,11 +7522,11 @@ drained_leg() {
   outer=$!
   for i in $(seq 150); do [ -e "$dir/drained" ] && break; sleep 0.1; done
   start=$(marks)
-  "${box[@]}" FLEET_SLOT_WINDOW_POLL=0.2 "$FW" execution leg --request "$id" --rev "$rev" --checkout "$lco" \
-    --worktree "$ywt" --wait 25 --wait-window=60 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+  "${box[@]}" FLEET_SLOT_WINDOW_POLL="$poll_s" "$FW" execution leg --request "$id" --rev "$rev" --checkout "$lco" \
+    --worktree "$ywt" --wait "$wait_s" --wait-window=60 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
   queued=$!
   lock="$ISSUE_WAVE_STATE/leg-locks/$(printf '%s' "$(cd "$(dirname "$ywt")" && pwd -P)/$(basename "$ywt")" | cksum | tr ' ' -)"
-  if [ -e "$dir/drained" ] && leg_said 'waiting up to 25s for an execution slot' &&
+  if [ -e "$dir/drained" ] && leg_said "waiting up to ${wait_s}s for an execution slot" &&
     "$HERE/../../scripts/py" -c '
 import fcntl, sys
 for name in sys.argv[1:]:
@@ -7546,7 +7548,7 @@ for name in sys.argv[1:]:
     ok "$mode: queued leg yields before taking any slot" || ko "$mode: no queued yield -- $(tail -8 "$TMP/leg-ww.out")"
   [ -n "$ready" ] || kill "$queued" 2>/dev/null
   touch "$dir/released"
-  wait "$outer" && ok "$mode: nested hold gets the released tree" || ko "$mode: nested hold -- $(tail -8 "$dir/outer")"
+  wait "$outer" && [ -n "$ready" ] && ok "$mode: nested hold gets the released tree" || ko "$mode: nested hold -- $(tail -8 "$dir/outer")"
   if [ "$mode" = different ]; then
     git -C "$lsrc" push -q "$lremote" claude/topic:refs/heads/moving-leg || ko "advance the leg's branch"
   fi
@@ -7565,6 +7567,8 @@ old_box="$TMP/old-box"
 if mkdir -p "$old_box" && git -C "$HERE/../.." archive -o "$TMP/old.tar" f1e92f301f69ae858ac369fefa82c3cfeccda342 lib scripts/py issue-wave/scripts &&
   tar -xf "$TMP/old.tar" -C "$old_box"; then
   drained_leg old "$old_box" "$lb" "$lb"
+  # A wait shorter than the poll still has the final registry check.
+  drained_leg timeout "$old_box" "$la" "$la"
 else
   ko "could not extract the pre-own-checkout box"
 fi

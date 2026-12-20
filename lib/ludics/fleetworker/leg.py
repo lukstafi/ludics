@@ -142,7 +142,8 @@ no runner status. A second window on the box refuses with the holder facts. A re
 fresh registration and validation, repeats setup (including copies and any slot plan) at that
 SHA and rejoins the queue. No main run or control is replayed. A retry cannot certify that no
 body was sent. The explicit allowance covers both caller waits including the retry listing,
-excluding time on the box. Keep the input files available for the whole invocation.
+excluding time on the box. A caller inside a live slot on that host refuses a window wait,
+since the drain needs its slot. Keep the input files available for the whole invocation.
 
 THE BASE (ludics#1042). A leg's worktree on macbook-pro computed its reach against a stale
 ``origin/master``: the project's ``affected`` counted 65 changed paths where the real diff had 4, and
@@ -1313,7 +1314,8 @@ def slot_entry(poll, args):
         nonlocal next_poll
         if left and time.monotonic() < next_poll:
             return []
-        budget = int(timeout) if left is None else min(int(timeout), left or slot.WINDOW_OPEN_CHECK)
+        # Leave the queue record time to refresh before it goes stale.
+        budget = int(timeout) if left is None else min(int(timeout), left or slot.WINDOW_OPEN_CHECK, slot.QUEUE_STALE / 2)
         if budget <= 0:
             return []
         # group.run forwards all inheritable descriptors and merges the two
@@ -1377,6 +1379,7 @@ def slot_entry(poll, args):
                     if (left := deadline - time.monotonic()) > 0:
                         probe(left)
                     if time.monotonic() >= deadline:
+                        probe(0)
                         raise cli.Exit(1, f"EXECUTION SLOT REFUSED {box}: slot wait elapsed after {wait}s")
                 return ahead(directory, mine)
             slot.WaitingRecord, slot.queued_ahead = track, check
@@ -2397,7 +2400,11 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
         if waiter and attempt:
             waiter["id"] += "-retry"
         try:
-            done = execution.listing(cfg, waiter, timeout=remaining) if attempt else execution.listing(cfg, waiter)
+            if attempt:
+                assert waiter is not None
+                done = slot.retry_listing(cfg, waiter, remaining)
+            else:
+                done = execution.listing(cfg, waiter)
             if done.unreachable:
                 cli.say(f"EXECUTION LEG UNREACHABLE {cfg.anchor}: cannot read request {request}'s record; nothing ran")
                 return 4
@@ -2427,9 +2434,12 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
                 return refused(f"{request} changed before retry; nothing ran")
             if record.get("state") == "suspended" or (kind == "correctness" and record.get("state") in DISPATCHED
                                                       and slot.measurement_records(records, host)):
+                if bound is not None and slot.enclosing_slot(cfg, host):
+                    return refused(f"{request} cannot wait for a measurement inside a slot on {host}; nothing ran"
+                                   f"{slot.facts_of(slot.measurement_records(records, host))}")
                 start = time.monotonic()
                 waited = await_window(cfg, request, record, records, slot_flags, runner, cutoff=cutoff,
-                                      waiter_id=waiter["id"] if waiter else None)
+                                      waiter_id=waiter["id"] if waiter and attempt else None)
                 if isinstance(waited, int):
                     return waited
                 record = waited

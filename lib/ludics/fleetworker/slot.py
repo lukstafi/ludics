@@ -392,7 +392,7 @@ from ludics.fleetworker.execution import BATCH_SLOT_WAIT, field, jq_text, listin
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line
-from ludics.fleetworker.transport import substitution
+from ludics.fleetworker.transport import Done, far_argv, substitution
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
 # caffeinate starts its utility BEFORE it takes the assertions (measured on mac-studio, 2026-10-30:
@@ -673,6 +673,19 @@ def drain_slot(box: str, request: str, path: str, descriptor: int, index: int, r
 
 
 # --- the judgements -------------------------------------------------------------------------------
+
+
+def enclosing_slot(cfg: Config, box: str) -> bool:
+    """A leg cannot wait for a measurement that still needs its caller's slot."""
+    marker = cfg.env.get("FLEET_SLOT_HELD", "")
+    if not marker or box != cfg.local_box:
+        return False
+    try:
+        cap = box_correctness_slots(cfg, box)
+    except SpecError:
+        return True
+    directory = os.path.join(cfg.path(cfg.slot_state), box)
+    return isinstance(judge_nested(box, directory, cap, 0, True, marker, ["execution", "leg"]), Inside)
 
 
 def judge_nested(box: str, directory: str, cap: int, tokens: int, cpu: bool, marker: str,
@@ -1658,9 +1671,39 @@ def unreachable_lines(anchor: str, voice: Voice = SLOT_VOICE) -> tuple[str, ...]
     return (f"{voice.prefix} UNREACHABLE {anchor}: registry unread, {voice.refused}", retry)
 
 
+# Give the transport its own stdin and stdout. group.run keeps stderr live
+# and owns the transport even if the returning leg dies during the read.
+WAIT_SH = 'input=$1 output=$2; shift 2; exec "$@" <&"$input" >&"$output"'
+
+
+def retry_listing(cfg: Config, waiter: dict[str, Any], timeout: float | None) -> Done:
+    """The wait action of execution.listing under the leg's cancellation ownership."""
+    from ludics.fleetworker.execution import window_action
+
+    script, args = window_action(cfg, "wait", "x", json.dumps({"waiter": waiter}, separators=(",", ":")))
+    argv = far_argv(cfg, cfg.anchor, args)
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as result:
+        source.write(script.encode("utf-8", "surrogateescape"))
+        source.seek(0)
+        for stream in (source, result):
+            os.set_inheritable(stream.fileno(), True)
+        command = ["bash", "-c", WAIT_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
+        outcome = group.run(command, timeout, "leg window read", errline, grace=1)
+        if isinstance(outcome, group.Interrupted):
+            group.die_of(outcome.signum)
+        if not isinstance(outcome, group.Exited):
+            return Done(124, "the window read timed out or was killed")
+        result.seek(0)
+        return Done(outcome.code, result.read().decode("utf-8", "surrogateescape"))
+
+
 def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
-                  waiter: dict[str, Any] | None = None, *, timeout: float | None = None) -> list[dict[str, Any]] | Unread:
-    done = listing(cfg, waiter) if timeout is None else listing(cfg, waiter, timeout=timeout)
+                  waiter: dict[str, Any] | None = None, *, timeout: float | None = None,
+                  retry: bool = False) -> list[dict[str, Any]] | Unread:
+    if retry and waiter is not None:
+        done = retry_listing(cfg, waiter, timeout)
+    else:
+        done = listing(cfg, waiter) if timeout is None else listing(cfg, waiter, timeout=timeout)
     if done.unreachable:
         # Refused at once, never retried here: later in a box's uptime an anchor that does not
         # answer is the answer. The first minute after a wake is the exception (ludics-lite#617):
@@ -1962,6 +2005,14 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     waiter = waiter_of(cfg, command, box=box)
     if waiter_id_override is not None:
         waiter["id"] = waiter_id_override
+
+    def reread(timeout: float | None = None) -> list[dict[str, Any]] | Unread:
+        if waiter_id_override is not None:
+            return read_registry(cfg, box, voice, waiter, timeout=timeout, retry=True)
+        if timeout is None:
+            return read_registry(cfg, box, voice, waiter)
+        return read_registry(cfg, box, voice, waiter, timeout=timeout)
+
     beat = not registered
     start = time.monotonic()
     # The bound in whole seconds, said as it is: never read back off the monotonic clock, where
@@ -2066,7 +2117,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             if pending:
                 # A hold may have opened, or its budget been raised, during the last sleep. Only an
                 # original window's can renew the cutoff; a late free-box/Ended answer is never an admission.
-                final = read_registry(cfg, box, voice, waiter, timeout=WINDOW_OPEN_CHECK)
+                final = reread(WINDOW_OPEN_CHECK)
                 if isinstance(final, Unread):
                     unread = final
                 else:
@@ -2110,12 +2161,12 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                 continue
         beat = False
         if cutoff is None:
-            read = read_registry(cfg, box, voice, waiter)
+            read = reread()
         else:
             left = cutoff - time.monotonic()
             if left <= 0:
                 continue
-            read = read_registry(cfg, box, voice, waiter, timeout=left)
+            read = reread(left)
         observed = None if isinstance(read, Unread) else holding_in(read)
         if observed is not None and too_long(observed):
             return 1

@@ -576,6 +576,12 @@ from ludics.fleetworker import group, slot
 if sys.argv[-1] == 'legacy':
     current = slot.cmd_slot
     slot.cmd_slot = lambda cfg, args: current(cfg, args)
+invoke = group.run
+def budget(command, deadline, *args, **kwargs):
+    if list(pathlib.Path('testbox').glob('waiting.*')):
+        pathlib.Path('budget').write_text(str(deadline))
+    return invoke(command, deadline, *args, **kwargs)
+group.run = budget
 end = group.end_group
 def finish(pgid, grace, leader):
     end(pgid, grace, leader)
@@ -627,6 +633,7 @@ echo "$?" > status
                         proc.wait(timeout=10)
                         self.assertTrue((root / "stopped").exists())
                         self.assertTrue((root / "reaped").exists())
+                        self.assertLessEqual(float((root / "budget").read_text()), slot.QUEUE_STALE / 2)
                         self.assertEqual((root / "status").read_text().strip(), "143")
                         self.assertFalse(any(running_pid(pid) for pid in pids))
                         self.assertNotIn("its run left process", done.stderr)
@@ -1585,7 +1592,7 @@ class WindowWait(unittest.TestCase):
                 def sleep(seconds: float) -> None:
                     now[0] += seconds
 
-                def listing(_cfg: object, waiter: dict[str, Any], **kwargs: Any) -> Done:
+                def listing(_cfg: object, waiter: dict[str, Any], timeout: float | None = None) -> Done:
                     ids.append(waiter["id"])
                     if attempts:
                         now[0] += delay
@@ -1605,7 +1612,8 @@ class WindowWait(unittest.TestCase):
                         now[0] = prior
                     return [running()]
 
-                with mock.patch.object(execution, "listing", listing), mock.patch.object(slot, "read_registry", poll), \
+                with mock.patch.object(execution, "listing", listing), mock.patch.object(slot, "retry_listing", listing), \
+                        mock.patch.object(slot, "read_registry", poll), \
                         mock.patch.object(slot, "release_waiter"), mock.patch.object(leg, "run_leg", run), \
                         mock.patch.object(time, "monotonic", lambda: now[0]), \
                         mock.patch.object(time, "sleep", sleep), \
@@ -1617,6 +1625,47 @@ class WindowWait(unittest.TestCase):
                 self.assertEqual(len(set(ids)), 2)
                 self.assertEqual(polls, ids[:int(bool(prior))] + (ids[1:] if held else []))
 
+    def test_no_window_wait_inside_the_slot_that_must_drain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                              {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": tmp,
+                               "FLEET_SLOT_HELD": "testbox 1 1 gpu"}, host="testbox")
+            Path(tmp, "testbox").mkdir()
+            with Path(tmp, "testbox/slot.1").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with mock.patch.object(execution, "listing", return_value=Done(0, json.dumps([running()]))), \
+                        mock.patch.object(slot, "retry_listing", return_value=Done(0, json.dumps([standing(), window("w1")]))), \
+                        mock.patch.object(leg, "run_leg", return_value=leg.Held("a" * 40)) as run, \
+                        mock.patch.object(slot, "release_waiter"), mock.patch.object(leg, "await_window", return_value=1) as wait, \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                    rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree",
+                                               "/w", "--wait-window", "--", "true"])
+                self.assertEqual((rc, run.call_count, wait.call_count), (1, 1, 0))
+                self.assertIn("inside a slot on testbox", out.getvalue())
+
+    def test_stopping_the_returning_caller_ends_its_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp, "reader")
+            script = """import os, sys
+from ludics.fleetworker import slot
+from ludics.fleetworker.config import load_config
+cfg = load_config('/x/issue-wave/scripts/fleet-worker.sh', {}, host='testbox')
+slot.far_argv = lambda *a: ['bash', '-c', 'sleep 30 & echo "$$ $!" > "$1"; wait', '_', sys.argv[1]]
+slot.retry_listing(cfg, {'id': 'it'}, 25)
+"""
+            proc = subprocess.Popen([PY, "-c", script, str(pidfile)])
+            try:
+                for _ in range(100):
+                    if pidfile.exists() and pidfile.read_text().strip():
+                        break
+                    time.sleep(.05)
+                pids = [int(n) for n in pidfile.read_text().split()]
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, -signal.SIGTERM)
+            self.assertFalse(any(running_pid(pid) for pid in pids))
+
     def test_rebound_while_waiting_or_held_twice(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
                           {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="testbox")
@@ -1626,7 +1675,8 @@ class WindowWait(unittest.TestCase):
             with self.subTest(rebound=rebound):
                 reads = [Done(0, json.dumps(records)) for records in ([first], [first, window("w1")])]
                 restored = dict(first, rebound_revision="b" * 40) if rebound else first
-                with mock.patch.object(execution, "listing", side_effect=reads), mock.patch.object(slot, "release_waiter"), \
+                with mock.patch.object(execution, "listing", return_value=reads[0]), mock.patch.object(slot, "release_waiter"), \
+                        mock.patch.object(slot, "retry_listing", return_value=reads[1]), \
                         mock.patch.object(slot, "read_registry", return_value=[restored]), \
                         mock.patch.object(leg, "run_leg", return_value=leg.Held("a" * 40)) as run, \
                         contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
