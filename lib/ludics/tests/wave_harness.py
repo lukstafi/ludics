@@ -12,7 +12,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
-from ludics.fleetworker import wavedrive
+from ludics.fleetworker import assign, wavedrive
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
 from ludics.tests.fake import Answer, When
@@ -170,6 +170,7 @@ class DriveCase(WaveDirCase):
         self.state, self.resumes, self.session = "EXITED(0)", 0, "0199-a"
         self.message = ""
         self.rc: dict[str, int] = {}
+        self.lease_gate = mock.Mock(return_value=0)
         self.out: dict[str, str] = {}
         self.calls: list[list[str]] = []
         self.clock: float = 1000.0
@@ -243,6 +244,7 @@ class DriveCase(WaveDirCase):
     @contextlib.contextmanager
     def world(self) -> Generator[None]:
         with (mock.patch.object(wavedrive, "execute", side_effect=self.execute),
+              mock.patch.object(assign, "anchor_gate", self.lease_gate),
               mock.patch.object(wavedrive, "board_document", side_effect=lambda _cfg, _wave: {"tasks": self.rows}),  # pyright: ignore[reportUnknownLambdaType]
               mock.patch.object(wavedrive, "listing", side_effect=self.listing),
               mock.patch.object(wavedrive, "now", side_effect=lambda: self.clock)):
