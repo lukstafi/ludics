@@ -15,6 +15,7 @@ from ludics.fleetworker import preflight, takeover, waveprep
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
+from ludics.peerplan import plan
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.wave_harness import SCRIPT, WaveDirCase, captured, git, placed, placed_in, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
@@ -289,6 +290,81 @@ class Prep(WaveDirCase):
             self.assertEqual(json.load(f), {"wave": "wv", "worker": "w1-42", "transport": "subagent", "agent_host": "mac",
                                             "repository": "o/staging", "branch": "claude/w1-42", "issue": "o/up#42"})
         self.assertTrue(os.path.isdir(os.path.join(self.wavedir, "scratch", "t42", "runs")))
+
+    def prep_notes(self, task: str, *args: str) -> list[str]:
+        self.write(f"tasks/{task}.md", "# Task @@T@@: @@ISSUE@@\n")
+        with self.world():
+            rc, out, err = self.prep(task, "--base", "main", *args)
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"WAVE PREP {task}: ready", out)
+        self.assertNotIn("WAVE PREP NOTE", out)
+        return err.splitlines()
+
+    def test_prep_notes_missing_and_off_tier_profiles_without_changing_the_worker(self) -> None:
+        worker = {"transport": "cli", "kind": "codex", "model": "gpt-test"}
+        self.rewave(profiles={"light": worker, "strong": worker})
+        for i, (tier, expected, chosen) in enumerate((
+            ("D1", "light", "strong"), ("D1/D2", "light", "strong"), ("D2", "light", "strong"),
+            ("D2/D3", "strong", "light"), ("D3", "strong", ""),
+        )):
+            with self.subTest(tier=tier):
+                task = f"t{42 + i}"
+                args = ["--profile", chosen] if chosen else []
+                notes = self.prep_notes(task, "--tier", tier, *args)
+                used = f"profile {chosen}" if chosen else "the wave default (no --profile)"
+                self.assertEqual(notes, [f"WAVE PREP NOTE {task}: tier {tier} calls for profile {expected}. Prep used {used}."])
+                with open(os.path.join(self.wavedir, "prep", f"{task}.json")) as f:
+                    self.assertEqual(json.load(f).get("profile"), chosen or None)
+
+    def test_prep_notes_respect_the_tier_scope_and_native_aliases(self) -> None:
+        worker = {"transport": "cli", "kind": "codex", "model": "gpt-test"}
+        profiles = {"light": worker, "strong": worker, "strong-native": {**worker, "transport": "subagent"}}
+        self.rewave(profiles=profiles)
+        self.assertEqual(self.prep_notes("t42", "--tier", "D2", "--profile", "light"), [])
+        self.assertEqual(self.prep_notes("t43", "--tier", "D3", "--profile", "strong-native"), [])
+        self.assertEqual(self.prep_notes("t44"), [])
+        self.rewave(profiles=profiles, split={"by": "issue-number", "odd": "light", "even": "strong"})
+        self.assertEqual(self.prep_notes("t45", "--tier", "D3", "--profile", "light"), [])
+        self.rewave(profiles={"astra": {**worker, "model": "gpt-6.3-astra", "critic": {"model": "opus"}}})
+        self.assertEqual(self.prep_notes("t46", "--tier", "D3", "--profile", "astra", "--mode", "paired+critique"), [])
+        self.rewave(profiles={**profiles, "strong-native": {**worker, "transport": "subagent", "model": "gpt-other"}})
+        self.assertEqual(self.prep_notes("t47", "--tier", "D3", "--profile", "strong-native"),
+                         ["WAVE PREP NOTE t47: tier D3 calls for profile strong. Prep used profile strong-native."])
+
+    def test_prep_notes_worker_critic_even_on_reassignment(self) -> None:
+        worker = {"transport": "cli", "kind": "codex", "model": "gpt-worker", "effort": "high"}
+        self.rewave(profiles={"light": worker, "strong": {**worker, "critic": {"model": "gpt-worker", "effort": "low"}}},
+                    planning={"by_kind": {"codex": {"critic": {"model": "gpt-other"}}}})
+        args = ("--tier", "D2", "--profile", "strong", "--mode", "paired+critique")
+        collision = "the worker and its paired+critique critic both use model gpt-worker."
+        self.assertEqual(self.prep_notes("t42", *args, "--reassignment-reason", "needs the larger model"),
+                         [f"WAVE PREP NOTE t42: {collision}"])
+        self.assertEqual(self.prep_notes("t43", *args), [
+            "WAVE PREP NOTE t43: tier D2 calls for profile light. Prep used profile strong.",
+            f"WAVE PREP NOTE t43: {collision}"])
+
+    def test_prep_notes_follow_the_resolved_critic_only_in_critique_mode(self) -> None:
+        worker = {"transport": "cli", "kind": "codex"}
+        profiles = {"kind": {**worker, "model": "gpt-kind"}, "wave": {**worker, "model": "gpt-wave"},
+                    "default": {**worker, "model": plan.CRITIC_MODEL},
+                    "override": {**worker, "model": "gpt-kind", "critic": {"model": "opus"}}}
+        args = ("--mode", "paired+critique", "--profile")
+        self.rewave(profiles=profiles, planning={"critic": {"model": "gpt-wave"},
+                                                "by_kind": {"codex": {"critic": {"model": "gpt-kind"}}}})
+        self.assertEqual(self.prep_notes("t42", *args, "override"), [])
+        self.assertEqual(self.prep_notes("t43", *args, "wave"), [])
+        self.assertEqual(self.prep_notes("t44", "--mode", "paired", "--profile", "kind"), [])
+        with self.subTest(source="by_kind"):
+            self.assertEqual(self.prep_notes("t45", *args, "kind"),
+                             ["WAVE PREP NOTE t45: the worker and its paired+critique critic both use model gpt-kind."])
+        with self.subTest(source="planning"):
+            self.rewave(profiles=profiles, planning={"critic": {"model": "gpt-wave"}})
+            self.assertEqual(self.prep_notes("t46", *args, "wave"),
+                             ["WAVE PREP NOTE t46: the worker and its paired+critique critic both use model gpt-wave."])
+        with self.subTest(source="built-in"):
+            self.rewave(profiles=profiles)
+            self.assertEqual(self.prep_notes("t47", *args, "default"),
+                             [f"WAVE PREP NOTE t47: the worker and its paired+critique critic both use model {plan.CRITIC_MODEL}."])
 
     def test_a_triage_owner_is_prepared_under_its_halt(self) -> None:
         """waveprep.py's THE TRIAGE OWNER (ludics#1476): the halt's generation read in place of its
