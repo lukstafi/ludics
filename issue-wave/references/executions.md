@@ -103,20 +103,21 @@ each (the fields are in `holders.py`'s header).
 <request_id> -- <runner command>`. A runner's own `execution slot` inside it runs under the hold
 and takes no slot. Every other batch on the box is refused while the measurement is outstanding.
 
-**The measurement window.** Every native worker holds a standing reservation on its agent host
-for its whole life, so a plain measurement there is never admitted. Reserve it with
-`fleet-worker.sh execution window --deadline <seconds> <box> <reserve.json>` in place of
-`execution run`. It refuses unless everything outstanding on the box is standing, naming what is
-not; reserves and dispatches the measurement as `run` does; and suspends each standing
-reservation there. Concluding the measurement, whatever the verdict, restores them under the
-same request ids. `--deadline` (at most a week) is the measurement's budget, counted from the
-moment its `hold --request` opens; a longer one there raises it. It bounds only batches'
-waits and `wave drive`'s stall exemption.
+**The measurement window.** Native workers' standing reservations block plain measurements.
+Use `fleet-worker.sh execution window --deadline <seconds> <box> <reserve.json>` instead of
+`execution run`. It names and refuses non-standing blockers. Otherwise it reserves and dispatches,
+suspending standing reservations until conclusion restores their IDs regardless of verdict.
+The deadline (maximum one week) starts at `hold --request`, which can raise it. It bounds only
+batch waits and `wave drive`'s stall exemption.
 
-`execution assign` opens no window past 30 minutes (the wave file's `window_attention_seconds`)
-over other workers' reservations: it exits 5 naming them. Move them to another box, or approve it
-with `--allow-suspend <request_id>`. `wave drive` writes an attention line naming the workers any
-longer window suspends, however opened.
+`execution assign` exits 5 before reservation or wake for either condition below.
+
+- Beyond 30 minutes (`window_attention_seconds`), move named workers or approve suspension with
+  `--allow-suspend <request_id>`. However opened, longer windows trigger `wave drive` attention
+  naming suspended workers.
+- Declared inputs conflict or changed on `vars.MAIN` since the merge base. Request a rebase or
+  approve history with `--allow-drift <request_id>`. Supply `--wave <wave.json>` and repair failed
+  comparisons before retrying. Missing inputs or unmatched patterns warn.
 
 While the window is opening or open:
 

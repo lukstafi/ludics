@@ -635,6 +635,11 @@ fleetworker/tiprun.py
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
+fleetworker/inputs.py
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "wave kit"
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_wave.py
+
 fleetworker/assign.py fleetworker/placement.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
     issue-wave/scripts/test-fleet-execution.py

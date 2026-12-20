@@ -1868,6 +1868,13 @@ def with_resolution(cfg: Config, payload: str, action: str, *, refusal_status: i
     if not isinstance(sha, str):
         fail(sha, refusal_status=refusal_status)
         return payload, ""
+    # Assign compared this branch before any wake or reservation. Each gap retry resolves
+    # afresh from the original payload, so it too must still name the checked commit.
+    if action == "window" and refusal_status == ASSIGN_ACTION_REQUIRED and "resolved_revision" in target:
+        expected = target["resolved_revision"]
+        if sha != expected:
+            fail((f"EXECUTION REFUSED: head-of:{branch} moved from the checked {expected} to {sha};"
+                  " assign again to compare its declared inputs", 1), refusal_status=refusal_status)
     target["resolved_revision"] = sha
     line = f"EXECUTION RESOLVED {jq_text(request_id)}: head-of:{branch} is {sha} in {repo}, read at assignment"
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False), line

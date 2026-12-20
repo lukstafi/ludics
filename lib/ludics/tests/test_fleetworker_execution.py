@@ -1330,7 +1330,7 @@ class WindowCase(unittest.TestCase):
         return load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", env, host="testbox")
 
     def run_window(self, answers: list[Any], words: list[str] | None = None, delays: list[float] | None = None, *,
-                   endpoint_map: str | None = "",
+                   endpoint_map: str | None = "", resolve: bool = False,
                    **env: str) -> tuple[int, str, str, list[Any], list[float]]:
         calls: list[Any] = []
         slept: list[float] = []
@@ -1353,7 +1353,7 @@ class WindowCase(unittest.TestCase):
 
         out, err = io.StringIO(), io.StringIO()
         with (mock.patch.object(execution, "check_identity"), mock.patch.object(execution, "checked_request"),
-              mock.patch.object(execution, "with_resolution", side_effect=unresolved),
+              mock.patch.object(execution, "with_resolution", side_effect=execution.with_resolution if resolve else unresolved),
               mock.patch.object(execution, "endpoint_map", return_value=endpoint_map),
               mock.patch.object(execution, "my_token", return_value="tok"),
               mock.patch.object(execution, "coordinator_id", return_value="coord"),
@@ -1417,6 +1417,22 @@ class WindowGap(WindowCase):
             self.assertEqual(self.run_window([], endpoint_map=None), (1, "", "", [], []))
         with mock.patch.dict(os.environ, {"LUDICS_EXECUTION_ASSIGN_STEP": "1"}):
             self.assertEqual(self.run_window([], endpoint_map=None), (5, "", "", [], []))
+
+    def test_a_checked_head_moving_during_the_gap_cannot_open_the_window(self) -> None:
+        checked = "a" * 40
+        with open(self.file, "w", encoding="utf-8") as f:
+            json.dump({"request_id": "w2", "repository": "o/r", "requested_revision": "head-of:topic",
+                       "inputs": ["src/"], "resolved_revision": checked}, f)
+        opened = execution.Done(0, '{"request_id":"w2"}')
+        answers = [execution.Done(3, '{"gap":{"wait":10}}'), opened]
+        with (mock.patch.dict(os.environ, {execution.ASSIGN_STEP_ENV: "1"}),
+              mock.patch.object(execution, "held", return_value=False),
+              mock.patch.object(revision, "branch_head", side_effect=[checked, "b" * 40]) as reads,
+              self.assertRaises(cli.Exit) as stopped):
+            self.run_window(answers, resolve=True)
+        self.assertEqual(stopped.exception.rc, 5)
+        self.assertEqual(reads.call_count, 2)
+        self.assertEqual(answers, [opened])
 
     def test_a_gap_answer_is_waited_then_asked_again_and_the_record_printed_once(self) -> None:
         gap = execution.Done(3, '{"gap":{"box":"testbox","after":"w1","ago":50,"gap":60,"wait":10,"standing":["s"]}}')

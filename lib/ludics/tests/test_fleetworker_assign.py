@@ -22,7 +22,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement
+from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement, revision
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
                                        leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks, step as real_step)
@@ -1805,6 +1805,200 @@ class SharedClone(AssignHarness):
         with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
             self.refused(self.ask(block("a", host="tuf", checkout="/srv/tuf/r"), extra=["--wake"]), "this worker's worktree there")
         self.assertNotIn("wake tuf", self.events)
+
+
+class InputDrift(AssignHarness):
+    """Real Git histories, with only GitHub's branch tips and the fleet faked (ludics#1828)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER})
+        self.repo = self.enterContext(tempfile.TemporaryDirectory())
+        self.git("init", "-q")
+        self.wave = self.write("wave.json", json.dumps(wave_file({}, checkout=self.repo, vars={"MAIN": "trunk"})))
+        self.fork = self.commit({"src/a": "a", "notes": "base", "run": "bench"})
+        self.measured = self.commit({"notes": "worker"}, self.fork)
+        self.tip = self.fork
+        self.head = self.enterContext(mock.patch.object(revision, "branch_head", side_effect=self.resolve))
+
+    def resolve(self, repo: str, branch: str, timeout: float) -> str:
+        self.assertEqual(repo, BASE["repository"])
+        return {"trunk": self.tip, "topic": self.measured}[branch]
+
+    def git(self, *args: str) -> str:
+        return subprocess.check_output(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                                        *args], text=True).strip()
+
+    def commit(self, files: Mapping[str, str | None], parent: str = "") -> str:
+        for name, contents in files.items():
+            path = os.path.join(self.repo, name)
+            if contents is None:
+                os.unlink(path)
+            else:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(contents + "\n")
+        self.git("add", "-A")
+        return self.git("commit-tree", self.git("write-tree"), *(["-p", parent] if parent else []), "-m", "fixture")
+
+    def main(self, **files: str | None) -> None:
+        self.tip = self.commit({"notes": "base", **files}, self.fork)
+
+    def request(self, *patterns: str, name: str = "m", rev: str = "") -> dict[str, Any]:
+        request = block(name, kind="measurement", deadline=100, requested_revision=rev or self.measured)
+        if patterns:
+            request["inputs"] = list(patterns)
+        return request
+
+    def ask(self, *blocks: dict[str, Any], extra: Sequence[str] = (), wave: bool = True,
+            records: Sequence[dict[str, Any]] = ()) -> tuple[int, str, str]:
+        self.calls.clear()
+        requests = self.write("r.txt", message(*blocks))
+        return self.assign([self.base, requests, *(["--wave", self.wave] if wave else []), *extra],
+                           {b["request_id"]: StepResult(0, json.dumps({"resolved_revision": self.measured})) for b in blocks},
+                           records)
+
+    def held(self, result: tuple[int, str, str], *names: str) -> str:
+        rc, out, err = result
+        self.assertEqual((rc, out, self.calls, self.placements, self.unsticks), (5, "", [], [], []), err)
+        last = err.rstrip().splitlines()[-1]
+        self.assertTrue(last.startswith(assign.ACTION_REQUIRED_LINE), err)
+        for name in names:
+            self.assertIn(name, last)
+        return last
+
+    def test_drift_holds_even_the_earlier_request_before_wake(self) -> None:
+        self.main(**{"src/a": "changed"})
+        reach, wake = self.sleepers({"rog": ["asleep", "up"]}, {"rog": (0, "")})
+        with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=wake),
+              mock.patch.object(execution, "endpoint_map", return_value=""), mock.patch.object(assign, "lease_held", return_value=0)):
+            self.held(self.ask(block("c", host="tuf"), self.request("src/"), extra=["--wake"]),
+                      "src/a", self.measured, self.tip, self.fork, "--allow-drift m")
+        self.assertNotIn("wake rog", self.events)
+
+    def test_main_is_read_afresh_after_wake(self) -> None:
+        self.main(run="after wake")
+        self.head.side_effect = [self.fork, self.tip]
+        reach, wake = self.sleepers({"rog": ["asleep", "up"]}, {"rog": (0, "")})
+        with (mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=wake),
+              mock.patch.object(execution, "endpoint_map", return_value=""), mock.patch.object(assign, "lease_held", return_value=0)):
+            self.held(self.ask(self.request("run"), extra=["--wake"]), "changed inputs: run", self.tip)
+        self.assertIn("wake rog", self.events)
+
+    def test_dispatched_measurement_is_not_compared_again(self) -> None:
+        record = {"request_id": "m", "state": "launching", "inputs": ["run"],
+                  "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        rc, _, err = self.ask(self.request("run"), records=[record])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ASSIGN ALREADY", err)
+        self.head.assert_not_called()
+
+    def test_both_rename_names_and_deletion(self) -> None:
+        self.main(**{"src/a": None, "lib/a": "a", "run": None})
+        for pattern, path in (("src/*", "src/a"), ("lib/", "lib/a"), ("run", "run")):
+            with self.subTest(pattern=pattern):
+                self.held(self.ask(self.request(pattern)), "changed inputs: " + path)
+
+    def test_a_main_edit_follows_the_workers_rename(self) -> None:
+        self.measured = self.commit({"run": None, "bench/run": "bench"}, self.fork)
+        self.main(**{"bench/run": None, "run": "changed"})
+        self.held(self.ask(self.request("bench/")), "changed inputs: bench/run")
+
+    def test_file_displaced_by_a_directory_is_reported_under_its_measured_name(self) -> None:
+        self.measured = self.commit({"bench": "file"}, self.fork)
+        self.main(**{"bench": None, "bench/run": "changed"})
+        self.held(self.ask(self.request("bench")), "conflicting inputs: bench")
+
+    def test_caller_repository_variables_cannot_redirect_the_comparison(self) -> None:
+        with mock.patch.dict(os.environ, {"GIT_DIR": self.dir, "GIT_OBJECT_DIRECTORY": self.dir}):
+            rc, out, err = self.ask(self.request("run"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("EXECUTION_ASSIGNED m", out)
+
+    def test_only_a_declared_conflict_holds_or_warns(self) -> None:
+        self.main(notes="main")
+        self.held(self.ask(self.request("notes")), "conflicting inputs: notes")
+        rc, out, err = self.ask(self.request("src/*"))
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("conflict", err)
+        self.assertNotIn("WARNING", err)
+        self.assertNotIn("warning:", out)
+
+    def test_head_of_is_checked_and_bound_to_the_window(self) -> None:
+        request = self.request("notes", rev="head-of:topic")
+        rc, out, err = self.ask(request)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("revision: " + self.measured, out)
+        self.assertEqual(self.payloads[-1]["resolved_revision"], self.measured)
+        self.assertEqual(self.payloads[-1]["requested_revision"], "head-of:topic")
+        self.main(notes="main")
+        self.held(self.ask(request), "notes", self.measured, self.tip)
+
+    def test_retried_window_returning_an_old_resolution_requires_reconciliation(self) -> None:
+        requests = self.write("r.txt", message(self.request("run", rev="head-of:topic")))
+        rc, out, err = self.assign([self.base, requests, "--wave", self.wave],
+                                   {"m": StepResult(0, json.dumps({"resolved_revision": self.fork}))},
+                                   [{"request_id": "m", "state": "reserved", "window": True}])
+        self.assertEqual((rc, out), (4, ""), err)
+        self.assertIn("reconcile the existing window", err)
+
+    def test_historical_approval_is_per_selected_measurement_and_independent_of_suspension(self) -> None:
+        self.main(run="changed")
+        first, other = self.request("run"), self.request("run", name="n")
+        approval = ["--allow-drift", "m"]
+        self.held(self.ask(first, other, extra=approval), "--allow-drift n")
+        self.held(self.ask(first, extra=["--allow-suspend", "m"]), "--allow-drift m")
+        self.held(self.ask(first, extra=[*approval, "--deadline", "7200"],
+                           records=[LongWindow.standing("other", host="rog")]), "--allow-suspend m")
+        rc, out, err = self.ask(first, other, extra=[*approval, "--request", "m"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("historical run approved", err)
+        self.assertIn("EXECUTION_ASSIGNED m", out)
+        self.assertEqual(len(self.calls), 1)
+        with self.assertRaisesRegex(cli.Exit, "names no measurement"):
+            self.ask(first, other, extra=[*approval, "--request", "n"])
+
+    def test_missing_objects_are_fetched_without_moving_a_ref(self) -> None:
+        self.main(run="changed")
+        self.git("update-ref", "refs/heads/trunk", self.tip)
+        self.git("update-ref", "refs/heads/topic", self.measured)
+        remote = self.repo
+        self.repo = self.enterContext(tempfile.TemporaryDirectory())
+        self.git("init", "-q")
+        self.git("remote", "add", "origin", remote)
+        self.wave = self.write("wave.json", json.dumps(wave_file({}, checkout=self.repo, vars={"MAIN": "trunk"})))
+        self.held(self.ask(self.request("run")), "changed inputs: run", self.tip, self.measured)
+        self.assertEqual(self.git("for-each-ref"), "")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "FETCH_HEAD")))
+
+    def test_unknown_is_never_approved(self) -> None:
+        self.held(self.ask(self.request("run", rev=SHA), extra=["--allow-drift", "m"]), SHA, "unavailable")
+        self.held(self.ask(self.request("run"), wave=False), "--wave")
+        self.tip = self.commit({"other": "unrelated"})
+        self.held(self.ask(self.request("run")), "unique merge base")
+        self.tip = SHA
+        self.held(self.ask(self.request("run")), SHA, "unavailable")
+
+    def test_no_inputs_warns_and_assigns_without_reading_git(self) -> None:
+        rc, out, err = self.ask(self.request(), wave=False)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ASSIGN WARNING m: EXACT HEAD ONLY", err)
+        self.assertIn("warning: EXACT HEAD ONLY", out)
+        self.assertEqual(self.calls[0][1], "window")
+        self.head.assert_not_called()
+
+    def test_dead_pattern_warns_and_assigns(self) -> None:
+        rc, out, err = self.ask(self.request("run", "src"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ASSIGN WARNING m: EXACT HEAD ONLY", err)
+        self.assertIn("warning: EXACT HEAD ONLY: src matched no file", out)
+        self.assertEqual(self.calls[0][1], "window")
+
+    def test_paths_cannot_split_the_action_line(self) -> None:
+        if os.name == "nt":
+            self.skipTest("a newline cannot name a Windows file")
+        self.main(**{"src/a\nb": "x"})
+        self.held(self.ask(self.request("src/")), r"'src/a\u000ab'", "--allow-drift m")
 
 
 class LongWindow(AssignHarness):
