@@ -1562,8 +1562,10 @@ no verdict, and a zero grace is outside the question entirely. The absence is th
 judged it — queued, running, or stopped — keeps the refusal because only that run can answer, and
 so does a run in flight anywhere on the branch, which is judging a tree the tip contains (waiting
 for it does better than settling: its commit becomes the verdict the tip then trails). What ends
-the wait with no clock at all is the workflow's own `paths-ignore`: when every commit the tip adds
-over the judged one changes only ignored paths, no run can be created for that tip. Per commit,
+the wait with no clock at all is the workflow's own push filter. Every commit the tip adds over
+the judged one must change only paths covered by `paths-ignore` or only paths outside `paths`.
+The snapshot cases cover a push sharing its list with `pull_request` by alias, an earlier rename
+out of that list and a pattern the reader refuses (#1859). Per commit,
 because a filter is evaluated per PUSH and a range that nets out to docs can still contain a push
 that touched source; a push's diff is a subset of the union of its commits', so a range whose
 every commit is ignored contains no push that is not. The path walked is the FIRST-PARENT one from the tip

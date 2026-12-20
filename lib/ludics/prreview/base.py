@@ -3,7 +3,7 @@
 SNAPSHOT (#1154). ``--snapshot`` applies the waiting gate's admission checks in one round,
 with no observer claim or polling pause. It requires --wait=0 (the default); a missing tip,
 a tip not yet covered, or a pending source cannot fall back to an older green merely because
-there is no wait. The ordinary exact-tip, interim and paths-ignore proofs can still admit it.
+there is no wait. The ordinary exact-tip, interim and push path filter proofs can still admit it.
 No saved gate verdict is consumed, of any SHA, age or writer. An absent run's elapsed grace
 is not carried between snapshots; the launch gate uses a positive grace and needs a proof or
 a judged tip.
@@ -28,7 +28,7 @@ policy's complement: "after a merge, read the base's CI on what you just landed"
 ``base`` seconds after a merge answers with the PREVIOUS tip's green, because the merge's own run
 is queued or not created yet. So ``--wait`` re-reads until nothing non-advisory is mid-flight and
 every non-advisory workflow's newest judged run is about the CURRENT tip -- or, with nothing in
-flight and NO run for the tip at all, until the workflow's own paths-ignore says none can be
+flight and NO run for the tip at all, until the workflow's own push path filter says none can be
 created for this tip (a docs-only push never gets one), or failing that until a grace expires
 (SHIP_PR_BASE_ABSENT_GRACE, all that separates "never coming" from "not yet"). Then it settles
 for the verdicts in hand, saying which commit each is about. Two absences it will not settle: a
@@ -155,7 +155,9 @@ from ludics.prreview.runners import tip_whole_run_advice
 from ludics.prreview.budget import pause, sleep_for_poll
 from ludics.prreview.clock import Clock, FuncClock, age_of, clock_from_env
 from ludics.prreview.shtext import encode_ref, herestring_lines, tab_fields
-from ludics.prreview.workflow_yaml import paths_ignore_covers, workflow_filter, workflow_keys
+from ludics.prreview.workflow_yaml import (
+    UnsupportedPaths, paths_ignore_covers, push_paths, workflow_filter, workflow_keys,
+)
 from ludics.prreview.core import (
     GhFailed,
     GhOk,
@@ -650,7 +652,7 @@ class Base:
         self._advisory_jobs: Matcher | None = None
         self._repo_gate: Gate | None = None
         self._trigger_cache: dict[str, Trigger] = {}
-        self._ignore_cache: dict[str, bool] = {}
+        self._filter_cache: dict[str, str | None] = {}
 
     # --- gh ---
 
@@ -916,33 +918,47 @@ class Base:
         self._trigger_cache[key] = trigger
         return trigger
 
-    # --- the paths-ignore settle ---
+    # --- the push path filter settle ---
 
-    def tip_within_paths_ignore(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> str | None:
-        """``tip_within_paths_ignore``: every workflow trailing the tip with no run at it is
-        explained by its OWN push filter. The workflows' names joined (PATHS_IGNORE_WHY), or None."""
+    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str) -> str | None:
+        trigger = self.push_trigger(wfid, tip)
+        if trigger is None or not trigger.body:
+            return None
+        body = trigger.body
+        try:
+            patterns = push_paths(body)
+        except UnsupportedPaths as exc:
+            warn(f"base: {shell_quote(name)} push filter refused ({exc})")
+            return None
+        if patterns is not None:
+            files = self.reads.range_files(vsha, tip)
+            # The file reader returns @tsv fields. An escaped name cannot prove a non-match.
+            if files and all("\\" not in f and not any(p.search(f) for p in patterns) for f in files):
+                return "outside the paths filter of"
+        else:
+            pats = workflow_filter(body, "push", "paths-ignore")
+            if pats:
+                files = self.reads.range_files(vsha, tip)
+                if files is not None and paths_ignore_covers(pats, files):
+                    return "within the paths-ignore of"
+        return None
+
+    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> str | None:
+        """Every workflow trailing the tip with no run at it needs its own proof."""
         if not unrun:
             return None
-        why: list[str] = []
+        why: dict[str, list[str]] = {}
         for wfid, name, vsha in unrun:
             if vsha in ("", "-"):
                 return None
             key = f"{wfid}/{vsha}/{tip}"
-            hit = self._ignore_cache.get(key)
-            if hit is None:
-                hit = False
-                pats: list[str] = []
-                trigger = self.push_trigger(wfid, tip)
-                if trigger is not None and trigger.body:
-                    pats = workflow_filter(trigger.body, "push", "paths-ignore") or []
-                if pats:
-                    files = self.reads.range_files(vsha, tip)
-                    hit = files is not None and paths_ignore_covers(pats, files)
-                self._ignore_cache[key] = hit
-            if not hit:
+            if key not in self._filter_cache:
+                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip)
+            reason = self._filter_cache[key]
+            if reason is None:
                 return None
-            why.append(name)
-        return ", ".join(why)
+            why.setdefault(reason, []).append(shell_quote(name))
+        return " and ".join(f"{reason} {', '.join(names)}" for reason, names in why.items())
 
     # --- the named sources ---
 
@@ -1804,11 +1820,11 @@ class Wait:
             elif (rnd.uncovered > 0 and rnd.tip_unjudged == 0 and rnd.inflight == 0
                   and not rnd.src_pending):
                 settle_why = ""
-                why = b.tip_within_paths_ignore(rnd.unrun, tip) if rnd.norun == 0 else None
+                why = b.tip_filtered(rnd.unrun, tip) if rnd.norun == 0 else None
                 if why is not None:
                     settle_why = (
                         "(every commit on the first-parent path from the judged commit up to the tip"
-                        f" changes only paths within the paths-ignore of {why}, so no run for it is"
+                        f" changes only paths {why}, so no run for it is"
                         " coming — the verdicts above are about the commit each line names)")
                 elif now - grace_from >= grace:
                     settle_why = (f"(waited {(now - started) // 60} min: no run for the tip appeared and"

@@ -62,6 +62,45 @@ test_a_paths_ignored_tip_settles_without_waiting_out_the_grace() {
     "and each commit in that range is read for its own diff"
 }
 
+# The push shares its inputs with pull_request (#1859). Only the earlier commit
+# in the second range touched one, and only under the old name of a rename.
+test_snapshot_push_paths_alias() {
+  reset_fixture
+  WORKFLOW_YAML='on:
+  pull_request:
+    paths: &lean-inputs
+      - "lean/**"
+      # A second input outside the directory.
+      - "notes/proof.lean"
+  push:
+    branches: [main]
+    paths: *lean-inputs'
+  RUNS_1=$(runs_json 1 "$(jq -cn --arg a "$SHA_A" '[{conclusion:"success", head_sha:$a, id:5001}]')")
+  COMPARE_COMMITS=$(jq -cn --arg b "$SHA_B" --arg c "$SHA_C" '[$b, $c]')
+  FILES_b='[{"filename":"src/main.ml"}]'
+  FILES_c='[{"filename":"docs/notes.md"}]'
+  run_base --snapshot
+  assert_eq "$BASE_RC" 0 "a snapshot settles without waiting for the grace"
+  assert_contains "$BASE_OUTPUT" "outside the paths filter of ci" "the positive proof is named"
+  assert_contains "$BASE_OUTPUT" "that verdict is about ${SHA_A:0:8}" "the older verdict stays visible"
+  FILES_b='[{"filename":"docs/proof.lean","previous_filename":"notes/proof.lean"}]'
+  run_base --snapshot
+  assert_eq "$BASE_RC" 4 "a matching path anywhere in the range needs its run"
+  assert_contains "$BASE_OUTPUT" "NO VERDICT for the tip" "absence remains unproven"
+}
+
+test_snapshot_unsupported_push_paths() {
+  reset_fixture
+  RUNS_1=$(runs_json 1 "$(jq -cn --arg a "$SHA_A" '[{conclusion:"success", head_sha:$a, id:5001}]')")
+  FILES_DEFAULT='[{"filename":"docs/notes.md"}]'
+  WORKFLOW_YAML='on:
+  push:
+    paths: ["lean/**", "src/?.ml"]'
+  run_base --snapshot
+  assert_eq "$BASE_RC" 4 "an unsupported pattern beside a non-match cannot prove absence"
+  assert_contains "$BASE_OUTPUT" "unsupported paths pattern" "the pattern refusal is visible"
+}
+
 # The recognition is about the WHOLE diff: one path the filter does not cover and a run is coming
 # after all. Then the only thing that can settle this wait is the grace, which is left at its
 # default here — so the wait runs to its ceiling and refuses, as it must.
@@ -551,6 +590,8 @@ test_a_settle_over_a_workflow_with_no_runs_keeps_its_runs_pages() {
 
 tests=(
   test_a_paths_ignored_tip_settles_without_waiting_out_the_grace
+  test_snapshot_push_paths_alias
+  test_snapshot_unsupported_push_paths
   test_a_tip_that_changed_a_source_file_is_not_recognized
   test_a_commits_files_are_read_whole
   test_a_workflow_file_touched_inside_the_range_is_not_recognized

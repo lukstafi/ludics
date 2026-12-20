@@ -1,6 +1,19 @@
 """The workflow-file readers, ported once from pr-review.sh: `base` settles a tip's absence with
 them, and the paths-ignore recognition (``checks``/``merge``, workflows.py) reads files with them.
 
+Positive push filters (#1859), closed list for ``push_paths`` only:
+* In a valid workflow's block on: (or "on":), plain push: and paths: keys. Read a nonempty
+  indented block list or one-line flow list, optionally anchored, or one whole-list alias to
+  an earlier pull_request.paths list there. For an alias, require one literal &name in the
+  file (even a second occurrence in a comment refuses). Names use _IDENT.
+* Items are one-line plain or single/double quoted paths, with ASCII letters, digits, dot,
+  slash, underscore, hyphen and the * and ** wildcards. Quote a leading star. No empty, . or
+  .. path components, escapes, item aliases, negation, other glob syntax, merge keys or
+  general YAML expansion. The scanner
+  assumes valid mappings and indentation, skips comments and stops after the on block.
+* An unrecognised mapping gives no proof. An unsupported list raises UnsupportedPaths.
+  Dropping even one unsupported pattern could turn a match into a proof of absence.
+
 Two narrow state machines over a workflow file's text, and the path-filter translation:
 
   workflow_filter  ``WORKFLOW_YAML_FILTER``: the items of ``on: <want>: <seq>``
@@ -266,7 +279,7 @@ def workflow_keys(text: str, want: str = "") -> list[str] | None:
 _GLOB_CHARS = re.compile(r"[A-Za-z0-9._/*-]+")
 
 
-def glob_ere(pattern: str) -> str | None:
+def glob_ere(pattern: str, *, positive: bool = False) -> str | None:
     """One GitHub path filter as a regular expression anchored at both ends, or None for a
     pattern this translation does not carry: ``**`` is any run of characters, ``*`` any run within
     one path segment, and every other construct of the cheat sheet is refused, since each can only
@@ -279,6 +292,12 @@ def glob_ere(pattern: str) -> str | None:
         c = pattern[i]
         if c == "*":
             if pattern[i : i + 2] == "**":
+                # A positive proof must see docs/a.md under docs/**/*.md. Requiring at least
+                # one directory here was conservative only in the paths-ignore direction.
+                if positive and pattern.startswith("**/", i) and (i == 0 or pattern[i - 1] == "/"):
+                    out.append("(?:.*/)?")
+                    i += 3
+                    continue
                 out.append(".*")
                 i += 2
                 continue
@@ -289,6 +308,83 @@ def glob_ere(pattern: str) -> str | None:
             out.append(c)
         i += 1
     return "^" + "".join(out) + "$"
+
+
+class UnsupportedPaths(ValueError):
+    """A positive push filter that cannot prove absence."""
+
+
+def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
+    """The paths value and its block items. Only direct children can define an anchor
+    or use it. For an alias source, stop before push so a forward reference cannot bind."""
+    on = False
+    event_ind = key_ind = paths_ind = -1
+    active = False
+    items: list[str] = []
+    value = ""
+    for line in _lines(text):
+        if line is None:
+            raise UnsupportedPaths("tab in workflow trigger")
+        if not on:
+            on = line.ind == 0 and bool(_ON_KEY.match(line.key)) and _no_value(line.rest)
+            continue
+        if line.ind == 0:
+            break
+        if event_ind < 0:
+            event_ind = line.ind
+        if paths_ind >= 0:
+            if line.ind <= paths_ind:
+                break
+            if not line.key.startswith("- "):
+                raise UnsupportedPaths("expected one path per list item")
+            items.append(re.sub(r" +#.*$", "", line.key[2:]).strip(" "))
+        elif line.ind == event_ind:
+            if active or (event != "push" and re.match(r"push *:", line.key)):
+                break
+            active = bool(re.match(event + " *:", line.key)) and _no_value(line.rest)
+        elif active:
+            if key_ind < 0:
+                key_ind = line.ind
+            if line.ind == key_ind and re.match(r"paths *:", line.key):
+                paths_ind, value = line.ind, line.rest
+    return value, items
+
+
+def push_paths(text: str) -> list[re.Pattern[str]] | None:
+    """Compile the entire positive push list before asking about any changed file."""
+    keys = workflow_keys(text, "push") or []
+    if "paths" not in keys:
+        return None
+    if keys.count("paths") != 1 or "paths-ignore" in keys:
+        raise UnsupportedPaths("expected one push paths filter")
+    value, items = _event_paths(text, "push")
+    if value.startswith("*"):
+        anchor = "&" + value[1:]
+        source, source_items = _event_paths(text, "pull_request")
+        if (items or not _IDENT.fullmatch(value[1:]) or text.count(anchor) != 1
+                or source.split(" ", 1)[0] != anchor):
+            raise UnsupportedPaths("unresolved or ambiguous paths alias")
+        value, items = source, source_items
+    if value.startswith("&"):
+        value = re.sub(r"^&" + _IDENT.pattern + r"(?: +|$)", "", value)
+    if not items and _FLOW.fullmatch(value):
+        items = _awk_split(value[1:-1])
+    elif not _no_value(value) or not items:
+        raise UnsupportedPaths("expected a paths sequence")
+    patterns: list[re.Pattern[str]] = []
+    for item in items:
+        if item.lstrip(" ").startswith("*"):
+            raise UnsupportedPaths("alias inside paths list")
+        pattern = _unquote(item)
+        if pattern.startswith("!"):
+            raise UnsupportedPaths("unsupported ! negation in paths")
+        ere = glob_ere(pattern, positive=True)
+        if ere is None or any(part in ("", ".", "..") for part in pattern.split("/")):
+            raise UnsupportedPaths("unsupported paths pattern")
+        patterns.append(re.compile(ere))
+    if not patterns:
+        raise UnsupportedPaths("empty paths list")
+    return patterns
 
 
 def paths_ignore_covers(patterns: list[str], files: list[str]) -> bool:

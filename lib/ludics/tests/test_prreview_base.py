@@ -364,6 +364,60 @@ class WaitLoop(unittest.TestCase):
         self.assertIn("paths-ignore of ci", out)
         self.assertEqual(clock.slept, [])
 
+    def test_snapshot_positive_paths(self) -> None:
+        direct = "on:\n  push:\n    paths: "
+        alias = "on:\n  pull_request:\n    paths: &inputs [lean/**, 'src/*.ml']\n  push:\n    paths: *inputs"
+        for text, path, expected, note in (
+            (direct + "[lean/**, 'src/*.ml']", "src/sub/a.ml", 0, "outside the paths filter of ci"),
+            (direct + "&inputs\n      - lean/**\n      - lakefile.toml", "lakefile.toml", 4, ""),
+            (alias, "docs/index.md", 0, "outside the paths filter of ci"),
+            (alias, "src/a.ml", 4, ""),
+            (alias.replace("&inputs", "&other"), "docs/a", 4, "unresolved or ambiguous paths alias"),
+            (alias.replace("  push:", "  push:\n    branches: &inputs [main]"), "docs/a", 4, "ambiguous"),
+            (direct + "*inputs\n  pull_request:\n    paths: &inputs [src/**]", "docs/a", 4, "alias"),
+            (direct + "[*inputs]", "docs/a", 4, "alias"),
+            (direct + "[]", "docs/a", 4, "empty paths"),
+            (direct + "['**/*.lean']", "Root.lean", 4, ""),
+            (direct + "[src/**/*.ml]", "src/a.ml", 4, ""),
+            (direct + "[src/**/*.ml]", "src/a/b.ml", 4, ""),
+            (direct + "[src/**/*.ml]", "docs/a.ml", 0, "outside the paths filter of ci"),
+            (direct + "[src/**]", ".github/workflows/other.yml", 4, ""),
+            (direct + "[src/**]", "docs/a\nb", 4, ""),
+            (direct + "[src/**, '!src/tmp/**']", "docs/a", 4, "! negation"),
+            (direct + "[src/**, 'test/?']", "docs/a", 4, "unsupported paths pattern"),
+        ):
+            with self.subTest(text=text, path=path):
+                answers = world(C, runs({"conclusion": "success", "head_sha": A}), **{
+                    f"repos/o/r/contents/.github/workflows/ci.yml?ref={C}": text,
+                    f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                        {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
+                    f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": path}]})})
+                clock = FakeClock()
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"], clock=clock)
+                self.assertEqual(rc, expected, out + err)
+                self.assertEqual(clock.slept, [])
+                if note:
+                    self.assertIn(note, out + err)
+
+    def test_snapshot_mixed_filters_need_both_proofs(self) -> None:
+        answers = world(C, runs({"conclusion": "success", "head_sha": A}), **{
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "ci"}, {"id": 2, "name": "lint"}]}),
+            "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/lint.yml"}),
+            "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
+                {"workflow_id": 2, "name": "lint", "conclusion": "success", "head_sha": A}),
+            f"repos/o/r/contents/.github/workflows/lint.yml?ref={C}": "on:\n  push:\n    paths: [docs/*.md]",
+            f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]})})
+        for path, expected in (("docs/a.txt", 0), ("docs/a.md", 4), ("src/a.ml", 4)):
+            with self.subTest(path=path):
+                answers[f"repos/o/r/commits/{C}?per_page=100"] = json.dumps({"files": [{"filename": path}]})
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, expected, out + err)
+                if expected == 0:
+                    self.assertIn("within the paths-ignore of ci", out)
+                    self.assertIn("outside the paths filter of lint", out)
+
     def test_only_active_workflows_hold_a_snapshot_paths_ignore_proof(self) -> None:
         # A second workflow with no push run on the branch: disabled, it can create no run, so it
         # is no newcomer and the paths-ignore proof settles; active, it still holds the read; with
