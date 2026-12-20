@@ -542,6 +542,11 @@ class ShippedTemplate(unittest.TestCase):
                     self.assertNotIn("@@", brief)
                     self.assertIn("## Project conventions (read before editing)", brief)
                     assert_batch_wait(self, brief)
+                    landing = " ".join(brief.split("## Landing: ship-pr", 1)[1].split("\n## ", 1)[0].split())
+                    self.assertIn(f"`git push --force-with-lease={prep.branch}:<that SHA> origin {prep.branch}`", landing)
+                    self.assertIn(f"Use this push only on your own branch `{prep.branch}`.", landing)
+                    self.assertIn("On any other branch, including an adopted PR's branch, merge"
+                                  " `origin/main` instead of rebasing.", landing)
                     self.assertIn("`wave-x-ludics-" + task + "-" + (host or "mac-studio") + "-iterate`", brief)
                     self.assertEqual("## Paired planning" in brief, mode != "none")
                     self.assertEqual("PEER_CRITIQUE" in brief, mode == "paired+critique")

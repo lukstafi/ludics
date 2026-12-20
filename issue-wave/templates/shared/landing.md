@@ -29,9 +29,9 @@ to `@@MAIN@@`.
   `~/.claude/skills/issue-wave/scripts/fleet-worker.sh last-pushed @@BR@@` in your worktree.
   If it fails, stop and report. Push with `git push --force-with-lease=@@BR@@:<that SHA> origin @@BR@@`,
   never `--force`, `-f`, a bare lease or a `+` refspec. Use this push only on your own
-  `claude/w*` branch. Where you know
-  before the rebase that the push is unavailable (a branch outside `claude/w*`, an adopted PR's
-  branch), merge `origin/@@MAIN@@` instead of rebasing. If the push is first refused after a rebase,
+  branch `@@BR@@`. On any other branch, including an adopted PR's branch, merge
+  `origin/@@MAIN@@` instead of rebasing. Do the same if you know this push is unavailable.
+  If the push is first refused after a rebase,
   leave HEAD as it is, push nothing else, and end your turn reporting the SHA you hold, the push you
   tried and the refusal text; the coordinator decides. Sibling workers edit nearby files (your task
   section names them); expect it.
