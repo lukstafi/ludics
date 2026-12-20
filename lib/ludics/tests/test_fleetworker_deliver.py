@@ -11,7 +11,7 @@ from typing import Any
 from unittest import mock
 
 from ludics.fleetworker import farside, wave, wavedeliver, wavedrive
-from ludics.tests.test_fleetworker_wave import DriveCase, captured, row
+from ludics.tests.wave_harness import DriveCase, captured, row
 
 SHA_A = "1" * 40
 SHA_B = "2" * 40
