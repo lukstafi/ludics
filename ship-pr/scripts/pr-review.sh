@@ -210,14 +210,16 @@
 #                                          # the same for the branch tip's runs, a run of the tip
 #                                          # only, never a cancel: what `base` names for a tip
 #                                          # left with only a cancelled run (#1489)
-#   pr-review.sh advisory-reds <owner/name> <branch> [--post]
+#   pr-review.sh advisory-reds <owner/name> <branch> [--post | --sightings-json]
 #                                          # the red jobs of the branch's newest schedule and
 #                                          # workflow_dispatch run of each workflow (runs `base`
 #                                          # never reads), each with its first failing line,
 #                                          # matched against the ```flake-signature EREs open
 #                                          # issues register; --post comments a sighting on the
-#                                          # issue, once per job attempt. Exit 1 on a red, 3 on a
-#                                          # failed read or post (see prreview/advisoryreds.py)
+#                                          # issue, once per job attempt. --sightings-json prints
+#                                          # matches for a separate writer (report to stderr).
+#                                          # Exit 1 on red, 3 on failed read or post
+#                                          # (see prreview/advisoryreds.py)
 #   pr-review.sh merge <pr> [--override "<why this red is unrelated>"] [--wait]
 #                           [--rerun-failed-once] [--allow-no-verdict] [--require-green]
 #                           [--over-checkpoint "<why>"] [--over-measurement "<why>"] [-C <clone>]

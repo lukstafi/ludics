@@ -1781,6 +1781,12 @@ carrying it as a failed check could not merge the fix. The two jobs live in
 and that another repository calls the same way from its own triggers, running ludics's
 `pr-review.sh` against its own branch and filing in its own tracker (ludics-lite#349).
 
+The daily run also reads `pr-review.sh advisory-reds` (#1687). Even on a green base, the
+report job comments on each open flake issue whose signature matched a red advisory job.
+It checks the same first-line marker as `--post`, including earlier Actions bot comments.
+Dispatch previews the read in the job summary without writing to issues. Completion triggers
+still read only the push verdict.
+
 `test-post-merge-cleanup.sh` runs its cases concurrently, each in its own process group with a
 deadline (`SHIP_PR_TEST_CASE_TIMEOUT`, five minutes by default): a stalled case is killed and
 reported instead of holding the job until CI's own timeout. `SHIP_PR_TEST_LOG_DIR` keeps the

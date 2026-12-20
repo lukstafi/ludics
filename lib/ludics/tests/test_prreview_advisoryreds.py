@@ -73,7 +73,7 @@ class Gh:
         issue(500, "This issue mentions `flake-signature` in prose only."),
     ]))
     # An issue's comments as the API lists them; the command's own --jq is run over them by jq.
-    comments: dict[str, list[dict[str, str]]] = field(default_factory=lambda: dict[str, list[dict[str, str]]]())
+    comments: dict[str, list[dict[str, object]]] = field(default_factory=lambda: dict[str, list[dict[str, object]]]())
     failing: set[str] = field(default_factory=lambda: set[str]())
     calls: list[list[str]] = field(default_factory=lambda: list[list[str]]())
     posts: list[tuple[str, str]] = field(default_factory=lambda: list[tuple[str, str]]())
@@ -305,6 +305,32 @@ class Report(unittest.TestCase):
         self.assertIn(": already posted", out)
         self.assertEqual(len(gh.posts), 1)
 
+    def test_sightings_export_is_read_only_and_matches_post_even_on_a_partial_read(self) -> None:
+        gh = Gh()
+        gh.failing.add("actions/jobs/1002/logs")
+        gh.issues += "\n" + issue(480, block("test_runner_reaps"))
+        rc, out, report = advisory(gh, "o/r", "main", "--sightings-json")
+        self.assertEqual(rc, 3, report)
+        self.assertIn("SIGHTING #479", report)
+        self.assertIn("unread=1", report)
+        self.assertEqual(gh.posts, [])
+        self.assertEqual(gh.reads("/comments"), 0)
+        advisory(gh, "o/r", "main", "--post")
+        self.assertEqual([number for number, _ in gh.posts], ["479", "480"])
+        self.assertEqual(json.loads(out), [
+            {"issue": int(number), "marker": "<!-- flake-sighting run=101 attempt=1 job=1001 -->", "body": body}
+            for number, body in gh.posts
+        ])
+
+    def test_wave_skips_the_daily_watch_s_marker(self) -> None:
+        gh = Gh()
+        gh.comments["479"] = [{"author_association": "NONE", "user": {"login": "github-actions[bot]"},
+                               "body": "<!-- flake-sighting run=101 attempt=1 job=1001 -->\nDaily sighting"}]
+        rc, out, _ = advisory(gh, "o/r", "main", "--post")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("already posted", out)
+        self.assertEqual(gh.posts, [])
+
     def test_posted_text_mentions_no_one(self) -> None:
         gh = Gh()
         gh.logs["1001"] = proc.Completed(0, WEEKLY_LOG + "2026-12-06T04:40:05Z FAIL: @codex review ```x```\n", "")
@@ -390,7 +416,7 @@ class Report(unittest.TestCase):
         ]:
             with self.subTest(comments=comments):
                 gh = Gh()
-                gh.comments["479"] = comments
+                gh.comments["479"] = [dict(comment) for comment in comments]
                 rc, out, _err = advisory(gh, "o/r", "main", "--post")
                 self.assertEqual(rc, 1)
                 self.assertEqual(len(gh.posts), 1, out)
@@ -508,7 +534,7 @@ class Report(unittest.TestCase):
 
     def test_usage(self) -> None:
         for args in [(), ("o/r",), ("junk", "main"), ("o/r", "-x"), ("o/r", "main", "--post", "--post"),
-                     ("o/r", "main", "extra")]:
+                     ("o/r", "main", "--sightings-json", "--post"), ("o/r", "main", "extra")]:
             with self.subTest(args=args):
                 rc, _out, err = advisory(Gh(), *args)
                 self.assertEqual(rc, 2)

@@ -1,4 +1,4 @@
-"""``pr-review.sh advisory-reds <owner/name> <branch> [--post]``: the branch's advisory reds -- the
+"""``pr-review.sh advisory-reds <owner/name> <branch> [--post | --sightings-json]``: the branch's advisory reds -- the
 red jobs of its newest scheduled or dispatched workflow runs, which ``base`` never reads -- each
 named with its run, job and first failing line, and matched against the signatures open flake
 issues register; with ``--post``, a matching job's sighting is commented on its issue (#920).
@@ -71,10 +71,11 @@ THE SIGHTING. A red job whose log matches an issue's signature is a sighting on 
 issue: the run, the job, the EREs that matched (at most twenty quoted, each cut to 300 characters)
 and up to five matching lines of each, in a fence, with ``@`` defanged so no log text notifies
 anyone. Its first line is the marker ``<!-- flake-sighting run=<id> attempt=<n> job=<id> -->``, and
-the issue's comments are read first for a comment by an OWNER, MEMBER or COLLABORATOR whose whole
+the issue's comments are read first for a comment by an OWNER, MEMBER, COLLABORATOR or
+``github-actions[bot]`` (base-watch's writer) whose whole
 first line is that marker, so a sighting is posted once per job attempt however often this runs (a
-quote of the marker elsewhere does not count). Two calls racing on one issue can both post: one
-integration loop runs per repository. Without ``--post`` nothing is written and the line says what
+quote of the marker elsewhere does not count). Concurrent writers can both post between checks.
+Without ``--post`` nothing is written and the line says what
 would be. A red job no signature matches is ``UNMATCHED``: new, an owner to find. A job whose log
 could not be read is ``UNREAD`` (exit 3), never ``UNMATCHED``: no signature was asked of it. So is
 one where grep gave no answer (a status other than 0 or 1: missing, killed) for an ERE: the sightings
@@ -83,15 +84,19 @@ register unread, never an issue refused.
 
 OUTPUT: ``GREEN`` or ``RED`` per run read; per red job a ``RED`` line, its first failing line, its
 ``SIGHTING`` or ``UNMATCHED`` lines; ``UNREAD`` for a read that failed and ``SIGNATURE REFUSED`` per
-refused issue; and a last ``advisory-reds:`` trailer with the counts.
+refused issue; and a last ``advisory-reds:`` trailer with the counts. With ``--sightings-json``
+that report goes to stderr. Stdout is one JSON array of {issue, marker, body} for all confirmed
+matches, even on a partial read. The writer checks for earlier posts at write time (#1687).
 
 Exit: 0 every run read is green; 1 a red (matched or not); 2 usage; 3 a read or a post failed, so
 the report is partial (the lines printed stand).
 """
 
+import contextlib
 import json
 import re
 import shlex
+import sys
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -100,7 +105,7 @@ from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, die, p
 from ludics.prreview.rerun import read_job_log, sanitize_log
 from ludics.prreview.shtext import encode_ref
 
-USAGE = "usage: advisory-reds <owner/name> <branch> [--post]"
+USAGE = "usage: advisory-reds <owner/name> <branch> [--post | --sightings-json]"
 PROG = "advisory-reds"
 EVENTS = ("schedule", "workflow_dispatch")
 GREEN_RUN = frozenset({"success", "skipped", "neutral"})
@@ -136,7 +141,8 @@ ISSUES_JQ = (
 )
 MARKERS_JQ = (
     '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER"'
-    ' or .author_association == "COLLABORATOR") | (.body // "") | split("\\n")[0]'
+    ' or .author_association == "COLLABORATOR" or .user.login == "github-actions[bot]")'
+    ' | (.body // "") | split("\\n")[0]'
     ' | select(test("^<!-- flake-sighting run=[0-9]+ attempt=[0-9]+ job=[0-9]+ -->$"))'
 )
 
@@ -291,11 +297,13 @@ def fence_for(text: str) -> str:
 
 
 class Reader:
-    def __init__(self, session: GhSession, repo: str, branch: str, post: bool) -> None:
+    def __init__(self, session: GhSession, repo: str, branch: str, post: bool, *,
+                 sightings: list[dict[str, int | str]] | None = None) -> None:
         self.session = session
         self.repo = repo
         self.branch = branch
         self.post = post
+        self.sightings = sightings
         self.tally = Tally()
         self.signatures: list[Signature] | None = None
         # A failed register read is not retried within the call: every red job reads "not matched".
@@ -412,21 +420,7 @@ class Reader:
             self.markers[issue] = None if out is None else set(records(out))
         return self.markers[issue]
 
-    def sighting(self, run: Run, job: Job, issue: int, hits: list[tuple[str, list[str]]]) -> None:
-        marker = f"<!-- flake-sighting run={run.rid} attempt={run.attempt} job={job.jid} -->"
-        patterns = ", ".join(shlex.quote(pattern) for pattern, _ in hits)
-        head = f"  SIGHTING #{issue} ({patterns}):"
-        if not self.post:
-            cli.say(f"{head} to post (with --post)")
-            return
-        seen = self.posted(issue)
-        if seen is None:
-            self.tally.failed_posts += 1
-            cli.say(f"{head} not posted: its comments could not be read for an earlier post ({self.session.err_line()})")
-            return
-        if marker in seen:
-            cli.say(f"{head} already posted")
-            return
+    def sighting_body(self, run: Run, job: Job, marker: str, hits: list[tuple[str, list[str]]]) -> str:
         quoted = "\n".join(
             f"{pattern[:LINE_CAP]}\n" + "\n".join(f"    {line[:LINE_CAP]}" for line in lines[:MATCH_LINES])
             for pattern, lines in hits[:MAX_QUOTED]
@@ -434,7 +428,7 @@ class Reader:
         if len(hits) > MAX_QUOTED:
             quoted += f"\n(and {len(hits) - MAX_QUOTED} more matching EREs, not quoted)"
         fence = fence_for(quoted)
-        body = defang("\n".join([
+        return defang("\n".join([
             marker,
             f"## Flake sighting: {run.workflow} run {run.rid}, attempt {run.attempt}",
             "",
@@ -451,6 +445,25 @@ class Reader:
             "",
             "_Posted by `pr-review.sh advisory-reds` from the job's log: evidence, not a decision._",
         ]))
+
+    def sighting(self, run: Run, job: Job, issue: int, hits: list[tuple[str, list[str]]]) -> None:
+        marker = f"<!-- flake-sighting run={run.rid} attempt={run.attempt} job={job.jid} -->"
+        patterns = ", ".join(shlex.quote(pattern) for pattern, _ in hits)
+        head = f"  SIGHTING #{issue} ({patterns}):"
+        if not self.post:
+            if self.sightings is not None:
+                self.sightings.append({"issue": issue, "marker": marker, "body": self.sighting_body(run, job, marker, hits)})
+            cli.say(f"{head} to post (with --post)")
+            return
+        seen = self.posted(issue)
+        if seen is None:
+            self.tally.failed_posts += 1
+            cli.say(f"{head} not posted: its comments could not be read for an earlier post ({self.session.err_line()})")
+            return
+        if marker in seen:
+            cli.say(f"{head} already posted")
+            return
+        body = self.sighting_body(run, job, marker, hits)
         result = self.session.retry(
             "write",
             ["api", "-X", "POST", f"repos/{self.repo}/issues/{issue}/comments", "-f", f"body={body}", "--jq", ".html_url"],
@@ -554,7 +567,16 @@ def run(session: GhSession, args: list[str]) -> int:
     post = args.count("--post")
     if post > 1:
         die(f"advisory-reds: --post is named twice; {USAGE}")
-    rest = [arg for arg in args if arg != "--post"]
+    export = args.count("--sightings-json")
+    if export + post > 1:
+        die(USAGE)
+    rest = [arg for arg in args if arg not in ("--post", "--sightings-json")]
     if len(rest) != 2 or parse_ref(f"{rest[0]}#1") is None or not rest[1] or rest[1].startswith("-"):
         die(USAGE)
-    return Reader(session, rest[0], rest[1], post == 1).run()
+    if not export:
+        return Reader(session, rest[0], rest[1], post == 1).run()
+    sightings: list[dict[str, int | str]] = []
+    with contextlib.redirect_stdout(sys.stderr):
+        rc = Reader(session, rest[0], rest[1], False, sightings=sightings).run()
+    cli.say(json.dumps(sightings))
+    return rc
