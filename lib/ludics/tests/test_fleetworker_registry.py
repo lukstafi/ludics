@@ -1678,7 +1678,7 @@ class Waiters(RegistryCase):
             ({"waiter": self.waiter(ttl=0)}, "a waiter's ttl must be a whole number of seconds from 1 to 3600"),
             ({"waiter": self.waiter(ttl=True)}, "a waiter's ttl must be a whole number of seconds from 1 to 3600"),
             ({"waiter": self.waiter(box="rgo")}, "waiter box rgo: no FLEET_BOXES entry (mac) is that box"),
-            ({"waiter": self.waiter(), "verbose": True}, "list options must be active/compact booleans and a host"),
+            ({"waiter": self.waiter(), "verbose": True}, "list options must be active/compact/inputs booleans and a host"),
         ]
         for payload, why in cases:
             rc, _, err = self.call("wait", payload)

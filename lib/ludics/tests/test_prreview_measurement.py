@@ -153,7 +153,7 @@ class Gate(unittest.TestCase):
         self.assertIsInstance(self.outcome([done], session), m.Unknown)
 
     def test_passing_inputs_before_a_pr_release_at_handback_or_closure(self) -> None:
-        done = record(state="concluded", inputs=["bench/"], verdict="pass")
+        done = record(state="concluded", inputs=["bench/"], verdict="pass", created_at="2026-12-20T12:00:00.123+00:00")
         live = record("standing", kind="correctness", owner=None, state="suspended")
         live["request"]["standing"] = True
         routes = {PULL: [ok(pr())], OPEN: [ok([])], FILES: [files({"filename": "bench/x"})]}
@@ -163,9 +163,13 @@ class Gate(unittest.TestCase):
         self.assertEqual(len(out.holds), 2)
         self.assertIn("awaiting the first PR", m.said(out.holds[0]))
         self.assertEqual((session.asked.count(OPEN), session.asked.count(HISTORY)), (1, 1))
+        old = {**pr(ref="claude/w1-1"), "state": "closed", "number": 7, "closed_at": "2026-12-19T13:00:00Z"}
+        self.assertIsInstance(self.outcome([done, live], Session({**routes, HISTORY: [ok([old])]})), m.Held)
         for merged in (True, False):
-            closed = {**pr(ref="claude/w1-1"), "state": "closed", "number": 8, "merged": merged}
-            self.assertEqual(self.outcome([done, live], Session({**routes, HISTORY: [ok([closed])]})), m.Clear())
+            closed = {**old, "number": 8, "merged": merged, "closed_at": "2026-12-20T12:00:00Z"}
+            self.assertEqual(self.outcome([done, live], Session({**routes, HISTORY: [ok([old, closed])]})), m.Clear())
+        reopened = {**old, "state": "open", "closed_at": None}
+        self.assertIsInstance(self.outcome([done, live], Session({**routes, HISTORY: [ok([reopened])]})), m.Held)
         for changes in ({"repository": "o/other"}, {"wave": "old"}, {"worker": "another"}, {"standing": False}):
             other = {**live, "request": {**live["request"], **changes}}
             session = Session({PULL: [ok(pr())], OPEN: [ok([])]})

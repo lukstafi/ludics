@@ -19,9 +19,10 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     ``owner_branch`` can count, while a same-repository PR on that exact branch is open.
   - owner reads: all pages of open pulls once, then all states by head for each absent branch
     with a live worker (an unconcluded standing reservation of this repository, wave and worker).
-    Read only state, number, head ref and both repositories. A closed PR, merged or not, releases
-    unless another is open. No PR yet holds until the last standing reservation concludes. A
-    reopened or reused branch with an open PR holds again. No board, clock or process is read.
+    Read only state, number, closed_at, head ref and both repositories. A closure at or after
+    the measurement's creation (GitHub and anchor UTC, whole seconds) releases unless another
+    PR is open. Earlier closures belong to a previous use of the branch. Without such a PR the
+    hold lasts until the last standing reservation concludes. No board or process is read.
   - with a candidate only: the PR (``pulls/<n>``) before and after its files
     (``pulls/<n>/files``, every page). The head SHA, which must be the gated head, the base ref,
     SHA and repository must be the same in both reads, and the files' row count must be the PR's
@@ -52,7 +53,7 @@ candidate stands and the PR's files or the base's renames could not be establish
 unparsed, cut, moved during the read); merge refuses with exit 3 -- unknown is never disjoint (FAIL CLOSED).
 
 NOT COVERED: web merges and direct pushes; a window opening between the last read and GitHub's
-write; ownership changes after a read; a missing owner branch beyond conclusion. A leaked standing
+write; clock skew or branch reuse within one second; ownership changes after a read; a missing owner branch beyond conclusion. A leaked standing
 reservation keeps the pre-PR hold until reconciled. A hand window without standing has no pre-PR hold.
 
 THE OTHER READER. ``wave review`` (wavereview.py's MEASURED INPUTS, ludics#1761) asks of a CONCLUDED
@@ -67,6 +68,7 @@ import os
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from ludics import cli, proc
@@ -304,10 +306,20 @@ def _awaiting(session: GhSession, repo: str, records: list[dict[str, Any]], pass
             warnings.append(f"skipping concluded measurement {describe_id(record)}: {shlex.quote(branch)} PRs unread ({rows})")
             continue
         matching = [p for p in rows if owns(record, p)]
-        if not matching:
-            pending[rid] = None
-        elif owner := next((p for p in matching if p["state"] == "open"), None):
+        if owner := next((p for p in matching if p["state"] == "open"), None):
             pending[rid] = owner["number"]  # opened between the two reads
+            continue
+        if matching:
+            # GitHub timestamps closures to the second. A previous use of this branch cannot
+            # release a new worker's measurement before it opens its own PR.
+            try:
+                created = datetime.fromisoformat(record["created_at"]).replace(microsecond=0)
+                if any(datetime.fromisoformat(p["closed_at"]) >= created for p in matching):
+                    continue
+            except (KeyError, TypeError, ValueError):
+                warnings.append(f"skipping concluded measurement {rid}: unread PR closure or measurement creation time")
+                continue
+        pending[rid] = None
     return pending, tuple(warnings)
 
 
