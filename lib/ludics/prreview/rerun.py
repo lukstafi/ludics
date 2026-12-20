@@ -79,7 +79,8 @@ only under (a) and when its status is one of ``IN_FLIGHT`` (``queued``, ``in_pro
 ``waiting``, ``requested``, ``pending``): a finished run has nothing to cancel, and a status this
 cannot read refuses. Before any write, every named run must pass and a cancel must also read
 each run's latest jobs whole and nonempty. Any job outside runners.IDLE_STATUSES blocks the
-batch unless ``cancel`` has ``--force`` (#1634). The jobs check repeats before a gateway retry.
+batch unless ``cancel`` has ``--force`` (#1634). Before a gateway retry, the jobs check repeats
+for all remaining runs. A refusal then leaves earlier successful cancellations in place.
 These are snapshots: a job can start between its read and the cancel. Not read: which jobs
 failed, whether a job is advisory, and the run's attempt as a limit (it is printed;
 ``merge --wait --rerun-failed-once`` is the path that re-runs once and stops).
@@ -148,7 +149,7 @@ ambiguous failure (a 500, a 504), whose exit 3 says it may have landed.
 
 Stdout: the lines above, then the trailer ``rerun: head=<sha> sent=<n>``, ``<n>`` being how many
 re-runs (or cancels) were sent (0 for a listing). Exit: 0 listed, or every named run re-run or
-cancelled; 1 a named run is not one this re-runs or cancels (the boundary), with nothing sent, or
+cancelled; 1 a named run is not one this re-runs or cancels (the boundary), or
 GitHub rejected a write; 2 usage; 3 a
 read did not answer, the hold stands, or a write failed without saying whether it landed.
 """
@@ -258,16 +259,20 @@ def _unread(session: GhSession, what: str, outcome: str = "nothing was re-run") 
     fail(3, f"rerun: could not read {what} ({session.err_line() or 'it did not answer'}); {outcome}.{held}")
 
 
-def _check_cancel_jobs(session: GhSession, repo: str, rid: str, force: bool, sent: int = 0) -> None:
+def _check_cancel_jobs(session: GhSession, repo: str, ids: Sequence[str], force: bool, sent: int = 0) -> None:
     """A manual cancel names no queued job to exclude. Even that job may have started by now."""
-    jobs = read_jobs_complete(session, repo, rid)
     outcome = f"{sent} earlier cancel(s) sent" if sent else "nothing was cancelled"
-    if not jobs:
-        _unread(session, f"a complete nonempty jobs list for run {rid}", outcome)
-    running = running_besides(jobs, "")
-    if running and not force:
-        names = ", ".join(f"{shlex.quote(job.name)} (job {job.jid})" for job in running)
-        fail(1, f"rerun: REFUSING, {outcome}: run {rid} has jobs that may be running: {names}.",
+    blocked: list[str] = []
+    for rid in ids[sent:]:
+        jobs = read_jobs_complete(session, repo, rid)
+        if not jobs:
+            _unread(session, f"a complete nonempty jobs list for run {rid}", outcome)
+        running = running_besides(jobs, "")
+        if running and not force:
+            names = ", ".join(f"{shlex.quote(job.name)} (job {job.jid})" for job in running)
+            blocked.append(f"run {rid} has jobs that may be running: {names}")
+    if blocked:
+        fail(1, f"rerun: REFUSING, {outcome}: {'; '.join(blocked)}.",
              "Use cancel with --force to discard running work.")
 
 
@@ -367,15 +372,14 @@ def run(session: GhSession, args: list[str]) -> int:
             f"`{lister}` lists the {'tip' if tip else 'head'}'s runs.",
         )
     if action == "cancel":
-        for rid in ids:
-            _check_cancel_jobs(session, repo, rid, force)
+        _check_cancel_jobs(session, repo, ids, force)
     sent = 0
     noun = "cancel(s)" if action == "cancel" else "re-run(s)"
     for rid in ids:
         found = by_id[rid]
         argv = cancel_args(rid, repo) if action == "cancel" else rerun_args(rid, repo, failed=action == "failed")
         command = gh_text(argv)
-        recheck = partial(_check_cancel_jobs, session, repo, rid, force, sent) if action == "cancel" else None
+        recheck = partial(_check_cancel_jobs, session, repo, ids, force, sent) if action == "cancel" else None
         result = session.retry("write", argv, before_retry=recheck)
         after = f" {sent} {noun} were sent before it." if sent else ""
         match result:

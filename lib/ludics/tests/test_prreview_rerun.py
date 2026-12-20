@@ -450,17 +450,20 @@ class Rerun(unittest.TestCase):
                 self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
 
     def test_cancel_names_running_jobs_before_any_write(self) -> None:
-        runs = row("101", "queued") + "\n" + row("102", "in_progress")
+        runs = "\n".join([row("101", "queued"), row("102", "in_progress"), row("103", "in_progress")])
         name = "build 'linux' && exit"
         jobs = "\n".join([QUEUED, job_row(502, name, "in_progress", "-"),
                           job_row(503, "docs", "in_progress", "-"), job_row(504, "done")])
-        gh = Gh(runs=runs, jobs_by_run={"102": proc.Completed(0, jobs, "")})
-        rc, _, err = rerun_with(gh, "7", "cancel", "101", "102")
+        gh = Gh(runs=runs, jobs_by_run={"102": proc.Completed(0, jobs, ""),
+                                       "103": proc.Completed(0, job_row(505, "lint", "in_progress", "-"), "")})
+        rc, _, err = rerun_with(gh, "7", "cancel", "101", "102", "103")
         self.assertEqual(rc, 1, err)
         self.assertEqual(gh.sent(), [])
         self.assertIn("nothing was cancelled: run 102", err)
         self.assertIn(shlex.quote(name), err)
         self.assertIn("docs", err)
+        self.assertIn("run 103", err)
+        self.assertIn("lint", err)
         self.assertNotIn("job 501", err)
         self.assertNotIn("done", err)
         self.assertIn("--force", err)
@@ -494,18 +497,22 @@ class Rerun(unittest.TestCase):
                     self.assertIn("jobs list for run 101", err)
                     self.assertEqual(gh.sent(), [])
 
-    def test_cancel_rechecks_jobs_before_a_gateway_retry(self) -> None:
+    def test_cancel_rechecks_all_outstanding_runs_before_a_gateway_retry(self) -> None:
         class Started(Gh):
             def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
-                if args[:2] == ["run", "cancel"]:
-                    self.jobs_by_run["101"] = proc.Completed(0, job_row(status="in_progress", concl="-"), "")
+                if args[:3] == ["run", "cancel", "102"]:
+                    self.jobs_by_run[busy] = proc.Completed(0, job_row(status="in_progress", concl="-"), "")
                 return super().__call__(name, args)
 
-        gh = Started(runs=row("101", "in_progress"), writes={"101": proc.Completed(1, "", "gh: HTTP 502: Bad Gateway")})
-        rc, _, err = _rerun(gh, "7", "cancel", "101", attempts=2)
-        self.assertEqual(rc, 1, err)
-        self.assertIn("build", err)
-        self.assertEqual(len(gh.sent()), 1, "a job started during backoff so there is no resend")
+        ids = ["101", "102", "103"]
+        for busy in ("102", "103"):
+            gh = Started(runs="\n".join(row(rid, "in_progress") for rid in ids),
+                         writes={"102": proc.Completed(1, "", "gh: HTTP 502: Bad Gateway")})
+            rc, _, err = _rerun(gh, "7", "cancel", *ids, attempts=2)
+            with self.subTest(busy=busy):
+                self.assertEqual(rc, 1, err)
+                self.assertIn(f"1 earlier cancel(s) sent: run {busy}", err)
+                self.assertEqual([call[2] for call in gh.sent()], ["101", "102"])
 
     def test_a_cancel_of_several_runs_names_a_wait_for_each(self) -> None:
         gh = Gh(runs=row("101", "in_progress", "pending") + "\n" + row("102", "queued", "pending"))
