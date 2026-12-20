@@ -2,6 +2,10 @@
 """Pin module coverage, shared cuts file, shard headroom, and refusals without running package tests.
 
 Boundary: reads python-unit's literal part list and LUDICS_TEST_WATCHDOG scalar,
+pins its single-axis strategy, job name template and --shard invocation at their
+checked-in indentation, and compares the expanded names with the merge-build
+parser's jobs in .github/ship-pr-merge-build. Other step and job semantics
+(conditions, checkout, environment) are outside the name check. Reads
 plus every non-comment line of skill-scripts.yml (refusing workflow-only
 PYTHON_TEST_CUTS), scripts/python-test-cuts.txt, test_*.py paths under lib/,
 and MODULE_TIMINGS in scripts/run-python-tests.py. This checks that workflow
@@ -191,6 +195,31 @@ class Shards(unittest.TestCase):
                     for p in (ROOT / "lib").rglob("test_*.py")]
         self.assertEqual(Counter(selected), Counter(expected))
         self.assertTrue(all(count == 1 for count in Counter(selected).values()))
+
+    def test_merge_ref_jobs_match_the_workflow_shards(self):
+        workflow = (ROOT / ".github/workflows/skill-scripts.yml").read_text(encoding="utf-8")
+        rows, _, _ = _workflow_python_unit(workflow)
+        job = timings.python_unit_job(workflow)
+        index, total = "${{ strategy.job-index }}", "${{ strategy.job-total }}"
+        template = f"python unit tests, shard {index} of {total} (ubuntu)"
+        self.assertIn(f"    name: {template}", job.splitlines())
+        self.assertIn(f'        run: scripts/py scripts/run-python-tests.py --shard "{index}/{total}"', job.splitlines())
+        # Another axis, include or exclude would change strategy.job-total.
+        self.assertIn(f"      matrix:\n        part: {rows}\n    steps:\n", job)
+        expected = [["skill-scripts.yml", template.replace(index, str(i)).replace(total, str(len(rows)))]
+                    for i in range(len(rows))]
+        parsed = subprocess.run(
+            [str(ROOT / "scripts/py"), "-c", """
+import json, sys
+from ludics.prreview import mergebuild
+config = mergebuild.parse_config(sys.stdin.read(), mergebuild.CONFIG_FILE)
+if not isinstance(config, mergebuild.BuildConfig):
+    sys.exit(1)
+print(json.dumps([[job.workflow, job.name] for job in config.merge_ref_jobs]))
+"""], input=(ROOT / ".github/ship-pr-merge-build").read_text(encoding="utf-8"),
+            stdout=subprocess.PIPE, text=True, check=True,
+        )
+        self.assertCountEqual(json.loads(parsed.stdout), expected, "update .github/ship-pr-merge-build with python-unit")
 
     def test_workflow_shards_have_headroom(self):
         rows, cuts, watchdog = _workflow_python_unit()
