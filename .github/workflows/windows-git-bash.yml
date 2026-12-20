@@ -230,11 +230,11 @@ jobs:
         # 39594526247: the suite ran whole, and every failure was the checker's own FAIL).
         continue-on-error: true
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test_checkprompts_cli.py') }}
-        run: scripts/py -m unittest ludics.tests.test_checkprompts_cli || { echo '::error title=Git Bash suite failed::test_checkprompts_cli.py'; exit 1; }
+        run: scripts/py -m unittest ludics.tests.test_checkprompts_cli || { printf '%s\n' '::error title=Git Bash known red::test_checkprompts_cli.py'; exit 1; }
       - name: prompt checker fixtures (links, readings, templates)
         continue-on-error: true
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test_checkprompts_cli_checks.py') }}
-        run: scripts/py -m unittest ludics.tests.test_checkprompts_cli_checks || { echo '::error title=Git Bash suite failed::test_checkprompts_cli_checks.py'; exit 1; }
+        run: scripts/py -m unittest ludics.tests.test_checkprompts_cli_checks || { printf '%s\n' '::error title=Git Bash known red::test_checkprompts_cli_checks.py'; exit 1; }
       - name: pr-review fixtures, the live-API contract's own logic, part 1 of 3
         # A third of its cases each (SHIP_PR_TEST_SHARD): whole, the suite ran past the job's cap
         # every night once it had 52 cases (ludics#1661). Parts 2 and 3 are in rows 0 and 10.
@@ -271,6 +271,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
+      checks: read
       issues: write
     steps:
       - name: Open or extend the issue
@@ -278,13 +280,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.git-bash.result }}
         run: |
-          set -e
+          set -eo pipefail
+          suite_title="Git Bash suite failed"
+          # Even twelve stalled reads (jobs and eleven rows) leave over two
+          # minutes of the five-minute job for the issue lookup and post.
+          read_details() {
+            timeout -k 2 10 gh api --paginate "$1"
+          }
+          # Read this attempt's red jobs, including timeouts. Only required suites
+          # emit this title. Ignore other annotations and arbitrary log text.
+          api="repos/$GITHUB_REPOSITORY"
+          jobs="$api/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
+          rows=$(read_details "$jobs?per_page=100" | jq -r '
+            .jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+            | [.name, .conclusion, .check_run_url] | @tsv') || rows=
+          details=
+          while IFS=$'\t' read -r name result check; do
+            [ -n "$name" ] || continue
+            details+=$'\n'"- $name ($result)"
+            id=${check##*/}
+            if [[ $id =~ ^[0-9]+$ ]] && suites=$(read_details "$api/check-runs/$id/annotations?per_page=100" |
+              jq -r --arg title "$suite_title" '
+                .[] | select(.annotation_level == "failure" and .title == $title)
+                | .message | select(test("\\A(test[-_a-zA-Z0-9]+\\.(sh|py)(, part [0-9]+ of [0-9]+)?|Windows witness first checkout)\\z"))
+                | "  - " + .'); then
+              if [ -n "$suites" ]; then details+=$'\n'"$suites"; fi
+            else
+              details+=$'\n  - Annotations unavailable.'
+            fi
+          done <<< "$rows"
+          # A failed read must not suppress the alert.
+          if [ -z "$details" ]; then details=$'\nJob details unavailable.'; fi
+          details=$'\n'"$details"
           title="windows git bash: the nightly run of ship-pr's suites under Git Bash is red"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Still red on $(date -u +%Y-%m-%d) ($RESULT): $run_url"
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Still red on $(date -u +%Y-%m-%d) ($RESULT): $run_url$details"
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
-              --body "The scheduled \`windows-git-bash.yml\` run on main concluded $RESULT at $GITHUB_SHA: $run_url. Its annotations name each failed suite."
+              --body "The scheduled \`windows-git-bash.yml\` run on main concluded $RESULT at $GITHUB_SHA: $run_url$details"
           fi
