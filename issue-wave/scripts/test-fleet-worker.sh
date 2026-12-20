@@ -7588,12 +7588,12 @@ fill_box() {
   [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
 }
 # A busy plan denied without a window still refuses before the main slot.
-jq '.request_id = "leg-busy" | .worker = "leg-busy"' "$TMP/leg-y.json" > "$TMP/leg-busy.json"
-setup_step "reserve busy plan" "${FWL[@]}" execution run "$TMP/leg-busy.json"
+jq '.request_id = "leg-plan-busy" | .worker = "leg-plan-busy"' "$TMP/leg-y.json" > "$TMP/leg-plan-busy.json"
+setup_step "reserve busy plan" "${FWL[@]}" execution run "$TMP/leg-plan-busy.json"
 fill_box
 expect "a busy plan never falls through to the main slot" 1 "the slot plan's slot never let its gate pass" -- \
-  leg --request leg-busy --rev planned-gate --checkout "$lco" --worktree "$ywt" --wait 0 --wait-window -- tools/check.sh
-fixture_done leg-busy
+  leg --request leg-plan-busy --rev planned-gate --checkout "$lco" --worktree "$ywt" --wait 0 --wait-window -- tools/check.sh
+fixture_done leg-plan-busy
 # The final gate still decides after a slot has been taken between probes.
 jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"
 setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" execution run "$TMP/leg-y2.json"
