@@ -1,5 +1,5 @@
 """Part 2 of the scripts/check-prompts.sh CLI conformance suite: links, shell/verdict reads,
-suite map, brief template, word ceilings, and this checkout (#1336).
+suite map, brief template and word ceilings (#1336).
 
 Split from test_checkprompts_cli.py so both halves shard across separate Ubuntu CI runners with
 headroom under LUDICS_TEST_WATCHDOG. Run with
@@ -18,7 +18,7 @@ import unittest.mock
 from collections.abc import Callable
 
 from ludics.checkprompts import ceilings, verdicts
-from ludics.checkprompts.bytes_view import records
+from ludics.checkprompts.bytes_view import lat, records
 from ludics.tests import checkprompts_cli_harness as harness
 from ludics.tests import test_checkprompts_cli as cli
 from ludics.tests.checkprompts_cli_harness import (
@@ -1024,12 +1024,14 @@ class ShellReadingsTest(Case):
         slots_tree(self.root)
         os.symlink(self.root, f"{self.base}/linked-root")
         self.expect("a root that is a symbolic link finds no slot statement", 1, none, CP, f"{self.base}/linked-root")
-        os.symlink(SRC, f"{self.base}/checkout-link")
+        # The shim takes its root from its logical path. Give the linked fixture the real
+        # scripts directory (scripts/py finds lib/ physically) without scanning the live tree.
+        os.symlink(os.path.dirname(CP), f"{self.root}/scripts")
         self.expect(
-            "this checkout through a symbolic link finds no slot statement",
+            "the default root through a symbolic link finds no slot statement",
             1,
             none,
-            f"{self.base}/checkout-link/scripts/check-prompts.sh",
+            f"{self.base}/linked-root/scripts/check-prompts.sh",
         )
 
     # The root is entered with `cd "$ROOT" && pwd`: the logical path when it is a directory, and the
@@ -2126,6 +2128,26 @@ class CeilingsTest(Case):
                 self.check("a second root or an option is a usage error", 2, run(CP, *argv),
                            "usage: check-prompts.sh --ceilings [root]")
 
+    # --ceilings over the copied prompts (#1553): the register's files, each at or under its ceiling, and
+    # its opening comment block kept. Both sides are read in the same byte view by the production
+    # grammar (ceilings.ceilings_of) and compared by path; the order is the fake tree's golden's.
+    def check_register_at_size(self) -> None:
+        result = run(CP, "--ceilings", self.root)
+        self.assertEqual(result.rc, 0, result.out)
+        printed = lat(result.out)
+        register = read(os.path.join(self.root, CEILINGS))
+        held, sized = ceilings.ceilings_of(register), ceilings.ceilings_of(printed)
+        self.assertEqual(sorted(sized), sorted(held))
+        for rel, have in sized.items():
+            self.assertLessEqual(have, held[rel], rel)
+
+        def opening(text: str) -> list[str]:
+            lines = records(text)
+            n = next((i for i, line in enumerate(lines) if not ceilings.SKIPPED.fullmatch(line)), len(lines))
+            return lines[:n]
+
+        self.assertEqual(opening(printed), opening(register))
+
     # The real register over the real files: today's sizes are within it, and the file it holds
     # first, ship-pr's prompt, fails one word past its ceiling whatever trims have landed since.
     def test_the_real_register(self) -> None:
@@ -2136,6 +2158,7 @@ class CeilingsTest(Case):
                                  "routines/*/references/*.md", "routines/*/references/.*.md")
                        for rel in glob.glob(p, root_dir=SRC) if os.path.isfile(os.path.join(SRC, rel))})
         copy_prompts(R, "README.md", "routines/README.md", CEILINGS, *real)
+        self.check_register_at_size()
         result = run(CP, R)
         # The copy carries no link targets or fixtures, so other checks may refuse it: read this one's line.
         self.check("the real files are within the real register", result.rc, result,
@@ -2248,38 +2271,6 @@ class SectionRefsTest(Case):
                     self.assertRegex(
                         result.out, rf"FAIL: {re.escape(rel)}: line [0-9]+: names \*Converge long reviews\* of {cli.FLEET}"
                     )
-
-
-# --- this checkout -------------------------------------------------------------------------------
-
-
-class ThisCheckoutTest(Case):
-    def test_this_checkouts_prompts_pass(self) -> None:
-        self.expect("this checkout's prompts pass", 0, "0 failed", CP)
-
-    # The register is pinned here: deleting it would otherwise lift every ceiling in silence (#1479).
-    def test_this_checkouts_prompts_are_within_their_ceilings(self) -> None:
-        self.expect("this checkout holds its prompts to word ceilings", 0, f"within its word ceiling in {CEILINGS}", CP)
-
-    # --ceilings over this checkout (#1553): the register's files, each at or under its ceiling, and
-    # its opening comment block kept. Both sides are read in the same byte view by the production
-    # grammar (ceilings.ceilings_of) and compared by path; the order is the fake tree's golden's.
-    def test_this_checkouts_register_at_size(self) -> None:
-        result = run(CP, "--ceilings")
-        self.assertEqual(result.rc, 0, result.out)
-        printed = result.out.encode("utf-8", "surrogateescape").decode("latin-1")
-        register = read(os.path.join(SRC, CEILINGS))
-        held, sized = ceilings.ceilings_of(register), ceilings.ceilings_of(printed)
-        self.assertEqual(sorted(sized), sorted(held))
-        for rel, have in sized.items():
-            self.assertLessEqual(have, held[rel], rel)
-
-        def opening(text: str) -> list[str]:
-            lines = records(text)
-            n = next((i for i, line in enumerate(lines) if not ceilings.SKIPPED.fullmatch(line)), len(lines))
-            return lines[:n]
-
-        self.assertEqual(opening(printed), opening(register))
 
 
 if __name__ == "__main__":

@@ -50,10 +50,10 @@ refuses (malformed, a second for one path) is check-prompts's to refuse, not a r
 
 What it deliberately does not read: any other Markdown (the READMEs, ``issue-wave/templates/``,
 notes and docs); a section's size inside a file; whether a ceiling sits far above its file, which a
-trim leaves for the next PR that touches the line to lower. A root with no register at all carries
-no obligation (the other checks' fixture trees have none); this checkout's register is pinned by
-the CLI suite's this-checkout case. An entry at ``CEILINGS`` that is not a regular file, or that
-cannot be read, is refused.
+trim leaves for the next PR that touches the line to lower. The default whole-checkout run
+(preflight and CI) requires the register, so deleting it cannot lift every ceiling (#1479).
+An explicit root without one carries no obligation. In either case an unreadable or non-regular
+register is refused.
 """
 
 import os
@@ -135,8 +135,10 @@ def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
     return lines + entries, refused
 
 
-def check_ceilings(report: Report, tree: Tree) -> None:
+def check_ceilings(report: Report, tree: Tree, *, required: bool) -> None:
     if not os.path.lexists(tree.path(CEILINGS)):
+        if required:
+            report.ko(CEILINGS, "missing word-ceiling register for this checkout")
         return
     text = tree.read(CEILINGS) if tree.is_file(CEILINGS) else None
     if text is None:

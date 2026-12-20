@@ -4,9 +4,8 @@ Every case runs the checker the way the skills, CI and the preflight run it -- t
 point, as a subprocess, against a scratch tree -- and asserts its exit status and a substring of its
 output. A well-formed layout passes, and each defect the checker exists for is refused with the
 message that names it, with a passing tree as the control, since a scan that cannot fail would prove
-nothing (ludics-lite#55). It ends by running the checker on this checkout, which is the same verdict
-CI's prompt hygiene step reads. test_checkprompts.py pins the readers one function at a time; this
-file never calls into them.
+nothing (ludics-lite#55). Preflight and CI run the checker on the checkout separately.
+test_checkprompts.py pins the readers one function at a time; this file never calls into them.
 
 Ported from scripts/test-check-prompts.sh (ludics-lite#403), case for case: a case's label is the
 shell suite's, so a failure names the probe it was there. What the port changed:
@@ -21,7 +20,7 @@ shell suite's, so a failure names the probe it was there. What the port changed:
 
 Part 1 of the split CLI conformance suite (core layout, frontmatter, indexes, fixture register,
 slots, roster, reading list, drift guard, and cleanup options); links, shell readings, verdict
-reads, suite map, brief template, and the live checkout live in test_checkprompts_cli_checks.py
+reads, suite map, brief template, and word ceilings live in test_checkprompts_cli_checks.py
 so each module sits well under LUDICS_TEST_WATCHDOG (#1336).
 
 Run it with ``scripts/py -m unittest ludics.tests.test_checkprompts_cli`` (CI's `prompts` and

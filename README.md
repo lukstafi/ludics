@@ -876,10 +876,11 @@ blank line between entries so that sibling branches' edits merge (#1732), counte
 `LC_ALL=C wc -w` counts (#1479): a file over its line, or with none, is refused, so a PR that
 adds words cuts or moves others, or raises its line where the diff shows it. Its CLI suite — split across
 `lib/ludics/tests/test_checkprompts_cli.py` and `lib/ludics/tests/test_checkprompts_cli_checks.py`
-(where the link, verdict, suite-map, brief-template, word-ceiling and live-checkout probes live) — runs it
+(where the link, verdict, suite-map, brief-template and word-ceiling probes live) — runs it
 against scratch trees, one per defect (native Codex own-part placeholders without planning
-parts among them), with the well-formed tree as the control, and ends by
-running it on this checkout.
+parts among them), with the well-formed tree as the control. Preflight's `prompts` step and CI's
+small guards run it on the checkout. That default run requires the word-ceiling register even
+though an explicit root may omit it.
 
 `check-jq-shapes.sh` is the jq shape guard, run in the lint job on every head over every
 `*/scripts/*.sh` and `scripts/*.sh` in the checkout — the lint job's own file list, less
