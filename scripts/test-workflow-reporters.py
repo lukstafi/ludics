@@ -36,8 +36,8 @@ def reporter(text, name):
     if name == "base-watch-reusable":
         assert len(runs) == 2 and "uses:" not in job
         assert re.findall(r"^        if: (.*)$", job, re.M) == [
-            "${{ needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3' }}",
-            "${{ !cancelled() && github.event_name == 'schedule' && needs.read.outputs.sightings != 'none' }}",
+            "${{ matrix.target == 'base' }}",
+            "${{ matrix.target == 'advisory' && github.event_name == 'schedule' }}",
         ]
     else:
         assert len(runs) == 1, "expected exactly one literal reporter run block"
@@ -165,6 +165,13 @@ class AdvisorySightings(unittest.TestCase):
         self.assertIn("id: advisory\n        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}", read)
         self.assertIn("SIGHTINGS: ${{ needs.read.outputs.sightings }}", report)
         self.assertIn("issues: write", report)
+        self.assertIn("fail-fast: false", report)
+        self.assertIn("group: base-watch-report-${{ matrix.target }}", report)
+        self.assertIn("""target: >-
+          ${{ fromJSON(
+            (needs.read.outputs.rc == '0' || needs.read.outputs.rc == '3') && '["advisory"]' ||
+            (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none') && '["base","advisory"]' ||
+            '["base"]') }}""", report)
         self.read, self.post = [
             "\n".join(line[10:] for line in run.splitlines())
             for run in re.findall(r"^        shell: python\n        run: \|\n((?:          .*\n|\n)+)", text, re.M)
@@ -189,7 +196,9 @@ sys.exit(int(os.environ["RC"]))
         gh.write_text(f"#!{sys.executable}\n" + '''import json, os, subprocess, sys
 args = sys.argv[1:]
 assert args[0] == "api"
-if "--paginate" in args:
+if args[1].startswith("repos/"):
+    print("closed" if args[1].endswith("/122") else "open")
+elif "--paginate" in args:
     assert args[2].endswith("/comments?per_page=100")
     if os.environ.get("UNREAD") and "/issues/123/" in args[2]:
         sys.exit(1)
@@ -245,9 +254,10 @@ else:
     def test_one_failed_delivery_does_not_hide_the_next_issue(self):
         marker = "<!-- flake-sighting run=1 attempt=1 job=2 -->"
         body = marker + "\ntext"
-        rows = [dict(issue=number, marker=marker, body=body) for number in (123, 124, 125)]
+        rows = [dict(issue=number, marker=marker, body=body) for number in (122, 123, 124, 125)]
         done = self.invoke(self.post, SIGHTINGS=self.handoff(rows), UNREAD="yes")
         self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Skipping closed issue #122", done.stdout)
         self.assertIn("Could not check earlier sightings on #123", done.stdout)
         self.assertIn("Could not post on #124", done.stdout)
         self.assertEqual(json.loads((self.root / "posts").read_text()),

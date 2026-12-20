@@ -18,7 +18,8 @@ name: base watch (reusable)
 # run/attempt/job marker. No log, branch or issue text supplies a command or an API path.
 # The advisory step appends only to the runner's own output and summary files. It takes
 # no destination path from a caller.
-# A failed delivery can be retried by rerunning the report while the read outputs are available.
+# Retry just the advisory report entry while the read outputs are available. Closed issues
+# are skipped, and a missing or oversized handoff fails visibly.
 # A fresh read covers only advisory-reds' current run window, with no historical backfill.
 
 on:
@@ -163,7 +164,7 @@ jobs:
               raise SystemExit("Incomplete advisory read")
 
   report:
-    name: give the red an owner
+    name: give the red an owner (${{ matrix.target }})
     # A scheduled run nobody watches is exactly the state this workflow exists for, so the finding
     # has to leave the run. One issue per red EPISODE, not one per day: while the issue is open the
     # next unattended run comments on it instead, and closing it (the branch is green again) is
@@ -180,9 +181,18 @@ jobs:
     # under their eyes is noise they then have to close.
     needs: read
     if: ${{ !cancelled() && needs.read.result != 'skipped' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && ((needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3') || (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none')) }}
-    # Serialize the lookup-and-create pair when a completion overlaps the daily backstop.
+    # Retry a failed advisory delivery without repeating the base issue write. Separate
+    # queues keep a push completion from displacing a pending daily delivery.
+    strategy:
+      fail-fast: false
+      matrix:
+        target: >-
+          ${{ fromJSON(
+            (needs.read.outputs.rc == '0' || needs.read.outputs.rc == '3') && '["advisory"]' ||
+            (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none') && '["base","advisory"]' ||
+            '["base"]') }}
     concurrency:
-      group: base-watch-report
+      group: base-watch-report-${{ matrix.target }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -190,7 +200,7 @@ jobs:
       issues: write
     steps:
       - name: Open or extend the issue that owns this red
-        if: ${{ needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3' }}
+        if: ${{ matrix.target == 'base' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ inputs.branch }}
@@ -241,7 +251,7 @@ jobs:
           fi
 
       - name: Post each new advisory sighting
-        if: ${{ !cancelled() && github.event_name == 'schedule' && needs.read.outputs.sightings != 'none' }}
+        if: ${{ matrix.target == 'advisory' && github.event_name == 'schedule' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SIGHTINGS: ${{ needs.read.outputs.sightings }}
@@ -261,8 +271,18 @@ jobs:
               if (type(issue) is not int or issue < 1 or not body.startswith(marker + "\n")
                       or not re.fullmatch(r"<!-- flake-sighting run=[0-9]+ attempt=[0-9]+ job=[0-9]+ -->", marker)):
                   raise SystemExit("Invalid advisory sighting")
-              endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{issue}/comments"
+              destination = f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{issue}"
+              endpoint = destination + "/comments"
               if issue not in seen:
+                  state = subprocess.run(["gh", "api", destination, "--jq", "select(.pull_request == null) | .state"],
+                                         stdout=subprocess.PIPE, text=True)
+                  if state.returncode == 0 and state.stdout.strip() == "closed":
+                      print(f"Skipping closed issue #{issue}")
+                      continue
+                  if state.returncode or state.stdout.strip() != "open":
+                      print(f"Could not verify open issue #{issue}")
+                      failed = True
+                      continue
                   prior = subprocess.run(["gh", "api", "--paginate", endpoint + "?per_page=100",
                                           "--jq", trusted], stdout=subprocess.PIPE, text=True)
                   seen[issue] = set(prior.stdout.split("\n")) if prior.returncode == 0 else None
