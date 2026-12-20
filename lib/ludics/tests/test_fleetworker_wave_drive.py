@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import unittest
 from typing import Any
 from unittest import mock
@@ -1915,7 +1916,9 @@ class DrivePaired(DriveCase):
                 self.assertIn(f"the peer planner's run {self.plan_run} {said}; the worker waits", why)
                 self.assertIn(f"`peer-plan.sh clean {self.plans}`, step 6", why, "paired: the failed planner ends the planning")
                 self.assertEqual(self.sent(), [], "no relay: the run's verdict decides, never the file")
-                ready = why.split("--message ")[1].split("`")[0]
+                ready = self.attention_file()
+                self.assertEqual(shlex.split(why.split("`")[1]), ["unstick", "far", "w1-42", "--expect-session", self.session,
+                                                                 "--expect-resumes", "0", "--message", ready])
                 with open(ready) as f:
                     text = f.read()
                 self.assertTrue(text.startswith(f"PEER_PLAN_UNAVAILABLE the peer planner's run {self.plan_run} {said}."), text)
@@ -2005,6 +2008,54 @@ class DrivePaired(DriveCase):
         self.assertIn(f"the peer run {self.plan_run} of t42 is still running 30m after its PLAN_READY", self.attention()[-1])
         self.assertIn(f"stop {self.plan_run}`", self.attention()[-1], "the coordinator holds the run and its stop command")
 
+    def start_pending_plan(self, case: str) -> None:
+        self.session = "s-" + case.replace(" ", "-")
+        self.verdicts[self.plan_run] = "RUNNING"
+        for name in ("claude-plan.md", "claude-plan.from"):
+            if os.path.exists(os.path.join(self.plans, name)):
+                os.remove(os.path.join(self.plans, name))
+        self.message = self.PLAN
+        self.once()
+        self.assertEqual(self.ledger()[-1], (self.results or self.resumes, "plan", "planning"))
+
+    def test_only_the_recorded_returned_claude_turn_gets_a_failure_command(self) -> None:
+        self.rows = [row("t42", kind="claude", planning="paired", plan_dir=self.plans)]
+        self.state, self.results, self.resumes = "IDLE", 3, 1
+        with self.world():
+            self.once()
+            self.verdicts[self.plan_run] = "rc=1"
+            _, out = self.once()
+        ready = self.attention_file()
+        self.assertEqual(shlex.split(out.split("`")[1]), ["unstick", "far", "w1-42", "--expect-session", "0199-a",
+                                                         "--expect-resumes", "1", "--expect-results", "3", "--message", ready])
+        self.assertEqual(self.sent(), [])
+
+    def test_a_failure_never_instructs_a_resume_of_a_later_or_unsettled_turn(self) -> None:
+        self.rows = [row("t42", kind="claude", planning="paired", plan_dir=self.plans)]
+        for case in ("wakeup", "unread", "running", "unreachable", "missing resumes"):
+            with self.subTest(case=case), self.world():
+                self.results, self.state, self.unread = 1, "IDLE", 0
+                self.rc.clear()
+                self.out.clear()
+                self.start_pending_plan(case)
+                self.verdicts[self.plan_run] = "rc=1"
+                if case == "wakeup":
+                    self.results, self.message = 2, "The next turn."
+                elif case == "unread":
+                    self.unread = 1
+                elif case == "running":
+                    self.state = "RUNNING"
+                elif case == "unreachable":
+                    self.rc["status"] = 4
+                else:
+                    self.out["status"] = self.status_line().replace("resumes=0", "resumes=")
+                _, out = self.once()
+                self.assertIn(f"turn 1 session={self.session}", out)
+                self.assertIn(f"{self.session}.1.unavailable.md", out)
+                self.assertNotIn("unstick", out)
+                self.assertNotIn("the worker waits", out)
+                self.assertEqual(self.sent(), [])
+
     def test_a_failed_run_no_turn_will_read_is_reported_once_by_the_sweep(self) -> None:
         """The sweep reports a terminal failure against its recorded turn, whatever worker could take a relay: a
         same-name replacement (a new session), another name, or a dropped row. Once, across rounds."""
@@ -2026,14 +2077,89 @@ class DrivePaired(DriveCase):
                     self.once()
                     self.assertEqual(self.ledger(), [(0, "plan", "planning")])
                     self.session, self.rows = session, after
-                    self.state = "RUNNING"  # the replacement works; nothing of its turns reads the old run
+                    self.state, self.message = "EXITED(0)", "The replacement's own message."
                     self.verdicts[self.plan_run] = "rc=1"
+                    _, out = self.once()
                     self.once()
-                    self.once()
+                    self.message = self.PLAN
                 told = [why for why in self.attention() if self.plan_run in why]
                 self.assertEqual(len(told), 1, told)
                 self.assertIn(f"the peer planner's run {self.plan_run} ended rc=1", told[0])
+                self.assertIn(f"turn 0 session=0199-a: {told[0]}", out)
+                self.assertNotIn("unstick", out)
+                self.assertNotIn("the worker waits", told[0])
+                ready = self.msg(0).removesuffix(".md") + ".unavailable.md"
+                self.assertIn(ready, out)
+                with open(ready) as f:
+                    self.assertTrue(f.read().startswith("PEER_PLAN_UNAVAILABLE "))
                 self.assertEqual(self.sent(), [])
+
+    def test_a_completed_run_without_a_receiver_is_handed_up_and_never_waited_on_again(self) -> None:
+        for case in ("session", "name", "dropped", "resumed", "gone", "state attention", "blank"):
+            with self.subTest(case=case), self.world():
+                self.state, self.resumes = "EXITED(0)", 0
+                self.rows = [row("t42", planning="paired", plan_dir=self.plans)]
+                self.start_pending_plan(case)
+                old = self.session
+                self.state = "RUNNING"
+                if case == "session":
+                    self.session = "replacement"
+                elif case == "name":
+                    self.rows = [row("t42", worker="w2-42")]
+                elif case in ("dropped", "blank"):
+                    self.rows = [row("t42", state="dropped")]
+                elif case == "resumed":
+                    self.resumes = 1
+                else:
+                    self.state = "ORPHANED"
+                    if case == "state attention":
+                        self.once()
+                        self.state = "EXITED(0)"
+                self.finish(self.plan_run, "peer-plan.md", "\n\n" if case == "blank" else "A finished plan.\n")
+                _, out = self.once()
+                self.assertEqual(self.peer(), [])
+                again = self.once()[1]
+                self.assertNotIn(["bg-run.sh", "wait", self.plan_run, "--within", "1"], self.calls)
+                self.assertEqual(again, "")
+                self.assertIn(f"turn 0 session={old}", out)
+                self.assertIn(self.plan_run, out)
+                self.assertNotIn("unstick", out)
+                self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
+                if case == "blank":
+                    self.assertIn("peer-plan.md did not read", out)
+                    with open(self.attention_file()) as f:
+                        self.assertTrue(f.read().startswith("PEER_PLAN_UNAVAILABLE "))
+                else:
+                    self.assertEqual(self.attention_file(), os.path.join(self.plans, "peer-plan.md"))
+                    self.assertIn(self.attention_file(), out)
+
+    def test_a_claude_wakeup_can_still_collect_a_valid_plan(self) -> None:
+        self.rows = [row("t42", kind="claude", planning="paired", plan_dir=self.plans)]
+        self.state, self.results = "IDLE", 1
+        with self.world():
+            self.once()
+            self.results, self.message = 2, "The next turn."
+            self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+            self.once()
+        self.assertIn("turn 2 ended while the peer plan relay", self.attention()[-1])
+        self.assertEqual(self.sent(), ["PEER_PLAN\n\nPeer.\n"])
+        self.assertEqual(self.ledger()[-1], (1, "plan", "answered"))
+
+    def test_a_finished_critique_with_a_transient_status_failure_can_still_be_relayed(self) -> None:
+        self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans)]
+        self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+        with self.world():
+            self.once()
+            self.resumes, self.message = 1, self.RECONCILED
+            self.once()
+            self.finish(self.critique_run, "critique.md", "Critique.\n")
+            self.rc["status"] = 4
+            self.once()
+            self.assertEqual(self.attention(), [])
+            self.assertEqual(self.ledger()[-1], (1, "plan", "critiquing"))
+            self.rc["status"] = 0
+            self.once()
+        self.assertEqual(self.sent(), ["PEER_CRITIQUE\n\nCritique.\n"])
 
     def test_a_driver_stopped_between_the_record_and_the_stop_leaves_the_coordinator_the_run(self) -> None:
         with self.world():
