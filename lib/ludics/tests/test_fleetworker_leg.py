@@ -1364,9 +1364,34 @@ class WindowWait(unittest.TestCase):
         self.assertEqual(out, "EXECUTION LEG REFUSED: it is suspended by measurement window w1; run the leg once that"
                               " window concludes, or give it --wait-window, which waits for it; measurement window w1 of wave mw, task m, with no deadline recorded\n")
 
+    def test_a_long_window_refuses_the_leg_before_any_wait(self) -> None:
+        restored = [standing("launching"), window("w1", "concluded")]
+        for flags, wait in (([], 3600), (["--wait", "60"], 60)):
+            with self.subTest(wait=wait):
+                held = dict(window("w1"), deadline_at="2026-10-18T05:00:00+00:00", deadline_left=wait + 1)
+                result, out, err, reads = self.wait([restored], ["--wait-window", *flags], first=[standing(), held])
+                self.assertEqual((result, reads, err), (1, 0, ""))
+                self.assertIn(f"EXECUTION LEG REFUSED testbox: LONG WINDOW: measurement w1 needs longer than this leg's"
+                              f" --wait {wait}, so it is not waited for; nothing ran: run the batch on another box", out)
+                self.assertNotIn("standing leg", out)
+                self.assertIn(f"--wait-window={wait + 2}; measurement window w1 of wave mw, task m", out)
+
+    def test_a_raise_past_the_legs_wait_refuses_only_a_bare_wait(self) -> None:
+        held = dict(window("w1"), deadline_at="2026-10-18T01:01:00+00:00", deadline_left=3660,
+                    hold_opened_at=None, deadline=60)
+        raised = dict(held, deadline=18000, deadline_left=21600, deadline_at="2026-10-18T06:00:00+00:00")
+        restored = [standing("launching"), window("w1", "concluded")]
+        reads = [[standing(), raised], restored]
+        result, out, _, count = self.wait(reads, ["--wait", "60", "--wait-window"], first=[standing(), held])
+        self.assertEqual((result, count), (1, 1))
+        self.assertIn("EXECUTION LEG REFUSED testbox: LONG WINDOW", out)
+        result, out, _, count = self.wait(reads, ["--wait", "60", "--wait-window=90"], first=[standing(), held])
+        self.assertEqual((result, out, count), (restored[0], "", 2))
+
     def test_a_window_that_closes_inside_the_bound_lets_the_leg_run(self) -> None:
         restored = [standing("launching"), window("w1", "concluded")]
-        result, out, err, _ = self.wait([[standing(), window("w1")], restored], ["--cpu", "--wait-window=30", "--wait", "0"])
+        held = [standing(), dict(window("w1"), deadline_at="2026-10-18T05:00:00+00:00", deadline_left=18000)]
+        result, out, err, _ = self.wait([held, restored], ["--cpu", "--wait-window=30", "--wait", "0"], first=held)
         assert isinstance(result, dict)
         self.assertEqual((result["state"], out), ("launching", ""))
         self.assertIn("EXECUTION LEG testbox: measurement window w1 holds testbox (coordinator coord; m for o/r#2;", err)
@@ -1401,6 +1426,12 @@ class WindowWait(unittest.TestCase):
         assert isinstance(result, dict)
         self.assertEqual((result["state"], out, reads), ("launching", "", 2))
         self.assertEqual(err.count("measurement window w1 holds testbox"), 1)
+
+    def test_a_concluded_windows_unused_time_does_not_refuse_the_leg(self) -> None:
+        ended = dict(window("w1", "concluded"), deadline_at="2026-10-18T05:00:00+00:00", deadline_left=18000)
+        restored = [standing("launching"), ended]
+        result, out, _, reads = self.wait([restored], ["--wait-window"], first=[standing(), ended])
+        self.assertEqual((result, out, reads), (restored[0], "", 1))
 
     def test_a_record_the_registry_never_restores_is_refused_at_the_bound_naming_its_window(self) -> None:
         stuck = [standing(), window("w1", "concluded")]

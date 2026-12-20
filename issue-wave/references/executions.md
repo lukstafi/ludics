@@ -103,20 +103,21 @@ each (the fields are in `holders.py`'s header).
 <request_id> -- <runner command>`. A runner's own `execution slot` inside it runs under the hold
 and takes no slot. Every other batch on the box is refused while the measurement is outstanding.
 
-**The measurement window.** Every native worker holds a standing reservation on its agent host
-for its whole life, so a plain measurement there is never admitted. Reserve it with
-`fleet-worker.sh execution window --deadline <seconds> <box> <reserve.json>` in place of
-`execution run`. It refuses unless everything outstanding on the box is standing, naming what is
-not; reserves and dispatches the measurement as `run` does; and suspends each standing
-reservation there. Concluding the measurement, whatever the verdict, restores them under the
-same request ids. `--deadline` (at most a week) is the measurement's budget, counted from the
-moment its `hold --request` opens; a longer one there raises it. It bounds only batches'
-waits and `wave drive`'s stall exemption.
+**The measurement window.** Native workers' standing reservations block plain measurements.
+Use `fleet-worker.sh execution window --deadline <seconds> <box> <reserve.json>` instead of
+`execution run`. It names and refuses non-standing blockers. Otherwise it reserves and dispatches,
+suspending standing reservations until conclusion restores their IDs regardless of verdict.
+The deadline (maximum one week) starts at `hold --request`, which can raise it. It bounds only
+batch waits and `wave drive`'s stall exemption.
 
-`execution assign` opens no window past 30 minutes (the wave file's `window_attention_seconds`)
-over other workers' reservations: it exits 5 naming them. Move them to another box, or approve it
-with `--allow-suspend <request_id>`. `wave drive` writes an attention line naming the workers any
-longer window suspends, however opened.
+`execution assign` exits 5 before reservation or wake for either condition below.
+
+- Beyond 30 minutes (`window_attention_seconds`), move named workers or approve suspension with
+  `--allow-suspend <request_id>`. However opened, longer windows trigger `wave drive` attention
+  naming suspended workers.
+- Declared inputs conflict or changed on `vars.MAIN` since the merge base. Request a rebase or
+  approve history with `--allow-drift <request_id>`. Supply `--wave <wave.json>` and repair failed
+  comparisons before retrying. Missing inputs or unmatched patterns warn.
 
 While the window is opening or open:
 
@@ -520,11 +521,11 @@ running the leg again or calling it never started. What the caller decides and r
   another worker's worktree. A non-standing record bound to one commit refuses a `--rev` that
   comes to another; after a rebase, the coordinator's [`execution
   rebind`](#reserve-launch-observe-conclude) moves that commit to the new head first. A
-  correctness record's runs go under `execution slot` on that box; a measurement's under
-  `execution hold --request <id>`, which takes `--deadline` alone. A record a [measurement
-  window](#exclusivity-and-the-run-time-slots) holds is refused, naming it, unless the leg has
-  `--wait-window[=<s>]`: then it waits on the caller's box for at most that bound. A window met
-  on the box refuses the leg, as does a change the record shows after the leg's last wait there.
+  correctness leg runs under `execution slot`, a measurement under `execution hold --request <id>`
+  (`--deadline` alone). By default a suspended leg refuses, naming its [window](#exclusivity-and-the-run-time-slots).
+  On the caller's box, `--wait-window=<s>` waits up to that many seconds. Bare `--wait-window`
+  waits to the window's deadline (an hour if absent) but immediately refuses windows needing longer than `--wait`
+  (`LONG WINDOW`). A window or changed reservation encountered on the far box still refuses the leg.
 - **The runner request form.** Give `runner` (an argv array or one line of shell words), `clone`
   (the box's Git checkout) and `checkout` (the far-side worktree), with a full pushed SHA or
   `head-of:<branch>`. Leg options go in the `leg_options` array, each option and its value as

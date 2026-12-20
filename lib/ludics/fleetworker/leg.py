@@ -27,7 +27,7 @@ THE RESERVATION. ``--request`` names a dispatched record (``launching``, ``runni
 ``uncertain``; a standing iteration record counts), read from the anchor's registry, which needs no
 coordinator identity. The box is the record's execution host (``--box``, when given, must be it);
 a correctness record runs the runner under ``execution slot`` on that box (``--cpu``/``--gpu``,
-``--wait``, ``--wait-window``, ``--deadline`` passed to it; ``--wait`` defaults to LEG_SLOT_WAIT, an
+``--wait``, ``--deadline`` passed to it; ``--wait`` defaults to LEG_SLOT_WAIT, an
 hour, not the slot's 600 s: ludics#1620), a measurement under ``execution hold
 --request <id>`` (``--deadline`` alone, which the release also records on its window: registry.py's
 THE HOLD'S DEADLINE). When the registry binds the record to one commit
@@ -41,7 +41,9 @@ caller's box, in the slot's own wait (``slot.await_measurements``, in this verb'
 measurement is outstanding on the record's box and the record is no longer suspended, re-reading
 the anchor's registry, for at most the bound (when none is given, to the window's recorded deadline,
 or an hour where it records none: ludics-lite#737); past it, refused naming
-the measurement, as the slot is. The record counts too, as held by the window it names, because a
+the measurement, as the slot is. A bare wait refuses a window that needs longer than the leg's
+``--wait`` on any read, including the first (slot.py's THE LONG WAIT, ludics#1829). An explicit
+bound still waits. The record counts too, as held by the window it names, because a
 listing is no snapshot: a conclusion restores the records it suspended and then concludes the
 window, file by file, and an opening publishes the window and then suspends, so one read can show
 the window concluded, or not yet listed, beside the record still suspended. A suspension the
@@ -1944,7 +1946,13 @@ def publish_run_file(env: Mapping[str, str], name: str, text: str, what: str) ->
             pass
 
 
-LEG_VOICE = slot.Voice("EXECUTION LEG", "running the leg", "nothing ran")
+LEG_VOICE = slot.Voice("EXECUTION LEG", "running the leg", "nothing ran", subject="leg",
+                       elsewhere="run the batch on another box (use an EXECUTION_REQUEST if needed)")
+
+
+def slot_wait(slot_flags: list[str]) -> str:
+    """One --wait for the caller's long-window check and the box's worktree and slot waits."""
+    return slot_flags[slot_flags.index("--wait") + 1] if "--wait" in slot_flags else LEG_SLOT_WAIT
 
 
 def window_bound(slot_flags: list[str]) -> slot.WindowBound | None:
@@ -1986,7 +1994,8 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
         by = execution.jq_text(own.get("suspended_by"))
         return [execution.record_of(read, by) or {"request_id": by, "window": True}]
 
-    waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True)
+    waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True,
+                                     patience=int(slot_wait(slot_flags)))
     if isinstance(waited, int):
         return waited
     again = execution.record_of(waited, request)
@@ -2173,7 +2182,7 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
     # the read that finds its record suspended must not leave a moment unseen before the first heartbeat.
     # It releases the heartbeat when it does not wait, or its wait is refused; after a wait it lets it
     # expire, so the moment of setup before its slot on the box (the copy, the ssh, the fetch) is
-    # still counted, and the slot there, given --wait-window too, registers on its own.
+    # still counted. The far slot never waits out a window (THE WINDOW AT THE BOX).
     waiter = slot.waiter_of(cfg, runner, request=request) if window_bound(slot_flags) is not None else None
     done = execution.listing(cfg, waiter)
     if done.unreachable:
@@ -2247,12 +2256,12 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         wrap = ["execution", "hold", "--request", request, *slot_flags]
         lock_wait = LEG_SLOT_WAIT  # THE WORKTREE WAIT (see the header): a measurement's, which has no --wait
     else:
-        wait = [] if "--wait" in slot_flags else ["--wait", LEG_SLOT_WAIT]
+        lock_wait = slot_wait(slot_flags)
+        wait = [] if "--wait" in slot_flags else ["--wait", lock_wait]
         # THE WINDOW AT THE BOX (see the header): the far slot never waits out a window, which it
         # would do holding the worktree; it refuses, and so does the gate.
         flags = [*wait, *[flag for flag in slot_flags if flag != "--wait-window" and not flag.startswith("--wait-window=")]]
         wrap = ["execution", "slot", *flags]
-        lock_wait = flags[flags.index("--wait") + 1]  # THE WORKTREE WAIT: the slot's own bound
     nest = ["--deadline", deadline, *[flag for flag in slot_flags if flag in ("--cpu", "--gpu")]]
     # The registry's binding (ludics-lite#634): the commit it would accept as this record's
     # observed_sha, so the leg runs nothing the registry would refuse to record.

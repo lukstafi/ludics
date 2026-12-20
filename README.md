@@ -1020,7 +1020,8 @@ that a confirm can clear a finding rebutted only in an inline PR reply (#1235).
 The `execution assign` section distinguishes requests that need action, including missing branches
 and noncanonical hosts, from full boxes and pending windows. It checks that a missing branch's
 `ASSIGN ACTION REQUIRED` summary carries the request ID and the cure. Driver unit cases pin
-first-try attention and the six-try backoff.
+first-try attention and the six-try backoff. A measurement without declared inputs must warn both
+the coordinator and the assigned worker.
 The suite runs its ~1000 assertions top to bottom in one shell, which takes about
 sixteen minutes on CI's Ubuntu runner, twenty-four on its macOS one, and up to sixteen on a mac
 shared with other workers. Arguments
@@ -1565,8 +1566,10 @@ no verdict, and a zero grace is outside the question entirely. The absence is th
 judged it — queued, running, or stopped — keeps the refusal because only that run can answer, and
 so does a run in flight anywhere on the branch, which is judging a tree the tip contains (waiting
 for it does better than settling: its commit becomes the verdict the tip then trails). What ends
-the wait with no clock at all is the workflow's own `paths-ignore`: when every commit the tip adds
-over the judged one changes only ignored paths, no run can be created for that tip. Per commit,
+the wait with no clock at all is the workflow's own push filter. Every commit the tip adds over
+the judged one must change only paths covered by `paths-ignore` or only paths outside `paths`.
+The snapshot cases cover a push sharing its list with `pull_request` by alias, an earlier rename
+out of that list and a pattern the reader refuses (#1859). Per commit,
 because a filter is evaluated per PUSH and a range that nets out to docs can still contain a push
 that touched source; a push's diff is a subset of the union of its commits', so a range whose
 every commit is ignored contains no push that is not. The path walked is the FIRST-PARENT one from the tip

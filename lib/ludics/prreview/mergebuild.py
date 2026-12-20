@@ -154,10 +154,21 @@ after any fetch. So the revision a build tested outlives it only in the output (
 command runs, one line names the merge commit and its two parents, the base's tip first and the
 gated head second, each in full 40 hex, beside the abbreviated build-start line.
 
-THE SCRATCH (#1751; prreview/scratchspace.py). It is made where Python's tempfile puts it: the
-first of $TMPDIR, /tmp and /var/tmp that takes a few bytes. Before anything is fetched, a few MiB
-are written there and removed, and a scratch that cannot be made or written refuses the merge, exit
-3. On a full quota or volume (EDQUOT, ENOSPC) the refusal names it and the largest directories and
+THE SCRATCH (#1751, #1833; prreview/scratchspace.py). A nonempty TMPDIR selects an existing
+directory. Otherwise the checkout goes beside the receipts in ship-pr's merge-builds directory:
+one build can take several GiB of a shared tmpfs. Only fixtures with state disabled and no TMPDIR
+leave the choice to tempfile. The command's own environment is unchanged.
+
+These are trusted local roots. A directory or a link to one is used. Missing state directories
+are created. Any other kind or creation failure refuses the build. Only a fresh private
+directory is claimed, never an existing entry. On this box watch sweeps the state root even with
+TMPDIR set, and still sweeps TMPDIR or /tmp for overrides and older builds. In state only an
+owned directory named pr-review-build.<pid>.<suffix> with a dead owner is scratch. Files, links
+and all other kinds stay. A reused pid delays cleanup until a later watch.
+
+Before anything is fetched, a few MiB are written there and removed. A scratch that cannot be
+made or written refuses the merge, exit 3. On a full quota or volume (EDQUOT, ENOSPC) the
+refusal names it and the largest directories and
 files this user has there, and so does one of this module's own later writes there that fails so: the
 first write reserves nothing. When a git step in the scratch fails (a repository made, the merge
 written, a checkout), git's message hides the errno, so the same write is tried again, and when it
@@ -542,7 +553,7 @@ from typing import Literal, NoReturn, assert_never
 from uuid import uuid4
 
 from ludics import cli, fs, grammar, proc
-from ludics.prreview import buildhistory, commentonly, mergeref, scratchspace
+from ludics.prreview import budget, buildhistory, commentonly, mergeref, scratchspace
 from ludics.prreview.branchtip import FULL_SHA
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, fail, warn
@@ -1534,16 +1545,17 @@ def _build_in_scratch(
     merge_ref: MergeRef | None = None,
 ) -> BuildVerdict | None:
     stop, pr = subject.stop, subject.pr
-    # pr-review's own temporary family, keyed by the owning pid, so a SIGKILLed merge's leftover
-    # (a whole build tree, and the repository it is in) is swept by the next `watch`
-    # (watch.tmp_sweep_stale). Logs are retained separately below. It is made and removed
-    # with signals held, so no signal leaves it behind.
+    # Keep creation and removal under the signal hold. Only SIGKILL should need watch's sweep.
+    override_dir = os.environ.get("TMPDIR")
+    parent = override_dir or buildhistory.state_dir(os.environ)
     scratch: str | None = None
     log_paths = previous_logs
     try:
         try:
             with _INTERRUPTS.held():
-                scratch = os.path.realpath(tempfile.mkdtemp(prefix=f"pr-review-build.{proc.own_pid()}."))
+                if parent and not override_dir:
+                    os.makedirs(parent, exist_ok=True)
+                scratch = os.path.realpath(tempfile.mkdtemp(prefix=f"pr-review-build.{proc.own_pid()}.", dir=parent))
             _INTERRUPTS.check()
             unwritable = scratchspace.probe(scratch)
             if unwritable is not None:
@@ -1552,7 +1564,7 @@ def _build_in_scratch(
             os.mkdir(hooks)
         except OSError as exc:
             _INTERRUPTS.check()
-            fail(3, f"{stop}: the merge build's scratch cannot be used: {_wrong(exc, scratch)}.")
+            fail(3, f"{stop}: the merge build's scratch cannot be used: {_wrong(exc, scratch, parent)}.")
         tree = os.path.join(scratch, "tree")
         quiet = ["-c", f"core.hooksPath={hooks}"]
         if pr:
@@ -1785,12 +1797,12 @@ def _status_text(status: str) -> str:
         return ""
 
 
-def _wrong(exc: OSError, scratch: str | None) -> str:
+def _wrong(exc: OSError, scratch: str | None, parent: str | None = None) -> str:
     """THE SCRATCH: this module's own write in it failed with ``exc`` (None: it was never made)."""
     if scratch is not None:
         return scratchspace.refusal(exc, os.path.dirname(scratch), scratch)
-    # No tempdir: tempfile found no directory it could write, and its error names those it tried.
-    at = tempfile.tempdir
+    # A failed mkdir has no scratch yet. tempfile's cached directory can be on another volume.
+    at = parent or tempfile.tempdir
     return scratchspace.refusal(exc, os.path.realpath(at)) if at else exc.strerror or str(exc)
 
 
@@ -2091,6 +2103,22 @@ def _walk_staging(directory: int, path: Path, levels: tuple[re.Pattern[str], ...
             if levels[0].fullmatch(entry.name):
                 with contextlib.suppress(OSError), _open_log_dir(entry.name, directory) as child:
                     _walk_staging(child, path / entry.name, levels[1:], cutoff)
+
+
+def sweep_scratch(env: Mapping[str, str]) -> None:
+    """A killed build can predate its first log, so this sweep cannot depend on log retention."""
+    state = buildhistory.state_dir(env)
+    if os.name != "posix" or state is None:
+        return
+    with contextlib.suppress(OSError), _open_log_dir(os.path.realpath(state)) as builds, os.scandir(builds) as entries:
+        for entry in entries:
+            match = re.fullmatch(r"pr-review-build\.([1-9][0-9]*)\..+", entry.name)
+            if not match:
+                continue
+            with contextlib.suppress(OSError):
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not budget.pid_alive(match[1]):
+                    shutil.rmtree(entry.name, dir_fd=builds)
 
 
 def sweep_staging(env: Mapping[str, str]) -> None:

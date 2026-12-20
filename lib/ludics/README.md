@@ -276,10 +276,11 @@ over a rebase or added commits alike, as the wave brief's *Which green counts* s
 (`issue-wave/templates/shared/landing.md`; the review checkpoint applies the same rule). So either
 edit also voids the green of every other run the PR owes that reads the edited file.
 
-`issue-wave/templates/` is no module, so the map's grammar has no line for it. A change there runs
-`issue-wave/scripts/test-fleet-worker.sh "wave kit"` and, under `lib/ludics/tests/`,
-`test_fleetworker_wave.py`, `test_fleetworker_wavecritiques.py`, `test_fleetworker_waveabjudge.py`,
-`test_fleetworker_board.py` and `test_checkprompts_cli_checks.py`.
+From the checkout root, `scripts/py -m ludics.owed --base origin/main` prints the union for
+the committed diff from the merge base to HEAD. Add `--head REF` to inspect another tip against
+the checkout's current map. Use `--paths PATH ...` instead for checkout-relative paths without
+hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
+Output names uncovered paths for a person to assess. See `owed.py` for the exact boundaries.
 
 A usage case matches the verb and its positional tail, not the option list between them (the rule
 `test-fleet-worker.sh`'s usage cases follow), so a PR that adds an option does not edit the cases
@@ -297,6 +298,17 @@ check" copies it into its mirror of the suite. A run of several sections reads w
 reads.
 
 ```
+issue-wave/templates/
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
+    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wavecritiques.py
+    lib/ludics/tests/test_fleetworker_waveabjudge.py
+    lib/ludics/tests/test_fleetworker_board.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+owed.py
+    lib/ludics/tests/test_owed.py
+
 cli.py proc.py
     issue-wave/scripts/test-fleet-worker.sh
     issue-wave/scripts/test-fleet-execution.py
@@ -623,6 +635,11 @@ fleetworker/tiprun.py
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
+fleetworker/inputs.py
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "wave kit"
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_wave.py
+
 fleetworker/assign.py fleetworker/placement.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
     issue-wave/scripts/test-fleet-execution.py
@@ -936,6 +953,12 @@ middle diagnostics and cleanup survival. Review regression tests distinguish uns
 scan overrun diagnostics once, handle unreadable logs, and enforce replacement decoding; all fail
 against pre-fix `e23e7b0a`.
 
+Agent notes (wave-20261220-ludics, t1833, #1833). An OCANNL merge on minix-amd-linux
+[peaked at 4.85 GiB](https://github.com/lukstafi/ludics/issues/1833#issuecomment-7885089218)
+including command temporaries. Merge checkouts now use the box's `merge-builds` state directory
+unless `TMPDIR` is set and nonempty. `watch` sweeps dead owners' build directories there on
+every invocation, independently of the interval for log staging and of the usual temporary sweep.
+
 Agent notes (wave-20261125-ludics, t1341; refs #1341): On POSIX `watch` sweeps reserved staging
 across the box after the daily interval. The walk and deletion use directory descriptors and
 recheck age under the existing command lock. The seven-day bound uses mtime on the command
@@ -1220,7 +1243,9 @@ the PR records the batches and their outcomes.
 
 The driver uses `gate --no-wait`, forwarding `--wait=0 --snapshot` to the base checker. Snapshot mode applies the waiting
 gate's admission checks once, refusing an uncovered or pending tip rather than falling back
-to an older green; a paths-ignore proof can still admit the tip. A missing verdict
+to an older green. A push filter can still admit the tip if every first-parent change since
+the judged commit falls within `paths-ignore` or outside `paths` (#1859, including an alias
+to an earlier `pull_request.paths` list). A missing verdict
 leaves launches for a later tick, after returned turns have been answered. This uses the existing
 one-shot base read rather than a background observer or a saved gate verdict: the coordinator's
 waiting gate retains the branch's one observer, and no saved gate verdict admits a launch.

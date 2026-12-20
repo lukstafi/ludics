@@ -278,13 +278,16 @@
 #                          # 0; with --tip also TIP-RUN TIP <branch> <sha> moved|current), TIP-RUN
 #                          # RUNNING ... (exit 3: re-issue) (lib/ludics/fleetworker/tiprun.py)
 #   fleet-worker.sh execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap]
-#                          [--deadline <seconds>] [--allow-suspend <id>]... [--wake] [--message <file>]
+#                          [--deadline <seconds>] [--allow-suspend <id>]... [--allow-drift <id>]...
+#                          [--wave <wave.json>] [--wake] [--message <file>]
 #                          [--unstick <box> <name>] [--status <file>]
 #                          # a worker's EXECUTION_REQUEST blocks, completed by the base's fields and
 #                          # each `execution run` (a measurement: `window <box>`, its deadline the
 #                          # flag's, else the block's, else 3600 s; ludics#1755; one past the wave's
 #                          # window_attention_seconds that would suspend other workers is exit 5 until
-#                          # --allow-suspend names it; ludics#1715); stdout is the
+#                          # --allow-suspend names it; ludics#1715). Declared inputs require --wave:
+#                          # drift or conflict holds until --allow-drift names the measurement,
+#                          # an unavailable comparison holds too (exit 5; ludics#1828). stdout is the
 #                          # EXECUTION_ASSIGNED text, printed only for a step that exited 0, a
 #                          # request's `runner` wrapped into the `execution leg` form; one ASSIGN
 #                          # ASSIGNED|REFUSED|ALREADY|ASLEEP|UNKNOWN line per request on stderr (ASLEEP: its

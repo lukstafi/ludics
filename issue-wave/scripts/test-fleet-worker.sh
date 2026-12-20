@@ -5407,6 +5407,8 @@ as_run "$(as_base subagent)" "$long"
 as_run "$(as_base subagent)" "$long" --allow-suspend as-long
 [ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-long' <<<"$msg" && [ "$(state_as as-long),$(state_as as-peer)" = "launching,suspended" ] &&
   ok "...and --allow-suspend assigns it, suspending that worker" || ko "the approved window (rc=$rc): $msg -- $said -- $(state_as as-long),$(state_as as-peer)"
+grep -q '^ASSIGN WARNING as-long: EXACT HEAD ONLY' <<<"$said" && grep -q '^warning: EXACT HEAD ONLY' <<<"$msg" &&
+  ok "a measurement without inputs warns both coordinator and worker" || ko "missing carry warning: $msg -- $said"
 for id in as-long as-peer; do fixture_done "$id"; done
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.
