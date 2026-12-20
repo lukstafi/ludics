@@ -44,9 +44,11 @@ name: macos suites
 # the fleet launcher suite as a six-row `--shard` matrix (three rows in ludics#974, expanded to six
 # in ludics#1414 after shard 2 crossed the 20-minute cap).
 # Each step runs after an earlier one fails (`if: !cancelled()`) and names its suite in an
-# `::error` annotation when it fails. The figures at the ship-pr and guards jobs are each step's
-# slowest time over this workflow's seven green runs of it from 44986007912 (2026-11-22) to
-# 47531113007 (2026-12-05), ludics#1440's PR, summed per job with the job's setup, x1.5.
+# `::error` annotation when it fails. For ludics#1649 use main runs 49711015914, 50581861920
+# and 50674182479 plus trial 50680522234 to size the new groups. Check those estimates against
+# completed jobs in dispatch 50686567018 with the new groups. With up to five samples the
+# nearest-rank p90 is the maximum. Give each raised cap a minute beyond ceil(1.5 x seconds / 60)
+# for runner variation in this small sample.
 
 on:
   schedule:
@@ -66,9 +68,10 @@ jobs:
   ship-pr-1:
     name: bash 3.2 suites, ship-pr part 1 of 3 (macos)
     runs-on: macos-latest
-    # The base and build gates' suites and the nudge: 768s of step times, ~11s of setup, x1.5
-    # (THE SHAPE).
-    timeout-minutes: 20
+    # The base and build gates' suites and the nudge took up to 803s including setup (THE SHAPE).
+    # Moving the API contract fixtures here from part 2 adds up to 330s in those runs.
+    # Dispatch 50686567018 measured 1096s for the combined job, below the 1133s estimate.
+    timeout-minutes: 30
     steps:
       # A shallow checkout, as the ubuntu ship-pr jobs take: these suites build their own scratch
       # repositories. The full history and tmux belong to the fleet launcher, below. The image
@@ -110,13 +113,17 @@ jobs:
       - name: pr-review fixtures, absent vs not yet
         if: ${{ !cancelled() }}
         run: ship-pr/scripts/test-pr-review-checks-absent.sh || { echo '::error title=macOS suite failed::test-pr-review-checks-absent.sh'; exit 1; }
+      - name: pr-review fixtures, the live-API contract's own logic
+        if: ${{ !cancelled() }}
+        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=macOS suite failed::test-pr-review-api-contract.sh'; exit 1; }
 
   ship-pr-2:
     name: bash 3.2 suites, ship-pr part 2 of 3 (macos)
     runs-on: macos-latest
-    # The merge and reply suites, the review rounds and the API contract: 814s of step times,
-    # ~11s of setup, x1.5 (THE SHAPE).
-    timeout-minutes: 21
+    # Trial 50680522234 took 1226s, over the 1200s target. Subtracting the API contract step
+    # leaves at most 896s including setup for merge, reply and review rounds (THE SHAPE).
+    # Dispatch 50686567018 measured 820s after the move.
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
@@ -136,17 +143,14 @@ jobs:
       - name: pr-review fixtures, review rounds
         if: ${{ !cancelled() }}
         run: ship-pr/scripts/test-pr-review-rounds.sh || { echo '::error title=macOS suite failed::test-pr-review-rounds.sh'; exit 1; }
-      - name: pr-review fixtures, the live-API contract's own logic
-        if: ${{ !cancelled() }}
-        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=macOS suite failed::test-pr-review-api-contract.sh'; exit 1; }
 
   ship-pr-3:
     name: bash 3.2 suites, ship-pr part 3 of 3 (macos)
     runs-on: macos-latest
-    # The status and watch suites, the run await, the polling budget and post-merge cleanup: 842s
-    # of step times, ~11s of setup, x1.5 (THE SHAPE). The cleanup suite kills a stalled case at
+    # Status, watch, run await, polling budget and cleanup took up to 903s including setup
+    # (THE SHAPE). The cleanup suite kills a stalled case at
     # SHIP_PR_TEST_CASE_TIMEOUT (ludics-lite#14); this cap is the backstop behind that.
-    timeout-minutes: 22
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
@@ -188,8 +192,8 @@ jobs:
     name: bash 3.2 suites, repo guards (macos)
     runs-on: macos-latest
     # The repository's own guards: sync-routines, the prompt checker, the text and parse guards,
-    # preflight, the helpers around it and the background-run waiter: 783s of step times, ~36s of
-    # setup, x1.5 (THE SHAPE).
+    # preflight, the helpers around it and the background-run waiter took up to 715s including
+    # setup (THE SHAPE), still within the existing cap.
     timeout-minutes: 21
     steps:
       # The whole history, as the job these steps came from had it (ludics#974 moved them off the
@@ -280,11 +284,9 @@ jobs:
   fleet-guards:
     name: bash 3.2 suites, wake-lab and fleet guards (macos)
     runs-on: macos-latest
-    # The fleet's own tools but the launcher and the background-run waiter: wake-lab and its Linux
-    # half, the bootstrap and ssh mesh helpers, the execution registry and the branch waiter: 725s
-    # of step times (wake-lab 416s of it), ~12s of setup, x1.5 (THE SHAPE). Split off the repo
-    # guards in ludics#1440, without their tmux install: none of these suites starts a tmux session.
-    timeout-minutes: 19
+    # Wake-lab and the fleet guards took up to 948s including setup in 50686567018 (THE SHAPE).
+    # Split from the repo guards in ludics#1440 without tmux: no suite here starts a session.
+    timeout-minutes: 25
     steps:
       # The whole history, as the job these steps came from had it (ludics#974 moved them off the
       # fleet launcher's runner unchanged).
@@ -328,24 +330,20 @@ jobs:
     # The fleet launcher suite, one contiguous part of its sections per row (`--shard`, cut at
     # FLEET_WORKER_TEST_CUTS); the row passes job-index/job-total, so a matrix that loses a row no
     # longer matches the cut list and the suite refuses it, and a new section lands in some part.
-    # Six rows since ludics#1414, after the old shard 2 hit 1198s on 2026-11-22 (run 44986007912)
-    # and timed out at 20m on 2026-11-29 (run 46225776497), and a five-row trial (run 46312947758)
-    # measured shard 4 at 929s (execution slot 402s + wave kit 329s). Cut at `failure verdicts`,
-    # `codex workers`, `execution revisions resolve`, `prs (the supervision read)` and `wave kit`:
-    # run 46312947758's section totals sum to 649s, 644s, 619s, 652s, 513s and 380s, plus ~35s of
-    # setup each; ceil(1.5 x 687 / 60) = 18, keeping the 20-minute cap with headroom for suite
-    # growth (especially `wave kit`). The suite's default 600 s section watchdog stands: `unstick`,
-    # 540s in run 46312947758, was split in two (ludics#1439), 267s and 317s in run 47524859318,
-    # whose slowest section was `preflight` at 495s, since split in four along its subjects
-    # (ludics#1535). fail-fast off, so one red row does not cancel the others into stopped,
-    # unjudged ones.
+    # Run 50674182479 lost shard 3 at 1223s during the fifth of six execution leg sections.
+    # Give the last three to shard 4 and move codex workers from shard 2 to shard 1. Over the four
+    # sizing runs, summing each section's slowest completed time (including those before the
+    # cancellation) gives 966/874/968/1019/1058/777s. The last two leg sections have three samples
+    # and last-pushed has two. Allow 50s per row for setup and teardown (up to 48s beyond the
+    # section totals in successful jobs). The longest needs ceil(1.5 x 1108 / 60) = 28 minutes.
+    # Keep the 600s section watchdog and disable fail-fast so every row gets a verdict.
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5]
-    timeout-minutes: 20
+    timeout-minutes: 29
     env:
-      FLEET_WORKER_TEST_CUTS: failure verdicts|codex workers|execution revisions resolve|prs (the supervision read)|wave kit
+      FLEET_WORKER_TEST_CUTS: failure verdicts|gemini workers|execution revisions resolve|execution leg (under bg-run, over ssh, stops, holds)|wave kit
     steps:
       - uses: actions/checkout@v4
         with:
