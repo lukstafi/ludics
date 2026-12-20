@@ -262,6 +262,17 @@ also runs the line of the module that arm calls, which names the verb's own sect
 `FLEET_PYTHON` reach the execution actions through `refresh_box` and the registry. A change to one
 verb's script is one of its named parts.
 
+The `Config` and `load_config` parts apply together only to adding a field and its
+environment lookup. Run the reader module's line too. For example, `skills_repository`
+also selects `fleetworker/lease.py`. `owed` recognises a single new string field, its
+matching keyword (optionally with a new literal default constant) and one changed
+module reading the attribute. See its header for the exact forms. Other config edits
+keep the whole module line. In particular a change to validation can affect every verb.
+
+In `prreview/knobs.py`, the gate loads its knobs together for base, checks and merge,
+even when only one verb uses a value. Watch also reads `stale_base`. The polling caps
+are read before dispatch, so `poll_caps` keeps the whole module line.
+
 For worker verbs and execution actions, `issue-wave/scripts/test-fleet-worker.sh
 --sections-calling <verb> [action [--mode]]` lists sections containing recognised source
 calls, including the suite's worker setup helpers. The closed lexical boundary is in
@@ -415,6 +426,9 @@ fleetworker/__main__.py fleetworker/config.py fleetworker/identity.py fleetworke
 fleetworker/__main__.py:VERBS fleetworker/__main__.py:run_verb
     issue-wave/scripts/test-fleet-worker.sh usage
 
+fleetworker/config.py:Config fleetworker/config.py:load_config
+    lib/ludics/tests/test_fleetworker_config.py
+
 fleetworker/farside.py
     issue-wave/scripts/test-fleet-worker.sh
     issue-wave/scripts/test-fleet-execution.py
@@ -491,6 +505,18 @@ fleetworker/registry.py
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_prreview_mergebuild.py
+
+fleetworker/registry.py:check_capacity fleetworker/registry.py:owner_list fleetworker/registry.py:slot_holders
+    issue-wave/scripts/test-fleet-worker.sh "execution run" "execution assign" "execution slot" "wave kit"
+    issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_fleetworker_registry.py
+    lib/ludics/tests/test_fleetworker_assign.py
+
+fleetworker/execution.py:BATCH_SLOT_WAIT
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "execution slot" "wave kit"
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_wave.py
 
 fleetworker/execution.py:from_run_payload
 fleetworker/execution.py:conclude_from_run
@@ -715,6 +741,58 @@ prreview/core.py prreview/jqsem.py
 prreview/knobs.py prreview/shtext.py prreview/clock.py
     ship-pr/scripts/test-pr-review-*.sh
     lib/ludics/tests/test_prreview_parity.py
+
+prreview/knobs.py:merge_slot_wait prreview/knobs.py:positive_seconds prreview/knobs.py:SLOT_WAIT_MAX
+prreview/knobs.py:never_started prreview/knobs.py:absent_grace prreview/knobs.py:advisory_from_env
+prreview/knobs.py:build_advisory prreview/knobs.py:checks_timing prreview/knobs.py:Timing
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_gate.py
+    lib/ludics/tests/test_prreview_runners.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+
+prreview/knobs.py:stale_base
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_gate.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_watch.py
+
+prreview/knobs.py:pickup prreview/knobs.py:PICKUP prreview/knobs.py:review_clocks
+    ship-pr/scripts/test-pr-review-watch.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-rounds.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-lib.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_readers.py
+    lib/ludics/tests/test_prreview_watch.py
+
+prreview/knobs.py:threads_page_cap
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-reply.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_gate.py
+    lib/ludics/tests/test_prreview_readers.py
+    lib/ludics/tests/test_prreview_writers.py
 
 prreview/base.py
     ship-pr/scripts/test-pr-review-base-*.sh
