@@ -19,14 +19,16 @@ def cmd_last_pushed(args: list[str]) -> int:
     # when the actual tracking ref is missing. Require the literal log first.
     if proc.run_tool("git", ["reflog", "exists", ref], timeout=30).rc:
         cli.exit_with(1, f"last-pushed: no readable reflog for {ref}")
+    # Keep each new object ID paired with its own reflog subject, newest first.
     done = proc.run_tool(
-        "git",
-        ["rev-list", "--walk-reflogs", "--max-count=1", "--basic-regexp",
-         "--grep-reflog=^update by push$", ref, "--"],
-        timeout=30,
+        "git", ["reflog", "show", "--format=%H%x00%gs", "--no-show-signature", "--no-notes", ref, "--"], timeout=30
     )
-    sha = done.stdout.removesuffix("\n")
-    if done.rc or not OBJECT_ID.fullmatch(sha):
-        cli.exit_with(1, f"last-pushed: cannot find a recorded push to {ref}")
-    cli.say(sha)
-    return 0
+    if done.rc == 0:
+        for entry in done.stdout.split("\n"):
+            sha, _, subject = entry.partition("\0")
+            if subject == "update by push":
+                if not OBJECT_ID.fullmatch(sha):
+                    break
+                cli.say(sha)
+                return 0
+    cli.exit_with(1, f"last-pushed: cannot find a recorded push to {ref}")

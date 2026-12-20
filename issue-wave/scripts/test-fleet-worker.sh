@@ -7676,7 +7676,7 @@ unset SHIM_PRS
 }
 
 section "last-pushed" && {
-# A push by URL advances the remote alone. A sibling worktree's fetch then advances the
+# A different clone advances the remote alone. A sibling worktree's fetch then advances the
 # tracking ref shared with the worker, past both of its recorded pushes (ludics#1642).
 lp="$TMP/last-pushed"
 git init -q --bare "$lp.git" && git init -q -b wave/topic "$lp" &&
@@ -7684,12 +7684,16 @@ git init -q --bare "$lp.git" && git init -q -b wave/topic "$lp" &&
   git -C "$lp" commit -q --allow-empty -m first && git -C "$lp" push -q origin wave/topic &&
   git -C "$lp" commit -q --allow-empty -m second && git -C "$lp" push -q origin wave/topic &&
   pushed=$(git -C "$lp" rev-parse HEAD) &&
-  git -C "$lp" commit -q --allow-empty -m other && git -C "$lp" push -q "$lp.git" wave/topic &&
+  git -C "$lp" commit -q --allow-empty -m local &&
+  git clone -q -b wave/topic "$lp.git" "$lp-other" &&
+  git -C "$lp-other" commit -q --allow-empty -m other && git -C "$lp-other" push -q origin wave/topic &&
+  [ "$(git -C "$lp" rev-parse origin/wave/topic)" = "$pushed" ] &&
   git -C "$lp" worktree add -q --detach "$lp-sibling" && git -C "$lp-sibling" fetch -q origin &&
-  [ "$(git -C "$lp" rev-parse origin/wave/topic)" = "$(git -C "$lp" rev-parse HEAD)" ] &&
-  [ "$pushed" != "$(git -C "$lp" rev-parse HEAD)" ] || ko "last-pushed: move the shared tip (setup)"
+  [ "$(git -C "$lp" rev-parse origin/wave/topic)" = "$(git -C "$lp-other" rev-parse HEAD)" ] ||
+  ko "last-pushed: move the shared tip (setup)"
 out=$(cd "$lp" && "$FW" last-pushed wave/topic) && [ "$out" = "$pushed" ] &&
-  ok "last-pushed prints only the second push after a sibling fetch" || ko "last-pushed: wanted $pushed, got $out"
+  ok "last-pushed prints only the second push after a sibling fetch" ||
+  ko "last-pushed: wanted $pushed, got $out; log: $(git -C "$lp" reflog show --format='%H %gs' origin/wave/topic)"
 }
 
 section "sibling-scan (a new scan on the open sibling heads)" && {
