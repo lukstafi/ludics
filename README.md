@@ -1002,6 +1002,8 @@ only that repository, with the same halt protection as a full release (#1857).
 
 The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows, floor, close-out)`
 and `execution tip-run` check the declared disk budget before placement and launch (#1856).
+The `execution leg (gate)` section checks that a worktree leg reports its end while its
+measurement window stays open (#1637).
 
 `test-fleet-worker.sh board` drives no-PR close-out through the real conclude CLI and registry
 (#1123): passed and failed runs conclude their own standing record and finish the row, and a

@@ -107,8 +107,9 @@ and takes no slot. Every other batch on the box is refused while the measurement
 Use `fleet-worker.sh execution window --deadline <seconds> <box> <reserve.json>` instead of
 `execution run`. It names and refuses non-standing blockers. Otherwise it reserves and dispatches,
 suspending standing reservations until conclusion restores their IDs regardless of verdict.
-The deadline (maximum one week) starts at `hold --request`, which can raise it. It bounds only
-batch waits and `wave drive`'s stall exemption.
+The deadline (up to a week) starts at `hold --request`, which can raise it. It bounds only
+batch waits and stall exemptions. If a window stays open ten minutes after a leg reports exit,
+the owning `wave drive` flags it once per leg. Check the run and recover `EXECUTION_RESULT`.
 
 `execution assign` exits 5 before reservation or wake for either condition below.
 

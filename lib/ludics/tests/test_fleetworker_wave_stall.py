@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest import mock
 
@@ -52,6 +52,62 @@ class DriveWindows(DriveCase):
     def poll(self) -> str:
         with self.world():
             return self.once()[1]  # each a new driver
+
+    def leg_end(self, attempt: str = "a") -> datetime:
+        payload = {"request_id": "m1", "execution_host": "far", "evidence": "leg"}
+        leg = {**payload, "leg_attempt": attempt * 16}
+        self.anchor("release", leg)
+        self.anchor("hold-open", payload)
+        return datetime.fromisoformat(json.loads(self.anchor("leg-end", leg))["leg_ended_at"])
+
+    def after_exit(self, at: datetime, seconds: int = 600) -> str:
+        with mock.patch.object(registry, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = at + timedelta(seconds=seconds)
+            return self.poll()
+
+    def test_a_finished_leg_stranding_only_a_reserved_loop_wakes_the_owner_once(self) -> None:
+        """#1637: a coordinator loop is outside displaced_workers, even when suspended."""
+        self.worker("loop", transport="coordinator")
+        self.window("m1", 1800)
+        self.assertEqual(self.poll(), "")
+        ended = self.leg_end()
+        self.assertEqual(self.after_exit(ended, 599), "")
+        self.reads = [Done(UNREACHABLE, "")]
+        self.assertEqual(self.after_exit(ended), "")
+        [line] = self.after_exit(ended).splitlines()
+        self.assertIn("DRIVE ATTENTION far window: measurement window m1 of wave wv, task w1-9", line)
+        self.assertIn("leg ended 10 min ago", line)
+        self.assertIn("suspending loop of wv (wv-loop-iterate)", line)
+        self.assertIn("EXECUTION_RESULT", line)
+        self.assertEqual(self.after_exit(ended, 4140), "", "a restarted driver reads the journal")
+        w = wave.load_wave(self.path, "heartbeat")
+        self.assertTrue(wave.has_unread_attention(w))
+        _, [alert] = wave.driver_lines(w)
+        self.assertIn("leg ended 10 min ago", alert)
+        self.assertFalse(os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")))
+        records = json.loads(self.anchor("list", {"active": True}))
+        self.assertEqual({r["request_id"]: r["state"] for r in records}, {"m1": "running", "wv-loop-iterate": "suspended"})
+        self.anchor("conclude", {"request_id": "m1", "verdict": "not-launched", "evidence": "done", "log": "l"})
+        [loop] = json.loads(self.anchor("list", {"active": True}))
+        self.assertEqual(loop["state"], "launching")
+
+    def test_another_waves_ended_leg_is_its_own(self) -> None:
+        self.worker("t665")
+        self.window("m1", 1800, wave="another")
+        self.assertEqual(self.after_exit(self.leg_end()), "")
+
+    def test_each_leg_end_is_independent_of_long_window_attention(self) -> None:
+        self.window("m1", 18000)
+        first = self.leg_end()
+        self.assertIn("leg ended", self.after_exit(first), "no displaced workers")
+        self.worker("t665")
+        self.assertIn("suspends t665", self.after_exit(first))
+        second = self.leg_end("b")
+        self.assertEqual(self.after_exit(second, 599), "")
+        [line] = self.after_exit(second).splitlines()
+        self.assertIn("leg ended", line)
+        self.assertIn("suspending t665", line)
+        self.assertEqual(self.after_exit(second), "")
 
     def test_a_long_window_opened_by_hand_is_told_once_naming_its_workers(self) -> None:
         for name in ("t665", "t675", "t697", "t698", "w1-9"):

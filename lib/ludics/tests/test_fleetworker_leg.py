@@ -106,6 +106,7 @@ class Acknowledgement(unittest.TestCase):
         self.capture = os.path.join(self.dir, "stdin")
         self.body = f"touch {shlex.quote(self.witness)}\nprintf 'execution-leg t0k: exit: 0\\n'\n"
         self.receipts: list[str] = []
+        self.ends: list[bytes] = []
 
     def run_far(self, argv: list[str], *, release: Done = Done(0, ""), local: bool = False,
                 ack_wait: float = leg.ACK_WAIT) -> tuple[int, str, str]:
@@ -120,7 +121,7 @@ class Acknowledgement(unittest.TestCase):
             def flush(self) -> None:
                 pass
 
-        gate = leg.Gate(lambda _spawn: release, self.receipts.append)
+        gate = leg.Gate(lambda _spawn: release, self.receipts.append, lambda: self.ends.append(out.getvalue()))
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
             rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
@@ -162,17 +163,28 @@ class Acknowledgement(unittest.TestCase):
         rc, out, said = self.run_far([self.bash, "-s"])
         self.assertEqual((rc, out, self.receipts), (0, "execution-leg: exit: 0\n", []))
         self.assertTrue(os.path.exists(self.witness), said)
+        self.assertEqual(self.ends, [out.encode()])
+
+    def test_only_the_released_legs_own_status_reports_its_end(self) -> None:
+        self.body = "printf 'execution-leg: exit: 0\\nexecution-leg other: exit: 0\\n'\n"
+        self.run_far([self.bash, "-s"])
+        self.assertEqual(self.ends, [])
+        self.body += "printf 'execution-leg t0k: exit: 125\\n'\n"
+        rc, out, _ = self.run_far([self.bash, "-s"])
+        self.assertEqual(rc, 125)
+        self.assertTrue(out.endswith("execution-leg: exit: 125\n"))
+        self.assertEqual(self.ends, [out.encode()])
 
     def test_a_refused_release_sends_nothing_and_is_refused(self) -> None:
         rc, out, said = self.run_far([self.bash, "-s"], release=Done(1, "EXECUTION REFUSED: assignment already concluded"))
-        self.assertEqual((rc, out, self.receipts), (1, "", []))
+        self.assertEqual((rc, out, self.receipts, self.ends), (1, "", [], []))
         self.assertIn("EXECUTION LEG REFUSED: the anchor did not release the leg's body (EXECUTION REFUSED: assignment"
                       " already concluded); nothing that runs was sent to the far shell, so nothing ran", said)
         self.assertFalse(os.path.exists(self.witness))
 
     def test_an_anchor_that_does_not_answer_the_release_sends_nothing(self) -> None:
         rc, _, said = self.run_far([self.bash, "-s"], release=Done(UNREACHABLE, ""))
-        self.assertEqual((rc, self.receipts), (4, ["release"]))
+        self.assertEqual((rc, self.receipts, self.ends), (4, ["release"], []))
         self.assertIn("EXECUTION LEG UNREACHABLE box: the anchor did not answer the release of the leg's body;"
                       " nothing that runs was sent to it, so nothing ran", said)
         self.assertFalse(os.path.exists(self.witness))
@@ -275,7 +287,7 @@ class Acknowledgement(unittest.TestCase):
     def test_a_drop_after_the_release_may_have_started_the_runner_and_writes_no_receipt(self) -> None:
         self.body = "exit 255\n"
         rc, _, said = self.run_far([self.bash, "-s"])
-        self.assertEqual((rc, self.receipts), (4, []))
+        self.assertEqual((rc, self.receipts, self.ends), (4, [], []))
         self.assertIn("before the leg reported; the runner may have started there", said)
 
 
@@ -657,6 +669,35 @@ class LegBudget(unittest.TestCase):
                                 control, "300")
                     streamed.call_args.kwargs["gate"].release(mock.Mock())
                 self.assertEqual(released.call_args.kwargs["deadline"], want)
+
+    def test_only_window_legs_report_and_a_failed_report_preserves_the_status(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
+                          host="agent")
+        for kind, window in (("correctness", False), ("measurement", False), ("measurement", True)):
+            record = standing(state="launching")
+            record["request"] = {**record["request"], "kind": kind}
+            if window:
+                record["window"] = True
+
+            def stream(*args: Any, gate: leg.Gate, **kwargs: Any) -> int:
+                gate.release(mock.Mock())
+                if gate.ended is not None:
+                    gate.ended()
+                return 125
+
+            with self.subTest(kind=kind, window=window), mock.patch.object(leg, "stream", stream), \
+                    mock.patch.object(execution, "release_leg") as released, mock.patch.object(execution, "end_leg", return_value=124) as end, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = leg.run_leg(cfg, "it", record, [], ["tools/check.sh"], "testbox", "/h/co", "/h/wt", "origin", "main", "", "300")
+                self.assertEqual(rc, 125)
+                if window:
+                    attempt = released.call_args.kwargs["attempt"]
+                    self.assertRegex(attempt, r"^[0-9a-f]{16}$")
+                    end.assert_called_once_with(cfg, "it", "testbox", attempt)
+                    self.assertIn("WARNING", err.getvalue())
+                else:
+                    end.assert_not_called()
+                    self.assertEqual(err.getvalue(), "")
 
 
 class LegSlotWait(unittest.TestCase):

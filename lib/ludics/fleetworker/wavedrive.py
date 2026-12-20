@@ -388,10 +388,18 @@ window belongs to, which can defer it, is told of every wave's. ONCE: the record
 id and the reservations named, and before telling, the driver looks for them there, so a restart
 repeats nothing, and a worker launched into an open window is named alone. The boundary: the stored
 ``deadline`` is judged, so a raise past the bound (a hold's, a leg's) is told when it is recorded and a
-pending window's start allowance never counts; a shorter window is routine and silent. It answers no
+pending window's start allowance never counts; a shorter window gets no length warning. It answers no
 turn, resumes nobody and moves no stall clock. A registry that does not answer tells nothing, and the
 next round asks again; a window opened and concluded between two reads is never seen; a wave with no
 driver running has no such line, and ``wave turn`` does not look.
+
+A LEG THAT ENDED (ludics#1637). On the same snapshot, the owning wave gets one line per reported
+leg attempt still awaiting conclusion after ten minutes, enough time for the worker to hand back
+its result. The anchor measures that age (registry.py's THE LEG'S END). Even a short window over
+only a coordinator loop can strand it. Name all suspended reservations but keep this warning
+independent of the long window's per-reservation reminders. It proves only that the leg reported
+exit. No status, an older leg, a lost report or a plain hold gives no such signal. A later release
+or hold may have overtaken the snapshot. Only the normal result path concludes the window.
 
 EXPLAINED WAITS hold the clock off, as a native run in flight does, and neither they nor a wall
 clock that ran back re-arm a stall already told. They are the registry's alone: in one bounded
@@ -807,6 +815,7 @@ OPEN_PLAN = (PLANNING, CRITIQUING, EXPIRED)  # PAIRED PLANNING: a peer run the n
 OPEN_RUNS = (*OPEN_REVIEW, *OPEN_PLAN)  # a turn whose answer a background run still owns
 PAIRED = ("paired", "paired+critique")  # the board's ``planning`` values that pair a task
 RELAYING = "relaying"  # PAIRED PLANNING: a relay on record before its unstick, so never sent twice
+LEG_RESULT_WAIT = 600  # A LEG THAT ENDED: allow time for the worker to report EXECUTION_RESULT
 PLAN_WAIT = 1800.0  # PAIRED PLANNING: a peer run still going this long after its PLAN_READY is stopped
 PEER_PLAN_WAIT = 300.0  # a peer-plan.sh verb's own bound: gh, the board, a worktree and a spawn
 ISSUE_REF = re.compile(r"[\w.-]+/[\w.-]+#[0-9]+")  # peer-plan.sh start's --issue
@@ -1366,16 +1375,33 @@ class Driver:
     def attention_records(self) -> list[dict[str, Any]]:
         return read_jsonl(self.path("logs", "attention.jsonl"))
 
+    def tell_window(self, box: str, identity: Any, why: str, **facts: Any) -> None:
+        append_line(self.path("logs", "attention.jsonl"),
+                    {"at": utc_now(), "task": one_line(box), "turn": WINDOW, "why": why, "file": "", "window": identity, **facts})
+        self.say(f"DRIVE ATTENTION {one_line(box)} {label(WINDOW)}: {why}")
+
     def windows(self) -> None:
-        """A LONG WINDOW (the header): each open measurement window past the wave's bound that suspends
-        workers told once, and again only for a reservation not yet named."""
+        """A LONG WINDOW and A LEG THAT ENDED share the round's read, but have different audiences."""
+        def names(held: list[dict[str, Any]]) -> str:
+            return ", ".join(one_line(f"{field(r, 'request', 'worker')} of {field(r, 'request', 'wave')} ({r.get('request_id')})")
+                             for r in held)
+
         records = self.outstanding() or []
         for window in records:
-            deadline = window.get("deadline")
-            if window.get("window") is not True or (type(deadline) is int and deadline <= self.wave.window_attention):
+            if window.get("window") is not True:
                 continue
             identity, owner = window.get("request_id"), field(window, "request", "wave")
             box = str(field(window, "request", "execution_host"))
+            age, attempt = window.get("leg_ended_ago"), window.get("leg_attempt")
+            if (owner == self.wave.wave and type(age) is int and age >= LEG_RESULT_WAIT and isinstance(attempt, str)
+                    and not any(a.get("window") == identity and a.get("leg_attempt") == attempt for a in self.attention_records())):
+                suspended = [r for r in records if r.get("state") == "suspended" and r.get("suspended_by") == identity]
+                impact = f", suspending {names(suspended)}" if suspended else ""
+                self.tell_window(box, identity, f"{holder_facts(window)}: its leg ended {age // 60} min ago and the window is"
+                                 f" still open{impact}. Check the run and recover the worker's EXECUTION_RESULT.", leg_attempt=attempt)
+            deadline = window.get("deadline")
+            if type(deadline) is int and deadline <= self.wave.window_attention:
+                continue
             held = [r for r in displaced_workers(records, box, owner, field(window, "request", "worker"))
                     if r.get("suspended_by") == identity and self.wave.wave in (owner, field(r, "request", "wave"))]
             if not held:
@@ -1384,14 +1410,9 @@ class Driver:
             fresh = [r for r in held if r.get("request_id") not in told]
             if not fresh:
                 continue
-            who = ", ".join(one_line(f"{field(r, 'request', 'worker')} of {field(r, 'request', 'wave')} ({r.get('request_id')})")
-                            for r in fresh)
-            why = (f"{holder_facts(window)}, suspends {who}: their batches on {one_line(box)} cannot run until it concludes, so move"
+            why = (f"{holder_facts(window)}, suspends {names(fresh)}: their batches on {one_line(box)} cannot run until it concludes, so move"
                    " them to another box or end the measurement (said once per reservation)")
-            append_line(self.path("logs", "attention.jsonl"),
-                        {"at": utc_now(), "task": one_line(box), "turn": WINDOW, "why": why, "file": "", "window": identity,
-                         "suspended": [r.get("request_id") for r in fresh]})
-            self.say(f"DRIVE ATTENTION {one_line(box)} {label(WINDOW)}: {why}")
+            self.tell_window(box, identity, why, suspended=[r.get("request_id") for r in fresh])
 
     def say(self, line: str) -> None:
         cli.say(line)
