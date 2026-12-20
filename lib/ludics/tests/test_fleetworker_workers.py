@@ -1745,6 +1745,69 @@ exec "$REAL_TMUX" "$@"
     def fences(self) -> list[str]:
         return [n for n in os.listdir(self.rec) if n.startswith("start.")]
 
+    def cold_start(self, *, resume: bool = False, refuse: bool = False) -> None:
+        """Observe the real server at each worker new-session, even when a restart would win the race."""
+        root = Path(self.dir)
+        peer = [self.real, "-L", self.sock]
+        self.assertNotEqual(subprocess.run([*peer, "show-environment", "-g"], capture_output=True).returncode, 0)
+        for tool, body in {
+            "git": "echo password=fixture",
+            "gh": "echo fixture",
+            "codex": """echo '{"type":"thread.started","thread_id":"fixture"}'
+exec sleep 30""",
+            "tmux": r"""
+case " $* " in *" new-session "*" -s iw-w "*)
+  sessions=$("$REAL_TMUX" -L "$TMUX_SOCKET" list-sessions -F '#{pid} #{session_name}' 2>/dev/null)
+  printf '%s\n' "$sessions" >> "$STATE/attempts" ;;
+esac
+exec "$REAL_TMUX" -f /dev/null "$@"
+""",
+        }.items():
+            path = root / "bin" / tool
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+        (root / "incoming").mkdir()
+        (root / "incoming/w-stamp.md").write_text("hello\n")
+        if resume:
+            record = root / "workers/w"
+            record.mkdir(parents=True)
+            (record / "meta").write_text(f"kind=codex\ncwd={root}\nsession=cold-{root.name}\nresumes=0\n")
+            (record / "stream.jsonl").touch()
+            (record / "exit").write_text("0\n")
+            if refuse:
+                (record / "run.sh").mkdir()
+            script = farside.UNSTICK
+            args = ["w", "0", "stamp", "mid", "5", "", "1", "", "", "", "", ""]
+        else:
+            script = farside.LAUNCH
+            args = ["w", "codex", self.dir, "", "", "", "", "coord", "0", "stamp", "5", "", "far", ""]
+        done = subprocess.run(
+            ["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + script,
+            env={"PATH": str(root / "bin") + os.pathsep + os.environ["PATH"], "HOME": self.dir, "SHELL": "/bin/sh",
+                 "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "REAL_TMUX": self.real, "TMUX_SOCKET": self.sock},
+            capture_output=True, text=True, timeout=30,
+        )
+        after = subprocess.run([*peer, "list-sessions", "-F", "#{pid} #{session_name}"], capture_output=True, text=True)
+        if refuse:
+            self.assertEqual(done.returncode, 1, done)
+            self.assertIn("cannot write", done.stdout)
+            self.assertFalse((root / "attempts").exists())
+            self.assertEqual(after.stdout, "")
+        else:
+            self.assertEqual(done.returncode, 0, done)
+            self.assertIn("RESUMED far/w" if resume else "LAUNCHED far/w", done.stdout)
+            self.assertRegex(after.stdout, r"^\d+ iw-w\n\Z")
+            self.assertRegex((root / "attempts").read_text(), rf"^{after.stdout.split()[0]} fw-ghprobe-\d+\n\Z")
+
+    def test_cold_launch_uses_the_probe_server_without_a_retry(self) -> None:
+        self.cold_start()
+
+    def test_cold_resume_uses_the_probe_server_without_a_retry(self) -> None:
+        self.cold_start(resume=True)
+
+    def test_refusal_between_probe_and_resume_releases_the_probe(self) -> None:
+        self.cold_start(resume=True, refuse=True)
+
     def test_tries_that_created_nothing_are_retried_and_their_late_commands_start_nothing(self) -> None:
         rc, err, calls = self.start(["none", "none"])
         self.assertEqual((rc, err, len(calls)), (0, "", 3))
