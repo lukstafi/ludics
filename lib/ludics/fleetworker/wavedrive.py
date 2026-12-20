@@ -461,7 +461,11 @@ THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided an
     {"capacity": {"<box>": <n>, ...},
      "tasks": [{"task", "profile"[, "host" | "hosts": [<box>, ...]][, "legs": [<box>, ...]][, "mode"][, "after": [<task>, ...]]
                 [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"][, "stage"]
-                [, "triage"[, "triage_boxes": [<box>, ...]]]}, ...]}
+                [, "inputs": [<pattern>, ...]][, "triage"[, "triage_boxes": [<box>, ...]]]}, ...]}
+
+Optional ``inputs`` (registry.inputs_problem) apply to every assigned measurement, independent of
+acceptance. Forward each with ``--input`` or name it in a manual cue. A pending prep must agree
+with the queue, since its assign base was fixed at prep.
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
 other key, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
@@ -508,7 +512,7 @@ box is not.
 A NATIVE ENTRY is one whose worker is not a CLI worker: it names a profile whose ``transport`` is not
 ``cli``, or it names no profile and the wave file's own ``transport`` is not ``cli`` (a wave whose
 native workers are its default worker has no native profile to name). It takes ``task`` and
-optionally ``profile``, ``after``, ``tier``, ``acceptance``, ``stage``, ``triage`` and ``triage_boxes``, and no other key: the
+optionally ``profile``, ``after``, ``tier``, ``acceptance``, ``stage``, ``inputs``, ``triage`` and ``triage_boxes``, and no other key: the
 driver prepares nothing for it, so
 prep's flags are the coordinator's (its cue names ``--tier``, ``--acceptance`` and ``--stage`` as the entry has them). The driver never refreshes, prepares, un-prepares or launches
 it and counts it against no capacity; when it is due (as below, but for the capacity, the backoff
@@ -740,7 +744,7 @@ from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, box_key, displaced_workers, endpoint_boxes, holder_facts, one_line
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, box_key, displaced_workers, endpoint_boxes, holder_facts, inputs_problem, one_line
 from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
@@ -862,8 +866,8 @@ LANDED = ("merged", "done")  # the row states of an ``after`` task that let its 
 PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
 QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile")
 QUEUED_OPTIONAL = ("host", "hosts", "legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage",
-                   "triage", "triage_boxes")
-NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "triage_boxes")  # beside ``task`` (A NATIVE ENTRY, the header)
+                   "triage", "triage_boxes", "inputs")
+NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "triage_boxes", "inputs")  # beside ``task`` (A NATIVE ENTRY, the header)
 # ``halted``'s line for a standing halt with an id (A TRIAGE ENTRY, the header): the marker's first line is
 # ``<stamp> id=<generation> <reason>``, read as the anchor's own sed reads it; any other line names no generation.
 HALT_LINE = re.compile(r"HALTED(?: fleet-wide)? \S+ id=([^ \n]+) ")
@@ -889,6 +893,10 @@ class Queued:
     triage: str = ""  # A TRIAGE ENTRY (the header): the triage reason; "" for every other entry
     triage_boxes: tuple[str, ...] = ()  # ...and the boxes its triage names
     hosts: tuple[str, ...] = ()  # the boxes the entry may be placed on; () with ``host``, or for any open box
+    inputs: tuple[str, ...] = ()
+
+    def input_flags(self) -> list[str]:
+        return [word for pattern in self.inputs for word in ("--input", pattern)]
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -940,6 +948,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
                         " nothing for it, so prep's flags are yours when you launch it")
         elif set(item) - set(QUEUED_REQUIRED) - set(QUEUED_OPTIONAL) or any(key not in item for key in QUEUED_REQUIRED):
             return f"{what} takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}"
+        if "inputs" in item and (problem := inputs_problem(item["inputs"])):
+            return f"{what}: {problem}"
         lists = {key: item.get(key, []) for key in ("legs", "after", "triage_boxes", "hosts")}
         texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "acceptance",
                                                     "reassignment_reason", "stage", "triage")}
@@ -989,7 +999,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         tasks.append(Queued(texts["task"], texts["profile"], texts["host"], tuple(cast(list[str], lists["legs"])), texts["mode"],
                             tuple(cast(list[str], lists["after"])), texts["issue"], texts["source"], native, texts["tier"],
                             texts["reassignment_reason"], texts["acceptance"], texts["stage"], texts["triage"], tuple(boxes),
-                            tuple(among)))
+                            inputs=tuple(item.get("inputs", [])), hosts=tuple(among)))
     return capacity, tasks
 
 
@@ -2536,8 +2546,9 @@ class Driver:
                     self.tell_missing(slot, queued, missing)
                     continue
                 boxes = f", its triage boxes {','.join(queued.triage_boxes)}" if queued.triage_boxes else ""
+                flags = f", prep with {shlex.join(queued.input_flags())}" if queued.inputs else ""
                 self.attention(slot, LAUNCH, "launch", f"{queued.task} is due as the triage owner of halt {generation}: its triage reason"
-                                                       f" {queued.triage!r}{boxes}")
+                                                       f" {queued.triage!r}{boxes}{flags}")
                 continue  # a cue starts nothing: the scan goes on
             if queued.native:
                 # A NATIVE ENTRY (the header): cued once when due, and never prepared, launched or counted.
@@ -2553,7 +2564,8 @@ class Driver:
                 merged = f"its after tasks {', '.join(queued.after)} merged" if queued.after else "it waits on no task"
                 prep_flags = "".join([f" --tier {queued.tier}" if queued.tier else "",
                                       f" --acceptance {queued.acceptance}" if queued.acceptance else "",
-                                      f" --stage {queued.stage}" if queued.stage else ""])
+                                      f" --stage {queued.stage}" if queued.stage else "",
+                                      f" {shlex.join(queued.input_flags())}" if queued.inputs else ""])
                 self.tell(slot, LAUNCH, f"{queued.task} is due: launch it ({merged}, launches not halted, the launch gate open):"
                                        f" wave prep{prep_flags}, then gate --wait right before the spawn")
                 self.note(slot, LAUNCH, "launch", CUED, f"{queued.task} is due ({merged}); the coordinator launches it")
@@ -2571,6 +2583,10 @@ class Driver:
             # Check saved prep manifest even when the board row is already absent (a rowless fenced unprep).
             manifest = self.prep_manifest(queued.task)
             if manifest:
+                if manifest.get("inputs", []) != list(queued.inputs):
+                    self.attention(slot, LAUNCH, "launch", "prepared measurement inputs differ from the queue:"
+                                   " reconcile the queue or unprep by hand")
+                    continue
                 prep_acc = manifest.get("acceptance", "")
                 if not isinstance(prep_acc, str) or prep_acc != queued.acceptance:
                     self.attention(
@@ -2801,6 +2817,7 @@ class Driver:
                              *(["--source", queued.source] if queued.source else []),
                              *(["--tier", queued.tier] if queued.tier else []),
                              *(["--acceptance", queued.acceptance] if queued.acceptance else []),
+                             *queued.input_flags(),
                              *(["--stage", queued.stage] if queued.stage else []),
                              "--driver-config", json.dumps(launch_config(self.wave, queued.profile)),
                              *(bound or manual), gated=True)

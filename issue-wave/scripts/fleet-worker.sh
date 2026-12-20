@@ -364,7 +364,7 @@
 #                          # written (wavebrief.py)
 #   fleet-worker.sh wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>]
 #                          [--mode none|paired|paired+critique] [--legs <box,...>] [--allow-rival <pr>]...
-#                          [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3]
+#                          [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3] [--input <pattern>]...
 #                          [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
 #                          # a worker's launch prep: worktree, standing reservations, brief,
 #                          # assign base and pending board row, every read before any write; refuses

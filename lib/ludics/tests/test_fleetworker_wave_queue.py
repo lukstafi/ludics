@@ -946,7 +946,7 @@ class Queue(DriveCase):
         """Ordinary entries above the triage entries, native and CLI, all otherwise due on far."""
         self.queue({"task": "t53", "profile": "opus"}, {"task": "t50", "profile": "sol", "host": "far"},
                    {"task": "t51", "profile": "sol", "host": "far", "tier": "D2", "triage": self.REASON,
-                    "triage_boxes": ["gpu-box", "far"]},
+                    "triage_boxes": ["gpu-box", "far"], "inputs": ["src/*"]},
                    {"task": "t54", "profile": "opus", "triage": "native red"})
 
     def test_a_triage_entrys_cue_names_the_task_its_halt_reason_and_boxes_and_no_command(self) -> None:
@@ -955,7 +955,7 @@ class Queue(DriveCase):
         self.rc["halted"], self.out["halted"] = 1, self.HALT
         with self.world():
             out = self.once()[1]
-        cues = [f"t51 is due as the triage owner of halt H1: its triage reason {self.REASON!r}, its triage boxes gpu-box,far",
+        cues = [f"t51 is due as the triage owner of halt H1: its triage reason {self.REASON!r}, its triage boxes gpu-box,far, prep with --input 'src/*'",
                 "t54 is due as the triage owner of halt H1: its triage reason 'native red'"]
         self.assertEqual(self.attention(), cues, "one cue each, CLI and native, and nothing for the ordinary entries above them")
         for cue in cues:
@@ -1758,6 +1758,25 @@ class Queue(DriveCase):
                 json.dump(wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"}, transport="cli", kind="codex", **MIXED), f)
             self.queue({"task": "t53"})
             self.assertIn("takes task, profile and optionally", self.once()[1], "with no profile, a CLI wave's entry is a CLI one")
+
+    def test_coordinator_inputs_forwarded_cued_and_checked_against_pending_prep(self) -> None:
+        good = {"task": "t50", "profile": "sol", "host": "far"}
+        with self.world():
+            self.queue({**good, "inputs": ["../src"]})
+            self.assertIn("relative to the repository root", self.once()[1])
+            self.queue({"task": "t51", "profile": "opus", "inputs": ["a b/*.ml"]},
+                       {**good, "inputs": ["a b/*.ml", "bench/"]})
+            self.assertIn("wave prep --input 'a b/*.ml'", self.once()[1])
+            prep, = [c for c in self.launched() if c[:2] == ["wave", "prep"]]
+            start = prep.index("--input")
+            self.assertEqual(prep[start:start + 4], ["--input", "a b/*.ml", "--input", "bench/"])
+            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+            with open(os.path.join(self.wavedir, "prep", "t52.json"), "w") as f:
+                json.dump({"task": "t52", "wave": "wv", "done": ["manifest", "unprepare"]}, f)
+            self.queue({**good, "task": "t52", "inputs": ["src/"]})
+            self.calls.clear()
+            self.assertIn("prepared measurement inputs differ", self.once()[1])
+            self.assertEqual(self.launched(), [])
 
     def test_queue_acceptance_measurement_forwarding_cues_refusals_and_manifest_mismatch(self) -> None:
         good = {"task": "t50", "profile": "sol", "host": "far"}

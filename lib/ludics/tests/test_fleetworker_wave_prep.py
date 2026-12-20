@@ -290,6 +290,19 @@ class Prep(WaveDirCase):
                                             "repository": "o/staging", "branch": "claude/w1-42", "issue": "o/up#42"})
         self.assertTrue(os.path.isdir(os.path.join(self.wavedir, "scratch", "t42", "runs")))
 
+    def test_coordinator_inputs_go_to_the_assign_base_and_manifest_only(self) -> None:
+        with self.world():
+            for pattern in ("../src", ""):
+                self.assertEqual(self.prep("t42", "--base", "main", "--input", pattern)[0], 2)
+            self.assertEqual(self.shim_calls, [])
+            rc, out, err = self.prep("t42", "--base", "main", "--input", "a b/*.ml", "--input", "bench/")
+            self.assertEqual(rc, 0, out + err)
+        for name in ("reserve/t42-base.json", "prep/t42.json"):
+            with open(os.path.join(self.wavedir, name)) as f:
+                self.assertEqual(json.load(f)["inputs"], ["a b/*.ml", "bench/"])
+        with open(self.shim_calls[0][2]) as f:
+            self.assertNotIn("inputs", json.load(f))
+
     def test_a_triage_owner_is_prepared_under_its_halt(self) -> None:
         """waveprep.py's THE TRIAGE OWNER (ludics#1476): the halt's generation read in place of its
         refusal, and the three facts in every payload, the base, the launch record and the row."""

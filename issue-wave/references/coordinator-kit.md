@@ -490,7 +490,9 @@ driver hands you as an attention line.
    that ended in doubt (a NOTE, an unknown outcome, a driver stopped inside it) is an attention
    line too, and keeps its host's slot until you set its row `launched` or close it. An entry's
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
-   every entry one. An optional `"acceptance": "measurement"` marks a measurement-accepted task
+   every entry one. Optional `"inputs": ["src/", "bench/*.py"]` adds paths to every measurement
+   assigned for the task (manual prep takes repeated `--input <pattern>`). Resolve any mismatch
+   with pending prep before launch. After launch the prepared base stands. An optional `"acceptance": "measurement"` marks a measurement-accepted task
    (passed as `--acceptance measurement`: it needs a configured reviewer for the worker kind, a
    pending prep that disagrees with the entry is an attention line, and hand-back flags a merge
    lacking head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`
