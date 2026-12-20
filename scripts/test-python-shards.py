@@ -149,11 +149,11 @@ class Timings(unittest.TestCase):
 
     def test_run_selection_refuses_before_fetch(self):
         for args in ([], ["--recent", "0"], ["31", "--recent", "3"], ["31", "31"]):
-            with self.subTest(args=args), mock.patch.object(timings, "gh") as fetch, \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                timings.main(args)
-            self.assertEqual(error.exception.code, 2)
-            fetch.assert_not_called()
+            with self.subTest(args=args), mock.patch.object(timings, "gh", return_value="") as fetch:
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    timings.main(args)
+                self.assertEqual(error.exception.code, 2)
+                fetch.assert_not_called()
 
     def test_reject_unusable_samples(self):
         for field, value in (("event", "pull_request"), ("headBranch", "topic"),
