@@ -148,7 +148,7 @@ TIP-RUN CREDITED <id> <box> <tip> <tested sha> <citation>, exit 0. Only the last
 executed green and a merge's second parent are candidates. A red or cancellation forces
 execution until a pass runs. The registry rechecks loop citations and excludes a standing
 halt under lock. After a refused credit retry the ordinary start only on a confirmed still
-launching reservation. An uncertain conclusion needs reconciliation, never a blind start.
+launching reservation bound to the same commit. An uncertain conclusion needs reconciliation, never a blind start.
 
 THE FREE-SPACE FLOOR (ludics#991): ``execution leg``'s (leg.py, THE FREE-SPACE FLOOR; one program,
 ``FLOOR_PY``, and one knob, FLEET_LEG_MIN_FREE_GIB, read where the verb runs and carried to the box as
@@ -287,7 +287,7 @@ from ludics.fleetworker.execution import field, gh_timeout, listing, pending_win
 from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
-from ludics.fleetworker.registry import credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
+from ludics.fleetworker.registry import bound_commit, credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
@@ -332,6 +332,8 @@ refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 [ -n "$fw" ] || fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
 [ -x "$fw" ] || refuse "no executable fleet-worker.sh at $fw on $BOX"
 cd "$co" 2>/dev/null || refuse "no checkout $co on $BOX"
+# A local replacement must not change the checkout, the pin rule or the diff the hook sees.
+if [ -n "$credit_branch" ]; then export GIT_NO_REPLACE_OBJECTS=1; fi
 dirty=$(git status --porcelain </dev/null 2>/dev/null) || refuse "$co on $BOX is not a git checkout"
 [ -z "$dirty" ] || refuse "$co on $BOX has uncommitted changes ($(printf '%s\n' "$dirty" | grep -c '') path(s)): a run over them verifies nothing, and they are not this run's to discard"
 # An explicit site floor precedes the fetch; the project floor needs the tested commit.
@@ -922,7 +924,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         if not rc or (isinstance(current, dict) and current.get("credit") == credit and current.get("observed_sha") == sha):
             cli.say(f"TIP-RUN CREDITED {request_id} {box} {sha} {tested} {citation}")
             return 0
-        if not (rc == 1 and refused and isinstance(current, dict) and current.get("state") == "launching"):
+        if not (rc == 1 and refused and isinstance(current, dict) and current.get("state") == "launching"
+                and bound_commit(current) == sha):
             cli.say(f"TIP-RUN UNKNOWN {request_id}: could not confirm the credit; reconcile it")
             return 4
         err(f"TIP-RUN NOTE {request_id}: credit refused, starting the suite")

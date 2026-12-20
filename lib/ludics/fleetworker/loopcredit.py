@@ -1,7 +1,7 @@
 """The project hook for a pinned integration tip (ludics#1663).
 
 Called by tiprun.FAR in its reserved, clean checkout before the runtime slot. Only the
-tracked executable regular .github/fleet-loop-credit at the exact tip is trusted. No
+tracked executable regular .github/fleet-loop-credit at the root of the exact tip is trusted. No
 symlinks, ignored substitutes or hook from a candidate head. The hook gets the loop's
 argv verbatim and FLEET_LOOP_{TIP_SHA,BRANCH,BACKEND,TESTED_SHA,TESTED_RUN,MERGED_SHA}.
 The tested pair is the loop's last eligible execution (empty without an ancestor pass).
@@ -37,6 +37,9 @@ def git(*args: str) -> proc.Completed:
 
 
 def ask(tip: str, branch: str, backend: str, tested: str, run: str, command: list[str]) -> str | None:
+    prefix = git("rev-parse", "--show-prefix")
+    if prefix.rc or prefix.stdout != "\n":
+        return None
     entry = git("ls-tree", "-z", tip, "--", HOOK)
     if entry.rc or not entry.stdout.startswith("100755 blob ") or os.path.islink(".github") or os.path.islink(HOOK):
         return None
@@ -52,7 +55,7 @@ def ask(tip: str, branch: str, backend: str, tested: str, run: str, command: lis
     merged = words[2] if not parents.rc and len(words) == 3 and words[0] == tip else ""
     if not (merged or tested):
         return None
-    env = dict(os.environ, FLEET_LOOP_TIP_SHA=tip, FLEET_LOOP_BRANCH=branch, FLEET_LOOP_BACKEND=backend,
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", FLEET_LOOP_TIP_SHA=tip, FLEET_LOOP_BRANCH=branch, FLEET_LOOP_BACKEND=backend,
                FLEET_LOOP_TESTED_SHA=tested, FLEET_LOOP_TESTED_RUN=run, FLEET_LOOP_MERGED_SHA=merged)
     result = proc.run_tool("./" + HOOK, command, env=env, stdin=subprocess.DEVNULL, timeout=BOUND)
     if result.rc or not result.stdout.endswith("\n"):

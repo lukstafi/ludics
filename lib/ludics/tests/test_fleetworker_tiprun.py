@@ -632,7 +632,7 @@ class Starting(unittest.TestCase):
 
         def listing(_cfg: object) -> Done:
             dispatched = calls[0][1] if calls else None
-            return Done(0, json.dumps([outstanding(dispatched["request_id"])]) if dispatched else "[]")
+            return Done(0, json.dumps([outstanding(dispatched["request_id"], requested_revision=SHA)]) if dispatched else "[]")
 
         def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
                    refusal: list[str] | None = None) -> int:
@@ -687,6 +687,14 @@ class Credits(Starting):
         for status, want, last in ((1, 0, "record"), (4, 4, "conclude")):
             rc, calls, _ = self.start(req, answer, flags=self.flags, command=["cc"], credit_rc=status)
             self.assertEqual((rc, calls[-1][0][-1]), (want, last))
+
+    def test_refusal_after_rebind_does_not_start_the_superseded_suite(self) -> None:
+        req = request(wave="w", purpose="cc loop", integration=True)
+        del req["request_id"], req["requested_revision"]
+        rebound = outstanding("w-cc-1", requested_revision=SHA) | {"rebound_revision": "c" * 40}
+        with mock.patch.object(tiprun, "read_record", return_value=rebound):
+            rc, calls, _ = self.start(req, f"credit={'b' * 40} worker:/runs/one\n", flags=self.flags, command=["cc"], credit_rc=1)
+        self.assertEqual((rc, len(calls)), (4, 2))
 
     def test_ineligible_and_credited_passes_are_not_offered_and_red_forces_a_run(self) -> None:
         parsed = parse(["p", *self.flags, "--checkout", "/co", "--", "cc"])
@@ -948,6 +956,19 @@ class FarBase(unittest.TestCase):
         args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "", "", "", "", "true"]
         return subprocess.run([self.bash, "-c", script, "x", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
+    def test_nested_project_cannot_supply_the_root_hook(self) -> None:
+        from ludics.fleetworker import loopcredit
+
+        nested = self.co / "inner"
+        hook = nested / loopcredit.HOOK
+        hook.parent.mkdir(parents=True)
+        hook.write_text(f"#!/bin/sh\necho 'loop {self.sha} w-1'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        with contextlib.chdir(nested):
+            self.git("add", loopcredit.HOOK)
+            self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "nested hook")
+            self.assertIsNone(loopcredit.ask(self.git("rev-parse", "HEAD"), "main", "cc", self.sha, "w-1", ["cc"]))
+
     def test_credit_hook_accepts_only_a_bound_execution_with_exact_stdout(self) -> None:
         from ludics.fleetworker import loopcredit
 
@@ -978,6 +999,10 @@ class FarBase(unittest.TestCase):
                 self.assertIsNone(query(script), script)
             with mock.patch.object(loopcredit, "BOUND", 0.1):
                 self.assertIsNone(query(f"echo '{line}'; sleep 5"))
+            self.git("replace", self.sha, tip)
+            with mock.patch.dict(os.environ):
+                os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+                self.assertIsNone(query(f"git diff --quiet {self.sha} {tip} && echo '{line}'"))
             hook.write_text(f"#!/bin/sh\necho '{line}'\n", encoding="utf-8")
             self.assertIsNone(query("true"), "a substitute hook cannot attest the tip")
 
