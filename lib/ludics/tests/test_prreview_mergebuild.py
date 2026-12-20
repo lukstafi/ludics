@@ -1639,6 +1639,8 @@ class Scratch(Repo):
     fills it. The full volume is stood in for by the error its write raises."""
 
     def setUp(self) -> None:
+        # Cleanup runs after Repo.tearDown, so save the environment before Repo changes it.
+        self.enterContext(mock.patch.dict(os.environ))
         super().setUp()
         self.temp = os.path.join(self.dir, "temp")
         os.makedirs(os.path.join(self.temp, "run-against-base.1.X"))
@@ -1646,8 +1648,7 @@ class Scratch(Repo):
             f.write(os.urandom(256 * 1024))
             f.flush()
             os.fsync(f.fileno())
-        self.enterContext(mock.patch.dict(os.environ, {"TMPDIR": self.temp}))
-        self.enterContext(mock.patch.object(tempfile, "tempdir", self.temp))
+        os.environ["TMPDIR"] = self.temp
 
     def assert_names_it(self, rc: int, out: str, code: str) -> None:
         self.assertEqual(rc, 3, out)
@@ -1701,7 +1702,7 @@ class Scratch(Repo):
             return opener(path, *args, **kwargs)
 
         with self.subTest(step="the plan's"), mock.patch("builtins.open", second_fails):
-            scratch = tempfile.mkdtemp(prefix="pr-review-build.")
+            scratch = tempfile.mkdtemp(prefix="pr-review-build.", dir=self.temp)
             wrong = mergebuild._plan_checkout(  # pyright: ignore[reportPrivateUsage]
                 [], os.path.join(scratch, "plan"), scratch, os.path.join(scratch, "tree"), "/none", head)
             self.assertIn(f"its checkout could not be made: {self.temp} is full (EDQUOT: ", wrong)
