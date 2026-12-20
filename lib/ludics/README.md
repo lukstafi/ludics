@@ -276,10 +276,11 @@ over a rebase or added commits alike, as the wave brief's *Which green counts* s
 (`issue-wave/templates/shared/landing.md`; the review checkpoint applies the same rule). So either
 edit also voids the green of every other run the PR owes that reads the edited file.
 
-`issue-wave/templates/` is no module, so the map's grammar has no line for it. A change there runs
-`issue-wave/scripts/test-fleet-worker.sh "wave kit"` and, under `lib/ludics/tests/`,
-`test_fleetworker_wave.py`, `test_fleetworker_wavecritiques.py`, `test_fleetworker_waveabjudge.py`,
-`test_fleetworker_board.py` and `test_checkprompts_cli_checks.py`.
+From the checkout root, `scripts/py -m ludics.owed --base origin/main` prints the union for
+the committed diff from the merge base to HEAD. Add `--head REF` to inspect another tip against
+the checkout's current map. Use `--paths PATH ...` instead for checkout-relative paths without
+hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
+Output names uncovered paths for a person to assess. See `owed.py` for the exact boundaries.
 
 A usage case matches the verb and its positional tail, not the option list between them (the rule
 `test-fleet-worker.sh`'s usage cases follow), so a PR that adds an option does not edit the cases
@@ -297,6 +298,17 @@ check" copies it into its mirror of the suite. A run of several sections reads w
 reads.
 
 ```
+issue-wave/templates/
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
+    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wavecritiques.py
+    lib/ludics/tests/test_fleetworker_waveabjudge.py
+    lib/ludics/tests/test_fleetworker_board.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+owed.py
+    lib/ludics/tests/test_owed.py
+
 cli.py proc.py
     issue-wave/scripts/test-fleet-worker.sh
     issue-wave/scripts/test-fleet-execution.py
