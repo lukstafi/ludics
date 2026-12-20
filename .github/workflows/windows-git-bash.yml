@@ -282,11 +282,16 @@ jobs:
         run: |
           set -eo pipefail
           suite_title="Git Bash suite failed"
+          # Even twelve stalled reads (jobs and eleven rows) leave over two
+          # minutes of the five-minute job for the issue lookup and post.
+          read_details() {
+            timeout -k 2 10 gh api --paginate "$1"
+          }
           # Read this attempt's red jobs, including timeouts. Only required suites
           # emit this title. Ignore other annotations and arbitrary log text.
           api="repos/$GITHUB_REPOSITORY"
           jobs="$api/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
-          rows=$(gh api --paginate "$jobs?per_page=100" | jq -r '
+          rows=$(read_details "$jobs?per_page=100" | jq -r '
             .jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
             | [.name, .conclusion, .check_run_url] | @tsv') || rows=
           details=
@@ -294,7 +299,7 @@ jobs:
             [ -n "$name" ] || continue
             details+=$'\n'"- $name ($result)"
             id=${check##*/}
-            if [[ $id =~ ^[0-9]+$ ]] && suites=$(gh api --paginate "$api/check-runs/$id/annotations?per_page=100" |
+            if [[ $id =~ ^[0-9]+$ ]] && suites=$(read_details "$api/check-runs/$id/annotations?per_page=100" |
               jq -r --arg title "$suite_title" '
                 .[] | select(.annotation_level == "failure" and .title == $title)
                 | .message | select(test("\\A(test[-_a-zA-Z0-9]+\\.(sh|py)(, part [0-9]+ of [0-9]+)?|Windows witness first checkout)\\z"))

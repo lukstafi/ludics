@@ -53,10 +53,16 @@ if sys.argv[1:3] == ["issue", "list"]:
     print(os.environ["EXISTING"])
 elif sys.argv[1] == "api":
     assert sys.argv[2] == "--paginate"
+    assert os.environ["DETAIL_LIMIT"] == "-k 2 10"
     for page in json.loads(os.environ["PAGES"])[sys.argv[3]]:
         print(json.dumps(page))
 ''')
         gh.chmod(0o755)
+        # Record the Ubuntu timeout arguments without needing timeout on the host.
+        if pages is not None:
+            timeout = root / "timeout"
+            timeout.write_text('#!/bin/sh\nexport DETAIL_LIMIT="$1 $2 $3"\nshift 3\nexec "$@"\n')
+            timeout.chmod(0o755)
         env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
                    CALL_LOG=str(root / "calls"), EXISTING=existing, RC=rc,
                    REPORT="fixture report: workflow X failed", GH_TOKEN="fixture-only",
