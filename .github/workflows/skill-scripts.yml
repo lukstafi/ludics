@@ -654,7 +654,7 @@ jobs:
     # scripts/python-test-cuts.txt: deleting a row refuses, and new test modules land in a range
     # without editing this job.
     # #1846 spreads the former wave module over shards 3 and 4, keeping #1823's ten shards.
-    # The cut before wave_drive balances their planned baselines at 70.1 and 76.0 seconds.
+    # The cut before wave_launch balances their planned baselines at 81.6 and 86.9 seconds.
     # scripts/test-python-shards.py pins coverage, absence of a workflow-only PYTHON_TEST_CUTS
     # override, and >= 30s headroom at 1.4x under LUDICS_TEST_WATCHDOG, with room for one new module.
     timeout-minutes: 5
