@@ -15,7 +15,7 @@ from ludics.fleetworker import (
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
-from ludics.tests.test_prreview_base import base_run, runs, world
+from ludics.tests.test_prreview_base import base_run, gate_stub, pushless_world, runs, world
 from ludics.tests.wave_harness import A, B, C, DriveCase, MIXED, SCRIPT, WaveDirCase, captured, git, row, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -454,6 +454,28 @@ class Queue(DriveCase):
             pending(9200, finished, 3)
             pending(11000, finished, 4)
 
+    def test_pending_gate_waits_for_older_runs_and_named_sources(self) -> None:
+        """Both reports have the same unjudged-tip header as a quiet snapshot."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        slot = wavedrive.Worker("t50", "", "", {})
+        config = dataclasses.replace(wave.load_wave(self.path, "drive"), repository="o/r")
+        self.out["git ls-remote"] = C + "\trefs/heads/main\n"
+        self.rc["gate"] = 4
+        older = world(C, runs({"head_sha": A, "status": "in_progress", "conclusion": None}))
+        for answers, why in ((older, "run in flight at an older commit"), (pushless_world(), "pending verdict source")):
+            with self.subTest(why=why), self.world():
+                rc, report, err, _ = base_run(answers, ["main", "--snapshot", "--interim"],
+                                              gate=gate_stub("pending", "checks still running"))
+                self.assertEqual(rc, 4, report + err)
+                self.out["gate stderr"] = report
+                driver = wavedrive.Driver(self.cfg, config)
+                before = len(self.attention())
+                for elapsed in (0, 600, 3600):
+                    self.clock = 1000 + elapsed
+                    self.assertFalse(driver.gate_open(slot))
+                self.assertEqual(len(self.attention()), before + 1)
+                self.assertIn(why, self.attention()[-1])
+
     def test_pending_gate_needs_continuous_evidence_at_the_sampled_tip(self) -> None:
         os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
         slot = wavedrive.Worker("t50", "", "", {})
@@ -468,9 +490,16 @@ class Queue(DriveCase):
                 self.out["gate stderr"] = report
                 self.assertFalse(driver.gate_open(slot))
             self.assertEqual(len(self.attention()), 1)
-            self.assertIn("snapshot reports no run in flight at the tip", self.attention()[0])
+            self.assertIn("snapshot reports no run in flight", self.attention()[0])
             self.clock += 1800
             self.out["gate stderr"] = idle + f"           (ci is running now at {A[:8]})\n"
+            self.assertFalse(driver.gate_open(slot))
+            self.assertEqual(len(self.attention()), 1, "an earlier run could still settle the tip")
+            self.out["gate stderr"] = idle
+            self.clock += 1
+            self.assertFalse(driver.gate_open(slot))
+            self.assertEqual(len(self.attention()), 1, "the quiet interval starts again")
+            self.clock += 1800
             self.assertFalse(driver.gate_open(slot))
             self.assertIn("cannot judge", self.attention()[-1])
             self.clock += 1800

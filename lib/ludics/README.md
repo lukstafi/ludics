@@ -1358,9 +1358,9 @@ driver retries next tick without moving its retry deadline. Red refusals still n
 once and back off. Regression controls and macOS verification are recorded in
 [PR #1171](https://github.com/lukstafi/ludics/pull/1171).
 
-Agent notes (wave-20261220-ludics, t1860). The ten-minute notice says whether the snapshot
-reports a run in flight at the tip. If it reports no such run and no verdict, the driver
-wakes the heartbeat again every 30 minutes. `wavedrive.py`'s THE GATE defines the snapshot
+Agent notes (wave-20261220-ludics, t1860). The ten-minute notice distinguishes a run at the
+tip, an earlier run and a pending verdict source. While the snapshot reports none of these
+and no verdict, the driver wakes the heartbeat every 30 minutes. `wavedrive.py`'s THE GATE defines the snapshot
 headers and resets. The Queue tests use the checker's own reports on gate stderr.
 
 Agent notes (wave-20261117-ludics, t1192): shared/requests.md shows a multi-command
