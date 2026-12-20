@@ -975,6 +975,17 @@ class RedRerun(MergeRecovery):
         ])
         self.assertLess(sum(clock.sleeps), 600, "ended on the second red, not at the deadline")
 
+    def test_a_replacement_red_ends_the_wait_for_the_original_rerun(self) -> None:
+        gh = FakeGh()
+        old = self.FAILED + "\t1\t7"
+        new = "2026-01-01T00:00:00Z\t200\t1\tpull_request\tci\tcompleted\tfailure\t2\t1\t7"
+        self.red(gh, ["build\tfailure\tu\t1", "build\tpending\tu\t1\nbuild\tfailure\tv\t2"],
+                 [old, self.RUNNING + "\t2\t7\n" + new], ["completed\tfailure\t1", "in_progress\t-\t2"])
+        rc, recovery, clock = self.run_red(gh, wait=300)
+        self.assertEqual((rc, clock.sleeps), (1, [60]))
+        self.assertEqual(self.writes(gh), ["run rerun 100 --failed --repo o/r"])
+        self.assertIn("rerun once and superseded", recovery.rerun_lines()[0])
+
     def test_the_rerun_gets_a_fresh_budget(self) -> None:
         gh = FakeGh()
         # Running for two rounds, then red, rerun, running, green: past the 120 s the wait began with.

@@ -141,7 +141,7 @@ from ludics.prreview.core import (
     warn,
 )
 from ludics.prreview.reply import MARKER, mention_refusal
-from ludics.prreview.rerun import cancel_merged
+from ludics.prreview.rerun import INHERITED_RED, cancel_merged
 from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
@@ -648,8 +648,9 @@ class Recovery:
     def after_rerun(self, now: int) -> Step:
         """RED after its rerun: Wait until every rerun run reads completed at a later attempt, Stop
         once one still reads the attempt that was rerun ``TRANSITION`` seconds on, else Idle."""
+        # Keep the record even when the rerun no longer counts. The one retry is spent.
         for rid, red in self.reds.items():
-            if red.second is not None:
+            if red.second is not None or self.gate.run_superseded(rid):
                 continue
             state = self.read_run(rid)
             if state is None:
@@ -672,7 +673,8 @@ class Recovery:
     def rerun_why(self) -> str:
         """The heartbeat's note while the reruns have not finished: no check of the red may read
         running yet, so the runs rerun are what the wait names."""
-        runs = ", ".join(f"run {rid} ({shlex.quote(red.name)})" for rid, red in self.reds.items() if red.second is None)
+        runs = ", ".join(f"run {rid} ({shlex.quote(red.name)})" for rid, red in self.reds.items()
+                         if red.second is None and not self.gate.run_superseded(rid))
         return f"--rerun-failed-once reran the failed jobs of {runs}; waiting for the rerun to finish"
 
     def rerun_lines(self) -> list[str]:
@@ -690,6 +692,8 @@ class Recovery:
             first = f"run {rid} ({shlex.quote(red.name)}) concluded {red.conclusion} at attempt {red.attempt}"
             if red.second is not None:
                 lines.append(f"--rerun-failed-once: {first}, and {red.second[1]} at attempt {red.second[0]}, its one rerun.")
+            elif self.gate.run_superseded(rid):
+                lines.append(f"--rerun-failed-once: {first}, rerun once and superseded.")
             else:
                 lines.append(f"--rerun-failed-once: {first}, rerun once; {self.why or 'its rerun has no verdict yet'}.")
         return lines
@@ -1164,6 +1168,7 @@ class Merge:
                         f"REFUSING to merge {repo}#{pr}: {gate.check_red} build check(s) concluded failure on the",
                         "head commit (listed above).",
                         *(recovery.rerun_lines() if opts.rerun_failed_once else []),
+                        *([INHERITED_RED] if gate.has_red_pr_run() else []),
                         "Fix it, or — only if that red is genuinely not about this",
                         "change — re-run with --override '<why this red is unrelated>'.",
                     )

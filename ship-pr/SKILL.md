@@ -803,8 +803,8 @@ build comes (`paths-ignore`, or no workflow).
 40 min; `bg-run.sh wait` reads it as `DIED`). Re-read the merge state over REST (`gh pr view
 --json state,mergedAt,headRefOid`) and re-arm the wait. Never conclude that the merge failed.
 
-**A red you judge a flake** gets one retry: `merge --wait --rerun-failed-once` reruns the failed
-jobs and merges a green rerun. A red again is the ordinary refusal.
+**Flake?** `merge --wait --rerun-failed-once` retries failed jobs once. **Base repaired?** Reruns
+keep the original merge commit. Close and reopen the PR for a superseding `pull_request` run, or push a new head.
 
 **A look at the head's runs, a re-run by hand and a job's log go through `rerun`**, never through
 a `gh run` loop of your own, which passes no polling budget:

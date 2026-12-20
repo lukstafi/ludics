@@ -13,9 +13,22 @@ they end the wait, unless ``merge --wait``'s one recovery keeps it. Under a wait
 that did not answer -- the head's (ludics-lite#795), the check runs' or the workflow runs'
 (ludics#808), a red run's jobs (ludics#929) -- is one failed poll, read again within the wait's
 budget (``_unread``, which states what rides out and what does not). A wait also notices what no
-wait resolves (``Gate.check``): a PR that conflicts with its base (``conflicting``, ludics#1110), a
-run that never started beside a later one that completed (``run_signal``, ludics#1107), and under
-``checks`` a stopped run nothing reruns (ludics#1097).
+wait resolves (``Gate.check``): a PR that conflicts with its base (``conflicting``, ludics#1110), and
+under ``checks`` a stopped run nothing reruns (ludics#1097).
+
+SUPERSEDED RUNS (ludics#1831). A rerun keeps the original merge commit. Reopening a PR can
+build the same head on a repaired base, so judge the newest pull_request run even while it
+is pending. This reverses #1107's hold on a predecessor that started. Drop its suite and run
+together before waivers and recovery. Never cancel it on that evidence.
+
+Boundary: the whole-head gate, including base's merged-head read. One workflow ID, distinct
+run IDs and suites, newest by creation time then higher ID. Both runs name this PR alone or
+both list no PR (merged heads can lose that association, so two unlisted PRs cannot be told
+apart). Conflicting rows or shared suites cannot justify dropping a check. Push and dispatch
+keep their independent checks and in-flight holds. A matched ``--check`` still judges the
+selected checks alone without reading workflow runs. The event does not distinguish a reopen
+from a label change. A workflow that also runs on labels can therefore replace a failed build
+with skipped checks, which the ordinary fold counts as green.
 
 The shell's comments above each of those functions carry the incident history and every review
 round's reason; read them there before changing a rule here. What changed in the port is the
@@ -34,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import Literal, assert_never
 
 from ludics import cli
-from ludics.prreview import ere
+from ludics.prreview import ere, jqsem
 from ludics.prreview import knobs
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, warn
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
@@ -202,17 +215,13 @@ class RedRunJudgement:
 
 @dataclass(frozen=True)
 class JudgedRun:
-    """A non-advisory run of the round's run read, as ``Gate._judged_runs`` yields it: completed
-    and the newest of its workflow and event, or in flight (``later``: the id of a completed run
-    of its workflow and event listed above it when it is a ``queued`` ``pull_request`` run, else
-    "")."""
+    """A non-advisory run in flight or the newest completed run of its workflow and event."""
 
     rid: str
     name: str
     concl: str
     suite: str
     inflight: bool
-    later: str = ""
 
 
 # --- the build signal -------------------------------------------------------------------------------
@@ -239,8 +248,7 @@ class RunSignal:
     someone re-runs it, which ``checks --check`` reads as final (#569). ``unread``: on a 3, how the
     read failed (``Unread``). ``holds``: on a 4 for runs in flight, one report line per held run,
     naming the job that kept the advisory release from applying and why (``run_inflight_hold``,
-    ludics#930). ``superseded``: whatever the status, one report line per run in flight the read
-    did not wait for (``run_signal``'s never-started boundary, ludics#1107)."""
+    ludics#930)."""
 
     rc: int
     red: int
@@ -258,7 +266,6 @@ class RunSignal:
     runless: bool = False
     # On a 1: the ids of the red runs counted, in the run list's order (``Gate.red_runs``).
     red_ids: list[str] = field(default_factory=lambda: list[str]())
-    superseded: str = ""
 
 
 # `gate_checks` (with build_checks, summarize_checks, run_signal, apply_waiver), ported once: `checks`,
@@ -358,9 +365,9 @@ class Gate:
     # landed (rerun.py's AFTER A MERGE) and nothing else; a round that judged no run in flight
     # leaves it empty.
     released_runs: list[tuple[str, str, str]] = field(default_factory=lambda: list[tuple[str, str, str]]())
-    # The round's run read as ``read_runs`` returned it, so the check fold's workflow lookup and
-    # ``run_signal`` ask the API once a round.
-    _round_raw: str | None = None
+    # One decision per round for the check fold, run verdict and recovery, including when a
+    # red check ends the round before run_signal. Each old run maps to its replacement's ID.
+    _superseded_runs: dict[HeadRun, str] = field(default_factory=lambda: dict[HeadRun, str]())
     # The round's run read that failed, as its failure line: ``run_signal`` reports it rather than
     # asking again, so one failed round is one failed read (ludics#929). None: not failed this round.
     _round_runs_failure: str | None = None
@@ -478,8 +485,8 @@ class Gate:
             rows.append(f"{conclusion_class(concl)}\t{name}\t{concl}\t{url}\t{suite or '-'}\t{status or '-'}")
         return rows
 
-    def drop_advisory_workflows(self, sha: str, rows: list[str]) -> list[str]:
-        """The fold's rows less those whose check suite is a run of an advisory WORKFLOW
+    def drop_unjudged_suites(self, sha: str, pr: str, rows: list[str]) -> list[str]:
+        """Exclude superseded suites and the suites of an advisory WORKFLOW
         (ludics-lite#785): a check run is named for its job, not its workflow, so a list naming the
         workflow (OCANNL's ``github pages docs``, whose job is ``build``) matched only the run, and
         a cancelled job of it read as a stopped build check -- no verdict, the gate held. The
@@ -488,14 +495,11 @@ class Gate:
         selection nothing is advisory, and the run read is not made."""
         if self.select or not rows:
             return rows
-        raw = self.read_runs(sha)
-        if raw is None:
+        runs = self.read_runs(sha, pr)
+        if runs is None:
             return rows
-        suites: set[str] = set()
-        for line in herestring_lines(raw):
-            _created, rid, _wid, _event, name, _status, _concl, suite, _attempt, _prs = tab_fields(line, 10)
-            if rid and suite and suite != "-" and self.is_advisory(name):
-                suites.add(suite)
+        suites = {r.suite for r in self._superseded_runs}
+        suites.update(r.suite for r in runs if r.suite != "-" and self.is_advisory(r.name))
         return [row for row in rows if tab_fields(row, 6)[4] not in suites]
 
     # --- the override's record (the waiver-key block above) -------------------------------------------
@@ -779,9 +783,45 @@ class Gate:
             return "no advisory job of it was stopped, so its cancel is not theirs", False
         return None
 
-    def read_runs(self, sha: str) -> str | None:
-        """The head's workflow runs, newest first, one projection row each; None when the read
-        failed. Kept for the round (``_round_runs``) for the orphan scan."""
+    def _replacements(self, runs: list[HeadRun], pr: str) -> dict[HeadRun, str]:
+        """The newest run replaces each eligible predecessor directly. Pagination can list
+        one ID twice, so check both sides of the run/suite mapping before dropping either."""
+        by_id: dict[str, HeadRun] = {}
+        by_suite: dict[str, str] = {}
+        ambiguous: set[str] = set()
+        for run in runs:
+            if by_id.setdefault(run.rid, run) != run:
+                ambiguous.add(run.rid)
+            owner = by_suite.setdefault(run.suite, run.rid)
+            if owner != run.rid:
+                ambiguous.update((owner, run.rid))
+
+        newest: dict[str, HeadRun] = {}
+        replaced: dict[HeadRun, str] = {}
+        for run in by_id.values():
+            if run.event != "pull_request" or self.is_advisory(run.name):
+                continue
+            # Do not reach past an ambiguous newest run to nominate an intermediate run
+            # whose conclusion the completed-run fold might itself discard.
+            later = newest.setdefault(run.wid, run)
+            ids = (run.rid, run.wid, run.suite)
+            if run.prs not in ("-", pr) or not all(is_digits(v) and not v.startswith("0") for v in ids):
+                ambiguous.add(run.rid)
+            # The sort compares timestamps as text, so require canonical UTC seconds.
+            try:
+                if jqsem.todate(jqsem.fromdateiso8601(run.created)) != run.created:
+                    ambiguous.add(run.rid)
+            except (jqsem.JqError, ValueError, OverflowError, OSError):
+                ambiguous.add(run.rid)
+            if (later.rid != run.rid and later.prs == run.prs
+                    and run.rid not in ambiguous and later.rid not in ambiguous):
+                replaced[run] = later.rid
+        return replaced
+
+    def read_runs(self, sha: str, pr: str) -> list[HeadRun] | None:
+        """Return the retained runs newest first, or None on a failed read. The round keeps
+        them in ``_round_runs`` and records each excluded run and its replacement ID in
+        ``_superseded_runs`` for the check fold, report and recovery."""
         result = self.session.retry(
             "read",
             [
@@ -804,18 +844,25 @@ class Gate:
         raw = newest_first_lines(result.stdout, 1, 2)
         runs: list[HeadRun] = []
         for line in herestring_lines(raw):
-            created, rid, wid, event, name, status, concl, _suite, attempt, prs = tab_fields(line, 10)
+            created, rid, wid, event, name, status, concl, suite, attempt, prs = tab_fields(line, 10)
             if rid:
-                runs.append(HeadRun(rid, wid, event, name, status, concl, created, attempt, prs))
-        self._round_runs = runs
-        self._round_raw = raw
-        return raw
+                runs.append(HeadRun(rid, wid, event, name, status, concl, created, attempt, prs, suite or "-"))
+        # A selection that matched nothing asks whether a check can still appear. A
+        # superseded run cannot keep that wait alive either.
+        if not self.select or not self.check_total:
+            self._superseded_runs = self._replacements(runs, pr)
+        self._round_runs = [run for run in runs if run not in self._superseded_runs]
+        return self._round_runs
 
-    def find_orphans(self, sha: str) -> list[Orphan]:
+    def run_superseded(self, rid: str) -> bool:
+        """Only a positive replacement retires a recovery wait. A missing run is no proof."""
+        return any(run.rid == rid for run in self._superseded_runs)
+
+    def find_orphans(self, sha: str, pr: str) -> list[Orphan]:
         """The jobs of the head's runs that never got a runner (runners.py), read on a round with
         no verdict (or a red ``settling`` holds); the run list is this round's when ``run_signal``
         read it, else read here."""
-        if self._round_runs is None and (self._round_runs_failure is not None or self.read_runs(sha) is None):
+        if self._round_runs is None and (self._round_runs_failure is not None or self.read_runs(sha, pr) is None):
             return []
         runs = self._round_runs or []
 
@@ -826,26 +873,20 @@ class Gate:
             self.session, self.repo, runs, self.clock.time(), self.config.never_started, self.is_advisory, wanted
         )
 
-    def _judged_runs(self, raw: str) -> Iterator[JudgedRun]:
-        """The run read's non-advisory runs, in its order (newest first), as ``run_signal`` and
-        ``checkless_reds`` judge them: each run in flight (``later`` set for a ``queued``
-        ``pull_request`` run when a completed run of its workflow and event is listed above it),
-        and the newest COMPLETED run of each workflow and event -- the one the fold judges; an
-        older completed one of the same key is not yielded."""
-        seen: dict[str, str] = {}
-        for line in herestring_lines(raw):
-            _created, rid, wid, event, name, status, concl, suite, _attempt, _prs = tab_fields(line, 10)
-            if not rid or self.is_advisory(name):
+    def _judged_runs(self) -> Iterator[JudgedRun]:
+        """Of the retained runs, judge every run in flight and only the newest completed
+        run per workflow and event, as before for events with independent invocations."""
+        seen: set[tuple[str, str]] = set()
+        for run in self._round_runs or []:
+            if self.is_advisory(run.name):
                 continue
-            key = f"{wid}/{event}"
-            if status != "completed" or conclusion_class(concl) == "pending":
-                later = seen.get(key, "") if status == "queued" and event == "pull_request" else ""
-                yield JudgedRun(rid, name, concl, suite or "-", inflight=True, later=later)
-                continue
-            if key in seen:
-                continue
-            seen[key] = rid
-            yield JudgedRun(rid, name, concl, suite or "-", inflight=False)
+            inflight = run.status != "completed" or conclusion_class(run.conclusion) == "pending"
+            if not inflight:
+                key = run.wid, run.event
+                if key in seen:
+                    continue
+                seen.add(key)
+            yield JudgedRun(run.rid, run.name, run.conclusion, run.suite, inflight)
 
     def _judge_red_run(self, rid: str, suite: str) -> RedRunJudgement:
         """A completed red run, judged in the one order ``run_signal`` and ``checkless_reds`` share:
@@ -872,13 +913,9 @@ class Gate:
         waived_runs: list[WaivedRun] = []
         # The round's run read, made once a round: a read the fold's workflow lookup already saw
         # fail is reported as it failed, not asked again (ludics#929).
-        if self._round_raw is not None:
-            raw = self._round_raw
-        elif self._round_runs_failure is None:
-            raw = self.read_runs(sha)
-        else:
-            raw = None
-        if raw is None:
+        if self._round_runs is None and self._round_runs_failure is None:
+            self.read_runs(sha, pr)
+        if self._round_runs is None:
             return RunSignal(
                 3,
                 0,
@@ -886,14 +923,12 @@ class Gate:
                 f"the workflow runs for this head could not be read ({self._round_runs_failure or ''})",
                 unread=self.read_failure,
             )
-        self.run_state = " ".join(
-            f"{f[1]}:{f[5]}:{f[6]}" for f in (tab_fields(line, 10) for line in herestring_lines(raw)) if f[1]
-        )
+        self.run_state = " ".join(f"{r.rid}:{r.status}:{r.conclusion}" for r in self._round_runs)
         red_runs: list[JudgedRun] = []
         inflight_runs: list[JudgedRun] = []
         cancelled_runs: list[tuple[JudgedRun, RunKey]] = []
         runs = nogo = 0
-        for run in self._judged_runs(raw):
+        for run in self._judged_runs():
             if run.inflight:
                 inflight_runs.append(run)
                 continue
@@ -966,21 +1001,8 @@ class Gate:
                 unread=unread_kind,
                 unread_what=unread_what,
             )
-        # A run that never started, beside a later run that completed (ludics#1107: in the Actions
-        # outage of 2026-11-11 such runs sat queued for hours, refused cancel and rerun alike, and
-        # held heads whose reopened PR had drawn fresh runs that passed). BOUNDARY, a fail-closed
-        # allowlist: the run's event is ``pull_request`` and it reads exactly ``queued``; its job
-        # list was READ this round and lists no job; and a ``pull_request`` run of the same
-        # workflow on this head, created after it, has completed -- that run is the one judged,
-        # whatever it concluded. Such a run is named and not waited for. Everything else in flight
-        # keeps ``run_inflight_hold``: a run with any job (it started, so a later green run does
-        # not hide what it ran), any other status, a job list that did not answer, a never-started
-        # run with no later completed run, and every other event -- a second ``pull_request`` run
-        # on one head is the same build asked for again (a reopen), while two ``workflow_dispatch``
-        # or ``push`` runs are invocations of their own, and a queued one of those is superseded
-        # by nothing.
         inflight = released = 0
-        holds = superseded = ""
+        holds = ""
         by_id: dict[str, list[HeadRun]] = {}
         for head_run in self._round_runs or []:
             by_id.setdefault(head_run.rid, []).append(head_run)
@@ -990,20 +1012,12 @@ class Gate:
         # the round held is never one ``merge`` cancels.
         judged_ids: set[str] = set()
         for run in inflight_runs:
-            rid, rsuite, rname, later = run.rid, run.suite, run.name, run.later
+            rid, rsuite, rname = run.rid, run.suite, run.name
             if rid in judged_ids:
                 continue
             judged_ids.add(rid)
-            jobs = self.run_jobs(rid)
-            if later and jobs is not None and not any(tab_fields(job, 4)[0] for job in herestring_lines(jobs)):
-                superseded += (
-                    f"  superseded  workflow run {rid} ({shlex.quote(rname)}): queued with no job, never"
-                    f" started; run {later} of the same workflow and event completed on this head after it"
-                    " — not waited for\n"
-                )
-                continue
             runs += 1
-            hold = self._inflight_hold(jobs, rsuite)
+            hold = self._inflight_hold(self.run_jobs(rid), rsuite)
             if hold is None:
                 released += 1
                 # Positive association (#873): this PR named alone, at a readable attempt, by every
@@ -1025,7 +1039,6 @@ class Gate:
                 f"{inflight} workflow run(s) for this head have no conclusion yet (queued,"
                 " running, or completed with none recorded) — their check runs may not exist yet",
                 holds=holds,
-                superseded=superseded,
             )
         # Cancelled runs are asked about their jobs only now, with nothing red or in flight left to
         # decide the round first (ludics#958). A held one is the stopped 4 it always was, with a
@@ -1052,7 +1065,6 @@ class Gate:
                 " not a verdict: re-run the workflow",
                 stopped=True,
                 holds=holds,
-                superseded=superseded,
             )
         if checks > 0 and runs > 0:
             if released > 0 or stopped_released > 0:
@@ -1067,7 +1079,7 @@ class Gate:
                 )
             else:
                 reason = f"{runs} workflow run(s) for this head are finished and judged"
-            return RunSignal(0, 0, waived_runs, reason, superseded=superseded)
+            return RunSignal(0, 0, waived_runs, reason)
         pushed = self.session.retry("read", ["api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.committer.date"])
         pushed_at = pushed.stdout if isinstance(pushed, GhOk) else ""
         age = freshest_age(pushed_at, pr_at, now=self.clock.time())
@@ -1082,7 +1094,6 @@ class Gate:
                 # The PR's updated_at came from a head read that answered, so only a commit read
                 # that failed can still change: an answered one decides nothing again (``unusable``).
                 unread="unusable" if isinstance(pushed, GhOk) else self._failure_of(pushed),
-                superseded=superseded,
             )
         if runs > 0:
             seen_text = f"{runs} workflow run(s) for this head finished and left no build check behind"
@@ -1108,10 +1119,9 @@ class Gate:
                     f" {why}: every trigger of theirs that this change fires is either filtered"
                     " out by its own paths-ignore — every commit from the merge base up changes only ignored"
                     " paths — or cannot reach this branch at all",
-                    superseded=superseded,
                 )
             if past:
-                return self._absent_past_grace(reads, sha, base_sha, age, grace, waived_runs, superseded)
+                return self._absent_past_grace(reads, sha, base_sha, age, grace, waived_runs)
         if not past:
             return RunSignal(
                 4,
@@ -1120,19 +1130,16 @@ class Gate:
                 f"{seen_text}, and the head has been in place at most {fmt_age(age)} — inside the"
                 f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run"
                 " may still appear",
-                superseded=superseded,
             )
         return RunSignal(
             0,
             0,
             waived_runs,
             f"{seen_text} in the {fmt_age(age)} since it appeared — past the {fmt_age(grace)} run-creation grace",
-            superseded=superseded,
         )
 
     def _absent_past_grace(
         self, reads: Reads, sha: str, base_sha: str, age: int, grace: int, waived_runs: list[WaivedRun],
-        superseded: str,
     ) -> RunSignal:
         """``run_signal``'s run-less, checkless head past the run-creation grace that the paths-ignore
         recognition did not clear (ludics#1658). A recognition read that went unanswered is a 3. A
@@ -1151,7 +1158,6 @@ class Gate:
                 " could not be read",
                 unread=self._failure_of(reads.unanswered),
                 unread_what=f"read whether a workflow of {repo} fires on @{sha[:8]}",
-                superseded=superseded,
             )
         none = self._no_workflow(sha, base_sha)
         if isinstance(none, tuple):
@@ -1164,7 +1170,6 @@ class Gate:
                 f" {fmt_age(age)} after it appeared, and whether {repo} has any workflow could not be read",
                 unread=self._failure_of(failed),
                 unread_what=what,
-                superseded=superseded,
             )
         if none:
             return RunSignal(
@@ -1173,7 +1178,6 @@ class Gate:
                 waived_runs,
                 f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and {repo}"
                 " has no workflow to create one: none is listed, and neither the head nor the base holds one",
-                superseded=superseded,
             )
         return RunSignal(
             4,
@@ -1186,7 +1190,6 @@ class Gate:
             " trigger the recognition does not read: a `paths:` filter, a dispatch- or schedule-only"
             " workflow). Re-push (or close and reopen the PR) once Actions runs, or merge with"
             " --allow-no-verdict after verifying locally",
-            superseded=superseded,
             runless=True,
         )
 
@@ -1237,7 +1240,7 @@ class Gate:
         """The red runs a ``red`` fold would leave unreported (#1066): ``run_signal`` is not asked
         once a check is red, so a run that failed before it created any check (a
         ``startup_failure``) was named only after the next push. Reads the round's run read (made
-        by ``drop_advisory_workflows``; an unread one is one note line and changes nothing) and
+        by ``drop_unjudged_suites``; an unread one is one note line and changes nothing) and
         writes one report line per red run that nothing above explains; returns how many.
 
         Boundary, fail-closed: a completed, non-advisory run, the newest of its workflow and event
@@ -1249,7 +1252,7 @@ class Gate:
         Runs in flight, stopped runs and green runs are not read here: a red verdict stands
         without them, and ``run_signal`` judges them when nothing is red. Under ``--check`` the
         run list is not read at all, as on every other verdict."""
-        if self._round_raw is None:
+        if self._round_runs is None:
             if self._round_runs_failure is not None:
                 self.check_lines += (
                     f"  unread   the workflow runs for this head could not be read ({self._round_runs_failure}),"
@@ -1262,7 +1265,7 @@ class Gate:
             if cls in ("red", "waived") and suite and suite != "-"
         }
         red = 0
-        for run in self._judged_runs(self._round_raw):
+        for run in self._judged_runs():
             rid = run.rid
             key = run_waiver(rid, run.concl)
             if run.inflight or key is None or run.suite in explained_suites:
@@ -1298,23 +1301,27 @@ class Gate:
                     )
         return red
 
+    def has_red_pr_run(self) -> bool:
+        """Reopening can only replace a pull_request failure. A green PR run beside a
+        failed push is no reason to suggest reopening, even on the same workflow."""
+        suites = {job.suite for job in self.red_jobs if job.suite != "-"}
+        return any(run.event == "pull_request" and (run.suite in suites or run.rid in self.red_runs)
+                   for run in self._round_runs or [])
+
     def failed_runs(self) -> tuple[list[tuple[str, str]], str]:
         """``merge --wait --rerun-failed-once``'s targets (#1065), for a red round: the workflow run
         of each red check of the fold, by its check suite in the round's run read, then the red runs
         no check shows (``red_runs``), each once, as "(run id, run name)". Every red must map to a
         run, or a rerun cannot clear the verdict: then no target, and the reason. Advisory checks
         and runs are no red here (the fold and ``run_signal`` left them out), so none is a target."""
-        if self._round_raw is None:
+        if self._round_runs is None:
             return [], "the head's workflow runs could not be read, so no red check maps to a run"
         by_suite: dict[str, tuple[str, str]] = {}
         names: dict[str, str] = {}
-        for line in herestring_lines(self._round_raw):
-            _created, rid, _wid, _event, name, _status, _concl, suite, _attempt, _prs = tab_fields(line, 10)
-            if not rid:
-                continue
-            names.setdefault(rid, name)
-            if suite and suite != "-":
-                by_suite.setdefault(suite, (rid, name))
+        for run in self._round_runs:
+            names.setdefault(run.rid, run.name)
+            if run.suite != "-":
+                by_suite.setdefault(run.suite, (run.rid, run.name))
         out: list[tuple[str, str]] = []
         for job in self.red_jobs:
             hit = by_suite.get(job.suite)
@@ -1551,7 +1558,7 @@ class Gate:
             runless = False
             self.run_state = ""
             self._round_runs = None
-            self._round_raw = None
+            self._superseded_runs.clear()
             self._round_runs_failure = None
             self.released_runs = []
             rows = self.build_checks(sha)
@@ -1571,7 +1578,7 @@ class Gate:
                     return 5
                 last_pause = self._pause(pr, deadline, last_pause, False)
                 continue
-            rows = self.drop_advisory_workflows(sha, rows)
+            rows = self.drop_unjudged_suites(sha, pr, rows)
             if self.waive_mode:
                 rows = self.apply_waiver(rows)
             if self.select:
@@ -1603,7 +1610,6 @@ class Gate:
                         return 5
                     last_pause = self._pause(pr, deadline, last_pause, False)
                     continue
-                self.check_lines += sig.superseded
                 match sig.rc:
                     case 4 if not sig.stopped:
                         self.verdict = "unjudged"
@@ -1622,7 +1628,6 @@ class Gate:
                 sig = self.run_signal(sha, pr_at, self.check_total, base_sha, head_ref, pr)
                 run_why = sig.reason
                 run_holds = sig.holds
-                self.check_lines += sig.superseded
                 for waived in sig.waived_runs:
                     self.run_waived += 1
                     match waived.kind:
@@ -1679,6 +1684,11 @@ class Gate:
                 # A red fold is the verdict, and the run list cannot overrule it; it is read for the
                 # report alone, so a red no check shows is named beside the checks' (#1066).
                 self.checkless_red = self.checkless_reds(rows)
+            for old, replacement in self._superseded_runs.items():
+                self.check_lines += (
+                    f"  superseded  workflow run {old.rid} ({shlex.quote(old.name)}) by pull_request run"
+                    f" {replacement} of the same workflow on this head\n"
+                )
             if self.waive_mode == "record":
                 self.waive_mode = "apply"
             kind, (current, reread_base, reread_ref) = self._pr_fields(pr, with_updated=False)
@@ -1758,7 +1768,7 @@ class Gate:
             red_settled = self.recover_red and self.verdict in ("red", "runred") and self.check_pending == 0
             if self.orphans_on and (self.verdict in ("pending", "unjudged", "mixed") or self.settling() or red_settled):
                 if not red_settled:
-                    self.orphans = self.find_orphans(sha)
+                    self.orphans = self.find_orphans(sha, pr)
                 # The recovery runs before the report: an orphan its own last re-read refutes, it
                 # withdraws from ``orphans`` (merge.py, ludics#1534), so no line advises its cancel.
                 step = self.recover(list(self.orphans), self._round_runs or []) if self.recover is not None else None

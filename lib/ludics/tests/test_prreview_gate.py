@@ -1027,54 +1027,113 @@ class GateLoop(unittest.TestCase):
     def conflict_reads(self, gh: FakeGh) -> int:
         return len([c for c in gh.calls if any(".mergeable_state" in a for a in c)])
 
-    def test_a_never_started_run_beside_a_later_completed_one_is_superseded(self) -> None:
-        # ludics#1107: pull_request run 100 sat queued with no job while run 200, of the same
-        # workflow and event on the same head and created after it, completed. The controls keep
-        # today's hold: the run alone; one with a job (it started); one in progress; another
-        # workflow's; another event's; a workflow_dispatch or push pair (invocations of their own);
-        # one created after the completed run; one whose job list did not answer.
-        def old(status: str = "queued", wid: str = "1", event: str = "pull_request", at: str = "00:00") -> str:
-            return f"2026-01-01T00:{at}Z\t100\t{wid}\t{event}\tci\t{status}\tpending\t1"
+    def test_reopened_pr_waits_for_the_replacement_even_before_its_first_check(self) -> None:
+        # The old failure can reach the gate through either feed independently (#1831).
+        old = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tfailure\t1\t2\t7"
+        new = "2026-01-01T00:00:01Z\t200\t1\tpull_request\tci\t"
+        pending = new + "in_progress\tpending\t2\t1\t7"
+        green = new + "completed\tsuccess\t2\t1\t7"
+        for stale in ("", "obsolete\tfailure\tu\t1\tcompleted\n"):
+            with self.subTest(stale=stale):
+                gh, clock = FakeGh(), FakeClock()
+                self.quiet_head(gh, checks=[stale, stale + "build\tsuccess\tv\t2\tcompleted"])
+                gh.on("actions/runs?head_sha=h1", out=[f"{old}\n{pending}", f"{old}\n{green}"])
+                gh.on("actions/runs/200/jobs", out="")
+                gate = make_gate(gh, clock)
+                gate.orphans_on = True
+                self.assertEqual((gate.check("7", 600), gate.verdict, clock.sleeps), (0, "green", [60]))
+                self.assertEqual(gate.check_total, 1)
+                self.assertFalse(any("actions/runs/100/jobs" in " ".join(c) for c in gh.calls))
+                self.assertIn("superseded  workflow run 100 (ci) by pull_request run 200", gate.check_lines)
 
-        def later(conclusion: str = "success", event: str = "pull_request") -> str:
-            return f"2026-01-01T00:05:00Z\t200\t1\t{event}\tci\tcompleted\t{conclusion}\t2"
+    def test_reopening_advice_follows_the_failed_run_even_without_checks(self) -> None:
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            for checks in ("", "build\tfailure\tu\t1\tcompleted"):
+                with self.subTest(event=event, checks=checks):
+                    gh = FakeGh()
+                    self.quiet_head(gh, checks=checks)
+                    gh.on("actions/runs?head_sha=h1", out=(
+                        f"2026-01-01T00:00:00Z\t100\t1\t{event}\tci\tcompleted\tfailure\t1\t1\t7\n"
+                        "2026-01-01T00:00:01Z\t200\t2\tpull_request\tci\tcompleted\tsuccess\t2\t1\t7"
+                    ))
+                    gh.on("actions/runs/100/jobs", out="")
+                    gate = make_gate(gh, FakeClock())
+                    self.assertEqual(gate.check("7", 0), 1)
+                    self.assertEqual(gate.has_red_pr_run(), event == "pull_request")
 
-        job = "build\tpending\t2026-01-01T00:00:00Z\t-"
-        passed, failed = "ci\tsuccess\tu\t2\tcompleted", "ci\tfailure\tu\t2\tcompleted"
-        cases: tuple[tuple[str, str | None, str, tuple[int, str], bool], ...] = (
-            (f"{later()}\n{old()}", "", passed, (0, "green"), True),
-            (f"{later('failure')}\n{old()}", "", failed, (1, "red"), False),
-            (f"{later('failure')}\n{old()}", "", "", (1, "runred"), False),
-            (old(), "", passed, (4, "unjudged"), False),
-            (f"{later()}\n{old()}", job, passed, (4, "unjudged"), False),
-            (f"{later()}\n{old(status='in_progress')}", "", passed, (4, "unjudged"), False),
-            (f"{later()}\n{old(wid='2')}", "", passed, (4, "unjudged"), False),
-            (f"{later()}\n{old(event='push')}", "", passed, (4, "unjudged"), False),
-            (f"{later(event='push')}\n{old(event='push')}", "", passed, (4, "unjudged"), False),
-            (f"{later(event='workflow_dispatch')}\n{old(event='workflow_dispatch')}", "", passed,
-             (4, "unjudged"), False),
-            (f"{later()}\n{old(at='09:00')}", "", passed, (4, "unjudged"), False),
-            (f"{later()}\n{old()}", None, passed, (4, "unjudged"), False),
-        )
-        for runs, jobs, checks, want, named in cases:
-            gh = FakeGh()
-            self.quiet_head(gh, checks=checks)
-            gh.on("actions/runs?head_sha=h1", out=runs)
-            if jobs is None:
-                gh.on("actions/runs/100/jobs", rc=1, err="gh: HTTP 503")
-            else:
-                gh.on("actions/runs/100/jobs", out=jobs)
-            gh.on("actions/runs/200/jobs", out="build\tfailure\t2026-01-01T00:05:00Z\t2026-01-01T00:06:00Z")
-            gate = make_gate(gh, FakeClock())
-            self.out.truncate(0)
-            self.out.seek(0)
-            with self.subTest(runs=runs, jobs=jobs, checks=checks):
-                self.assertEqual((gate.check("7", 0), gate.verdict), want)
-                line = (
-                    "\n  superseded  workflow run 100 (ci): queued with no job, never started; run 200 of the"
-                    " same workflow and event completed on this head after it — not waited for\n"
-                )
-                (self.assertIn if named else self.assertNotIn)(line, self.out.getvalue())
+    def test_only_the_replacement_red_is_a_rerun_target(self) -> None:
+        # Same second, lower id first, repeated across pages. A rerun attempt is no newer run.
+        old = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tfailure\t1\t2\t-"
+        new = "2026-01-01T00:00:00Z\t200\t1\tpull_request\tci\tcompleted\tfailure\t2\t1\t-"
+        gh = FakeGh()
+        self.quiet_head(gh, checks="build\tfailure\tu\t1\tcompleted\nbuild\tfailure\tv\t2\tcompleted")
+        gh.on("actions/runs?head_sha=h1", out=f"{old}\n{new}\n{old}")
+        gate = make_gate(gh, FakeClock())
+        self.assertEqual((gate.check("7", 0), gate.verdict, gate.check_red), (1, "red", 1))
+        self.assertEqual(gate.failed_runs(), ([("200", "ci")], ""))
+        self.assertEqual(gate.check_lines.count("superseded  workflow run 100"), 1)
+
+    def test_only_a_distinct_later_pr_run_of_this_workflow_can_clear_a_red_suite(self) -> None:
+        old = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tfailure\t1\t1\t7"
+        new = "2026-01-01T00:00:01Z\t200\t1\tpull_request\tci\tcompleted\tsuccess\t2\t1\t7"
+        pair = f"{old}\n{new}"
+        controls = {
+            "other workflow": pair.replace("200\t1", "200\t2"),
+            "other event": old + "\n" + new.replace("pull_request", "push"),
+            "other PR": old + "\n" + new[:-1] + "8",
+            "shared": pair.replace("\t7", "\t7,8"),
+            "unlisted only on one side": pair[:-1] + "-",
+            "unread": pair[:-2],
+            "missing workflow": pair.replace("\t1\tpull", "\t0\tpull"),
+            "missing suite": pair.replace("failure\t1", "failure\t-"),
+            "shared suite": pair.replace("success\t2", "success\t1"),
+            "shared with third run": pair + "\n" + new.replace("200\t1", "300\t2").replace("success\t2", "success\t1"),
+            "conflicting old rows": pair + "\n" + old[:-1] + "8",
+            "conflicting new rows": pair + "\n" + new[:-1] + "8",
+            "same run": pair.replace("200\t", "100\t"),
+            "red is newer": pair.replace("00:00:00Z", "00:00:02Z"),
+            "missing date": pair.replace("2026-01-01T00:00:00Z", "-"),
+        }
+        for event in ("push", "workflow_dispatch", "pull_request_target"):
+            controls[event] = pair.replace("pull_request", event)
+        for case, runs in controls.items():
+            with self.subTest(case=case):
+                gh = FakeGh()
+                self.quiet_head(gh, checks="build\tfailure\tu\t1\tcompleted\nbuild\tsuccess\tv\t2\tcompleted")
+                gh.on("actions/runs?head_sha=h1", out=runs)
+                gate = make_gate(gh, FakeClock())
+                self.assertEqual((gate.check("7", 0), gate.verdict), (1, "red"))
+                if case != "red is newer":
+                    self.assertNotIn("superseded", gate.check_lines)
+
+    def test_a_later_pr_run_supersedes_even_a_started_predecessor(self) -> None:
+        # #1107's outage case no longer needs a jobs read to prove the run never started.
+        for status in ("queued", "in_progress"):
+            with self.subTest(status=status):
+                old = f"2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\t{status}\tpending\t1\t1\t7"
+                new = "2026-01-01T00:05:00Z\t200\t1\tpull_request\tci\tcompleted\tsuccess\t2\t1\t7"
+                gh = FakeGh()
+                self.quiet_head(gh, checks="build\tpending\tu\t1\nbuild\tsuccess\tv\t2")
+                gh.on("actions/runs?head_sha=h1", out=f"{new}\n{old}")
+                gate = make_gate(gh, FakeClock())
+                self.assertEqual((gate.check("7", 0), gate.verdict), (0, "green"))
+                self.assertIn("superseded  workflow run 100", gate.check_lines)
+                self.assertEqual(gate.released_runs, [])
+
+    def test_an_independent_queued_run_still_holds_beside_a_green_run(self) -> None:
+        queued = "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tqueued\tpending\t1\t1\t7"
+        green = "2026-01-01T00:05:00Z\t200\t1\tpull_request\tci\tcompleted\tsuccess\t2\t1\t7"
+        pair = f"{green}\n{queued}"
+        for runs in (queued, pair.replace("100\t1", "100\t2"), pair.replace("00:00:00Z", "00:09:00Z"),
+                     pair.replace("pull_request", "push"), pair.replace("pull_request", "workflow_dispatch")):
+            with self.subTest(runs=runs):
+                gh = FakeGh()
+                self.quiet_head(gh, checks="ci\tsuccess\tu\t2\tcompleted")
+                gh.on("actions/runs?head_sha=h1", out=runs)
+                gh.on("actions/runs/100/jobs", out="")
+                gate = make_gate(gh, FakeClock())
+                self.assertEqual((gate.check("7", 0), gate.verdict), (4, "unjudged"))
+                self.assertNotIn("superseded  workflow run 100", gate.check_lines)
 
     def test_a_quiet_wait_ends_on_a_conflict_and_only_on_one_that_was_read(self) -> None:
         # ludics#1110: the head's run has no job, wait or no. Past the grace (300s) each quiet round
@@ -1418,7 +1477,7 @@ class WaiverKeys(unittest.TestCase):
     def test_checkless_reds_waives_a_red_run_before_its_unread_job_list(self) -> None:
         gate, _gh = self.red_run_gate("")
         gate.waive_mode = "record"
-        self.assertIsNotNone(gate.read_runs("h1"))
+        self.assertIsNotNone(gate.read_runs("h1", "7"))
         self.assertEqual(gate.checkless_reds(["red\tlint\tfailure\tl\t1\tcompleted"]), 0)
         self.assertEqual((gate.waived, gate.run_waived), ({"run:101"}, 1))
         self.assertIn("RED      workflow run 101 (setup, failure) (no build check behind it — WAIVED", gate.check_lines)
@@ -1439,7 +1498,7 @@ class WaiverKeys(unittest.TestCase):
 
     def test_checkless_reds_reads_no_job_list_of_a_suite_the_fold_shows(self) -> None:
         gate, gh = self.red_run_gate("")
-        self.assertIsNotNone(gate.read_runs("h1"))
+        self.assertIsNotNone(gate.read_runs("h1", "7"))
         self.assertEqual(gate.checkless_reds(["red\tsetup\tfailure\tl\t2\tcompleted"]), 0)
         self.assertFalse([c for c in gh.calls if "actions/runs/101/jobs" in " ".join(c)], gh.calls)
         self.assertEqual(gate.check_lines, "")
@@ -1508,6 +1567,19 @@ class Selection(unittest.TestCase):
         gate = make_gate(gh, FakeClock(), SHIP_PR_CHECKS_HEARTBEAT="0")
         self.assertEqual(gate.check("7", 120), 4)
         self.assertIn("(1 check(s) running: build (macos-latest))", self.out.getvalue())
+
+    def test_an_unmatched_selection_does_not_wait_on_a_superseded_run(self) -> None:
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("check-runs", out="lint\tsuccess\tu\t2")
+        gh.on("actions/runs?head_sha=h1", out=(
+            "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tqueued\tpending\t1\t1\t7\n"
+            "2026-01-01T00:01:00Z\t200\t1\tpull_request\tci\tcompleted\tsuccess\t2\t1\t7"
+        ))
+        gh.on("actions/runs/100/jobs", out="")
+        clock = FakeClock()
+        gate = make_gate(gh, clock, select="^torch")
+        self.assertEqual((gate.check("7", 600), gate.verdict, clock.sleeps), (2, "unknown", []))
 
     def test_matching_nothing_holds_while_a_run_is_in_flight_and_refuses_after(self) -> None:
         for status, concl, want, verdict in (("in_progress", "pending", 4, "unjudged"),
