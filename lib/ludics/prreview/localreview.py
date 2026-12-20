@@ -10,15 +10,19 @@ run-time slot, in 3 of 7 reviews (#742, #738, #745). This module owns each of th
 cases (lib/ludics/tests/test_prreview_localreview.py) drive it through a fake ``codex`` binary.
 
 WHAT IT READS -- the boundary, a fail-closed allowlist. A local checkout (``-C <dir>``, else the
-working directory) and, in it: ``HEAD`` as a commit; the remote-tracking ref
-``refs/remotes/origin/<base>`` (``<base>`` a branch name; a leading ``origin/`` is dropped once),
-never a local branch and never a fetch -- a ref that does not resolve is refused, fetch it first;
-their merge base; and the tracked files' status. Any of these that git cannot answer is a refusal,
+working directory), its HEAD commit, the named base branch fetched from origin (drop a leading
+``origin/`` once), their merge base and the tracked files' status. The fetch refreshes
+``refs/remotes/origin/<base>`` even in a single-branch clone. Only a missing or direct tracking
+ref is eligible. Git owns ref storage and locking. Only the single verbose fetch porcelain
+record for this destination supplies the tip, never a cached ref or human-readable progress.
+HEAD must contain that tip at review time (#1689), including for a stacked PR
+whose base is another topic. Later movement before PR creation is outside this check.
+Any of these that git cannot answer is a refusal,
 exit 2, with ``nothing launched`` in its message and no codex started: no merge base (a bare ``git
 diff`` would review the working tree alone, #746), ``HEAD`` at the merge base (no commit to
 review), and an uncommitted change to a tracked file (the review reads the commits; an uncommitted
 edit is what the push would skip, or what the review would read as the branch). Untracked files
-are not read. It reads no PR, no GitHub state and no repository name.
+are not read. It reads no PR or GitHub API.
 
 THE CALL. The codex CLI's argument shape lives in ``codex_argv`` alone: ``codex exec review -o
 <verdict> <prompt>``, the merge base named in the prompt rather than through ``--base`` (refused
@@ -45,7 +49,7 @@ import tempfile
 from typing import NoReturn
 
 from ludics import cli, proc
-from ludics.prreview.core import die, fail
+from ludics.prreview.core import die, fail, shell_quote
 from ludics.prreview.mergebuild import first_line, run_git
 
 USAGE = "usage: local-review <base> [--out <dir>] [-C <dir>]"
@@ -100,6 +104,32 @@ def _out_dir(out: str | None) -> str:
         _refuse(f"the output directory {out or tempfile.gettempdir()} is not usable ({exc.strerror}).")
 
 
+def _fetch_base(root: str, base: str) -> str:
+    """Fetch one literal branch, independently of the clone's configured fetch refspecs."""
+    name = shell_quote(f"{REMOTE}/{base}")
+    checked = run_git(["check-ref-format", "--branch", base], root)
+    if checked.rc != 0 or checked.stdout.rstrip("\n") != base:
+        _refuse(f"{name} does not name a literal base branch.")
+    tracking = f"refs/remotes/{REMOTE}/{base}"
+    # A symbolic destination could redirect the update to a different branch.
+    if run_git(["symbolic-ref", "--quiet", tracking], root).rc != 1:
+        _refuse(f"cannot fetch {name} safely into a symbolic or unreadable ref.")
+    fetched = run_git(
+        ["fetch", "--porcelain", "--verbose", "--no-tags", "--no-prune", "--no-recurse-submodules",
+         "--no-write-fetch-head", "--refmap=", REMOTE, f"+refs/heads/{base}:{tracking}"], root,
+    )
+    if fetched.rc != 0:
+        hint = " fetch --porcelain requires Git 2.41 or newer." if fetched.rc == 129 else ""
+        _refuse(f"could not fetch {name} ({shell_quote(first_line(fetched))}).{hint}")
+    # The tracking ref is shared across worktrees. Pin this fetch's new OID even if another
+    # fetch moves it before we read HEAD. --verbose includes unchanged refs, and a fast
+    # forward's flag is itself a space in "<flag> <old> <new> <destination>".
+    fields = fetched.stdout.rstrip("\r\n").rsplit(" ", 3)
+    if len(fields) != 4 or fields[0] not in (" ", "+", "*", "=") or fields[3] != tracking:
+        _refuse(f"cannot read the fetched tip of {name}.")
+    return fields[2]
+
+
 def run(args: list[str]) -> int:
     base: str | None = None
     out: str | None = None
@@ -132,24 +162,27 @@ def run(args: list[str]) -> int:
     if not root:
         _refuse(f"{where} is not a directory inside a git checkout; run it in one, or pass -C <dir>.")
     base_ref = f"{REMOTE}/{base}"
-    shas: list[str] = []
-    for name, rev in (("HEAD", "HEAD"), (base_ref, f"refs/remotes/{base_ref}")):
-        done = run_git(["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], root)
-        sha = done.stdout.strip()
-        if done.rc != 0 or not sha:
-            fetch = f"; fetch it first (git fetch {REMOTE} {base})" if name == base_ref else ""
-            _refuse(f"{name} is not a commit in {root}{fetch}.")
-        shas.append(sha)
-    head, base_sha = shas
+    quoted_base = shell_quote(base_ref)
+    base_sha = _fetch_base(root, base)
+    done = run_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], root)
+    head = done.stdout.strip()
+    if done.rc != 0 or not head:
+        _refuse(f"HEAD is not a commit in {shell_quote(root)}.")
     found = run_git(["merge-base", head, base_sha], root)
     merge_base = found.stdout.strip()
     if found.rc != 0 or not merge_base:
         _refuse(
-            f"HEAD {head[:8]} and {base_ref} {base_sha[:8]} have no merge base in {root} ({first_line(found)});",
+            f"HEAD {head[:8]} and {quoted_base} {base_sha[:8]} have no merge base in {shell_quote(root)}",
+            f"({first_line(found)});",
             "a review against none would read the working tree alone.",
         )
+    if merge_base != base_sha:
+        _refuse(
+            f"HEAD {head[:8]} is behind {quoted_base} {base_sha[:8]}.",
+            f"Rebase onto {quoted_base} or merge it into the branch, then retry local-review.",
+        )
     if merge_base == head:
-        _refuse(f"HEAD {head[:8]} has no commit beyond {base_ref}'s merge base: there is nothing to review.")
+        _refuse(f"HEAD {head[:8]} has no commit beyond {quoted_base}'s merge base: there is nothing to review.")
     status = run_git(["status", "--porcelain", "--untracked-files=no"], root)
     if status.rc != 0:
         _refuse(f"git could not read the checkout's status in {root} ({first_line(status)}).")
@@ -166,7 +199,7 @@ def run(args: list[str]) -> int:
     log = os.path.join(directory, LOG)
     count = run_git(["rev-list", "--count", f"{merge_base}..{head}"], root).stdout.strip() or "?"
     cli.say(
-        f"local review of HEAD {head[:8]} against {base_ref} (merge base {merge_base[:8]}, {count} commit(s)):"
+        f"local review of HEAD {head[:8]} against {quoted_base} (merge base {merge_base[:8]}, {count} commit(s)):"
         f" verdict {verdict}, transcript {log}"
     )
     argv = [*prefix, *codex_argv(verdict, prompt_text(base_ref, merge_base, head))]
