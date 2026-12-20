@@ -377,11 +377,14 @@ def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, An
         if len(candidates) != 1 or unreachable or ambiguous:
             detail = "; ".join(f"record {shlex.quote(request)}: {' '.join(why.text.splitlines())}" for request, why in failures)
             raise refused(wave, task, f"run {shlex.quote(directory)} matches {len(candidates)} standing records;"
-                          " need exactly one box and checkout (bg-run requires its request file)"
+                          " need exactly one box and checkout; give --run the project's test-run directory for that"
+                          " checkout or a bg-run.sh directory whose request file names the standing record"
                           + (f"; {detail}" if detail else "") + "; nothing closed", 4 if unreachable else 1)
         request, serialized = candidates[0]
         if request in matched:
-            raise refused(wave, task, f"multiple runs name standing record {shlex.quote(request)}; nothing closed")
+            raise refused(wave, task, f"multiple runs name standing record {shlex.quote(request)};"
+                          " keep only the final verification's --run for this record (one RUN line in the hand-back);"
+                          " nothing closed")
         matched[request] = serialized
     uncited: list[str] = []
     for request in ids:

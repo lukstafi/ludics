@@ -435,6 +435,12 @@ class ShippedTemplate(unittest.TestCase):
                                          "Propose one design, considering removal first."):
                                 self.assertEqual(" ".join(brief.split()).count(rule), 1 if review else 0, rule)
                             self.assertIn(f"`HANDBACK {task}`", brief)
+                            tests = " ".join(brief.split("## Running tests")[1].split("## Requests")[0].split())
+                            self.assertIn("the project's recorded test-run for that checkout or wrap the whole final"
+                                          " verification batch in `bg-run.sh`", tests)
+                            self.assertIn("write the standing reservation ID as the only line of `$BG_RUN_DIR/request`", tests)
+                            self.assertIn("In a no-PR hand-back message, give each standing reservation you used exactly"
+                                          " one plain `RUN <absolute run directory>` line naming its final verification", tests)
                             self.assertIn('"purpose":"<what the run is for, in one line>"', brief)
                             self.assertIn("never borrow, copy or export a credential from another box, file or account", brief)
                             self.assertIn("fails on authentication or", brief)

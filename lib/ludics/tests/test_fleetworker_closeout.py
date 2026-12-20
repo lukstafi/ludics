@@ -168,8 +168,19 @@ class NoPR(Refusing):
             self.close("/nonexistent")
         self.assertEqual(caught.exception.rc, 1)
         self.assertIn("run /nonexistent matches 0 standing records", self.last_out)
+        self.assertIn("give --run the project's test-run directory for that checkout or a bg-run.sh directory"
+                      " whose request file names the standing record", self.last_out)
         self.assertIn("no run directory /nonexistent on box", self.last_out)
         self.assertEqual(self.seen_runs, ["/nonexistent"])
+        self.assertEqual(self.calls, [])
+
+    def test_multiple_runs_for_one_record_ask_for_just_the_final_run(self) -> None:
+        self.valid_runs.add("/smoke")
+        with self.assertRaises(cli.Exit) as caught:
+            self.close("/smoke", "/run")
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("multiple runs name standing record a; keep only the final verification's --run for this record"
+                      " (one RUN line in the hand-back); nothing closed", self.last_out)
         self.assertEqual(self.calls, [])
 
     def test_a_failed_run_closes_with_fail(self) -> None:
