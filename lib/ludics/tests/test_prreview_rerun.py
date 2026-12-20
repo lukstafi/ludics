@@ -510,9 +510,28 @@ class Rerun(unittest.TestCase):
                          writes={"102": proc.Completed(1, "", "gh: HTTP 502: Bad Gateway")})
             rc, _, err = _rerun(gh, "7", "cancel", *ids, attempts=2)
             with self.subTest(busy=busy):
-                self.assertEqual(rc, 1, err)
-                self.assertIn(f"1 earlier cancel(s) sent: run {busy}", err)
+                self.assertEqual(rc, 3, err)
+                self.assertIn(f"run {busy} has jobs that may be running: build", err)
+                self.assertIn("`gh run cancel 102 --repo o/r` failed at the gateway and may have landed", err)
+                self.assertIn("1 cancel(s) were sent before it", err)
+                self.assertIn("(its status) before repeating it", err)
                 self.assertEqual([call[2] for call in gh.sent()], ["101", "102"])
+
+    def test_an_unread_retry_check_preserves_the_attempted_cancel(self) -> None:
+        class Unread(Gh):
+            def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
+                if args[:3] == ["run", "cancel", "101"]:
+                    self.jobs_by_run["102"] = proc.Completed(0, QUEUED + "\nbroken", "")
+                return super().__call__(name, args)
+
+        gh = Unread(runs=row("101", "queued") + "\n" + row("102", "queued"),
+                    writes={"101": proc.Completed(1, "", "gh: HTTP 503: Service Unavailable")})
+        rc, _, err = _rerun(gh, "7", "cancel", "101", "102", attempts=2)
+        self.assertEqual(rc, 3, err)
+        self.assertIn("jobs list for run 102", err)
+        self.assertIn("`gh run cancel 101 --repo o/r` failed at the gateway and may have landed", err)
+        self.assertNotIn("nothing was cancelled", err)
+        self.assertEqual([call[2] for call in gh.sent()], ["101"])
 
     def test_a_cancel_of_several_runs_names_a_wait_for_each(self) -> None:
         gh = Gh(runs=row("101", "in_progress", "pending") + "\n" + row("102", "queued", "pending"))

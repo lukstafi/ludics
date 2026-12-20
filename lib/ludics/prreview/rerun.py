@@ -149,9 +149,9 @@ ambiguous failure (a 500, a 504), whose exit 3 says it may have landed.
 
 Stdout: the lines above, then the trailer ``rerun: head=<sha> sent=<n>``, ``<n>`` being how many
 re-runs (or cancels) were sent (0 for a listing). Exit: 0 listed, or every named run re-run or
-cancelled; 1 a named run is not one this re-runs or cancels (the boundary), or
-GitHub rejected a write; 2 usage; 3 a
-read did not answer, the hold stands, or a write failed without saying whether it landed.
+cancelled; 1 a refusal before any write, or GitHub rejected a write; 2 usage; 3 a read did
+not answer, the hold stands, or a write's outcome needs checking. That includes a cancel
+whose gateway retry the fresh jobs check stopped, even on the first run.
 """
 
 import contextlib
@@ -259,20 +259,22 @@ def _unread(session: GhSession, what: str, outcome: str = "nothing was re-run") 
     fail(3, f"rerun: could not read {what} ({session.err_line() or 'it did not answer'}); {outcome}.{held}")
 
 
-def _check_cancel_jobs(session: GhSession, repo: str, ids: Sequence[str], force: bool, sent: int = 0) -> None:
+def _check_cancel_jobs(session: GhSession, repo: str, ids: Sequence[str], force: bool,
+                       sent: int = 0, pending: str = "") -> None:
     """A manual cancel names no queued job to exclude. Even that job may have started by now."""
-    outcome = f"{sent} earlier cancel(s) sent" if sent else "nothing was cancelled"
     blocked: list[str] = []
     for rid in ids[sent:]:
         jobs = read_jobs_complete(session, repo, rid)
         if not jobs:
-            _unread(session, f"a complete nonempty jobs list for run {rid}", outcome)
+            _unread(session, f"a complete nonempty jobs list for run {rid}", pending or "nothing was cancelled")
         running = running_besides(jobs, "")
         if running and not force:
             names = ", ".join(f"{shlex.quote(job.name)} (job {job.jid})" for job in running)
             blocked.append(f"run {rid} has jobs that may be running: {names}")
     if blocked:
-        fail(1, f"rerun: REFUSING, {outcome}: {'; '.join(blocked)}.",
+        if pending:
+            fail(3, f"rerun: REFUSING to retry: {'; '.join(blocked)}. {pending}.")
+        fail(1, f"rerun: REFUSING, nothing was cancelled: {'; '.join(blocked)}.",
              "Use cancel with --force to discard running work.")
 
 
@@ -379,9 +381,14 @@ def run(session: GhSession, args: list[str]) -> int:
         found = by_id[rid]
         argv = cancel_args(rid, repo) if action == "cancel" else rerun_args(rid, repo, failed=action == "failed")
         command = gh_text(argv)
-        recheck = partial(_check_cancel_jobs, session, repo, ids, force, sent) if action == "cancel" else None
-        result = session.retry("write", argv, before_retry=recheck)
         after = f" {sent} {noun} were sent before it." if sent else ""
+        recheck = None
+        if action == "cancel":
+            # As on exhausted retries, distinguish a write already attempted from a preflight refusal.
+            pending = (f"`{command}` failed at the gateway and may have landed.{after}"
+                       f" Read `{lister}` (its status) before repeating it")
+            recheck = partial(_check_cancel_jobs, session, repo, ids, force, sent, pending)
+        result = session.retry("write", argv, before_retry=recheck)
         match result:
             case GhOk():
                 sent += 1
