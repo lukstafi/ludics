@@ -496,8 +496,9 @@ driver hands you as an attention line.
    pending prep that disagrees with the entry is an attention line, and hand-back flags a merge
    lacking head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`
    is cued once as its triage owner, for you to prepare and launch (wavedrive.py's A TRIAGE ENTRY). You may add tasks to the file while the driver runs.
-   A `capacity` of 0 drains a box: its workers run on, and a queued task due only there waits,
-   told once, until you raise it. A launched task's host needs no `capacity`. The driver keeps the
+   Zero `capacity` drains a box. Workers run on. Tasks due only there wait, told once, until you raise it.
+   A drained leg or triage box draws one warning per due task without holding it.
+   Legs, triage boxes and launched tasks' hosts need no `capacity`. The driver keeps the
    `wave.json` it started with. When the file's `wave`, `repository`, `issue_repository`, `checkout`,
    `agent_host`, `vars.MAIN` or `hosts` boxes, or the profile a queued task names, no longer matches that copy, it prepares nothing
    for the task and writes one attention line naming each key with both values (one per edit). Revert the edit, or

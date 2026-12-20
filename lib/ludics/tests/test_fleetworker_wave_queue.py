@@ -1233,6 +1233,43 @@ class Queue(DriveCase):
             self.assertEqual(tick().count(f"DRIVE ATTENTION t51 {drained}"), 1, "a box drained again is told again")
             self.assertEqual(self.launched(), [])
 
+    def test_drained_leg_warns_once_and_prep_keeps_the_leg_even_without_a_capacity(self) -> None:
+        self.queue({"task": "t50", "profile": "sol", "host": "far", "legs": ["gpu-box"]},
+                   {"task": "t51", "profile": "sol", "host": "far", "legs": ["other"]},
+                   capacity={"far": 2, "gpu-box": 0})
+        with self.world():
+            rc, out = self.once()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("DRIVE ATTENTION t50 launch: its leg gpu-box is drained (capacity 0 in queue.json)", out)
+        self.assertEqual(len(self.attention()), 1, out)
+        self.assertEqual([(c[1], c[3]) for c in self.launched()],
+                         [("prep", "t50"), ("launch", "t50"), ("prep", "t51"), ("launch", "t51")])
+        self.assertEqual([c[c.index("--legs") + 1] for c in self.launched() if c[1] == "prep"], ["gpu-box", "other"])
+
+    def test_drained_legs_are_told_per_due_task_and_box_across_ticks(self) -> None:
+        tasks = [{"task": "t50", "profile": "sol", "host": "far", "legs": ["mac,gpu-box"]},
+                 {"task": "t51", "profile": "sol", "host": "far", "legs": ["mac"], "after": ["t42"]}]
+        self.queue(*tasks, capacity={"far": 2, "mac": 0, "gpu-box": 0})
+        self.rc["halted"] = 1
+        self.state = "RUNNING"
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+
+        def warnings() -> list[str]:
+            out = captured(lambda: driver.round())[1]
+            return [line.split(" is drained")[0] for line in out.splitlines() if " is drained" in line]
+
+        with self.world():
+            self.rows = [row("t42", state="reviewing")]
+            self.assertEqual(warnings(), ["DRIVE ATTENTION t50 launch: its leg gpu-box", "DRIVE ATTENTION t50 launch: its leg mac"])
+            self.rows = [row("t42", state="merged #7")]
+            self.assertEqual(warnings(), ["DRIVE ATTENTION t51 launch: its leg mac"])
+            self.queue(*tasks, capacity={"far": 2, "mac": 0, "gpu-box": 1})
+            self.assertEqual(warnings(), [])
+            self.queue(*tasks, capacity={"far": 2, "mac": 0, "gpu-box": 0})
+            self.assertEqual(warnings(), ["DRIVE ATTENTION t50 launch: its leg gpu-box"])
+            self.assertEqual(self.launched(), [])
+
     def test_a_drained_box_is_told_behind_a_closed_gate_and_under_a_halt(self) -> None:
         """The launch scan ends at the first task the gate turns away; the drained box's line does not wait for it."""
         self.queue({"task": "t50", "profile": "sol", "host": "mac"}, {"task": "t51", "profile": "sol", "host": "far"}, capacity={"far": 0, "mac": 1})
@@ -1473,6 +1510,24 @@ class Queue(DriveCase):
         for cue in cues:
             self.assertIn(f"DRIVE ATTENTION {cue[:3]} launch: {cue}", out)
         self.assertEqual(self.ledger(), [(-1, "launch", "attention"), (-1, "launch", "attention")], "final: each told once")
+
+    def test_drained_legs_and_triage_boxes_warn_once_per_box_only_at_the_cue(self) -> None:
+        self.queue({"task": "t51", "profile": "sol", "host": "far", "triage": self.REASON,
+                    "legs": ["gpu-box", "mac"], "triage_boxes": ["gpu-box", "other"]},
+                   {"task": "t54", "profile": "opus", "triage": "native red", "triage_boxes": ["gpu-box"]},
+                   capacity={"far": 1, "gpu-box": 0, "mac": 0})
+        with self.world():
+            self.assertNotIn("drained", self.once()[1])
+            self.rc["halted"], self.out["halted"] = 1, self.HALT
+            out = self.once()[1]
+            self.assertEqual(out.count("DRIVE ATTENTION"), 5, out)
+            self.assertIn("DRIVE ATTENTION t51 launch: its triage box gpu-box is drained", out)
+            self.assertIn("DRIVE ATTENTION t51 launch: its leg mac is drained", out)
+            self.assertIn("DRIVE ATTENTION t54 launch: its triage box gpu-box is drained", out)
+            self.assertEqual(out.count("is due as the triage owner of halt H1"), 2, out)
+            self.assertEqual(self.launched(), [])
+            self.assertEqual(self.ledger(), [(-1, "launch", "attention")] * 2, "only the cues are final")
+            self.assertNotIn("DRIVE ATTENTION", self.once()[1])
 
     def test_a_triage_entry_after_an_unknown_task_is_told_it_is_cued_and_is_cued_once_it_merges(self) -> None:
         self.queue({"task": "t51", "profile": "sol", "host": "far", "after": ["t42"], "triage": self.REASON})

@@ -524,10 +524,12 @@ the scan goes on past it before it reads the entry's prepared record: a record t
 with is told, and the task launched, as for any entry once the capacity is raised. The line is said
 once per entry and boxes while they stay drained (in memory: a restarted driver says it again). An
 entry already launched (a row past ``pending``, or a last launch line that is final, ``cued`` or
-``launching``) needs no capacity for its boxes, so a finished task pins no key. BOUNDARY: only the boxes
-a CLI entry may launch on are read against the capacities, not its ``legs`` or ``triage_boxes``
-(ludics#1838), and only this driver's launches are held: a launch by hand, a resume or a leg on the
-box is not.
+``launching``) needs no capacity for its boxes, so a finished task pins no key.
+For each drained box in a due entry's ``legs`` or ``triage_boxes`` the driver warns once per task and
+box while drained, in memory (ludics#1838). A leg may run much later, so the warning holds nothing.
+Only an explicit zero under that name in queue.json counts. A leg or triage box alone needs no
+capacity. This reads the queue, not earlier preparations or aliases. Only this driver's launches
+are held. A launch by hand, a resume or a leg on the box is outside that boundary.
 A NATIVE ENTRY is one whose worker is not a CLI worker: it names a profile whose ``transport`` is not
 ``cli``, or it names no profile and the wave file's own ``transport`` is not ``cli`` (a wave whose
 native workers are its default worker has no native profile to name). It takes ``task`` and
@@ -655,10 +657,11 @@ A TRIAGE ENTRY (ludics#1552), CLI or native, carries ``triage`` (the triage reas
 coordinator's decision on #1552: the automated path's race surface was not worth one hand launch a
 halt): when its ``after`` tasks merged and ``halted`` reads a standing halt with an id -- the line
 ``HALTED[ fleet-wide] <stamp> id=<generation> ...``, the generation as the anchor's own sed reads
-it -- it is one final attention line naming the task, the halt's id, its reason and its boxes, and
-nothing more (the same text for a task prepared or not): the coordinator prepares and launches it by hand (``wave prep --triage``, then ``wave
-launch`` or the gate and the spawn). Its capacity, the gate and any prepared record are not read
-for it. With no halt, or a halt with no id read (a legacy marker, ``HALTED: cannot read``), it
+it -- it is one final attention line naming the task, the halt's id, its reason and its boxes,
+whether prepared or not. Any drained leg or triage box is told just before that
+cue (A DRAINED BOX). The coordinator prepares and launches it by hand (``wave prep --triage``, then ``wave
+launch`` or the gate and the spawn). Host capacity, the gate and any prepared record do not govern
+the cue. With no halt, or a halt with no id read (a legacy marker, ``HALTED: cannot read``), it
 waits, told once per reason (in memory, non-final); one waiting on ``after`` tasks with no row or
 queue entry is told it is cued when they merge if a halt with an id still stands. Every other entry is held by any halt
 (``halted`` exit 1) and skipped, never ending the scan, so an entry above a triage entry does not
@@ -958,6 +961,11 @@ class Queued:
 
     def input_flags(self) -> list[str]:
         return [word for pattern in self.inputs for word in ("--input", pattern)]
+
+    def drained_legs(self, capacity: dict[str, int]) -> set[str]:
+        """Prep reads --legs as comma-separated even within a queue list item."""
+        legs = ",".join(self.legs).split(",")
+        return {box for box in (*legs, *self.triage_boxes) if capacity.get(box) == 0}
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -1402,6 +1410,7 @@ class Driver:
         self.stage_told: dict[str, str] = {}  # each prepared task's stage difference last told (THE QUEUE, the header)
         self.triage_told: dict[str, str] = {}  # each triage entry's wait last told (A TRIAGE ENTRY, the header)
         self.drain_told: dict[str, str] = {}  # each refused task's drained box(es) last told (A DRAINED BOX, the header)
+        self.legs_told: set[tuple[str, str]] = set()  # independent drains can come and go on the same task
         self.shut: dict[str, float] = {}  # THE PLACEMENT AT LAUNCH: each box no task is placed on, and until when
         self.shut_told: dict[str, str] = {}  # ...and why, as last told
         self.asleep: set[str] = set()  # only an unreachable probe can justify a wake
@@ -2605,23 +2614,35 @@ class Driver:
                         " token for every slot, that is no leg of the task (name its host, or hosts)")
         return ""
 
+    def tell_drained_legs(self, slot: Worker, queued: Queued, capacity: dict[str, int]) -> None:
+        for box in sorted(queued.drained_legs(capacity)):
+            if (slot.task, box) not in self.legs_told:
+                role = "triage box" if box in queued.triage_boxes else "leg"
+                self.tell(slot, LAUNCH, f"its {role} {box} is drained (capacity 0 in queue.json). This does not hold the task."
+                                       " Move the work or warn the worker before using the box.")
+                self.legs_told.add((slot.task, box))
+
     def tell_drained(self, capacity: dict[str, int], waiting: list[Queued], rows: dict[str, dict[str, str]],
                      open_boxes: list[str], alternatives: dict[str, list[str]]) -> None:
-        """A DRAINED BOX (the header): each due entry it refuses, told once. A pass of its own, since the
+        """A DRAINED BOX (the header): each due entry it holds or warns. A pass of its own, since the
         launch scan ends at the first task the halt or THE GATE turns away."""
         held = {q.task: ",".join(boxes) for q in waiting if not q.triage
                 for boxes in [self.launch_boxes(q, open_boxes, rows.get(q.task), self.last(Worker(q.task, "", q.host, {}), LAUNCH))]
                 if all(capacity[box] == 0 for box in boxes + alternatives.get(q.task, []))}
         self.drain_told = {task: boxes for task, boxes in held.items() if self.drain_told.get(task) == boxes}
+        self.legs_told.intersection_update((q.task, box) for q in waiting for box in q.drained_legs(capacity))
         for queued in waiting:
-            if queued.task not in held or queued.task in self.drain_told or any(
-                    state_word(rows.get(dep, {}).get("state", "")) not in LANDED for dep in queued.after):
+            if queued.triage or any(state_word(rows.get(dep, {}).get("state", "")) not in LANDED for dep in queued.after):
+                continue
+            slot = Worker(queued.task, "", queued.host, {})
+            self.tell_drained_legs(slot, queued, capacity)
+            if queued.task not in held or queued.task in self.drain_told:
                 continue
             where = (f"its host {queued.host} is drained (capacity 0 in queue.json), so it is not launched there; it waits until the"
                      " capacity is raised or its entry names another host" if queued.host else
                      f"every box it may launch on is drained (capacity 0 in queue.json: {held[queued.task]}), so it is not"
                      " launched; it waits until a capacity is raised")
-            self.tell(Worker(queued.task, "", queued.host, {}), LAUNCH, f"the queued task is due, and {where}")
+            self.tell(slot, LAUNCH, f"the queued task is due, and {where}")
             self.drain_told[queued.task] = held[queued.task]
 
     def available_boxes(self, slot: Worker, boxes: list[str]) -> list[str]:
@@ -2828,6 +2849,7 @@ class Driver:
                 if missing:
                     self.tell_missing(slot, queued, missing)
                     continue
+                self.tell_drained_legs(slot, queued, capacity)
                 boxes = f", its triage boxes {','.join(queued.triage_boxes)}" if queued.triage_boxes else ""
                 flags = f", prep with {shlex.join(queued.input_flags())}" if queued.inputs else ""
                 self.attention(slot, LAUNCH, "launch", f"{queued.task} is due as the triage owner of halt {generation}: its triage reason"
