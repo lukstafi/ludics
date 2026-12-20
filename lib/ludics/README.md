@@ -1394,6 +1394,11 @@ dispatch inheritance and the not-launched exception. The new Drive and registry 
 
 Agent notes (wave-20261125-ludics, t1345): Driver startup retries busy non-blocking flocks for 50 ms. Plain heartbeat carries forward any saved loop liveness sample. Until-attention checks loops last seen stopped before its first sleep. The wave fixtures hold the real shared probe across startup and verify that the original code refuses both verbs.
 
+Agent notes (wave-20261220-ludics, t1734): `DrivePaired` checks the printed failure command as
+well as actual sends. Only the recorded returned turn gets a command. A later Claude turn can
+still collect a valid plan through A REVIEW OUTRUN. When no turn can collect it, the sweep leaves
+the output path in attention and a final plan line, so the next round skips that run.
+
 Agent notes (wave-20261210-ludics, t1669): `wavedrive.py`'s PAIRED PLANNING runs
 paired-planning.md's steps 1-4 and 6 for a CLI worker through the `peer-plan.sh` verbs and reads
 peer-plan's own records (`plan-run`, `critique-run`, the outputs), so a hand-started planner pairs
