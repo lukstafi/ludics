@@ -13,8 +13,9 @@ WHAT IT READS -- the boundary, a fail-closed allowlist. A local checkout (``-C <
 working directory), its HEAD commit, the named base branch fetched from origin (drop a leading
 ``origin/`` once), their merge base and the tracked files' status. The fetch refreshes
 ``refs/remotes/origin/<base>`` even in a single-branch clone. Only a missing or direct tracking
-ref is eligible. Git owns ref storage and locking. A failed fetch cannot fall back to
-a cached tip. HEAD must contain that tip at review time (#1689), including for a stacked PR
+ref is eligible. Git owns ref storage and locking. Only the single verbose fetch porcelain
+record for this destination supplies the tip, never a cached ref or human-readable progress.
+HEAD must contain that tip at review time (#1689), including for a stacked PR
 whose base is another topic. Later movement before PR creation is outside this check.
 Any of these that git cannot answer is a refusal,
 exit 2, with ``nothing launched`` in its message and no codex started: no merge base (a bare ``git
@@ -114,15 +115,18 @@ def _fetch_base(root: str, base: str) -> str:
     if run_git(["symbolic-ref", "--quiet", tracking], root).rc != 1:
         _refuse(f"cannot fetch {name} safely into a symbolic or unreadable ref.")
     fetched = run_git(
-        ["fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head",
-         "--refmap=", REMOTE, f"+refs/heads/{base}:{tracking}"], root,
+        ["fetch", "--porcelain", "--verbose", "--no-tags", "--no-prune", "--no-recurse-submodules",
+         "--no-write-fetch-head", "--refmap=", REMOTE, f"+refs/heads/{base}:{tracking}"], root,
     )
     if fetched.rc != 0:
         _refuse(f"could not fetch {name} ({shell_quote(first_line(fetched))}).")
-    tip = run_git(["show-ref", "--verify", "--hash", tracking], root)
-    if tip.rc != 0 or not tip.stdout.strip():
+    # The tracking ref is shared across worktrees. Pin this fetch's new OID even if another
+    # fetch moves it before we read HEAD. --verbose includes unchanged refs, and a fast
+    # forward's flag is itself a space in "<flag> <old> <new> <destination>".
+    fields = fetched.stdout.rstrip("\r\n").rsplit(" ", 3)
+    if len(fields) != 4 or fields[0] not in (" ", "+", "*", "=") or fields[3] != tracking:
         _refuse(f"cannot read the fetched tip of {name}.")
-    return tip.stdout.strip()
+    return fields[2]
 
 
 def run(args: list[str]) -> int:

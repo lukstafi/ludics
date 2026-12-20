@@ -121,14 +121,17 @@ class Refusals(Checkout):
             self.assert_refused(self.review(), codex, "symbolic")
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), self.head)
 
-    def test_behind_fetched_base_is_refused_before_launch(self) -> None:
+    def advance_main(self) -> str:
         git(self.work, "checkout", "-q", "main")
         self.commit("b.txt", "advanced\n")
         tip = git(self.work, "rev-parse", "HEAD")
-        # Push by path so the cached origin/main still makes topic look current.
-        git(self.work, "push", "-q", self.origin, "main")
+        git(self.work, "push", "-q", "origin", "main")
         git(self.work, "checkout", "-q", "topic")
-        self.assertEqual(git(self.work, "rev-parse", "origin/main"), self.base)
+        git(self.work, "update-ref", "refs/remotes/origin/main", self.base)
+        return tip
+
+    def test_behind_fetched_base_is_refused_before_launch(self) -> None:
+        tip = self.advance_main()
         with FakeTool("codex") as codex:
             codex.script(self.verdict_answer())
             done = self.review()
@@ -136,6 +139,34 @@ class Refusals(Checkout):
             self.assertIn("Rebase onto origin/main", done[2])
         self.assertEqual(git(self.work, "rev-parse", "origin/main"), tip)
         self.assertFalse(os.path.exists(self.out))
+
+    def test_another_fetch_cannot_substitute_an_older_tip(self) -> None:
+        tip = self.advance_main()
+        run_git = localreview.run_git
+
+        def race(args: list[str], cwd: str) -> proc.Completed:
+            done = run_git(args, cwd)
+            if args[0] == "fetch":
+                self.assertEqual(git(self.work, "rev-parse", "origin/main"), tip)
+                git(self.work, "update-ref", "refs/remotes/origin/main", self.base)
+            return done
+
+        with mock.patch.object(localreview, "run_git", race), FakeTool("codex") as codex:
+            codex.script(self.verdict_answer())
+            self.assert_refused(self.review(), codex, f"behind origin/main {tip[:8]}")
+        self.assertEqual(git(self.work, "rev-parse", "origin/main"), self.base)
+
+    def test_fetch_without_the_requested_destination_is_refused(self) -> None:
+        run_git = localreview.run_git
+
+        def other_ref(args: list[str], cwd: str) -> proc.Completed:
+            if args[0] == "fetch":
+                return proc.Completed(0, f"= {self.base} {self.base} refs/remotes/origin/other\n", "")
+            return run_git(args, cwd)
+
+        with mock.patch.object(localreview, "run_git", other_ref), FakeTool("codex") as codex:
+            codex.script(self.verdict_answer())
+            self.assert_refused(self.review(), codex, "cannot read the fetched tip of origin/main")
 
     def test_head_at_the_merge_base_is_refused(self) -> None:
         git(self.work, "push", "-q", "origin", "HEAD:main")
