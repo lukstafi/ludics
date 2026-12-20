@@ -32,7 +32,7 @@ class Stream(unittest.TestCase):
     """The leg's status is the sentinel's when it came, else the far side's own, and ssh's 255 with
     no sentinel is UNREACHABLE (4), since a runner's 255 always comes with one."""
 
-    def run_far(self, script: str, *, local: bool) -> tuple[int, str, str]:
+    def run_far(self, script: str, *, local: bool) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
         class Out:
@@ -109,7 +109,7 @@ class Acknowledgement(unittest.TestCase):
         self.ends: list[bytes] = []
 
     def run_far(self, argv: list[str], *, release: Done = Done(0, ""), local: bool = False,
-                ack_wait: float = leg.ACK_WAIT) -> tuple[int, str, str]:
+                ack_wait: float = leg.ACK_WAIT, can_yield: bool = False) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
         class Out:
@@ -123,8 +123,22 @@ class Acknowledgement(unittest.TestCase):
 
         gate = leg.Gate(lambda _spawn: release, self.receipts.append, lambda: self.ends.append(out.getvalue()))
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
-            rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait)
+            rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait, can_yield=can_yield)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
+
+    def test_only_an_unambiguous_yield_can_replay(self) -> None:
+        sha = "a" * 64
+        message = f"execution-leg t0k: held: {sha}"
+        for line, status, wanted in ((message, 3, leg.Held(sha)), (message, 255, 4),
+                                     (message.replace("t0k", "another"), 3, 3), (message[:-1], 3, 3),
+                                     (message + "\n" + message, 3, 3), (message + "\nafter", 3, 3),
+                                     ("execution-leg t0k: exit: 75\n" + message, 3, 75)):
+            with self.subTest(line=line, status=status):
+                self.body = f"printf '%s\\n' {shlex.quote(line)}\nexit {status}\n"
+                rc, out, _ = self.run_far([self.bash, "-s"], can_yield=True)
+                self.assertEqual(rc, wanted)
+                if isinstance(wanted, leg.Held):
+                    self.assertEqual(out, "")
 
     def silent_far(self, then: str = "exit 255") -> list[str]:
         # A transport that keeps every byte it is sent (until the leg closes its stdin) and never
@@ -544,7 +558,7 @@ class Stop(unittest.TestCase):
     def test_far_stop_during_queued_reader_publication(self) -> None:
         # Stall just before/after the guardian gets the pid, until the actual far stop's
         # TERM has reached group.run. A pipe or a sleep alone cannot prove that ordering.
-        for stage in ("before", "after"):
+        for stage in ("before", "after", "legacy"):
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 fw = root / "fw"
@@ -558,7 +572,15 @@ wait
                 (root / "testbox").mkdir()
                 script = root / "judge"
                 script.write_text("""import signal, sys, time, pathlib
-from ludics.fleetworker import group
+from ludics.fleetworker import group, slot
+if sys.argv[-1] == 'legacy':
+    current = slot.cmd_slot
+    slot.cmd_slot = lambda cfg, args: current(cfg, args)
+end = group.end_group
+def finish(pgid, grace, leader):
+    end(pgid, grace, leader)
+    if leader.returncode is not None: pathlib.Path('reaped').touch()
+group.end_group = finish
 tell, install = group._tell, signal.signal
 received = False
 def observe(sig, handler):
@@ -569,7 +591,7 @@ def observe(sig, handler):
     return install(sig, handle if sig == signal.SIGTERM and callable(handler) else handler)
 signal.signal = observe
 def barrier(fd, message):
-    if message == b'D' or not pathlib.Path('first').exists():
+    if message == b'D' or not list(pathlib.Path('testbox').glob('waiting.*')):
         return tell(fd, message)
     if sys.argv[-1] == 'after':
         tell(fd, message)
@@ -579,7 +601,7 @@ def barrier(fd, message):
         if received: break
         time.sleep(.02)
     if received: pathlib.Path('stopped').touch()
-    if sys.argv[-1] == 'before':
+    if sys.argv[-1] != 'after':
         tell(fd, message)
 group._tell = barrier
 """ + leg.GATE_PY)
@@ -604,6 +626,7 @@ echo "$?" > status
                         self.assertEqual(done.returncode, 0, done.stderr)
                         proc.wait(timeout=10)
                         self.assertTrue((root / "stopped").exists())
+                        self.assertTrue((root / "reaped").exists())
                         self.assertEqual((root / "status").read_text().strip(), "143")
                         self.assertFalse(any(running_pid(pid) for pid in pids))
                         self.assertNotIn("its run left process", done.stderr)
@@ -698,6 +721,7 @@ class RecordCheckout(unittest.TestCase):
         streamed = mock.Mock(return_value=0)
         with mock.patch.object(leg, "stream", streamed), contextlib.redirect_stdout(out):
             rc = leg.run_leg(cfg, "it", record, [], ["tools/check.sh"], "testbox", "/h/co", worktree, "origin", "main", "", "300")
+        assert isinstance(rc, int)
         return rc, out.getvalue(), streamed
 
     def test_another_worktree_is_refused_naming_the_recorded_one(self) -> None:
@@ -1558,6 +1582,9 @@ class WindowWait(unittest.TestCase):
                 attempts: list[str] = []
                 polls: list[str] = []
 
+                def sleep(seconds: float) -> None:
+                    now[0] += seconds
+
                 def listing(_cfg: object, waiter: dict[str, Any], **kwargs: Any) -> Done:
                     ids.append(waiter["id"])
                     if attempts:
@@ -1581,7 +1608,7 @@ class WindowWait(unittest.TestCase):
                 with mock.patch.object(execution, "listing", listing), mock.patch.object(slot, "read_registry", poll), \
                         mock.patch.object(slot, "release_waiter"), mock.patch.object(leg, "run_leg", run), \
                         mock.patch.object(time, "monotonic", lambda: now[0]), \
-                        mock.patch.object(time, "sleep", lambda s: now.__setitem__(0, now[0] + s)), \
+                        mock.patch.object(time, "sleep", sleep), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree",
                                                "/w", "--wait-window=1", "--", "true"])
@@ -1589,6 +1616,31 @@ class WindowWait(unittest.TestCase):
                 self.assertEqual(attempts, ["main"] if expected else ["main", "a" * 40])
                 self.assertEqual(len(set(ids)), 2)
                 self.assertEqual(polls, ids[:int(bool(prior))] + (ids[1:] if held else []))
+
+    def test_rebound_while_waiting_or_held_twice(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="testbox")
+        first = running()
+        first["request"].update(standing=False, requested_revision="a" * 40)
+        for rebound in (False, True):
+            with self.subTest(rebound=rebound):
+                reads = [Done(0, json.dumps(records)) for records in ([first], [first, window("w1")])]
+                restored = dict(first, rebound_revision="b" * 40) if rebound else first
+                with mock.patch.object(execution, "listing", side_effect=reads), mock.patch.object(slot, "release_waiter"), \
+                        mock.patch.object(slot, "read_registry", return_value=[restored]), \
+                        mock.patch.object(leg, "run_leg", return_value=leg.Held("a" * 40)) as run, \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                    rc = leg.leg_command(cfg, ["--request", "it", "--rev", "a" * 40, "--checkout", "/c", "--worktree",
+                                               "/w", "--wait-window", "--", "true"])
+                self.assertEqual(rc, 1)
+                self.assertIn("changed" if rebound else "held again", out.getvalue())
+                self.assertEqual([c.kwargs["can_yield"] for c in run.call_args_list], [True] if rebound else [True, False])
+
+    def test_a_window_before_suspension_names_the_real_holder(self) -> None:
+        rc, out, _, _ = self.wait([], [], first=[running(), window("w1")])
+        self.assertEqual(rc, 1)
+        self.assertIn("measurement window w1 of wave mw", out)
+        self.assertNotIn("null", out)
 
     def test_without_wait_window_it_is_refused_at_once_naming_the_window(self) -> None:
         result, out, _, reads = self.wait([], ["--cpu"])
@@ -1759,7 +1811,7 @@ def leg_args(co: str, wt: str, *, remote: str = "origin", rev: str = "main", wan
     """The far side's positional arguments, in ``leg.LEG``'s order (the list ``run_leg`` sends), with
     a test's defaults: the next argument it takes is added here, not in every test that runs it."""
     return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base,
-            lock_wait, kind, host, wt, str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
+            lock_wait, kind, host, wt, "15", "0", str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
 
 
 class ForeignHome(unittest.TestCase):
@@ -2118,6 +2170,14 @@ class WorktreeReading(unittest.TestCase):
 
 class CopyReceipts(unittest.TestCase):
     """THE RECEIPT on each copy branch of ``run_leg``: a staged file that could not reach the box."""
+
+    def test_a_failed_retry_copy_is_no_unreached_leg(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        with mock.patch.object(leg, "put_file", return_value=Done(UNREACHABLE, "")), \
+                mock.patch.object(leg, "publish_run_file") as publish, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(leg.run_leg(cfg, "it", running(), [], ["true"], "testbox", "/co", "/wt", "origin",
+                                         "a" * 40, "patch", "30", retry=True), 4)
+        publish.assert_not_called()
 
     def test_each_copy_that_did_not_reach_the_box_leaves_its_receipt(self) -> None:
         for stage, control, shipped in (("control-copy", True, False), ("file-copy", False, True)):
@@ -2518,6 +2578,10 @@ slot.run_command(slot.SLOT_PREFIX, "testbox", sys.argv[1:], None, "", None)
                 if not any(running_pid(pid) for pid in pids):
                     return
                 time.sleep(.05)
+            for pid in pids:
+                if running_pid(pid):
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
             self.fail("the reader survived the real guardian")
 
     def test_a_killed_judges_group_takes_its_stalled_read(self) -> None:

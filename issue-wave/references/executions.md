@@ -524,10 +524,10 @@ running the leg again or calling it never started. What the caller decides and r
   comes to another; after a rebase, the coordinator's [`execution
   rebind`](#reserve-launch-observe-conclude) moves that commit to the new head first. A
   correctness leg runs under `execution slot`, a measurement under `execution hold --request <id>`
-  (`--deadline` alone). By default a suspended leg refuses, naming its [window](#exclusivity-and-the-run-time-slots).
-  On the caller's box, `--wait-window=<s>` waits up to that many seconds. Bare `--wait-window`
-  waits to the window's deadline (an hour if absent) but immediately refuses windows needing longer than `--wait`
-  (`LONG WINDOW`). A window or changed reservation encountered on the far box still refuses the leg.
+  (`--deadline` alone). A correctness leg releases its worktree for a [window](#exclusivity-and-the-run-time-slots).
+  Without `--wait-window` it refuses. With it the caller waits and retries once at the same commit.
+  `--wait-window=<s>` bounds both waits together. Bare waits follow the window deadline (default
+  one hour), refusing windows longer than `--wait` (`LONG WINDOW`). Changed reservations refuse.
 - **The runner request form.** Give `runner` (an argv array or one line of shell words), `clone`
   (the box's Git checkout) and `checkout` (the far-side worktree), with a full pushed SHA or
   `head-of:<branch>`. Leg options go in the `leg_options` array, each option and its value as

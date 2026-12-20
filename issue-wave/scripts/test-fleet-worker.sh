@@ -7426,34 +7426,32 @@ unset LEG_MARK
 }
 
 section "execution leg (gate)" && {
-# ludics#1662: a window that opens once a leg has left the caller refuses it on the box, nothing run --
-# at the slot's admission, or at its gate after the slot's queue -- and never holds its worktree
-# while it waits; and the gate's read after the slot's wait. Split from `execution leg` to keep each
-# under the section watchdog.
+# The real admission, queued and acquired-slot paths. The caller waits for
+# a measurement only after its far shell has returned the worktree.
 need_lease
 leg_fixtures
 ywt="$TMP/leg wts/y 1"
 jq -n --arg wt "$ywt" '{request_id:"leg-y", wave:"w", worker:"leg-y", transport:"subagent", issue:"o/r#1662", purpose:"leg fixture", agent_host:"testbox",
   execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness", standing:true, checkout:$wt}' > "$TMP/leg-y.json"
 setup_step "could not take the standing reservation leg-y (setup)" "${FWL[@]}" execution run "$TMP/leg-y.json"
-# A window opened while the leg waits for its worktree: the slot's admission refuses it, given
-# --wait-window or not, and the window's measurement takes that same worktree at once.
+# A window opened during the worktree wait denies admission before the gate.
 rm -f "$TMP/leg-started" "$TMP/leg-go"
 leg --request leg-y --rev "$la" --checkout "$lco" --worktree "$ywt" -- \
   sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/leg-started" "$TMP/leg-go" > "$TMP/leg-first.out" 2>&1 &
 first=$!
 for _ in $(seq 100); do [ -e "$TMP/leg-started" ] && break; sleep 0.2; done
 n=$(marks)
-"${FWL[@]}" execution leg --request leg-y --rev "$lb" --checkout "$lco" --worktree "$ywt" --wait-window=120 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+env FLEET_SLOT_WINDOW_POLL=0.2 "${FWL[@]}" execution leg --request leg-y --rev "$lb" --checkout "$lco" --worktree "$ywt" --wait-window=120 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
 lww=$!
 if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; then
   legwin leg-wy
   touch "$TMP/leg-go"; wait "$first" || ko "the first leg failed: $(cat "$TMP/leg-first.out")"
-  wait "$lww"; lwwrc=$?
-  [ "$lwwrc" = 1 ] && grep -q "measurement window leg-wy is open on testbox" "$TMP/leg-ww.out" && [ "$(marks)" = "$n" ] &&
-    ! grep -q "observed_sha=" "$TMP/leg-ww.out" &&
-    ok "a window that opens while a leg waits for its worktree refuses it on the box, nothing run, no observed_sha" ||
-    ko "the leg behind a window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
+  if leg_said 'measurement window leg-wy holds testbox' && [ "$(marks)" = "$n" ] &&
+    ! grep -q "observed_sha=" "$TMP/leg-ww.out"; then
+    ok "a window during the worktree wait sends the leg back to its caller before execution"
+  else
+    ko "the leg behind a window: $(tail -8 "$TMP/leg-ww.out")"
+  fi
   expect "...and the window's measurement takes that same worktree at once" 0 "^runner hold: testbox leg-wy$" -- \
     "${FWL[@]}" execution hold --request leg-wy --worktree "$ywt" --rev "$la" --checkout "$lco" --deadline 900 -- tools/check.sh
   # THE HOLD'S DEADLINE (#1755): the far hold takes no --deadline (each run does), so the release records it.
@@ -7466,7 +7464,10 @@ if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; th
 else
   ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi
-fixture_done leg-wy; fixture_done leg-y
+fixture_done leg-wy
+wait "$lww" && [ "$(marks)" = $((n + 2)) ] && [ "$(tail -1 "$LEG_MARK")" = "$lb" ] &&
+  ok "...and the leg returns at its own commit" || ko "leg-y retry: $(tail -8 "$TMP/leg-ww.out")"
+fixture_done leg-y
 # A leg with a slot plan, the window opened while it waits for its worktree: the plan's slot refuses
 # at its admission, before its gate, and that refuses the leg -- never a fall back to the default
 # slot, which a window concluded meanwhile would admit.
@@ -7488,7 +7489,7 @@ if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; th
   legwin leg-wy3
   touch "$TMP/leg-go"; wait "$first" || ko "the first leg failed: $(cat "$TMP/leg-first.out")"
   wait "$lww"; lwwrc=$?
-  [ "$lwwrc" = 1 ] && grep -q "^EXECUTION LEG REFUSED testbox: the slot plan's slot never let its gate pass" "$TMP/leg-ww.out" &&
+  [ "$lwwrc" = 1 ] && grep -q "^EXECUTION LEG REFUSED testbox: leg-y3 cannot run before the slot plan: .*leg-wy3" "$TMP/leg-ww.out" &&
     ! grep -q "named no kind" "$TMP/leg-ww.out" && [ "$(marks)" = "$n" ] &&
     ok "a slot plan's slot refused before its gate refuses the leg, the main slot never asked" ||
     ko "the planned leg behind a window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
@@ -7582,13 +7583,18 @@ fill_box() {
   for _ in $(seq 100); do [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] && break; sleep 0.2; done
   [ "$(ls "$TMP"/leg-full-[1-4] 2>/dev/null | grep -c '')" = 4 ] || ko "the four fillers did not all start (setup)"
 }
-# A window that opens while the leg queues for a slot on a full box: its gate, after the queue,
-# refuses it, naming the window, nothing run.
+# A busy plan denied without a window still refuses before the main slot.
+jq '.request_id = "leg-busy" | .worker = "leg-busy"' "$TMP/leg-y.json" > "$TMP/leg-busy.json"
+setup_step "reserve busy plan" "${FWL[@]}" execution run "$TMP/leg-busy.json"
+fill_box
+expect "a busy plan never falls through to the main slot" 1 "the slot plan's slot never let its gate pass" -- \
+  leg --request leg-busy --rev planned-gate --checkout "$lco" --worktree "$ywt" --wait 0 --wait-window -- tools/check.sh
+fixture_done leg-busy
+# The final gate still decides after a slot has been taken between probes.
 jq '.request_id = "leg-y2" | .worker = "leg-y2"' "$TMP/leg-y.json" > "$TMP/leg-y2.json"
 setup_step "could not take the standing reservation leg-y2 (setup)" "${FWL[@]}" execution run "$TMP/leg-y2.json"
-fill_box
 n=$(marks)
-"${FWL[@]}" execution leg --request leg-y2 --rev "$lb" --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+env FLEET_SLOT_WINDOW_POLL=120 "${FWL[@]}" execution leg --request leg-y2 --rev "$lb" --checkout "$lco" --worktree "$ywt" -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
 lww=$!
 leg_said "waiting up to 3600s for an execution slot" || ko "the standing leg did not queue for a slot (setup): $(cat "$TMP/leg-ww.out")"
 legwin leg-wy2

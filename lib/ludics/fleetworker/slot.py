@@ -51,6 +51,9 @@ brief:
   cutoff and leaves the opening its one update. A final check is bounded to 15s plus at most 5s of
   output drainage, and cannot admit a late free-box answer; only a raise (each a larger budget, at
   most a week) or the one opening renews the wait.
+- A correctness leg's outer slots (leg.py, THE WINDOW AT THE BOX) take a private registry
+  reader at admission and on queue passes. It can yield the worktree to a measurement while
+  the box is drained. Only the caller waits out that measurement, under the remaining bound.
 - THE LONG WAIT (ludics#1715): a bare ``--wait-window`` is refused at once, exit 1 (``LONG WINDOW``),
   when a measurement on the box still needs longer than the batch's ``--wait``: the batch would sit
   out hours another box could run it in. A 5 h window held four workers so. It is judged on every
@@ -1169,12 +1172,18 @@ def short_expired(box: str, bound: int | None) -> str:
             f" {bound}s); a batch that needs longer runs without --short")
 
 
+# A leg supplies its shipped judge. None requests the admission listing, later
+# calls receive the remaining queue time and can end the wait before a slot frees.
+# Zero requests the final, bounded check at timeout (THE HOLDER'S FACTS).
+type LegRead = Callable[[float | None], list[dict[str, Any]]]
+
+
 def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: int, inhibitor: Guard | None,
               command: Sequence[str], bound: int | None, waiting: "WaitingRecord | None" = None,
               release: Callable[[], None] = lambda: None, reservation: "Reservation | None" = None,
               owed: Callable[[float], str | None] | None = None,
               measuring: Callable[[], str] | None = None, own_checkout: str = "",
-              lane: int | None = None, short: bool = False) -> NoReturn:
+              lane: int | None = None, short: bool = False, leg_read: LegRead | None = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
@@ -1238,8 +1247,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
         raise cli.Exit(1)
 
     while True:
-        if owed is not None and tried and time.monotonic() >= deadline:
-            # Only beside THE OWN MEASUREMENT's ask: an ordinary wait keeps its last flock attempt.
+        if (owed is not None or leg_read is not None) and tried and time.monotonic() >= deadline:
+            # A registry probe can consume the remainder. Ordinary waits keep their last try.
             out_of_time(ahead)
         tried = True
         ahead = queued_ahead(directory, mine)
@@ -1279,6 +1288,13 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             os.environ["FLEET_SLOT_HELD"] = f"{box} {index} {cap} {'gpu' if not tokens or index <= tokens else 'cpu'}"
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
                         on_start=counting, expired=short_expired(box, bound) if short else "")
+        if leg_read is not None and waiting is not None and (left := deadline - time.monotonic()) > 0:
+            try:
+                leg_read(left)
+            except BaseException:
+                waiting.done()
+                release()
+                raise
         if owed is not None and time.monotonic() - asked >= OWN_POLL and (left := deadline - time.monotonic()) > 0:
             asked = time.monotonic()
             if (line := owed(left)) is not None:
@@ -1922,7 +1938,8 @@ class WaitingRecord:
 def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bound: WindowBound,
                        command: Sequence[str], voice: Voice = SLOT_VOICE,
                        holders: Callable[[list[dict[str, Any]]], list[dict[str, Any]] | Ended] | None = None,
-                       registered: bool = False, patience: int | None = None) -> list[dict[str, Any]] | int:
+                       registered: bool = False, patience: int | None = None, *, cutoff: float | None = None,
+                       waiter_id_override: str | None = None) -> list[dict[str, Any]] | int:
     """``--wait-window`` (ludics-lite#557): block until no measurement is outstanding on ``box``,
     re-reading the registry every ``FLEET_SLOT_WINDOW_POLL`` seconds (15), for at most ``bound``
     seconds -- or, for a bare ``--wait-window`` (``BY_DEADLINE``), until ``window_cutoff`` -- the
@@ -1934,13 +1951,17 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     not given) adding the window its record is still suspended by (ludics-lite#666), or ending the
     wait on a read that answers it otherwise (``Ended``, ludics#710): that read is handed back, and
     the line saying nothing holds the box is not said. ``patience``: the batch's ``--wait``, past which a
-    bare wait is refused at once (THE LONG WAIT); None for a caller that is not."""
+    bare wait is refused at once (THE LONG WAIT); None for a caller that is not. A returning
+    leg supplies its own registration id and, for an explicit wait, the monotonic cutoff
+    taken before re-listing. Keep the fractional remainder even for a one-second wait."""
     poll = window_poll(cfg)
     # THE WAITERS (ludics-lite#719): every read in the wait tells the anchor this batch waits for the
     # box. ``registered`` says the read that found the box held already did (the caller's, made with
     # ``waiter_of``); otherwise the first read here is at once, so a window opened before the first
     # poll would be due sees this waiter too.
     waiter = waiter_of(cfg, command, box=box)
+    if waiter_id_override is not None:
+        waiter["id"] = waiter_id_override
     beat = not registered
     start = time.monotonic()
     # The bound in whole seconds, said as it is: never read back off the monotonic clock, where
@@ -1955,7 +1976,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
         shown, said = window_cutoff(first)
     else:
         shown, said = bound, "--wait-window"
-    deadline = start + shown
+    deadline = start + shown if cutoff is None else cutoff
     # Each original blocker keeps its own clock: opening or raising one must not restart another's
     # hour, or import a later window from a subsequent read.
     cutoffs = {jq_text(r.get("request_id")): (start + left, reason)
@@ -2024,7 +2045,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             # Only a fresh read can end it so (the first was judged above, and a read that failed
             # or came back past the bound leaves ``records`` as it was).
             return holding.records
-        if not holding and unread is None:
+        if not holding and unread is None and (cutoff is None or time.monotonic() < cutoff):
             if named:
                 errline(f"{voice.prefix} {box}: no measurement holds {box} after {int(time.monotonic() - start)}s;"
                         f" {voice.proceed}")
@@ -2088,7 +2109,13 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                 # opening check above, which cannot admit a merely late free-box answer.
                 continue
         beat = False
-        read = read_registry(cfg, box, voice, waiter)
+        if cutoff is None:
+            read = read_registry(cfg, box, voice, waiter)
+        else:
+            left = cutoff - time.monotonic()
+            if left <= 0:
+                continue
+            read = read_registry(cfg, box, voice, waiter, timeout=left)
         observed = None if isinstance(read, Unread) else holding_in(read)
         if observed is not None and too_long(observed):
             return 1
@@ -2217,7 +2244,7 @@ class Owed(Exception):
         self.line = line
 
 
-def cmd_slot(cfg: Config, args: list[str]) -> int:
+def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -> int:
     parsed = parse_slot(args)
     check_graces("slot", cfg)
     command = parsed.command
@@ -2310,7 +2337,7 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     # opened in the next half minute reads, and that window's drain waits for the batch anyway.
     window_wait = parsed.window_wait if not marker_measure else None
     waiter = waiter_of(cfg, command, box=box) if window_wait is not None else None
-    records = read_registry(cfg, box, waiter=waiter)
+    records = read_registry(cfg, box, waiter=waiter) if leg_read is None else leg_read(None)
     if isinstance(records, Unread):
         for line in records.lines:
             cli.say(line)
@@ -2409,6 +2436,10 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     def measuring_now() -> str:
         # THE HOLDER'S FACTS at the slot wait's timeout (take_slot's ``measuring``). One bounded
         # read; an unread registry says nothing.
+        if leg_read is not None:
+            # A short queue may expire before its first periodic check.
+            leg_read(0)
+            return ""
         read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK)
         return "" if isinstance(read, Unread) else outstanding_at_timeout(read, box)
 
@@ -2416,7 +2447,8 @@ def cmd_slot(cfg: Config, args: list[str]) -> int:
     inside = bool(os.environ.get("FLEET_MEASUREMENT_HELD"))
     take_slot(box, directory, cap, tokens, cpu, parsed.wait, inhibitor_path(cfg), command, parsed.deadline, waiting,
               lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
-              measuring=None if inside else measuring_now, own_checkout=os.path.realpath(own) if own else "",
+              measuring=None if inside else measuring_now, leg_read=leg_read,
+              own_checkout=os.path.realpath(own) if own else "",
               lane=lane_slot(cap, tokens, reservation), short=parsed.short)
 
 
