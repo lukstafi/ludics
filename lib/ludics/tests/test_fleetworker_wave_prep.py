@@ -15,7 +15,6 @@ from ludics.fleetworker import preflight, takeover, waveprep
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
-from ludics.peerplan import plan
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.wave_harness import SCRIPT, WaveDirCase, captured, git, placed, placed_in, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
@@ -394,7 +393,7 @@ class Prep(WaveDirCase):
     def test_prep_notes_follow_the_resolved_critic_only_in_critique_mode(self) -> None:
         worker = {"transport": "cli", "kind": "codex"}
         profiles = {"kind": {**worker, "model": "gpt-kind"}, "wave": {**worker, "model": "gpt-wave"},
-                    "default": {**worker, "model": plan.CRITIC_MODEL},
+                    "astra": {**worker, "model": "gpt-6.3-astra"},
                     "override": {**worker, "model": "gpt-kind", "critic": {"model": "opus"}}}
         args = ("--mode", "paired+critique", "--profile")
         self.rewave(profiles=profiles, planning={"critic": {"model": "gpt-wave"},
@@ -409,10 +408,9 @@ class Prep(WaveDirCase):
             self.rewave(profiles=profiles, planning={"critic": {"model": "gpt-wave"}})
             self.assertEqual(self.prep_notes("t46", *args, "wave"),
                              ["WAVE PREP NOTE t46: the worker and its paired+critique critic both use model gpt-wave."])
-        with self.subTest(source="built-in"):
+        with self.subTest(source="no critic"):
             self.rewave(profiles=profiles)
-            self.assertEqual(self.prep_notes("t47", *args, "default"),
-                             [f"WAVE PREP NOTE t47: the worker and its paired+critique critic both use model {plan.CRITIC_MODEL}."])
+            self.assertEqual(self.prep_notes("t47", *args, "astra"), [])
 
     def test_a_triage_owner_is_prepared_under_its_halt(self) -> None:
         """waveprep.py's THE TRIAGE OWNER (ludics#1476): the halt's generation read in place of its
