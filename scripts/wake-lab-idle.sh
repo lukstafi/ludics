@@ -28,8 +28,9 @@
 #     of class `user` beside the probe's own is counted. An unread Class, State, User, Remote,
 #     Type or LockedHint counts too. The exceptions are:
 #       - a live local desktop with Remote=no, Type=wayland or x11 and LockedHint=yes. IdleHint
-#         plays no part. A `claude` (the forms below) anywhere in that user's slice outside the
-#         probe's own scope keeps the login counted, as does a failed slice or process read.
+#         plays no part. A `claude` (as defined in the closing-session rule below) anywhere in
+#         that user's slice outside the probe's own scope keeps the login counted, as does a
+#         failed slice or process read.
 #         Other light jobs left in a desktop terminal can be suspended if neither the load bound
 #         nor a sleep inhibitor catches them.
 #       - a remote session holding only idle plumbing of the Claude desktop app's ssh connection, at
