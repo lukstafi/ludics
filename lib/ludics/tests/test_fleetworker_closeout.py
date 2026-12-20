@@ -30,12 +30,13 @@ def record(identity: str, state: str = "running", standing: bool = True, worker:
 
 
 class Refusing(unittest.TestCase):
-    def refuses(self, rc: int, text: str, call: Any, *args: Any) -> None:
+    def refuses(self, rc: int, text: str, call: Any, *args: Any) -> str:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(cli.Exit) as caught:
             call(*args)
         self.assertEqual(caught.exception.rc, rc, out.getvalue())
         self.assertIn(text, out.getvalue())
+        return out.getvalue()
 
 
 class TheRecords(Refusing):
@@ -168,8 +169,19 @@ class NoPR(Refusing):
             self.close("/nonexistent")
         self.assertEqual(caught.exception.rc, 1)
         self.assertIn("run /nonexistent matches 0 standing records", self.last_out)
+        self.assertIn("give --run the project's test-run directory for that checkout or a bg-run.sh directory"
+                      " whose request file names the standing record", self.last_out)
         self.assertIn("no run directory /nonexistent on box", self.last_out)
         self.assertEqual(self.seen_runs, ["/nonexistent"])
+        self.assertEqual(self.calls, [])
+
+    def test_multiple_runs_for_one_record_ask_for_just_the_final_run(self) -> None:
+        self.valid_runs.add("/smoke")
+        with self.assertRaises(cli.Exit) as caught:
+            self.close("/smoke", "/run")
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("multiple runs name standing record a; keep only the final verification's --run for this record"
+                      " (one RUN line in the hand-back); nothing closed", self.last_out)
         self.assertEqual(self.calls, [])
 
     def test_a_failed_run_closes_with_fail(self) -> None:
@@ -267,6 +279,8 @@ class NoPR(Refusing):
             closeout.no_pr_payloads(CFG, "w", "t", self.records, ["a"], ["/run"], "evidence")
         self.assertEqual(caught.exception.rc, 4)
         self.assertIn("record a: bg-run host unreachable", output.getvalue())
+        self.assertIn("retry board close when the host answers", output.getvalue())
+        self.assertNotIn("give --run", output.getvalue())
 
     def test_unreachable_test_run_read_stays_exit_four_with_an_ambiguous_bg_run(self) -> None:
         self.records[0]["request"]["agent_host"] = "testbox"
@@ -285,8 +299,9 @@ class NoPR(Refusing):
         with (mock.patch.object(ex, "observed_sha_of", return_value=OID),
               mock.patch.object(ex, "read_run", return_value=ex.Refusal("absent", 1)),
               mock.patch.object(ex, "read_bg_run", side_effect=facts)):
-            self.refuses(1, "then retry board close", closeout.no_pr_payloads,
-                         cfg, "w", "t", self.records, ["a"], ["/bg"], "evidence")
+            refusal = self.refuses(1, "then retry board close", closeout.no_pr_payloads,
+                                   cfg, "w", "t", self.records, ["a"], ["/bg"], "evidence")
+        self.assertNotIn("give --run", refusal)
 
     def test_one_match_does_not_hide_an_unreachable_second_record(self) -> None:
         other = record("b", checkout="/other")
