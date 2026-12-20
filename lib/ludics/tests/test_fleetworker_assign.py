@@ -1899,6 +1899,22 @@ class InputDrift(AssignHarness):
             with self.subTest(pattern=pattern):
                 self.held(self.ask(self.request(pattern)), "changed inputs: " + path)
 
+    def test_a_main_edit_follows_the_workers_rename(self) -> None:
+        self.measured = self.commit({"run": None, "bench/run": "bench"}, self.fork)
+        self.main(**{"bench/run": None, "run": "changed"})
+        self.held(self.ask(self.request("bench/")), "changed inputs: bench/run")
+
+    def test_file_displaced_by_a_directory_is_reported_under_its_measured_name(self) -> None:
+        self.measured = self.commit({"bench": "file"}, self.fork)
+        self.main(**{"bench": None, "bench/run": "changed"})
+        self.held(self.ask(self.request("bench")), "conflicting inputs: bench")
+
+    def test_caller_repository_variables_cannot_redirect_the_comparison(self) -> None:
+        with mock.patch.dict(os.environ, {"GIT_DIR": self.dir, "GIT_OBJECT_DIRECTORY": self.dir}):
+            rc, out, err = self.ask(self.request("run"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("EXECUTION_ASSIGNED m", out)
+
     def test_only_a_declared_conflict_holds_or_warns(self) -> None:
         self.main(notes="main")
         self.held(self.ask(self.request("notes")), "conflicting inputs: notes")
@@ -1917,6 +1933,14 @@ class InputDrift(AssignHarness):
         self.assertEqual(self.payloads[-1]["requested_revision"], "head-of:topic")
         self.main(notes="main")
         self.held(self.ask(request), "notes", self.measured, self.tip)
+
+    def test_retried_window_returning_an_old_resolution_requires_reconciliation(self) -> None:
+        requests = self.write("r.txt", message(self.request("run", rev="head-of:topic")))
+        rc, out, err = self.assign([self.base, requests, "--wave", self.wave],
+                                   {"m": StepResult(0, json.dumps({"resolved_revision": self.fork}))},
+                                   [{"request_id": "m", "state": "reserved", "window": True}])
+        self.assertEqual((rc, out), (4, ""), err)
+        self.assertIn("reconcile the existing window", err)
 
     def test_historical_approval_is_per_selected_measurement_and_independent_of_suspension(self) -> None:
         self.main(run="changed")

@@ -1782,6 +1782,12 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     " reconcile it, and assign its resolved_revision by hand")
                 unknown = True
                 continue
+            # A window retry can return its original record without resolving the branch again.
+            if request_id in checked_heads and revision != checked_heads[request_id]:
+                err(f"ASSIGN UNKNOWN {shown_id}: window returned {revision}, checked {checked_heads[request_id]};"
+                    " reconcile the existing window before assigning it")
+                unknown = True
+                continue
             command = asked["command"] if "command" in asked else leg_command(fw, asked, revision)
             where = ""
             if "placed_for" in asked:
