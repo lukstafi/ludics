@@ -155,6 +155,17 @@ class ScheduledReports(unittest.TestCase):
         self.assertIn("https://example.invalid/fixture/repository/actions/runs/42", body)
         return body
 
+    def test_shared_job_details_stay_in_step(self):
+        # No checkout in a write-capable job, so the two inline copies must
+        # agree even on cases outside the sample responses (e.g. the witness).
+        def details(name):
+            text = (ROOT / f".github/workflows/{name}.yml").read_text()
+            shell = reporter(text, name)
+            shared = shell[:shell.index("\ntitle=")]
+            return re.sub(r'^suite_title="[^"\n]+"$', "", shared, flags=re.M)
+
+        self.assertEqual(details("windows-git-bash"), details("macos-weekly"))
+
     def test_red_rows_and_their_suites(self):
         for name, prefix, title in (
             ("windows-git-bash", "Git Bash suites, ship-pr, row", "Git Bash suite failed"),
