@@ -96,14 +96,19 @@ class ReaderParts(unittest.TestCase):
         reader = {"fleetworker/lease.py": read}
         expected = self.select(reader)
         expected.append("# included in --all: ludics.tests.test_fleetworker_config")
-        for addition in (new, new.split("\n", 1)[1].replace("DEFAULT_SKILLS_REPOSITORY", "''")):
-            self.assertCountEqual(self.select({config: (old, addition), **reader}), expected)
+        for addition in (new, new.replace("_or_default", "_unset_default"),
+                         new.replace("_or_default(env, ", "env.get("),
+                         new.split("\n", 1)[1].replace("DEFAULT_SKILLS_REPOSITORY", "''")):
+            with self.subTest(addition=addition):
+                self.assertCountEqual(self.select({config: (old, addition), **reader}), expected)
         for extra in ({}, {"fleetworker/lease.py": ("", "repo = cfg.other")},
                       {**reader, "fleetworker/slot.py": read}):
             self.assertIn(f"{BASH} {FLEET}", self.select({config: (old, new), **extra}))
         for mixed in ("import sys\n" + new, new.replace("x='x'", "x='y'"),
-                      new.replace("_or_default", "validate"), old.replace("x: str", "x: int")):
-            self.assertIn(f"{BASH} {FLEET}", self.select({config: (old, mixed), **reader}))
+                      new.replace("_or_default", "validate"), old.replace("x: str", "x: int"),
+                      new.replace("'org/repo'", "42"), new.replace("DEFAULT_SKILLS_REPOSITORY", "DEFAULT_OTHER")):
+            with self.subTest(mixed=mixed):
+                self.assertIn(f"{BASH} {FLEET}", self.select({config: (old, mixed), **reader}))
 
     def test_capacity_and_batch_wait(self) -> None:
         for module, before, after, sections in (
