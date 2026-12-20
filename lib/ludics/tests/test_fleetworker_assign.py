@@ -1424,6 +1424,16 @@ class Placement(AssignHarness):
         self.assertIn("floor_others=2", room.call_args_list[1].args[4])
         self.assertIn("placed: rog (request b; no room: tuf)", out)
 
+    def test_a_reserved_request_waits_for_disk_on_its_own_box(self) -> None:
+        self.order = placement.Order(disk=legverb.DiskPolicy(writes=31))
+        own = {"request_id": "a", "state": "reserved", "request": {**BASE, **owed(), "worker": WORKER},
+               "checkout": owed()["checkout"]}
+        with mock.patch.object(assign, "disk_room", return_value=Done(3, "short")) as room:
+            rc, _, err = self.place(owed(), answers={}, records=[own])
+        self.assertEqual((rc, self.calls, room.call_count), (1, [], 1))
+        self.assertIn("floor_others=0", room.call_args.args[4])
+        self.assertIn("already reserved here", err)
+
     def test_no_room_anywhere_reserves_nothing(self) -> None:
         self.order = placement.Order(disk=legverb.DiskPolicy(writes=31))
         with mock.patch.object(assign, "disk_room", return_value=Done(3, "short")):

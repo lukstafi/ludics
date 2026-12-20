@@ -173,7 +173,8 @@ With a positive ``run-writes-gib`` W (ludics#1856), after parsing the config all
 (leg, tip-run and assignment) require max(floor, W) + W per other run, in GiB. The floor already
 prices a cold tree. Charge the whole W even for a warm tree, using this project's estimate across
 projects. Count unconcluded non-standing correctness records on the host, excluding self, from the
-latest listing at admission. For standing records, count distinct held leg locks only: an idle
+latest listing at admission. For standing records (even suspended ones while a window drains),
+count distinct held leg locks only: an idle
 reservation and a slot reservation write nothing. Inspect only existing regular lock files with a
 nonblocking shared flock, never creating any. An unreadable lock is conservatively counted.
 This is a snapshot, not a disk reservation. A site floor is still checked before fetching.
@@ -1011,12 +1012,13 @@ def disk_claims(records: Sequence[dict[str, Any]], host: str, request: str, sent
             and execution.field(r, "request", "execution_host") == host
             and execution.field(r, "request", "kind") == "correctness"
             and execution.field(r, "request", "standing") is not True]
-    charged = {execution.recorded_checkout(r).rstrip("/") for r in runs}
+    charged = [p for r in runs if (p := execution.recorded_checkout(r))]
     paths = [path for r in standing_on_host(records, host)
-             if r.get("state") in DISPATCHED and not r.get("slot_reservation") and r.get("request_id") != request
-             and (path := execution.recorded_checkout(r)) and path.rstrip("/") not in charged]
+             if r.get("state") in (*DISPATCHED, "suspended") and not r.get("slot_reservation")
+             and r.get("request_id") != request and (path := execution.recorded_checkout(r))]
     others = sent + sum(r.get("request_id") != request for r in runs)
-    return f"floor_others={others}\nfloor_standing=({shlex.join(paths)})\n"
+    return (f"floor_others={others}\nfloor_standing=({shlex.join(paths)})\n"
+            f"floor_charged=({shlex.join(charged if paths else [])})\n")
 
 
 # THE FREE-SPACE FLOOR: exit 3 with the shortfall clause, 0 with room, 1 for an unreadable disk.
@@ -1060,12 +1062,16 @@ if least < need * 2**30:
 """
 FLOOR = f"FLOOR_PY={shlex.quote(FLOOR_PY)}\n" + r"""disk_room() {
   local py="$1" where="$2" path key others="${floor_others:-0}"
-  local -a locks
+  local -a locks charged
   shift 2
-  locks=()
+  locks=() charged=()
   if [ "${pin_writes:-0}" != 0 ]; then
+    for path in ${floor_charged[@]+"${floor_charged[@]}"}; do
+      key=$(canon "$path") && charged+=("$key")
+    done
     for path in ${floor_standing[@]+"${floor_standing[@]}"}; do
       key=$(canon "$path") || { others=$((others + 1)); continue; }
+      for path in ${charged[@]+"${charged[@]}"}; do [ "$key" != "$path" ] || continue 2; done
       [ "$key" = "${wkey:-}" ] || locks+=("$(leg_lock_file "$key")")
     done
   fi
@@ -1891,7 +1897,7 @@ def min_free_gib(cfg: Config) -> str:
     value = knob(cfg, "FLEET_LEG_MIN_FREE_GIB", "")
     if value and not WHOLE.fullmatch(value):
         die(f"FLEET_LEG_MIN_FREE_GIB must be a whole number of GiB (0 for no floor), not {value!r}")
-    return value
+    return "0" if value and not value.strip("0") else value
 
 
 def refused(text: str, rc: int = 1) -> int:

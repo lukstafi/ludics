@@ -262,7 +262,8 @@ leg.py's THE FREE-SPACE FLOOR, including its standing locks, coordinator site ov
 and other runs from this listing plus this call's new dispatches (unknown outcomes included).
 One bounded sample per attempt: paths can differ even on one host. Only the floor program's
 exit 3 means ASSIGN NO ROOM, carried as "no room" into the placement or retry. Its stdout is
-a diagnostic only. An unreadable disk gives a NOTE and run is asked. An invalid project policy
+a diagnostic only. A reserved home record already owns the id, so a disk refusal there retries
+on that host alone. An unreadable disk gives a NOTE and run is asked. An invalid project policy
 is action required before dispatch. The leg rechecks at its tested commit under its caller's knob.
 The boundary: placement reads the wave file, the two project blobs, the listing, the disk check,
 each box's probe word and each step's exit status, never a refusal's text; that the leg can fetch the commit
@@ -1650,8 +1651,11 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     claims = leg.disk_claims(records, box, request_id, sent.get(box, 0))
                     room = disk_room(cfg, box, site or disk.floor or "20", disk.writes, claims, asked["clone"], asked["checkout"])
                     if room.rc == 3:
-                        err(f"ASSIGN NO ROOM {shown_id} {execution.shown(box)}: {room.out}; asking the next box")
                         cramped.append(box)
+                        if record is not None:
+                            err(f"ASSIGN NO ROOM {shown_id} {execution.shown(box)}: {room.out}; already reserved here")
+                            break
+                        err(f"ASSIGN NO ROOM {shown_id} {execution.shown(box)}: {room.out}; asking the next box")
                         continue
                     if room.rc:
                         err(f"ASSIGN NOTE {shown_id}: cannot read free space on {execution.shown(box)}"

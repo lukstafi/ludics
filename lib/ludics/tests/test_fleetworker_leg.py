@@ -1667,7 +1667,31 @@ class FreeSpaceFloor(unittest.TestCase):
         records = [run("own"), run("done", "concluded"), run("far", box="y"), run("slot", standing=True),
                    run("standing leg", standing=True), run("pending", "reserved"), run("live"), run("starting", "launching")]
         records[3]["slot_reservation"] = True
-        self.assertEqual(leg.disk_claims(records, "x", "own"), "floor_others=3\nfloor_standing=('/standing leg')\n")
+        self.assertIn("floor_others=3\nfloor_standing=('/standing leg')\n", leg.disk_claims(records, "x", "own"))
+
+    def test_suspended_leg_lock_counts_until_drained_and_an_alias_counts_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve()
+            (path / "leg-locks").mkdir()
+            script = f"STATE={shlex.quote(str(path))}\n" + leg.WORKTREE + leg.FLOOR
+            key = subprocess.check_output(["bash", "-c", script + 'leg_lock_file "$1"', "x", str(path)], text=True)
+            records: list[dict[str, Any]] = [{"request_id": "standing", "state": "suspended", "checkout": str(path),
+                                             "request": {"execution_host": "x", "standing": True}}]
+            with open(key, "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                for alias in (False, True):
+                    if alias:
+                        records.append({"request_id": "other", "state": "running", "checkout": str(path) + "/.",
+                                        "request": {"execution_host": "x", "kind": "correctness"}})
+                    check = 'min_free=1 pin_writes=999999999\ndisk_room "$1" "" /'
+                    done = subprocess.run(["bash", "-c", script + leg.disk_claims(records, "x", "me") + check,
+                                           "x", sys.executable], capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 3, done.stderr)
+                    self.assertIn("need 1999999998 GiB", done.stdout)
+
+    def test_site_zero_can_have_leading_zeros(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LEG_MIN_FREE_GIB": "00"}, host="agent")
+        self.assertEqual(leg.min_free_gib(cfg), "0")
 
     def test_a_path_that_cannot_be_read_exits_1_with_nothing_printed(self) -> None:
         done = self.read(0, "relative/nowhere/at/all")
