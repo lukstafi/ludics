@@ -285,7 +285,7 @@ def _awaiting(session: GhSession, repo: str, records: list[dict[str, Any]], pass
     if isinstance(opened, str):
         return {}, (f"skipping concluded measurements of {repo}: open PRs unread ({opened})",)
     live = {(r["request"]["wave"], r["request"]["worker"]) for r in records
-            if r.get("state") != "concluded" and (r.get("request") or {}).get("standing") is True
+            if r.get("state") != "concluded" and r["request"].get("standing") is True
             and r["request"]["repository"].lower() == repo.lower()}
     pending: dict[str, int | None] = {}
     warnings: list[str] = []
