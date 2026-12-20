@@ -30,8 +30,13 @@ dropped) and in them the lines with a JSON object naming this command's digest, 
 an outcome of ``passed`` or ``overran``, nonnegative integer seconds and a positive integer bound.
 The timing reader ignores ``log_dir`` and other fields. Any other line is skipped. A file that
 cannot be read is no history.
-These reads, and every write, inform a message, so they are fail-open: a write that fails is dropped,
-and neither changes a merge's verdict. Two other readers can spare a build, THE PASSED CANDIDATE and
+Writes never change a merge's verdict. A failed or overrun build whose receipt was lost warns
+at refusal time because an older pass may still stand on retry (#1834). The writer assumes the
+box's private state directory with an absent or regular receipt file (create or append). It
+does not validate other destinations: open follows symlinks, including descriptor paths, and
+special files such as FIFOs or devices have OS semantics and are unsupported. A short write
+or OS error means no confirmed receipt. There is no crash durability guarantee.
+Two other readers can spare a build, THE PASSED CANDIDATE and
 NO UNRESOLVED ATTEMPT, and both read THE WHOLE HISTORY instead. Artifact copying and its failure
 policy belong to mergebuild.py (LOG RETENTION). Nothing trims the file.
 
@@ -279,11 +284,11 @@ def passed(repo: str, command: str, candidate: Candidate) -> Pass | None:
 
 
 def record(repo: str, command: str, outcome: Recorded, seconds: int,
-           bound: int, *, log_dir: str | None = None, candidate: Candidate | None = None) -> None:
-    """Append one row (the module's THE RECORD). ``candidate``: what a merge's own build tested
+           bound: int, *, log_dir: str | None = None, candidate: Candidate | None = None) -> bool:
+    """Whether one whole row was appended. ``candidate``: what a merge's own build tested
     (THE PASSED CANDIDATE)."""
-    _append(repo, command, {"outcome": outcome, "seconds": seconds, "bound": bound, "log_dir": log_dir,
-                            **({"candidate": asdict(candidate)} if candidate else {})})
+    return _append(repo, command, {"outcome": outcome, "seconds": seconds, "bound": bound, "log_dir": log_dir,
+                                   **({"candidate": asdict(candidate)} if candidate else {})})
 
 
 def settle(repo: str, command: str, seconds: int, log_dir: str, candidate: Candidate) -> None:
@@ -292,22 +297,22 @@ def settle(repo: str, command: str, seconds: int, log_dir: str, candidate: Candi
     _append(repo, command, {"retained": True, "seconds": seconds, "log_dir": log_dir, "candidate": asdict(candidate)})
 
 
-def _append(repo: str, command: str, fields: dict[str, Any]) -> None:
-    """One row, in one write; a failure is dropped."""
+def _append(repo: str, command: str, fields: dict[str, Any]) -> bool:
+    """Keep each row to one write so concurrent attempts cannot interleave fragments."""
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    line = json.dumps({"at": at, "command": _digest(command), **fields})
+    line = (json.dumps({"at": at, "command": _digest(command), **fields}) + "\n").encode("utf-8")
     path = _path(repo)
     if path is None:
-        return
+        return False
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
-            os.write(descriptor, (line + "\n").encode("utf-8"))
+            return os.write(descriptor, line) == len(line)
         finally:
             os.close(descriptor)
     except OSError:
-        pass
+        return False
 
 
 def overrun_advice(earlier: list[Row], bound: int, config_file: str) -> list[str]:

@@ -78,7 +78,7 @@
 #   - base-helper-fixtures scripts/test-run-against-base.sh     } run under --guards all or by
 #   - py-wrapper           scripts/test-py.sh                   } name, and CI runs them always
 #   - bash32-wrapper       scripts/test-run-bash32.sh, on scripts/run-bash32.sh and its suite
-#   - python-shards        scripts/test-python-shards.py, on the runner, timings report, cuts, workflow and lib/ paths
+#   - python-shards        scripts/test-python-shards.py, on runner, timings, cuts, workflow, merge config and lib/
 #   - suite-foot           scripts/test-suite-foot.sh, no file trigger as the four above: each flat
 #                          suite's early exit 0 must fail, every suite be classified (ludics#925)
 # scripts/test-preflight.sh pins the table to the job: every guard is a step of it, and every
@@ -196,7 +196,7 @@ GUARDS=(
   'base-helper-fixtures:scripts/test-run-against-base.sh:'
   'py-wrapper:scripts/test-py.sh:'
   'bash32-wrapper:scripts/test-run-bash32.sh:scripts/run-bash32.sh scripts/test-run-bash32.sh'
-  'python-shards:scripts/test-python-shards.py:scripts/test-python-shards.py scripts/run-python-tests.py scripts/python-timings.py scripts/python-test-cuts.txt .github/workflows/skill-scripts.yml lib/*'
+  'python-shards:scripts/test-python-shards.py:scripts/test-python-shards.py scripts/run-python-tests.py scripts/python-timings.py scripts/python-test-cuts.txt .github/workflows/skill-scripts.yml .github/ship-pr-merge-build lib/*'
   'suite-foot:scripts/test-suite-foot.sh:'
 )
 
