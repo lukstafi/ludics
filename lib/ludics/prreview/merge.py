@@ -648,8 +648,9 @@ class Recovery:
     def after_rerun(self, now: int) -> Step:
         """RED after its rerun: Wait until every rerun run reads completed at a later attempt, Stop
         once one still reads the attempt that was rerun ``TRANSITION`` seconds on, else Idle."""
+        # Keep the record even when the rerun no longer counts. The one retry is spent.
         for rid, red in self.reds.items():
-            if red.second is not None:
+            if red.second is not None or self.gate.run_superseded(rid):
                 continue
             state = self.read_run(rid)
             if state is None:
@@ -672,7 +673,8 @@ class Recovery:
     def rerun_why(self) -> str:
         """The heartbeat's note while the reruns have not finished: no check of the red may read
         running yet, so the runs rerun are what the wait names."""
-        runs = ", ".join(f"run {rid} ({shlex.quote(red.name)})" for rid, red in self.reds.items() if red.second is None)
+        runs = ", ".join(f"run {rid} ({shlex.quote(red.name)})" for rid, red in self.reds.items()
+                         if red.second is None and not self.gate.run_superseded(rid))
         return f"--rerun-failed-once reran the failed jobs of {runs}; waiting for the rerun to finish"
 
     def rerun_lines(self) -> list[str]:
@@ -690,6 +692,8 @@ class Recovery:
             first = f"run {rid} ({shlex.quote(red.name)}) concluded {red.conclusion} at attempt {red.attempt}"
             if red.second is not None:
                 lines.append(f"--rerun-failed-once: {first}, and {red.second[1]} at attempt {red.second[0]}, its one rerun.")
+            elif self.gate.run_superseded(rid):
+                lines.append(f"--rerun-failed-once: {first}, rerun once and superseded.")
             else:
                 lines.append(f"--rerun-failed-once: {first}, rerun once; {self.why or 'its rerun has no verdict yet'}.")
         return lines

@@ -1118,7 +1118,7 @@ class GateLoop(unittest.TestCase):
                 gh.on("actions/runs/100/jobs", out="")
                 gate = make_gate(gh, FakeClock())
                 self.assertEqual((gate.check("7", 0), gate.verdict), (4, "unjudged"))
-                self.assertNotIn("superseded", gate.check_lines)
+                self.assertNotIn("superseded  workflow run 100", gate.check_lines)
 
     def test_a_quiet_wait_ends_on_a_conflict_and_only_on_one_that_was_read(self) -> None:
         # ludics#1110: the head's run has no job, wait or no. Past the grace (300s) each quiet round
@@ -1552,6 +1552,19 @@ class Selection(unittest.TestCase):
         gate = make_gate(gh, FakeClock(), SHIP_PR_CHECKS_HEARTBEAT="0")
         self.assertEqual(gate.check("7", 120), 4)
         self.assertIn("(1 check(s) running: build (macos-latest))", self.out.getvalue())
+
+    def test_an_unmatched_selection_does_not_wait_on_a_superseded_run(self) -> None:
+        gh = FakeGh()
+        self.head(gh)
+        gh.on("check-runs", out="lint\tsuccess\tu\t2")
+        gh.on("actions/runs?head_sha=h1", out=(
+            "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tqueued\tpending\t1\t1\t7\n"
+            "2026-01-01T00:01:00Z\t200\t1\tpull_request\tci\tcompleted\tsuccess\t2\t1\t7"
+        ))
+        gh.on("actions/runs/100/jobs", out="")
+        clock = FakeClock()
+        gate = make_gate(gh, clock, select="^torch")
+        self.assertEqual((gate.check("7", 600), gate.verdict, clock.sleeps), (2, "unknown", []))
 
     def test_matching_nothing_holds_while_a_run_is_in_flight_and_refuses_after(self) -> None:
         for status, concl, want, verdict in (("in_progress", "pending", 4, "unjudged"),

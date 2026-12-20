@@ -844,9 +844,16 @@ class Gate:
             created, rid, wid, event, name, status, concl, suite, attempt, prs = tab_fields(line, 10)
             if rid:
                 runs.append(HeadRun(rid, wid, event, name, status, concl, created, attempt, prs, suite or "-"))
-        self._superseded_runs = self._replacements(runs, pr) if not self.select else {}
+        # A selection that matched nothing asks whether a check can still appear. A
+        # superseded run cannot keep that wait alive either.
+        if not self.select or not self.check_total:
+            self._superseded_runs = self._replacements(runs, pr)
         self._round_runs = [run for run in runs if run not in self._superseded_runs]
         return self._round_runs
+
+    def run_superseded(self, rid: str) -> bool:
+        """Only a positive replacement retires a recovery wait. A missing run is no proof."""
+        return any(run.rid == rid for run in self._superseded_runs)
 
     def find_orphans(self, sha: str, pr: str) -> list[Orphan]:
         """The jobs of the head's runs that never got a runner (runners.py), read on a round with
