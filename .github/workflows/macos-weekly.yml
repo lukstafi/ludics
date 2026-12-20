@@ -45,8 +45,9 @@ name: macos suites
 # in ludics#1414 after shard 2 crossed the 20-minute cap).
 # Each step runs after an earlier one fails (`if: !cancelled()`) and names its suite in an
 # `::error` annotation when it fails. For ludics#1649 use main runs 49711015914, 50581861920
-# and 50674182479. With three samples the nearest-rank p90 is the maximum. Give each raised
-# cap a minute beyond ceil(1.5 x seconds / 60) for runner variation in this small sample.
+# and 50674182479 plus trial 50680522234. With up to four samples the nearest-rank p90 is
+# the maximum. Give each raised cap a minute beyond ceil(1.5 x seconds / 60) for runner
+# variation in this small sample.
 
 on:
   schedule:
@@ -67,7 +68,8 @@ jobs:
     name: bash 3.2 suites, ship-pr part 1 of 3 (macos)
     runs-on: macos-latest
     # The base and build gates' suites and the nudge took up to 803s including setup (THE SHAPE).
-    timeout-minutes: 22
+    # Move the API contract fixtures here from part 2, adding at most 330s in those runs.
+    timeout-minutes: 30
     steps:
       # A shallow checkout, as the ubuntu ship-pr jobs take: these suites build their own scratch
       # repositories. The full history and tmux belong to the fleet launcher, below. The image
@@ -109,12 +111,16 @@ jobs:
       - name: pr-review fixtures, absent vs not yet
         if: ${{ !cancelled() }}
         run: ship-pr/scripts/test-pr-review-checks-absent.sh || { echo '::error title=macOS suite failed::test-pr-review-checks-absent.sh'; exit 1; }
+      - name: pr-review fixtures, the live-API contract's own logic
+        if: ${{ !cancelled() }}
+        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=macOS suite failed::test-pr-review-api-contract.sh'; exit 1; }
 
   ship-pr-2:
     name: bash 3.2 suites, ship-pr part 2 of 3 (macos)
     runs-on: macos-latest
-    # Merge, reply, review rounds and the API contract took up to 1108s including setup (THE SHAPE).
-    timeout-minutes: 29
+    # Trial 50680522234 took 1226s, over the 1200s target. Subtracting the API contract step
+    # leaves at most 896s including setup for merge, reply and review rounds (THE SHAPE).
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
@@ -134,9 +140,6 @@ jobs:
       - name: pr-review fixtures, review rounds
         if: ${{ !cancelled() }}
         run: ship-pr/scripts/test-pr-review-rounds.sh || { echo '::error title=macOS suite failed::test-pr-review-rounds.sh'; exit 1; }
-      - name: pr-review fixtures, the live-API contract's own logic
-        if: ${{ !cancelled() }}
-        run: ship-pr/scripts/test-pr-review-api-contract.sh || { echo '::error title=macOS suite failed::test-pr-review-api-contract.sh'; exit 1; }
 
   ship-pr-3:
     name: bash 3.2 suites, ship-pr part 3 of 3 (macos)
@@ -327,15 +330,15 @@ jobs:
     # Run 50674182479 lost shard 3 at 1223s during the fifth of six execution leg sections.
     # Give the last three to shard 4 and move codex workers from shard 2 to shard 1. Over THE
     # SHAPE's runs, summing each section's slowest completed time (including those before the
-    # cancellation) gives 966/864/968/1009/973/735s. The last two leg sections have two samples
-    # and last-pushed has one. Allow 50s per row for setup and teardown (up to 48s beyond the
-    # section totals in successful jobs). The longest needs ceil(1.5 x 1059 / 60) = 27 minutes.
+    # cancellation) gives 966/874/968/1019/1058/777s. The last two leg sections have three samples
+    # and last-pushed has two. Allow 50s per row for setup and teardown (up to 48s beyond the
+    # section totals in successful jobs). The longest needs ceil(1.5 x 1108 / 60) = 28 minutes.
     # Keep the 600s section watchdog and disable fail-fast so every row gets a verdict.
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4, 5]
-    timeout-minutes: 28
+    timeout-minutes: 29
     env:
       FLEET_WORKER_TEST_CUTS: failure verdicts|gemini workers|execution revisions resolve|execution leg (under bg-run, over ssh, stops, holds)|wave kit
     steps:
