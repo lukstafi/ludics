@@ -552,14 +552,13 @@ running the leg again or calling it never started. What the caller decides and r
   auto-promoted golden). A worktree the leg creates has none of the checkout's ignored setup (a
   virtualenv, a build directory, a local config), so its command reaches the box's shared copy
   as the project's notes say, never a path inside the checkout.
-- **The runner.** The command after `--` runs in the worktree, its words passed through
-  untouched and stdin closed, and whatever it leaves running in the background is ended with it.
-  `--deadline` bounds each run on its own, the main one and a control's.
-  Its status is the leg's, unchanged, and the last line on stdout is `execution-leg: exit:
-  <status>`. Without that line nothing ran to an end. `EXECUTION LEG UNREACHABLE <box>` (4) is a
-  box that never answered or a connection that dropped, the runner perhaps started: look on the
-  box before running it again. Retry under a new id only after `EXECUTION_CONCLUDED <id>
-  not-launched`; otherwise reconcile the request.
+- **The runner.** The worktree command after `--` keeps its argv, gets closed stdin and leaves
+  no background group behind. `--deadline` bounds main and control separately. The leg returns
+  the runner's status unless judging a control or reporting `DISK FULL` (exit 1). Every five
+  seconds and at runner exit, zero available blocks on checkout, worktree or scratch ends the
+  run without hooks. Final stdout line `execution-leg: exit: <status>` confirms completion.
+  For `EXECUTION LEG UNREACHABLE <box>` (4), check the box before retrying. Use a new id only
+  after `EXECUTION_CONCLUDED <id> not-launched`. Otherwise reconcile the request.
 - **The backend pin.** A repository whose runner selects a GPU backend states how a command pins
   one, in `.github/fleet-leg`: OCANNL's are `pin-flag --expect-backend` and `pin-env
   OCANNL_BACKEND`. A leg that may hold the GPU (one that does not declare `--cpu`, a
