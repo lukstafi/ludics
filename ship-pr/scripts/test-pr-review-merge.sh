@@ -138,7 +138,6 @@ RUN_JOBS_AFTER_MERGE=""
 RUNNER_WRITE_GATEWAY=""                # nonempty = a run cancel or rerun of that run id gets a 502
 RUN_JOBS_LATER=""                      # nonempty = what the gate's jobs read answers from its 2nd read on
 STATE_FAIL=""                          # nonempty = the merged-state read after the call does not answer
-MERGED_PROBE_FAIL=""                   # nonempty = a refused resend's `.merged` probe gets a 503
 DISABLE_AUTO_FAIL=""                   # nonempty = `pr merge --disable-auto` is refused
 MERGE_QUEUE_FAIL=""                    # nonempty = the merge-queue read gets a 503
 # A build job that never got a runner (ludics-lite#560/#728; prreview/runners.py). RUNNER_CASE names
@@ -355,30 +354,25 @@ gh() {
       fi
       printf '%s\t%s\n' "$reads" "$PR_BASE"
       ;;
-    *'--jq .merged')
-      printf 'CALL merged-after-refusal\n' >>"$CALLS_FILE"
-      if [ -n "$MERGED_PROBE_FAIL" ]; then
-        printf 'gh: 503 No server is currently available to service your request\n' >&2
-        return 1
-      elif [ -f "$TEST_ROOT/merge-failed-once" ] &&
-           { [ -n "$ALREADY_MERGED" ] || [ "$BUILD_MOVE_ON_CALL" = gateway-merged ]; }; then
-        printf '%s\n' true
-      else
-        printf '%s\n' false
-      fi
-      ;;
     # The merged-state read after the call: the state, a tab, the head the PR stands at (ludics#823:
     # a merged PR's head is the head it was merged at), then the merge commit and whether auto-merge
     # is armed. The real filter reads a REST object, so a field it drops is missed here. Above the
     # head reads, whose `.head.sha` its projection carries too.
-    *merged=*)
+    *'--jq .merged'|*merged=*)
+      fixture_call_count merge-state >/dev/null || return 1
       if [ -n "$STATE_FAIL" ]; then
         printf 'gh: 503 No server is currently available to service your request\n' >&2
         return 1
       fi
-      reads=${MERGE_STATE#merged=}
+      # A failed first send leaves the PR open until a retry succeeds or another caller lands it.
+      local state=$MERGE_STATE
+      if [ -f "$TEST_ROOT/merge-failed-once" ] && [ "$(merge_calls)" = 1 ] &&
+         [ -z "$ALREADY_MERGED" ] && [ "$BUILD_MOVE_ON_CALL" != gateway-merged ]; then
+        state="merged=false state=open"
+      fi
+      reads=${state#merged=}
       gh_fixture_parse "$@"
-      gh_fixture_answer "$(jq -cn --argjson merged "${reads%% *}" --arg state "${MERGE_STATE##*state=}" \
+      gh_fixture_answer "$(jq -cn --argjson merged "${reads%% *}" --arg state "${state##*state=}" \
         --arg head "${MERGED_HEAD:-$CURRENT_HEAD}" --arg armed "$AUTO_MERGE_ARMED" \
         '{merged: $merged, state: $state, head: {sha: (if $head == "-" then null else $head end)},
           merge_commit_sha: "merge-commit-sha", auto_merge: (if $armed == "" then null else {merge_method: "merge"} end)}')"
@@ -931,7 +925,6 @@ reset() {
   RUNNER_WRITE_GATEWAY=""
   RUN_JOBS_LATER=""
   STATE_FAIL=""
-  MERGED_PROBE_FAIL=""
   DISABLE_AUTO_FAIL=""
   MERGE_QUEUE_FAIL=""
   RUNNER_CASE=""
@@ -2646,6 +2639,19 @@ test_a_thread_opened_between_merge_attempts_refuses_the_retry() {
   assert_eq "$(grep -c -x 'CALL reviewThreads' "$CALLS_FILE")" 2 "one read per attempt"
 }
 
+test_a_refused_close_out_retry_disarms_auto_merge() {
+  reset
+  MERGE_NOT_MERGEABLE=1
+  THREADS_JSON_LATER="[$(review_thread 4095865442 false)]"
+  AUTO_MERGE_ARMED=1
+  run_merge --require-green
+  assert_eq "$MERGE_RC" 1 "the thread gate still refuses the retry ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDERR" "1 review thread(s) still UNRESOLVED — 4095865442" "naming the gate"
+  assert_contains "$MERGE_STDERR" "auto-merge DISABLED again" "reporting the armed close-out"
+  assert_contains "$MERGE_CALLS" "CALL pr merge 7 --repo $REPO --disable-auto" "takes auto-merge back"
+  assert_eq "$(merge_calls)" 2 "one merge attempt and the disable"
+}
+
 assert_a_refused_retry_confirms_a_concurrent_merge() {
   local route=$1 landed_head=$2
   reset
@@ -2667,7 +2673,7 @@ assert_a_refused_retry_confirms_a_concurrent_merge() {
     assert_contains "$MERGE_STDERR" "do NOT re-merge" "gives the landing instruction"
   fi
   assert_contains "$MERGE_STDOUT" "$REPO#7 merged=true state=MERGED" "confirm read the landing"
-  assert_eq "$(grep -c -x 'CALL merged-after-refusal' "$CALLS_FILE")" 1 "the refusal went to REST"
+  assert_eq "$(fixture_call_total merge-state)" 1 "the probe itself confirms the landing"
 }
 
 test_a_refused_base_modified_retry_confirms_the_judged_head() {
@@ -2726,7 +2732,7 @@ test_a_refused_absent_retry_limit_confirms_a_concurrent_landing() {
     fi
     run_merge
     assert_eq "$(grep -c -x 'CALL base-sha' "$CALLS_FILE")" 3 "the outer loop hit the ABSENT retry limit"
-    assert_eq "$(grep -c -x 'CALL merged-after-refusal' "$CALLS_FILE")" 1 "the limit refusal probed REST"
+    assert_eq "$(fixture_call_total merge-state)" 1 "the limit refusal probed REST"
     assert_eq "$(merge_calls)" 1 "only the first merge write was sent"
     if [ "$landed_head" = head-sha ]; then
       assert_eq "$MERGE_RC" 0 "the judged head landed concurrently ($MERGE_OUTPUT)"
@@ -2758,7 +2764,7 @@ test_a_thread_opened_during_gateway_backoff_refuses_the_resend() {
   assert_eq "$(merge_calls)" 1 "only the first call reached the gateway"
 }
 
-# The same refused resend when the `.merged` probe meets the outage behind the resend: a write's
+# The same refused resend when the state probe meets the outage behind the resend: a write's
 # gateway text can follow a landing (a forwarded --delete-branch's cleanup), so whether the PR
 # merged is unknown, exit 3, never 1's "not merged" and never the gate's bare "Re-run merge".
 test_a_refused_gateway_resend_with_an_unanswered_probe_is_unknown() {
@@ -2766,13 +2772,13 @@ test_a_refused_gateway_resend_with_an_unanswered_probe_is_unknown() {
   retune API_ATTEMPTS=3
   MERGE_GATEWAY_ONCE=1
   THREADS_JSON_LATER="[$(review_thread 4095865442 false)]"
-  MERGED_PROBE_FAIL=1
+  STATE_FAIL=1
   run_merge
   assert_eq "$MERGE_RC" 3 "an unanswered probe leaves the landing unknown ($MERGE_OUTPUT)"
   assert_contains "$MERGE_STDERR" "UNKNOWN whether $REPO#7 merged" "says the landing is unknown"
   assert_contains "$MERGE_STDERR" "1 review thread(s) still UNRESOLVED — 4095865442" "quotes the gate's refusal"
   assert_contains "$MERGE_STDERR" "Read the PR's state before re-running merge." "and to read the PR first"
-  assert_eq "$(grep -c -x 'CALL merged-after-refusal' "$CALLS_FILE")" 3 "the probe was retried"
+  assert_eq "$(fixture_call_total merge-state)" 3 "the probe was retried"
   assert_eq "$(merge_calls)" 1 "the write was not resent"
 }
 
@@ -5123,7 +5129,7 @@ test_a_failed_build_refresh_after_write_confirms_a_concurrent_landing() {
     assert_eq "$(cat "$BUILD_PROBE_LOG")" \
       "$(printf 'full %s %s\n' "$BUILD_TIP" "$BUILD_HEAD" "$BUILD_LATER" "$BUILD_HEAD" "$BUILD_LATER" "$BUILD_HEAD")" \
       "the refresh build ran and failed on $BUILD_LATER ($mode)"
-    assert_eq "$(grep -c -x 'CALL merged-after-refusal' "$CALLS_FILE")" 1 "the failed refresh probed REST ($mode)"
+    assert_eq "$(fixture_call_total merge-state)" 1 "the failed refresh probed REST ($mode)"
     assert_eq "$(merge_calls)" 1 "only the first merge write was sent ($mode)"
     if [ "$mode" = judged ]; then
       assert_eq "$MERGE_RC" 0 "the judged head landed concurrently ($MERGE_OUTPUT)"
@@ -5825,6 +5831,7 @@ tests=(
   test_an_open_review_thread_refuses_the_merge
   test_an_unread_thread_connection_refuses_as_transport
   test_a_thread_opened_between_merge_attempts_refuses_the_retry
+  test_a_refused_close_out_retry_disarms_auto_merge
   test_a_refused_base_modified_retry_confirms_the_judged_head
   test_a_refused_base_modified_retry_reports_an_unjudged_landing
   test_a_refused_not_mergeable_retry_confirms_the_judged_head

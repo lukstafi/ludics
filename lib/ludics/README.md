@@ -1109,6 +1109,11 @@ the JSONL receipt (head, base tree, merge bases, merged tree), and a merge re-ar
 candidate takes that pass instead of a slot. `buildhistory.py`'s header states the key. On launch
 base `90c84256`, the re-armed fixture runs the command twice, and a 504 on a PR that merged exits 3.
 
+Agent notes (wave-20261220-ludics, t1830, #1830). After a gate blocks a retry or resend,
+`check_landing_after_refusal` passes the REST answer straight to `confirm` for a landing.
+An open PR keeps the gate's refusal and exit even when `--require-green` has to disable
+auto-merge. The merge fixture counts both REST projections so a second read fails the test.
+
 Agent notes (wave-20261215-ludics, t1726; refs #1726). The run object does not say which merge commit
 a `pull_request` run tested: its `head_sha` is the PR's head, and a re-run replays the old merge. The
 job's checkout log does, so `mergeref.py` reads it there (its header is the boundary), and

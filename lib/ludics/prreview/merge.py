@@ -33,15 +33,17 @@ review round:
 
 POST-WRITE LANDING CONFIRMATION -- the recovery boundary (#1289, #1340). Once a first ``gh pr merge``
 write has been sent (an outer retry or a gateway-backoff resend), any pre-write exit with status in
-(1, 3, 4, 5) probes REST's ``.merged`` field before refusing:
+(1, 3, 4, 5) reads the PR's state over REST before refusing:
   - any refusal during ``pre_merge_reads`` (including a stale build before a gateway resend);
   - the ABSENT retry limit (``attempt >= 3`` after a moved base re-gates);
   - a build refresh failure or refresh-limit refusal (``refresh_build``, ``refuse_stale_build``);
   - a dispatch-time lease refusal (``lease.require_current`` before announcing or in
     ``before_dispatch`` after the polling budget gate, on either an outer retry or a resend).
-On ``merged: true``, control goes to ``confirm`` without another merge write, judging the original
+On ``merged: true``, ``confirm`` uses that same read (#1830), judging the original
 gated head frozen after ``judge()`` (even if an ABSENT re-gate read a successor). On
-``merged: false``, the original refusal stands unchanged. An unanswered or non-boolean probe leaves
+``merged: false``, the original refusal and exit stand. Report armed auto-merge on an open PR and
+under ``--require-green`` try to disable it, reporting the outcome. This is a single snapshot,
+with no wait for a later landing or arming. An unanswered or non-boolean probe leaves
 the landing unknown (exit 3), quoting the refusal: another caller could have merged, or a forwarded
 ``--delete-branch`` could have failed its cleanup with a gateway's text after landing.
 
@@ -132,6 +134,7 @@ from ludics.prreview.core import (
     GhOutputWithheld,
     GhFailed,
     GhOk,
+    GhResult,
     GhSession,
     GhUnanswered,
     api_rejection,
@@ -1487,16 +1490,20 @@ class Merge:
         if refusal.rc not in (1, 3, 4, 5):
             return
         # A gate can stop the retry or resend before the live refs report a concurrent merge.
-        merged = self.session.retry(
-            "read", ["api", f"repos/{self.repo}/pulls/{self.num}", "--jq", ".merged"],
-        )
-        if isinstance(merged, GhOk):
-            if merged.stdout == "true":
-                raise _AlreadyMerged from None
-            if merged.stdout == "false":
+        state = self._read_state()
+        if isinstance(state, GhOk):
+            line, _, _, armed = self._state_fields(state.stdout)
+            if line.startswith("merged=true "):
+                raise _AlreadyMerged(state) from None
+            if line.startswith("merged=false "):
+                if line == "merged=false state=closed" or armed != "true":
+                    return
+                if self.opts.require_green:
+                    self.disarm(line, refusal=refusal)
+                warn(f"{self.repo}#{self.num} auto-merge ARMED: gh pr merge --disable-auto takes it back")
                 return
         action = "the resend of a merge request the gateway refused" if resend else "the retry of a refused merge request"
-        answer = f"it answered {merged.stdout!r}" if isinstance(merged, GhOk) else self.session.err_line()
+        answer = f"it answered {state.stdout!r}" if isinstance(state, GhOk) else self.session.err_line()
         fail(
             3,
             f"UNKNOWN whether {self.repo}#{self.num} merged: a gate stopped {action},",
@@ -1666,7 +1673,7 @@ class Merge:
         closed PR, disarm a close-out's auto-merge, else its state line, head and whether it is armed."""
         repo, pr = self.repo, self.num
         confirm = f"(api repos/{repo}/pulls/{pr} --jq .merged)"
-        answer = self.session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", self._STATE_JQ])
+        answer = self._read_state()
         if not isinstance(answer, GhOk):
             fail(
                 3,
@@ -1717,6 +1724,9 @@ class Merge:
         '\\t\\(.auto_merge != null)"'
     )
 
+    def _read_state(self) -> GhResult:
+        return self.session.retry("read", ["api", f"repos/{self.repo}/pulls/{self.num}", "--jq", self._STATE_JQ])
+
     @staticmethod
     def _state_fields(answer: str) -> tuple[str, str, str, str]:
         """``_STATE_JQ``'s state line, head, merge commit and armed flag; "" for each one missing."""
@@ -1739,7 +1749,7 @@ class Merge:
         exit 3, never ``merged``. ``seen``: the read that already found the landing, judged as it
         stands, since another could fail."""
         repo, pr = self.repo, self.num
-        state = seen or self.session.retry("read", ["api", f"repos/{repo}/pulls/{pr}", "--jq", self._STATE_JQ])
+        state = seen or self._read_state()
         if not isinstance(state, GhOk):
             fail(
                 3,
@@ -1789,24 +1799,31 @@ class Merge:
             f"{self.multi.deferred_note()} {self.series.deferred_note()}",
         )
 
-    def disarm(self, line: str) -> NoReturn:
-        """A close-out merge the base deferred (the state ``line``): take its auto-merge back, and refuse."""
+    def disarm(self, line: str, *, refusal: cli.Exit | None = None) -> NoReturn:
+        """Take back a close-out's auto-merge. A gate that already refused owns the exit."""
         repo, pr = self.repo, self.num
         disable = self.session.retry("write", ["pr", "merge", pr, "--repo", repo, "--disable-auto"])
         if isinstance(disable, GhOk):
+            disabled = f"NOT merged, and auto-merge DISABLED again: {repo}#{pr} ({line})"
+            if refusal is not None:
+                warn(disabled)
+                raise refusal
             fail(
                 1,
-                f"NOT merged, and auto-merge DISABLED again: {repo}#{pr} ({line}) — the base defers",
+                f"{disabled} — the base defers",
                 "merges to its required checks or a merge queue, and a close-out merge is never",
                 "deferred. Merge it when the base allows a direct merge, or hand it to the maintainer",
                 "with the record on the PR.",
             )
-        fail(
-            3,
-            f"NOT merged, and auto-merge could NOT be disabled ({self.session.err_line()}): {repo}#{pr}",
-            f"({line}) is armed to land a LATER head ungated. Disable it by hand (gh pr merge",
-            "--disable-auto) before anything else.",
+        danger = (
+            f"NOT merged, and auto-merge could NOT be disabled ({self.session.err_line()}): {repo}#{pr} "
+            f"({line}) is armed to land a LATER head ungated. Disable it by hand (gh pr merge "
+            "--disable-auto) before anything else."
         )
+        if refusal is not None:
+            warn(danger)
+            raise refusal
+        fail(3, danger)
 
     def check_checkout(self) -> None:
         """``-C <dir>`` read before anything else (ludics-lite#730): a directory inside a git checkout
