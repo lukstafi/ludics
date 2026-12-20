@@ -1,4 +1,4 @@
-"""``pr-review.sh rerun <pr> [<run-id>... [--all]]``, ``rerun <pr> cancel <run-id>...``: the PR
+"""``pr-review.sh rerun <pr> [<run-id>... [--all]]``, ``rerun <pr> cancel <run-id>... [--force]``: the PR
 head's workflow runs, and the re-run of the failed jobs of the ones named (with ``--all``, of every
 job), or their cancel, inside the polling budget (ludics#1111, #1484). ``rerun tip <owner/name>
 <branch> [<run-id>... [--all]]``: the same listing and re-run for a branch tip's runs (#1489,
@@ -77,10 +77,13 @@ and ``stale`` and ``action_required`` are answered by an approval, not a re-run.
 (a)-(c): it widens which jobs of an allowed run re-run, never which runs. A run id is cancelled
 only under (a) and when its status is one of ``IN_FLIGHT`` (``queued``, ``in_progress``,
 ``waiting``, ``requested``, ``pending``): a finished run has nothing to cancel, and a status this
-cannot read refuses. Every id is checked before any write, so
-one refused id sends nothing. Not read: which jobs failed, whether a job is advisory, and the
-run's attempt as a limit (it is printed; ``merge --wait --rerun-failed-once`` is the path that
-re-runs once and stops).
+cannot read refuses. Before any write, every named run must pass and a cancel must also read
+each run's latest jobs whole and nonempty. Any job outside runners.IDLE_STATUSES blocks the
+batch unless ``cancel`` has ``--force`` (#1634). Before a gateway retry, the jobs check repeats
+for all remaining runs. A refusal then leaves earlier successful cancellations in place.
+These are snapshots: a job can start between its read and the cancel. Not read: which jobs
+failed, whether a job is advisory, and the run's attempt as a limit (it is printed;
+``merge --wait --rerun-failed-once`` is the path that re-runs once and stops).
 
 THE TIP FORM (#1489), for a run that is no PR's: what ``base`` names when a branch's tip is left
 with only a cancelled run (two pushes raced into its concurrency group). The head is the branch's
@@ -146,9 +149,9 @@ ambiguous failure (a 500, a 504), whose exit 3 says it may have landed.
 
 Stdout: the lines above, then the trailer ``rerun: head=<sha> sent=<n>``, ``<n>`` being how many
 re-runs (or cancels) were sent (0 for a listing). Exit: 0 listed, or every named run re-run or
-cancelled; 1 a named run is not one this re-runs or cancels (the boundary), with nothing sent, or
-GitHub rejected a write; 2 usage; 3 a
-read did not answer, the hold stands, or a write failed without saying whether it landed.
+cancelled; 1 a refusal before any write, or GitHub rejected a write; 2 usage; 3 a read did
+not answer, the hold stands, or a write's outcome needs checking. That includes a cancel
+whose gateway retry the fresh jobs check stopped, even on the first run.
 """
 
 import contextlib
@@ -159,6 +162,7 @@ import shlex
 import tempfile
 from dataclasses import dataclass
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Literal, NoReturn, assert_never, cast
 
 from ludics import cli
@@ -170,10 +174,11 @@ from ludics.prreview.core import (
     GhFailed, GhOk, GhRefusedOwn, GhResult, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg, warn,
 )
 from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
-from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, rerun_args
+from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, read_jobs_complete, rerun_args, running_besides
 from ludics.prreview.shtext import encode_ref, herestring_lines, placeholder, tab_fields
 
-USAGE = "usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>...; rerun tip <owner/name> <branch> [<run-id>... [--all]]"
+USAGE = ("usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>... [--force];"
+         " rerun tip <owner/name> <branch> [<run-id>... [--all]]")
 ESCAPES_FLAG = "--allow-escape-sequences"
 
 INHERITED_RED = (
@@ -249,9 +254,28 @@ def parse_runs(raw: str) -> list[Run]:
     return runs
 
 
-def _unread(session: GhSession, what: str) -> NoReturn:
+def _unread(session: GhSession, what: str, outcome: str = "nothing was re-run") -> NoReturn:
     held = " The polling budget made no call: wait for its hold, do not repeat this sooner." if session.quota_stopped() else ""
-    fail(3, f"rerun: could not read {what} ({session.err_line() or 'it did not answer'}); nothing was re-run.{held}")
+    fail(3, f"rerun: could not read {what} ({session.err_line() or 'it did not answer'}); {outcome}.{held}")
+
+
+def _check_cancel_jobs(session: GhSession, repo: str, ids: Sequence[str], force: bool,
+                       sent: int = 0, pending: str = "") -> None:
+    """A manual cancel names no queued job to exclude. Even that job may have started by now."""
+    blocked: list[str] = []
+    for rid in ids[sent:]:
+        jobs = read_jobs_complete(session, repo, rid)
+        if not jobs:
+            _unread(session, f"a complete nonempty jobs list for run {rid}", pending or "nothing was cancelled")
+        running = running_besides(jobs, "")
+        if running and not force:
+            names = ", ".join(f"{shlex.quote(job.name)} (job {job.jid})" for job in running)
+            blocked.append(f"run {rid} has jobs that may be running: {names}")
+    if blocked:
+        if pending:
+            fail(3, f"rerun: REFUSING to retry: {'; '.join(blocked)}. {pending}.")
+        fail(1, f"rerun: REFUSING, nothing was cancelled: {'; '.join(blocked)}.",
+             "Use cancel with --force to discard running work.")
 
 
 def run(session: GhSession, args: list[str]) -> int:
@@ -268,11 +292,17 @@ def run(session: GhSession, args: list[str]) -> int:
     else:
         ids = args[1:]
     action: Action = "failed"
+    force = False
     if ids and ids[0] == "cancel":
         if tip:
             die("rerun: tip re-runs a branch tip's finished runs and never cancels one: a run in flight"
                 f" there is the branch's answer to come; {USAGE}")
         action, ids = "cancel", ids[1:]
+        if "--force" in ids:
+            if ids.count("--force") > 1:
+                die(f"rerun: --force is named twice; {USAGE}")
+            force = True
+            ids.remove("--force")
         if not ids:
             die(f"rerun: cancel names at least one run id; {USAGE}")
     elif "--all" in ids:
@@ -343,14 +373,22 @@ def run(session: GhSession, args: list[str]) -> int:
             f"rerun: REFUSING, nothing was {done}: {'; '.join(refused)}.",
             f"`{lister}` lists the {'tip' if tip else 'head'}'s runs.",
         )
+    if action == "cancel":
+        _check_cancel_jobs(session, repo, ids, force)
     sent = 0
     noun = "cancel(s)" if action == "cancel" else "re-run(s)"
     for rid in ids:
         found = by_id[rid]
         argv = cancel_args(rid, repo) if action == "cancel" else rerun_args(rid, repo, failed=action == "failed")
         command = gh_text(argv)
-        result = session.retry("write", argv)
         after = f" {sent} {noun} were sent before it." if sent else ""
+        recheck = None
+        if action == "cancel":
+            # As on exhausted retries, distinguish a write already attempted from a preflight refusal.
+            pending = (f"`{command}` failed at the gateway and may have landed.{after}"
+                       f" Read `{lister}` (its status) before repeating it")
+            recheck = partial(_check_cancel_jobs, session, repo, ids, force, sent, pending)
+        result = session.retry("write", argv, before_retry=recheck)
         match result:
             case GhOk():
                 sent += 1
