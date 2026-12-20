@@ -452,6 +452,15 @@ unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
 unset GH_TOKEN GITHUB_TOKEN
 SUITE_PATH="$PATH"   # as the suite found it, for the section watchdog's copy of the suite
 export PATH="$TMP/bin:$PATH"
+# The local tmux reference starts from the account shell's non-interactive startup file.
+# Give either fleet shell the fixture tools, including in the install test's second HOME.
+tmux_startup() {
+  mkdir -p "$1/.config/fleet"
+  printf 'export PATH=%q\n' "$PATH" > "$1/.config/fleet/env.sh"
+  printf '%s\n' '. "$HOME/.config/fleet/env.sh"' > "$1/.bashrc"
+  cp "$1/.bashrc" "$1/.zshenv"
+}
+tmux_startup "$HOME"
 # `execution slot` runs its command under `execution hold`, which wraps it in systemd-inhibit when
 # one resolves (ludics-lite#317). The CI runner is Ubuntu, whose real systemd-inhibit would make
 # every slot case below a probe of that runner's polkit, so the suite pins it to a name that
@@ -945,6 +954,9 @@ exec "$REAL_MKDIR" "\$@"
 EOF
 chmod +x "$TMP/bin-skew/ps" "$TMP/bin-racy/mkdir"
 REAL_TMUX=$(command -v tmux)
+# A server started directly for a credential fixture must match our scratch HOME even
+# when the runner itself has an opam switch or GPU paths.
+fresh=(env -u ROCM_PATH -u HIP_PATH -u OPAM_SWITCH_PREFIX)
 cat > "$TMP/bin/tmux" <<EOF
 #!/usr/bin/env bash
 # A worker's session only (iw-*): the GitHub probe's own session (ludics-lite#374) goes through.
@@ -1171,6 +1183,7 @@ readme_block() { # <text>: the first fenced code block of README.md containing t
 }
 real_home="$TMP/real-home"; real_origin="$TMP/real-origin.git"
 mkdir -p "$real_home"
+tmux_startup "$real_home"
 # Every fixture repository names its branch (#1073): a plain `git init` takes the box's
 # init.defaultBranch, so a bare remote's HEAD, and with it a clone's origin/HEAD, would differ by box.
 git init -q --bare -b main "$real_origin"
@@ -2255,9 +2268,6 @@ ln -sfn "$repo/ship-pr" "$HOME/.claude/skills/ship-pr"
 section "preflight (tmux server environment)" && {
 # A stale tmux server environment (ludics-lite#327): a new session takes the server's
 # environment, so a server started before an env.sh/gpu.sh edit hands CLI workers the old values.
-# The shim plays the server; `fresh` pins the three GPU/OCaml variables of the far-side shell, the
-# reference a server started now would inherit.
-fresh=(env -u ROCM_PATH -u HIP_PATH -u OPAM_SWITCH_PREFIX)
 # real_server <socket> <session> [VAR=value ...]: a real tmux server on <socket> running <session>,
 # started from a fresh shell with the variables given. A fixture that fails says so: a missing
 # server otherwise reads as one whose credential works, and the case after it as a pass or a fail
@@ -2301,19 +2311,49 @@ expect "...and warns of them too when the advice is to wait for live workers fir
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_SESSIONS="iw-w7 notes" "$FW" preflight testbox --no-probe
 expect "a variable tmux refreshes from the client (update-environment) is not compared" 0 "PREFLIGHT OK" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_UPDATE_ENV="ROCM_PATH" "$FW" preflight testbox --no-probe
-expect "...while the variables it does not refresh still are" 1 "PATH is /old/bin:.* in the server" -- \
+expect "...while the variables it does not refresh still are" 1 "PATH entry 1 is /old/bin in the server" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-path" SHIM_TMUX_UPDATE_ENV="ROCM_PATH" "$FW" preflight testbox --no-probe
+printf 'export HIP_PATH=/usr\n' >> "$HOME/.config/fleet/env.sh"
 expect "a variable the fresh shell gained since the server started refuses too" 1 "HIP_PATH is unset in the server but /usr in a fresh shell" -- \
-  "${fresh[@]}" HIP_PATH=/usr SHIM_TMUX_GENV="$TMP/genv-match" "$FW" preflight testbox --no-probe
-expect "a PATH that moved since the server started refuses" 1 "PATH is /old/bin:.* in the server but .* in a fresh shell" -- \
+  "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-match" "$FW" preflight testbox --no-probe
+tmux_startup "$HOME"
+expect "a PATH that moved since the server started refuses" 1 "PATH entry 1 is /old/bin in the server but .* in a fresh shell" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-path" "$FW" preflight testbox --no-probe
+printf 'export OPAM_SWITCH_PREFIX=/o\n' >> "$HOME/.config/fleet/env.sh"
 expect "every stale variable is named in one refusal" 1 "(ROCM_PATH is /usr in the server but unset in a fresh shell, OPAM_SWITCH_PREFIX is unset in the server but /o in a fresh shell)" -- \
-  "${fresh[@]}" OPAM_SWITCH_PREFIX=/o SHIM_TMUX_GENV="$TMP/genv-rocm" "$FW" preflight testbox --no-probe
+  "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" "$FW" preflight testbox --no-probe
+tmux_startup "$HOME"
 expect "native workers never run under tmux, so a stale server does not refuse them" 0 "PREFLIGHT OK" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" "$FW" preflight testbox --native-claude
 # The same fact against a real tmux server, on a socket of its own: the shim above must not be the
 # only thing that knows the output shape of show-environment.
 envsock="fwtest-env-$$"
+# A working CLI in the caller cannot vouch for the one on the fresh PATH.
+mkdir -p "$TMP/old-cli"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "old CLI from startup" >&2' 'exit 1' > "$TMP/old-cli/claude"
+chmod +x "$TMP/old-cli/claude"
+printf 'export PATH=%q\n' "$TMP/old-cli:$PATH" > "$HOME/.config/fleet/env.sh"
+expect "the Claude live probe runs the CLI from startup" 1 "claude cannot run headless: old CLI from startup" -- \
+  "$FW" preflight testbox --no-cross
+# Keep the driver's server alive between turns. A third ordering in the driver itself
+# proves a new server starts with the checked PATH, even when the probe's server exited.
+need_lease
+printf 'export PATH=%q\n' "/a:/b:/c:$PATH" > "$HOME/.config/fleet/env.sh"
+expect "a driver with its own PATH launches on a fresh socket" 0 "LAUNCHED testbox/path-order" -- \
+  env FLEET_TMUX_SOCKET="$envsock" PATH="/c:/a:/b:$PATH" "$FW" launch testbox path-order --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+[ "$("$REAL_TMUX" -L "$envsock" show-environment -g PATH)" = "PATH=/a:/b:/c:$PATH" ] &&
+  ok "the driver started the server with the fresh PATH" || ko "the server missed the fresh PATH"
+"$REAL_TMUX" -L "$envsock" new-session -d -s holder1670 'sleep 60' || ko "cannot keep the driver's server alive"
+FLEET_TMUX_SOCKET="$envsock" settle path-order
+expect "a hand resume with the same entries reordered uses the driver's server" 0 "RESUMED testbox/path-order" -- \
+  env FLEET_TMUX_SOCKET="$envsock" PATH="/b:/a:/c:$PATH" "$FW" unstick testbox path-order --message "$TMP/msg.md"
+FLEET_TMUX_SOCKET="$envsock" settle path-order
+printf 'export PATH=%q\n' "/a:/c:/b:$PATH" > "$HOME/.config/fleet/env.sh"
+expect "an actual startup reorder refuses even when the caller matches the server" 1 "PATH entry 2 is /b in the server but /c in a fresh shell" -- \
+  env FLEET_TMUX_SOCKET="$envsock" PATH="/a:/b:/c:$PATH" "$FW" unstick testbox path-order --message "$TMP/msg.md"
+kill_real_server "$envsock"
+"$FW" release >/dev/null || ko "could not release the PATH fixture's lease"
+tmux_startup "$HOME"
 real_server "$envsock" iw-real ROCM_PATH=/usr
 expect "a real server started with ROCM_PATH=/usr refuses a fresh shell without it" 1 \
   "ROCM_PATH is /usr in the server but unset in a fresh shell): .*wait for its live worker session(s) (iw-real;" -- \
@@ -2560,7 +2600,7 @@ grep -q 'PREFLIGHT REFUSED' <<<"$out" && ko "the stale server was caught by the 
 rm -f "$TMP/stale-now"
 # ...and so is its GitHub probe of that server (ludics-lite#374): here the server's credential
 # dies during the base gate, after the preflight's probe of the same server passed.
-"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
+"${fresh[@]}" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g SHIM_GH_DEAD_WHEN "$TMP/gh-dead-now"; rm -f "$TMP/gh-dead-now"
 expect "a tmux server whose GitHub credential dies after the preflight still refuses the launch" 1 "LAUNCH REFUSED testbox/wg: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401)): a CLI worker started now would inherit it" -- \
   env SHIM_BASE_TOUCH="$TMP/gh-dead-now" "$FW" launch testbox wg --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
@@ -3009,7 +3049,7 @@ expect "a resume refuses against a stale tmux server" 1 "UNSTICK REFUSED testbox
 cmp -s "$ISSUE_WAVE_STATE/workers/wo/meta" "$TMP/meta.before" && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && ok "a resume refused over a stale server leaves meta and exit as they were" || ko "meta or exit changed by a stale-server refusal"
 expect "...and the worker still reads as its previous successful turn" 0 "DONE testbox/wo exit=0" -- within wo "$FW" attach testbox wo --interval 1
 # ...and its GitHub probe of the server (ludics-lite#374): a server handing out a dead credential.
-"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
+"${fresh[@]}" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g SHIM_GH 401
 expect "a resume refuses against a tmux server whose GitHub credential is dead" 1 "UNSTICK REFUSED testbox/wo: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401))" -- \
   "$FW" unstick testbox wo --message "$TMP/msg.md"
