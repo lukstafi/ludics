@@ -45,9 +45,10 @@ name: macos suites
 # in ludics#1414 after shard 2 crossed the 20-minute cap).
 # Each step runs after an earlier one fails (`if: !cancelled()`) and names its suite in an
 # `::error` annotation when it fails. For ludics#1649 use main runs 49711015914, 50581861920
-# and 50674182479 plus trial 50680522234. With up to four samples the nearest-rank p90 is
-# the maximum. Give each raised cap a minute beyond ceil(1.5 x seconds / 60) for runner
-# variation in this small sample.
+# and 50674182479 plus trial 50680522234 to size the new groups. Check those estimates against
+# completed jobs in dispatch 50686567018 with the new groups. With up to five samples the
+# nearest-rank p90 is the maximum. Give each raised cap a minute beyond ceil(1.5 x seconds / 60)
+# for runner variation in this small sample.
 
 on:
   schedule:
@@ -68,7 +69,8 @@ jobs:
     name: bash 3.2 suites, ship-pr part 1 of 3 (macos)
     runs-on: macos-latest
     # The base and build gates' suites and the nudge took up to 803s including setup (THE SHAPE).
-    # Move the API contract fixtures here from part 2, adding at most 330s in those runs.
+    # Moving the API contract fixtures here from part 2 adds up to 330s in those runs.
+    # Dispatch 50686567018 measured 1096s for the combined job, below the 1133s estimate.
     timeout-minutes: 30
     steps:
       # A shallow checkout, as the ubuntu ship-pr jobs take: these suites build their own scratch
@@ -120,6 +122,7 @@ jobs:
     runs-on: macos-latest
     # Trial 50680522234 took 1226s, over the 1200s target. Subtracting the API contract step
     # leaves at most 896s including setup for merge, reply and review rounds (THE SHAPE).
+    # Dispatch 50686567018 measured 820s after the move.
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
@@ -281,9 +284,9 @@ jobs:
   fleet-guards:
     name: bash 3.2 suites, wake-lab and fleet guards (macos)
     runs-on: macos-latest
-    # Wake-lab and the fleet guards took up to 914s including setup (THE SHAPE). Split off
-    # the repo guards in ludics#1440 without their tmux install: no suite here starts a tmux session.
-    timeout-minutes: 24
+    # Wake-lab and the fleet guards took up to 948s including setup in 50686567018 (THE SHAPE).
+    # Split from the repo guards in ludics#1440 without tmux: no suite here starts a session.
+    timeout-minutes: 25
     steps:
       # The whole history, as the job these steps came from had it (ludics#974 moved them off the
       # fleet launcher's runner unchanged).
@@ -328,8 +331,8 @@ jobs:
     # FLEET_WORKER_TEST_CUTS); the row passes job-index/job-total, so a matrix that loses a row no
     # longer matches the cut list and the suite refuses it, and a new section lands in some part.
     # Run 50674182479 lost shard 3 at 1223s during the fifth of six execution leg sections.
-    # Give the last three to shard 4 and move codex workers from shard 2 to shard 1. Over THE
-    # SHAPE's runs, summing each section's slowest completed time (including those before the
+    # Give the last three to shard 4 and move codex workers from shard 2 to shard 1. Over the four
+    # sizing runs, summing each section's slowest completed time (including those before the
     # cancellation) gives 966/874/968/1019/1058/777s. The last two leg sections have three samples
     # and last-pushed has two. Allow 50s per row for setup and teardown (up to 48s beyond the
     # section totals in successful jobs). The longest needs ceil(1.5 x 1108 / 60) = 28 minutes.
