@@ -117,7 +117,14 @@ THE TIER. ``--tier`` is the task's difficulty tier as the sequencing plan rates 
 (D1, D1/D2, D2, D2/D3, D3), written to the row as ``tier=``. It changes nothing prep makes; it is
 there so a comparison of worker profiles (issue-wave's references/ab-testing.md) reads each
 row's tier, ``model=`` and ``launched_at`` beside its PR's outcome, not the task part's prose. A
-task prepared with no ``--tier`` gets no ``tier=``.
+task prepared with no ``--tier`` gets no ``tier=``. When both ``light`` and ``strong`` exist and no
+``split`` applies, successful prep notes a missing or different profile for a supplied tier unless
+there is a reassignment reason. Launch's ``-native`` alias counts for its profile when it is a
+subagent with the same kind, model and effort.
+
+THE CRITIC. Independently, successful ``paired+critique`` prep notes an exact match between the
+worker's named model and the critic resolved from this wave file or peer-plan's default. It
+cannot predict a later override or infer an unnamed worker model. Both notes go to stderr only.
 
 THE ACCEPTANCE (ludics#1412). ``--acceptance measurement`` marks a measurement-accepted task, one
 of ``ACCEPTANCES`` (``measurement``), written to the prep manifest (top-level ``"acceptance"``) and
@@ -293,13 +300,15 @@ from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import fleet_name, run
 from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, LEGACY_SPLIT_KINDS, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
+from ludics.peerplan import plan
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
 from ludics.prreview.core import shell_quote
 from ludics.prreview.jqsem import path as json_path
 
 MODES = ("none", "paired", "paired+critique")
-TIERS = ("D1", "D1/D2", "D2", "D2/D3", "D3")  # THE TIER: the sequencing plan's difficulty tiers
+TIER_PROFILES = {"D1": "light", "D1/D2": "light", "D2": "light", "D2/D3": "strong", "D3": "strong"}
+TIERS = tuple(TIER_PROFILES)
 STAGE = re.compile(r"[a-z0-9]+")  # THE STAGE (the header)
 ISSUE_TASK = re.compile(r"t([0-9]+)")
 SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -694,6 +703,31 @@ def note_issue_number_split(prep: Prep) -> None:
         assigned = f"profile {shlex.quote(name)} ({arm.kind})" if name else f"a {arm.kind} worker"
         cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",
                  f"{shlex.quote(prep.issue_ref or prep.source_ref)} is {parity}: the split assigns {assigned}. Prep used {chosen}.")
+
+
+def note_tier_profile(prep: Prep) -> None:
+    profiles = prep.wave.profiles
+    if not prep.tier or prep.wave.split or prep.reassignment_reason or not {"light", "strong"} <= profiles.keys():
+        return
+    name = TIER_PROFILES[prep.tier]
+    expected = profiles[name]
+    if prep.profile == name:
+        return
+    if (prep.profile == f"{name}-native" and prep.transport == "subagent"
+            and (prep.kind, prep.model, prep.effort) == (expected.kind, expected.model, expected.effort)):
+        return
+    chosen = f"profile {shlex.quote(prep.profile)}" if prep.profile else "the wave default (no --profile)"
+    cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",
+             f"tier {shlex.quote(prep.tier)} calls for profile {name}. Prep used {chosen}.")
+
+
+def note_worker_critic(prep: Prep) -> None:
+    if prep.mode != "paired+critique" or not prep.model:
+        return
+    critic = prep.wave.critic_for(prep.kind, prep.profile)
+    if prep.model == (critic.model if critic else plan.CRITIC_MODEL):
+        cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",
+                 f"the worker and its paired+critique critic both use model {shlex.quote(prep.model)}.")
 
 
 def git(prep: Prep, *args: str, timeout: float | None = None) -> proc.Completed:
@@ -1312,6 +1346,8 @@ def prepared(cfg: Config, prep: Prep) -> int:
         cli.say(f"WAVE PREP MADE {task}: the manifest {prep.manifest}" if prep.done else f"WAVE PREP MADE {task}: nothing")
         return stop.rc if isinstance(stop, Stop) else 1
     note_issue_number_split(prep)
+    note_tier_profile(prep)
+    note_worker_critic(prep)
     standing = " ".join(prep.standing_id(b) for b in prep.boxes)
     cli.say(f"WAVE PREP {task}: ready: brief {prep.path('briefs', f'brief-{task}.md')} worktree {prep.worktree}"
             f" branch {prep.branch} base {prep.base} standing {standing}"
