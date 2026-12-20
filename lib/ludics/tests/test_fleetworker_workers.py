@@ -1781,11 +1781,15 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         else:
             script = farside.LAUNCH
             args = ["w", "codex", self.dir, "", "", "", "", "coord", "0", "stamp", "5", "", "far", ""]
+        env = {
+            "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"], "HOME": self.dir, "SHELL": "/bin/sh",
+            "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "REAL_TMUX": self.real, "TMUX_SOCKET": self.sock,
+        }
+        if "TMUX_TMPDIR" in os.environ:
+            env["TMUX_TMPDIR"] = os.environ["TMUX_TMPDIR"]
         done = subprocess.run(
             ["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + script,
-            env={"PATH": str(root / "bin") + os.pathsep + os.environ["PATH"], "HOME": self.dir, "SHELL": "/bin/sh",
-                 "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "REAL_TMUX": self.real, "TMUX_SOCKET": self.sock},
-            capture_output=True, text=True, timeout=30,
+            env=env, capture_output=True, text=True, timeout=30,
         )
         after = subprocess.run([*peer, "list-sessions", "-F", "#{pid} #{session_name}"], capture_output=True, text=True)
         if refuse:
@@ -1799,6 +1803,7 @@ exec "$REAL_TMUX" -f /dev/null "$@"
             self.assertRegex(after.stdout, r"^\d+ iw-w\n\Z")
             self.assertRegex((root / "attempts").read_text(), rf"^{after.stdout.split()[0]} fw-ghprobe-\d+\n\Z")
 
+    @unittest.skipUnless(shutil.which("jq"), "Codex launch reads the thread ID with jq")
     def test_cold_launch_uses_the_probe_server_without_a_retry(self) -> None:
         self.cold_start()
 

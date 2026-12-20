@@ -770,9 +770,9 @@ skills_freshness() {
 # unstick), which run it in the server just before new-session, as they repeat tmux_env_check.
 # ``ghprobe(bound)`` is it with gh_bound, each call's wall-clock bound (FLEET_GH_TIMEOUT), set.
 GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is made, `bash <file> <dir> <bound>
-# [tmux [launcher-pid]]`. It writes gh.rc and gh.out (`gh api user`; rc 127 is no gh on PATH), then git.rc and
-# git.out, then done. The git half asks for github.com's HTTPS credential as a push does, with
-# prompts and askpass off, and once the API call passed, tries the credential git returned against
+# [tmux [launcher-pid start]]`. It writes gh.rc and gh.out (`gh api user`; rc 127 is no gh on
+# PATH), then git.rc and git.out, then done. Git retrieves github.com's HTTPS credential as for
+# a push, prompts and askpass off. Once the API call passed, the probe tries that credential against
 # GitHub: a helper can hold a stale password beside a live GH_TOKEN, and retrieving one proves
 # nothing about it. The credential lives in a variable and in that one call's GH_TOKEN, never in
 # a file: git.out holds git's stderr and gh's error alone. The account must be the one gh's own
@@ -785,7 +785,7 @@ GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is ma
 # its own session, even under remain-on-exit. Only a probe session gets the `tmux` argument
 # (a shell in the user's own pane has TMUX_PANE too).
 gh_probe_write() {
-  { printf '%s\n' 'set -u'; declare -f bounded; cat <<'PROBE'
+  { printf '%s\n' 'set -u'; declare -f bounded proc_tick proc_lstart start_is; cat <<'PROBE'
 d="$1" t="$2"
 cd / || exit 1
 # Which token variables this session carries, by name alone (ludics-lite#567).
@@ -811,7 +811,8 @@ printf 'protocol=https\nhost=github.com\n\n' > "$d/cred.in"
 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false GCM_INTERACTIVE=never \
   bounded --stdin "$d/cred.in" "$((2 * t + 5))" git_cred "$(cat "$d/gh.rc")" "$(tail -n 1 "$d/gh.out" 2>/dev/null)" "$t" > "$d/git.out"; echo "$?" > "$d/git.rc"
 : > "$d/done"
-while [ -n "${4:-}" ] && kill -0 "$4" 2>/dev/null; do sleep 1; done
+# The server's locale and timezone can differ from the launcher's for ps's lstart.
+while [ -n "${4:-}" ] && kill -0 "$4" 2>/dev/null && LC_ALL=C TZ=UTC0 start_is "$4" "$5"; do sleep 1; done
 [ "${3:-}" != tmux ] || [ -z "${TMUX_PANE:-}" ] || tmux kill-session -t "$TMUX_PANE" 2>/dev/null
 PROBE
   } > "$1"
@@ -883,7 +884,9 @@ tmux_gh_release() {
 # a successful probe after publishing the worker, or on EXIT if it refuses before then.
 tmux_gh_check() {
   local want="${1:-}" pf pd ps perr waited srv="" had=1 launcher=""
-  [ "${2:-}" != hold ] || launcher=$$
+  if [ "${2:-}" = hold ]; then
+    launcher=" $$ $(printf '%q' "$(LC_ALL=C TZ=UTC0 proc_start "$$")")"
+  fi
   tmux_gh_msg=""; tmux_gh_down=""; tmux_gh_envmsg=""
   pf=$(mktemp "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); pd=$(mktemp -d "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); ps="fw-ghprobe-$$"
   gh_probe_write "$pf"
@@ -897,7 +900,7 @@ tmux_gh_check() {
     [ "$ghst" != ok ] || want=$ghlast   # GitHub silent: no login to hold the server to
   fi
   tm show-environment -g >/dev/null 2>&1 || had=0
-  if perr=$(tm_new -d -s "$ps" "bash $(printf '%q' "$pf") $(printf '%q' "$pd") $(printf '%q' "$gh_bound") tmux${launcher:+ $launcher}" 2>&1); then
+  if perr=$(tm_new -d -s "$ps" "bash $(printf '%q' "$pf") $(printf '%q' "$pd") $(printf '%q' "$gh_bound") tmux$launcher" 2>&1); then
     tmux_gh_session=$ps
     # Both calls' bounds and a margin, in tenths; a session gone without `done` has no more to say.
     waited=0
