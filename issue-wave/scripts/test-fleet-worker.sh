@@ -6265,6 +6265,38 @@ expect "a slot refusal inside a started control is no control" 1 "NO CONTROL: th
   sh -c 'if [ -e broken ]; then exit 75; fi'
 [ "$(last_line)" = "execution-leg: exit: 1" ] && ! grep -q "control failed as required" <<<"$out" &&
   [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted without a passing verdict" || ko "the refused control left a patch or a verdict: $out"
+# The runner can hang or return before the first sample. Make its results file unwritable
+# at the full sample, so the verdict must travel independently of the normal status append.
+mv "$TMP/dispatcher/scripts/py" "$TMP/dispatcher/scripts/py.real"
+cat > "$TMP/dispatcher/scripts/py" <<'PYWRAP'
+#!/bin/sh
+case "$2" in
+  *os.statvfs*)
+    if [ "$4" = "$LEG_FULL_RUN" ]; then
+      shift
+      exec "$(dirname "$0")/py.real" -c 'import os, sys, types
+def full(path):
+    os.chmod(sys.argv[5], 0o400)
+    return types.SimpleNamespace(f_bavail=0)
+os.statvfs = full
+sys.argv.pop(0)
+exec(sys.argv[0])' "$@"
+    fi ;;
+esac
+exec "$(dirname "$0")/py.real" "$@"
+PYWRAP
+chmod +x "$TMP/dispatcher/scripts/py"
+expect "a hung main run loses the disk before its deadline" 1 "DISK FULL during main run: .* (ending slot)" -- \
+  env LEG_FULL_RUN=main "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu \
+  --deadline 30 -- sh -c 'printf "runner started\n"; exec sleep 60'
+[ "$(last_line)" = "execution-leg: exit: 1" ] && grep -q "^runner started$" <<<"$out" && ! grep -q "Permission denied" <<<"$out" &&
+  ok "...the sentinel survived the lost results file" || ko "missing runner, status or failed append: $out"
+expect "a disk-full control failure gives no credit" 1 "DISK FULL during control run: .* (slot exit 4)" -- \
+  env LEG_FULL_RUN=control "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu \
+  --control "$TMP/break.patch" -- tools/check.sh
+[ "$(last_line)" = "execution-leg: exit: 1" ] && ! grep -q "control failed as required" <<<"$out" &&
+  [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted without credit" || ko "patch or passing verdict after disk loss: $out"
+mv "$TMP/dispatcher/scripts/py.real" "$TMP/dispatcher/scripts/py"
 expect "a control the runner does not catch fails the leg" 1 "CONTROL PASSED: the runner passed with" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/harmless.patch" -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 1" ] && [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted, its sentinel 1" || ko "last line $(last_line)"

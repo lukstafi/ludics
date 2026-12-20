@@ -191,8 +191,17 @@ removes them as any refusal does. ``farside-close`` (``ludics.fleetworker.farsid
 frees a closed wave's far-side worktrees. ``execution tip-run`` takes the same program and the same
 knob (ludics#991; tiprun.py, THE FREE-SPACE FLOOR).
 
+DISK FULL (#1856). Independently of the admission floor, sample the checkout, worktree and
+results filesystem every five seconds during each nested runner slot and once at its exit.
+No blocks available to this user on any one is a failed leg, even on a zero exit. Say which
+run and path on stderr, stop the nested slot (it reaps the runner group), and return 1 through
+the wrapper without writing a result or running hooks. The missing result takes the same outer
+revert and sentinel path as an interrupted run. A failed revert still needs manual cleanup.
+Only observed exhaustion counts. Ignore unreadable samples, runner text and project records.
+Short-lived exhaustion, quotas, other mounts and a lost connection can escape this check.
+
 THE RUNNER. The command after ``--`` runs in the worktree, its argv passed untouched (each word
-quoted for the box's shell), stdin closed; nothing here names a project's runner. Its status is the
+quoted for the box's shell), stdin closed; nothing here names a project's runner. Barring DISK FULL its status is the
 leg's, unchanged -- a 125 or a signal's 128+n survives the trip -- and the last line on stdout is
 ``execution-leg: exit: <status>``, the sentinel ``conclude --from-bg-run`` reads. This verb prints
 that line itself, once the far side has ended, and only when the far side reported the status under
@@ -1300,6 +1309,39 @@ exec "$@"
 """
 GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n"
 
+# Keep the slot in the wrapper's group, with its inherited locks. Only the slot knows the
+# runner group's lifetime and grace. The private pipe carries ordinary statuses (including 1)
+# separately from failure of the monitor itself. Borrow unused stdin for the original stdout
+# because even low-numbered descriptors above 2 can be inherited slot locks.
+DISK_WATCH_PY = r"""import os, shlex, subprocess, sys
+from ludics.cli import restore_caller_environment
+restore_caller_environment(os.environ)
+box, tag, checkout, worktree, scratch = sys.argv[1:6]
+slot = subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stdout=0, close_fds=False)
+while True:
+    try:
+        slot.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    for path in (worktree, checkout, scratch):
+        try:
+            free = os.statvfs(path).f_bavail
+        except OSError:
+            continue
+        if free <= 0:
+            state = "ending slot" if slot.returncode is None else f"slot exit {slot.returncode}"
+            slot.terminate()
+            try:
+                print(f"EXECUTION LEG {box}: DISK FULL during {tag} run: no blocks available on "
+                      f"the filesystem of {shlex.quote(path)} ({state})", file=sys.stderr, flush=True)
+            finally:
+                slot.wait()
+            sys.exit(1)
+    if slot.returncode is not None:
+        print(slot.returncode if slot.returncode >= 0 else 128 - slot.returncode)
+        break
+"""
+
 # The far side, after the prelude. Args: checkout, worktree, remote, rev, want (the assigned commit or
 # empty), patch name (in $STATE/leg-control, or empty), request id, the fetch's bound in seconds
 # (FLEET_FETCH_TIMEOUT), the status token (see the header), the shipped --file's name (in
@@ -1562,6 +1604,7 @@ fi
 # takes anything it left running in that group with it (group.py, ludics-lite#566), so a runner's
 # leftover background child cannot overlap the control run, nor outlive the leg.
 cat > "$results.sh" <<'FLEET_LEG_RUNS' || refuse "cannot write a scratch file on $BOX"
+py="$1" co="$2"; shift 2
 wt="$1" patch="$2" results="$3" box="$4" fw="$5" head="$6" report="$7" fail="$8" owed="$9"
 request="${10}" run_record="${11}" receipt_link="${12}" n="${13}"; shift 13
 nest=(); while [ "$n" -gt 0 ]; do nest+=("$1"); shift; n=$((n - 1)); done
@@ -1656,19 +1699,21 @@ reports() {
 # go <tag> <runner...>: one run in its nested slot; <tag>-started is written by the shell the slot
 # starts, just before it becomes the runner, so a slot that refused is told from a runner that ran.
 go() {
-  local tag="$1"; shift
-  "$fw" execution slot "${nest[@]}" -- bash -c '
+  local tag="$1" status; shift
+  status=$("$py" -c """ + shlex.quote(DISK_WATCH_PY) + r""" "$box" "$tag" "$co" "$wt" "$results" \
+    "$fw" execution slot "${nest[@]}" -- bash -c '
     case "$5" in */*) [ -f "$5" ] && [ -x "$5" ] ;; *) command -v "$5" >/dev/null ;; esac ||
       { printf "%s-unexecutable\n" "$1" >> "$2"; printf "EXECUTION LEG: %s is not an executable command here\n" "$5" >&2; exit 127; }
     if [ "$1" = main ]; then
       [ -z "$3" ] || export FLEET_LEG_RUN_RECORD="$3"
       [ -z "$4" ] || export FLEET_LEG_RECEIPT_LINK="$4"
     fi
-    printf "%s-started\n" "$1" >> "$2"; shift 4; exec "$@"' leg-run "$tag" "$results" "$run_record" "$receipt_link" "$@" </dev/null
-}
+    printf "%s-started\n" "$1" >> "$2"; shift 4; exec "$@"' leg-run "$tag" "$results" "$run_record" "$receipt_link" "$@") || exit 1
+  printf "%s=%s\n" "$tag" "$status" >> "$results" || exit 1
+  return "$status"
+} 0>&1
 printf "started\n" >> "$results"
 go main "$@"; rc=$?
-printf "main=%s\n" "$rc" >> "$results"
 publish_owed "$rc"
 reports main "$rc" "$@"
 { [ "$rc" -eq 0 ] && [ -n "$patch" ] && grep -qx main-started "$results"; } || exit "$rc"
@@ -1681,7 +1726,6 @@ git apply "$patch" >&2 || { printf "apply=failed\n" >> "$results"; exit 1; }
 printf "applied\n" >> "$results"
 printf "EXECUTION LEG %s: control patch applied; the runner again, which must fail\n" "$box" >&2
 go control "$@"; crc=$?
-printf "control=%s\n" "$crc" >> "$results"
 reports control "$crc" "$@"
 git apply -R "$patch" >&2 && printf "revert=ok\n" >> "$results"
 exit 0
@@ -1695,7 +1739,7 @@ FLEET_LEG_RUNS
 # does not end it before the control is reverted and its files are removed.
 stop_asked=""
 trap 'stop_asked=1' TERM INT HUP
-fleet_worker "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
+fleet_worker "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$SKILLS_REPO/scripts/py" "$co" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
 trap '' PIPE
 [ -z "$stop_asked" ] || say "stopped (a signal from the leg's stop, or its group's): the wrapper exit $wrc"
 # THE GATE's verdict, when the gate ran and the wrapper was not stopped (a stop is said as it was).
@@ -1714,7 +1758,7 @@ if ! grep -qx applied "$results" && [ -z "$(fact dirty)" ]; then
 fi
 if [ -z "$main" ]; then
   if grep -qx started "$results"; then
-    say "the runner was ended before it returned (wrapper exit $wrc)"
+    say "no runner status recorded (wrapper exit $wrc)"
     finish "$wrc"
   fi
   printf 'EXECUTION LEG REFUSED %s: the runner never started: %s exit %s (above)\n' "$BOX" "${wrap[*]}" "$wrc" >&2
@@ -1766,7 +1810,7 @@ if grep -qx applied "$results"; then
   fi
 fi
 if [ -z "$crc" ]; then
-  say "the control run was ended before it returned (wrapper exit $wrc): no control verdict"
+  say "no control status recorded (wrapper exit $wrc): no control verdict"
   finish "$wrc"
 elif grep -qx control-unexecutable "$results"; then
   say "NO CONTROL: the control run could not execute the runner (the patch removed it, or its mode); no control verdict"

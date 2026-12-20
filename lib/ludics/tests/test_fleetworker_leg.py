@@ -979,6 +979,46 @@ RUNS_SCRIPT = leg.LEG.split("<<'FLEET_LEG_RUNS'", 1)[1].split("\n", 1)[1].split(
 RUNS_BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
 
 
+def runs_command(wt: Path) -> list[str]:
+    return [RUNS_BASH, "-c", RUNS_SCRIPT, "x", PY, str(wt.parent), str(wt)]
+
+
+class DiskWatch(unittest.TestCase):
+    def watch(self, blocks: int, code: int, affected: str) -> subprocess.CompletedProcess[str]:
+        # Stand in for statvfs on just one mount. A failed reading on another cannot mask it.
+        probe = f"""import os, types
+def sample(path):
+    if path == 'work tree' and path != {affected!r}:
+        raise OSError('unreadable')
+    return types.SimpleNamespace(f_bavail={blocks} if path == {affected!r} else 1)
+os.statvfs = sample
+"""
+        with tempfile.TemporaryDirectory() as d:
+            status = Path(d, "status")
+            done = subprocess.run([RUNS_BASH, "-c", 'exec "$@" 0>&1 >"$0"', str(status), PY, "-c",
+                                   probe + leg.DISK_WATCH_PY, "box", "main", "clone", "work tree", "scratch",
+                                   RUNS_BASH, "-c", f'printf "No space left on device\\n"; exit {code}'],
+                                  capture_output=True, text=True, timeout=15)
+            self.assertEqual(done.stdout, "No space left on device\n")
+            self.assertEqual(status.read_text(), "" if done.returncode else f"{code}\n")
+            return done
+
+    def test_full_at_slot_exit_even_without_a_project_verdict(self) -> None:
+        for path, code in (("work tree", 137), ("clone", 0), ("scratch", 4)):
+            with self.subTest(path=path):
+                done = self.watch(0, code, path)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("DISK FULL during main run", done.stderr)
+                self.assertIn(f"of {shlex.quote(path)} (slot exit {code})", done.stderr)
+
+    def test_one_block_or_an_unreadable_sample_keeps_the_actual_status(self) -> None:
+        for code in (0, 1, 137):
+            with self.subTest(code=code):
+                done = self.watch(1, code, "scratch")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertNotIn("DISK FULL", done.stderr)
+
+
 class FailingLines(unittest.TestCase):
     """THE FAILING LINES (ludics#1040): the far side's runs script copies a failed run's fail-lines
     output back, bounded by bytes and lines; a passing run, and a project that declares none, copy
@@ -995,7 +1035,7 @@ class FailingLines(unittest.TestCase):
             Path(wt, "log").write_text("ok: true\nFAIL: claim one\nnoise\nx: false\n")
             results = Path(d, "results")
             results.write_text("")
-            done = subprocess.run([RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), "h", "",
+            done = subprocess.run([*runs_command(wt), "", str(results), "testbox", str(fw), "h", "",
                                    fail, "", "req", "/the/run file" if fail else "", "", "2", "--deadline", "30", *runner],
                                   capture_output=True, text=True)
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["fw", "results", "wt"])
@@ -1089,7 +1129,7 @@ class RunReportRecord(unittest.TestCase):
             results = root / "results"
             results.write_text("")
             env = {k: v for k, v in os.environ.items() if k != "FLEET_LEG_RUN_RECORD"}
-            done = subprocess.run([RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), str(patch), str(results), "testbox", str(fw), head,
+            done = subprocess.run([*runs_command(wt), str(patch), str(results), "testbox", str(fw), head,
                                    "report", show, "", "req", "/the/run file", "", "2", "--deadline", "30",
                                    "./run"], capture_output=True, text=True, env=env)
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -1209,7 +1249,7 @@ class OwedReceipt(unittest.TestCase):
                     elif pointer.is_dir():
                         pointer.rmdir()
                     done = subprocess.run(
-                        [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                        [*runs_command(wt), "", str(results), "testbox", str(fw), head, "", "",
                          "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                          RUNS_BASH, "-ec", runner, "x", str(target), str(not_a_dir), str(dangling_mid),
                          str(enotdir_alias), str(enotdir_slash_alias)],
@@ -1233,7 +1273,7 @@ class OwedReceipt(unittest.TestCase):
             # Control: genuinely absent pointer in the same searchable directory invokes the hook.
             results.write_text("")
             control = subprocess.run(
-                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                [*runs_command(wt), "", str(results), "testbox", str(fw), head, "", "",
                  "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                  RUNS_BASH, "-ec", "true"],
                 capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
@@ -1244,7 +1284,7 @@ class OwedReceipt(unittest.TestCase):
             self._write_injected_py(py, "lstat", pointer, errno.EIO, "Input/output error")
             results.write_text("")
             done = subprocess.run(
-                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                [*runs_command(wt), "", str(results), "testbox", str(fw), head, "", "",
                  "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                  RUNS_BASH, "-ec", "true"],
                 capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
@@ -1265,7 +1305,7 @@ class OwedReceipt(unittest.TestCase):
             self._write_injected_py(py, "readlink", pointer, errno.EACCES, "Permission denied")
             results.write_text("")
             done = subprocess.run(
-                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                [*runs_command(wt), "", str(results), "testbox", str(fw), head, "", "",
                  "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                  RUNS_BASH, "-ec", 'ln -s "$1" "$FLEET_LEG_RECEIPT_LINK"', "x", str(target)],
                 capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
@@ -1285,7 +1325,7 @@ class OwedReceipt(unittest.TestCase):
             results = root / "results"
             results.write_text("")
             done = subprocess.run(
-                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                [*runs_command(wt), "", str(results), "testbox", str(fw), head, "", "",
                  "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                  RUNS_BASH, "-ec", 'rmdir "$1"', "x", str(ptr_dir)],
                 capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
@@ -1299,7 +1339,7 @@ class OwedReceipt(unittest.TestCase):
                 results.write_text("")
                 try:
                     done = subprocess.run(
-                        [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                        [*runs_command(wt), "", str(results), "testbox", str(fw), head, "", "",
                          "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                          RUNS_BASH, "-ec", 'chmod 000 "$1"', "x", str(ptr_dir)],
                         capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
@@ -1322,7 +1362,7 @@ class OwedReceipt(unittest.TestCase):
             results = root / "results"
             results.write_text("")
             done = subprocess.run(
-                [RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), head, "", "",
+                [*runs_command(wt), "", str(results), "testbox", str(fw), head, "", "",
                  "hook", "req", str(record), str(pointer), "2", "--deadline", "30",
                  RUNS_BASH, "-ec", "true"],
                 capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},

@@ -1011,6 +1011,7 @@ only that repository, with the same halt protection as a full release (#1857).
 
 The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows, floor, close-out)`
 and `execution tip-run` check the declared disk budget before placement and launch (#1856).
+The `execution leg` fixtures also exhaust simulated disk space during main and control runs.
 The `execution leg (gate)` section checks that a worktree leg reports its end while its
 measurement window stays open (#1637).
 
