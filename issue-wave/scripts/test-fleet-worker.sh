@@ -4827,7 +4827,7 @@ git -C "$tsrc" checkout -q -b owed HEAD~1 && printf 'change\n' > "$tsrc/f" && gi
 owed_sha=$(git -C "$tsrc" rev-parse owed)
 credit_tip
 expect "the project's executed owed run covers the merged head" 0 "^TIP-RUN CREDITED w-credit-4 testbox $credit_sha $owed_sha worker:/runs/one$" -- "${credit_cmd[@]}"
-expect "the credited tip reaches the base gate" 0 "^$credit_sha[[:space:]]pass[[:space:]]w-credit-4[[:space:]]" -- "${FWT[@]}" execution integration-records example/project
+expect "the credited tip reaches the base gate" 0 "^${credit_sha}[[:space:]]pass[[:space:]]w-credit-4[[:space:]]" -- "${FWT[@]}" execution integration-records example/project
 [ "$(cat "$TMP/suite-marker")" = ran ] && ok "only the original suite ran" || ko "suite ran for a credit"
 printf 'changed again\n' > "$tsrc/f" && git -C "$tsrc" commit -q -am affected || ko "could not stage affected change"
 credit_tip
