@@ -86,7 +86,8 @@
 #                          # repositories, the wave's core project first, or grow the one you hold
 #                          # by them; refused when another lease holds one. --take adopts the one
 #                          # lease holding them, whole
-#   fleet-worker.sh coordinator | release  # every lease (exit 0 you hold one, 1 only others, 3 nobody) / give yours up
+#   fleet-worker.sh coordinator  # every lease (exit 0 you hold one, 1 only others, 3 nobody)
+#   fleet-worker.sh release [--repos <owner/repo>]  # give up your whole lease or just the named repository
 #   fleet-worker.sh preflight <box> [--codex|--gemini|--native-codex|--native-claude|--native-gemini] [--no-probe] [--no-cross] [-- <CLI args>]
 #   fleet-worker.sh preflight <box> --planner <wave.json> [--mode none|paired|paired+critique] [--model <m>] [--effort <e>]
 #                          [--critic-model <m>] [--critic-effort <e>]

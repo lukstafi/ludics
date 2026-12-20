@@ -995,6 +995,8 @@ instead (#1100). It is one `grep` over that one file, and its header states the 
 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.
+It also checks that help and usage errors preserve a live lease and that a named release frees
+only that repository, with the same halt protection as a full release (#1857).
 
 The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows, floor, close-out)`
 and `execution tip-run` check the declared disk budget before placement and launch (#1856).

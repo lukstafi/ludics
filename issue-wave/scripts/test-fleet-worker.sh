@@ -1859,6 +1859,16 @@ rm -rf "${big:?}"; rm -f "$ISSUE_WAVE_STATE/boards/lt.json"
 # Project-set leases (ludics#1429): coordinators with disjoint sets hold leases side by side.
 C=(env FLEET_COORDINATOR=third "$FW")
 "$FW" claim --repos example/project,example/extra >/dev/null
+expect "release --help prints usage with a live lease" 0 "usage: fleet-worker.sh release .*--repos" -- "$FW" release --help
+expect "unknown release option is a usage error" 2 "usage: fleet-worker.sh release" -- "$FW" release --repo example/project
+expect "coordinator --help prints usage" 0 "usage: fleet-worker.sh coordinator" -- "$FW" coordinator --help
+expect "coordinator refuses unexpected arguments" 2 "usage: fleet-worker.sh coordinator" -- "$FW" coordinator stray
+expect "help and usage errors kept both repositories" 0 "^COORDINATOR: you, .* \[example/project example/extra\]$" -- "$FW" coordinator
+expect "release one repository by name" 0 "RELEASED example/extra .*still held \[example/project\]" -- "$FW" release --repos Example/Extra
+expect "another coordinator can claim the released repository" 0 "CLAIMED coordinator lease" -- "${B[@]}" claim --repos example/extra
+expect "the retained repository stays fenced" 1 "CLAIM REFUSED: example/project is in the lease of" -- "${B[@]}" claim --repos example/project
+expect "release the last repository by name" 0 "RELEASED coordinator lease .*\[example/extra\]" -- "${B[@]}" release --repos example/extra
+expect "reclaim the released repository" 0 "added example/extra" -- "$FW" claim --repos example/extra
 expect "a second coordinator claims a disjoint set beside the first" 0 "CLAIMED coordinator lease on testbox for .*: \[example/other\]" -- "${B[@]}" claim --repos example/other
 expect "coordinator lists every lease, the caller's marked" 0 "^COORDINATOR: you, .* \[example/project example/extra\]$" -- "$FW" coordinator
 grep -q "^COORDINATOR: .* \[example/other\] (not you)$" <<<"$out" && ok "...the other's with its set" || ko "the leases listed: $out"
@@ -1875,6 +1885,7 @@ expect "...and nothing else: the other lease still holds its own" 0 "^COORDINATO
 expect "...the previous holder holds none" 1 "(not you)" -- "$FW" coordinator
 "${C[@]}" halt "red at abc1234" >/dev/null
 expect "a wave's standing halt refuses its release" 1 "RELEASE REFUSED: this wave's halt stands" -- "${C[@]}" release
+expect "...including a named release" 1 "RELEASE REFUSED: this wave's halt stands" -- "${C[@]}" release --repos example/extra
 "${C[@]}" resume-launches >/dev/null
 expect "...which goes through once the halt is lifted" 0 "RELEASED coordinator lease on testbox: \[example/project example/extra example/more\]" -- "${C[@]}" release
 expect "...leaving the other wave's lease" 1 "\[example/other\] (not you)" -- "$FW" coordinator
