@@ -66,6 +66,7 @@ from ludics.prreview.workflows import RecognitionLimits, Reads, head_within_path
 
 DEFAULT_ADVISORY = knobs.DEFAULT_ADVISORY
 ADVISORY_FILE = ".github/ship-pr-advisory-checks"
+WAIVED_CANCEL = "cancelled — WAIVED: cancelled when --override was given"
 # ``Gate.conflicting``'s projection: the one PR read that ends in this filter.
 MERGEABLE_STATE_JQ = '.mergeable_state // "-"'
 
@@ -581,7 +582,7 @@ class Gate:
                     waived += 1
                     cancelled += 1
                     lines.append(
-                        f"  stopped  {name} (cancelled — WAIVED: cancelled when --override was given)  {url}\n"
+                        f"  stopped  {name} ({WAIVED_CANCEL})  {url}\n"
                     )
                 case "waived":
                     waived += 1
@@ -1318,9 +1319,10 @@ class Gate:
                 case "cancelled-run":
                     hold = self.run_stopped_hold(run.rid)
                     if hold is not None:
+                        label = WAIVED_CANCEL if self.waives(key) else run.concl
                         note = f" — {hold[0]}" if hold[1] else ""
                         self.check_lines += (
-                            f"  stopped  workflow run {run.rid} ({shlex.quote(run.name)}, cancelled){note}\n"
+                            f"  stopped  workflow run {run.rid} ({shlex.quote(run.name)}, {label}){note}\n"
                         )
 
     def has_red_pr_run(self) -> bool:
@@ -1660,8 +1662,7 @@ class Gate:
                         case "cancelled-run":
                             self.waived_cancelled += 1
                             self.check_lines += (
-                                f"  stopped  workflow run {waived.name} (cancelled — WAIVED: cancelled when"
-                                " --override was given)\n"
+                                f"  stopped  workflow run {waived.name} ({WAIVED_CANCEL})\n"
                             )
                         case "run":
                             self._waive_record(RunKey("run", waived.rid))

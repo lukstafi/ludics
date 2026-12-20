@@ -819,6 +819,20 @@ class GateLoop(unittest.TestCase):
         self.assertEqual(gate.check("7", 600, waive=True), 1)
         self.assertEqual((gate.verdict, gate.waived), ("red", {"check:1/ubuntu"}))
 
+    def test_a_later_red_marks_only_the_recorded_cancellation_waived(self) -> None:
+        gh, clock = FakeGh(), FakeClock()
+        self.quiet_head(gh, checks=["lint\tpending\tu\t1", "lint\tfailure\tu\t1"])
+        first = "2026-01-01T00:00:00Z\t101\t2\tpush\tci\tcompleted\tcancelled\t2"
+        later = "2026-01-01T00:00:01Z\t102\t3\tpush\tdocs\tcompleted\tcancelled\t3"
+        gh.on("actions/runs?head_sha=h1", out=[first, f"{first}\n{later}"])
+        gh.on("actions/runs/101/jobs", out="")
+        gh.on("actions/runs/102/jobs", out="")
+        gate = make_gate(gh, clock)
+        self.assertEqual((gate.check("7", 600, waive=True), gate.verdict, clock.sleeps), (1, "red", [60]))
+        self.assertEqual(gate.waived, {"cancelled-run:101"})
+        self.assertIn("workflow run 101 (ci, cancelled — WAIVED: cancelled when --override was given)", gate.check_lines)
+        self.assertIn("workflow run 102 (docs, cancelled)", gate.check_lines)
+
     def test_a_released_run_names_the_advisory_lists_source(self) -> None:
         old = "2025-12-31T23:00:00Z"
         for mode, source in (("env", "SHIP_PR_ADVISORY_CHECKS"),
