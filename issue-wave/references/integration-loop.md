@@ -61,9 +61,9 @@ worker's leg on the box still holds it back as before
 ([executions.md](executions.md#exclusivity-and-the-run-time-slots), *The measurement window*).
 The home slot survives stops, reds and restarts. At close-out stop the driver then run
 `wave loop <wave.json> <name> --release`. To move home, stop, edit and restart.
-With `"backend"` pinned, `fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>`
-reports credits from `.github/fleet-loop-credit` and the execution each cites
-(`lib/ludics/fleetworker/loopcredit.py`).
+A loop naming its pinned `"backend"` publishes a statement (`lib/ludics/fleetworker/loopstatement.py`).
+Read it with `fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>`.
+A pass credited via `.github/fleet-loop-credit` (`loopcredit.py`) names the execution it cites.
 
 ### On a red at the tip
 

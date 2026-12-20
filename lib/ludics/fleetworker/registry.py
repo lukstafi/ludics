@@ -524,7 +524,8 @@ THE CREDIT (ludics#1663). Only a launching integration tip-run may conclude pass
 outside a halt. Its handle is credit:<citation>, never a bg-run. Its observed SHA is the clean
 tip that was checked out. The credit names a different SHA and either a request id (a real
 pass of the same loop, verified here under the lock) or host:/run/directory (the project's
-attestation of one executed owed run). tiprun.py verifies the merged head and loop coverage.
+attestation of one executed owed run). On the execution host, loopcredit.ask checks the merged
+head. tiprun.candidates selects the loop's own executed pass by command, branch and backend.
 No running event or slot is fabricated. The top-level field is extra to older ledger readers.
 
 THE BACKEND MARK (after ludics-lite#793). `pinned_backend` is a top-level record field saying that
