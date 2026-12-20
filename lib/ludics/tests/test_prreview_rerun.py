@@ -18,11 +18,12 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
-from ludics.prreview import base, rerun
+from ludics.prreview import base, rerun, runners
 from ludics.prreview.budget import Budget, endpoint
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import Config, GhSession
 from ludics.prreview.gate import Gate, load_gate_config
+from ludics.tests.test_prreview_runners import QUEUED, job_row
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 
@@ -66,8 +67,11 @@ class Gh:
                 return proc.Completed(1, "", "the response contains terminal escape sequences;"
                                       " pass --allow-escape-sequences to output it anyway\n")
             return proc.Completed(0, self.log, "")
-        if "actions/runs/101/jobs?" in joined:
+        if "actions/runs/101/jobs?filter=latest" in joined:
             return proc.Completed(0, self.jobs, "")
+        if args[-1] == runners.JOBS_JQ:
+            rid = args[2].split("/")[-2]
+            return self.jobs_by_run.get(rid, proc.Completed(0, QUEUED, ""))
         if f"actions/runs?head_sha={HEAD}" in joined:
             return self.listed or proc.Completed(0, self.runs + "\n" if self.runs else "", "")
         if "actions/runs?head_sha=" in joined:
@@ -103,8 +107,8 @@ def rerun_in(state: str, gh: Gh, *args: str, budget: Budget | None = None) -> tu
         return _rerun(gh, *args, budget=budget)
 
 
-def _rerun(gh: Gh, *args: str, budget: Budget | None = None) -> tuple[int, str, str]:
-    config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0)
+def _rerun(gh: Gh, *args: str, budget: Budget | None = None, attempts: int = 1) -> tuple[int, str, str]:
+    config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=attempts, api_backoff=0)
     session = GhSession(config, run=gh, sleep=lambda _s: None, budget=budget)
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -445,6 +449,64 @@ class Rerun(unittest.TestCase):
                               " then re-run with: pr-review.sh rerun 'o/r#7' 101", out)
                 self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
 
+    def test_cancel_names_running_jobs_before_any_write(self) -> None:
+        runs = row("101", "queued") + "\n" + row("102", "in_progress")
+        name = "build 'linux' && exit"
+        jobs = "\n".join([QUEUED, job_row(502, name, "in_progress", "-"),
+                          job_row(503, "docs", "in_progress", "-"), job_row(504, "done")])
+        gh = Gh(runs=runs, jobs_by_run={"102": proc.Completed(0, jobs, "")})
+        rc, _, err = rerun_with(gh, "7", "cancel", "101", "102")
+        self.assertEqual(rc, 1, err)
+        self.assertEqual(gh.sent(), [])
+        self.assertIn("nothing was cancelled: run 102", err)
+        self.assertIn(shlex.quote(name), err)
+        self.assertIn("docs", err)
+        self.assertNotIn("job 501", err)
+        self.assertNotIn("done", err)
+        self.assertIn("--force", err)
+
+    def test_force_overrides_only_the_running_jobs_check(self) -> None:
+        for status in ("in_progress", "-", "new_status"):
+            gh = Gh(runs=row("101", "in_progress"), jobs_by_run={
+                "101": proc.Completed(0, job_row(status=status, concl="-"), "")})
+            with self.subTest(status=status):
+                rc, _, err = rerun_with(gh, "7", "cancel", "101")
+                self.assertEqual(rc, 1, err)
+                self.assertIn("build", err)
+                self.assertEqual(gh.sent(), [])
+                rc, _, err = rerun_with(gh, "7", "cancel", "--force", "101")
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(gh.sent(), [["run", "cancel", "101", "--repo", "o/r"]])
+        for rid in ("101", "999"):
+            gh = Gh(runs=row("101"))
+            rc, _, err = rerun_with(gh, "7", "cancel", rid, "--force")
+            self.assertEqual(rc, 1, err)
+            self.assertEqual(gh.sent(), [])
+
+    def test_cancel_requires_a_complete_nonempty_jobs_read_even_with_force(self) -> None:
+        for answer in (proc.Completed(0, "", ""), proc.Completed(0, QUEUED + "\nbroken", ""),
+                       proc.Completed(1, "", "gh: HTTP 503")):
+            for flags in ([], ["--force"]):
+                gh = Gh(runs=row("101", "queued"), jobs_by_run={"101": answer})
+                with self.subTest(answer=answer, flags=flags):
+                    rc, _, err = rerun_with(gh, "7", "cancel", "101", *flags)
+                    self.assertEqual(rc, 3, err)
+                    self.assertIn("jobs list for run 101", err)
+                    self.assertEqual(gh.sent(), [])
+
+    def test_cancel_rechecks_jobs_before_a_gateway_retry(self) -> None:
+        class Started(Gh):
+            def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
+                if args[:2] == ["run", "cancel"]:
+                    self.jobs_by_run["101"] = proc.Completed(0, job_row(status="in_progress", concl="-"), "")
+                return super().__call__(name, args)
+
+        gh = Started(runs=row("101", "in_progress"), writes={"101": proc.Completed(1, "", "gh: HTTP 502: Bad Gateway")})
+        rc, _, err = _rerun(gh, "7", "cancel", "101", attempts=2)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("build", err)
+        self.assertEqual(len(gh.sent()), 1, "a job started during backoff so there is no resend")
+
     def test_a_cancel_of_several_runs_names_a_wait_for_each(self) -> None:
         gh = Gh(runs=row("101", "in_progress", "pending") + "\n" + row("102", "queued", "pending"))
         rc, out, err = rerun_with(gh, "7", "cancel", "101", "102")
@@ -487,6 +549,8 @@ class Rerun(unittest.TestCase):
     def test_usage_errors_read_nothing(self) -> None:
         for args in ((), ("7", "abc"), ("7", "101", "101"), ("7", "--failed"), ("7", "--all"),
                      ("7", "cancel"), ("7", "cancel", "abc"), ("7", "cancel", "101", "--all"),
+                     ("7", "cancel", "--force"), ("7", "cancel", "101", "--force", "--force"),
+                     ("7", "101", "--force"), ("tip", "o/r", "main", "101", "--force"),
                      ("7", "cancel", "101", "101"), ("7", "101", "--all", "--all")):
             gh = Gh(runs=row("101"))
             rc, _, err = rerun_with(gh, *args)

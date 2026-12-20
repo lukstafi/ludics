@@ -817,7 +817,7 @@ pr-review.sh rerun <pr> failed-jobs <run-id>       # red jobs only
 pr-review.sh rerun <pr> job-log <run-id> <job-id> [tail-lines]  # a completed red job's log tail
 pr-review.sh rerun <pr> wait <run-id> [seconds]    # until the run finishes, then rerun <pr> <run-id>
 pr-review.sh rerun <pr> <run-id>... --all          # re-run every job, not only the failed ones
-pr-review.sh rerun <pr> cancel <run-id>...         # cancel a run of the head still in flight
+pr-review.sh rerun <pr> cancel <run-id>... [--force]  # --force discards running work
 ```
 
 `rerun <pr> wait` is a build observer: stop the PR's `checks --wait` or `merge --wait` before

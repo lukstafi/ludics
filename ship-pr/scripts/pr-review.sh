@@ -197,13 +197,14 @@
 #                                          # judged check is still running, so every red is
 #                                          # reported at once, exit 1 as before
 #   pr-review.sh rerun <pr> [<run-id>... [--all]]
-#   pr-review.sh rerun <pr> cancel <run-id>...
+#   pr-review.sh rerun <pr> cancel <run-id>... [--force]
 #                                          # the head's workflow runs, one line each; with run
 #                                          # ids, re-runs the failed jobs of those (gh run rerun
 #                                          # <id> --failed; with --all, every job), each a
 #                                          # finished red or cancelled run of the PR's head;
-#                                          # `cancel` cancels head runs still in flight; else
-#                                          # nothing is sent. Inside
+#                                          # `cancel` requires in-flight head runs and complete,
+#                                          # nonempty job lists. Jobs that may be running block
+#                                          # cancellation unless --force is given. Inside
 #                                          # the polling budget, unlike a raw gh call or a
 #                                          # `retry` one (ludics#1111, #1484; see prreview/rerun.py)
 #   pr-review.sh rerun tip <owner/name> <branch> [<run-id>... [--all]]

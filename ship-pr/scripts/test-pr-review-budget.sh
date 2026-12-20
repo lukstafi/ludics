@@ -287,7 +287,10 @@ gh() {
         conclusion:(if $complete == "yes" then "success" else null end),completed_at:"2026-11-13T12:34:56.000Z"}]}')
     ;;
   "repos/$REPO/actions/runs/101/jobs?per_page=100")
-    body='{"jobs":[{"name":"build","status":"in_progress","conclusion":null,"created_at":"2026-10-04T00:00:00Z","completed_at":null}]}'
+    state=in_progress
+    if [ "$(cat "$TEST_ROOT/state")" = queued ]; then state=queued; fi
+    body=$(jq -cn --arg status "$state" '{jobs:[{id:201,name:"build",status:$status,conclusion:null,
+      created_at:"2026-10-04T00:00:00Z",completed_at:null}]}')
     ;;
   *) bail "the fixture has no answer for $FIXTURE_ENDPOINT" ;;
   esac
@@ -665,19 +668,29 @@ rerun 101" "two reads and the write, in that order"
 }
 
 # #1484: the whole-run rerun and the cancel that merge's exit 6 and 7 advise are `rerun`'s own
-# forms, so they pass the same budget and head boundary: sent after the two reads, never sent
+# forms, so they pass the same budget and head boundary: sent after the reads, never sent
 # under a hold, and a run outside the boundary refused with nothing sent.
 test_rerun_cancel_and_whole_run_go_through_the_budget() {
   local form
   reset_fixture
-  printf running >"$TEST_ROOT/state"
+  printf queued >"$TEST_ROOT/state"
   run cancel cmd_rerun "$REPO#7" cancel 101
   assert_eq "$(rc cancel)" 0 "a head run in flight is cancelled ($(err cancel))"
   assert_eq "$(requests)" "read repos/$REPO/pulls/7
 read repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100
-cancel 101" "two reads and the cancel, in that order"
+read repos/$REPO/actions/runs/101/jobs?per_page=100
+cancel 101" "the head, runs and jobs before the cancel"
   assert_contains "$(out cancel)" "await the cancel with: pr-review.sh rerun '$REPO#7' wait 101; then re-run with: pr-review.sh rerun '$REPO#7' 101" \
     "naming the wait and the re-run that follow, pasteable"
+  reset_fixture
+  printf running >"$TEST_ROOT/state"
+  run busy cmd_rerun "$REPO#7" cancel 101
+  assert_eq "$(rc busy)" 1 "a job started since the advice ($(err busy))"
+  assert_contains "$(err busy)" "build" "the refusal names the running job"
+  assert_not_contains "$(requests)" "cancel 101" "running work is preserved"
+  run forced cmd_rerun "$REPO#7" cancel 101 --force
+  assert_eq "$(rc forced)" 0 "explicitly discard running work ($(err forced))"
+  assert_eq "$(requests | tail -n 1)" "cancel 101" "the override sends the cancel"
   reset_fixture
   printf red >"$TEST_ROOT/state"
   run whole cmd_rerun "$REPO#7" 101 --all

@@ -1,4 +1,4 @@
-"""``pr-review.sh rerun <pr> [<run-id>... [--all]]``, ``rerun <pr> cancel <run-id>...``: the PR
+"""``pr-review.sh rerun <pr> [<run-id>... [--all]]``, ``rerun <pr> cancel <run-id>... [--force]``: the PR
 head's workflow runs, and the re-run of the failed jobs of the ones named (with ``--all``, of every
 job), or their cancel, inside the polling budget (ludics#1111, #1484). ``rerun tip <owner/name>
 <branch> [<run-id>... [--all]]``: the same listing and re-run for a branch tip's runs (#1489,
@@ -77,10 +77,12 @@ and ``stale`` and ``action_required`` are answered by an approval, not a re-run.
 (a)-(c): it widens which jobs of an allowed run re-run, never which runs. A run id is cancelled
 only under (a) and when its status is one of ``IN_FLIGHT`` (``queued``, ``in_progress``,
 ``waiting``, ``requested``, ``pending``): a finished run has nothing to cancel, and a status this
-cannot read refuses. Every id is checked before any write, so
-one refused id sends nothing. Not read: which jobs failed, whether a job is advisory, and the
-run's attempt as a limit (it is printed; ``merge --wait --rerun-failed-once`` is the path that
-re-runs once and stops).
+cannot read refuses. Before any write, every named run must pass and a cancel must also read
+each run's latest jobs whole and nonempty. Any job outside runners.IDLE_STATUSES blocks the
+batch unless ``cancel`` has ``--force`` (#1634). The jobs check repeats before a gateway retry.
+These are snapshots: a job can start between its read and the cancel. Not read: which jobs
+failed, whether a job is advisory, and the run's attempt as a limit (it is printed;
+``merge --wait --rerun-failed-once`` is the path that re-runs once and stops).
 
 THE TIP FORM (#1489), for a run that is no PR's: what ``base`` names when a branch's tip is left
 with only a cancelled run (two pushes raced into its concurrency group). The head is the branch's
@@ -159,6 +161,7 @@ import shlex
 import tempfile
 from dataclasses import dataclass
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Literal, NoReturn, assert_never, cast
 
 from ludics import cli
@@ -170,10 +173,11 @@ from ludics.prreview.core import (
     GhFailed, GhOk, GhRefusedOwn, GhResult, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg, warn,
 )
 from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
-from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, rerun_args
+from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, read_jobs_complete, rerun_args, running_besides
 from ludics.prreview.shtext import encode_ref, herestring_lines, placeholder, tab_fields
 
-USAGE = "usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>...; rerun tip <owner/name> <branch> [<run-id>... [--all]]"
+USAGE = ("usage: rerun <pr> [<run-id>... [--all]]; cancel <run-id>... [--force];"
+         " rerun tip <owner/name> <branch> [<run-id>... [--all]]")
 ESCAPES_FLAG = "--allow-escape-sequences"
 
 INHERITED_RED = (
@@ -249,9 +253,22 @@ def parse_runs(raw: str) -> list[Run]:
     return runs
 
 
-def _unread(session: GhSession, what: str) -> NoReturn:
+def _unread(session: GhSession, what: str, outcome: str = "nothing was re-run") -> NoReturn:
     held = " The polling budget made no call: wait for its hold, do not repeat this sooner." if session.quota_stopped() else ""
-    fail(3, f"rerun: could not read {what} ({session.err_line() or 'it did not answer'}); nothing was re-run.{held}")
+    fail(3, f"rerun: could not read {what} ({session.err_line() or 'it did not answer'}); {outcome}.{held}")
+
+
+def _check_cancel_jobs(session: GhSession, repo: str, rid: str, force: bool, sent: int = 0) -> None:
+    """A manual cancel names no queued job to exclude. Even that job may have started by now."""
+    jobs = read_jobs_complete(session, repo, rid)
+    outcome = f"{sent} earlier cancel(s) sent" if sent else "nothing was cancelled"
+    if not jobs:
+        _unread(session, f"a complete nonempty jobs list for run {rid}", outcome)
+    running = running_besides(jobs, "")
+    if running and not force:
+        names = ", ".join(f"{shlex.quote(job.name)} (job {job.jid})" for job in running)
+        fail(1, f"rerun: REFUSING, {outcome}: run {rid} has jobs that may be running: {names}.",
+             "Use cancel with --force to discard running work.")
 
 
 def run(session: GhSession, args: list[str]) -> int:
@@ -268,11 +285,17 @@ def run(session: GhSession, args: list[str]) -> int:
     else:
         ids = args[1:]
     action: Action = "failed"
+    force = False
     if ids and ids[0] == "cancel":
         if tip:
             die("rerun: tip re-runs a branch tip's finished runs and never cancels one: a run in flight"
                 f" there is the branch's answer to come; {USAGE}")
         action, ids = "cancel", ids[1:]
+        if "--force" in ids:
+            if ids.count("--force") > 1:
+                die(f"rerun: --force is named twice; {USAGE}")
+            force = True
+            ids.remove("--force")
         if not ids:
             die(f"rerun: cancel names at least one run id; {USAGE}")
     elif "--all" in ids:
@@ -343,13 +366,17 @@ def run(session: GhSession, args: list[str]) -> int:
             f"rerun: REFUSING, nothing was {done}: {'; '.join(refused)}.",
             f"`{lister}` lists the {'tip' if tip else 'head'}'s runs.",
         )
+    if action == "cancel":
+        for rid in ids:
+            _check_cancel_jobs(session, repo, rid, force)
     sent = 0
     noun = "cancel(s)" if action == "cancel" else "re-run(s)"
     for rid in ids:
         found = by_id[rid]
         argv = cancel_args(rid, repo) if action == "cancel" else rerun_args(rid, repo, failed=action == "failed")
         command = gh_text(argv)
-        result = session.retry("write", argv)
+        recheck = partial(_check_cancel_jobs, session, repo, rid, force, sent) if action == "cancel" else None
+        result = session.retry("write", argv, before_retry=recheck)
         after = f" {sent} {noun} were sent before it." if sent else ""
         match result:
             case GhOk():
