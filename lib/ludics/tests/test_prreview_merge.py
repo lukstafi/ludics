@@ -1004,6 +1004,36 @@ class Production(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("usage: merge <pr>", done.stdout + done.stderr)
 
+    def test_every_pr_command_refuses_conflicting_repositories_before_gh(self) -> None:
+        body = Path(self.dir, "body.md")
+        body.write_text("Updated description.\n")
+        for entry in self.entries():
+            for args in (
+                ("merge", "o/r#7"), ("watch", "o/r#7"), ("checks", "o/r#7"),
+                ("rerun", "o/r#7"), ("rerun", "o/r#7", "jobs", "123"),
+                ("poll", "o/r#7"), ("status", "o/r#7"), ("rounds", "o/r#7"),
+                ("reply", "o/r#7", "123", "Done"), ("resolve", "o/r#7", "123"),
+                ("comment", "o/r#7", "Done"), ("body", "o/r#7", str(body)),
+                ("status-state", "o/r#7"),
+            ):
+                if args[0] == "status-state" and entry == [PR_REVIEW]:
+                    continue  # Internal to the Python dispatcher.
+                with self.subTest(entry=entry[0], args=args):
+                    self.route([])
+                    done = self.run_cmd(entry, "--repo", "x/y", *args, WATCH_TIMEOUT="1", WATCH_INTERVAL="1")
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                    self.assertIn("PR o/r#7 and --repo x/y are two explicit targets that disagree", done.stderr)
+                    self.assertEqual(self.calls(), [])
+
+    def test_merge_uses_the_qualified_repo_over_a_default_and_accepts_matching_flags(self) -> None:
+        for entry in self.entries():
+            for args in (("merge", "o/r#7"), ("--repo=O/R", "merge", "o/r#7"), ("--repo", "o/r", "merge", "7")):
+                with self.subTest(entry=entry[0], args=args):
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *args, REPO="x/y")
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertTrue(done.stdout.endswith("o/r#7 merged=true state=closed\n"), done.stdout)
+
     def test_a_checkout_is_taken_in_every_position_on_the_line(self) -> None:
         """ludics#1759: six workers of one wave spelled the merge line four ways, and
         ``-C <dir> merge <pr> --wait`` (git's position, before the subcommand) printed the usage and
@@ -1037,6 +1067,7 @@ class Production(unittest.TestCase):
                 (["merge", "o/r#7", "-C", clone, "-C", clone], "merge: -C is given twice"),
                 (["-C", clone, "-C", clone, "merge", "o/r#7"], "-C is given twice before the subcommand"),
                 (["--repo", "o/r", "--repo", "o/r", "merge", "o/r#7"], "--repo is given twice before the subcommand"),
+                (["-C", clone, "--repo=x/y", "merge", "o/r#7"], "two explicit targets that disagree"),
                 (["-C", clone, "status", "o/r#7"], "status takes none"),
                 (["-C"], "-C needs a directory"),
             ):

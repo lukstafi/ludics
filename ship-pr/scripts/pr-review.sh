@@ -153,8 +153,9 @@
 # such instead of as "no such thread".
 #
 # Usage (<pr> is owner/name#number, or a number with the repo named by --repo/REPO=, or a bare
-# number typed in the checkout whose branch is that PR's head; see the repo note at
-# prreview/core.py's resolve_repo — any other bare number is refused, never guessed from the cwd):
+# number typed in the checkout whose branch is that PR's head. A qualified PR overrides REPO=
+# and must agree with --repo. Any other bare number is refused, never guessed from the cwd.
+# See the repo note at prreview/core.py's resolve_repo):
 #   pr-review.sh [--repo owner/name] poll <pr> [watermark]
 #                                          # new comments/reviews above the watermark, each stamped
 #                                          # with the commit it is about; ends with one machine
@@ -1031,6 +1032,7 @@ main() {
   <pr> is owner/name#number, or a number with --repo/REPO= naming the repo; a bare number with
   no repo named resolves only to the checkout's own PR (its head is the checked-out branch) and
   is REFUSED otherwise, never guessed from the cwd (a PR number names one PR in every repo).
+  A qualified PR overrides REPO= and is refused if it disagrees with --repo.
   The run argument takes the same form, and a bare run id without -R/REPO is refused." ;;
   esac
 }
