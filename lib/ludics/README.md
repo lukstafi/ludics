@@ -507,7 +507,7 @@ fleetworker/registry.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/registry.py:check_capacity fleetworker/registry.py:owner_list fleetworker/registry.py:slot_holders
-    issue-wave/scripts/test-fleet-worker.sh "execution run" "execution assign" "execution slot" "wave kit"
+    issue-wave/scripts/test-fleet-worker.sh "execution run" "execution assign" "execution slot" "execution tip-run" "wave kit"
     issue-wave/scripts/test-fleet-execution.py
     lib/ludics/tests/test_fleetworker_registry.py
     lib/ludics/tests/test_fleetworker_assign.py

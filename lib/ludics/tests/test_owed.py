@@ -4,6 +4,7 @@ import contextlib
 import shlex
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
@@ -74,10 +75,11 @@ class ReaderParts(unittest.TestCase):
         assert mapping is not None
         cls.mapping = mapping
 
-    def select(self, edits: dict[str, tuple[str, str]]) -> list[str]:
+    def select(self, edits: Mapping[str, tuple[str, str]]) -> list[str]:
         from ludics import owed
 
         diff = [owed.Change("lib/ludics/" + module, ("a", "b")) for module in edits]
+
         def sources(change: owed.Change) -> tuple[str, str]:
             return edits[change.path.removeprefix("lib/ludics/")]
 
@@ -106,7 +108,7 @@ class ReaderParts(unittest.TestCase):
     def test_capacity_and_batch_wait(self) -> None:
         for module, before, after, sections in (
             ("registry", "def check_capacity(): return 1", "def check_capacity(): return 2",
-             {"execution run", "execution assign", "execution slot", "wave kit"}),
+             {"execution run", "execution assign", "execution slot", "execution tip-run", "wave kit"}),
             ("execution", "BATCH_SLOT_WAIT = '600'", "BATCH_SLOT_WAIT = '1800'",
              {"execution assign", "execution slot", "wave kit"}),
         ):
