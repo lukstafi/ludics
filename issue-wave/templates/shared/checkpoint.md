@@ -16,6 +16,8 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
 2. Answer the review's findings with the automated reviewer's round in your ship-pr loop: fix or
    rebut each, and reply on the PR. An elegance finding whose fix would grow the PR's scope becomes
    a follow-up proposal in your hand-back.
+   Accept a detector exemption only with a bound and evidence from the state's owner.
+   You may decline it and fail toward the alert with a documented boundary.
 3. **When that message said the verdict is blocking — or, on a measurement-accepted task, when you
    push any commit after the last clearing checkpoint:** before merging (the build green on the
    head, the ship-pr loop ended, every thread answered), end your turn with
@@ -25,10 +27,13 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
      ask again before merging it.
    - `MERGE NOT CLEARED <PR number> <head sha>`: blocking findings remain. Fix or rebut each and
      reply on the PR, then ask again. When you rebutted and pushed nothing, ask at the same SHA.
-     But where a finding you cannot rebut breaks an invariant an earlier verdict (`at-open`
-     included) already blocked on, do not fix that instance: list the instances so far, the ways
-     to settle the class (enforce it in one place, or narrow the claim and defer the rest) and
-     your recommendation, and end your turn, on a measurement-accepted task too, with
+     For a blocker you cannot rebut and no scope decision settles, stop before fixing it if
+     an earlier verdict (`at-open` included) blocked on that invariant, or if the last
+     two confirms since the latest at-open both have positive blocking counts and the finding
+     concerns machinery any earlier confirm since that at-open requested or its fix added.
+     Propose one design, considering removal first. List the instances, alternatives (enforce
+     in one place or narrow the claim and defer the rest) and your recommendation. End your
+     turn, even on a measurement task, with
      `NEEDS_DESIGN <PR number> <the invariant's class>` as the last line. The coordinator decides
      the class once; that decision answers its later instances.
 
