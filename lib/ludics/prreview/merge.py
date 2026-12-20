@@ -1414,7 +1414,7 @@ class Merge:
         that could not be read is said, once per reason, and merges (fail open)."""
         repo, pr, head, why = self.repo, self.num, self.gate.check_sha, self.opts.over_measurement
         outcome = measurement.gate(self.session, repo, pr, head)
-        if isinstance(outcome, (measurement.Clear, measurement.Held)):
+        if not isinstance(outcome, measurement.NotRead):
             for reason in outcome.unread:
                 if reason not in self.measurement_unread:
                     self.measurement_unread.add(reason)
@@ -1444,10 +1444,10 @@ class Merge:
         said = "; ".join(measurement.said(h) for h in holds)
         if not why:
             ids = " ".join(f"--after-execution {shlex.quote(measurement.describe_id(h.record))}" for h in holds
-                           if not h.record.get("owner_branch"))
+                           if h.record.get("state") != "concluded")
             waits: list[str] = []
             if ids:
-                waits.append(f"For ownerless records wait for conclusion (`wave deliver ... {ids}`).")
+                waits.append(f"Recheck active measurements at conclusion (`wave deliver ... {ids}`).")
             if any(h.record.get("owner_branch") for h in holds):
                 waits.extend(["After a pass wait for the owner's PR to merge or close. If none opens, wait for hand-back.",
                               "Use `wave deliver ... --after-task <owner task>` for a same-wave merge, or --when-ready otherwise."])

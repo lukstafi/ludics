@@ -688,7 +688,7 @@ class Production(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("REFUSING to merge o/r#7 at headsha: this PR changes protected measurement inputs", done.stderr)
         for want in ("measurement window wv-t1-box-m1", "wave wv", "worker w1-1 for o/r#1", "bench/a/run.py (bench/)",
-                     "--after-task", "--over-measurement"):
+                     "--after-execution wv-t1-box-m1", "--after-task", "--over-measurement"):
             self.assertIn(want, done.stderr)
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
         owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},

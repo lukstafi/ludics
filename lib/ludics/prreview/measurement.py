@@ -23,7 +23,7 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     the measurement's creation (GitHub and anchor UTC, whole seconds) releases unless another
     PR is open. Earlier closures belong to a previous use of the branch. Without such a PR the
     hold lasts until the last standing reservation concludes. No board or process is read.
-  - with a candidate only: the PR (``pulls/<n>``) before and after its files
+  - only with a candidate still protected after the owner reads: the PR (``pulls/<n>``) before and after its files
     (``pulls/<n>/files``, every page). The head SHA, which must be the gated head, the base ref,
     SHA and repository must be the same in both reads, and the files' row count must be the PR's
     ``changed_files`` (counted before a rename's old name is added), which must be at most GitHub's
@@ -119,6 +119,7 @@ class Held:
 @dataclass(frozen=True)
 class Unknown:
     why: str
+    unread: tuple[str, ...] = ()
 
 
 type Outcome = NotRead | Clear | Held | Unknown
@@ -399,41 +400,42 @@ def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, s
     if isinstance(records, NotRead):
         return records
     standing = candidates(records, repo)
-    if not standing:
-        return Clear()
-    before = _read_pr(session, repo, num)
-    if isinstance(before, str):
-        return Unknown(before)
-    owned = tuple(_text(r.get("request_id")) for r in standing if owns(r, before))
-    standing = [r for r in standing if not owns(r, before)]
+    # A historical pass alone must never make a failed gated-PR read refuse a merge.
     pending, unread = _awaiting(session, repo, records, [r for r in standing if r.get("state") == "concluded"])
     standing = [r for r in standing if r.get("state") != "concluded" or describe_id(r) in pending]
+    if not standing:
+        return Clear(unread=unread)
+    before = _read_pr(session, repo, num)
+    if isinstance(before, str):
+        return Unknown(before, unread)
+    owned = tuple(describe_id(r) for r in standing if owns(r, before))
+    standing = [r for r in standing if not owns(r, before)]
     if not standing:
         return Clear(owned, unread)
     pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
     if pr_head != head:
-        return Unknown(f"the PR's head is {_text(pr_head)}, not the gated {head}")
+        return Unknown(f"the PR's head is {_text(pr_head)}, not the gated {head}", unread)
     count = before.get("changed_files")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-        return Unknown("the PR's read gives no changed_files count")
+        return Unknown("the PR's read gives no changed_files count", unread)
     if count > FILES_CAP:
-        return Unknown(f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}")
+        return Unknown(f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}", unread)
     rows = _read_rows(session, repo, num)
     if isinstance(rows, str):
-        return Unknown(rows)
+        return Unknown(rows, unread)
     base_sha = cast(dict[str, Any], before.get("base") or {}).get("sha")
     if not isinstance(base_sha, str) or not base_sha:
-        return Unknown("the PR's read names no base SHA")
+        return Unknown("the PR's read names no base SHA", unread)
     moved = _read_base_renames(session, repo, head, base_sha)
     if isinstance(moved, str):
-        return Unknown(moved)
+        return Unknown(moved, unread)
     after = _read_pr(session, repo, num)
     if isinstance(after, str):
-        return Unknown(after)
+        return Unknown(after, unread)
     if _identity(after) != _identity(before):
-        return Unknown("the PR's head, base or file count moved while its files were read")
+        return Unknown("the PR's head, base or file count moved while its files were read", unread)
     if len(rows) != count:
-        return Unknown(f"GitHub listed {len(rows)} of the PR's {count} changed files")
+        return Unknown(f"GitHub listed {len(rows)} of the PR's {count} changed files", unread)
     rows = [(*names, *(moved[n] for n in names if n in moved and moved[n] not in names)) for names in rows]
     held = tuple(Hold(r, found, pending.get(describe_id(r))) for r in standing
                  if (found := hits(rows, cast(list[Any], r["inputs"]))))

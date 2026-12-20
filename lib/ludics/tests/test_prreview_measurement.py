@@ -146,9 +146,9 @@ class Gate(unittest.TestCase):
         self.assertIn("owner PR #8", m.said(out.holds[0]))
         self.assertNotIn("due to conclude", m.said(out.holds[0]))
         self.assertEqual(self.outcome([done], Session({PULL: [ok(pr())], OPEN: [ok([fork])]})), m.Clear())
-        mine = Session({PULL: [ok(owner)]})
+        mine = Session({OPEN: [ok([owner])], PULL: [ok(owner)]})
         self.assertEqual(self.outcome([done], mine), m.Clear(("wv-t1-m",)))
-        self.assertEqual(mine.asked, [PULL])
+        self.assertEqual(mine.asked, [OPEN, PULL])
         session = Session({PULL: [ok(pr())], OPEN: [ok([owner])], FILES: [GhFailed()]})
         self.assertIsInstance(self.outcome([done], session), m.Unknown)
 
@@ -176,6 +176,15 @@ class Gate(unittest.TestCase):
             self.assertEqual(self.outcome([done, {**live, "state": "concluded"}, other], session), m.Clear())
             self.assertNotIn(HISTORY, session.asked)
 
+    def test_released_pass_never_requires_a_gated_pr_read(self) -> None:
+        done = record(state="concluded", inputs=["bench/"], verdict="pass")
+        for owners in (ok([]), GhFailed()):
+            session = Session({OPEN: [owners], PULL: [GhFailed()]})
+            out = self.outcome([done], session)
+            assert isinstance(out, m.Clear)
+            self.assertEqual(bool(out.unread), isinstance(owners, GhFailed))
+            self.assertEqual(session.asked, [OPEN])
+
     def test_unread_owners_skip_only_dependent_holds(self) -> None:
         done = record(state="concluded", inputs=["bench/"], verdict="pass")
         active = record("active", inputs=["bench/"])
@@ -185,6 +194,11 @@ class Gate(unittest.TestCase):
             assert isinstance(out, m.Held)
             self.assertEqual([h.record for h in out.holds], [active])
             self.assertIn("open PRs unread", out.unread[0])
+        for reply in (GhFailed(), ok(pr())):
+            session = Session({OPEN: [GhFailed()], PULL: [reply], FILES: [GhFailed()]})
+            unknown = self.outcome([done, active], session)
+            assert isinstance(unknown, m.Unknown)
+            self.assertIn("open PRs unread", unknown.unread[0])
         live = record("standing", kind="correctness", owner=None)
         live["request"]["standing"] = True
         owner = {**pr(ref="other"), "state": "open", "number": 10}
