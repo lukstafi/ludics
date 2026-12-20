@@ -312,6 +312,7 @@ reads.
 issue-wave/templates/
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_*.py
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_fleetworker_waveabjudge.py
     lib/ludics/tests/test_fleetworker_board.py
@@ -350,12 +351,15 @@ mutants.py
 
 agy.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
     lib/ludics/tests/test_peerplan.py
 
 claude.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_claude.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
 
@@ -413,7 +417,8 @@ checkprompts/verdicts.py
 checkprompts/ceilings.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
 
 fleetworker/__main__.py fleetworker/config.py fleetworker/identity.py fleetworker/transport.py
     issue-wave/scripts/test-fleet-worker.sh
@@ -434,6 +439,8 @@ fleetworker/farside.py
     issue-wave/scripts/test-fleet-execution.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_launch.py
+    lib/ludics/tests/test_fleetworker_wave_unprep.py
     scripts/test-py.sh
     lib/ludics/tests/test_peerplan.py
 
@@ -491,6 +498,11 @@ fleetworker/handoff.py
     issue-wave/scripts/test-fleet-execution.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
+    lib/ludics/tests/test_fleetworker_wave_stall.py
     lib/ludics/tests/test_fleetworker_assign.py
     lib/ludics/tests/test_peerplan.py
 
@@ -572,7 +584,7 @@ fleetworker/lease.py
 fleetworker/preflight.py
     issue-wave/scripts/test-fleet-worker.sh preflight refresh "the real checkout" "launch /" execution "wave kit"
     issue-wave/scripts/test-fleet-execution.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_workers.py
     lib/ludics/tests/test_bash_fragments.py
 
@@ -642,7 +654,7 @@ fleetworker/closeout.py
 fleetworker/stalltree.py
     issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot"
     lib/ludics/tests/test_fleetworker_stalltree.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_stall.py
 
 fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
 fleetworker/graces.py fleetworker/leg.py fleetworker/idleleg.py
@@ -664,7 +676,9 @@ fleetworker/tiprun.py
 fleetworker/inputs.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" "wave kit"
     lib/ludics/tests/test_fleetworker_assign.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
 
 fleetworker/assign.py fleetworker/placement.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
@@ -683,6 +697,7 @@ fleetworker/winwitness_staging.py
 fleetworker/wave.py fleetworker/wavebrief.py fleetworker/waveprep.py fleetworker/waveloop.py fleetworker/wavereview.py fleetworker/wavelaunch.py fleetworker/waveunprep.py fleetworker/wavedrive.py fleetworker/wavedeliver.py fleetworker/wavedecide.py fleetworker/wavedefaults.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_*.py
     lib/ludics/tests/test_fleetworker_deliver.py
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli.py
@@ -895,6 +910,7 @@ prreview/checkpoint.py
     lib/ludics/tests/test_prreview_merge.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_*.py
 
 prreview/merge.py
     ship-pr/scripts/test-pr-review-merge.sh
@@ -916,7 +932,9 @@ prreview/closekw.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-lib.sh
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_launch.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_unprep.py
 
 prreview/gate.py prreview/ere.py prreview/checkruns.py prreview/images.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -951,7 +969,8 @@ prreview/mergelease.py fleetworker/mergelease.py
 prreview/measurement.py
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
 
 prreview/leasepreflight.py
     lib/ludics/tests/test_prreview_mergelease.py
@@ -1396,7 +1415,7 @@ Agent notes (wave-20261125-ludics, t1344): `wave heartbeat --until-attention` tr
 
 Agent notes (wave-20261117-ludics, t1190): `wavedrive.py`'s exact
 `WINDOWS_WITNESS_REQUEST` marker goes directly to attention without parsing its payload or
-calling assign. `test_fleetworker_wave.py` drives the first tick and repeat ticks, rejects mixed
+calling assign. `test_fleetworker_wave_drive.py` drives the first tick and repeat ticks, rejects mixed
 markers, and executes executions.md's Windows coordinator recipe against fake boot/ssh/registry
 calls, including timeouts and interruption. The recipe reserves on Linux, refuses active work,
 keeps a transcript, and attempts Linux recovery before conclusion; unconfirmed recovery retains

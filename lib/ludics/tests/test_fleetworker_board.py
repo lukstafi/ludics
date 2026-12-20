@@ -1173,8 +1173,7 @@ class Classify(unittest.TestCase):
         self.assertEqual([m.split()[0] for m in messages][:5], ["REVIEW_POSTED", "REVIEW_POSTED", "MERGE", "MERGE", "MERGE"])
         for message in messages:
             self.assertEqual(tally.classify(message)[0], "routine_answers", message[:60])
-        # The result answer is the driver's own concluded.md, classified where it is written: test_fleetworker_wave's
-        # conclude case.
+        # The conclude case in test_fleetworker_wave_drive classifies the driver's actual concluded.md.
 
     def test_said_keeps_only_the_tallys_own_lines(self) -> None:
         self.assertEqual(tally.said("RESUMED x\nBOARD TALLY w: \"t\" routine_answers=1\n"), "")

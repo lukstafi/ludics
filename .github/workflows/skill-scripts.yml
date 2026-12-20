@@ -653,12 +653,8 @@ jobs:
     # Ten contiguous module ranges, with the matrix size checked against the cut count in
     # scripts/python-test-cuts.txt: deleting a row refuses, and new test modules land in a range
     # without editing this job.
-    # Cut again in #1823, when shards 0 and 2 of six hit the watchdog with no test failing: the
-    # modules had grown past the times recorded in #1455. Ten is the least number of shards that
-    # gives the fastest-growing heavy module, test_fleetworker_wave (47s to 84s in ten days), a
-    # shard of its own with no shard longer than the heaviest module alone (test_prreview_merge,
-    # 92.3s). Planned baselines 57.0/82.1/81.8/61.6/84.5/82.9/88.8/35.5/92.3/89.4s (the longest
-    # x1.4 = 129.2s, leaving 70.8s headroom under the 200s watchdog).
+    # #1846 spreads the former wave module over shards 3 and 4, keeping #1823's ten shards.
+    # The cut before wave_launch balances their planned baselines at 81.6 and 86.9 seconds.
     # scripts/test-python-shards.py pins coverage, absence of a workflow-only PYTHON_TEST_CUTS
     # override, and >= 30s headroom at 1.4x under LUDICS_TEST_WATCHDOG, with room for one new module.
     timeout-minutes: 5
