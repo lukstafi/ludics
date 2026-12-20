@@ -400,9 +400,9 @@ Every D3 gets `paired+critique` and an issue on the D2/D3 border gets
 `paired`. A second model plans the issue read-only next to the worker, whatever the worker's model,
 and the worker reconciles the two plans before it codes
 ([paired-planning.md](references/paired-planning.md)); in `paired+critique` the worker hands the
-reconciled plan back first, and a critic reads it in a fresh read-only session. The planner and
-critic are the wave file's `planning` (*Launch*), read per task kind by `peer-plan.sh --wave-file`
-and `preflight --planner`, else `peer-plan.sh`'s built-in pair.
+reconciled plan back first, and a critic reads it in a fresh read-only session. Set the planner
+(and critic for `paired+critique`) in the wave file's `planning` (*Launch*).
+`peer-plan.sh --wave-file` and `preflight --planner` require each selected model.
 D1 and plain D2 issues get neither. List the mode per issue in the wave summary, where it is
 veto-able like tier 2. Under a Claude or Antigravity (Neon) coordinator a Codex worker's issue
 pairs like any other. Under a Codex coordinator, pairing a Codex worker is a tier-3 question, and

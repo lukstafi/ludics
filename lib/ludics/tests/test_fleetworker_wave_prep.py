@@ -28,8 +28,11 @@ class CoordinatorPreflight(WaveDirCase):
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "mac", "FLEET_PROBE_TIMEOUT": "1"})
         return captured(preflight.cmd_preflight, cfg, [box, "--planner", self.path, *args])
 
-    def test_default_planner_critic_and_wave_reviewer_each_get_a_headless_turn(self) -> None:
-        self.write("wave.json", json.dumps(wave_data(self.dir, review={"kind": "claude", "model": "opus"})))
+    def test_wave_planner_critic_and_reviewer_each_get_a_headless_turn(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir, review={"kind": "claude", "model": "opus"},
+            planning={"planner": {"model": "fable"}, "critic": {"model": "gpt-6.3-astra"}},
+        )))
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route(
                 (When(prefix=("-p", "--model", "fable"), has=("high", "json")), self.ok),
@@ -94,11 +97,30 @@ class CoordinatorPreflight(WaveDirCase):
                 "PREFLIGHT OK mac reviewer (gemini) (codex gpt-6.3-astra)",
             ])
 
-    def test_partial_planning_by_kind_still_probes_fallback_for_uncovered_worker_kind(self) -> None:
+    def test_missing_role_refuses_before_any_headless_turn(self) -> None:
+        cases = (
+            ("paired", {}, "planner"),
+            ("paired", {"planning": {"critic": {"model": "opus"}}}, "planner"),
+            ("paired+critique", {"planning": {"planner": {"model": "opus"}}}, "critic"),
+            ("paired", {"planning": {"by_kind": {"codex": {"planner": {"model": "opus"}}}}}, "planner (claude)"),
+            ("paired+critique", {"planning": {"planner": {"model": "opus"},
+                                              "by_kind": {"codex": {"critic": {"model": "opus"}}}}}, "critic (claude)"),
+        )
+        for mode, settings, missing in cases:
+            with self.subTest(mode=mode, settings=settings), mock.patch.object(preflight, "probe_coordinator_turn", return_value="") as probe:
+                self.write("wave.json", json.dumps(wave_data(self.dir, review={"kind": "claude", "model": "opus"}, **settings)))
+                rc, out, err = self.probe("--mode", mode)
+                self.assertEqual((rc, out), (2, ""), err)
+                self.assertIn(f"missing {missing} model", err)
+                self.assertIn("fleet-worker.sh wave defaults <kind> --project <core>", err)
+                probe.assert_not_called()
+
+    def test_partial_planning_by_kind_still_probes_wave_planner_for_uncovered_worker_kind(self) -> None:
         self.write("wave.json", json.dumps(wave_data(
             self.dir, transport="subagent", kind="gemini",
             profiles={"sol": {"transport": "cli", "kind": "codex"}},
-            planning={"by_kind": {"gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}}}},
+            planning={"planner": {"model": "fable"},
+                      "by_kind": {"gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}}}},
         )))
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route((When(prefix=("-p", "--model", "fable"), has=("high",)), self.ok))
@@ -115,7 +137,7 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route((When(prefix=("-p", "--model", "fable")), self.ok),
                          (When(prefix=("-p", "--model", "opus"), has=("medium",)), self.ok))
-            rc, out, err = self.probe("--mode", "paired+critique", "--critic-model", "opus", "--critic-effort", "medium")
+            rc, out, err = self.probe("--mode", "paired+critique", "--model", "fable", "--critic-model", "opus", "--critic-effort", "medium")
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out.splitlines(), ["PREFLIGHT OK mac planner (claude fable)", "PREFLIGHT OK mac critic (claude opus)"])
             self.assertEqual(codex.calls(), [], "a named critic replaces the default's probe")
@@ -168,7 +190,7 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude:
             with open(os.path.join(claude.dir, "claude"), "w") as f:
                 f.write("#!/bin/sh\nsleep 4\n")
-            rc, out, err = self.probe("--mode", "paired")
+            rc, out, err = self.probe("--mode", "paired", "--model", "fable")
             self.assertEqual((rc, out), (1, ""))
             self.assertIn("claude headless probe timed out after 1s", err)
             self.assertNotIn("claude auth login", err)
@@ -177,8 +199,8 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude:
             claude.script(Answer(stdout='{"is_error":false,"result":"not logged in"}'),
                           Answer(1, '{"is_error":true,"result":"service down","session_id":"invalid api key"}'))
-            self.assertEqual(self.probe("--mode", "paired")[0], 0)
-            rc, _, err = self.probe("--mode", "paired")
+            self.assertEqual(self.probe("--mode", "paired", "--model", "fable")[0], 0)
+            rc, _, err = self.probe("--mode", "paired", "--model", "fable")
             self.assertEqual(rc, 1)
             self.assertIn("no successful headless result", err)
             self.assertNotIn("claude auth login", err)
@@ -189,7 +211,7 @@ class CoordinatorPreflight(WaveDirCase):
             self.assertEqual(self.probe("--mode", "paired", box="other")[0], 2)
             self.assertEqual(claude.calls(), [])
         with mock.patch.dict(os.environ, {"PATH": self.dir}):
-            self.assertEqual(self.probe("--mode", "paired"), (0, "PREFLIGHT SKIP mac planner (claude fable):"
+            self.assertEqual(self.probe("--mode", "paired", "--model", "fable"), (0, "PREFLIGHT SKIP mac planner (claude fable):"
                                                              " claude is absent from PATH\n", ""))
 
     def test_non_claude_models_use_their_own_cli(self) -> None:
@@ -206,9 +228,26 @@ class CoordinatorPreflight(WaveDirCase):
             argv, = agy.calls()
             self.assertNotIn("--dangerously-skip-permissions", argv)
 
+    def test_profile_critic_covers_its_kind_only_while_all_profiles_of_that_kind_name_one(self) -> None:
+        data = wave_data(
+            self.dir, planning={"planner": {"model": "opus"}, "by_kind": {"claude": {"critic": {"model": "opus"}}}},
+            profiles={"sol": {"transport": "cli", "kind": "codex", "critic": {"model": "fable"}}},
+        )
+        self.write("wave.json", json.dumps(data))
+        with FakeTool("claude") as claude:
+            claude.route((When(prefix=("-p",)), self.ok))
+            rc, out, err = self.probe("--mode", "paired+critique")
+            self.assertEqual((rc, err), (0, ""))
+            self.assertIn("critic (profile sol) (claude fable)", out)
+            data["profiles"]["other"] = {"transport": "cli", "kind": "codex"}
+            self.write("wave.json", json.dumps(data))
+            rc, out, err = self.probe("--mode", "paired+critique")
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("missing critic (codex) model", err)
+
     def test_profile_critic_overrides_are_probed_under_paired_critique(self) -> None:
         self.write("wave.json", json.dumps(wave_data(
-            self.dir,
+            self.dir, planning={"planner": {"model": "fable"}, "critic": {"model": "gpt-6.3-astra"}},
             profiles={
                 "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high",
                         "critic": {"model": "opus", "effort": "high"}},

@@ -28,9 +28,10 @@ bg-run directory, to block on with ``bg-run.sh wait``; ``<dir>/plan-run`` and
 once no run is live, and keeps every other file: they are the record of the planning. A run has
 no deadline of its own: ``bg-run.sh stop <run>`` ends it, the planner included.
 
-THE PLANNER is named by ``--model``, by default Fable beside every worker, whatever its model
-(issue-wave SKILL.md's *Planning mode, per issue*). A model in ``CLAUDE_MODELS`` or one named
-``claude-...`` runs as ``claude -p`` (built by ``ludics.claude.readonly_argv``) with the tools
+THE PLANNER comes from ``--model`` or the wave file's planner for the task's worker kind. Without
+a wave file, name each model explicitly. A wave-backed ``paired+critique`` board row also needs a
+critic at start, before allocation. Plain ``paired`` needs only the planner.
+A model in ``CLAUDE_MODELS`` or one named ``claude-...`` runs as ``claude -p`` (built by ``ludics.claude.readonly_argv``) with the tools
 ``Read,Grep,Glob`` and nothing else, and with ``--strict-mcp-config`` and no MCP config, since
 ``--tools`` names built-in tools only and the coordinator's own MCP servers could write: no tool
 that writes, runs a command or reaches the network is offered, which is its read-only sandbox.
@@ -53,11 +54,10 @@ For agy, ``planner`` carries the full slug and ``planner_effort`` is empty. The 
 the dispatch configuration. The bg-run verdict establishes whether a plan was produced.
 A failed board write ends the run before dispatch, with the board diagnostic in its log.
 
-THE CRITIC is named by ``critique``'s ``--model``, or from the wave file's ``planning`` section
-(when ``--wave-file`` was given to ``start`` or ``critique``), by default Astra (``CRITIC_MODEL``) for every
-worker, whatever the planner's model: the retro of 2026-11-27 found a GPT critic's pre-code design
-catches worth their cost, and a critic that also wrote the peer plan blamed the worker for that
-plan's own proposals. It runs as the planner would (a claude model through ``claude -p`` with the
+THE CRITIC comes from ``critique``'s ``--model``, the supplied wave file (profile before kind before
+wave), or, without that file, the critic recorded at start. An explicit model replaces the wave
+effort too. Omitted effort for a selected model means high unless the slug carries it.
+It runs as the planner would (a claude model through ``claude -p`` with the
 read-only tools, a gemini model through agy, any other through ``codex exec -s read-only``), but
 never resumes the planner's session: it reads the reconciled plan cold, with the peer plan labelled
 as the peer's. When a gemini critic runs after a gemini planner, it reuses that clone (restored to
@@ -110,7 +110,7 @@ from typing import cast
 from ludics import agy, bgrun, claude as claude_cli, cli, fs, proc
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, WAVE, planner_target_ok, string_map, task_ok
 from ludics.fleetworker.takeover import row_of
-from ludics.fleetworker.wave import REVIEW_NAME, TASK, Wave, parse_wave
+from ludics.fleetworker.wave import REVIEW_NAME, TASK, PlanningModel, Wave, parse_wave
 from ludics.peerplan import transcript
 
 PROG = "peer-plan.sh"
@@ -118,9 +118,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PY = ROOT / "scripts" / "py"
 BG_RUN = ROOT / "issue-wave" / "scripts" / "bg-run.sh"
 FLEET_WORKER = BG_RUN.with_name("fleet-worker.sh")
-DEFAULT_MODEL = "fable"
 DEFAULT_EFFORT = "high"
-CRITIC_MODEL = "gpt-6.3-astra"
 CLAUDE_MODELS = ("fable", "opus")
 CLAUDE_TOOLS = "Read,Grep,Glob"
 
@@ -143,6 +141,19 @@ def validate_options(options: dict[str, str]) -> None:
     for name in ("--model", "--effort", "--critic-model", "--critic-effort"):
         if name in options and not REVIEW_NAME.fullmatch(options[name]):
             raise ValueError(f"{name} must match {REVIEW_NAME.pattern}, got {shlex.quote(options[name])}")
+
+
+def missing_model(role: str) -> str:
+    return (f"missing {role} model: copy planning from fleet-worker.sh wave defaults <kind> --project <core>"
+            " into the wave file or name the model explicitly")
+
+
+def select_model(role: str, configured: PlanningModel | None, model: str | None, effort: str | None) -> PlanningModel:
+    """Dispatch and preflight must agree even when only the model or only the effort is overridden."""
+    chosen = PlanningModel(model) if model else configured
+    if chosen is None:
+        raise ValueError(missing_model(role))
+    return PlanningModel(chosen.model, "" if is_gemini(chosen.model) else effort or chosen.effort or DEFAULT_EFFORT)
 
 
 def is_clone(worktree: str) -> bool:
@@ -498,7 +509,7 @@ def settled(run: str) -> bgrun.Verdict | None:
         raise cli.Exit(1, f"cannot read the run {run} (bg-run.sh wait exit {done.rc}): {last_line(done.stderr)}")
 
 
-def validate_board_target(wave: str, task: str, d: str) -> None:
+def validate_board_target(wave: str, task: str, d: str) -> str:
     task_ok(task)
     done = proc.run_tool(str(FLEET_WORKER), ["board", "show", wave, "--json"],
                          stdin=subprocess.DEVNULL, timeout=60)
@@ -521,6 +532,7 @@ def validate_board_target(wave: str, task: str, d: str) -> None:
     except ValueError as err:
         raise cli.Exit(1, f"cannot read the board of {shlex.quote(wave)}: {err}") from None
     planner_target_ok(task, fields.get("planning"), fields.get("plan_dir"), d)
+    return fields["planning"]
 
 
 def start(args: Sequence[str]) -> int:
@@ -531,7 +543,8 @@ def start(args: Sequence[str]) -> int:
         validate_options(values)
     except ValueError as err:
         raise usage(str(err)) from None
-    critic_model = critic_effort = scope = ""
+    pm = cm = None
+    scope = ""
     if "--wave-file" in values:
         wave = _load_wave_file(values["--wave-file"])
         if "--wave" in values and values["--wave"] != wave.wave:
@@ -541,16 +554,11 @@ def start(args: Sequence[str]) -> int:
         top = _manifest(wave, values.get("--task", ""))
         worker_kind, worker_profile = _task_worker(wave, top)
         scope = _task_section(top)
-        if wave.planning is not None and "--model" not in values:
+        if wave.planning is not None:
             pm = wave.planning.planner_for(worker_kind)
-            if pm is not None:
-                values["--model"] = pm.model
-                if "--effort" not in values and pm.effort:
-                    values["--effort"] = pm.effort
         cm = wave.critic_for(worker_kind, worker_profile)
         if cm is not None:
-            critic_model = cm.model
-            critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
+            cm = select_model("critic", cm, None, None)
     if "--wave" in values or "--task" in values:
         required(values, "--wave", "--task")
         if not WAVE.fullmatch(values["--wave"]):
@@ -565,11 +573,14 @@ def start(args: Sequence[str]) -> int:
         raise cli.Exit(1, f"{d} already exists: each paired planning takes a fresh directory")
     if not os.path.isdir(checkout):
         raise cli.Exit(1, f"--checkout {checkout} is not a directory")
-    if "--wave" in values:
-        try:
-            validate_board_target(values["--wave"], values["--task"], d)
-        except ValueError as err:
-            raise usage(str(err)) from None
+    try:
+        if "--wave" in values:
+            mode = validate_board_target(values["--wave"], values["--task"], d)
+            if mode == "paired+critique" and "--wave-file" in values and cm is None:
+                raise ValueError(missing_model("critic"))
+        planner = select_model("planner", pm, values.get("--model"), values.get("--effort"))
+    except ValueError as err:
+        raise usage(str(err)) from None
     issue = proc.run_tool(
         "gh",
         ["issue", "view", number, "--repo", repo, "--json", "number,title,body,comments"],
@@ -602,7 +613,7 @@ def start(args: Sequence[str]) -> int:
     worktree = os.path.join(d, "worktree")
     try:
         return launch(d, ref, checkout, sha, worktree, values, issue.stdout, trusted,
-                      critic_model=critic_model, critic_effort=critic_effort, scope=scope)
+                      planner=planner, critic=cm, scope=scope)
     except cli.Exit:
         # Nothing has started: undo the directory (and the worktree, once added), so a retry at
         # the same path is a fresh start rather than a refusal.
@@ -617,10 +628,10 @@ def start(args: Sequence[str]) -> int:
 
 def launch(
     d: str, ref: str, checkout: str, sha: str, worktree: str, values: dict[str, str], issue: str, trusted: list[str],
-    *, critic_model: str = "", critic_effort: str = "", scope: str = "",
+    *, planner: PlanningModel, critic: PlanningModel | None, scope: str = "",
 ) -> int:
     """``start`` from the fresh ``<d>`` on: the worktree, the record, the brief and the run."""
-    if is_gemini(values.get("--model") or DEFAULT_MODEL):
+    if is_gemini(planner.model):
         why = agy.clone(checkout, sha, worktree, d)
         if why:
             raise cli.Exit(1, f"the gemini planner's clone could not be made: {why}")
@@ -635,13 +646,13 @@ def launch(
         checkout=checkout,
         base=sha,
         worktree=worktree,
-        model=values.get("--model") or DEFAULT_MODEL,
-        effort=values.get("--effort") or DEFAULT_EFFORT,
+        model=planner.model,
+        effort=planner.effort,
         wave=values.get("--wave", ""),
         task=values.get("--task", ""),
         trusted=trusted_line(trusted),
-        critic_model=critic_model,
-        critic_effort=critic_effort,
+        critic_model=critic.model if critic else "",
+        critic_effort=critic.effort if critic else "",
     )
     meta_doc = {k: v for k, v in meta.__dict__.items() if k not in ("critic_model", "critic_effort") or v}
     write(os.path.join(d, "meta.json"), json.dumps(meta_doc, indent=2) + "\n")
@@ -750,20 +761,17 @@ def critique(args: Sequence[str]) -> int:
     except ValueError as err:
         raise usage(str(err)) from None
     meta = load_meta(d)
-    wave_critic_model, wave_critic_effort = meta.critic_model, meta.critic_effort
     if "--wave-file" in values:
         wave = _load_wave_file(values["--wave-file"])
         worker_kind, worker_profile = _task_worker(wave, _manifest(wave, meta.task))
         cm = wave.critic_for(worker_kind, worker_profile)
-        if cm is not None:
-            wave_critic_model = cm.model
-            wave_critic_effort = "" if is_gemini(cm.model) else cm.effort or DEFAULT_EFFORT
-    if "--model" in values:
-        model = values["--model"]
-        effort = "" if is_gemini(model) else values.get("--effort") or DEFAULT_EFFORT
     else:
-        model = wave_critic_model or CRITIC_MODEL
-        effort = "" if is_gemini(model) else values.get("--effort") or wave_critic_effort or DEFAULT_EFFORT
+        cm = PlanningModel(meta.critic_model, meta.critic_effort) if meta.critic_model else None
+    try:
+        selected = select_model("critic", cm, values.get("--model"), values.get("--effort"))
+    except ValueError as err:
+        raise usage(str(err)) from None
+    model, effort = selected.model, selected.effort
     plan = os.path.abspath(values["--plan"])
     if not nonempty(plan):
         raise cli.Exit(1, f"--plan {plan} is missing or empty")

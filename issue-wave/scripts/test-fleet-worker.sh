@@ -9179,6 +9179,9 @@ expect "render substitutes literally" 0 "^WAVE RENDER $K/out.md: 1 part(s), 5 va
 [ "$(cat "$K/out.md")" = 'Worker w: /a|b on b at x (`$(touch "$TMP/pwned")` | & \1)' ] && [ ! -e "$TMP/pwned" ] &&
   ok "...every byte of the prose and the values as given" || ko "rendered: $(cat "$K/out.md")"
 printf '# Task @@T@@: @@ISSUE@@\n\nVerification is cc only. Live GPU evidence is out of scope.\n' > "$K/tasks/t77.md"
+expect "coordinator preflight refuses a missing planner before probing" 2 "missing planner model" -- \
+  "${FWK[@]}" preflight testbox --planner "$K/wave.json" --mode paired
+kit_wave '.planning = {planner:{model:"fable"}}'
 expect "coordinator preflight runs the paired planner through the JSON CLI" 0 "^PREFLIGHT OK testbox planner (claude fable)$" -- \
   "${FWK[@]}" preflight testbox --planner "$K/wave.json" --mode paired
 export SHIM_GH_PR_LIST="$K/prs.json"; echo '[]' > "$SHIM_GH_PR_LIST"
