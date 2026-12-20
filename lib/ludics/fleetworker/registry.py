@@ -239,9 +239,10 @@ may also be `reserved`, never dispatched. It rests on no leg's receipt, so it is
 that nothing ran, refused wherever the record shows otherwise.
 
 THE LEG'S END (ludics#1637). A window leg's release carries a fresh leg_attempt, independent of
-its private status token. Only a matching lease-free leg-end on that host can stamp leg_ended_at.
-The stamp is advisory, never a verdict or history event. A later release supersedes that attempt,
-and another hold opening clears a reported end too. Older shipped writers may leave the stamp
+its private status token. A hold-open from the leg names that attempt too (FLEET_WINDOW_LEG),
+since the worktree wait can reverse release order. Only a lease-free leg-end matching the latest
+release or opening on that host can stamp leg_ended_at. The stamp is advisory, never a verdict
+or history event. A later release or opening supersedes it. Older shipped writers may leave it
 stale. Listings alone project leg_ended_ago in whole seconds on the anchor clock for wave drive.
 Like release, this uses publish under the snapshot lock in the trusted registry directory.
 Only existing regular JSON records are supported. Missing records are refused. Symlinks, FIFOs,
@@ -1077,6 +1078,18 @@ def check_issue(request: Record) -> None:
     if "issue" in request and not ISSUE.fullmatch(request["issue"]):
         refuse(f"issue {request['issue']!r} is not one issue spelled owner/name#N: name the issue the work is for, "
                "or omit the field (a post-wave task, an integration run) and say what the work is in purpose")
+
+
+def select_leg(record: Record, attempt: str | None) -> bool:
+    """THE LEG'S END: supersede a different attempt, preserving the stamp on an idempotent retry."""
+    if attempt == record.get("leg_attempt"):
+        return False
+    record.pop("leg_ended_at", None)
+    if attempt is None:
+        del record["leg_attempt"]
+    else:
+        record["leg_attempt"] = attempt
+    return True
 
 
 def valid_attempt(value: Any) -> bool:
@@ -2274,8 +2287,8 @@ def main(argv: list[str]) -> None:
                         "deadline", "leg_attempt", *CONCLUSION_MARKS}:
             refuse("unknown evidence fields")
         if "leg_attempt" in data:
-            if action not in {"release", "leg-end"} or record.get("window") is not True or not valid_attempt(data["leg_attempt"]):
-                refuse("leg_attempt requires a window release or leg-end and 16 lowercase hex digits")
+            if action not in {"release", "hold-open", "leg-end"} or record.get("window") is not True or not valid_attempt(data["leg_attempt"]):
+                refuse("leg_attempt requires a window release, hold-open or leg-end and 16 lowercase hex digits")
         if "deadline" in data:
             if action not in {"hold-open", "release"}:
                 refuse("deadline is only valid for hold-open or release (THE HOLD'S DEADLINE)")
@@ -2344,17 +2357,18 @@ def main(argv: list[str]) -> None:
             resolve_dispatch(record, data.get("resolved_revision"), {})
             state = "launching"
         elif action == "hold-open":
-            if (set(data) - {"deadline"} != {"request_id", "evidence"} or record.get("window") is not True
+            if (set(data) - {"deadline", "leg_attempt"} != {"request_id", "evidence"} or record.get("window") is not True
                     or record["state"] not in {"launching", "running", "uncertain"}):
                 refuse("hold-open requires a dispatched window and its execution_host")
             if "deadline" in data:
                 raise_budget(record, data["deadline"])
             opens = "hold_opened_at" in record and record["hold_opened_at"] is None
-            ended = record.pop("leg_ended_at", None)
-            if ended is not None:
-                del record["leg_attempt"]
+            # A legacy holder supplies no attempt. Keep its near side's release until it reports.
+            fresh = False
+            if "released_at" in record and ("leg_attempt" in data or "leg_ended_at" in record):
+                fresh = select_leg(record, data.get("leg_attempt"))
             if not opens and record["state"] != "launching":
-                if ended is not None:
+                if fresh:
                     publish(directory, record)
                 print(json.dumps(lease_free(record), indent=2))
                 return
@@ -2369,13 +2383,7 @@ def main(argv: list[str]) -> None:
             if record["state"] not in {"launching", "running", "uncertain", "suspended"}:
                 refuse(f"{identity} is {record['state']}, not dispatched: no leg of it is released")
             raised = "deadline" in data and raise_budget(record, data["deadline"])
-            fresh = data.get("leg_attempt") != record.get("leg_attempt")
-            if fresh:
-                record.pop("leg_ended_at", None)
-                if "leg_attempt" in data:
-                    record["leg_attempt"] = data["leg_attempt"]
-                else:
-                    del record["leg_attempt"]
+            fresh = select_leg(record, data.get("leg_attempt"))
             if fresh or raised or "released_at" not in record:
                 record.setdefault("released_at", now)
                 publish(directory, record)

@@ -175,7 +175,7 @@ from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.preflight import knob, refresh_box
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_ARG, PENDING_TTL, WINDOW_DEADLINE_MAX, unreached_refusal
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_ARG, PENDING_TTL, WINDOW_DEADLINE_MAX, unreached_refusal, valid_attempt
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
@@ -252,8 +252,10 @@ def window_action(cfg: Config, action: str, who: str, payload: str) -> tuple[str
 def open_hold(cfg: Config, request: str, box: str, deadline: int | None = None) -> Done:
     """Publish a drained window's opening on the anchor, without borrowing a coordinator lease: its
     record moves to ``running``, its deadline raised to the hold's (registry.py's THE HOLD'S DEADLINE)."""
+    owner, _, attempt = cfg.env.get("FLEET_WINDOW_LEG", "").partition(" ")
+    leg = {"leg_attempt": attempt} if owner == request and valid_attempt(attempt) else {}
     payload = json.dumps({"request_id": request, "execution_host": box,
-                          "evidence": "measurement hold drained; opening its budget", **budget_field(deadline)})
+                          "evidence": "measurement hold drained; opening its budget", **budget_field(deadline), **leg})
     script, args = window_action(cfg, "hold-open", "holder", payload)
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 

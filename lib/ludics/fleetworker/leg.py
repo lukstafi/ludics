@@ -2310,7 +2310,11 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
                 return 4
             return refused(f"the --file could not be copied to {box} (exit {sent.rc}); nothing ran")
 
-    script = prelude(cfg, box) + disk_claims(records, host, request) + LEG
+    # A hold can open out of release order after the worktree wait. Give it the public
+    # attempt as well, never the far shell's private status token.
+    attempt = secrets.token_hex(8) if kind == "measurement" and record.get("window") is True else ""
+    report = f"FLEET_FORWARD+=({shlex.quote(f'FLEET_WINDOW_LEG={request} {attempt}')})\n" if attempt else ""
+    script = prelude(cfg, box) + report + disk_claims(records, host, request) + LEG
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",
@@ -2321,9 +2325,6 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
 
     def stop(far_pid: str) -> tuple[list[str], str]:
         return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, cfg.env))]), prelude(cfg, box) + STOP
-
-    # The public attempt on the registry must never reveal the far shell's private status token.
-    attempt = secrets.token_hex(8) if kind == "measurement" and record.get("window") is True else ""
 
     def ended() -> None:
         try:

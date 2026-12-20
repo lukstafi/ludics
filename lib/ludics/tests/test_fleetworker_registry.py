@@ -1830,6 +1830,20 @@ class WindowDeadline(RegistryCase):
         self.assertNotIn("leg_ended_at", self.opening()[1], "a later hold clears the stamp even on a running window")
         self.assertEqual(self.call("leg-end", second)[0], 1)
 
+    def test_holds_opening_in_reverse_release_order_report_the_last_exit(self) -> None:
+        self.window()
+        first = {"request_id": "w", "execution_host": "mac", "evidence": "leg", "leg_attempt": "a" * 16}
+        second = {**first, "leg_attempt": "b" * 16}
+        for payload in (first, second):
+            self.assertEqual(self.call("release", payload)[0], 0)
+        for payload in (second, first):
+            rc, opened, err = self.call("hold-open", payload)
+            self.assertEqual(rc, 0, err)
+            self.assertEqual(opened["leg_attempt"], payload["leg_attempt"])
+            self.assertNotIn("leg_ended_at", opened)
+            self.assertIn("leg_ended_at", self.call("leg-end", payload)[1])
+        self.assertEqual(self.call("leg-end", second)[0], 1)
+
     def test_a_leg_end_is_bound_to_its_open_window_and_host(self) -> None:
         payload = {"request_id": "w", "execution_host": "mac", "evidence": "leg", "leg_attempt": "a" * 16}
         self.assertEqual(self.call("run", request("other", standing=True))[0], 0)
