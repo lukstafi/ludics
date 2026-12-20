@@ -6286,12 +6286,16 @@ esac
 exec "$(dirname "$0")/py.real" "$@"
 PYWRAP
 chmod +x "$TMP/dispatcher/scripts/py"
-expect "a hung main run loses the disk before its deadline" 1 "DISK FULL during main run: .* (ending slot)" -- \
+expect "a hung main run loses the disk before its deadline" 1 "DISK FULL during main run: .* (ending runner)" -- \
   env LEG_FULL_RUN=main "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu \
-  --deadline 30 -- sh -c 'printf "runner started\n"; exec sleep 60'
-[ "$(last_line)" = "execution-leg: exit: 1" ] && grep -q "^runner started$" <<<"$out" && ! grep -q "Permission denied" <<<"$out" &&
+  --deadline 30 -- sh -c 'trap "printf terminated; exit 1" TERM; sleep 60 & wait'
+[ "$(last_line)" = "execution-leg: exit: 1" ] && grep -q "terminated" <<<"$out" && ! grep -q "Permission denied" <<<"$out" &&
   ok "...the sentinel survived the lost results file" || ko "missing runner, status or failed append: $out"
-expect "a disk-full control failure gives no credit" 1 "DISK FULL during control run: .* (slot exit 4)" -- \
+expect "a disk-full sample cannot turn a missing executable into a completed run" 1 "EXECUTION LEG REFUSED testbox: the runner is not an executable command" -- \
+  env LEG_FULL_RUN=main "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- tools/no-such-runner.sh
+grep -q "DISK FULL" <<<"$out" && ! grep -q "execution-leg: exit" <<<"$out" &&
+  ok "...no sentinel without a runner" || ko "missing disk diagnosis or false completion: $out"
+expect "a disk-full control failure gives no credit" 1 "DISK FULL during control run: .* (runner exit 4)" -- \
   env LEG_FULL_RUN=control "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu \
   --control "$TMP/break.patch" -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 1" ] && ! grep -q "control failed as required" <<<"$out" &&

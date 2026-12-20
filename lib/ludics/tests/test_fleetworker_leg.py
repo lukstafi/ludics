@@ -1003,13 +1003,13 @@ os.statvfs = sample
             self.assertEqual(status.read_text(), "" if done.returncode else f"{code}\n")
             return done
 
-    def test_full_at_slot_exit_even_without_a_project_verdict(self) -> None:
+    def test_full_at_runner_exit_even_without_a_project_verdict(self) -> None:
         for path, code in (("work tree", 137), ("clone", 0), ("scratch", 4)):
             with self.subTest(path=path):
                 done = self.watch(0, code, path)
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertIn("DISK FULL during main run", done.stderr)
-                self.assertIn(f"of {shlex.quote(path)} (slot exit {code})", done.stderr)
+                self.assertIn(f"of {shlex.quote(path)} (runner exit {code})", done.stderr)
 
     def test_one_block_or_an_unreadable_sample_keeps_the_actual_status(self) -> None:
         for code in (0, 1, 137):
@@ -1106,13 +1106,21 @@ class RunReportRecord(unittest.TestCase):
     the control's runner, report and fail-lines command get it unset."""
 
     def test_only_the_main_run_and_its_report_get_the_run_file(self) -> None:
+        self.control(lose_marker=False)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write a read-only results file")
+    def test_unwritable_applied_marker_reverts_before_control(self) -> None:
+        self.control(lose_marker=True)
+
+    def control(self, *, lose_marker: bool) -> None:
         show = 'printf "%s %s [%s]\\n" "${0##*/}" "$(cat state)" "${FLEET_LEG_RUN_RECORD-unset}"'
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             wt, fw = root / "wt", root / "fw"
             wt.mkdir()
             fw.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n')
-            (wt / "report").write_text(f"#!/bin/sh\n{show}\n")
+            after = "chmod 400 ../results\n" if lose_marker else ""
+            (wt / "report").write_text(f"#!/bin/sh\n{show}\n{after}")
             (wt / "run").write_text(f'#!/bin/sh\n{show} >&2\ngrep -q whole state\n')
             for tool in (fw, wt / "report", wt / "run"):
                 tool.chmod(0o755)
@@ -1132,6 +1140,12 @@ class RunReportRecord(unittest.TestCase):
             done = subprocess.run([*runs_command(wt), str(patch), str(results), "testbox", str(fw), head,
                                    "report", show, "", "req", "/the/run file", "", "2", "--deadline", "30",
                                    "./run"], capture_output=True, text=True, env=env)
+            if lose_marker:
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("NO CONTROL: cannot record the applied patch", done.stderr)
+                self.assertNotIn("run broken", done.stderr)
+                self.assertEqual((wt / "state").read_text(), "whole\n")
+                return
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("control=1\nrevert=ok\n", results.read_text())
             self.assertEqual([x for x in done.stderr.splitlines() if x.endswith("]")], [

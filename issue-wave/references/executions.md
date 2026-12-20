@@ -555,7 +555,7 @@ running the leg again or calling it never started. What the caller decides and r
 - **The runner.** The worktree command after `--` keeps its argv, gets closed stdin and leaves
   no background group behind. `--deadline` bounds main and control separately. The leg returns
   the runner's status unless judging a control or reporting `DISK FULL` (exit 1). Every five
-  seconds and at slot exit, zero available blocks on checkout, worktree or scratch ends the
+  seconds and at runner exit, zero available blocks on checkout, worktree or scratch ends the
   run without hooks. Final stdout line `execution-leg: exit: <status>` confirms completion.
   For `EXECUTION LEG UNREACHABLE <box>` (4), check the box before retrying. Use a new id only
   after `EXECUTION_CONCLUDED <id> not-launched`. Otherwise reconcile the request.

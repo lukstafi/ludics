@@ -192,9 +192,9 @@ frees a closed wave's far-side worktrees. ``execution tip-run`` takes the same p
 knob (ludics#991; tiprun.py, THE FREE-SPACE FLOOR).
 
 DISK FULL (#1856). Independently of the admission floor, sample the checkout, worktree and
-results filesystem every five seconds during each nested runner slot and once at its exit.
+results filesystem every five seconds during each nested runner slot and once at runner exit.
 No blocks available to this user on any one is a failed leg, even on a zero exit. Say which
-run and path on stderr, stop the nested slot (it reaps the runner group), and return 1 through
+run and path on stderr, let the nested slot reap the runner group, and return 1 through
 the wrapper without writing a result or running hooks. The missing result takes the same outer
 revert and sentinel path as an interrupted run. A failed revert still needs manual cleanup.
 Only observed exhaustion counts. Ignore unreadable samples, runner text and project records.
@@ -1309,18 +1309,18 @@ exec "$@"
 """
 GATE = f"GATE_PY={shlex.quote(GATE_PY)}\nGATE_SH={shlex.quote(GATE_SH)}\n"
 
-# Keep the slot in the wrapper's group, with its inherited locks. Only the slot knows the
-# runner group's lifetime and grace. The private pipe carries ordinary statuses (including 1)
+# The monitor leads the nested slot's group. Even its abrupt death makes the slot reap
+# the runner before rollback. The private pipe carries ordinary statuses (including 1)
 # separately from failure of the monitor itself. Borrow unused stdin for the original stdout
 # because even low-numbered descriptors above 2 can be inherited slot locks.
 DISK_WATCH_PY = r"""import os, shlex, subprocess, sys
 from ludics.cli import restore_caller_environment
 restore_caller_environment(os.environ)
 box, tag, checkout, worktree, scratch = sys.argv[1:6]
-slot = subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stdout=0, close_fds=False)
+runner = subprocess.Popen(sys.argv[6:], stdin=subprocess.DEVNULL, stdout=0, close_fds=False)
 while True:
     try:
-        slot.wait(timeout=5)
+        runner.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
     for path in (worktree, checkout, scratch):
@@ -1329,16 +1329,12 @@ while True:
         except OSError:
             continue
         if free <= 0:
-            state = "ending slot" if slot.returncode is None else f"slot exit {slot.returncode}"
-            slot.terminate()
-            try:
-                print(f"EXECUTION LEG {box}: DISK FULL during {tag} run: no blocks available on "
-                      f"the filesystem of {shlex.quote(path)} ({state})", file=sys.stderr, flush=True)
-            finally:
-                slot.wait()
+            state = "ending runner" if runner.returncode is None else f"runner exit {runner.returncode}"
+            print(f"EXECUTION LEG {box}: DISK FULL during {tag} run: no blocks available on "
+                  f"the filesystem of {shlex.quote(path)} ({state})", file=sys.stderr, flush=True)
             sys.exit(1)
-    if slot.returncode is not None:
-        print(slot.returncode if slot.returncode >= 0 else 128 - slot.returncode)
+    if runner.returncode is not None:
+        print(runner.returncode if runner.returncode >= 0 else 128 - runner.returncode)
         break
 """
 
@@ -1696,23 +1692,31 @@ reports() {
   said "$@"
   failing "$@"
 }
-# go <tag> <runner...>: one run in its nested slot; <tag>-started is written by the shell the slot
-# starts, just before it becomes the runner, so a slot that refused is told from a runner that ran.
+# Only the runner shell writes <tag>-started, immediately before exec. A failed monitor
+# cannot establish that the runner started or supply a control failure.
 go() {
-  local tag="$1" status; shift
-  status=$("$py" -c """ + shlex.quote(DISK_WATCH_PY) + r""" "$box" "$tag" "$co" "$wt" "$results" \
-    "$fw" execution slot "${nest[@]}" -- bash -c '
+  local tag="$1" status wrapper; shift
+  status=$("$fw" execution slot "${nest[@]}" -- "$py" -c """ + shlex.quote(DISK_WATCH_PY) + r""" "$box" "$tag" "$co" "$wt" "$results" bash -c '
     case "$5" in */*) [ -f "$5" ] && [ -x "$5" ] ;; *) command -v "$5" >/dev/null ;; esac ||
       { printf "%s-unexecutable\n" "$1" >> "$2"; printf "EXECUTION LEG: %s is not an executable command here\n" "$5" >&2; exit 127; }
     if [ "$1" = main ]; then
       [ -z "$3" ] || export FLEET_LEG_RUN_RECORD="$3"
       [ -z "$4" ] || export FLEET_LEG_RECEIPT_LINK="$4"
     fi
-    printf "%s-started\n" "$1" >> "$2"; shift 4; exec "$@"' leg-run "$tag" "$results" "$run_record" "$receipt_link" "$@") || exit 1
+    printf "%s-started\n" "$1" >> "$2" || exit 1
+    shift 4; exec "$@"' leg-run "$tag" "$results" "$run_record" "$receipt_link" "$@")
+  wrapper=$?
+  if [ "$wrapper" -ne 0 ]; then
+    # A refusal can have its own stdout. A deadline or signal still gets the usual reports.
+    [ -z "$status" ] || printf "%s\n" "$status" >&2
+    [ "$wrapper" -eq 124 ] || [ "$wrapper" -ge 128 ] || exit "$wrapper"
+    status=$wrapper
+  fi
+  case "$status" in ""|*[!0-9]*) printf 'EXECUTION LEG %s: missing or invalid %s runner status\n' "$box" "$tag" >&2; exit 1 ;; esac
   printf "%s=%s\n" "$tag" "$status" >> "$results" || exit 1
   return "$status"
 } 0>&1
-printf "started\n" >> "$results"
+printf "started\n" >> "$results" || exit 1
 go main "$@"; rc=$?
 publish_owed "$rc"
 reports main "$rc" "$@"
@@ -1723,7 +1727,12 @@ now=$(git rev-parse --verify -q "HEAD^{commit}")
 st=$(git status --porcelain --untracked-files=all --ignore-submodules=none) || { printf "dirty=unreadable\n" >> "$results"; exit 0; }
 [ -z "$st" ] || { printf "dirty=%s\n" "$(printf "%s\n" "$st" | grep -c "")" >> "$results"; exit 0; }
 git apply "$patch" >&2 || { printf "apply=failed\n" >> "$results"; exit 1; }
-printf "applied\n" >> "$results"
+if ! printf "applied\n" >> "$results" || ! grep -qx applied "$results"; then
+  # Without this marker the outer shell cannot know it owes a revert.
+  printf "EXECUTION LEG %s: NO CONTROL: cannot record the applied patch; reverting now\n" "$box" >&2
+  git apply -R "$patch" >&2 || printf "EXECUTION LEG %s: CONTROL NOT REVERTED\n" "$box" >&2
+  exit 1
+fi
 printf "EXECUTION LEG %s: control patch applied; the runner again, which must fail\n" "$box" >&2
 go control "$@"; crc=$?
 reports control "$crc" "$@"
@@ -1756,17 +1765,17 @@ if ! grep -qx applied "$results" && [ -z "$(fact dirty)" ]; then
     say "WARNING: cannot read the status of $wt after the run"
   fi
 fi
+if grep -qx main-unexecutable "$results"; then
+  printf 'EXECUTION LEG REFUSED %s: the runner is not an executable command in %s (above); nothing ran\n' "$BOX" "$wt" >&2
+  cleanup; exit 1
+fi
 if [ -z "$main" ]; then
-  if grep -qx started "$results"; then
+  if grep -qx main-started "$results"; then
     say "no runner status recorded (wrapper exit $wrc)"
     finish "$wrc"
   fi
   printf 'EXECUTION LEG REFUSED %s: the runner never started: %s exit %s (above)\n' "$BOX" "${wrap[*]}" "$wrc" >&2
   cleanup; exit "$wrc"
-fi
-if grep -qx main-unexecutable "$results"; then
-  printf 'EXECUTION LEG REFUSED %s: the runner is not an executable command in %s (above); nothing ran\n' "$BOX" "$wt" >&2
-  cleanup; exit 1
 fi
 if ! grep -qx main-started "$results"; then
   printf 'EXECUTION LEG REFUSED %s: the runner never started: its nested execution slot exit %s (above)\n' "$BOX" "$main" >&2
