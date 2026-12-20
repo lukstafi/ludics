@@ -866,9 +866,9 @@ push, and a finding past it is rebutted or deferred. The policy is the brief's, 
 worker itself, since your note lands only when a heartbeat is read (`templates/shared/landing.md`,
 *Convergence*: a **silent** defect is must-fix through round six, a **loud** one deferred). What
 stays yours:
-- **Decide a recurring invariant once.** A worker blocked twice on one ends its turn with
-  `NEEDS_DESIGN` and its class (`templates/shared/checkpoint.md`). Settle the class, not the
-  instance, in a scope decision, which later confirms quote
+- **Decide the class once.** A recurring invariant or consecutive blocks involving
+  confirm-requested machinery trigger `NEEDS_DESIGN` (`templates/shared/checkpoint.md`).
+  Record removal or narrowing as a scope decision with `wave decide` for later confirms
   ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 10).
 - **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>` for
   EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl wave),
@@ -885,9 +885,8 @@ stays yours:
 - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
   last rounds are confined to review-requested machinery: CI green on the final head, every thread
   answered with its classification, and a review-record paragraph in the PR body. Your
-  pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly (delete
-  what a round introduced rather than harden it a fourth time): a worker does not take it on its
-  own. A note names the move (remove, narrow, rebut on the boundary, defer), never the check
+  pre-authorization moves ship-pr's exits earlier, never later. Consider *removal* first.
+  Name the move (remove, narrow, rebut on the boundary, defer), never the check
   itself: you lack the code, and on #1555 two prescribed checks drew the next rounds' blocking
   findings. Endorse a worker's evidenced pushback or design.
 - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only

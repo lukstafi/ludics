@@ -388,10 +388,10 @@ driver hands you as an attention line.
    fleet-worker.sh wave review <wave.json> <task> <pr> <head sha> --kind at-open|confirm [--acceptance measurement]
    ```
 
-   It runs the reviewer headless and read-only, posts the review on the PR, and prints one line
-   with the verdict, the decision and the path of the message that resumes the worker. Send the
-   worker that file as it is. `decision=unreadable` means the review ended on no verdict line: it
-   is treated as blocking, and the review is yours to read. For a task prepared with `--acceptance
+   It runs the read-only reviewer headless, posts on the PR and prints the verdict, decision and
+   worker message path. Send that file unchanged. Read an unreadable verdict yourself
+   (`decision=unreadable` blocks). After a blocking confirm, new findings in confirm-requested
+   machinery face ship-pr's after-round-six criteria. For a task prepared with `--acceptance
    measurement` (or invoked with `--acceptance measurement`), `wave review` appends
    `issue-wave/templates/review/measurement.md`, posts a head-bound measurement checkpoint carrying
    the full 40-hex head SHA, and invokes the peer reviewer on `confirm` whenever the head advanced
@@ -531,9 +531,9 @@ driver hands you as an attention line.
     project's decisions ledger: add them to that file in one commit. A wave's own decision starts
     `unreviewed` there, and the maintainer's `ok`. When the maintainer answers a call the wave
     recorded, record the answer with `--tier 3` and the same `--call`: its row replaces the wave's.
-    Post a task's scope narrowing this way too (`--tier mid-wave --task <task>`, the body headed
-    `## Scope decision (<wave>, <task>)`), not only as a message: its review checkpoints quote it as
-    part of the assignment.
+    Record removal or scope narrowing here too (`--tier mid-wave --task <task>`, body headed
+    `## Scope decision (<wave>, <task>)`). Checkpoints quote that decision as binding. A message alone
+    does not reach them.
 11. **Close-out worktrees.** Whenever `board close` verifies a task's PR merged (whether called by
     the driver or by you), it removes the row's `placements` through `farside-close <wave>
     --task <task>`, reading the project's `.github/fleet-regenerable` from `origin/<main>` and

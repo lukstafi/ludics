@@ -148,7 +148,9 @@ THE DECISION, and the message the worker is resumed with (``<wave dir>/reviews/<
            confirm     blocking: before merging, end the turn with ``CONFIRM_REQUEST <pr> <head>``
   confirm  cleared     ``MERGE CLEARED <pr> <sha>``
            findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again, or
-                       ``NEEDS_DESIGN <pr> <class>`` for an invariant an earlier verdict blocked on (#1767);
+                       ``NEEDS_DESIGN <pr> <class>`` for an invariant an earlier verdict blocked on (#1767)
+                       or consecutive blocks on confirm-requested machinery (#1736). The reviewer and worker
+                       judge the preceding posted verdict and provenance from the PR feed, not the round count;
                        from confirm round ``STEER_ROUND`` on, a steer to enforce it more simply
   either   unreadable  as ``confirm`` / ``findings``, saying no verdict line was read
 
@@ -1163,9 +1165,11 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
             " simply, never by another case, or rebut on the module's stated boundary; for a parser or scrubber, narrow"
             " what it accepts to what its producers emit and refuse the rest.")
         return (f"MERGE NOT CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nBlocking findings remain. Fix or rebut each and"
-                f" reply on the PR, then {ask}. But where one you cannot rebut breaks an invariant an earlier verdict"
-                " already blocked on, and no scope decision has settled it, do not fix that instance: end your turn with"
-                " the ways to settle the whole class, your recommendation, and the last line"
+                f" reply on the PR, then {ask}. For a blocker you cannot rebut and no scope decision has settled,"
+                " stop before fixing it if an earlier verdict blocked on that invariant, or if the last two confirms"
+                " since the latest at-open explicitly blocked and the finding concerns machinery a prior confirm in"
+                " that sequence requested or its fix added. Propose one design, considering removal first. End your turn with"
+                " alternatives for the whole class, your recommendation, and the last line"
                 f" `NEEDS_DESIGN {call.pr} <the invariant's class>`.{steer}\n")
     return (f"MERGE CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nMerge this head as ship-pr says. A push after this"
             " message is a new head: ask again before merging it.\n")

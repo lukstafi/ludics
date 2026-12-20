@@ -22,18 +22,36 @@ run or by an older green the rule above accepts
 (a measurement as *Measurement acceptance* above says, or else by a fresh run); a run evidenced
 only on an older head otherwise blocks, even where the change since the reviewed head is empty.
 
-This is confirm round @@CONFIRM_ROUND@@ of this PR; the earlier confirms are in the PR feed, headed
-`### Review checkpoint (confirm)` or `### Review checkpoint (confirm, measurement)`. An area is the
-input contract or invariant behind a finding: a new spelling that breaks the same invariant belongs
-to its rounds, an independent defect in the same file starts its own. An area's rounds are the
+This is confirm round @@CONFIRM_ROUND@@ of this PR. In the PR feed use coordinator posts headed
+`### Review checkpoint (at-open)` or `### Review checkpoint (confirm)` (either may include
+`, measurement` before the closing parenthesis), ending in `(Posted by the wave coordinator,
+… review checkpoint)`.
+
+An area is the input contract or invariant behind a finding. A new spelling that breaks it belongs
+to its rounds. An independent defect in the same file starts its own. An area's rounds are the
 confirms that held a finding in it, this one included. The counterexample rules above hold in every
 round, and a rebuttal on the stated boundary that holds is REBUTTED. An area's rounds add a budget
-for its counterexamples. Through an area's third round, any sound finding blocks. From its third,
-the fix to propose is a simpler way to enforce the invariant that keeps failing (fewer states, or a
-refusal, for a recovery path), never one more case; for a parser or scrubber, by default the
+for its counterexamples. Through an area's third round, any sound finding blocks subject to the
+limit below. From its third, propose a simpler way to enforce the invariant that keeps failing
+(fewer states or refusal for recovery), never one more case. For a parser or scrubber, prefer the
 smallest input contract its producers need, the rest refused (strict JSON or a refusal instead of a
 repair, a documented nesting limit). Past its third, only a counterexample with a named producer
 and a reachable path blocks.
+
+For each new finding, cite the confirm since the latest at-open that requested the machinery
+or whose fix introduced it, or say none did. If the last confirm since that at-open has a valid
+`VERDICT: blocking` directly above its footer, further restrict only findings with such a citation,
+even across invariants. For these findings, name the applicable ship-pr after-round-six ground
+or mark a suggestion.
+
+- The PR introduces or materially worsens a defect that materially impairs intended use, causes
+  a consequential regression in supported behaviour, or substantially risks data loss, corruption
+  or unauthorized access in intended use, foreseeable mistakes or abuse.
+- The finding invalidates the central claim or its evidence.
+- The PR body, comments or reviews show a failing non-advisory check on this head. Do not query CI.
+
+Consider removal with a documented boundary first. This limit never clears unresolved blockers,
+missing required runs or missing measurement evidence.
 
 The verdict is `clean` when every earlier blocking finding is resolved or soundly rebutted, any
 required measurement acceptance holds for `@@SHA@@`, and nothing new blocks.

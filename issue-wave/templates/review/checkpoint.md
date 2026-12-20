@@ -76,3 +76,7 @@ For each counterexample you hold against the code:
 
 These rules weigh counterexamples only: they never clear missing measurement evidence or another
 kind of defect.
+
+When requesting a detector exemption, name what ends it and what evidence the state's owner
+provides to justify suppressing the alert. Failing toward the alert with a documented boundary
+is an acceptable answer.
