@@ -29,7 +29,7 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
      reply on the PR, then ask again. When you rebutted and pushed nothing, ask at the same SHA.
      For a blocker you cannot rebut and no scope decision settles, stop before fixing it if
      an earlier verdict (`at-open` included) blocked on that invariant, or if the last
-     two confirms since the latest at-open explicitly blocked and the finding concerns machinery
+     two confirms since the latest at-open both have positive blocking counts and the finding concerns machinery
      a prior confirm in that sequence requested or its fix added. Propose one design, considering
      removal first. List the instances, alternatives (enforce in one place or narrow the claim
      and defer the rest) and your recommendation. End your turn, even on a measurement task, with

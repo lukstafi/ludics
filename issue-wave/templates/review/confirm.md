@@ -39,16 +39,18 @@ repair, a documented nesting limit). Past its third, only a counterexample with 
 and a reachable path blocks.
 
 For each new finding, cite the confirm since the latest at-open that requested the machinery
-or whose fix introduced it, or say none did. If the last confirm since that at-open has a valid
-`VERDICT: blocking` directly above its footer, further restrict only findings with such a citation,
-even across invariants. For these findings, name the applicable ship-pr after-round-six ground
-or mark a suggestion.
+or whose fix introduced it, or say none did. Check the last confirm since that at-open. If its
+last nonblank line before the footer is a valid `VERDICT: blocking` with a positive blocking count,
+further restrict only findings with such a citation, even across invariants. For these findings,
+name the applicable ship-pr after-round-six ground or mark a suggestion.
 
 - The PR introduces or materially worsens a defect that materially impairs intended use, causes
   a consequential regression in supported behaviour, or substantially risks data loss, corruption
   or unauthorized access in intended use, foreseeable mistakes or abuse.
 - The finding invalidates the central claim or its evidence.
-- The PR body, comments or reviews show a failing non-advisory check on this head. Do not query CI.
+- The PR body, comments or reviews show a failing non-advisory check on this head. Exclude a
+  documented owned base red (same check and test failing at the base tip, launches halted and
+  owner named by the coordinator). Do not query CI.
 
 Consider removal with a documented boundary first. This limit never clears unresolved blockers,
 missing required runs or missing measurement evidence.

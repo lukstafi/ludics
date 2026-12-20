@@ -3115,10 +3115,11 @@ class Review(WaveDirCase):
                          "a rebuttal on the stated boundary that holds is REBUTTED",
                          "a simpler way to enforce the invariant that keeps failing",
                          "For a parser or scrubber, prefer the\nsmallest input",
-                         "If the last confirm since that at-open has a valid",
-                         "`VERDICT: blocking` directly above its footer",
+                         "Check the last confirm since that at-open.",
+                         "a valid `VERDICT: blocking` with a positive blocking count",
                          "name the applicable ship-pr after-round-six ground",
                          "The finding invalidates the central claim or its evidence.",
+                         "documented owned base red",
                          "Do not query CI.",
                          "This limit never clears unresolved blockers",
                          "Past its third, only a counterexample with a named producer\nand a reachable path blocks."):
@@ -3192,7 +3193,7 @@ class Review(WaveDirCase):
                 self.assertTrue(message.startswith(f"MERGE NOT CLEARED 7 {self.base}\n"), message)
                 # ludics#1767: from the first blocking confirm, a recurring invariant goes to the coordinator.
                 self.assertIn("the last line `NEEDS_DESIGN 7 <the invariant's class>`", message)
-                self.assertIn("the last two confirms since the latest at-open explicitly blocked", message)
+                self.assertIn("the last two confirms since the latest at-open both have positive blocking counts", message)
                 self.assertIn("a prior confirm in that sequence requested or its fix added", message)
                 self.assertIn("Propose one design, considering removal first.", message)
                 if n < 3:
@@ -4839,7 +4840,7 @@ class ShippedTemplate(unittest.TestCase):
                             self.assertEqual(found, [h for h in HEADINGS if review or h != "## The review checkpoint"])
                             self.assertEqual(brief.count("REVIEW_REQUEST <PR number> <head sha>"), 1 if review else 0)
                             for rule in ("Accept a detector exemption only with a bound and evidence from the state's owner.",
-                                         "the last two confirms since the latest at-open explicitly blocked",
+                                         "the last two confirms since the latest at-open both have positive blocking counts",
                                          "Propose one design, considering removal first."):
                                 self.assertEqual(" ".join(brief.split()).count(rule), 1 if review else 0, rule)
                             self.assertIn(f"`HANDBACK {task}`", brief)

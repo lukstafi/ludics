@@ -111,22 +111,25 @@ REQUIRED: tuple[tuple[str, str, str], ...] = (
      "#1736 pins the reviewer's detector exemption rule"),
     (f"{TEMPLATES}/{REVIEW}/confirm.md",
      "For each new finding, cite the confirm since the latest at-open that requested the machinery or whose fix"
-     " introduced it, or say none did. If the last confirm since that at-open has a valid `VERDICT: blocking`"
-     " directly above its footer, further restrict only findings with such a citation, even across invariants."
+     " introduced it, or say none did. Check the last confirm since that at-open. If its last nonblank line before"
+     " the footer is a valid `VERDICT: blocking` with a positive blocking count, further restrict only findings"
+     " with such a citation, even across invariants."
      " For these findings, name the applicable ship-pr after-round-six ground or mark a suggestion.",
      "#1736 pins the confirm threshold and provenance"),
     (f"{TEMPLATES}/{REVIEW}/confirm.md",
      "The PR introduces or materially worsens a defect that materially impairs intended use, causes a consequential"
      " regression in supported behaviour, or substantially risks data loss, corruption or unauthorized access in"
      " intended use, foreseeable mistakes or abuse. - The finding invalidates the central claim or its evidence."
-     " - The PR body, comments or reviews show a failing non-advisory check on this head. Do not query CI.",
+     " - The PR body, comments or reviews show a failing non-advisory check on this head. Exclude a documented"
+     " owned base red (same check and test failing at the base tip, launches halted and owner named by the"
+     " coordinator). Do not query CI.",
      "#1736 pins the blocking grounds"),
     (f"{TEMPLATES}/{SHARED_DIR}/checkpoint.md",
      "Accept a detector exemption only with a bound and evidence from the state's owner."
      " You may decline it and fail toward the alert with a documented boundary.",
      "#1736 pins the worker's detector exemption rule"),
     (f"{TEMPLATES}/{SHARED_DIR}/checkpoint.md",
-     "the last two confirms since the latest at-open explicitly blocked and the finding concerns machinery"
+     "the last two confirms since the latest at-open both have positive blocking counts and the finding concerns machinery"
      " a prior confirm in that sequence requested or its fix added. Propose one design, considering removal first.",
      "#1736 pins the worker's design handoff"),
     (PROJECT_PART,
