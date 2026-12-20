@@ -49,6 +49,14 @@ Route = tuple[When | list[str], int, str, str]
 # The merge call itself, by argv prefix: a read whose arguments merely hold the substrings "pr"
 # and "merge" (the merge-build config's path, .github/ship-pr-merge-build) never matches it.
 MERGE = When(prefix=("pr", "merge"))
+STATE_READ = ["api", "repos/o/r/pulls/7", "--jq", Merge._STATE_JQ]  # pyright: ignore[reportPrivateUsage]
+OPEN = GhOk("merged=false state=open\thead-sha\t-\tfalse")
+PROBES = {
+    "judged": GhOk("merged=true state=MERGED\thead-sha\tmc\tfalse"),
+    "unjudged": GhOk("merged=true state=MERGED\tlanded-sha\tmc\tfalse"),
+    "unmerged": OPEN,
+    "unknown": GhUnanswered(),
+}
 
 # The reads of one green, clean merge, most specific first (the first route that holds for the
 # call answers it): the output each would have printed after its --jq.
@@ -129,8 +137,9 @@ class RetryGates(unittest.TestCase):
 
     def test_the_outer_retry_keeps_the_gate_diagnostic_when_rest_cannot_confirm_a_landing(self) -> None:
         for gate_rc, probe, expected_rc in (
-            (1, GhOk("false"), 1), (4, GhOk("false"), 4), (5, GhOk("false"), 5),
-            (1, GhUnanswered(), 3), (1, GhOk("null"), 3),
+            (1, OPEN, 1), (4, OPEN, 4), (5, OPEN, 5),
+            (4, GhOk("merged=false state=closed\thead-sha\t-\tfalse"), 4),
+            (1, GhUnanswered(), 3), (1, GhOk("merged=null state=open\thead-sha\t-\tfalse"), 3),
         ):
             refusal = cli.Exit(gate_rc, "the retry gate refused")
             with self.subTest(gate_rc=gate_rc, probe=probe):
@@ -146,11 +155,35 @@ class RetryGates(unittest.TestCase):
                 self.assertEqual(caught.exception.rc, expected_rc)
                 self.assertIn(refusal.message, caught.exception.message)
                 self.assertEqual(retry.call_count, 3)
-                retry.assert_called_with("read", ["api", "repos/o/r/pulls/7", "--jq", ".merged"])
+                retry.assert_called_with("read", STATE_READ)
                 if expected_rc == gate_rc:
                     self.assertIs(caught.exception, refusal)
                 else:
                     self.assertIn("Read the PR's state before re-running merge.", caught.exception.message)
+
+    def test_armed_auto_merge_after_a_refused_resend_keeps_the_gate_exit(self) -> None:
+        armed = GhOk("merged=false state=open\thead-sha\t-\ttrue")
+        for disable, note in (
+            (None, "auto-merge ARMED"), (GhOk(""), "auto-merge DISABLED again"),
+            (GhFailed(), "auto-merge could NOT be disabled"),
+        ):
+            refusal = cli.Exit(4, "the retry gate refused")
+            self.merge.opts.require_green = disable is not None
+            with self.subTest(note=note):
+                err = io.StringIO()
+                with (
+                    mock.patch.object(self.merge, "pre_merge_reads", side_effect=refusal),
+                    mock.patch.object(self.session, "retry", side_effect=[armed, disable]) as retry,
+                    contextlib.redirect_stderr(err),
+                    self.assertRaises(cli.Exit) as caught,
+                ):
+                    self.merge.before_resend(None, None)
+                self.assertIs(caught.exception, refusal)
+                self.assertIn(note, err.getvalue())
+                if disable is None:
+                    retry.assert_called_once_with("read", STATE_READ)
+                else:
+                    retry.assert_called_with("write", ["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])
 
     def test_a_landing_that_finishes_after_the_ambiguous_answer_is_found(self) -> None:
         """#1723: a backend the gateway gave up on can finish a few seconds later."""
@@ -267,14 +300,7 @@ class RetryGates(unittest.TestCase):
             for mode in ("judged", "unjudged", "unmerged", "unknown"):
                 with self.subTest(rc=rc, mode=mode):
                     merge = Merge(self.session, "o/r", "7", load_gate_config({}), FuncClock(), Options("7"))
-                    probe = {
-                        "judged": GhOk("true"), "unjudged": GhOk("true"),
-                        "unmerged": GhOk("false"), "unknown": GhUnanswered(),
-                    }[mode]
-                    confirm_head = "head-sha" if mode == "judged" else "landed-sha"
-                    retry_answers = [GhFailed(), GhOk("head-sha"), probe]
-                    if mode in ("judged", "unjudged"):
-                        retry_answers.append(GhOk(f"merged=true state=MERGED\t{confirm_head}"))
+                    retry_answers = [GhFailed(), GhOk("head-sha"), PROBES[mode]]
                     with (
                         mock.patch.object(merge, "pre_merge_reads", side_effect=[(True, None), (True, next_tip)]),
                         mock.patch.object(merge_mod, "refresh_build", side_effect=refusal),
@@ -298,7 +324,7 @@ class RetryGates(unittest.TestCase):
                                 self.assertIn("UNKNOWN whether o/r#7 merged", caught.exception.message)
                                 self.assertIn(refusal.message, caught.exception.message)
                     merge_calls = [c for c in retry.call_args_list if c.args[1][:2] == ["pr", "merge"]]
-                    probe_calls = [c for c in retry.call_args_list if c.args[1][-2:] == ["--jq", ".merged"]]
+                    probe_calls = [c for c in retry.call_args_list if c.args[1] == STATE_READ]
                     self.assertEqual(len(merge_calls), 1)
                     self.assertEqual(len(probe_calls), 1)
 
@@ -311,9 +337,7 @@ class RetryGates(unittest.TestCase):
             with self.subTest(case="refresh-limit", mode=mode):
                 merge = Merge(self.session, "o/r", "7", load_gate_config({}), FuncClock(), Options("7"))
                 reads = [(True, "b2" * 20), (True, "b3" * 20), (True, None), (True, "b4" * 20)]
-                retry_answers = [GhFailed(), GhOk("head-sha"), GhOk("true" if mode == "judged" else "false")]
-                if mode == "judged":
-                    retry_answers.append(GhOk("merged=true state=MERGED\thead-sha"))
+                retry_answers = [GhFailed(), GhOk("head-sha"), PROBES[mode]]
                 with (
                     mock.patch.object(merge, "pre_merge_reads", side_effect=reads),
                     mock.patch.object(merge_mod, "refresh_build", side_effect=refreshed),
@@ -329,7 +353,7 @@ class RetryGates(unittest.TestCase):
                             self._run_merge_in_process(merge, build=build)
                         self.assertEqual(caught.exception.rc, 1)
                         self.assertIn("refresh limit", caught.exception.message)
-                probe_calls = [c for c in retry.call_args_list if c.args[1][-2:] == ["--jq", ".merged"]]
+                probe_calls = [c for c in retry.call_args_list if c.args[1] == STATE_READ]
                 self.assertEqual(len(probe_calls), 1)
 
         # Negative controls: before any write, or rc 2 (config/clone error) after a write, never probes REST.
@@ -348,7 +372,7 @@ class RetryGates(unittest.TestCase):
                 ):
                     self._run_merge_in_process(merge, build=build)
                 self.assertIs(caught.exception, refusal)
-                probe_calls = [c for c in retry.call_args_list if c.args[1][-2:] == ["--jq", ".merged"]]
+                probe_calls = [c for c in retry.call_args_list if c.args[1] == STATE_READ]
                 self.assertEqual(probe_calls, [])
 
     def test_dispatch_time_lease_refusal_after_write_confirms_or_keeps_refusal(self) -> None:
@@ -386,16 +410,12 @@ class RetryGates(unittest.TestCase):
                     return proc.Completed(1, "", gateway_503 if site == "resend-dispatch" else base_moved)
                 if argv[-2:] == ["--jq", '.head.sha // "-"']:
                     return proc.Completed(0, "head-sha\n", "")
-                if argv[-2:] == ["--jq", ".merged"]:
-                    if mode == "unknown":
-                        return proc.Completed(1, "", gateway_503)
-                    return proc.Completed(0, "true\n" if mode in ("judged", "unjudged") else "false\n", "")
-                if argv[-2] == "--jq" and "merged=" in argv[-1]:
-                    if not any(call[-2:] == ["--jq", ".merged"] for call in gh_calls):
-                        # A forwarded call's read-back before its resend (#1723): the landing comes after it.
-                        return proc.Completed(0, "merged=false state=open\thead-sha\t-\tfalse\n", "")
-                    head = "head-sha" if mode == "judged" else "landed-sha"
-                    return proc.Completed(0, f"merged=true state=MERGED\t{head}\n", "")
+                if argv == STATE_READ:
+                    # The forwarded call reads back before the resend's budget gate expires the lease.
+                    probe = OPEN if site == "resend-dispatch" and write_gates == 1 else PROBES[mode]
+                    if isinstance(probe, GhOk):
+                        return proc.Completed(0, probe.stdout + "\n", "")
+                    return proc.Completed(1, "", gateway_503)
                 raise AssertionError(f"unexpected gh call: {argv}")
 
             cfg = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0,
@@ -442,8 +462,9 @@ class RetryGates(unittest.TestCase):
                     with self.subTest(site=site, forwarded=forwarded, mode=mode):
                         rc, exc, stdout, calls, lease_calls = run_lease_race(site=site, mode=mode, forwarded=forwarded)
                         self.assertEqual(len([c for c in calls if c[:2] == ["pr", "merge"]]), 1)
-                        probes = [c for c in calls if c[-2:] == ["--jq", ".merged"]]
-                        self.assertEqual(len(probes), 2 if (site == "resend-dispatch" and mode == "unknown") else 1)
+                        resend = site == "resend-dispatch"
+                        expected = 2 if resend and mode == "unknown" else 1
+                        self.assertEqual(calls.count(STATE_READ), expected + int(resend and forwarded))
                         self.assertEqual(lease_calls[-1], mock.call("release"))
                         if mode == "judged":
                             self.assertEqual((rc, exc), (0, None))
@@ -484,14 +505,7 @@ class RetryGates(unittest.TestCase):
         for mode in ("judged", "unjudged", "unmerged", "unknown"):
             with self.subTest(mode=mode):
                 merge = Merge(self.session, "o/r", "7", load_gate_config({}), FuncClock(), Options("7"))
-                probe = {
-                    "judged": GhOk("true"), "unjudged": GhOk("true"),
-                    "unmerged": GhOk("false"), "unknown": GhUnanswered(),
-                }[mode]
-                confirm_head = "head-sha" if mode == "judged" else "landed-sha"
-                retry_answers = [GhFailed(), GhOk("true"), probe]
-                if mode in ("judged", "unjudged"):
-                    retry_answers.append(GhOk(f"merged=true state=MERGED\t{confirm_head}"))
+                retry_answers = [GhFailed(), GhOk("true"), PROBES[mode]]
                 with (
                     mock.patch.object(merge, "pre_merge_reads", side_effect=[(True, None), (False, None), (False, None)]),
                     mock.patch.object(self.session, "retry", side_effect=retry_answers) as retry,
@@ -515,7 +529,7 @@ class RetryGates(unittest.TestCase):
                             self.assertIn("UNKNOWN whether o/r#7 merged", caught.exception.message)
                             self.assertIn("base kept moving under its ABSENT verdict (3 gate reads)", caught.exception.message)
                 merge_calls = [c for c in retry.call_args_list if c.args[1][:2] == ["pr", "merge"]]
-                probe_calls = [c for c in retry.call_args_list if c.args[1][-2:] == ["--jq", ".merged"]]
+                probe_calls = [c for c in retry.call_args_list if c.args[1] == STATE_READ]
                 self.assertEqual(len(merge_calls), 1)
                 self.assertEqual(len(probe_calls), 1)
 
