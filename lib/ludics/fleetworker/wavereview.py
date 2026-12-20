@@ -1168,7 +1168,7 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
                 f" reply on the PR, then {ask}. For a blocker you cannot rebut and no scope decision has settled,"
                 " stop before fixing it if an earlier verdict blocked on that invariant, or if the last two confirms"
                 " since the latest at-open both have positive blocking counts and the finding concerns machinery"
-                " a prior confirm in that sequence requested or its fix added. Propose one design, considering removal"
+                " any earlier confirm since that at-open requested or its fix added. Propose one design, considering removal"
                 " first. End your turn with"
                 " alternatives for the whole class, your recommendation, and the last line"
                 f" `NEEDS_DESIGN {call.pr} <the invariant's class>`.{steer}\n")

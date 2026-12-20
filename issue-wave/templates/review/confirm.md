@@ -38,11 +38,11 @@ smallest input contract its producers need, the rest refused (strict JSON or a r
 repair, a documented nesting limit). Past its third, only a counterexample with a named producer
 and a reachable path blocks.
 
-For each new finding, cite the confirm since the latest at-open that requested the machinery
+For each new finding, cite any confirm since the latest at-open that requested the machinery
 or whose fix introduced it, or say none did. Check the last confirm since that at-open. If its
 last nonblank line before the footer is a valid `VERDICT: blocking` with a positive blocking count,
-further restrict only findings with such a citation, even across invariants. For these findings,
-name the applicable ship-pr after-round-six ground or mark a suggestion.
+a finding with such a citation blocks only on one of ship-pr's after-round-six grounds below,
+even across invariants. Name that ground or mark the finding a suggestion.
 
 - The PR introduces or materially worsens a defect that materially impairs intended use, causes
   a consequential regression in supported behaviour, or substantially risks data loss, corruption

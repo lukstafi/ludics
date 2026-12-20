@@ -2942,7 +2942,7 @@ class Review(WaveDirCase):
                      "A rebuttal on that stated boundary holds unless you name a real producer, with a reachable\n  path"):
             self.assertIn(want, prompt)
         self.assertNotIn("confirm review", prompt)
-        self.assertNotIn("after-round-six ground", prompt)
+        self.assertNotIn("after-round-six grounds", prompt)
         self.assertNotIn("Past its third", prompt)
         self.assertNotIn("@@", prompt)
         self.assertEqual(self.shim_calls, [
@@ -3117,7 +3117,7 @@ class Review(WaveDirCase):
                          "For a parser or scrubber, prefer the\nsmallest input",
                          "Check the last confirm since that at-open.",
                          "a valid `VERDICT: blocking` with a positive blocking count",
-                         "name the applicable ship-pr after-round-six ground",
+                         "a finding with such a citation blocks only on one of ship-pr's after-round-six grounds",
                          "The finding invalidates the central claim or its evidence.",
                          "documented owned base red",
                          "Do not query CI.",
@@ -3194,7 +3194,7 @@ class Review(WaveDirCase):
                 # ludics#1767: from the first blocking confirm, a recurring invariant goes to the coordinator.
                 self.assertIn("the last line `NEEDS_DESIGN 7 <the invariant's class>`", message)
                 self.assertIn("the last two confirms since the latest at-open both have positive blocking counts", message)
-                self.assertIn("a prior confirm in that sequence requested or its fix added", message)
+                self.assertIn("any earlier confirm since that at-open requested or its fix added", message)
                 self.assertIn("Propose one design, considering removal first.", message)
                 if n < 3:
                     self.assertNotIn(steer, message)

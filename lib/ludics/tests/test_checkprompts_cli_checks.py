@@ -1645,12 +1645,14 @@ class BriefTemplateTest(Case):
             ("review/confirm.md", "last confirm"),
             ("review/confirm.md", "positive blocking count"),
             ("review/confirm.md", "whose fix introduced it"),
+            ("review/confirm.md", "blocks only on one"),
             ("review/confirm.md", "materially worsens"),
             ("review/confirm.md", "central claim"),
             ("review/confirm.md", "failing non-advisory check"),
             ("review/confirm.md", "owned base red"),
             ("shared/checkpoint.md", "evidence from the state's owner"),
             ("shared/checkpoint.md", "fail toward the alert"),
+            ("shared/checkpoint.md", "any earlier confirm"),
             ("shared/checkpoint.md", "removal first"),
         ):
             with self.subTest(part=part, phrase=phrase):

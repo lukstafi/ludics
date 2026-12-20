@@ -885,8 +885,9 @@ stays yours:
 - **Pre-authorize merge-on-substance** when a reviewer approves only by finding nothing and the
   last rounds are confined to review-requested machinery: CI green on the final head, every thread
   answered with its classification, and a review-record paragraph in the PR body. Your
-  pre-authorization moves ship-pr's exits earlier, never later. Consider *removal* first.
-  Name the move (remove, narrow, rebut on the boundary, defer), never the check
+  pre-authorization moves ship-pr's exits earlier, never later. Name *removal* explicitly (delete
+  what a round introduced rather than harden it a fourth time): a worker does not take it on its
+  own. A note names the move (remove, narrow, rebut on the boundary, defer), never the check
   itself: you lack the code, and on #1555 two prescribed checks drew the next rounds' blocking
   findings. Endorse a worker's evidenced pushback or design.
 - **One push per CI cycle** in late rounds: every push supersedes the ubuntu leg, so a fix only
