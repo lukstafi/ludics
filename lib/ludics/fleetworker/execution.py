@@ -1555,12 +1555,11 @@ def with_gpu_record(cfg: Config, payload: str) -> str:
 # --- the endpoint map and the refresh after a dispatch -------------------------------------------
 
 
-def endpoint_map(cfg: Config) -> str | None:
-    """The lab's endpoint map as ``wake-lab.sh endpoint-map`` prints it, read from THIS checkout's
-    wake-lab.sh; None when that refuses its own map (the reservation is refused: a map that is
-    there and wrong is a defect to fix). No wake-lab.sh degrades loudly to an empty map: only
-    ``lstat``'s ENOENT is "no wake-lab.sh" (#1076). Any other failure to look it up refuses, and
-    whatever is there runs, so a link that dangles or loops, or a directory, is a map that refuses."""
+def endpoint_map(cfg: Config, *, assignment_step: bool = False) -> str | None:
+    """Read this checkout's ``wake-lab.sh endpoint-map``. Only ``lstat``'s ENOENT degrades loudly to an
+    empty map (#1076). Other lookup or read failures, including a dangling or looping link or a
+    directory, return None. Exit 3 means the script rejected the configured map. An assignment
+    step needs action at once in that case. Other callers still get None on either failure."""
     wake = os.path.join(cfg.checkout, "scripts", "wake-lab.sh")
     try:
         os.lstat(wake)
@@ -1579,6 +1578,9 @@ def endpoint_map(cfg: Config) -> str | None:
         )
         return None
     done = run(["bash", wake, "endpoint-map"], capture=True)
+    if done.rc == 3 and assignment_step:
+        err(f"EXECUTION REFUSED: {shown(wake)} rejected its endpoint map. Fix ENDPOINT_MAP before assigning again.")
+        raise cli.Exit(ASSIGN_ACTION_REQUIRED)
     if done.rc != 0:
         err(
             f"EXECUTION REFUSED: {shown(wake)} endpoint-map failed (above), so FLEET_BOXES cannot be checked"
@@ -2338,9 +2340,9 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
     source = registry_source()
     map_spec = ""
     if action in ("reserve", "run", "dispatch", "window") or (action == "list" and "--host" in args):
-        found = endpoint_map(cfg)
+        found = endpoint_map(cfg, assignment_step=assignment_step)
         if found is None:
-            return refusal_status
+            return 1  # A later assignment attempt can read the map. No registry call was made.
         map_spec = found
     token = my_token(cfg)
     mutation = lease_mutation(LEASE_LOST_STATUS if assignment_step else cfg.lease_loss_status)

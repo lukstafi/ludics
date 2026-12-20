@@ -15,6 +15,7 @@ from ludics.fleetworker import (
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
+from ludics.tests.test_fleetworker_registry import registry_call
 from ludics.tests.test_prreview_base import base_run, gate_stub, pushless_world, runs, world
 from ludics.tests.wave_harness import A, B, C, DriveCase, MIXED, SCRIPT, WaveDirCase, captured, git, row, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
@@ -209,21 +210,78 @@ class DrivePlacement(DriveCase):
             self.assertIn(["execution", "conclude", "--from-run", "/runs/7", "--request", "a.on-rog", "--sha", C], self.calls)
         self.assertEqual(self.ledger(), [(0, "request", "answered"), (1, "result", "answered")])
 
+    def run_step(self, cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> assign.StepResult:
+        """Run the assignment step in process, sending its roster, map and status flag to a private registry."""
+        def anchor(_cfg: Config, _box: str, _script: str, argv: list[str], *, capture: bool) -> Done:
+            self.payloads.append(payload)
+            rc, out, err = registry_call(self.dir, argv[3], payload, boxes=argv[7], map_spec=argv[9],
+                                        assignment=argv[12:] == [registry.ASSIGN_STATUS_ARG])
+            if err:
+                execution.err(err.rstrip())
+            return Done(rc, out)
+
+        with (mock.patch.dict(os.environ, {execution.ASSIGN_STEP_ENV: "1"}),
+              mock.patch.object(execution, "read_payload", return_value=json.dumps(payload)),
+              mock.patch.object(execution, "check_identity"), mock.patch.object(execution, "checked_request"),
+              mock.patch.object(execution, "my_token", return_value="token"),
+              mock.patch.object(execution, "coordinator_id", return_value="owner"),
+              mock.patch.object(execution, "execution_refresh"), mock.patch.object(execution, "run_on", side_effect=anchor)):
+            rc, out, err = captured(execution.cmd_execution, cfg, list(verb[1:]))
+        return assign.StepResult(rc, out, err.strip())
+
+    def test_an_unread_endpoint_map_retries_and_assigns_on_the_next_tick(self) -> None:
+        self.message = self.request(requested_revision=C, needs=None)
+        with (self.world(), mock.patch.object(self, "step", side_effect=self.run_step),
+              mock.patch.object(execution, "run", side_effect=[Done(1, ""), Done(0, "tuf tuf-linux\n")])):
+            self.assertIn("execution assign refused a block (try 1 of 6)", self.once()[1])
+            self.assertEqual(self.payloads, [], "nothing reached the registry")
+            self.clock += wavedrive.RETRY
+            self.assertIn("request answered: assigned and resumed", self.once()[1])
+        self.assertEqual([p["request_id"] for p in self.payloads], ["a"])
+        self.assertEqual(self.ledger(), [(0, "request", "retry"), (0, "request", "answered")])
+        self.assertEqual(self.attention(), [])
+
+    def test_a_map_rejected_by_wake_lab_needs_action_on_the_first_tick(self) -> None:
+        """Both whole-map and per-row validation can refuse before the registry sees any rows."""
+        self.message = self.request(requested_revision=C, needs=None)
+        with open(os.path.join(self.assign_cfg.checkout, "scripts", "wake-lab.sh")) as f:
+            script = f.read()
+        self.assign_cfg = dataclasses.replace(self.assign_cfg, checkout=self.wavedir)
+        os.makedirs(os.path.join(self.wavedir, "scripts"))
+        cases = ['"one linux=x-linux" "two linux=x-linux"', '"one lnux=x-linux"', '"one mac=x" "one mac=y"']
+        with self.world(), mock.patch.object(self, "step", side_effect=self.run_step):
+            for turn, rows in enumerate(cases):
+                with self.subTest(rows=rows):
+                    self.resumes = turn
+                    self.write("scripts/wake-lab.sh", script.replace("ENDPOINT_MAP=(\n", f"ENDPOINT_MAP=(\n  {rows}\n", 1))
+                    out = self.once()[1]
+                    self.assertIn("execution assign needs action before retrying", out)
+                    self.assertIn("rejected its endpoint map", out)
+        self.assertEqual(self.payloads, [])
+        self.assertEqual(self.ledger(), [(turn, "request", "attention") for turn in range(len(cases))])
+
+    def test_a_malformed_endpoint_map_or_aliased_roster_needs_action_on_the_first_tick(self) -> None:
+        self.message = self.request(requested_revision=C, needs=None)
+        with self.world(), mock.patch.object(self, "step", side_effect=self.run_step):
+            cases = [("tuf shared\nrog shared\n", "the endpoint map puts shared on both tuf and rog"),
+                     ("tuf rog\n", "two aliases of the one box tuf")]
+            for turn, (rows, reason) in enumerate(cases):
+                self.resumes = turn
+                with mock.patch.object(execution, "run", return_value=Done(0, rows)):
+                    out = self.once()[1]
+                    self.assertIn("execution assign needs action before retrying", out)
+                    self.assertIn(reason, out)
+        self.assertEqual(self.ledger(), [(0, "request", "attention"), (1, "request", "attention")])
+
     def test_a_map_that_fails_after_an_alternates_wake_makes_no_turn_final(self) -> None:
         """ludics#1743, the real assign on fake steps: tuf (named) and minix full, rog asleep, so its status marks rog an
-        alternate and the driver wakes it. rog's wake fails, and then no endpoint map reads: a step asked then would
-        answer ACTION REQUIRED, as ``execution run`` does, and end the turn, so none is. Once it reads, tuf takes the run."""
+        alternate and the driver wakes it. After rog's wake fails the driver asks no step until the map reads again."""
         self.cfg = load_config(SCRIPT, {**dict(self.cfg.env), "FLEET_BOXES": self.ROSTER})
         self.message, self.asleep = self.request(), {"rog"}
-        full, real = (registry.ASSIGN_CAPACITY, ""), self.step
+        full = (registry.ASSIGN_CAPACITY, "")
         self.answers = {"a": [full, (0, json.dumps({"resolved_revision": C}))], "a.on-minix": [full]}
 
-        def run(cfg: Config, verb: Sequence[str], payload: dict[str, Any]) -> assign.StepResult:
-            if execution.endpoint_map(cfg) is None:
-                return assign.StepResult(registry.ASSIGN_ACTION_REQUIRED, "", "FLEET_BOXES cannot be checked")
-            return real(cfg, verb, payload)
-
-        with self.world(), mock.patch.object(self, "step", side_effect=run):
+        with self.world():
             self.assertIn("request waking: rog does not answer: waking it once", self.once()[1])
             self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, "rc=1\n"
             self.assertIn("request retry: the wake of rog did not bring it up", self.once()[1])
