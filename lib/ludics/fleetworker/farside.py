@@ -55,10 +55,11 @@ from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 # addressed the box by, so every line it prints is greppable by that name.
 HELPERS = r"""set -uo pipefail
 expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
-tmux_client=(tmux)
+tmux_exe=""
 tm() {
+  local verb=$1 exe=${tmux_exe:-tmux}
   if [ -n "$TMUX_SOCKET" ]; then set -- -L "$TMUX_SOCKET" "$@"; fi
-  "${tmux_client[@]}" "$@"
+  if [ "$verb" = new-session ]; then tmux_run "$exe" "$@"; else "$exe" "$@"; fi
 }
 # tm_new <new-session args>: tm new-session, tried again while the server it reached was exiting.
 # A server exits when its last session ends, and a client that connects in that moment gets
@@ -536,36 +537,40 @@ tmux_path_diff() {
     a=${a#*:}; b=${b#*:}; i=$((i+1))
   done
 }
-# Keep the checked values on the tmux client too. Even a probe or retry can start the next
+# Keep the checked values on the tmux client and the CLI probes. A probe or retry can start the next
 # server, and update-environment takes its values from that client. Resolve tmux itself before
 # changing PATH. Leave the rest of the launcher (including its credential probe) alone.
+tmux_run() (
+  if [ -n "$tmux_exe" ]; then
+    unset $TMUX_ENV_VARS
+    [ "${#tmux_exports[@]}" = 0 ] || export "${tmux_exports[@]}"
+  fi
+  "$@"
+)
 # Sets tmux_env_msg and returns 1 on refusal. The preflight reports it early, and every
 # far-side script that creates a worker session (launch, unstick) repeats it just before
 # `new-session`: the launch's fetch and base gate can take minutes, and a resume creates a
 # session with no preflight at all.
 tmux_env_check() {
-  local v fresh record exe
-  set --
-  tmux_client=(tmux)
+  local v fresh record
   if [ "$BOX_IS_LOCAL" = 1 ]; then
     tmux_env_msg="cannot read the local tmux environment from a fresh bash or zsh on $BOX"
-    exe=$(type -P tmux) || return 1
     fresh=$(bounded 10 tmux_local_env) || return 1
-    tmux_client=(/usr/bin/env)
+    tmux_exports=()
     {
       for v in $TMUX_ENV_VARS; do
         IFS= read -r record || return 1
         case "$record" in
-          +*) set -- "$@" "$v=${record#+}" ;;
-          -) tmux_client+=(-u "$v") ;;
+          +*) tmux_exports+=("$v=${record#+}") ;;
+          -) ;;
           *) return 1 ;;
         esac
       done
       IFS= read -r record && [ "$record" = ready ] || return 1
     } <<< "$fresh"
-    tmux_client+=("$@" "$exe")
+    tmux_exe=$(type -P tmux) || return 1
   fi
-  tmux_env_msg=$(tmux_env_compare "$@")
+  tmux_env_msg=$(tmux_run tmux_env_compare)
 }
 tmux_env_compare() {
   local sessions genv refreshed v line skip sset sval fset fval diff=""
@@ -577,10 +582,6 @@ tmux_env_compare() {
   # session (removed there when the client lacks it), so the worker gets the fresh shell's value
   # whatever the global one says: comparing it would refuse a safe launch.
   refreshed=$(tm show-options -gv update-environment 2>/dev/null)
-  if [ "$BOX_IS_LOCAL" = 1 ]; then
-    unset $TMUX_ENV_VARS
-    for line do export "$line"; done
-  fi
   for v in $TMUX_ENV_VARS; do
     skip=0
     while IFS= read -r line; do [ "$line" = "$v" ] && skip=1; done <<< "$refreshed"
@@ -994,14 +995,22 @@ for skill_dir in "$repo"/*; do
   t=$(resolved "$HOME/.claude/skills/$s")
   [ "$t" = "$canon/$s" ] || note "~/.claude/skills/$s -> ${t:-missing/not a link} (not $repo/$s)"
 done
+# Establish the worker's environment before checking which CLIs it can run.
+tmux_ok=""
+case "$codex" in
+  native|native-claude|native-gemini) ;;
+  *) if ! command -v tmux >/dev/null 2>&1; then note "no tmux"
+     elif ! tmux_env_check; then note "$tmux_env_msg"
+     else tmux_ok=1; fi ;;
+esac
 if [ "$codex" = 1 ] || [ "$codex" = native ]; then
   for s in ship-pr wait-and-proceed after-merge; do
     t=$(resolved "$HOME/.codex/skills/$s")
     [ "$t" = "$canon/$s" ] || note "~/.codex/skills/$s -> ${t:-missing/not a link} (README's Codex loop not run)"
   done
-  if [ "$codex" = 1 ]; then
-    command -v codex >/dev/null 2>&1 || note "no codex on PATH"
-    codex login status >/dev/null 2>&1 || note "codex not logged in"
+  if [ "$codex" = 1 ] && [ -n "$tmux_ok" ]; then
+    tmux_run command -v codex >/dev/null 2>&1 || note "no codex on PATH"
+    tmux_run codex login status >/dev/null 2>&1 || note "codex not logged in"
     # A status read is not a proof either way; only a live headless turn is, and that turn runs
     # below, in tmux, once the tmux checks have passed.
   fi
@@ -1010,24 +1019,23 @@ elif [ "$codex" = gemini ] || [ "$codex" = native-gemini ]; then
     t=$(resolved "$HOME/.gemini/config/skills/$s")
     [ "$t" = "$canon/$s" ] || note "~/.gemini/config/skills/$s -> ${t:-missing/not a link} (README's Antigravity loop not run)"
   done
-  if [ "$codex" = gemini ]; then
+  if [ "$codex" = gemini ] && [ -n "$tmux_ok" ]; then
     # agy keeps an SSH session's token in a file of its own, apart from the desktop keyring's, so a
     # desktop sign-in does not reach a worker started over ssh (minix, 2026-11-21: "not logged in and
     # no controlling terminal"): only the live turn below, in a tmux session, proves it can run.
-    # The tmux session resolves agy for the probe below; this shell's PATH is the check only without one.
-    [ "$probe" = 1 ] || command -v agy >/dev/null 2>&1 || note "no agy on PATH"
+    [ "$probe" = 1 ] || tmux_run command -v agy >/dev/null 2>&1 || note "no agy on PATH"
   fi
-elif [ "$codex" = 0 ]; then
-  command -v claude >/dev/null 2>&1 || note "no claude on PATH"
+elif [ "$codex" = 0 ] && [ -n "$tmux_ok" ]; then
+  tmux_run command -v claude >/dev/null 2>&1 || note "no claude on PATH"
   # `claude auth status` reports loggedIn:true over an expired, unrefreshable OAuth session
   # (observed 2026-09-02 on minix); only a live turn proves the CLI can run headless here. The
   # turn runs in the worker's own mode, the stream-json channel (ludics-lite#259): a CLI that
   # predates those flags is refused here, not discovered as a worker that died at launch. One
   # input line and then EOF: the CLI answers it and exits.
-  if [ "$probe" = 1 ] && command -v claude >/dev/null 2>&1; then
+  if [ "$probe" = 1 ] && tmux_run command -v claude >/dev/null 2>&1; then
     prompt=$(mktemp "${TMPDIR:-/tmp}/fw-prompt.XXXXXX")
     printf '%s\n' '{"type":"user","message":{"role":"user","content":"Reply with the single word ok."}}' > "$prompt"
-    out=$(cd / && bounded --stdin "$prompt" "$probe_timeout" claude -p --model haiku --input-format stream-json --output-format stream-json --verbose --replay-user-messages --no-session-persistence); prc=$?
+    out=$(cd / && tmux_run bounded --stdin "$prompt" "$probe_timeout" claude -p --model haiku --input-format stream-json --output-format stream-json --verbose --replay-user-messages --no-session-persistence); prc=$?
     rm -f "$prompt"
     if [ "$prc" -eq 124 ]; then note "claude headless probe timed out after ${probe_timeout}s"
     elif ! printf '%s' "$out" | grep -q '"is_error":false'; then
@@ -1036,15 +1044,6 @@ elif [ "$codex" = 0 ]; then
     fi
   fi
 fi
-# tmux_ok: a CLI worker launched now would start under tmux in a server whose build variables are
-# right (the GitHub probe below then runs as a session of that server too).
-tmux_ok=""
-case "$codex" in
-  native|native-claude|native-gemini) ;;
-  *) if ! command -v tmux >/dev/null 2>&1; then note "no tmux"
-     elif ! tmux_env_check; then note "$tmux_env_msg"
-     else tmux_ok=1; fi ;;
-esac
 # The Codex CLI worker's live probe (ludics#539): a headless turn in a throwaway session of the
 # tmux server the worker would start in, with the args it will run with, because that session's
 # shell is the one that resolves `codex`. On 2026-10-03 a tmux session's non-login zsh read only
@@ -1055,7 +1054,7 @@ esac
 # in the probe's own directory, not /, where agy would take the whole filesystem as its workspace.
 codex_seen=""
 case "$codex" in 1) pcli=codex ;; gemini) pcli=agy ;; *) pcli="" ;; esac
-if [ -n "$pcli" ] && [ "$probe" = 1 ] && [ -n "$tmux_ok" ] && { [ "$pcli" = agy ] || command -v "$pcli" >/dev/null 2>&1; }; then
+if [ -n "$pcli" ] && [ "$probe" = 1 ] && [ -n "$tmux_ok" ] && { [ "$pcli" = agy ] || tmux_run command -v "$pcli" >/dev/null 2>&1; }; then
   cpd=$(mktemp -d "${TMPDIR:-/tmp}/fw-codexprobe.XXXXXX"); cps="fw-codexprobe-$$"
   printf 'Reply with the single word ok.' > "$cpd/prompt"
   {

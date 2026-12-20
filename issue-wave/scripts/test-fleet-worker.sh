@@ -2315,6 +2315,13 @@ expect "native workers never run under tmux, so a stale server does not refuse t
 # The same fact against a real tmux server, on a socket of its own: the shim above must not be the
 # only thing that knows the output shape of show-environment.
 envsock="fwtest-env-$$"
+# A working CLI in the caller cannot vouch for the one on the fresh PATH.
+mkdir -p "$TMP/old-cli"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "old CLI from startup" >&2' 'exit 1' > "$TMP/old-cli/claude"
+chmod +x "$TMP/old-cli/claude"
+printf 'export PATH=%q\n' "$TMP/old-cli:$PATH" > "$HOME/.config/fleet/env.sh"
+expect "the Claude live probe runs the CLI from startup" 1 "claude cannot run headless: old CLI from startup" -- \
+  "$FW" preflight testbox --no-cross
 # Keep the driver's server alive between turns. A third ordering in the driver itself
 # proves a new server starts with the checked PATH, even when the probe's server exited.
 need_lease
@@ -2332,6 +2339,7 @@ printf 'export PATH=%q\n' "/a:/c:/b:$PATH" > "$HOME/.config/fleet/env.sh"
 expect "an actual startup reorder refuses even when the caller matches the server" 1 "PATH entry 2 is /b in the server but /c in a fresh shell" -- \
   env FLEET_TMUX_SOCKET="$envsock" PATH="/a:/b:/c:$PATH" "$FW" unstick testbox path-order --message "$TMP/msg.md"
 kill_real_server "$envsock"
+"$FW" release >/dev/null || ko "could not release the PATH fixture's lease"
 tmux_startup "$HOME"
 real_server "$envsock" iw-real ROCM_PATH=/usr
 expect "a real server started with ROCM_PATH=/usr refuses a fresh shell without it" 1 \
