@@ -154,10 +154,14 @@ gh() {
     return 0
   fi
   # `rerun`'s writes (ludics#1111): logged, and refused on quota like any call while one stands. A
-  # rerun without --failed is the whole run's (`rerun <pr> <id> --all`), and a cancel its own (#1484).
+  # rerun without --failed or --job is the whole run's, and a cancel its own (#1484).
   if [ "${1:-} ${2:-}" = "run rerun" ] || [ "${1:-} ${2:-}" = "run cancel" ]; then
     a=""
-    [ "$2" = rerun ] && [ "${4:-}" != --failed ] && a=" whole"
+    if [ "$3" = --job ]; then
+      a=" $4"
+    elif [ "$2" = rerun ] && [ "${4:-}" != --failed ]; then
+      a=" whole"
+    fi
     printf '%s %s%s\n' "$2" "$3" "$a" >>"$CALL_LOG"
     if [ "$(now)" -lt "$QUOTA_UNTIL" ]; then
       echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2
@@ -287,6 +291,11 @@ gh() {
         conclusion:(if $complete == "yes" then "success" else null end),completed_at:"2026-11-13T12:34:56.000Z"}]}')
     ;;
   "repos/$REPO/actions/runs/101/jobs?per_page=100")
+    if [ "$(cat "$TEST_ROOT/state")" = green ]; then
+      gh_fixture_answer '{"jobs":[{"id":201,"name":"build","status":"completed","conclusion":"success"},
+                                {"id":202,"name":"docs","status":"completed","conclusion":"success"}]}'
+      return
+    fi
     state=in_progress
     if [ "$(cat "$TEST_ROOT/state")" = queued ]; then state=queued; fi
     body=$(jq -cn --arg status "$state" '{jobs:[{id:201,name:"build",status:$status,conclusion:null,
@@ -713,6 +722,30 @@ cancel 101" "the head, runs and jobs before the cancel"
     assert_eq "$(rc held)" 3 "under a hold '$form' is unknown ($(err held))"
     assert_eq "$(requests)" "" "and makes no request at all ('$form')"
   done
+}
+
+test_repeat_one_green_job_through_the_budget() {
+  reset_fixture
+  printf green >"$TEST_ROOT/state"
+  run repeat cmd_rerun "$REPO#7" repeat 101 201
+  assert_eq "$(rc repeat)" 0 "one green job is repeated ($(err repeat))"
+  assert_eq "$(requests)" "read repos/$REPO/pulls/7
+read repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100
+read repos/$REPO/actions/runs/101/jobs?per_page=100
+rerun --job 201" "only the selected job after all three reads"
+  reset_fixture
+  printf green >"$TEST_ROOT/state"
+  plant_hold "$((T0 + 600))" "repos/$REPO/pulls/7" 600
+  run held cmd_rerun "$REPO#7" repeat 101 201
+  assert_eq "$(rc held)" 3 "the repeat respects a hold ($(err held))"
+  assert_eq "$(requests)" "" "no read or write under a hold"
+  reset_fixture
+  printf green >"$TEST_ROOT/state"
+  QUOTA_UNTIL=$((T0 + 900))
+  QUOTA_ENDPOINT="repos/$REPO/actions/jobs/201"
+  run refused cmd_rerun "$REPO#7" repeat 101 201
+  assert_eq "$(rc refused)" 3 "a quota refusal of the write is unknown ($(err refused))"
+  assert_eq "$(standing | cut -f2)" "$QUOTA_ENDPOINT" "the hold probes the job's own endpoint"
 }
 
 # Recovery readers own their requests; the wait is the PR's build observer.
@@ -1449,6 +1482,7 @@ run_tests \
   test_a_write_never_waits_a_hold \
   test_rerun_goes_through_the_budget \
   test_rerun_cancel_and_whole_run_go_through_the_budget \
+  test_repeat_one_green_job_through_the_budget \
   test_recovery_reads_and_wait_use_the_budget \
   test_recovery_wait_resumes_after_hold \
   test_recovery_wait_refreshes_head_after_hold \

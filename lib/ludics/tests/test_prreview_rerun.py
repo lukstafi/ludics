@@ -55,7 +55,7 @@ class Gh:
     def __call__(self, name: str, args: Sequence[str]) -> proc.Completed:
         self.calls.append(list(args))
         if args[:2] in (["run", "rerun"], ["run", "cancel"]):
-            return self.writes.get(args[2], proc.Completed(0, "", ""))
+            return self.writes.get(args[3] if args[2] == "--job" else args[2], proc.Completed(0, "", ""))
         joined = " ".join(args)
         if "actions/jobs/201/logs" in joined or "actions/jobs/98765432100/logs" in joined:
             # A gh before 2.101 knows no flag; gh 2.101 withholds escapes unless it is passed.
@@ -363,6 +363,70 @@ class Rerun(unittest.TestCase):
                 self.assertIn("REFUSING, nothing was re-run", err)
                 self.assertIn(why, err)
                 self.assertEqual(gh.sent(), [], "no write")
+
+    def test_repeat_targets_one_successful_job_per_attempt(self) -> None:
+        gh = Gh()
+        for attempt in range(1, 4):
+            jid = 98765432100 + attempt
+            gh.runs = row("101", conclusion="success", attempt=str(attempt))
+            jobs = [job_row(501, "sibling", concl="success"),
+                    job_row(jid, "shard", concl="success", attempt=str(attempt))]
+            gh.jobs_by_run["101"] = proc.Completed(0, "\n".join(jobs), "")
+            rc, out, err = rerun_with(gh, "7", "repeat", "101", str(jid))
+            self.assertEqual(rc, 0, err)
+            self.assertIn(f"run 101 at attempt {attempt + 1}", out)
+            self.assertIn("a required job makes the head red", out)
+            self.assertIn("pr-review.sh rerun o/r#7 jobs 101", out)
+            self.assertEqual(out.splitlines()[-1], f"rerun: head={HEAD} sent=1")
+        self.assertEqual(gh.sent(), [
+            ["run", "rerun", "--job", str(jid), "--repo", "o/r"] for jid in range(98765432101, 98765432104)
+        ])
+
+    def test_repeat_needs_one_run_and_job_and_warns_in_usage(self) -> None:
+        for ids in ([], ["101"], ["0", "501"], ["101", "00"], ["101", "--all"],
+                    ["101", "501", "--force"], ["101", "501", "502"]):
+            with self.subTest(ids=ids):
+                gh = Gh()
+                rc, _, err = rerun_with(gh, "7", "repeat", *ids)
+                self.assertEqual(rc, 2, err)
+                self.assertIn("repeat <run-id> <job-id>", err)
+                self.assertIn("a red repeat of a required job makes the head red", err)
+                self.assertEqual(gh.calls, [])
+        gh = Gh()
+        self.assertEqual(rerun_with(gh, "tip", "o/r", "main", "repeat", "101", "501")[0], 2)
+        self.assertEqual(gh.calls, [])
+
+    def test_repeat_requires_a_successful_run_of_this_head(self) -> None:
+        for runs in (row("102", conclusion="success"), row("101", "in_progress", "success"),
+                     row("101"), row("101", conclusion="cancelled"), row("101", conclusion="skipped"),
+                     row("101", conclusion="neutral")):
+            with self.subTest(runs=runs):
+                gh = Gh(runs=runs)
+                rc, _, err = rerun_with(gh, "7", "repeat", "101", "501")
+                self.assertEqual(rc, 1, err)
+                self.assertEqual(len(gh.calls), 2, "only the head and run list")
+                self.assertEqual(gh.sent(), [])
+
+    def test_repeat_requires_a_unique_success_in_the_runs_latest_jobs(self) -> None:
+        good = job_row(concl="success")
+        for jobs, want in ((job_row(502, concl="success"), 1), (job_row(concl="failure"), 1),
+                           (job_row(concl="skipped"), 1), (job_row(status="queued", concl="success"), 1),
+                           (good + "\n" + good, 1), ("", 3), (good + "\nmalformed", 3)):
+            with self.subTest(jobs=jobs):
+                gh = Gh(runs=row("101", conclusion="success"), jobs_by_run={"101": proc.Completed(0, jobs, "")})
+                rc, _, err = rerun_with(gh, "7", "repeat", "101", "501")
+                self.assertEqual(rc, want, err)
+                self.assertIn("run 101", err)
+                self.assertEqual(gh.sent(), [])
+
+    def test_repeat_does_not_resend_after_a_gateway_error(self) -> None:
+        gh = Gh(runs=row("101", conclusion="success"),
+                jobs_by_run={"101": proc.Completed(0, job_row(concl="success"), "")},
+                writes={"501": proc.Completed(1, "", "gh: HTTP 502: Bad Gateway")})
+        rc, _, err = _rerun(gh, "7", "repeat", "101", "501", attempts=2)
+        self.assertEqual(rc, 3, err)
+        self.assertIn("may have landed", err)
+        self.assertEqual(len(gh.sent()), 1)
 
     # #1489: the tip form, what ``base`` names for a branch tip left with only a cancelled run.
     def test_tip_reruns_a_run_of_the_branch_tip(self) -> None:

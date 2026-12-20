@@ -207,6 +207,11 @@
 #                                          # cancellation unless --force is given. Inside
 #                                          # the polling budget, unlike a raw gh call or a
 #                                          # `retry` one (ludics#1111, #1484; see prreview/rerun.py)
+#   pr-review.sh rerun <pr> repeat <run-id> <job-id>
+#                                          # repeat one successful job of a successful head run
+#                                          # and its dependents. A red repeat of a required job
+#                                          # makes the head red. After each successful attempt,
+#                                          # get the new id from `rerun <pr> jobs <run-id>`.
 #   pr-review.sh rerun tip <owner/name> <branch> [<run-id>... [--all]]
 #                                          # the same for the branch tip's runs, a run of the tip
 #                                          # only, never a cancel: what `base` names for a tip
@@ -1006,6 +1011,8 @@ main() {
                                              # the transcript to <dir>/run.log, the verdict alone
                                              # to <dir>/verdict.md (ship-pr's Open)
   pr-review.sh rerun <pr> [<run-id>...]      # the head's runs; with ids, re-run their failed jobs
+  pr-review.sh rerun <pr> repeat <run-id> <job-id>  # repeat a successful job and its dependents
+                                             # a red repeat of a required job makes the head red
   pr-review.sh rerun tip <owner/name> <branch> [<run-id>...]  # the same for a branch tip's runs
   pr-review.sh comment <pr> <body>           # a plain PR comment (a summary round, a review nudge)
   pr-review.sh reply|comment ... --body-file <path>  # the body from a file, instead of an argument
