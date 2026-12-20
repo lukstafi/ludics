@@ -609,9 +609,10 @@ running the leg again or calling it never started. What the caller decides and r
   - `run-report <path>` (THE RUN REPORT): after each run that started, the leg prints the
     project's own report of it, the last 200 lines, between `EXECUTION LEG <box>: run report ...`
     and `end of the run report`, so nobody reads the runner's log over ssh.
-  - `fail-lines <shell command>` (THE FAILING LINES): after a run that exited nonzero, the leg
-    copies the lines the project counts as failing, between `EXECUTION LEG <box>: failing lines
-    ...` and `end of the failing lines`, and says when the copy was cut.
+  - `fail-lines <shell command>` (THE FAILING LINES): after nonzero exit, the leg copies the
+    project's failing lines between `EXECUTION LEG <box>: failing lines ...` and `end of the
+    failing lines`, marking truncation. Both reporting hooks get the runner's
+    `FLEET_LEG_RUN_RECORD` path on the main run only.
   - `owed-record <path>` (THE OWED RECORD, THE RECEIPT POINTER): after a clean main run that
     exited 0, the project's hook may publish that run's receipt.
   - `min-free-gib <GiB>` and `run-writes-gib <GiB>` (*The free-space floor* below).
@@ -637,10 +638,10 @@ running the leg again or calling it never started. What the caller decides and r
   runs. After a main run that passed it is applied, the runner runs again in the same slot and
   must fail, and the patch is reverted. The leg exits 0 when the control failed, 1 with `CONTROL
   PASSED` when it did not, and the control's own status when it was cut (124, 128+). A control
-  that was not exercised is `NO CONTROL`, exit 1, never a pass: the runner never started, the
-  main run left the worktree at another commit or not clean, or the control left it not clean
-  after the revert. A patch that cannot be reverted is `CONTROL NOT REVERTED`, exit 1. A failed main run is the leg's status, and the
-  control does not run.
+  gets `NO CONTROL`, exit 1, if the runner never started, returned 75 (reserved for slot
+  refusal inside the runner), or the worktree was dirty or at another commit after the main
+  run or the revert. A failed revert gives `CONTROL NOT REVERTED`, exit 1. A failed main run
+  sets the leg's status and skips the control.
 
 The verb names no project's runner or layout. OCANNL's is `tools/test-run.sh`, which builds as it
 runs and takes the slot itself inside the leg's (the [nested slot](#exclusivity-and-the-run-time-slots)):

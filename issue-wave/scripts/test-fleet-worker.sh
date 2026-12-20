@@ -6179,6 +6179,11 @@ expect "a control the runner catches makes the leg pass" 0 "control failed as re
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...its sentinel after the control run's own exit: 4" || ko "last line: $(last_line)"
 [ "$(marks)" = $((n + 2)) ] && [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...two runs, the worktree clean after" || ko "runs $(marks) (from $n), status: $(git -C "$lwt" status --porcelain)"
+expect "a slot refusal inside a started control is no control" 1 "NO CONTROL: the control runner reported a slot refusal (exit 75)" -- \
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- \
+  sh -c 'if [ -e broken ]; then exit 75; fi'
+[ "$(last_line)" = "execution-leg: exit: 1" ] && ! grep -q "control failed as required" <<<"$out" &&
+  [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted without a passing verdict" || ko "the refused control left a patch or a verdict: $out"
 expect "a control the runner does not catch fails the leg" 1 "CONTROL PASSED: the runner passed with" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/harmless.patch" -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 1" ] && [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted, its sentinel 1" || ko "last line $(last_line)"
@@ -6756,7 +6761,7 @@ expect "a missing owed-record executable warns and keeps the main verdict" 0 'WA
   leg --request leg-e --rev owed-missing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...with the main verdict's sentinel" || ko "unexpected status: $out"
 FLEET_LEG_RUN_RECORD=/stale FLEET_LEG_RECEIPT_LINK=/stale FLEET_LEG_RECEIPT_DIR=/stale \
-  expect "a leg with neither a run report nor an owed-record hook clears a parent's record and receipt paths" 0 '^execution-leg: exit: 0$' -- \
+  expect "a leg without record hooks clears a parent's record and receipt paths" 0 '^execution-leg: exit: 0$' -- \
   leg --request leg-e --rev main --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
     [ -z "${FLEET_LEG_RUN_RECORD+x}${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ]'
 expect "a failed main run keeps its verdict with an owed-record hook configured" 7 '^execution-leg: exit: 7$' -- \
@@ -6779,6 +6784,17 @@ expect "a malformed owed-record line refuses the leg before the runner starts" 1
 no_owed_hook
 # THE FAILING LINES (ludics#1040): a failed run's fail-lines output comes back, bounded, after the
 # run report; a passing run, and a project that declares none, copy nothing.
+git -C "$lsrc" checkout -q -b failing-only pinned &&
+  printf '%s\n' 'fail-lines printf "fail-lines record: [%s]\n" "${FLEET_LEG_RUN_RECORD-unset}"' >> "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" commit -q -am failing-only && git -C "$lsrc" push -q "$lremote" failing-only || ko "could not build the fail-lines-only fixture (setup)"
+FLEET_LEG_RUN_RECORD=/stale TMPDIR="$TMP/report tmp" \
+  expect "fail-lines alone gets the failed main runner's own run file" 4 '^fail-lines record: \[/' -- \
+  leg --request leg-e --rev failing-only --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
+    printf "%s\n" "${FLEET_LEG_RUN_RECORD:?}" > "$LEG_REPORT_RECEIPT"; exit 4'
+lfile=$(cat "$LEG_REPORT_RECEIPT")
+case $lfile in */"report tmp"/fleet-leg-run.*/record) grep -qxF "fail-lines record: [$lfile]" <<<"$out" &&
+  [ ! -e "$lfile" ] && ok "...the very same path, cleaned up afterwards" || ko "fail-lines record mismatch or leak: $lfile: $out" ;;
+  *) ko "unexpected fail-lines run file: $lfile" ;; esac
 git -C "$lsrc" checkout -q -b failing reported &&
   printf '%s\n' 'fail-lines  grep -E '\''FAIL:|: false'\'' claims.log;  for a in "$@"; do l=$a; done; [ "$l" != long ] || { i=0; while [ $i -lt 150 ]; do i=$((i + 1)); echo "FAIL: extra $i"; done; }  ' \
     >> "$lsrc/.github/fleet-leg" && printf 'ok: true\nFAIL: claim one\nnoise\nsum: false\n' > "$lsrc/claims.log" &&
