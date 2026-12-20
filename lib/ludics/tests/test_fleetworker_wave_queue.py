@@ -15,6 +15,7 @@ from ludics.fleetworker import (
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
+from ludics.tests.test_prreview_base import base_run, gate_stub, pushless_world, runs, world
 from ludics.tests.wave_harness import A, B, C, DriveCase, MIXED, SCRIPT, WaveDirCase, captured, git, row, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -412,6 +413,100 @@ class Queue(DriveCase):
                     pending()
             self.assertEqual(sum(c[0] == "gate" for c in self.calls), 28, "every call still reads the snapshot")
             self.assertFalse(os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")), "attention is non-final")
+
+    def test_pending_gate_repeats_only_after_runs_at_the_tip_finish(self) -> None:
+        """Use the checker's actual reports, which gate forwards on stderr."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        slot = wavedrive.Worker("t50", "", "", {})
+        driver = wavedrive.Driver(self.cfg, dataclasses.replace(wave.load_wave(self.path, "drive"), repository="o/r"))
+        self.out["git ls-remote"] = B + "\trefs/heads/main\n"
+
+        def snapshot(page: str) -> str:
+            rc, report, err, _ = base_run(world(B, page), ["main", "--snapshot"])
+            self.assertEqual(rc, 4, report + err)
+            return report
+
+        running = snapshot(runs({"head_sha": B, "status": "in_progress", "conclusion": None}))
+        finished = snapshot(runs({"head_sha": B, "conclusion": "cancelled"}))
+        self.rc["gate"] = 4
+        with self.world():
+            def pending(at: int, report: str, notices: int) -> None:
+                self.clock = 1000 + at
+                self.out["gate stderr"] = report
+                self.assertFalse(driver.gate_open(slot))
+                self.assertEqual(driver.gate_next, 0)
+                self.assertEqual(len(self.attention()), notices, at)
+
+            pending(0, running, 0)
+            pending(600, running, 1)
+            pending(3600, running, 1)
+            self.assertIn("runs in flight at the tip", self.attention()[0])
+            self.assertNotIn("cannot judge", self.attention()[0])
+            pending(3700, finished, 1)
+            pending(5499, finished, 1)
+            pending(5500, finished, 2)
+            pending(7299, finished, 2)
+            pending(7300, finished, 3)
+            for notice in self.attention()[1:]:
+                self.assertIn(f"cannot judge this tip ({B})", notice)
+                self.assertIn("no run in flight", notice)
+            pending(7400, running, 3)
+            pending(9200, finished, 3)
+            pending(11000, finished, 4)
+
+    def test_pending_gate_waits_for_older_runs_and_named_sources(self) -> None:
+        """Both reports have the same unjudged-tip header as a quiet snapshot."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        slot = wavedrive.Worker("t50", "", "", {})
+        config = dataclasses.replace(wave.load_wave(self.path, "drive"), repository="o/r")
+        self.out["git ls-remote"] = C + "\trefs/heads/main\n"
+        self.rc["gate"] = 4
+        older = world(C, runs({"head_sha": A, "status": "in_progress", "conclusion": None}))
+        for answers, why in ((older, "run in flight at an older commit"), (pushless_world(), "pending verdict source")):
+            with self.subTest(why=why), self.world():
+                rc, report, err, _ = base_run(answers, ["main", "--snapshot", "--interim"],
+                                              gate=gate_stub("pending", "checks still running"))
+                self.assertEqual(rc, 4, report + err)
+                self.out["gate stderr"] = report
+                driver = wavedrive.Driver(self.cfg, config)
+                before = len(self.attention())
+                for elapsed in (0, 600, 3600):
+                    self.clock = 1000 + elapsed
+                    self.assertFalse(driver.gate_open(slot))
+                self.assertEqual(len(self.attention()), before + 1)
+                self.assertIn(why, self.attention()[-1])
+
+    def test_pending_gate_needs_continuous_evidence_at_the_sampled_tip(self) -> None:
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        slot = wavedrive.Worker("t50", "", "", {})
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        self.rc["gate"] = 4
+        self.out["git ls-remote"] = B + "\trefs/heads/main\n"
+        idle = f"o/staging main: NO VERDICT for the tip {B[:8]} — not green, not red (see above)\n"
+        with self.world():
+            for elapsed, report in ((0, idle), (600, idle), (1799, "the anchor did not answer\n"),
+                                    (1800, idle), (3599, idle.replace(B[:8], A[:8])), (3600, idle)):
+                self.clock = 1000 + elapsed
+                self.out["gate stderr"] = report
+                self.assertFalse(driver.gate_open(slot))
+            self.assertEqual(len(self.attention()), 1)
+            self.assertIn("snapshot reports no run in flight", self.attention()[0])
+            self.clock += 1800
+            self.out["gate stderr"] = idle + f"           (ci is running now at {A[:8]})\n"
+            self.assertFalse(driver.gate_open(slot))
+            self.assertEqual(len(self.attention()), 1, "an earlier run could still settle the tip")
+            self.out["gate stderr"] = idle
+            self.clock += 1
+            self.assertFalse(driver.gate_open(slot))
+            self.assertEqual(len(self.attention()), 1, "the quiet interval starts again")
+            self.clock += 1800
+            self.assertFalse(driver.gate_open(slot))
+            self.assertIn("cannot judge", self.attention()[-1])
+            self.clock += 1800
+            self.out["git ls-remote"] = A + "\trefs/heads/main\n"
+            self.out["gate stderr"] = idle.replace(B[:8], A[:8])
+            self.assertFalse(driver.gate_open(slot))
+            self.assertEqual(len(self.attention()), 2, "a new tip starts its own interval")
 
     def test_unreadable_tip_samples_still_notice_once_after_the_bound(self) -> None:
         os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)

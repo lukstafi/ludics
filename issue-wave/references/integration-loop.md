@@ -59,11 +59,11 @@ only to measurement, and its run is never stopped: reserve your own window with 
 --wait-pending <seconds>`, as a long run, and it opens after at most the loop's current run, where a
 worker's leg on the box still holds it back as before
 ([executions.md](executions.md#exclusivity-and-the-run-time-slots), *The measurement window*).
-Neither a stop, a red nor a restart releases the home slot: at close-out run `wave loop <wave.json>
-<name> --release` after the loop's driver has stopped; to move the home, stop the loop, edit its
-entry and restart it. The GPU loops keep the yield (below). An entry naming its pinned `"backend"` (OCANNL: `"cc"`) publishes the loop's statement, read via
-`fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>`
-(`lib/ludics/fleetworker/loopstatement.py`).
+The home slot survives stops, reds and restarts. At close-out stop the driver then run
+`wave loop <wave.json> <name> --release`. To move home, stop, edit and restart.
+A loop naming its pinned `"backend"` publishes a statement (`lib/ludics/fleetworker/loopstatement.py`).
+Read it with `fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>`.
+A pass credited via `.github/fleet-loop-credit` (`loopcredit.py`) names the execution it cites.
 
 ### On a red at the tip
 

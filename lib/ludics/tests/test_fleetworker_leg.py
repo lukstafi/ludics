@@ -106,6 +106,7 @@ class Acknowledgement(unittest.TestCase):
         self.capture = os.path.join(self.dir, "stdin")
         self.body = f"touch {shlex.quote(self.witness)}\nprintf 'execution-leg t0k: exit: 0\\n'\n"
         self.receipts: list[str] = []
+        self.ends: list[bytes] = []
 
     def run_far(self, argv: list[str], *, release: Done = Done(0, ""), local: bool = False,
                 ack_wait: float = leg.ACK_WAIT) -> tuple[int, str, str]:
@@ -120,7 +121,7 @@ class Acknowledgement(unittest.TestCase):
             def flush(self) -> None:
                 pass
 
-        gate = leg.Gate(lambda _spawn: release, self.receipts.append)
+        gate = leg.Gate(lambda _spawn: release, self.receipts.append, lambda: self.ends.append(out.getvalue()))
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
             rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
@@ -162,17 +163,28 @@ class Acknowledgement(unittest.TestCase):
         rc, out, said = self.run_far([self.bash, "-s"])
         self.assertEqual((rc, out, self.receipts), (0, "execution-leg: exit: 0\n", []))
         self.assertTrue(os.path.exists(self.witness), said)
+        self.assertEqual(self.ends, [out.encode()])
+
+    def test_only_the_released_legs_own_status_reports_its_end(self) -> None:
+        self.body = "printf 'execution-leg: exit: 0\\nexecution-leg other: exit: 0\\n'\n"
+        self.run_far([self.bash, "-s"])
+        self.assertEqual(self.ends, [])
+        self.body += "printf 'execution-leg t0k: exit: 125\\n'\n"
+        rc, out, _ = self.run_far([self.bash, "-s"])
+        self.assertEqual(rc, 125)
+        self.assertTrue(out.endswith("execution-leg: exit: 125\n"))
+        self.assertEqual(self.ends, [out.encode()])
 
     def test_a_refused_release_sends_nothing_and_is_refused(self) -> None:
         rc, out, said = self.run_far([self.bash, "-s"], release=Done(1, "EXECUTION REFUSED: assignment already concluded"))
-        self.assertEqual((rc, out, self.receipts), (1, "", []))
+        self.assertEqual((rc, out, self.receipts, self.ends), (1, "", [], []))
         self.assertIn("EXECUTION LEG REFUSED: the anchor did not release the leg's body (EXECUTION REFUSED: assignment"
                       " already concluded); nothing that runs was sent to the far shell, so nothing ran", said)
         self.assertFalse(os.path.exists(self.witness))
 
     def test_an_anchor_that_does_not_answer_the_release_sends_nothing(self) -> None:
         rc, _, said = self.run_far([self.bash, "-s"], release=Done(UNREACHABLE, ""))
-        self.assertEqual((rc, self.receipts), (4, ["release"]))
+        self.assertEqual((rc, self.receipts, self.ends), (4, ["release"], []))
         self.assertIn("EXECUTION LEG UNREACHABLE box: the anchor did not answer the release of the leg's body;"
                       " nothing that runs was sent to it, so nothing ran", said)
         self.assertFalse(os.path.exists(self.witness))
@@ -275,7 +287,7 @@ class Acknowledgement(unittest.TestCase):
     def test_a_drop_after_the_release_may_have_started_the_runner_and_writes_no_receipt(self) -> None:
         self.body = "exit 255\n"
         rc, _, said = self.run_far([self.bash, "-s"])
-        self.assertEqual((rc, self.receipts), (4, []))
+        self.assertEqual((rc, self.receipts, self.ends), (4, [], []))
         self.assertIn("before the leg reported; the runner may have started there", said)
 
 
@@ -658,6 +670,35 @@ class LegBudget(unittest.TestCase):
                     streamed.call_args.kwargs["gate"].release(mock.Mock())
                 self.assertEqual(released.call_args.kwargs["deadline"], want)
 
+    def test_only_window_legs_report_and_a_failed_report_preserves_the_status(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent testbox"},
+                          host="agent")
+        for kind, window in (("correctness", False), ("measurement", False), ("measurement", True)):
+            record = standing(state="launching")
+            record["request"] = {**record["request"], "kind": kind}
+            if window:
+                record["window"] = True
+
+            def stream(*args: Any, gate: leg.Gate, **kwargs: Any) -> int:
+                gate.release(mock.Mock())
+                if gate.ended is not None:
+                    gate.ended()
+                return 125
+
+            with self.subTest(kind=kind, window=window), mock.patch.object(leg, "stream", stream), \
+                    mock.patch.object(execution, "release_leg") as released, mock.patch.object(execution, "end_leg", return_value=124) as end, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = leg.run_leg(cfg, "it", record, [], ["tools/check.sh"], "testbox", "/h/co", "/h/wt", "origin", "main", "", "300")
+                self.assertEqual(rc, 125)
+                if window:
+                    attempt = released.call_args.kwargs["attempt"]
+                    self.assertRegex(attempt, r"^[0-9a-f]{16}$")
+                    end.assert_called_once_with(cfg, "it", "testbox", attempt)
+                    self.assertIn("WARNING", err.getvalue())
+                else:
+                    end.assert_not_called()
+                    self.assertEqual(err.getvalue(), "")
+
 
 class LegSlotWait(unittest.TestCase):
     """A correctness leg's slot --wait defaults to LEG_SLOT_WAIT, not the slot's 600 s (ludics#1620)."""
@@ -955,7 +996,8 @@ class FailingLines(unittest.TestCase):
             results = Path(d, "results")
             results.write_text("")
             done = subprocess.run([RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), "h", "",
-                                   fail, "", "req", "", "", "2", "--deadline", "30", *runner], capture_output=True, text=True)
+                                   fail, "", "req", "/the/run file" if fail else "", "", "2", "--deadline", "30", *runner],
+                                  capture_output=True, text=True)
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["fw", "results", "wt"])
             return done.returncode, done.stderr
 
@@ -975,6 +1017,12 @@ class FailingLines(unittest.TestCase):
             " their command exit 0, 4 line(s):",
             "FAIL: claim one", "x: false", "argv: [sh] [-c] [exit 3] [a b]", "to-stderr",
             "EXECUTION LEG testbox: end of the failing lines (main run)"])
+
+    def test_fail_lines_gets_the_failed_main_runners_record(self) -> None:
+        rc, err = self.runs('cat runner; printf "hook [%s]\\n" "$FLEET_LEG_RUN_RECORD"', "sh", "-c",
+                            'printf "runner [%s]\\n" "$FLEET_LEG_RUN_RECORD" >runner; exit 75')
+        self.assertEqual(rc, 75)
+        self.assertEqual(self.block(err)[1:-1], ["runner [/the/run file]", "hook [/the/run file]"])
 
     def test_its_command_status_is_said_and_the_runs_stands(self) -> None:
         rc, err = self.runs("grep -E 'no such claim' log", "false")
@@ -1015,7 +1063,7 @@ class FailingLines(unittest.TestCase):
 
 class RunReportRecord(unittest.TestCase):
     """THE RUN REPORT's run file (#1768): the main runner and its report get one FLEET_LEG_RUN_RECORD;
-    the control's runner and report, and a fail-lines command, get it unset."""
+    the control's runner, report and fail-lines command get it unset."""
 
     def test_only_the_main_run_and_its_report_get_the_run_file(self) -> None:
         show = 'printf "%s %s [%s]\\n" "${0##*/}" "$(cat state)" "${FLEET_LEG_RUN_RECORD-unset}"'
@@ -1049,6 +1097,22 @@ class RunReportRecord(unittest.TestCase):
             self.assertEqual([x for x in done.stderr.splitlines() if x.endswith("]")], [
                 "run whole [/the/run file]", "report whole [/the/run file]",
                 "run broken [unset]", "report broken [unset]", "fail-lines broken [unset]"])
+
+
+class ControlVerdict(unittest.TestCase):
+    def test_a_slot_refusal_inside_a_started_control_is_no_control(self) -> None:
+        # The far side's verdict after a clean revert. Only the runner knows its own slot was refused.
+        verdict = leg.LEG[leg.LEG.index('if [ -z "$crc" ]; then'):]
+        script = 'say() { printf "%s\\n" "$*"; }; finish() { exit "$1"; }; results=$1; crc=$2\n' + verdict
+        with tempfile.TemporaryDirectory() as d:
+            results = Path(d, "results")
+            results.write_text("control-started\n")
+            for rc in (74, 75, 76):
+                with self.subTest(rc=rc):
+                    done = subprocess.run([RUNS_BASH, "-c", script, "x", str(results), str(rc)],
+                                          capture_output=True, text=True)
+                    self.assertEqual(done.returncode, int(rc == 75), done.stdout + done.stderr)
+                    self.assertIn("NO CONTROL" if rc == 75 else "control failed as required", done.stdout)
 
 
 class OwedReceipt(unittest.TestCase):

@@ -139,6 +139,17 @@ command as run (``ran_prefix``), ends with ``pin_checked``'s words, and the loop
 only a run whose evidence names its loop's command and backend so (loopstatement.py, WHO WRITES). On a GPU-loop purpose the flag must name the purpose's own backend (a usage refusal
 otherwise, before GitHub or the anchor is asked); it then adds nothing.
 
+THE CREDIT (ludics#1663). Only --credit with --tip, --id-prefix and --pin-backend on a
+non-GPU integration request. After the reservation, checkout and pin checks, before the slot,
+ask the project's .github/fleet-loop-credit at the tip (loopcredit.py owns the closed contract).
+Missing, failed, timed out or off-contract means run. A changed or unreadable checkout refuses
+the start. A pass here concludes the launching reservation directly, with no running event:
+TIP-RUN CREDITED <id> <box> <tip> <tested sha> <citation>, exit 0. Only the last eligible
+executed green and a merge's second parent are candidates. A red or cancellation forces
+execution until a pass runs. The registry rechecks loop citations and excludes a standing
+halt under lock. After a refused credit retry the ordinary start only on a confirmed still
+launching reservation bound to the same commit. An uncertain conclusion needs reconciliation, never a blind start.
+
 THE FREE-SPACE FLOOR (ludics#991): ``execution leg``'s (leg.py, THE FREE-SPACE FLOOR; one program,
 ``FLOOR_PY``, and one knob, FLEET_LEG_MIN_FREE_GIB, read where the verb runs and carried to the box as
 an argument; a value that is no whole number is a usage refusal before GitHub or the anchor is asked,
@@ -276,7 +287,7 @@ from ludics.fleetworker.execution import field, gh_timeout, listing, pending_win
 from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
-from ludics.fleetworker.registry import halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
+from ludics.fleetworker.registry import bound_commit, credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
@@ -291,7 +302,7 @@ from ludics.fleetworker.transport import (
 
 USAGE = (
     "execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop]"
-    " [--pin-backend <backend>]"
+    " [--pin-backend <backend>] [--credit]"
     " [--reserved <id>] -- <command> [args...],"
     " or tip-run --wait <id> [--within <s>] [--tip <branch>]"
 )
@@ -312,14 +323,17 @@ HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 # fleet-worker.sh to run there (empty: the box's skills checkout's), cpu|gpu, the settle bound, the
 # backend a GPU-loop purpose or --pin-backend names (empty: none, nothing checked), the free-space floor in GiB
 # (FLEET_LEG_MIN_FREE_GIB, 0 for none), the base branch (empty: origin/HEAD's) and the flag it came
-# from, the fetch bound in seconds (FLEET_FETCH_TIMEOUT), the slot reservation (empty: none), then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
+# from, the fetch bound in seconds (FLEET_FETCH_TIMEOUT), the slot reservation (empty: none),
+# credit branch, tested sha and request (empty when inapplicable), then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
 # (and `said=` for ended), or one TIP-RUN REFUSED line, exit 1, when nothing was started.
-FAR = PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}"; shift 12
+FAR = PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}" credit_branch="${13}" tested="${14}" tested_run="${15}"; shift 15
 refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 [ -n "$runs" ] || runs="$(expand_tilde "$STATE")/tip-runs"
 [ -n "$fw" ] || fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
 [ -x "$fw" ] || refuse "no executable fleet-worker.sh at $fw on $BOX"
 cd "$co" 2>/dev/null || refuse "no checkout $co on $BOX"
+# A local replacement must not change the checkout, the pin rule or the diff the hook sees.
+if [ -n "$credit_branch" ]; then export GIT_NO_REPLACE_OBJECTS=1; fi
 dirty=$(git status --porcelain </dev/null 2>/dev/null) || refuse "$co on $BOX is not a git checkout"
 [ -z "$dirty" ] || refuse "$co on $BOX has uncommitted changes ($(printf '%s\n' "$dirty" | grep -c '') path(s)): a run over them verifies nothing, and they are not this run's to discard"
 # An explicit site floor precedes the fetch; the project floor needs the tested commit.
@@ -374,6 +388,13 @@ head=$(git rev-parse HEAD 2>/dev/null)
 [ "$head" = "$sha" ] || refuse "HEAD of $co on $BOX is $head after checking out $sha"
 [ -z "$(git status --porcelain </dev/null 2>/dev/null)" ] || refuse "$co on $BOX is not clean after checking out $sha"
 unset FLEET_SLOT_HELD FLEET_MEASUREMENT_HELD
+if [ -n "$credit_branch" ] && [ -x .github/fleet-loop-credit ]; then
+  answer=$("$(dirname "$fw")/../../scripts/py" -m ludics.fleetworker.loopcredit \
+      "$sha" "$credit_branch" "$backend" "$tested" "$tested_run" "$@" </dev/null) || answer=""
+  head=$(git rev-parse HEAD </dev/null) && [ "$head" = "$sha" ] || refuse "HEAD changed during the credit query"
+  dirty=$(git status --porcelain </dev/null) && [ -z "$dirty" ] || refuse "unclean checkout after the credit query"
+  if [ -n "$answer" ]; then printf 'credit=%s\n' "$answer"; exit 0; fi
+fi
 if [ "$kind" = cpu ]; then set -- --cpu -- "$@"; else set -- -- "$@"; fi
 [ -z "$reserved" ] || set -- --reserved "$reserved" "$@"
 dir=$(fleet_worker "$fw" execution slot --bg "$runs" --wait 0 "$@" </dev/null) || refuse "execution slot --bg did not start the run (above)"
@@ -406,6 +427,7 @@ class TipRunArgs:
     base: str = ""
     full_loop: bool = False  # THE BACKEND PIN's coverage: the caller ran the loop's full command
     reserved: str = ""  # THE RESERVED RUN: the slot reservation the run takes its slot under
+    credit: bool = False
     pin_backend: str = ""  # THE PINNED CC LOOP: the backend the command must pin, on a purpose naming none
 
 
@@ -439,6 +461,7 @@ def parse_wait(args: list[str]) -> WaitArgs:
 
 def parse(args: list[str]) -> TipRunArgs:
     payload, checkout, runs, cpu, tip, id_prefix, base, full_loop, reserved, pin = "", "", "", False, "", "", "", False, "", ""
+    credit = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -482,6 +505,8 @@ def parse(args: list[str]) -> TipRunArgs:
             continue
         if arg == "--cpu":
             cpu = True
+        elif arg == "--credit":
+            credit = True
         elif arg == "--full-loop":
             full_loop = True
         elif arg == "--":
@@ -494,7 +519,9 @@ def parse(args: list[str]) -> TipRunArgs:
             named = base or tip
             if named and not (ref_name_ok(named) and revision.git_branch_ok(named)):
                 die(f"execution tip-run: {'--base' if base else '--tip'} names the base, so it must be a branch name of origin, not {named!r}")
-            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved, pin)
+            if credit and not (tip and id_prefix and pin and not full_loop):
+                die("execution tip-run: --credit requires --tip, --id-prefix and --pin-backend on a cc loop")
+            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved, credit, pin)
         elif not payload and not arg.startswith("-"):
             payload = arg
         else:
@@ -562,6 +589,69 @@ def loop_backend(fields: dict[str, Any]) -> str:
     purpose = fields.get("purpose")
     found = LOOP_PURPOSE.match(purpose) if isinstance(purpose, str) else None
     return found.group(1) if found else ""
+
+
+def running_at(record: dict[str, Any]) -> tuple[Any, Any]:
+    """When the record moved to ``running`` (its history's first such event) and that event's
+    evidence, or (None, None)."""
+    history: Any = record.get("history")
+    for event in cast(list[Any], history) if isinstance(history, list) else []:
+        data: Any = cast(dict[str, Any], event).get("data") if isinstance(event, dict) else None
+        if isinstance(data, dict) and cast(dict[str, Any], data).get("state") == "running":
+            return cast(dict[str, Any], event).get("at"), cast(dict[str, Any], data).get("evidence")
+    return None, None
+
+
+def numbered(prefix: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The loop's own runs, ``<wave>-<name>-<n>``, in their numbers' order."""
+    pattern = re.compile(re.escape(prefix) + r"-([0-9]+)", re.IGNORECASE)
+    numbered: list[tuple[int, dict[str, Any]]] = []
+    for r in records:
+        rid = r.get("request_id")
+        found = pattern.fullmatch(rid) if isinstance(rid, str) else None
+        if found:
+            numbered.append((int(found.group(1)), r))
+    return [r for _, r in sorted(numbered, key=lambda pair: pair[0])]
+
+
+def credit_evidence(command: list[str], box: str, sha: str, tip: str, backend: str) -> str:
+    return f"tip-run: credited {shlex.join(command)} on {box} at {sha} (tip of {tip})" + pin_checked(backend)
+
+
+def eligible(r: dict[str, Any], wave: str, repository: str, command: list[str], tip: str, backend: str) -> bool:
+    """A run the statement may credit (loopstatement.py, WHO WRITES): of this wave and repository,
+    carrying the coverage mark ``"integration": true``, its running evidence beginning with the words tip-run writes for the entry's command, at its
+    box and SHA, at the tip of the entry's branch (``ran_head``, a fixed position no argv word can
+    reach), and ending with the entry's backend pin checked."""
+    sha, box, repo = r.get("observed_sha"), field(r, "request", "execution_host"), field(r, "request", "repository")
+    if not (isinstance(sha, str) and SHA40.fullmatch(sha) and isinstance(box, str) and box
+            and field(r, "request", "wave") == wave
+            and isinstance(repo, str) and repo.lower() == repository.lower()):
+        return False  # another wave's or repository's run under a colliding id
+    if field(r, "request", "integration") is not True:
+        return False  # no coverage mark: a targeted run under the loop's ids (registry.py, THE LOOP'S COVERAGE)
+    if "credit" in r:
+        return (r.get("state") == "concluded" and r.get("verdict") == "pass"
+                and field(r["history"][-1], "data", "evidence") == credit_evidence(command, box, sha, tip, backend))
+    evidence = running_at(r)[1]
+    return (isinstance(evidence, str) and evidence.startswith(ran_head(command, box, sha, tip))
+            and evidence.endswith(pin_checked(backend)))
+
+
+def candidates(parsed: TipRunArgs, request: dict[str, Any], records: list[dict[str, Any]]) -> list[str]:
+    """Far-side credit arguments. A branch alone permits an owed run on the first merge."""
+    if parsed.credit:
+        for record in reversed(numbered(parsed.id_prefix, records)):
+            if record.get("state") != "concluded" or record.get("verdict") == "not-launched":
+                continue
+            if record.get("verdict") != "pass":
+                break  # explicit recovery must execute, even if the hook could cite an owed run
+            if ("credit" not in record and record.get("tip_run") and not isinstance(started_run(record), str)
+                    and eligible(record, request["wave"], request["repository"], parsed.command, parsed.tip, parsed.pin_backend)):
+                return [parsed.tip, record["observed_sha"], record["request_id"]]
+        else:
+            return [parsed.tip, "", ""]
+    return ["", "", ""]
 
 
 def next_id(records: list[dict[str, Any]], prefix: str) -> str:
@@ -641,7 +731,7 @@ def far_facts(text: str) -> dict[str, str]:
     facts: dict[str, str] = {}
     for line in text.split("\n"):
         key, sep, value = line.partition("=")
-        if sep and key in ("base", "dir", "slot", "said") and key not in facts:
+        if sep and key in ("base", "dir", "slot", "said", "credit") and key not in facts:
             facts[key] = value
     return facts
 
@@ -722,6 +812,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         die(f"execution tip-run: --full-loop says a GPU-loop run is the loop's full command, so it takes a purpose"
             f" beginning '{LOOP}, <backend>:' (THE BACKEND PIN), and this request's names no backend")
     named_backend = loop_backend(cast(dict[str, Any], request))
+    if parsed.credit and (named_backend or cast(dict[str, Any], request).get("integration") is not True):
+        die("execution tip-run: --credit requires a non-GPU integration request")
     if parsed.pin_backend and named_backend and parsed.pin_backend != named_backend:
         die(f"execution tip-run: --pin-backend {parsed.pin_backend} is not the backend this request's purpose names"
             f" ({named_backend}); THE PINNED CC LOOP's flag names the purpose's own backend or stands alone")
@@ -811,8 +903,33 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     checked = backend or parsed.pin_backend  # THE PINNED CC LOOP: checked, never marked
     base, base_how = (parsed.base, "--base") if parsed.base else (parsed.tip, "--tip") if parsed.tip else ("", "")
     far = [parsed.checkout, sha, parsed.runs, fw, kind, str(SETTLE), checked, min_free, base, base_how, fetch_timeout,
-           parsed.reserved, *parsed.command]
-    done = run_on(cfg, box, prelude(cfg, box) + disk_claims(records, box, request_id) + FAR, far, capture=True)
+           parsed.reserved]
+    offer = candidates(parsed, fields, records)
+    script = prelude(cfg, box) + disk_claims(records, box, request_id) + FAR
+    done = run_on(cfg, box, script, [*far, *offer, *parsed.command], capture=True)
+    answer = far_facts(done.out).get("credit")
+    if offer[0] and done.rc == 0 and answer:
+        tested, _, citation = answer.partition(" ")
+        if not credit_ok(tested, citation) or (":" not in citation and [tested, citation] != offer[1:]):
+            cli.say(f"TIP-RUN UNKNOWN {request_id}: unreadable credit from {box}; reconcile it")
+            return 4
+        credit = {"sha": tested, "record": citation}
+        conclusion = {"request_id": request_id, "verdict": "pass", "credit": credit,
+                      "observed_sha": sha, "remote_checkout": parsed.checkout, "handle": "credit:" + citation,
+                      "log": f"credited {citation} at {tested}",
+                      "evidence": credit_evidence(parsed.command, box, sha, parsed.tip, parsed.pin_backend)}
+        refused = []
+        rc = fleet_worker(cfg, ["execution", "conclude"], conclusion, refusal=refused)
+        current = read_record(cfg, request_id) if rc else None
+        if not rc or (isinstance(current, dict) and current.get("credit") == credit and current.get("observed_sha") == sha):
+            cli.say(f"TIP-RUN CREDITED {request_id} {box} {sha} {tested} {citation}")
+            return 0
+        if not (rc == 1 and refused and isinstance(current, dict) and current.get("state") == "launching"
+                and bound_commit(current) == sha):
+            cli.say(f"TIP-RUN UNKNOWN {request_id}: could not confirm the credit; reconcile it")
+            return 4
+        err(f"TIP-RUN NOTE {request_id}: credit refused, starting the suite")
+        done = run_on(cfg, box, script, [*far, "", "", "", *parsed.command], capture=True)
     text = done.out.rstrip("\n")
     if done.unreachable:
         uncertain = {"request_id": request_id, "state": "uncertain",

@@ -348,7 +348,7 @@ class ReservedRun(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn(f"TIP-RUN STARTED {self.RID} {self.BOX}", out)
         self.assertEqual([c[:2] for c in calls], [["execution", "run"], ["execution", "record"]])
-        self.assertEqual(far[11:], ["w-cc-slot-macbook-pro-1", "true"], "the far side's slot takes the reserved slot")
+        self.assertEqual(far[11:], ["w-cc-slot-macbook-pro-1", "", "", "", "true"], "the far side's slot takes the reserved slot")
         self.assertEqual(bodies[0].get("reserved_by"), "w-cc-slot-macbook-pro-1", "the registry counts it in its slot")
 
     def test_without_the_reservation_the_same_box_is_yielded_as_ever(self) -> None:
@@ -625,20 +625,28 @@ class Starting(unittest.TestCase):
 
     def start(self, req: dict[str, Any], far: str, env: dict[str, str] | None = None,
               flags: list[str] | None = None,
-              command: list[str] | None = None) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
+              command: list[str] | None = None, credit_rc: int = 0) -> tuple[int, list[tuple[list[str], dict[str, Any] | None]], list[str]]:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", env or {}, host="h")
         calls: list[tuple[list[str], dict[str, Any] | None]] = []
         far_args: list[str] = []
 
         def listing(_cfg: object) -> Done:
-            return Done(0, json.dumps([outstanding(req["request_id"])]) if calls else "[]")
+            dispatched = calls[0][1] if calls else None
+            return Done(0, json.dumps([outstanding(dispatched["request_id"], requested_revision=SHA)]) if dispatched else "[]")
 
         def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
                    refusal: list[str] | None = None) -> int:
             calls.append((args, body))
+            if body and "credit" in body and credit_rc:
+                if credit_rc == 1 and refusal is not None:
+                    refusal.append("halt")
+                return credit_rc
             return 0
 
         def on_box(_cfg: object, _box: str, _script: str, args: list[str], capture: bool = False) -> Done:
+            if far_args and credit_rc:
+                self.assertEqual(args[12:15], ["", "", ""])
+                return Done(0, "dir=/runs/one\nslot=held\n")
             far_args.extend(args)
             return Done(1 if far.startswith("TIP-RUN REFUSED") else 0, far)
 
@@ -659,6 +667,50 @@ class Starting(unittest.TestCase):
         return rc, calls, far_args
 
 
+class Credits(Starting):
+    flags = ["--tip", "main", "--id-prefix", "w-cc", "--pin-backend", "cc", "--credit"]
+
+    def test_first_tip_accepts_one_owed_run_without_starting(self) -> None:
+        req = request(wave="w", purpose="cc loop", integration=True)
+        del req["request_id"], req["requested_revision"]
+        tested = "b" * 40
+        rc, calls, far = self.start(req, f"credit={tested} worker:/runs/one\n", flags=self.flags, command=["cc"])
+        self.assertEqual(rc, 0, self.start_stderr)
+        self.assertEqual(far[12:], ["main", "", "", "cc"])
+        self.assertEqual([c[0][-1] for c in calls], ["run", "conclude"])
+        self.assertEqual((calls[1][1] or {})["credit"], {"sha": tested, "record": "worker:/runs/one"})
+
+    def test_only_a_definite_refusal_retries_the_start(self) -> None:
+        req = request(wave="w", purpose="cc loop", integration=True)
+        del req["request_id"], req["requested_revision"]
+        answer = f"credit={'b' * 40} worker:/runs/one\n"
+        for status, want, last in ((1, 0, "record"), (4, 4, "conclude")):
+            rc, calls, _ = self.start(req, answer, flags=self.flags, command=["cc"], credit_rc=status)
+            self.assertEqual((rc, calls[-1][0][-1]), (want, last))
+
+    def test_refusal_after_rebind_does_not_start_the_superseded_suite(self) -> None:
+        req = request(wave="w", purpose="cc loop", integration=True)
+        del req["request_id"], req["requested_revision"]
+        rebound = outstanding("w-cc-1", requested_revision=SHA) | {"rebound_revision": "c" * 40}
+        with mock.patch.object(tiprun, "read_record", return_value=rebound):
+            rc, calls, _ = self.start(req, f"credit={'b' * 40} worker:/runs/one\n", flags=self.flags, command=["cc"], credit_rc=1)
+        self.assertEqual((rc, len(calls)), (4, 2))
+
+    def test_ineligible_and_credited_passes_are_not_offered_and_red_forces_a_run(self) -> None:
+        parsed = parse(["p", *self.flags, "--checkout", "/co", "--", "cc"])
+        req = request(wave="w", purpose="cc loop", integration=True)
+        evidence = tiprun.ran_head(["cc"], "rog-nv-linux", SHA, "main") + tiprun.pin_checked("cc")
+        good: dict[str, Any] = dict(request=req, request_id="w-cc-1", state="concluded", verdict="pass", observed_sha=SHA,
+                                    tip_run=True, handle="bg-run:rog-nv-linux:/run",
+                                    history=[{"data": {"state": "running", "evidence": evidence}}])
+        for ignored in (dict(credit={"sha": "b" * 40, "record": "w-cc-1"}), dict(request={**req, "wave": "x"}),
+                        dict(request={**req, "repository": "o/other"}), dict(history=[]), dict(request={**req, "integration": False})):
+            newer = {**good, **ignored, "request_id": "w-cc-2"}
+            self.assertEqual(tiprun.candidates(parsed, req, [newer, good]), ["main", SHA, "w-cc-1"])
+        for verdict in ("fail", "timeout", "cancelled"):
+            red = {**good, "request_id": "w-cc-2", "verdict": verdict}
+            self.assertEqual(tiprun.candidates(parsed, req, [good, red]), ["", "", ""])
+
 class Mark(Starting):
     """THE BACKEND PIN's mark: a started GPU-loop run's running record carries ``pinned_backend``,
     the backend the far side checked; no other record does, and nothing not started is marked."""
@@ -677,7 +729,7 @@ class Mark(Starting):
                 rc, calls, far = self.start(request(purpose="GPU integration loop, hip: tip"), "dir=/s/run-1\nslot=held\n", flags=flags)
                 self.assertEqual(rc, 0)
                 self.assertEqual(far[6], "hip", "a targeted run's pin is checked all the same")
-                self.assertEqual(far[12:], ["env", "OCANNL_BACKEND=hip", "true"], "the flag is not the command's")
+                self.assertEqual(far[15:], ["env", "OCANNL_BACKEND=hip", "true"], "the flag is not the command's")
                 marks = {k: (calls[1][1] or {}).get(k) for k in ("pinned_backend", "full_loop")}
                 self.assertEqual(marks, {"pinned_backend": "hip", "full_loop": full})
 
@@ -773,7 +825,7 @@ class Floor(Starting):
             with self.subTest(env=env):
                 rc, _, far = self.start(request(), "dir=/s/run-1\nslot=held\n", env)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[7:], [floor, "", "", "300", "", "env", "OCANNL_BACKEND=hip", "true"],
+                self.assertEqual(far[7:], [floor, "", "", "300", "", "", "", "", "env", "OCANNL_BACKEND=hip", "true"],
                                  "the floor, the base, the fetch bound, then the command")
 
     def test_the_far_side_carries_the_one_floor_program(self) -> None:
@@ -811,7 +863,7 @@ class FetchBound(Starting):
             with self.subTest(env=env):
                 rc, _, far = self.start(request(), "dir=/s/run-1\nslot=held\n", env)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[10:], [bound, "", "env", "OCANNL_BACKEND=hip", "true"], "the fetch bound, no reservation, then the command")
+                self.assertEqual(far[10:], [bound, "", "", "", "", "env", "OCANNL_BACKEND=hip", "true"], "the fetch bound, no reservation, then the command")
 
     def test_a_bound_that_is_no_whole_number_of_seconds_is_a_usage_error_before_anything_is_asked(self) -> None:
         tip = {k: v for k, v in request().items() if k != "requested_revision"}
@@ -901,8 +953,58 @@ class FarBase(unittest.TestCase):
     def far(self, base: str = "", how: str = "", bound: str = "300", stub: str = "") -> subprocess.CompletedProcess[str]:
         script = (f"STATE={shlex.quote(str(self.tmp / 'state'))}\nBOX=box\n" + farside.HELPERS + stub
                   + 'fleet_worker() { "$@"; }\n' + tiprun.FAR)
-        args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "true"]
+        args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "", "", "", "", "true"]
         return subprocess.run([self.bash, "-c", script, "x", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def test_nested_project_cannot_supply_the_root_hook(self) -> None:
+        from ludics.fleetworker import loopcredit
+
+        nested = self.co / "inner"
+        hook = nested / loopcredit.HOOK
+        hook.parent.mkdir(parents=True)
+        hook.write_text(f"#!/bin/sh\necho 'loop {self.sha} w-1'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        with contextlib.chdir(nested):
+            self.git("add", loopcredit.HOOK)
+            self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "nested hook")
+            self.assertIsNone(loopcredit.ask(self.git("rev-parse", "HEAD"), "main", "cc", self.sha, "w-1", ["cc"]))
+
+    def test_credit_hook_accepts_only_a_bound_execution_with_exact_stdout(self) -> None:
+        from ludics.fleetworker import loopcredit
+
+        with contextlib.chdir(self.co):
+            hook = Path(loopcredit.HOOK)
+            hook.parent.mkdir()
+            hook.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+            hook.chmod(0o755)
+            self.git("add", str(hook))
+            self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "hook")
+            head = self.git("rev-parse", "HEAD")
+            self.git("switch", "-qc", "side", self.sha)
+            self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "--allow-empty", "-qm", "side")
+            side = self.git("rev-parse", "HEAD")
+            self.git("switch", "-q", "main")
+            self.git("-c", "user.name=t", "-c", "user.email=t@example.org", "merge", "-q", "--no-ff", "-m", "merge", "side")
+            tip = self.git("rev-parse", "HEAD")
+
+            def query(script: str) -> str | None:
+                return loopcredit.ask(tip, "main", "cc", self.sha, "w-1", ["sh", "-c", script])
+
+            line = f"loop {self.sha} w-1"
+            self.assertEqual(query(f"echo '{line}'"), f"{self.sha} w-1")
+            self.assertEqual(query(f"echo 'owed {side} worker:/runs/1'"), f"{side} worker:/runs/1")
+            for script in ("true", f"echo '{line}'; exit 1", f"echo '{line}'; echo", f"printf '{line}'",
+                           f"printf '{line}\\000\\n'", f"echo 'loop {self.sha} w-2'", f"echo 'owed {head} worker:/runs/1'",
+                           f"echo 'owed {side} waiver'", f"echo 'owed {side} a:/run/1 b:/run/2'"):
+                self.assertIsNone(query(script), script)
+            with mock.patch.object(loopcredit, "BOUND", 0.1):
+                self.assertIsNone(query(f"echo '{line}'; sleep 5"))
+            self.git("replace", self.sha, tip)
+            with mock.patch.dict(os.environ):
+                os.environ.pop("GIT_NO_REPLACE_OBJECTS", None)
+                self.assertIsNone(query(f"git diff --quiet {self.sha} {tip} && echo '{line}'"))
+            hook.write_text(f"#!/bin/sh\necho '{line}'\n", encoding="utf-8")
+            self.assertIsNone(query("true"), "a substitute hook cannot attest the tip")
 
     def test_a_stale_base_is_fetched_before_the_run_starts(self) -> None:
         self.assertNotEqual(self.stale, self.tip)

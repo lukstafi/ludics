@@ -143,7 +143,7 @@ test_a_tip_no_source_covers_is_no_verdict_never_the_old_green() {
   assert_eq "$BASE_RC" 4 "a tip no named source judges has no verdict"
   assert_contains "$BASE_OUTPUT" "$REPO $BRANCH: NO VERDICT (tip ${SHA_C:0:8}) — ci no longer run(s) on push, and no named source has judged the tip" \
     "the headline says why, and that an older verdict is not the tip's"
-  assert_contains "$BASE_OUTPUT" "no named source judges the tip: no integration record ran the tip ${SHA_C:0:8}, and the tip ${SHA_C:0:8} is not a merge commit (1 parent(s))" \
+  assert_contains "$BASE_OUTPUT" "no named source judges the tip: no integration record judged the tip ${SHA_C:0:8}, and the tip ${SHA_C:0:8} is not a merge commit (1 parent(s))" \
     "the workflow's line says which sources were tried and why each failed"
   assert_not_contains "$BASE_OUTPUT" ": green" "no green of any age is handed out"
   assert_eq "$(rounds_polled)" 1 "no source is coming, so the wait does not sit out its ceiling"
@@ -316,7 +316,7 @@ test_an_integration_record_at_the_tip_is_the_first_source() {
     "$SHA_C	fail	w-integration-2	2026-09-26T10:00:00+00:00")
   run_base "--integration-records=$file"
   assert_eq "$BASE_RC" 1 "the NEWEST record at the tip is its verdict, and it failed"
-  assert_contains "$BASE_OUTPUT" "integration record w-integration-2 ran the tip ${SHA_C:0:8} and concluded fail" \
+  assert_contains "$BASE_OUTPUT" "integration record w-integration-2 judged the tip ${SHA_C:0:8} and concluded fail" \
     "naming which record"
 }
 
@@ -550,7 +550,7 @@ test_interim_without_a_green_source_stays_pending() {
   run_base --interim
   assert_eq "$BASE_RC" 4 "a tip that is no merge has no interim"
   assert_contains "$BASE_OUTPUT" "NO VERDICT YET (tip ${SHA_C:0:8}) — pending" "it stays pending"
-  assert_contains "$BASE_OUTPUT" "(no interim verdict for ci: no integration record ran the tip ${SHA_C:0:8}, and the tip ${SHA_C:0:8} is not a merge commit (1 parent(s)), so no PR head" \
+  assert_contains "$BASE_OUTPUT" "(no interim verdict for ci: no integration record judged the tip ${SHA_C:0:8}, and the tip ${SHA_C:0:8} is not a merge commit (1 parent(s)), so no PR head" \
     "and says why there is no interim"
   burst_fixture "$BURST_RUNS"
   head_signal '"failure"'
@@ -1045,7 +1045,7 @@ test_interim_takes_a_record_at_the_tip() {
   run_base --interim --integration-records "$file"
   assert_eq "$BASE_RC" 1 "a failed record at the tip is its red"
   assert_contains "$BASE_OUTPUT" "$REPO $BRANCH is RED" "headlined as red"
-  assert_contains "$BASE_OUTPUT" "RED      ci — its push run is still in flight, but source (b): integration record w-integration-9 ran the tip ${SHA_C:0:8} and concluded fail" \
+  assert_contains "$BASE_OUTPUT" "RED      ci — its push run is still in flight, but source (b): integration record w-integration-9 judged the tip ${SHA_C:0:8} and concluded fail" \
     "naming the record"
   burst_fixture "$BURST_RUNS"
   file=$(records "$SHA_C	fail	w-integration-9	2026-09-26T09:00:00+00:00")
@@ -1064,7 +1064,7 @@ test_interim_takes_a_record_at_the_tip() {
   file=$(records "$SHA_C	fail	w-integration-9	2026-09-26T09:00:00+00:00")
   run_base --interim --wait=4 --integration-records "$file"
   assert_eq "$BASE_RC" 1 "a failed record at the tip is its red beside an older red too"
-  assert_contains "$BASE_OUTPUT" "integration record w-integration-9 ran the tip ${SHA_C:0:8} and concluded fail" "naming it"
+  assert_contains "$BASE_OUTPUT" "integration record w-integration-9 judged the tip ${SHA_C:0:8} and concluded fail" "naming it"
   assert_eq "$(rounds_polled)" 1 "and it ends the wait on the round that read it"
   # Without --interim the record is not read for a push workflow at all, as before.
   burst_fixture "$BURST_RUNS"
@@ -1100,7 +1100,7 @@ test_a_records_file_is_read_whole() {
     "$SHA_C" fail w-integration-2 2026-09-26T10:00:00Z >"$file"
   run_base --integration-records "$file"
   assert_eq "$BASE_RC" 1 "the unterminated last row is read, and it is the newest ($BASE_OUTPUT)"
-  assert_contains "$BASE_OUTPUT" "integration record w-integration-2 ran the tip ${SHA_C:0:8} and concluded fail (2026-09-26T10:00:00Z)" \
+  assert_contains "$BASE_OUTPUT" "integration record w-integration-2 judged the tip ${SHA_C:0:8} and concluded fail (2026-09-26T10:00:00Z)" \
     "naming it"
 }
 

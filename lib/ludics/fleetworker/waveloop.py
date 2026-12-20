@@ -43,6 +43,11 @@ gives the full command. The caller supplies the narrowed command;
 its coverage and repeat semantics are the coordinator's judgment, not inspected here. Wait with
 ``execution tip-run --wait <id>``. No automatic retry or resume-launches: triage must finish first.
 
+THE CREDIT (ludics#1663): a pinned integration start may instead answer TIP-RUN CREDITED
+<id> <box> <tip> <executed sha> <citation> (tiprun.py). A credit is a successful placement
+and a judgment without a start. Recovery and publication require the same command, branch
+and pin on its conclusion. It is never offered as an executed pass.
+
 THE LAST JUDGED commit is the ``observed_sha`` of the newest record whose verdict is ``pass``,
 ``fail`` or ``timeout``, a fail-closed allowlist: a ``not-launched`` record (a yield, which carries
 the tip's SHA all the same) and a ``cancelled`` one judged nothing, so their commit is run again.
@@ -148,16 +153,16 @@ import shlex
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, TextIO, cast
+from typing import Any, TextIO
 
 from ludics import cli
-from ludics.fleetworker import gate, loopstatement, revision
+from ludics.fleetworker import gate, loopstatement, revision, tiprun
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
 from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.slot import Reservation, lane_slot, slot_order
-from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, pin_checked, ran_head, started_run
+from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, running_at, started_run
 from ludics.fleetworker.transport import Done, run
 from ludics.fleetworker.wave import USAGE, Loop, Wave, acquire_startup_lock, load_wave, loop_lock, loop_log, shim
 from ludics.fleetworker.wavebrief import write_atomically
@@ -165,6 +170,7 @@ from ludics.fleetworker.wavebrief import write_atomically
 JUDGED = ("pass", "fail", "timeout")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 STARTED = re.compile(r"TIP-RUN STARTED (\S+) (\S+) ([0-9a-f]{40}) (\S.*)")
+CREDITED = re.compile(r"TIP-RUN CREDITED (\S+) (\S+) ([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)")
 CONCLUDED = re.compile(r"TIP-RUN CONCLUDED (\S+) (\S+) (\S+) (\S+) (\S.*)")  # a run directory may hold spaces
 
 sleep: Callable[[float], None] = time.sleep  # the tests' seam
@@ -265,15 +271,7 @@ class Driver:
         return self.numbered(records)
 
     def numbered(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The loop's own runs, ``<wave>-<name>-<n>``, in their numbers' order."""
-        pattern = re.compile(re.escape(self.prefix) + r"-([0-9]+)", re.IGNORECASE)
-        numbered: list[tuple[int, dict[str, Any]]] = []
-        for r in records:
-            rid = r.get("request_id")
-            found = pattern.fullmatch(rid) if isinstance(rid, str) else None
-            if found:
-                numbered.append((int(found.group(1)), r))
-        return [r for _, r in sorted(numbered, key=lambda pair: pair[0])]
+        return tiprun.numbered(self.prefix, records)
 
     # --- THE STATEMENT (loopstatement.py) ----------------------------------------------------------
 
@@ -292,24 +290,12 @@ class Driver:
                 started = Event(sha, at, rid, box)
             concluded_at = loopstatement.utc_of(r.get("updated_at"))
             if r.get("state") == "concluded" and r.get("verdict") in JUDGED and concluded_at is not None:
-                judged = Event(sha, concluded_at, rid, box, str(r.get("verdict")))
+                credit = (r["credit"]["sha"], r["credit"]["record"]) if "credit" in r else None
+                judged = Event(sha, concluded_at, rid, box, str(r.get("verdict")), credit)
         return judged, started
 
     def eligible(self, r: dict[str, Any]) -> bool:
-        """A run the statement may credit (loopstatement.py, WHO WRITES): of this wave and repository,
-        carrying the coverage mark ``"integration": true``, its running evidence beginning with the words tip-run writes for the entry's command, at its
-        box and SHA, at the tip of the entry's branch (``ran_head``, a fixed position no argv word can
-        reach), and ending with the entry's backend pin checked."""
-        sha, box, repo = r.get("observed_sha"), field(r, "request", "execution_host"), field(r, "request", "repository")
-        if not (isinstance(sha, str) and SHA40.fullmatch(sha) and isinstance(box, str) and box
-                and field(r, "request", "wave") == self.wave.wave
-                and isinstance(repo, str) and repo.lower() == self.wave.repository.lower()):
-            return False  # another wave's or repository's run under a colliding id
-        if field(r, "request", "integration") is not True:
-            return False  # no coverage mark: a targeted run under the loop's ids (registry.py, THE LOOP'S COVERAGE)
-        evidence = running_at(r)[1]
-        return (isinstance(evidence, str) and evidence.startswith(ran_head(self.loop.command, box, sha, self.loop.tip))
-                and evidence.endswith(pin_checked(self.loop.backend)))
+        return tiprun.eligible(r, self.wave.wave, self.wave.repository, self.loop.command, self.loop.tip, self.loop.backend)
 
     def write(self, state: str, why: str = "") -> None:
         """Publish the statement; a failure is a NOTE and owes the write again, one poll later (never
@@ -597,11 +583,18 @@ class Driver:
                 "--checkout", checkout, *(["--cpu"] if self.loop.cpu else []),
                 *(["--reserved", reserved] if reserved else []),
                 *(["--full-loop"] if self.loop.purpose.startswith(GPU_LOOP) else []),
-                *(["--pin-backend", self.loop.backend] if self.loop.backend else []), "--", *self.loop.command]
+                *(["--pin-backend", self.loop.backend, "--credit"] if self.loop.backend and not self.loop.purpose.startswith(GPU_LOOP)
+                  else ["--pin-backend", self.loop.backend] if self.loop.backend else []), "--", *self.loop.command]
         done = self.fleet(*args)
         lines = done.out.split("\n")
         if done.rc == 0:
             for line in lines:
+                credited = CREDITED.fullmatch(line)
+                if credited:
+                    rid, host, self.last, source, citation = credited.groups()
+                    self.say(f"CREDITED {rid} on {host} at {self.last} from {citation} at {source}")
+                    self.write("live")
+                    return ""  # successful placement, no run to wait on
                 found = STARTED.fullmatch(line)
                 if found:
                     self.say(f"STARTED {found.group(1)} on {found.group(2)} at {found.group(3)}")
@@ -693,19 +686,10 @@ class Driver:
                 pending = self.start(tip)
                 if pending is None:
                     sleep(self.loop.poll)
+                elif pending == "":
+                    pending = None  # a credit: read the tip again, as after a run
         except End as end:
             return end.rc
-
-
-def running_at(record: dict[str, Any]) -> tuple[Any, Any]:
-    """When the record moved to ``running`` (its history's first such event) and that event's
-    evidence, or (None, None)."""
-    history: Any = record.get("history")
-    for event in cast(list[Any], history) if isinstance(history, list) else []:
-        data: Any = cast(dict[str, Any], event).get("data") if isinstance(event, dict) else None
-        if isinstance(data, dict) and cast(dict[str, Any], data).get("state") == "running":
-            return cast(dict[str, Any], event).get("at"), cast(dict[str, Any], data).get("evidence")
-    return None, None
 
 
 def payload_of(wave: Wave, loop: Loop) -> dict[str, Any]:

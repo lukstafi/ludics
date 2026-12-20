@@ -523,15 +523,15 @@ driver hands you as an attention line.
 
     ```
     fleet-worker.sh wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call '<the decision, one line>' \
-      --body-file <the comment> --by '<your model>' [--task <task>]
+      --body-file <the comment> --by '<your model>' [--task <task> | --issue-wide]
     ```
 
-    It posts the comment (with the wave's footer, or for tier 3 under the maintainer's heading),
-    adds the `design-joint` label, and records the decision under the wave directory. At
-    close-out, `fleet-worker.sh wave decisions <wave.json>` prints the records as rows for the
-    project's decisions ledger: add them to that file in one commit. A wave's own decision starts
-    `unreviewed` there, and the maintainer's `ok`. When the maintainer answers a call the wave
-    recorded, record the answer with `--tier 3` and the same `--call`: its row replaces the wave's.
+    It posts the comment, labels the issue `design-joint` and records the decision. For a
+    maintainer answer, use `--tier 3` with the same `--call` and select `--task <task>` or
+    `--issue-wide`. Omission reuses the sole target (issue-wide for a new call). Tier 3 prints
+    the target under the maintainer heading. Its `ok` row replaces only that target's
+    `unreviewed` row. At close-out, reconcile any ambiguous historical answers and add the rows
+    from `fleet-worker.sh wave decisions <wave.json>` to the project's ledger in one commit.
     Record removal or scope narrowing here too (`--tier mid-wave --task <task>`, body headed
     `## Scope decision (<wave>, <task>)`). Checkpoints quote that decision as binding. A message alone
     does not reach them.

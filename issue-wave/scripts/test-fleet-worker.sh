@@ -452,6 +452,15 @@ unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
 unset GH_TOKEN GITHUB_TOKEN
 SUITE_PATH="$PATH"   # as the suite found it, for the section watchdog's copy of the suite
 export PATH="$TMP/bin:$PATH"
+# The local tmux reference starts from the account shell's non-interactive startup file.
+# Give either fleet shell the fixture tools, including in the install test's second HOME.
+tmux_startup() {
+  mkdir -p "$1/.config/fleet"
+  printf 'export PATH=%q\n' "$PATH" > "$1/.config/fleet/env.sh"
+  printf '%s\n' '. "$HOME/.config/fleet/env.sh"' > "$1/.bashrc"
+  cp "$1/.bashrc" "$1/.zshenv"
+}
+tmux_startup "$HOME"
 # `execution slot` runs its command under `execution hold`, which wraps it in systemd-inhibit when
 # one resolves (ludics-lite#317). The CI runner is Ubuntu, whose real systemd-inhibit would make
 # every slot case below a probe of that runner's polkit, so the suite pins it to a name that
@@ -945,6 +954,9 @@ exec "$REAL_MKDIR" "\$@"
 EOF
 chmod +x "$TMP/bin-skew/ps" "$TMP/bin-racy/mkdir"
 REAL_TMUX=$(command -v tmux)
+# A server started directly for a credential fixture must match our scratch HOME even
+# when the runner itself has an opam switch or GPU paths.
+fresh=(env -u ROCM_PATH -u HIP_PATH -u OPAM_SWITCH_PREFIX)
 cat > "$TMP/bin/tmux" <<EOF
 #!/usr/bin/env bash
 # A worker's session only (iw-*): the GitHub probe's own session (ludics-lite#374) goes through.
@@ -959,7 +971,8 @@ if [ -n "\${SHIM_TMUX_FAIL_NEW:-}" ]; then case " \$* " in *" new-session "*" -s
 if [ -n "\${SHIM_TMUX_EXITING:-}" ] && [ "\$(cat "\$SHIM_TMUX_EXITING")" -gt 0 ]; then
   case " \$* " in *" new-session "*" -s "\${SHIM_TMUX_EXITING_S:-*}" "*)
     echo \$((\$(cat "\$SHIM_TMUX_EXITING") - 1)) > "\$SHIM_TMUX_EXITING"
-    cmd=\${@: -1}; [ -z "\${SHIM_TMUX_EXITING_CMD:-}" ] || printf '%s\n' "\$cmd" >> "\$SHIM_TMUX_EXITING_CMD"
+    for a in "\$@"; do [ "\$a" = ';' ] && break; cmd=\$a; done
+    [ -z "\${SHIM_TMUX_EXITING_CMD:-}" ] || printf '%s\n' "\$cmd" >> "\$SHIM_TMUX_EXITING_CMD"
     case "\${SHIM_TMUX_EXITING_HOW:-}" in created|ran) "$REAL_TMUX" "\$@" || exit 1 ;; esac
     if [ "\${SHIM_TMUX_EXITING_HOW:-}" = ran ]; then
       pre=(); for a in "\$@"; do [ "\$a" = new-session ] && break; pre+=("\$a"); done
@@ -982,7 +995,7 @@ fi
 # server on the test socket answers.
 if [ -n "\${SHIM_TMUX_GENV:-}" ] && { [ -z "\${SHIM_TMUX_GENV_WHEN:-}" ] || [ -e "\$SHIM_TMUX_GENV_WHEN" ]; }; then
   case " \$* " in
-    *" list-sessions "*|*" show-environment "*|*" show-options "*)
+    *" list-sessions "*|*" show-environment "*|*" show-options -gv update-environment "*)
       [ "\$SHIM_TMUX_GENV" != none ] || { echo "no server running on /tmp/shim/\${FLEET_TMUX_SOCKET:-default}" >&2; exit 1; }
       case " \$* " in
         *" list-sessions "*) for s in \${SHIM_TMUX_SESSIONS:-}; do echo "\$s"; done ;;
@@ -1170,6 +1183,7 @@ readme_block() { # <text>: the first fenced code block of README.md containing t
 }
 real_home="$TMP/real-home"; real_origin="$TMP/real-origin.git"
 mkdir -p "$real_home"
+tmux_startup "$real_home"
 # Every fixture repository names its branch (#1073): a plain `git init` takes the box's
 # init.defaultBranch, so a bare remote's HEAD, and with it a clone's origin/HEAD, would differ by box.
 git init -q --bare -b main "$real_origin"
@@ -2254,9 +2268,6 @@ ln -sfn "$repo/ship-pr" "$HOME/.claude/skills/ship-pr"
 section "preflight (tmux server environment)" && {
 # A stale tmux server environment (ludics-lite#327): a new session takes the server's
 # environment, so a server started before an env.sh/gpu.sh edit hands CLI workers the old values.
-# The shim plays the server; `fresh` pins the three GPU/OCaml variables of the far-side shell, the
-# reference a server started now would inherit.
-fresh=(env -u ROCM_PATH -u HIP_PATH -u OPAM_SWITCH_PREFIX)
 # real_server <socket> <session> [VAR=value ...]: a real tmux server on <socket> running <session>,
 # started from a fresh shell with the variables given. A fixture that fails says so: a missing
 # server otherwise reads as one whose credential works, and the case after it as a pass or a fail
@@ -2300,19 +2311,49 @@ expect "...and warns of them too when the advice is to wait for live workers fir
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_SESSIONS="iw-w7 notes" "$FW" preflight testbox --no-probe
 expect "a variable tmux refreshes from the client (update-environment) is not compared" 0 "PREFLIGHT OK" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_UPDATE_ENV="ROCM_PATH" "$FW" preflight testbox --no-probe
-expect "...while the variables it does not refresh still are" 1 "PATH is /old/bin:.* in the server" -- \
+expect "...while the variables it does not refresh still are" 1 "PATH entry 1 is /old/bin in the server" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-path" SHIM_TMUX_UPDATE_ENV="ROCM_PATH" "$FW" preflight testbox --no-probe
+printf 'export HIP_PATH=/usr\n' >> "$HOME/.config/fleet/env.sh"
 expect "a variable the fresh shell gained since the server started refuses too" 1 "HIP_PATH is unset in the server but /usr in a fresh shell" -- \
-  "${fresh[@]}" HIP_PATH=/usr SHIM_TMUX_GENV="$TMP/genv-match" "$FW" preflight testbox --no-probe
-expect "a PATH that moved since the server started refuses" 1 "PATH is /old/bin:.* in the server but .* in a fresh shell" -- \
+  "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-match" "$FW" preflight testbox --no-probe
+tmux_startup "$HOME"
+expect "a PATH that moved since the server started refuses" 1 "PATH entry 1 is /old/bin in the server but .* in a fresh shell" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-path" "$FW" preflight testbox --no-probe
+printf 'export OPAM_SWITCH_PREFIX=/o\n' >> "$HOME/.config/fleet/env.sh"
 expect "every stale variable is named in one refusal" 1 "(ROCM_PATH is /usr in the server but unset in a fresh shell, OPAM_SWITCH_PREFIX is unset in the server but /o in a fresh shell)" -- \
-  "${fresh[@]}" OPAM_SWITCH_PREFIX=/o SHIM_TMUX_GENV="$TMP/genv-rocm" "$FW" preflight testbox --no-probe
+  "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" "$FW" preflight testbox --no-probe
+tmux_startup "$HOME"
 expect "native workers never run under tmux, so a stale server does not refuse them" 0 "PREFLIGHT OK" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" "$FW" preflight testbox --native-claude
 # The same fact against a real tmux server, on a socket of its own: the shim above must not be the
 # only thing that knows the output shape of show-environment.
 envsock="fwtest-env-$$"
+# A working CLI in the caller cannot vouch for the one on the fresh PATH.
+mkdir -p "$TMP/old-cli"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "old CLI from startup" >&2' 'exit 1' > "$TMP/old-cli/claude"
+chmod +x "$TMP/old-cli/claude"
+printf 'export PATH=%q\n' "$TMP/old-cli:$PATH" > "$HOME/.config/fleet/env.sh"
+expect "the Claude live probe runs the CLI from startup" 1 "claude cannot run headless: old CLI from startup" -- \
+  "$FW" preflight testbox --no-cross
+# Keep the driver's server alive between turns. A third ordering in the driver itself
+# proves a new server starts with the checked PATH, even when the probe's server exited.
+need_lease
+printf 'export PATH=%q\n' "/a:/b:/c:$PATH" > "$HOME/.config/fleet/env.sh"
+expect "a driver with its own PATH launches on a fresh socket" 0 "LAUNCHED testbox/path-order" -- \
+  env FLEET_TMUX_SOCKET="$envsock" PATH="/c:/a:/b:$PATH" "$FW" launch testbox path-order --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+[ "$("$REAL_TMUX" -L "$envsock" show-environment -g PATH)" = "PATH=/a:/b:/c:$PATH" ] &&
+  ok "the driver started the server with the fresh PATH" || ko "the server missed the fresh PATH"
+"$REAL_TMUX" -L "$envsock" new-session -d -s holder1670 'sleep 60' || ko "cannot keep the driver's server alive"
+FLEET_TMUX_SOCKET="$envsock" settle path-order
+expect "a hand resume with the same entries reordered uses the driver's server" 0 "RESUMED testbox/path-order" -- \
+  env FLEET_TMUX_SOCKET="$envsock" PATH="/b:/a:/c:$PATH" "$FW" unstick testbox path-order --message "$TMP/msg.md"
+FLEET_TMUX_SOCKET="$envsock" settle path-order
+printf 'export PATH=%q\n' "/a:/c:/b:$PATH" > "$HOME/.config/fleet/env.sh"
+expect "an actual startup reorder refuses even when the caller matches the server" 1 "PATH entry 2 is /b in the server but /c in a fresh shell" -- \
+  env FLEET_TMUX_SOCKET="$envsock" PATH="/a:/b:/c:$PATH" "$FW" unstick testbox path-order --message "$TMP/msg.md"
+kill_real_server "$envsock"
+"$FW" release >/dev/null || ko "could not release the PATH fixture's lease"
+tmux_startup "$HOME"
 real_server "$envsock" iw-real ROCM_PATH=/usr
 expect "a real server started with ROCM_PATH=/usr refuses a fresh shell without it" 1 \
   "ROCM_PATH is /usr in the server but unset in a fresh shell): .*wait for its live worker session(s) (iw-real;" -- \
@@ -2559,7 +2600,7 @@ grep -q 'PREFLIGHT REFUSED' <<<"$out" && ko "the stale server was caught by the 
 rm -f "$TMP/stale-now"
 # ...and so is its GitHub probe of that server (ludics-lite#374): here the server's credential
 # dies during the base gate, after the preflight's probe of the same server passed.
-"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
+"${fresh[@]}" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g SHIM_GH_DEAD_WHEN "$TMP/gh-dead-now"; rm -f "$TMP/gh-dead-now"
 expect "a tmux server whose GitHub credential dies after the preflight still refuses the launch" 1 "LAUNCH REFUSED testbox/wg: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401)): a CLI worker started now would inherit it" -- \
   env SHIM_BASE_TOUCH="$TMP/gh-dead-now" "$FW" launch testbox wg --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
@@ -3008,7 +3049,7 @@ expect "a resume refuses against a stale tmux server" 1 "UNSTICK REFUSED testbox
 cmp -s "$ISSUE_WAVE_STATE/workers/wo/meta" "$TMP/meta.before" && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && ok "a resume refused over a stale server leaves meta and exit as they were" || ko "meta or exit changed by a stale-server refusal"
 expect "...and the worker still reads as its previous successful turn" 0 "DONE testbox/wo exit=0" -- within wo "$FW" attach testbox wo --interval 1
 # ...and its GitHub probe of the server (ludics-lite#374): a server handing out a dead credential.
-"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
+"${fresh[@]}" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g SHIM_GH 401
 expect "a resume refuses against a tmux server whose GitHub credential is dead" 1 "UNSTICK REFUSED testbox/wo: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401))" -- \
   "$FW" unstick testbox wo --message "$TMP/msg.md"
@@ -3486,9 +3527,7 @@ kill "$gt_child" 2>/dev/null
 expect "...a plain retry resumes once the child stops" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=9 " -- \
   "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
 "$FW" attach testbox gi --interval 1 >/dev/null
-# A worker of the same name under another state directory has the same tmux session name: its tool
-# command holds its own record's lock, not this one's. (That the session itself is ended is the shared
-# name's, as for every session verb.)
+# The peer shares the socket and name, but holds its own record's turn lock and owns its session.
 FWP=(env ISSUE_WAVE_STATE="$TMP/peer st" "$FW"); git init -q -b master "$TMP/peer-proj"
 gt_tool <<'TOOL'
 echo "$$" > "$T/gt-peer.new" && mv "$T/gt-peer.new" "$T/gt-peer.pid"
@@ -3498,10 +3537,26 @@ setup_step "could not claim the peer's lease (setup)" "${FWP[@]}" claim --repos 
 setup_step "could not launch the peer's gi (setup)" "${FWP[@]}" launch testbox gi --target-repo example/project --kind gemini --brief "$TMP/tool-brief.md" --cwd "$TMP/peer-proj" --no-cross
 gt_wait 30 test -s "$TMP/gt-peer.pid" || ko "the peer's tool command never started (setup)"
 gt_peer=$(cat "$TMP/gt-peer.pid")
-expect "an interrupt of a record whose session name a peer's worker holds" 0 "^INTERRUPTED testbox/gi " -- "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+gt_peer_cli=$(cat "$TMP/peer st/workers/gi/hold.pid")
+expect "the first record stays finished while the peer runs" 0 "^EXITED(0) testbox/gi " -- "$FW" status testbox gi
+expect "launch still reserves the name across state directories" 1 "LAUNCH REFUSED testbox/gi: already running" -- \
+  "$FW" launch testbox gi --replace --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross
+expect "--kill cannot take the peer's session" 1 "^UNSTICK REFUSED testbox/gi: .*belongs to another worker record" -- "$FW" unstick testbox gi --kill --message "$TMP/msg.md"
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" has-session -t =iw-gi && proc_alive "$gt_peer_cli" && [ ! -e "$gi/interrupted" ] &&
+  ok "...the peer's session and CLI survive and no stop was marked" || ko "peer CLI $gt_peer_cli after --kill: $out"
+expect "an interrupt of the finished record refuses" 1 "^UNSTICK REFUSED testbox/gi: .*EXITED(0)" -- "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
 ! grep -q "INTERRUPT STOPPING" <<<"$out" && proc_alive "$gt_peer" && ok "...signals no tool command of the peer's" || ko "the peer's tool command $gt_peer: $out"
 kill "$gt_peer" 2>/dev/null
-"$FW" attach testbox gi --interval 1 >/dev/null
+# A worker launched before the cutover. Prove the recovery command against the known peer.
+setup_step "could not remove the owner (setup)" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-option -u -t =iw-gi: @iw-owner
+expect "an untagged session still reads as running" 0 "^RUNNING testbox/gi " -- "${FWP[@]}" status testbox gi
+expect "a legacy kill refuses with the socket and recovery command" 1 \
+  "no recorded owner .*on testbox, run there and retry: tmux -L $FLEET_TMUX_SOCKET set-option -o -t '=iw-gi:' @iw-owner [0-9-]*$" -- \
+  "${FWP[@]}" unstick testbox gi --kill --message "$TMP/msg.md"
+proc_alive "$gt_peer_cli" && [ ! -e "$TMP/peer st/workers/gi/interrupted" ] && ok "...before stopping or marking the turn" || ko "legacy CLI $gt_peer_cli: $out"
+setup_step "could not restore the owner (setup)" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-option -o -t =iw-gi: @iw-owner "${out##* }"
+expect "the printed owner admits a retry" 0 "^RESUMED testbox/gi " -- "${FWP[@]}" unstick testbox gi --kill --message "$TMP/msg.md"
+"${FWP[@]}" attach testbox gi --interval 1 >/dev/null
 }
 
 section "log --last-result (fixture streams)" && {
@@ -4793,6 +4848,47 @@ expect "--id-prefix beside a named request id is refused" 2 "--id-prefix allocat
 expect "a GPU-loop purpose that does not name its backend is refused" 2 "names its backend, as 'GPU integration loop, <backend>: ...'" -- \
   "${FWT[@]}" execution tip-run "$(tipreq tip-l "$pinned" '{"purpose":"GPU integration loop: cuda"}')" --checkout "$tco" -- echo never
 [ -z "$(state_of tip-l)" ] && ok "...each before anything is reserved" || ko "tip-l was reserved: $(state_of tip-l)"
+# A real tip-run invokes the hook in the pinned checkout before taking the slot. The marker counts
+# executions independently of the registry and the hook sees each tip's own tree.
+git -C "$tsrc" checkout -q -b credit pins || ko "could not branch the credit fixture"
+jq 'del(.request_id,.requested_revision)' "$(tipreq tip-credit "$pinned" '{"purpose":"cc integration loop","integration":true,"repository":"example/project"}')" > "$TMP/credit.json"
+credit_tip() {
+  credit_sha=$(git -C "$tsrc" rev-parse HEAD)
+  git -C "$tsrc" push -q origin credit && printf 'credit %s\n' "$credit_sha" > "$TMP/credit-heads" || ko "could not publish credit tip"
+}
+credit_tip
+credit_cmd=(env SHIM_GH_HEADS="$TMP/credit-heads" "${FWT[@]}" execution tip-run "$TMP/credit.json" --tip credit --checkout "$tco"
+  --id-prefix w-credit --pin-backend cc --credit --cpu -- env OCANNL_BACKEND=cc sh -c 'printf "ran\n" >> "$1"' _ "$TMP/suite-marker")
+expect "without the hook the pinned loop executes" 0 "^TIP-RUN STARTED w-credit-1 testbox $pinned /" -- "${credit_cmd[@]}"
+expect "the executed pass is a credit candidate" 0 "^TIP-RUN CONCLUDED w-credit-1 pass " -- "${FWT[@]}" execution tip-run --wait w-credit-1 --within 60
+cat > "$tsrc/.github/fleet-loop-credit" <<'HOOK'
+#!/bin/sh
+[ "$FLEET_LOOP_BACKEND" = cc ] && [ "$2" = OCANNL_BACKEND=cc ] || exit 1
+if [ -n "$FLEET_LOOP_MERGED_SHA" ]; then
+  printf 'owed %s worker:/runs/one\n' "$FLEET_LOOP_MERGED_SHA"
+elif git diff --quiet "$FLEET_LOOP_TESTED_SHA" "$FLEET_LOOP_TIP_SHA" -- f; then
+  printf 'loop %s %s\n' "$FLEET_LOOP_TESTED_SHA" "$FLEET_LOOP_TESTED_RUN"
+fi
+HOOK
+chmod +x "$tsrc/.github/fleet-loop-credit" && git -C "$tsrc" add .github/fleet-loop-credit &&
+  git -C "$tsrc" commit -q -m hook || ko "could not stage the project hook"
+credit_tip
+expect "unread changes credit the original executed pass" 0 "^TIP-RUN CREDITED w-credit-2 testbox $credit_sha $pinned w-credit-1$" -- "${credit_cmd[@]}"
+printf 'docs\n' > "$tsrc/docs" && git -C "$tsrc" add docs && git -C "$tsrc" commit -q -m docs || ko "could not stage docs"
+credit_tip
+expect "the next credit still cites the execution" 0 "^TIP-RUN CREDITED w-credit-3 testbox $credit_sha $pinned w-credit-1$" -- "${credit_cmd[@]}"
+git -C "$tsrc" checkout -q -b owed HEAD~1 && printf 'change\n' > "$tsrc/f" && git -C "$tsrc" commit -q -am change &&
+  git -C "$tsrc" checkout -q credit && git -C "$tsrc" merge -q --no-ff -m merged owed || ko "could not stage owed merge"
+owed_sha=$(git -C "$tsrc" rev-parse owed)
+credit_tip
+expect "the project's executed owed run covers the merged head" 0 "^TIP-RUN CREDITED w-credit-4 testbox $credit_sha $owed_sha worker:/runs/one$" -- "${credit_cmd[@]}"
+expect "the credited tip reaches the base gate" 0 "^${credit_sha}[[:space:]]pass[[:space:]]w-credit-4[[:space:]]" -- "${FWT[@]}" execution integration-records example/project
+[ "$(cat "$TMP/suite-marker")" = ran ] && ok "only the original suite ran" || ko "suite ran for a credit"
+printf 'changed again\n' > "$tsrc/f" && git -C "$tsrc" commit -q -am affected || ko "could not stage affected change"
+credit_tip
+expect "an affected tip executes" 0 "^TIP-RUN STARTED w-credit-5 testbox $credit_sha /" -- "${credit_cmd[@]}"
+expect "the affected run concludes normally" 0 "^TIP-RUN CONCLUDED w-credit-5 pass " -- "${FWT[@]}" execution tip-run --wait w-credit-5 --within 60
+git -C "$tsrc" checkout -q main || ko "could not return the fixture to main"
 # THE YIELD: a worker's assigned leg (any non-standing record) on the box, and nothing is reserved.
 jq -n '{request_id:"tip-leg", wave:"w", worker:"w1", transport:"subagent", issue:"o/r#1", purpose:"cuda leg",
   agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}' > "$TMP/tip-leg.json"
@@ -6164,6 +6260,11 @@ expect "a control the runner catches makes the leg pass" 0 "control failed as re
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...its sentinel after the control run's own exit: 4" || ko "last line: $(last_line)"
 [ "$(marks)" = $((n + 2)) ] && [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...two runs, the worktree clean after" || ko "runs $(marks) (from $n), status: $(git -C "$lwt" status --porcelain)"
+expect "a slot refusal inside a started control is no control" 1 "NO CONTROL: the control runner reported a slot refusal (exit 75)" -- \
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu --control "$TMP/break.patch" -- \
+  sh -c 'if [ -e broken ]; then exit 75; fi'
+[ "$(last_line)" = "execution-leg: exit: 1" ] && ! grep -q "control failed as required" <<<"$out" &&
+  [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted without a passing verdict" || ko "the refused control left a patch or a verdict: $out"
 expect "a control the runner does not catch fails the leg" 1 "CONTROL PASSED: the runner passed with" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/harmless.patch" -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 1" ] && [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted, its sentinel 1" || ko "last line $(last_line)"
@@ -6741,7 +6842,7 @@ expect "a missing owed-record executable warns and keeps the main verdict" 0 'WA
   leg --request leg-e --rev owed-missing --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...with the main verdict's sentinel" || ko "unexpected status: $out"
 FLEET_LEG_RUN_RECORD=/stale FLEET_LEG_RECEIPT_LINK=/stale FLEET_LEG_RECEIPT_DIR=/stale \
-  expect "a leg with neither a run report nor an owed-record hook clears a parent's record and receipt paths" 0 '^execution-leg: exit: 0$' -- \
+  expect "a leg without record hooks clears a parent's record and receipt paths" 0 '^execution-leg: exit: 0$' -- \
   leg --request leg-e --rev main --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
     [ -z "${FLEET_LEG_RUN_RECORD+x}${FLEET_LEG_RECEIPT_LINK+x}${FLEET_LEG_RECEIPT_DIR+x}" ]'
 expect "a failed main run keeps its verdict with an owed-record hook configured" 7 '^execution-leg: exit: 7$' -- \
@@ -6764,6 +6865,17 @@ expect "a malformed owed-record line refuses the leg before the runner starts" 1
 no_owed_hook
 # THE FAILING LINES (ludics#1040): a failed run's fail-lines output comes back, bounded, after the
 # run report; a passing run, and a project that declares none, copy nothing.
+git -C "$lsrc" checkout -q -b failing-only pinned &&
+  printf '%s\n' 'fail-lines printf "fail-lines record: [%s]\n" "${FLEET_LEG_RUN_RECORD-unset}"' >> "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" commit -q -am failing-only && git -C "$lsrc" push -q "$lremote" failing-only || ko "could not build the fail-lines-only fixture (setup)"
+FLEET_LEG_RUN_RECORD=/stale TMPDIR="$TMP/report tmp" \
+  expect "fail-lines alone gets the failed main runner's own run file" 4 '^fail-lines record: \[/' -- \
+  leg --request leg-e --rev failing-only --checkout "$lco" --worktree "$lwt" --cpu -- bash -c '
+    printf "%s\n" "${FLEET_LEG_RUN_RECORD:?}" > "$LEG_REPORT_RECEIPT"; exit 4'
+lfile=$(cat "$LEG_REPORT_RECEIPT")
+case $lfile in */"report tmp"/fleet-leg-run.*/record) grep -qxF "fail-lines record: [$lfile]" <<<"$out" &&
+  [ ! -e "$lfile" ] && ok "...the very same path, cleaned up afterwards" || ko "fail-lines record mismatch or leak: $lfile: $out" ;;
+  *) ko "unexpected fail-lines run file: $lfile" ;; esac
 git -C "$lsrc" checkout -q -b failing reported &&
   printf '%s\n' 'fail-lines  grep -E '\''FAIL:|: false'\'' claims.log;  for a in "$@"; do l=$a; done; [ "$l" != long ] || { i=0; while [ $i -lt 150 ]; do i=$((i + 1)); echo "FAIL: extra $i"; done; }  ' \
     >> "$lsrc/.github/fleet-leg" && printf 'ok: true\nFAIL: claim one\nnoise\nsum: false\n' > "$lsrc/claims.log" &&
@@ -7304,6 +7416,10 @@ if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; th
   # THE HOLD'S DEADLINE (#1755): the far hold takes no --deadline (each run does), so the release records it.
   got=$("${FWL[@]}" execution list 2>/dev/null | jq -r '.[] | select(.request_id == "leg-wy") | "\(.state) \(.deadline)"')
   [ "$got" = "running 900" ] && ok "...its record running, with the --deadline of its runs" || ko "leg-wy's record: $got"
+  got=$("${FWL[@]}" execution list --active) &&
+    jq -e '.[] | select(.request_id == "leg-wy") | (.leg_ended_at | type == "string") and (.leg_ended_ago | type == "number")
+      and (.leg_attempt != null and .leg_attempt == .history[-1].data.leg_attempt)' <<<"$got" >/dev/null &&
+    ok "...the leg that opened the hold reported its end" || ko "leg-wy missing the opening leg attempt or its end"
 else
   ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi

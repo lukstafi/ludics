@@ -1543,6 +1543,86 @@ class Load(unittest.TestCase):
 
 
 @unittest.skipIf(shutil.which("bash") is None, "no bash")
+class TmuxEnvironment(unittest.TestCase):
+    """Check the exports on the client that would start a server and on its next caller."""
+
+    def client(self, startup: str, actions: str = "check 1") -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for rc in (".bashrc", ".zshenv"):
+                (home / rc).write_text(startup)
+            tmux = home / "tmux"
+            tmux.write_text(
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                '  show-environment) exec /bin/cat "$HOME/server" ;;\n'
+                '  new-session) printf "PATH=%s\\n" "$PATH" > "$HOME/server" ;;\n'
+                '  *) exit 0 ;;\n'
+                'esac\n'
+                'printf "%s\\n" "$PATH" "${ROCM_PATH-unset}" "${HIP_PATH-unset}" "${OPAM_SWITCH_PREFIX-unset}"\n'
+            )
+            tmux.chmod(0o755)
+            script = farside.HELPERS + """
+check() (
+  BOX_IS_LOCAL=$1
+  tmux_env_check || { printf '%s\\n' "$tmux_env_msg"; exit 1; }
+  tm new-session
+)
+""" + actions
+            return subprocess.run(
+                ["bash", "-c", script], text=True, capture_output=True,
+                env={**os.environ, "HOME": tmp, "STATE": tmp, "TMUX_SOCKET": "", "BOX": "testbox",
+                     "PATH": f"{tmp}:/usr/bin:/bin",
+                     "ROCM_PATH": "caller", "HIP_PATH": "caller", "OPAM_SWITCH_PREFIX": "caller"},
+            )
+
+    def test_only_fresh_exports_reach_a_new_local_server(self) -> None:
+        result = self.client("echo noise\nexport PATH='/a b::/b:/a b:' HIP_PATH='' OPAM_SWITCH_PREFIX='/x=y'\n")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stdout, "/a b::/b:/a b:\nunset\n\n/x=y\n")
+
+    def test_an_incomplete_read_refuses_even_without_a_server(self) -> None:
+        result = self.client("exit 0\n")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("cannot read the local tmux environment", result.stdout)
+
+    def test_ssh_already_supplied_the_reference(self) -> None:
+        result = self.client("exit 1\n", "check 0")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertTrue(result.stdout.endswith(":/usr/bin:/bin\ncaller\ncaller\ncaller\n"), result)
+
+    def test_a_missing_tmux_after_startup_names_the_binary(self) -> None:
+        result = self.client("true\n", "type() { return 1; }\ncheck 1")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertEqual(result.stdout, "no tmux on PATH\n")
+
+    def test_a_nonliteral_pam_path_refuses(self) -> None:
+        result = self.client("true\n", """
+printf '%s\\n' 'PATH="$HOME/bin:$PATH"' > "$HOME/environment"
+bounded() { "$2" Linux "$HOME/environment"; }
+check 1
+""")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("cannot read the local tmux environment", result.stdout)
+
+    def test_local_and_ssh_can_each_use_the_others_server(self) -> None:
+        mac = "/usr/bin:/bin:/usr/sbin:/sbin"
+        ubuntu = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+        for system, record, seed in (("Darwin", "PATH=/ignored", mac), ("Linux", "OTHER=yes", mac),
+                                     ("Linux", f'PATH="{ubuntu}"', ubuntu), ("Linux", f"PATH={ubuntu}", ubuntu)):
+            with self.subTest(system=system, record=record):
+                actions = f"""
+printf '%s' {shlex.quote(record)} > "$HOME/environment"
+bounded() {{ "$2" {system} "$HOME/environment"; }}
+unset ROCM_PATH HIP_PATH OPAM_SWITCH_PREFIX
+check 1 && PATH="$HOME:{seed}" check 0 && check 1
+"""
+                result = self.client('export PATH="$HOME:$PATH"\n', actions)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.count(f":{seed}\n"), 3, result.stdout)
+
+
+@unittest.skipIf(shutil.which("bash") is None, "no bash")
 class TmNew(unittest.TestCase):
     """farside.HELPERS' tm_new: new-session, tried again only while the server it reached was
     exiting (ludics-lite#658)."""
@@ -1595,7 +1675,7 @@ class TmWorker(unittest.TestCase):
     STAND_IN = r"""#!/bin/sh
 case " $* " in *" new-session "*)
   n=0; [ ! -e "$0.calls" ] || n=$(($(wc -l < "$0.calls")))
-  for a; do last=$a; done; printf '%s\n' "$last" >> "$0.calls"
+  for a; do [ "$a" = ';' ] && break; last=$a; done; printf '%s\n' "$last" >> "$0.calls"
   how=$(cat "$(dirname "$0")/answer$n" 2>/dev/null)
   case "$how" in
     none) echo "server exited unexpectedly" >&2; exit 1 ;;
@@ -1678,6 +1758,30 @@ exec "$REAL_TMUX" "$@"
         rc, _, calls = self.start(["created"])
         self.assertEqual((rc, len(calls)), (0, 1))
         self.assertEqual((self.runs(1), self.sessions()), (1, 1))
+
+    def test_exiting_server_with_another_records_session_is_not_success(self) -> None:
+        peer = [self.real, "-L", self.sock]
+        subprocess.run([*peer, "new-session", "-d", "-s", "iw-w", "sleep 30", ";",
+                        "set-option", "-t", "=iw-w:", "@iw-owner", "peer"], check=True)
+        rc, err, calls = self.start(["none"])
+        self.assertEqual((rc, len(calls), self.runs(), self.fences()), (1, 2, 0, []), err)
+        owner = subprocess.check_output([*peer, "show-options", "-v", "-t", "=iw-w:", "@iw-owner"], text=True)
+        self.assertEqual(owner.strip(), "peer")
+
+    def test_owner_follows_the_record_through_an_alias_and_is_rechecked_at_stop(self) -> None:
+        os.symlink(self.rec, os.path.join(self.dir, "w"))
+        rc, err, _ = self.start([])
+        self.assertEqual(rc, 0, err)
+        done = subprocess.run(
+            ["bash", "-c", farside.HELPERS + r"""
+WORKERS=$STATE
+alive w && owner=$(session_owner w) && [ -n "$owner" ] || exit 2
+tm set-option -t =iw-w: @iw-owner peer || exit 3
+stop_owned iw-w "$owner"
+"""], env={**os.environ, "STATE": self.dir, "TMUX_SOCKET": self.sock},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((done.returncode, self.sessions()), (1, 1), done.stderr)
 
     def test_a_run_that_started_before_its_session_went_is_not_retried(self) -> None:
         rc, err, calls = self.start(["ran"])

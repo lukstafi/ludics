@@ -1086,13 +1086,15 @@ its proposals for this same editorial pass and chip mode. Worktree removal is
 transport-specific: native in [native-workers.md](references/native-workers.md#close-out-and-bounded-smoke),
 app in [separate-codex.md](references/separate-codex.md#close-out) or
 [app-claude.md](references/app-claude.md#intervention-and-close-out), CLI in
-[cli-claude.md](references/cli-claude.md#close-out). For a task whose PR `board close` verifies
-merged, `board close` runs `farside-close <wave> --task <task>` right after closing the row
-(reading the project's `.github/fleet-regenerable` from `origin/<main>`, with any refusal printed
-as a `NOTE` rather than failing the close); at wave close-out, `fleet-worker.sh farside-close
-<wave>` ([executions.md](references/executions.md#the-gpu-home-box)) sweeps any far-side or CLI
-worktrees that stayed (kept on an open reservation, an unlisted ignored path, or a `--no-pr`
-close). No checkout is removed while an outstanding reservation refers to it. For a wave with native Claude workers, put the summary of
+[cli-claude.md](references/cli-claude.md#close-out). After verifying a PR merged and closing its row,
+`board close` runs `farside-close <wave> --task <task>` (reads `.github/fleet-regenerable` from
+`origin/<main>`, reports refusals as nonfatal `NOTE`s). At close-out, `fleet-worker.sh farside-close
+<wave>` ([executions.md](references/executions.md#the-gpu-home-box)) rechecks far-side and CLI
+worktrees kept for open reservations, unlisted ignored paths or `--no-pr`. Never remove a checkout
+with an outstanding reservation.
+When committing a parked worker's edits, title the WIP from the staged diff. Use the worker's
+progress notes or hand-back only if they match. Never guess the next step.
+For a wave with native Claude workers, put the summary of
 `~/.claude/skills/issue-wave/scripts/cache-misses.py --since <the wave's start date> --session
 <coordinator session id>` in the
 report: its exit 1 means a worker turn after a block rewrote the worker's whole context, which a

@@ -209,6 +209,13 @@ class Case(unittest.TestCase):
             if started:
                 n = int(started.group(1).rsplit("-", 1)[1])
                 self.records.append(run_rec(n, "running", sha=started.group(3), box=started.group(2), rid=started.group(1)))
+            if line.startswith("TIP-RUN CREDITED "):
+                rid, box, tip, source, citation = line.split()[2:]
+                record = run_rec(2, "concluded", "pass", sha=tip, box=box, rid=rid)
+                evidence = tiprun.credit_evidence(["tools/run", "all"], box, tip, "master", "cc")
+                record.update(credit={"sha": source, "record": citation}, handle="credit:" + citation,
+                              history=[{"action": "conclude", "data": {"evidence": evidence}}])
+                self.records.append(record)
             ended = waveloop.CONCLUDED.fullmatch(line)
             if ended:
                 self.records = [{**r, "state": "concluded", "verdict": ended.group(2)} if r["request_id"] == ended.group(1) else r
@@ -294,6 +301,30 @@ class Statement_(Case):
         self.assertEqual(after.judged, st.judged, "a stop keeps the last judgment readable")
         self.assertIn("the loop stopped", loopstatement.live(after, REPO, "master", "cc", T0 + 60, self.sha["G"]) or "")
         self.assertTrue(out.rstrip("\n").split("\n")[-1].endswith("LOOP cc STOPPED (stop file)"), "the terminal line stays last")
+
+    def test_credit_publishes_the_execution_and_recovers_without_another_start(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", sha=self.sha["G"])]
+        self.tip = self.sha["M1"]
+        self.answers = [Done(0, f"TIP-RUN CREDITED wv-cc-2 rog {self.tip} {self.sha['G']} wv-cc-1\n")]
+        def snapshot(_: float) -> None:
+            self.snapshots.append(self.read())
+
+        self.on_sleep = snapshot
+        for _ in range(2):
+            rc, out = self.drive()
+            self.assertEqual(rc, 0, out)
+            got = self.snapshots[-1]
+            assert got
+            live, parent = got
+            assert isinstance(live, Statement)
+            self.assertEqual((parent, live.state), (self.tip, "live"))
+            self.assertEqual(live.judged, Event(self.tip, "2026-12-10T10:30:00Z", "wv-cc-2", "rog", "pass",
+                                                (self.sha["G"], "wv-cc-1")))
+            self.assertEqual(live.started, Event(self.sha["G"], "2026-12-10T10:00:00Z", "wv-cc-1", "rog"))
+            self.assertEqual(self.statement().judged, live.judged)
+        self.assertEqual(len(self.starts()), 1)
+        self.assertIn("--credit", self.starts()[0])
 
     def test_a_driver_killed_outright_leaves_a_live_statement_that_expires_at_its_bound(self) -> None:
         self.write_wave()
@@ -908,6 +939,18 @@ class Format(unittest.TestCase):
                    self.statement(judged=None, started=None)):
             with self.subTest(st=st):
                 self.assertEqual(loopstatement.parse(loopstatement.render(st)), st)
+
+    def test_only_a_distinct_judged_pass_can_carry_a_credit(self) -> None:
+        citation = "box:/run/one"
+        line = f"integration-loop: v1 credited sha={'d' * 40} record={citation}\n"
+        good = loopstatement.render(self.statement())
+        parsed = loopstatement.parse(good + line)
+        assert isinstance(parsed, Statement), parsed
+        self.assertEqual(loopstatement.render(parsed), good + line)
+        self.assertIn(f"credited-sha={'d' * 40}\ncredited-record={citation}", loopstatement.format_facts("e" * 40, parsed))
+        for bad in (good + line * 2, good.replace("verdict=pass", "verdict=fail") + line,
+                    loopstatement.render(self.statement(judged=None)) + line, good + line.replace(citation, "host:relative")):
+            self.assertIsInstance(loopstatement.parse(bad), str)
 
     def test_parse_fails_closed(self) -> None:
         good = loopstatement.render(self.statement())

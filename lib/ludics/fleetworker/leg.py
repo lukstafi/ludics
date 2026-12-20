@@ -201,6 +201,10 @@ passed through): a runner's output -- a nested leg's sentinel, say -- cannot sta
 when the connection drops after printing it. A runner's own plain sentinel lines pass through as
 output.
 
+For a released window leg only, that same status, including a far refusal, triggers a bounded
+report after the sentinel is flushed (registry.py's THE LEG'S END, ludics#1637). It gives wave
+drive an exit time, never a verdict. A missing status gives none and a failed report only warns.
+
 Each run (the main one, the control) is a nested ``execution slot --deadline`` inside the leg's slot
 or hold, taking none of its own: its process group is reaped when the runner returns, so nothing the
 runner left in the background overlaps the next run. The bound is the leg's ``--deadline``, or a
@@ -210,13 +214,15 @@ After the control, the reverted worktree must be clean at the commit again, or i
 THE CONTROL. With ``--control <patch>`` (a file on this box, copied to the box's state directory),
 the patch must apply (``git apply --check``) before anything runs. After a main run that passed it
 is applied, the runner runs again in the same slot and must FAIL, and the patch is reverted. The
-leg's status is then 0 when the control failed (1-127 but 124, the slot's deadline); 1 when it
+leg's status is then 0 when the control failed (1-127 except 75 and 124); 1 when it
 passed (``CONTROL PASSED``: the runner does not see what the patch breaks); the control's own status
 when it was cut by the deadline or a signal (124, 128+), the patch reverted all the same; a patch
 that cannot be reverted is ``CONTROL NOT REVERTED``, status 1, whatever the control did. A control
 that is not exercised is ``NO CONTROL``, status 1, never a pass: its nested slot never started the
 runner, the runner was no executable command with the patch applied, or the main run left the
-worktree at another commit than the one the leg reports, or not clean. A main run
+worktree at another commit than the one the leg reports, or not clean. A runner that starts but
+cannot admit its own batch must return 75 (slot refused). The leg treats every control exit 75
+as NO CONTROL, since a patch can change the slot needed after the plan ran (#1858). A main run
 that failed is the leg's status, and the control does not run.
 
 After the run, beside the warning that the runner moved HEAD, a worktree the runner left with
@@ -334,14 +340,14 @@ it runs after no refusal and no run that never started; and a stop ends it as it
 runner's own stderr needs no report: it reaches the caller as it is written, over ssh's stderr.
 
 Which leg a report is about (#1768): a record an earlier leg left at the same commit, one killed with
-SIGKILL say, looks like this leg's. So the main run's report gets ``FLEET_LEG_RUN_RECORD``, the
+SIGKILL say, looks like this leg's. So the main run's report and ``fail-lines`` get ``FLEET_LEG_RUN_RECORD``, the
 absolute path of THE RUN FILE below, the same string the main runner got: a runner that stores it in
 its record lets the report compare the two. Compare the path and do not need the file: the owed-record
-hook runs first and may have removed it. The control's runner, its report and the
-``fail-lines`` command get the variable unset, as does every report from a caller older than #1768: a
-report that finds it unset or empty cannot tie a record to this leg.
+hook runs first and may have removed it. The control's runner and both its hooks get the variable
+unset. A hook that finds it unset or empty cannot tie a record to this leg (callers before #1768
+for reports, before #1858 for ``fail-lines``).
 
-THE RUN FILE (#1219, #1768). When the project configures a ``run-report`` or an ``owed-record``, the
+THE RUN FILE (#1219, #1768, #1858). When the project configures ``run-report``, ``fail-lines`` or ``owed-record``, the
 leg writes a temporary run file in a private directory of its own on the box before the main run, and
 removes both when it ends; a SIGKILL leaves them behind. Its path identifies this invocation even when
 a request is reused. The leg clears any inherited ``FLEET_LEG_RUN_RECORD`` and sets it to that path
@@ -1540,7 +1546,7 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
   fi
 fi
 results=$(mktemp "${TMPDIR:-/tmp}/fleet-leg.XXXXXX") || refuse "cannot create a scratch file on $BOX"
-if [ -n "$pin_report$pin_owed" ]; then
+if [ -n "$pin_report$pin_fail$pin_owed" ]; then
   # THE RUN FILE (see the header): the invocation's identity, independent of the private verdict markers.
   run_state=$(mktemp -d "${TMPDIR:-/tmp}/fleet-leg-run.XXXXXX") || refuse "cannot create a run file directory on $BOX"
   run_dir=$(CDPATH= cd "$run_state" && pwd -P) || refuse "cannot resolve the run file directory on $BOX"
@@ -1562,14 +1568,12 @@ nest=(); while [ "$n" -gt 0 ]; do nest+=("$1"); shift; n=$((n - 1)); done
 cd "$wt" || exit 1
 # THE RUN REPORT (see the header): after a run that started, the project's report, in its own nested
 # slot (300 s), stdout and stderr together, its last 200 lines on stderr
-# between two lines that say whose it is. Its status is said, never the leg's. Only the main run's
-# gets the run file's path.
+# between two lines that say whose it is. Its status is said, never the leg's.
 said() {
-  local tag="$1" rc="$2" out n rrc FLEET_LEG_RUN_RECORD
+  local tag="$1" rc="$2" out n rrc
   shift 2
   [ -n "$report" ] && grep -qx "$tag-started" "$results" || return 0
   out="$results.report"
-  [ "$tag" != main ] || export FLEET_LEG_RUN_RECORD="$run_record"
   if [ -f "$report" ] && [ -x "$report" ]; then
     # The report's stderr joins its stdout inside the slot, whose own lines stay on stderr, outside it.
     "$fw" execution slot --deadline 300 "${nest[@]:2}" -- bash -c 'exec "$0" "$@" 2>&1' "./$report" "$@" </dev/null >"$out"; rrc=$?
@@ -1642,6 +1646,13 @@ failing() {
   printf "EXECUTION LEG %s: end of the failing lines (%s run%s)\n" "$box" "$tag" "$left" >&2
   rm -f "$out" "$out.shown"
 }
+# Both hooks identify the main run by its run file path. Keep it local so no control inherits it.
+reports() {
+  local FLEET_LEG_RUN_RECORD
+  [ "$1" != main ] || export FLEET_LEG_RUN_RECORD="$run_record"
+  said "$@"
+  failing "$@"
+}
 # go <tag> <runner...>: one run in its nested slot; <tag>-started is written by the shell the slot
 # starts, just before it becomes the runner, so a slot that refused is told from a runner that ran.
 go() {
@@ -1659,8 +1670,7 @@ printf "started\n" >> "$results"
 go main "$@"; rc=$?
 printf "main=%s\n" "$rc" >> "$results"
 publish_owed "$rc"
-said main "$rc" "$@"
-failing main "$rc" "$@"
+reports main "$rc" "$@"
 { [ "$rc" -eq 0 ] && [ -n "$patch" ] && grep -qx main-started "$results"; } || exit "$rc"
 # The control is made against the commit the leg reports, clean, or not at all.
 now=$(git rev-parse --verify -q "HEAD^{commit}")
@@ -1672,8 +1682,7 @@ printf "applied\n" >> "$results"
 printf "EXECUTION LEG %s: control patch applied; the runner again, which must fail\n" "$box" >&2
 go control "$@"; crc=$?
 printf "control=%s\n" "$crc" >> "$results"
-said control "$crc" "$@"
-failing control "$crc" "$@"
+reports control "$crc" "$@"
 git apply -R "$patch" >&2 && printf "revert=ok\n" >> "$results"
 exit 0
 FLEET_LEG_RUNS
@@ -1764,6 +1773,9 @@ elif grep -qx control-unexecutable "$results"; then
   finish 1
 elif ! grep -qx control-started "$results"; then
   say "NO CONTROL: the control's nested execution slot never started the runner (exit $crc, above); no control verdict"
+  finish 1
+elif [ "$crc" -eq 75 ]; then
+  say "NO CONTROL: the control runner reported a slot refusal (exit 75); no control verdict"
   finish 1
 elif [ "$crc" -eq 0 ]; then
   say "CONTROL PASSED: the runner passed with $pname applied, so it does not detect what the patch breaks"
@@ -2306,7 +2318,11 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
                 return 4
             return refused(f"the --file could not be copied to {box} (exit {sent.rc}); nothing ran")
 
-    script = prelude(cfg, box) + disk_claims(records, host, request) + LEG
+    # A hold can open out of release order after the worktree wait. Give it the public
+    # attempt as well, never the far shell's private status token.
+    attempt = secrets.token_hex(8) if kind == "measurement" and record.get("window") is True else ""
+    report = f"FLEET_FORWARD+=({shlex.quote(f'FLEET_WINDOW_LEG={request} {attempt}')})\n" if attempt else ""
+    script = prelude(cfg, box) + report + disk_claims(records, host, request) + LEG
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",
@@ -2318,12 +2334,23 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     def stop(far_pid: str) -> tuple[list[str], str]:
         return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, cfg.env))]), prelude(cfg, box) + STOP
 
+    def ended() -> None:
+        try:
+            rc = execution.end_leg(cfg, request, host, attempt)
+            if rc == 0:
+                return
+            why = f"exit {rc}"
+        except (OSError, cli.Exit) as exc:
+            why = str(exc)
+        sys.stderr.write(f"EXECUTION LEG WARNING: could not confirm the end of {request} on the anchor ({why})"
+                         " so wave drive may miss the open window\n")
+
     ack_wait = ack_wait_s(cfg)  # THE ACKNOWLEDGEMENT's bound, and the release's
 
     return stream(argv, script, box, token, local=is_local(cfg, box), stop=stop,
                   stop_wait=graces.seconds(graces.LEG, cfg.env),
-                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn, deadline=budget),
-                            unsent),
+                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn, deadline=budget, attempt=attempt),
+                            unsent, ended if attempt else None),
                   ack_wait=ack_wait)
 
 
@@ -2400,7 +2427,7 @@ def end_far(box: str, far_pid: str | None, signum: int, stop: Callable[[str], tu
 
 @dataclass(frozen=True)
 class Gate:
-    """THE ACKNOWLEDGEMENT's two hooks (see the header): ``release`` asks the anchor to release the
+    """THE ACKNOWLEDGEMENT (see the header): ``release`` asks the anchor to release the
     leg's body once its far shell has acknowledged, starting its process with the spawn it is given
     (the stream's, which defers a stop as the far side's own spawn does) (``execution.release_leg``: rc 0 released, an
     unreachable Done the anchor did not answer, any other a refusal, its text in ``out``), and
@@ -2408,6 +2435,7 @@ class Gate:
 
     release: Callable[[execution.Spawn], Done]
     unsent: Callable[[str], None]
+    ended: Callable[[], None] | None = None  # THE LEG'S END, only for a measurement window
 
 
 def ack_stub(token: str) -> str:
@@ -2675,6 +2703,8 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     if sentinel is not None:
         out.write(b"execution-leg: exit: %d\n" % sentinel)
         out.flush()
+        if released and gate is not None and gate.ended is not None:
+            gate.ended()
         return sentinel
     if unsent == "refused":
         return refused(f"the anchor did not release the leg's body ({refusal or 'no reason given'});"

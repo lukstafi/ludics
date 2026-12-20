@@ -668,7 +668,7 @@ fleetworker/holdrecord.py
 fleetworker/farsideclose.py
     issue-wave/scripts/test-fleet-worker.sh "execution leg"
 
-fleetworker/tiprun.py
+fleetworker/tiprun.py fleetworker/loopcredit.py
     issue-wave/scripts/test-fleet-worker.sh "launch /" tip-run
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
@@ -1308,6 +1308,11 @@ and manually supplied leg commands wrapped once. The CLI brief removes the unusa
 session id and distinguishes stopping spawned records from foreground start tasks (#1162).
 Unit and shell cases cover routing; negative controls fail with the relevant fixes undone.
 
+Agent notes (wave-20261220-ludics, t1663): `tip-run --credit` only asks a project hook
+after checkout and pin checks. The integration row still has four columns. Read the
+registry's `credit` or the statement's `credited` for the executed SHA and citation.
+Older readers decline statements carrying the extra line and otherwise work as before.
+
 Post-wave diagnostics (wave-20261115-ludics, p2; refs #1158 and #1155): a started GPU
 `tip-run` without `--full-loop` emits one stderr NOTE naming the targeted run, `full_loop: false`,
 and its exclusion from last-green candidates. This also describes `wave loop --rerun` without
@@ -1359,10 +1364,14 @@ reader beside an isolated live observer, and confirms that observer survives the
 The ordinary gate's wait, integration-record recheck, advisory policy and lease/halt checks stay
 in place. `--no-wait` and outer `--wait` are mutually exclusive. Drive and gate unit cases pin the
 same-tick answer, checker arguments and option refusal. Pending snapshots return exit 4: the
-driver retries next tick without moving its retry deadline, with the once-only sustained-pending
-notice described below. Red refusals still notify
+driver retries next tick without moving its retry deadline. Red refusals still notify
 once and back off. Regression controls and macOS verification are recorded in
 [PR #1171](https://github.com/lukstafi/ludics/pull/1171).
+
+Agent notes (wave-20261220-ludics, t1860). The ten-minute notice distinguishes a run at the
+tip, an earlier run and a pending verdict source. While the snapshot reports none of these
+and no verdict, the driver wakes the heartbeat every 30 minutes. `wavedrive.py`'s THE GATE defines the snapshot
+headers and resets. The Queue tests use the checker's own reports on gate stderr.
 
 Agent notes (wave-20261117-ludics, t1192): shared/requests.md shows a multi-command
 leg using `--file` and the exact runner word `{file}`, with a leading project-supplied
@@ -1389,6 +1398,11 @@ all required nonempty fields together after identity and immutability checks, re
 dispatch inheritance and the not-launched exception. The new Drive and registry cases both failed against unchanged base production code.
 
 Agent notes (wave-20261125-ludics, t1345): Driver startup retries busy non-blocking flocks for 50 ms. Plain heartbeat carries forward any saved loop liveness sample. Until-attention checks loops last seen stopped before its first sleep. The wave fixtures hold the real shared probe across startup and verify that the original code refuses both verbs.
+
+Agent notes (wave-20261220-ludics, t1734): `DrivePaired` checks the printed failure command as
+well as actual sends. Only the recorded returned turn gets a command. A later Claude turn can
+still collect a valid plan through A REVIEW OUTRUN. When no turn can collect it, the sweep leaves
+the output path in attention and a final plan line, so the next round skips that run.
 
 Agent notes (wave-20261210-ludics, t1669): `wavedrive.py`'s PAIRED PLANNING runs
 paired-planning.md's steps 1-4 and 6 for a CLI worker through the `peer-plan.sh` verbs and reads

@@ -19,7 +19,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave turn <wave.json> <task>                                                             wavedrive.py
   wave deliver <wave.json> (<task> --turn <n> --message <file> <cond>... | --list | --ready <id> | --cancel <id>)  wavedeliver.py
   wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file>     wavedecide.py
-              --by <model> [--task <task>] [--posted <url>]
+              --by <model> [--task <task> | --issue-wide] [--posted <url>]
   wave decisions <wave.json>                                                               wavedecide.py
   wave defaults <claude|codex|gemini> [--project <core>]                                   wavedefaults.py
   wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm                         wavereview.py
@@ -340,7 +340,7 @@ USAGE = (
     "wave deliver <wave.json> (<task> --turn <n> [--session <sid>] --message <file> (--after-execution <id> | --after-task <task>"
     " | --when-no-measurement <box> | --when-ready)... [--for-request <id>[=<sha>]]... | --list [--task <task>] [--all]"
     " | --ready <id> | --cancel <id>) | "
-    "wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file> --by <model> [--task <task>]"
+    "wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file> --by <model> [--task <task> | --issue-wide]"
     " [--posted <url>] | wave decisions <wave.json> | "
     "wave defaults <claude|codex|gemini> [--project <core>] | "
     "wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]"

@@ -719,6 +719,15 @@ less than 30 s headroom under `LUDICS_TEST_WATCHDOG` (#1336). A module with no r
 charged 5 s, and a shard without one must leave room for that charge too, so the first new module
 in a shard does not turn the check red (#1632).
 
+Run `scripts/py scripts/python-timings.py --recent 5` to check the cuts against five recent
+green main pushes, or supply run IDs instead of `--recent 5` to repeat a sample. This reads
+GitHub Actions via `gh` (with `--allow-escape-sequences` for job logs). Choose runs with the
+checkout's module set, especially after a split. The report prints a replacement
+`MODULE_TIMINGS` table of medians rounded to tenths, the changes, and the headroom verdict
+using those same values. It suggests contiguous cuts for the same shard count, minimizing the
+largest load, then the next largest and so on. It edits nothing. Exit 0 means the current cuts
+pass, 1 means they fail even if the suggestion passes, and 2 means no usable report.
+
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every pull request and every push to `main`. No job there
 runs past 30 minutes, and the target is a p90 of 20 (the maintainer's decision on ludics#974): a
@@ -1002,6 +1011,8 @@ only that repository, with the same halt protection as a full release (#1857).
 
 The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows, floor, close-out)`
 and `execution tip-run` check the declared disk budget before placement and launch (#1856).
+The `execution leg (gate)` section checks that a worktree leg reports its end while its
+measurement window stays open (#1637).
 
 `test-fleet-worker.sh board` drives no-PR close-out through the real conclude CLI and registry
 (#1123): passed and failed runs conclude their own standing record and finish the row, and a
@@ -1017,8 +1028,12 @@ or by the message file's name, and conflict refusal (#1342).
 prepared worktree, starts no worker, and a retry cannot silently adopt an outstanding dispatch;
 a start refused before `run.sh` concludes its reservation `not-launched`, while one after which
 `run.sh` had run stays `LAUNCH UNKNOWN` with its reservation and record kept (#1023).
+The `gemini workers` section reuses a worker name on one tmux socket across two state directories.
+It checks status, launch exclusion, refusal to stop the peer, and recovery for an untagged session.
 The supervision fixtures keep closing-reference reads on paginated GraphQL for gh 2.46;
 package cases refuse partial closing populations and preserve the open-PR cap (#1189).
+The `execution tip-run` section counts actual suite starts across direct loop credits, an
+owed-run credit at a merge and a later affected tip. It checks the credited base-gate row.
 The `wave kit` section checks that the review prompt carries the prepared task's scope and
 that a confirm can clear a finding rebutted only in an inline PR reply (#1235).
 The `execution assign` section distinguishes requests that need action, including missing branches
@@ -1045,7 +1060,9 @@ deadline or measurement cases. `test-fleet-worker.sh 'execution slot'` still sel
 The `execution leg (reports, owed record, failing lines)` section also checks that `owed-record` receives the main runner's on-box
 record path, request ID and observed SHA only on a clean pass, plus the parser refusal and the
 warning if publication fails, and that the main run's `run-report`, never the control's, gets that
-path too (#1768).
+path too (#1768). A failed main run gives the same path to `fail-lines` even as the only hook.
+The `execution leg` section checks that a control runner returning 75 (slot refused) leaves a
+clean worktree and a `NO CONTROL` verdict (#1858).
 The "wave kit" section also prepares a shipped CLI brief without a wave-local common.md:
 a project part absent at the stacked base comes from the default tip, and the brief retains
 the explicit base origin (#1099).
@@ -1641,7 +1658,7 @@ to wait through; without `--wait` the same failure costs only the "not the tip" 
 `push` keeps its last push runs forever, so the fold would present a months-old green as the
 base's. Such a workflow's push rows are now history, and the tip's verdict for it
 comes from a NAMED source or not at all: a coordinator's integration record (a registry record
-marked `"integration": true`) concluded at exactly the tip (`fleet-worker.sh gate` hands them in
+marked `"integration": true`, including a credited pass) concluded at exactly the tip (`fleet-worker.sh gate` hands them in
 as `--integration-records`), else the merged PR's
 head run under the roll-forward rule — the tip must be GitHub's own signed merge commit of one PR
 into this branch, with that PR's head as its second parent, and the retired workflow's OWN run at
