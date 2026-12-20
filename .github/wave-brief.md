@@ -36,9 +36,9 @@ switch there breaks every wave launch.
 - Include `scripts/py -m ludics.owed --base origin/main` output in the PR body. It reads
   `lib/ludics/README.md`, *Which suites drive each module*. Assess uncovered paths and any
   further runs the change reaches. The whole-file carry rule still applies.
-- `issue-wave/scripts/test-fleet-worker.sh` in full is about 1000 assertions and 13-15 minutes on
-  the coordinator's box. Run only the sections your change reaches: `test-fleet-worker.sh --list`,
-  then `test-fleet-worker.sh <section substring> ...`. The full run is CI's. The same goes for the
+- Run only the launcher sections your change reaches. Use `issue-wave/scripts/test-fleet-worker.sh --list`,
+  then `scripts/run-bash32.sh issue-wave/scripts/test-fleet-worker.sh --jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)" <section substring> ...`
+  in one CPU slot. The full run is CI's. The same goes for the
   big `ship-pr/scripts/test-pr-review*.sh` suites: run the ones your change reaches (their
   `run_tests` takes exact case names only, never substrings, and refuses anything else with exit
   180).
