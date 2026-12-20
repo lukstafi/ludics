@@ -719,6 +719,15 @@ less than 30 s headroom under `LUDICS_TEST_WATCHDOG` (#1336). A module with no r
 charged 5 s, and a shard without one must leave room for that charge too, so the first new module
 in a shard does not turn the check red (#1632).
 
+Run `scripts/py scripts/python-timings.py --recent 5` to check the cuts against five recent
+green main pushes, or supply run IDs instead of `--recent 5` to repeat a sample. This reads
+GitHub Actions via `gh` (with `--allow-escape-sequences` for job logs). Choose runs with the
+checkout's module set, especially after a split. The report prints a replacement
+`MODULE_TIMINGS` table of medians rounded to tenths, the changes, and the headroom verdict
+using those same values. It suggests contiguous cuts for the same shard count, minimizing the
+largest load, then the next largest and so on. It edits nothing. Exit 0 means the current cuts
+pass, 1 means they fail even if the suggestion passes, and 2 means no usable report.
+
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every pull request and every push to `main`. No job there
 runs past 30 minutes, and the target is a p90 of 20 (the maintainer's decision on ludics#974): a
@@ -1049,7 +1058,9 @@ deadline or measurement cases. `test-fleet-worker.sh 'execution slot'` still sel
 The `execution leg (reports, owed record, failing lines)` section also checks that `owed-record` receives the main runner's on-box
 record path, request ID and observed SHA only on a clean pass, plus the parser refusal and the
 warning if publication fails, and that the main run's `run-report`, never the control's, gets that
-path too (#1768).
+path too (#1768). A failed main run gives the same path to `fail-lines` even as the only hook.
+The `execution leg` section checks that a control runner returning 75 (slot refused) leaves a
+clean worktree and a `NO CONTROL` verdict (#1858).
 The "wave kit" section also prepares a shipped CLI brief without a wave-local common.md:
 a project part absent at the stacked base comes from the default tip, and the brief retains
 the explicit base origin (#1099).

@@ -996,7 +996,8 @@ class FailingLines(unittest.TestCase):
             results = Path(d, "results")
             results.write_text("")
             done = subprocess.run([RUNS_BASH, "-c", RUNS_SCRIPT, "x", str(wt), "", str(results), "testbox", str(fw), "h", "",
-                                   fail, "", "req", "", "", "2", "--deadline", "30", *runner], capture_output=True, text=True)
+                                   fail, "", "req", "/the/run file" if fail else "", "", "2", "--deadline", "30", *runner],
+                                  capture_output=True, text=True)
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["fw", "results", "wt"])
             return done.returncode, done.stderr
 
@@ -1016,6 +1017,12 @@ class FailingLines(unittest.TestCase):
             " their command exit 0, 4 line(s):",
             "FAIL: claim one", "x: false", "argv: [sh] [-c] [exit 3] [a b]", "to-stderr",
             "EXECUTION LEG testbox: end of the failing lines (main run)"])
+
+    def test_fail_lines_gets_the_failed_main_runners_record(self) -> None:
+        rc, err = self.runs('cat runner; printf "hook [%s]\\n" "$FLEET_LEG_RUN_RECORD"', "sh", "-c",
+                            'printf "runner [%s]\\n" "$FLEET_LEG_RUN_RECORD" >runner; exit 75')
+        self.assertEqual(rc, 75)
+        self.assertEqual(self.block(err)[1:-1], ["runner [/the/run file]", "hook [/the/run file]"])
 
     def test_its_command_status_is_said_and_the_runs_stands(self) -> None:
         rc, err = self.runs("grep -E 'no such claim' log", "false")
@@ -1056,7 +1063,7 @@ class FailingLines(unittest.TestCase):
 
 class RunReportRecord(unittest.TestCase):
     """THE RUN REPORT's run file (#1768): the main runner and its report get one FLEET_LEG_RUN_RECORD;
-    the control's runner and report, and a fail-lines command, get it unset."""
+    the control's runner, report and fail-lines command get it unset."""
 
     def test_only_the_main_run_and_its_report_get_the_run_file(self) -> None:
         show = 'printf "%s %s [%s]\\n" "${0##*/}" "$(cat state)" "${FLEET_LEG_RUN_RECORD-unset}"'
@@ -1090,6 +1097,22 @@ class RunReportRecord(unittest.TestCase):
             self.assertEqual([x for x in done.stderr.splitlines() if x.endswith("]")], [
                 "run whole [/the/run file]", "report whole [/the/run file]",
                 "run broken [unset]", "report broken [unset]", "fail-lines broken [unset]"])
+
+
+class ControlVerdict(unittest.TestCase):
+    def test_a_slot_refusal_inside_a_started_control_is_no_control(self) -> None:
+        # The far side's verdict after a clean revert. Only the runner knows its own slot was refused.
+        verdict = leg.LEG[leg.LEG.index('if [ -z "$crc" ]; then'):]
+        script = 'say() { printf "%s\\n" "$*"; }; finish() { exit "$1"; }; results=$1; crc=$2\n' + verdict
+        with tempfile.TemporaryDirectory() as d:
+            results = Path(d, "results")
+            results.write_text("control-started\n")
+            for rc in (74, 75, 76):
+                with self.subTest(rc=rc):
+                    done = subprocess.run([RUNS_BASH, "-c", script, "x", str(results), str(rc)],
+                                          capture_output=True, text=True)
+                    self.assertEqual(done.returncode, int(rc == 75), done.stdout + done.stderr)
+                    self.assertIn("NO CONTROL" if rc == 75 else "control failed as required", done.stdout)
 
 
 class OwedReceipt(unittest.TestCase):
