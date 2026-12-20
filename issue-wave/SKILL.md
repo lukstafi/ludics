@@ -952,10 +952,10 @@ A merge the user grants past a gate, with `--allow-no-verdict` (a CI outage's wi
 or `--over-checkpoint`, is yours alone, as workers refuse relayed consent (ludics#559). For each PR
 it covers that only that gate holds, have its worker stop its merge wait and hand back, run `merge`
 with that flag (in a window: under `timeout` for its remainder, none left: skip it), read the PR's
-state, resume the worker with it, and re-check each merge's master run. Before an `--override`, read
-the head's `checks` report and merge only when the grant names every red or cancelled run and check
-there. Read the worker's `watch` and `merge --wait` reports, at most one plain `checks`, and arm no
-observer (ship-pr's *polling budget*).
+state, resume the worker with it, and re-check each merge's master run. Use `--override` only when
+the head's `checks` report and the grant both identify every red or cancelled run and check.
+Skip on incomplete evidence (unread runs or unnamed failures). Read the worker's `watch` and
+`merge --wait` reports, at most one plain `checks`, and arm no observer (ship-pr's *polling budget*).
 
 ### Re-check for a rival PR before each queued launch
 
