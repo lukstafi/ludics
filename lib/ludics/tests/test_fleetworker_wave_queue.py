@@ -468,7 +468,7 @@ class Queue(DriveCase):
                 self.out["gate stderr"] = report
                 self.assertFalse(driver.gate_open(slot))
             self.assertEqual(len(self.attention()), 1)
-            self.assertIn("no run in flight at the tip", self.attention()[0])
+            self.assertIn("snapshot reports no run in flight at the tip", self.attention()[0])
             self.clock += 1800
             self.out["gate stderr"] = idle + f"           (ci is running now at {A[:8]})\n"
             self.assertFalse(driver.gate_open(slot))

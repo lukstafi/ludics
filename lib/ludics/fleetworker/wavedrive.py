@@ -639,12 +639,12 @@ a task is prepared, with ``--no-wait``: a single checker read, no base observer 
 polling pause. Pending (exit 4) is read again next tick, without a retry backoff. After 600 seconds of
 pending snapshots at the same observed remote tip (or continuously unreadable tip samples),
 one non-final attention line wakes the heartbeat. Every 1800 seconds of NO VERDICT with no
-run in flight at that tip wakes it again. A running or unknown sample breaks this second interval.
+run reported in flight at that tip wakes it again. A running or unknown sample breaks this second interval.
 Both clocks are in memory and reset on any non-4 exit, a changed tip sample (including
 readable↔unreadable), or a driver restart. Neither notice admits anything or changes a retry.
 RUN STATUS (#1860). Read only the snapshot's NO VERDICT header on gate stderr for this repo,
-branch and sampled eight-digit tip. The checker names the tip's own run in flight there, or
-reports no judgment without one. Ignore workflow details (a running job can be at an older
+branch and sampled eight-digit tip. The checker reports flight for the newest run per workflow.
+It can omit an older run even at the same SHA. Ignore workflow details (a running job can be at an older
 commit). An unreadable tip, unmatched report or unanswered anchor leaves run status unknown.
 Only pending reads sample ``git ls-remote origin refs/heads/<MAIN>`` (10 s timeout);
 this diagnostic sample observes changes between ticks, not moves away and back between reads,
@@ -2738,13 +2738,13 @@ class Driver:
             elif self.gate_idle_since is None:
                 self.gate_idle_since = stamp
             if self.gate_idle_since is not None and stamp - self.gate_idle_since >= GATE_REMINDER:
-                self.tell(slot, LAUNCH, f"the launch gate cannot judge this tip ({sha}). No verdict and no run in flight"
+                self.tell(slot, LAUNCH, f"the launch gate cannot judge this tip ({sha}). Snapshots have shown no verdict and no run in flight"
                           f" at the tip for at least {GATE_REMINDER} s. Check which workflow has no verdict.")
                 self.gate_idle_since = stamp
                 self.gate_pending_told = True
             elif not self.gate_pending_told and stamp - self.gate_pending_since >= 600:
                 status = ("no verdict, or the anchor did not answer" if flying is None else
-                          "runs in flight at the tip" if flying else "no run in flight at the tip")
+                          "snapshot reports runs in flight at the tip" if flying else "snapshot reports no run in flight at the tip")
                 self.tell(slot, LAUNCH, f"the launch gate has stayed pending ({status}) for at least 600 s;"
                           f" tip sample {sha or 'unreadable'};"
                           " no queued task is admitted; retrying next tick")
