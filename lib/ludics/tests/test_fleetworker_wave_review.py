@@ -176,6 +176,7 @@ class Review(WaveDirCase):
                      "missing measurements for the PR's predicted consequences",
                      "any such unmeasured consequence is **blocking**",
                      'even if the PR says "Part of"',
+                     "When requesting a detector exemption, name what ends it",
                      # ludics#1542: the producer and boundary rules weigh at-open counterexamples too.
                      "Name the producer that could emit it",
                      "outside the boundary the module's header states, is a **suggestion**",
@@ -183,6 +184,7 @@ class Review(WaveDirCase):
                      "A rebuttal on that stated boundary holds unless you name a real producer, with a reachable\n  path"):
             self.assertIn(want, prompt)
         self.assertNotIn("confirm review", prompt)
+        self.assertNotIn("after-round-six grounds", prompt)
         self.assertNotIn("Past its third", prompt)
         self.assertNotIn("@@", prompt)
         self.assertEqual(self.shim_calls, [
@@ -354,11 +356,19 @@ class Review(WaveDirCase):
                          "A rebuttal on that stated boundary holds unless you name a real producer, with a reachable\n  path",
                          "a rebuttal on the stated boundary that holds is REBUTTED",
                          "a simpler way to enforce the invariant that keeps failing",
-                         "for a parser or scrubber, by default the\nsmallest input",
+                         "For a parser or scrubber, prefer the\nsmallest input",
+                         "Check the last confirm since that at-open.",
+                         "a valid `VERDICT: blocking` with a positive blocking count",
+                         "a finding with such a citation blocks only on one of ship-pr's after-round-six grounds",
+                         "The finding invalidates the central claim or its evidence.",
+                         "documented owned base red",
+                         "Do not query CI.",
+                         "This limit never clears unresolved blockers",
                          "Past its third, only a counterexample with a named producer\nand a reachable path blocks."):
                 self.assertIn(want, prompt)
             # ludics#1542: the producer and boundary rules sit once, in the common part, ahead of the round budget.
-            for rule in ("Name the producer that could emit it", "A rebuttal on that stated boundary holds unless",
+            for rule in ("When requesting a detector exemption, name what ends it",
+                         "Name the producer that could emit it", "A rebuttal on that stated boundary holds unless",
                          "outside the boundary the module's header states, is a **suggestion**"):
                 self.assertEqual(prompt.count(rule), 1, rule)
                 self.assertLess(prompt.index(rule), prompt.index("This is confirm round 1 of this PR"), rule)
@@ -425,6 +435,9 @@ class Review(WaveDirCase):
                 self.assertTrue(message.startswith(f"MERGE NOT CLEARED 7 {self.base}\n"), message)
                 # ludics#1767: from the first blocking confirm, a recurring invariant goes to the coordinator.
                 self.assertIn("the last line `NEEDS_DESIGN 7 <the invariant's class>`", message)
+                self.assertIn("the last two confirms since the latest at-open both have positive blocking counts", message)
+                self.assertIn("any earlier confirm since that at-open requested or its fix added", message)
+                self.assertIn("Propose one design, considering removal first.", message)
                 if n < 3:
                     self.assertNotIn(steer, message)
                 else:

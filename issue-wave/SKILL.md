@@ -866,9 +866,9 @@ push, and a finding past it is rebutted or deferred. The policy is the brief's, 
 worker itself, since your note lands only when a heartbeat is read (`templates/shared/landing.md`,
 *Convergence*: a **silent** defect is must-fix through round six, a **loud** one deferred). What
 stays yours:
-- **Decide a recurring invariant once.** A worker blocked twice on one ends its turn with
-  `NEEDS_DESIGN` and its class (`templates/shared/checkpoint.md`). Settle the class, not the
-  instance, in a scope decision, which later confirms quote
+- **Decide the class once.** A recurring invariant or consecutive blocks involving
+  confirm-requested machinery trigger `NEEDS_DESIGN` (`templates/shared/checkpoint.md`).
+  Record removal or narrowing as a scope decision with `wave decide` for later confirms
   ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 10).
 - **Read the rounds on every heartbeat**, with `fleet-worker.sh prs <owner/repo> --wave <id>` for
   EACH wave repository - the PR repository (`lukstafi/ocannl-staging` for an ahrefs/ocannl wave),

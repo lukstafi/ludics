@@ -146,6 +146,8 @@ THE ANSWERS:
             - a measurement past ``window_attention_seconds`` that would suspend other workers
               (assign.py's THE LONG WINDOW): the note names them, and the coordinator moves them or
               approves it with ``--allow-suspend``, which this driver never passes.
+            - declared measurement inputs changed or conflicted with main, or could not be compared
+              (assign.py's THE DECLARED INPUTS). The driver never passes ``--allow-drift``.
             The code sources are ``registry.AssignmentInput``, ``execution.cmd_execution`` (the
             endpoint map and revision refusals through ``execution.fail(..., refusal_status=...)``),
             and assign's usage exits.

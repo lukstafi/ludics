@@ -430,6 +430,10 @@ class ShippedTemplate(unittest.TestCase):
                             found = [line for line in brief.split("\n") if line.startswith("## ") and line in HEADINGS]
                             self.assertEqual(found, [h for h in HEADINGS if review or h != "## The review checkpoint"])
                             self.assertEqual(brief.count("REVIEW_REQUEST <PR number> <head sha>"), 1 if review else 0)
+                            for rule in ("Accept a detector exemption only with a bound and evidence from the state's owner.",
+                                         "the last two confirms since the latest at-open both have positive blocking counts",
+                                         "Propose one design, considering removal first."):
+                                self.assertEqual(" ".join(brief.split()).count(rule), 1 if review else 0, rule)
                             self.assertIn(f"`HANDBACK {task}`", brief)
                             self.assertIn('"purpose":"<what the run is for, in one line>"', brief)
                             self.assertIn("never borrow, copy or export a credential from another box, file or account", brief)

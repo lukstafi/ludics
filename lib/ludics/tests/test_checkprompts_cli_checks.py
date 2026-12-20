@@ -1485,6 +1485,8 @@ def brief_tree(root: str) -> None:
         write(os.path.join(template, part), f"## {part}, for `@@WORKER@@`\n")
     for part in BRIEF_SHARED:
         body = BRIEF_AFTER_MERGE if part == "after-merge.md" else f"## {part}, in `@@WT@@`\n"
+        if part == "checkpoint.md":
+            body = read(os.path.join(SRC, "issue-wave", "templates", "shared", part))
         write(os.path.join(root, "issue-wave", "templates", "shared", part), body)
     for part in ("planning-paired.md", "planning-paired+critique.md"):
         write(os.path.join(root, "issue-wave", "templates", "shared", part), BRIEF_PLANNING)
@@ -1601,13 +1603,14 @@ class BriefTemplateTest(Case):
 
         def review_tree() -> None:
             brief_tree(R)
-            for part, text in (("checkpoint.md", "Review @@REPO@@#@@PR@@ at @@SHA8@@ of @@WAVE@@.\n"), ("clone.md", "In a clone of @@REPO@@ (@@KIND@@).\n"),
+            for part, text in (("checkpoint.md", read(os.path.join(SRC, V, "checkpoint.md"))),
+                               ("clone.md", "In a clone of @@REPO@@ (@@KIND@@).\n"),
                                ("ceilings.md", "Raised since @@FORK@@:\n@@CEILING_RAISES@@\n"),
                                ("codex.md", "In a read-only sandbox of @@REPO@@ at @@FORK@@ (@@PR_FILE@@, @@CONTEXT_FILES@@).\n"),
                                ("issue.md", "For @@ISSUE@@.\n"),
                                ("source.md", "From @@SOURCE@@, see `@@BRIEF@@`.\n"),
                                ("scope.md", "Decided on @@SCOPE_ISSUE@@ under `@@SCOPE_HEADING@@`:\n@@SCOPE_DECISIONS@@\n"),
-                               ("confirm.md", "After @@REVIEWED_SHA@@.\n"),
+                               ("confirm.md", read(os.path.join(SRC, V, "confirm.md"))),
                                ("measurement.md", "Verify @@SHA@@.\n"),
                                ("verdict.md", "End on the verdict (@@KIND@@).\n")):
                 write(os.path.join(R, V, part), text)
@@ -1620,8 +1623,9 @@ class BriefTemplateTest(Case):
              f"FAIL: {V}confirm.md: is missing, or no regular file: wave review looks this shipped part up"),
             ("a file wave review never reads", lambda: write(os.path.join(R, V, "notes.md"), "x\n"),
              f"FAIL: {V}notes.md: is no part wave review reads"),
-            ("an issue name in the checkpoint part", lambda: append(os.path.join(R, V, "checkpoint.md"), "@@ISSUE@@\n"),
-             f"FAIL: {V}checkpoint.md: {V}checkpoint.md:2: @@ISSUE@@ is not rendered"),
+            ("an issue name in the checkpoint part",
+             lambda: rewrite(R, V + "checkpoint.md", pattern=r"\A", repl="@@ISSUE@@\n", lines=False),
+             f"FAIL: {V}checkpoint.md: {V}checkpoint.md:1: @@ISSUE@@ is not rendered"),
             ("a brief name in the project's review part", lambda: append(os.path.join(R, ".github", "review-checkpoint.md"), "@@WT@@\n"),
              "FAIL: .github/review-checkpoint.md: .github/review-checkpoint.md:4: @@WT@@ is not rendered"),
             ("a reference to no file", lambda: append(os.path.join(R, V, "verdict.md"), "See `issue-wave/references/gone.md`.\n"),
@@ -1632,6 +1636,30 @@ class BriefTemplateTest(Case):
                 review_tree()
                 damage()
                 self.expect(f"{label} is refused", 1, want)
+
+        # Damage one requirement at a time in the shipped parts, including each independent blocking ground.
+        for part, phrase in (
+            ("review/checkpoint.md", "what ends it"),
+            ("review/checkpoint.md", "state's owner"),
+            ("review/checkpoint.md", "Failing toward the alert"),
+            ("review/confirm.md", "last confirm"),
+            ("review/confirm.md", "positive blocking count"),
+            ("review/confirm.md", "whose fix introduced it"),
+            ("review/confirm.md", "blocks only on one"),
+            ("review/confirm.md", "materially worsens"),
+            ("review/confirm.md", "central claim"),
+            ("review/confirm.md", "failing non-advisory check"),
+            ("review/confirm.md", "owned base red"),
+            ("shared/checkpoint.md", "evidence from the state's owner"),
+            ("shared/checkpoint.md", "fail toward the alert"),
+            ("shared/checkpoint.md", "any earlier confirm"),
+            ("shared/checkpoint.md", "removal first"),
+        ):
+            with self.subTest(part=part, phrase=phrase):
+                review_tree()
+                rel = "issue-wave/templates/" + part
+                rewrite(R, rel, pattern=phrase.replace(" ", r"\s+"), repl="omitted", lines=False)
+                self.expect(f"losing {phrase} is refused", 1, f"FAIL: {rel}: missing pinned sentence")
 
     def test_the_ab_judge_part_is_held_to_its_own_files_and_names(self) -> None:
         R, A = self.root, "issue-wave/templates/ab/"

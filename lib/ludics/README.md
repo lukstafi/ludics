@@ -647,6 +647,13 @@ fleetworker/tiprun.py
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
+fleetworker/inputs.py
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "wave kit"
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
+
 fleetworker/assign.py fleetworker/placement.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
     issue-wave/scripts/test-fleet-execution.py
@@ -964,6 +971,12 @@ shown without a count cap, and the complete log is retained. Targeted unit negat
 middle diagnostics and cleanup survival. Review regression tests distinguish unstarted receipts,
 scan overrun diagnostics once, handle unreadable logs, and enforce replacement decoding; all fail
 against pre-fix `e23e7b0a`.
+
+Agent notes (wave-20261220-ludics, t1833, #1833). An OCANNL merge on minix-amd-linux
+[peaked at 4.85 GiB](https://github.com/lukstafi/ludics/issues/1833#issuecomment-7885089218)
+including command temporaries. Merge checkouts now use the box's `merge-builds` state directory
+unless `TMPDIR` is set and nonempty. `watch` sweeps dead owners' build directories there on
+every invocation, independently of the interval for log staging and of the usual temporary sweep.
 
 Agent notes (wave-20261125-ludics, t1341; refs #1341): On POSIX `watch` sweeps reserved staging
 across the box after the daily interval. The walk and deletion use directory descriptors and
