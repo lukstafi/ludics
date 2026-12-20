@@ -435,10 +435,9 @@ driver hands you as an attention line.
    assignment. A busy box or other retryable refusal goes to attention after six tries. Read
    the assignment diagnostics and relay the cure before asking the worker to try again.
    The heartbeat prints each new attention line and returns early when one arrives. Answer the
-   turn by hand; the worker's next turn is the driver's again. When a reply to a parked attention
-   turn must wait on an execution concluding, a prerequisite task landing, a measurement window
-   clearing, or an explicit readiness signal, queue it through the driver instead of writing an
-   ad-hoc background resume helper (`deliver-when.sh`):
+   turn by hand. The driver handles the next. Queue deferred replies through the driver.
+   Passing results protect inputs until owner PR merge (`--after-task`), closure or hand-back
+   without a PR (signal `--when-ready` for either). Execution conclusion alone cannot release them.
 
    ```
    fleet-worker.sh wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file> \
@@ -490,7 +489,9 @@ driver hands you as an attention line.
    that ended in doubt (a NOTE, an unknown outcome, a driver stopped inside it) is an attention
    line too, and keeps its host's slot until you set its row `launched` or close it. An entry's
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
-   every entry one. An optional `"acceptance": "measurement"` marks a measurement-accepted task
+   every entry one. Optional `"inputs": ["src/", "bench/*.py"]` adds paths to every measurement
+   assigned for the task (manual prep takes repeated `--input <pattern>`). Resolve any mismatch
+   with pending prep before launch. After launch the prepared base stands. An optional `"acceptance": "measurement"` marks a measurement-accepted task
    (passed as `--acceptance measurement`: it needs a configured reviewer for the worker kind, a
    pending prep that disagrees with the entry is an attention line, and hand-back flags a merge
    lacking head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`

@@ -116,9 +116,9 @@ the owning `wave drive` flags it once per leg. Check the run and recover `EXECUT
 - Beyond 30 minutes (`window_attention_seconds`), move named workers or approve suspension with
   `--allow-suspend <request_id>`. However opened, longer windows trigger `wave drive` attention
   naming suspended workers.
-- Declared inputs conflict or changed on `vars.MAIN` since the merge base. Request a rebase or
-  approve history with `--allow-drift <request_id>`. Supply `--wave <wave.json>` and repair failed
-  comparisons before retrying. Missing inputs or unmatched patterns warn.
+- Worker and prep inputs (64 distinct patterns combined) need `--wave <wave.json>`. For conflicts
+  or changes on `vars.MAIN` since the merge base, rebase or approve history with `--allow-drift
+  <request_id>`. Repair failed comparisons. Missing inputs or unmatched patterns warn.
 
 While the window is opening or open:
 

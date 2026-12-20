@@ -23,9 +23,9 @@ directory and everything below it; `src/*.ml`, `*` crossing `/`; `tools/evaluate
 Declare everything the measurement reads. Exclude files it writes and committed results.
 Rebase before requesting if main changed an input. Results carry only while inputs stay unchanged
 and every pattern names a measured file. An `EXACT HEAD ONLY` warning means they cannot carry.
-Until the coordinator concludes the measurement, `pr-review.sh merge` refuses any other PR to this
-repository that changes one of them; your own PR on @@BR@@ is not held. A retry of the request
-repeats the same list.
+Repeat your list on retry. Assignment adds coordinator inputs. `pr-review.sh merge` holds other
+PRs changing either set during execution and after a pass until your @@BR@@ PR merges or closes
+(or hand-back if none opens).
 
 Always name a measurement's `"deadline":<seconds>`: its whole time from its hold's opening to its
 conclusion. 1800 or less (the default bound; a wave file may set another) is assigned without

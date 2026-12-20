@@ -341,9 +341,10 @@ leading `/`, no `..` component, no control character). With it may ride `owner_b
 of the PR the measuring task itself ships (`execution assign` copies it from the base's `branch`):
 that one PR is the measurement's own. Both are refused on a correctness request, `owner_branch`
 without `inputs`, and both are fixed for the record's life, a retry naming others refused. What
-reads them is `pr-review.sh merge` (prreview/measurement.py): while the record is not concluded, a
-PR to the request's repository that changes a declared input is refused, unless it is the owner's.
-This module only records them. A copy from before this field refuses a payload carrying it (it
+reads them is `pr-review.sh merge` (prreview/measurement.py): the owner's PR alone
+may change them while active, and after a pass until the owner merges or closes (ludics#1741).
+The merge gate's internal list option `inputs: true` includes concluded declarations in an active
+listing. The gate decides which still hold. A copy from before this field refuses a payload carrying it (it
 copies an unknown payload key into the request and validates it as new) and ignores it on a
 stored record, as every copy ignores a top-level field.
 
@@ -1999,16 +2000,16 @@ def main(argv: list[str]) -> None:
     records = load_records(directory)
     if action == "list":
         options = as_object(json.loads(raw))
-        if (options is None or set(options) - {"active", "compact", "host"}
+        if (options is None or set(options) - {"active", "compact", "host", "inputs"}
                 or any(type(value) is not bool for key, value in options.items() if key != "host")):
-            refuse("list options must be active/compact booleans and a host")
+            refuse("list options must be active/compact/inputs booleans and a host")
         if "host" in options:
             nonempty(options, ["host"])
         flags = options
         # Validate the entire ledger above before filtering: a compact view must not hide
         # corrupt ownership evidence, including a malformed terminal record.
         selected = [record for record in records.values()
-                    if not flags.get("active") or record["state"] != "concluded"]
+                    if not flags.get("active") or record["state"] != "concluded" or (flags.get("inputs") and "inputs" in record)]
         if "host" in flags:
             selected = on_one_box(selected, flags["host"], boxes, map_spec)
         selected = [lease_free(record, compact=bool(flags.get("compact"))) for record in selected]

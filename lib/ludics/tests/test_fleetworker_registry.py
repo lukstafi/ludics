@@ -920,6 +920,19 @@ class MeasurementInputs(RegistryCase):
         rc, listed, _ = self.call("list", {"active": True, "compact": True})
         self.assertEqual((rc, listed[0]["inputs"], listed[0]["owner_branch"]), (0, ["bench/", "src/*.ml"], "claude/w1-1"))
 
+    def test_merge_listing_adds_only_concluded_declarations(self) -> None:
+        for identity, fields in (("plain", {}), ("declared", {"inputs": ["src/"]})):
+            self.assertEqual(self.window(identity, **fields)[0], 0)
+            self.assertEqual(self.call("conclude", {"request_id": identity, "verdict": "not-launched",
+                                                    "log": "/dev/null", "evidence": "unit"})[0], 0)
+        self.assertEqual(self.call("reserve", request("live"))[0], 0)
+        for flag, expected in ((False, {"live"}), (True, {"live", "declared"})):
+            rc, rows, err = self.call("list", {"active": True, "inputs": flag, "compact": True})
+            self.assertEqual(rc, 0, err)
+            self.assertEqual({r["request_id"] for r in rows}, expected)
+            self.assertTrue(all("history" not in r and "lease_token" not in r for r in rows))
+        self.assertEqual(self.call("list", {"inputs": 1})[0], 1)
+
     def test_bad_inputs_and_a_correctness_request_are_refused(self) -> None:
         for bad, said in (([], "nonempty JSON list"), ("bench/", "nonempty JSON list"), ([""], "1 to 200"),
                           (["/abs"], "relative to the repository root"), (["a/../b"], "no .. component"),
@@ -1716,7 +1729,7 @@ class Waiters(RegistryCase):
             ({"waiter": self.waiter(ttl=0)}, "a waiter's ttl must be a whole number of seconds from 1 to 3600"),
             ({"waiter": self.waiter(ttl=True)}, "a waiter's ttl must be a whole number of seconds from 1 to 3600"),
             ({"waiter": self.waiter(box="rgo")}, "waiter box rgo: no FLEET_BOXES entry (mac) is that box"),
-            ({"waiter": self.waiter(), "verbose": True}, "list options must be active/compact booleans and a host"),
+            ({"waiter": self.waiter(), "verbose": True}, "list options must be active/compact/inputs booleans and a host"),
         ]
         for payload, why in cases:
             rc, _, err = self.call("wait", payload)

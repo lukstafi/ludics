@@ -1,25 +1,29 @@
 """Merge's MEASUREMENT INPUTS gate (ludics#1695): a PR is not merged while it changes the declared
-inputs of a measurement whose record is not concluded.
+inputs of an active measurement or a passing result awaiting its owner (ludics#1741).
 
 An exclusive measurement window protects its box, not what it measures: a PR merged mid-measurement
 that changes the measured code leaves the measurement describing a tree that is no longer the base
-(the InvarGenT wave re-measured for 3 1/2 hours). A measuring request declares its ``inputs``,
+(the InvarGenT wave re-measured for 3 1/2 hours). Assignment combines worker and coordinator ``inputs``,
 path patterns kept on its execution-registry record (registry.py's THE MEASUREMENT'S INPUTS), and
 ``merge`` reads them before every attempt and every resend (merge.py's ``measurement_gate``).
 
 WHAT IS READ -- the boundary, a fail-closed allowlist:
-  - the anchor's registry, by its lease-free ``list`` action (active records, compact), shipped
+  - the anchor's registry, by its lease-free ``list`` action (active records plus concluded declarations, compact), shipped
     from this checkout's ``registry.py`` as TEXT -- never imported, its ``fcntl`` would end a merge
     on Git Bash before this gate could fail open. Only when the caller is a fleet box (its
     FLEET_LOCAL_BOX, or the hostname map's box, is in FLEET_BOXES) or names FLEET_ANCHOR itself:
     any other caller reads nothing, and merges as before (the default anchor would send every
     merge on every machine to ssh). Bounded by ``TIMEOUT`` seconds, read afresh on every call.
-  - of its records, the CANDIDATES: ``request.kind`` ``measurement``, ``state`` not ``concluded``
-    (a window or not, reserved, running, uncertain, suspended: only a conclusion, of any verdict,
-    releases the inputs; a deadline past is said, and releases nothing), a nonempty top-level
-    ``inputs`` list, and ``request.repository`` equal to the PR's repository, letter case aside.
-    Nothing else is a candidate: no pending-window mark, no correctness record, no other repository.
-  - with a candidate only: the PR (``pulls/<n>``) before and after its files
+  - candidates are measurements of this repository (case insensitive) with nonempty top-level
+    ``inputs``. Every unconcluded one counts, even overdue. After conclusion only a ``pass`` with
+    ``owner_branch`` can count, while a same-repository PR on that exact branch is open.
+  - owner reads: all pages of open pulls once, then all states by head for each absent branch
+    with a live worker (an unconcluded standing reservation of this repository, wave and worker).
+    Read only state, number, closed_at, head ref and both repositories. A closure at or after
+    the measurement's creation (GitHub and anchor UTC, whole seconds) releases unless another
+    PR is open. Earlier closures belong to a previous use of the branch. Without such a PR the
+    hold lasts until the last standing reservation concludes. No board or process is read.
+  - only with a candidate still protected after the owner reads: the PR (``pulls/<n>``) before and after its files
     (``pulls/<n>/files``, every page). The head SHA, which must be the gated head, the base ref,
     SHA and repository must be the same in both reads, and the files' row count must be the PR's
     ``changed_files`` (counted before a rename's old name is added), which must be at most GitHub's
@@ -42,14 +46,15 @@ THE OUTCOMES. ``NotRead``: no fleet here (silent: no FLEET_ANCHOR, and this box'
 FLEET_LOCAL_BOX or the hostname map gives it -- is not in FLEET_BOXES, decided before any other
 setting is validated), or the registry could not be read -- a config refusal, a pin refusal, a nonzero exit (ssh's 255, the bound's 124), an answer that is not a JSON
 array of objects; the merge goes on, saying so (FAIL OPEN: this protects a measurement, not the
-default branch). ``Clear``: no candidate, or none this PR touches. ``Held``: a candidate whose
+default branch). An unread owner list (failed call, missing or malformed pages) warns and
+skips only the concluded results dependent on that read. ``Clear``: no candidate, or none this PR touches. ``Held``: a candidate whose
 inputs the PR changes; merge refuses (exit 1) unless ``--over-measurement``. ``Unknown``: a
 candidate stands and the PR's files or the base's renames could not be established (unread,
 unparsed, cut, moved during the read); merge refuses with exit 3 -- unknown is never disjoint (FAIL CLOSED).
 
 NOT COVERED: web merges and direct pushes; a window opening between the last read and GitHub's
-write; a PR merged after the record concludes but before the measuring PR merges; a record with no
-``owner_branch`` (a coordinator's hand payload), whose own PR goes over it with ``--over-measurement``.
+write; clock skew or branch reuse within one second; ownership changes after a read; a missing owner branch beyond conclusion. A leaked standing
+reservation keeps the pre-PR hold until reconciled. A hand window without standing has no pre-PR hold.
 
 THE OTHER READER. ``wave review`` (wavereview.py's MEASURED INPUTS, ludics#1761) asks of a CONCLUDED
 measurement whether its declared inputs changed up to the reviewed head, with this module's
@@ -63,14 +68,16 @@ import os
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from ludics import cli, proc
 from ludics.fleetworker.config import (DEFAULT_BOXES, DEFAULT_HOSTNAME_MAP, Config, detect_local_box, load_config,
                                        pin_refusal, short_hostname)
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, REGISTRY_PY, far_argv, prelude, registry_command
-from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, ListOk, ListUnparsed, api_list
+from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, ListOk, ListUnparsed, api_list, json_stream
 from ludics.prreview.mergebuild import fleet_worker_path
+from ludics.prreview.shtext import encode_ref
 
 TIMEOUT = 20
 FILES_CAP = 3000  # GitHub lists at most this many of a PR's files
@@ -90,6 +97,7 @@ class Clear:
     """No candidate stands against the PR; ``owned`` the request ids it was let through as its own."""
 
     owned: tuple[str, ...] = ()
+    unread: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,16 +107,19 @@ class Hold:
 
     record: dict[str, Any]
     hits: tuple[tuple[str, str, str], ...]
+    owner_pr: int | None = None
 
 
 @dataclass(frozen=True)
 class Held:
     holds: tuple[Hold, ...]
+    unread: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Unknown:
     why: str
+    unread: tuple[str, ...] = ()
 
 
 type Outcome = NotRead | Clear | Held | Unknown
@@ -143,7 +154,7 @@ def fleet_config(env: Mapping[str, str]) -> Config | NotRead:
 
 
 def read_records(env: Mapping[str, str]) -> list[dict[str, Any]] | NotRead:
-    """The anchor's active records (compact), or why they were not read."""
+    """The anchor's active records and concluded input declarations (compact), or why they were not read."""
     cfg = fleet_config(env)
     if isinstance(cfg, NotRead):
         return cfg
@@ -153,7 +164,7 @@ def read_records(env: Mapping[str, str]) -> list[dict[str, Any]] | NotRead:
             source = f.read()
     except OSError as exc:
         return NotRead(f"this checkout's registry program could not be read ({exc.strerror})")
-    payload = json.dumps({"active": True, "compact": True}, separators=(",", ":"))
+    payload = json.dumps({"active": True, "inputs": True, "compact": True}, separators=(",", ":"))
     try:
         script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(source, payload)
         argv = far_argv(cfg, cfg.anchor, ["EXECUTION", "x", "x", "list", "x", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots])
@@ -189,8 +200,9 @@ def measures(record: dict[str, Any], repo: str) -> bool:
 
 def candidates(records: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
     """The records whose inputs a PR to ``repo`` must not change (WHAT IS READ)."""
-    return [record for record in records if measures(record, repo) and record.get("state") != "concluded"
-            and isinstance(record.get("inputs"), list) and record["inputs"]]
+    return [record for record in records if measures(record, repo) and isinstance(record.get("inputs"), list)
+            and record["inputs"] and (record.get("state") != "concluded"
+                                     or (record.get("verdict") == "pass" and record.get("owner_branch")))]
 
 
 def matches(name: str, pattern: str) -> bool:
@@ -229,6 +241,87 @@ def owns(record: dict[str, Any], pr: dict[str, Any]) -> bool:
     base_repo = cast(dict[str, Any], base.get("repo") or {}).get("full_name")
     return (head.get("ref") == branch and isinstance(head_repo, str) and head_repo.lower() == repo.lower()
             and isinstance(base_repo, str) and base_repo.lower() == repo.lower())
+
+
+def _owner_pulls(session: GhSession, repo: str, branch: str = "") -> list[dict[str, Any]] | str:
+    """Unlike api_list, require a page even for an empty history: only [] means no PR yet."""
+    query = f"state=all&head={repo.split('/')[0]}:{encode_ref(branch)}" if branch else "state=open"
+    result = session.retry("read", ["api", "--paginate", f"repos/{repo}/pulls?{query}&per_page=100"])
+    if not isinstance(result, GhOk):
+        return session.err_line() or "no answer"
+    pages = json_stream(result.stdout)
+    if not pages or not all(isinstance(page, list) for page in pages):
+        return "expected paginated PR lists"
+    pulls: list[dict[str, Any]] = []
+    for page in cast(list[list[Any]], pages):
+        for item in page:
+            if not isinstance(item, dict):
+                return "expected a PR object"
+            pull = cast(dict[str, Any], item)
+            if (pull.get("state") not in ("open", "closed") or (not branch and pull["state"] != "open")
+                    or type(pull.get("number")) is not int or pull["number"] <= 0):
+                return "invalid PR state or number"
+            for side in ("head", "base"):
+                end = pull.get(side)
+                if not isinstance(end, dict):
+                    return f"missing PR {side}"
+                fields = cast(dict[str, Any], end)
+                if side == "head" and not (isinstance(fields.get("ref"), str) and fields["ref"]):
+                    return "missing PR head ref"
+                if side == "head" and "repo" in fields and fields["repo"] is None:
+                    continue  # a deleted fork cannot own a measurement of this repository
+                origin = fields.get("repo")
+                if not isinstance(origin, dict) or not isinstance(cast(dict[str, Any], origin).get("full_name"), str):
+                    return f"missing PR {side} repository"
+            pulls.append(pull)
+    return pulls
+
+
+def _awaiting(session: GhSession, repo: str, records: list[dict[str, Any]], passed: list[dict[str, Any]]
+              ) -> tuple[dict[str, int | None], tuple[str, ...]]:
+    """Held request IDs, mapped to the open PR or None before opening, and fail-open warnings."""
+    if not passed:
+        return {}, ()
+    opened = _owner_pulls(session, repo)
+    if isinstance(opened, str):
+        return {}, (f"skipping concluded measurements of {repo}: open PRs unread ({opened})",)
+    live = {(r["request"]["wave"], r["request"]["worker"]) for r in records
+            if r.get("state") != "concluded" and r["request"].get("standing") is True
+            and r["request"]["repository"].lower() == repo.lower()}
+    pending: dict[str, int | None] = {}
+    warnings: list[str] = []
+    history: dict[str, list[dict[str, Any]] | str] = {}
+    for record in passed:
+        branch = record["owner_branch"]
+        rid = describe_id(record)
+        if owner := next((p for p in opened if owns(record, p)), None):
+            pending[rid] = owner["number"]
+            continue
+        request = record["request"]
+        if (request["wave"], request["worker"]) not in live:
+            continue
+        if branch not in history:
+            history[branch] = _owner_pulls(session, repo, branch)
+        rows = history[branch]
+        if isinstance(rows, str):
+            warnings.append(f"skipping concluded measurement {describe_id(record)}: {shlex.quote(branch)} PRs unread ({rows})")
+            continue
+        matching = [p for p in rows if owns(record, p)]
+        if owner := next((p for p in matching if p["state"] == "open"), None):
+            pending[rid] = owner["number"]  # opened between the two reads
+            continue
+        if matching:
+            # GitHub timestamps closures to the second. A previous use of this branch cannot
+            # release a new worker's measurement before it opens its own PR.
+            try:
+                created = datetime.fromisoformat(record["created_at"]).replace(microsecond=0)
+                if any(datetime.fromisoformat(p["closed_at"]) >= created for p in matching):
+                    continue
+            except (KeyError, TypeError, ValueError):
+                warnings.append(f"skipping concluded measurement {rid}: unread PR closure or measurement creation time")
+                continue
+        pending[rid] = None
+    return pending, tuple(warnings)
 
 
 def _identity(pr: dict[str, Any]) -> tuple[Any, ...]:
@@ -307,45 +400,49 @@ def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, s
     if isinstance(records, NotRead):
         return records
     standing = candidates(records, repo)
+    # A historical pass alone must never make a failed gated-PR read refuse a merge.
+    pending, unread = _awaiting(session, repo, records, [r for r in standing if r.get("state") == "concluded"])
+    standing = [r for r in standing if r.get("state") != "concluded" or describe_id(r) in pending]
     if not standing:
-        return Clear()
+        return Clear(unread=unread)
     before = _read_pr(session, repo, num)
     if isinstance(before, str):
-        return Unknown(before)
-    owned = tuple(_text(r.get("request_id")) for r in standing if owns(r, before))
+        return Unknown(before, unread)
+    owned = tuple(describe_id(r) for r in standing if owns(r, before))
     standing = [r for r in standing if not owns(r, before)]
     if not standing:
-        return Clear(owned)
+        return Clear(owned, unread)
     pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
     if pr_head != head:
-        return Unknown(f"the PR's head is {_text(pr_head)}, not the gated {head}")
+        return Unknown(f"the PR's head is {_text(pr_head)}, not the gated {head}", unread)
     count = before.get("changed_files")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-        return Unknown("the PR's read gives no changed_files count")
+        return Unknown("the PR's read gives no changed_files count", unread)
     if count > FILES_CAP:
-        return Unknown(f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}")
+        return Unknown(f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}", unread)
     rows = _read_rows(session, repo, num)
     if isinstance(rows, str):
-        return Unknown(rows)
+        return Unknown(rows, unread)
     base_sha = cast(dict[str, Any], before.get("base") or {}).get("sha")
     if not isinstance(base_sha, str) or not base_sha:
-        return Unknown("the PR's read names no base SHA")
+        return Unknown("the PR's read names no base SHA", unread)
     moved = _read_base_renames(session, repo, head, base_sha)
     if isinstance(moved, str):
-        return Unknown(moved)
+        return Unknown(moved, unread)
     after = _read_pr(session, repo, num)
     if isinstance(after, str):
-        return Unknown(after)
+        return Unknown(after, unread)
     if _identity(after) != _identity(before):
-        return Unknown("the PR's head, base or file count moved while its files were read")
+        return Unknown("the PR's head, base or file count moved while its files were read", unread)
     if len(rows) != count:
-        return Unknown(f"GitHub listed {len(rows)} of the PR's {count} changed files")
+        return Unknown(f"GitHub listed {len(rows)} of the PR's {count} changed files", unread)
     rows = [(*names, *(moved[n] for n in names if n in moved and moved[n] not in names)) for names in rows]
-    held = tuple(Hold(r, found) for r in standing if (found := hits(rows, cast(list[Any], r["inputs"]))))
-    return Held(held) if held else Clear(owned)
+    held = tuple(Hold(r, found, pending.get(describe_id(r))) for r in standing
+                 if (found := hits(rows, cast(list[Any], r["inputs"]))))
+    return Held(held, unread) if held else Clear(owned, unread)
 
 
-def describe(record: dict[str, Any]) -> str:
+def describe(record: dict[str, Any], owner_pr: int | None = None) -> str:
     """One record as a refusal names it: what, whose, where, and when it is due."""
     request = cast(dict[str, Any], record.get("request") or {})
     what = "measurement window" if record.get("window") is True else "measurement"
@@ -354,6 +451,10 @@ def describe(record: dict[str, Any]) -> str:
     left = record.get("deadline_left")
     end = ("no deadline recorded" if not isinstance(due, str) else
            f"due to conclude by {due}" + (" (overdue)" if isinstance(left, (int, float)) and not isinstance(left, bool) and left <= 0 else ""))
+    if record.get("state") == "concluded":
+        branch = shlex.quote(record["owner_branch"])
+        end = (f"owner PR #{owner_pr} on {branch} is open" if owner_pr else
+               f"awaiting the first PR on {branch} while the worker holds standing reservations")
     return (f"{what} {_text(record.get('request_id'))} (wave {_text(request.get('wave'))}, worker"
             f" {_text(request.get('worker'))} for {for_what}; on {_text(request.get('execution_host'))};"
             f" {_text(record.get('state'))}; {end})")
@@ -366,7 +467,7 @@ def said(hold: Hold) -> str:
                       + (f"; the PR's {shlex.quote(own)}" if own != path else "") + ")"
                       for path, pattern, own in hold.hits[:_SHOWN])
     more = f" and {len(hold.hits) - _SHOWN} more" if len(hold.hits) > _SHOWN else ""
-    return f"{describe(hold.record)} declares inputs this PR changes: {shown}{more}"
+    return f"{describe(hold.record, hold.owner_pr)} declares inputs this PR changes: {shown}{more}"
 
 
 def unmentioned(text: str) -> str:
