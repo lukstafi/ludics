@@ -375,19 +375,47 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
+      checks: read
       issues: write
     steps:
       - name: Open or extend the issue
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
+          set -eo pipefail
+          suite_title="macOS suite failed"
+          # Read this attempt's red jobs, including timeouts. Only required suites
+          # emit this title. Ignore other annotations and arbitrary log text.
+          api="repos/$GITHUB_REPOSITORY"
+          jobs="$api/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
+          rows=$(gh api --paginate "$jobs?per_page=100" | jq -r '
+            .jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+            | [.name, .conclusion, .check_run_url] | @tsv') || rows=
+          details=
+          while IFS=$'\t' read -r name result check; do
+            [ -n "$name" ] || continue
+            details+=$'\n'"- $name ($result)"
+            id=${check##*/}
+            if [[ $id =~ ^[0-9]+$ ]] && suites=$(gh api --paginate "$api/check-runs/$id/annotations?per_page=100" |
+              jq -r --arg title "$suite_title" '
+                .[] | select(.annotation_level == "failure" and .title == $title)
+                | .message | select(test("\\A(test[-_a-zA-Z0-9]+\\.(sh|py)(, part [0-9]+ of [0-9]+)?|Windows witness first checkout)\\z"))
+                | "  - " + .'); then
+              if [ -n "$suites" ]; then details+=$'\n'"$suites"; fi
+            else
+              details+=$'\n  - Annotations unavailable.'
+            fi
+          done <<< "$rows"
+          # A failed read must not suppress the alert.
+          if [ -z "$details" ]; then details=$'\nJob details unavailable.'; fi
+          details=$'\n'"$details"
           title="macos suites: the weekly run of the bash 3.2 suites is red"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Still red on $(date -u +%Y-%m-%d): $run_url"
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Still red on $(date -u +%Y-%m-%d): $run_url$details"
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
-              --body "The scheduled \`macos-weekly.yml\` run on main is red at $GITHUB_SHA: $run_url. Its annotations name each failed suite."
+              --body "The scheduled \`macos-weekly.yml\` run on main is red at $GITHUB_SHA: $run_url$details"
           fi

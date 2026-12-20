@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the two unattended reporters without merging their distinct vocabulary.
+"""Pin the unattended reporters without merging their distinct vocabulary.
 
 This deliberately accepts only their current, simple YAML layout. A layout change
 must update this probe; it is not a general YAML or GitHub expression evaluator.
@@ -23,6 +23,10 @@ VOCABULARY = {
     "api-contract": {"1": "found a belief", "4": "got a 4xx", "5": "was refused a read"},
     "base-watch-reusable": {"1": "found main RED", "4": "reached no verdict for main"},
 }
+SCHEDULED_GUARDS = {
+    "windows-git-bash": "${{ !cancelled() && github.event_name == 'schedule' && needs.git-bash.result != 'success' }}",
+    "macos-weekly": "${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}",
+}
 
 
 def reporter(text, name):
@@ -31,13 +35,14 @@ def reporter(text, name):
     assert len(jobs) == 1, "expected exactly one report job"
     job = jobs[0]
     guards = re.findall(r"^    if: (.*)$", job, re.M)
-    assert guards == [GUARDS[name]], f"{name}: reporter guard drifted: {guards}"
+    expected = SCHEDULED_GUARDS[name] if name in SCHEDULED_GUARDS else GUARDS[name]
+    assert guards == [expected], f"{name}: reporter guard drifted: {guards}"
     runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", job, re.M)
     assert len(runs) == 1, "expected exactly one literal reporter run block"
     return "\n".join(line[10:] for line in runs[0].splitlines()) + "\n"
 
 
-def run_reporter(shell, rc, existing):
+def run_reporter(shell, rc, existing, pages=None):
     with tempfile.TemporaryDirectory(prefix="reporter-probe-") as tmp:
         root = Path(tmp)
         gh = root / "gh"
@@ -46,6 +51,10 @@ with open(os.environ["CALL_LOG"], "a") as out:
     out.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["issue", "list"]:
     print(os.environ["EXISTING"])
+elif sys.argv[1] == "api":
+    assert sys.argv[2] == "--paginate"
+    for page in json.loads(os.environ["PAGES"])[sys.argv[3]]:
+        print(json.dumps(page))
 ''')
         gh.chmod(0o755)
         env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
@@ -53,6 +62,8 @@ if sys.argv[1:3] == ["issue", "list"]:
                    REPORT="fixture report: workflow X failed", GH_TOKEN="fixture-only",
                    GITHUB_SERVER_URL="https://example.invalid",
                    GITHUB_REPOSITORY="fixture/repository", GITHUB_RUN_ID="42",
+                   GITHUB_RUN_ATTEMPT="2", GITHUB_SHA="0123abcd", RESULT="failure",
+                   PAGES=json.dumps(pages),
                    BRANCH="main")
         subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", shell], env=env,
                        cwd=tmp, capture_output=True, text=True, check=True, timeout=10)
@@ -116,6 +127,81 @@ class Reporters(unittest.TestCase):
                     except AssertionError:
                         rejected = True
                 self.assertTrue(rejected, f"{name}: empty-exit mutation escaped")
+
+
+class ScheduledReports(unittest.TestCase):
+    api = "repos/fixture/repository"
+    jobs = f"{api}/actions/runs/42/attempts/2/jobs?per_page=100"
+    annotations = f"{api}/check-runs/71/annotations?per_page=100"
+
+    def render(self, name, existing, pages):
+        text = (ROOT / f".github/workflows/{name}.yml").read_text()
+        calls = run_reporter(reporter(text, name), "", existing, pages)
+        lookup, post = [call for call in calls if call[0] == "issue"]
+        self.assertEqual(lookup[:2], ["issue", "list"])
+        self.assertEqual(lookup[lookup.index("--state") + 1], "open")
+        if existing:
+            self.assertEqual(post[:3], ["issue", "comment", existing])
+        else:
+            self.assertEqual(post[:2], ["issue", "create"])
+            self.assertIn(post[post.index("--title") + 1], lookup[lookup.index("--search") + 1])
+        body = post[post.index("--body") + 1]
+        self.assertIn("https://example.invalid/fixture/repository/actions/runs/42", body)
+        return body
+
+    def test_red_rows_and_their_suites(self):
+        for name, prefix, title in (
+            ("windows-git-bash", "Git Bash suites, ship-pr, row", "Git Bash suite failed"),
+            ("macos-weekly", "bash 3.2 suites, fleet launcher shard", "macOS suite failed"),
+        ):
+            failed, cancelled = f"{prefix} 8 of 11", f"{prefix} 0 of 11"
+            pages = {
+                self.jobs: [
+                    {"jobs": [{"name": failed, "conclusion": "failure", "id": 1,
+                               "check_run_url": f"https://api.github.com/{self.api}/check-runs/71"},
+                              {"name": "green", "conclusion": "success"}]},
+                    {"jobs": [{"name": cancelled, "conclusion": "cancelled",
+                               "check_run_url": f"https://api.github.com/{self.api}/check-runs/72"},
+                              {"name": "report", "conclusion": None}]},
+                ],
+                self.annotations: [
+                    [{"annotation_level": "failure", "title": "Git Bash known red",
+                      "message": "test_checkprompts_cli.py"},
+                     {"annotation_level": "failure", "title": title, "message": "unrelated log text"}],
+                    [{"annotation_level": "failure", "title": title, "message": "test-pr-review-merge.sh, part 1 of 2"},
+                     {"annotation_level": "failure", "title": title, "message": "test-cache-misses.py"}],
+                ],
+                f"{self.api}/check-runs/72/annotations?per_page=100": [[]],
+            }
+            for existing in ("", "123"):
+                with self.subTest(name=name, existing=existing):
+                    body = self.render(name, existing, pages)
+                    self.assertEqual(body.splitlines()[2:], [
+                        f"- {failed} (failure)",
+                        "  - test-pr-review-merge.sh, part 1 of 2",
+                        "  - test-cache-misses.py",
+                        f"- {cancelled} (cancelled)",
+                    ])
+
+    def test_unavailable_details_do_not_suppress_the_alert(self):
+        # An endpoint absent from the fake fails the gh call.
+        for name in SCHEDULED_GUARDS:
+            with self.subTest(name=name):
+                self.assertIn("Job details unavailable.", self.render(name, "123", {}))
+                jobs = [{"name": "capped", "conclusion": "timed_out",
+                         "check_run_url": f"https://api.github.com/{self.api}/check-runs/71"}]
+                body = self.render(name, "", {self.jobs: [{"jobs": jobs}]})
+                self.assertIn("- capped (timed_out)\n  - Annotations unavailable.", body)
+
+    def test_report_permissions_and_known_red_titles(self):
+        for name in SCHEDULED_GUARDS:
+            text = (ROOT / f".github/workflows/{name}.yml").read_text()
+            suites, report = text.split("\n  report:\n")
+            for scope in ("actions: read", "checks: read", "issues: write"):
+                self.assertIn(f"\n      {scope}\n", report)
+            for step in suites.split("\n      - name: ")[1:]:
+                if "continue-on-error: true" in step:
+                    self.assertNotIn("suite failed::", step)
 
 
 def read_step(text):
