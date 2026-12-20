@@ -165,17 +165,26 @@ refused, ``EXECUTION LEG REFUSED <box>: only <n> GiB free ...`` naming the box, 
 floor, when the filesystem of ``--checkout`` or of ``--worktree`` (its nearest existing ancestor, for
 one not made yet) has less than the selected floor free to this user. A nonempty site knob
 FLEET_LEG_MIN_FREE_GIB overrides ``min-free-gib <GiB>`` in ``.github/fleet-leg`` at the tested
-commit, which overrides the default 20; all are whole numbers, and 0 disables the check. A project
+commit, which overrides the default 20. Site 0 disables the check. Project 0 removes the baseline. A project
 states its cold-tree requirement; no project tree size is assumed here. The knob is read where
 the leg is run, as FLEET_FETCH_TIMEOUT is (the caller or ``~/.config/fleet/env.sh``), and a malformed
 knob is a usage error. An explicit site floor is checked before the worktree lock and fetch.
 Without it the project/default floor is checked after revision resolution and config parsing,
 before ``git worktree add`` and the slot: the requested commit may need fetching to read its floor.
+With a positive ``run-writes-gib`` W (ludics#1856), after parsing the config all three readers
+(leg, tip-run and assignment) require max(floor, W) + W per other run, in GiB. The floor already
+prices a cold tree. Charge the whole W even for a warm tree, using this project's estimate across
+projects. Count unconcluded non-standing correctness records on the host, excluding self, from the
+latest listing at admission. For standing records (even suspended ones while a window drains),
+count distinct held leg locks only: an idle
+reservation and a slot reservation write nothing. Inspect only existing regular lock files with a
+nonblocking shared flock, never creating any. An unreadable lock is conservatively counted.
+This is a snapshot, not a disk reservation. A site floor is still checked before fetching.
 It reads ``shutil.disk_usage`` through ``scripts/py``, which the worktree's lock
 needs on the box anyway, rather than ``df``, so no output format and no coreutils are read (GNU,
 uutils and BSD alike), and directly rather than under ``bounded``, whose scratch files a full disk
 would deny, turning the refusal into a note. A read that fails is a NOTE and the leg goes on: the
-floor refuses a disk it has read, never one it could not. Its boundary: one reading, before the
+floor refuses a disk it has read, never one it could not. Its boundary: admission checks before the
 run. What a run then writes, and a filesystem neither path is on (``$STATE``, ``$TMPDIR``), is outside
 it; the files a leg copies to the box before its far shell starts are written first, and a refusal
 removes them as any refusal does. ``farside-close`` (``ludics.fleetworker.farsideclose``) is what
@@ -249,6 +258,7 @@ grammar, a fail-closed allowlist: blank lines, ``#`` comment lines, and
   - ``owed-record <path>``, at most one: THE OWED RECORD below;
   - ``fail-lines <shell command>``, at most one, the rest of the line (no CR): THE FAILING LINES below;
   - ``min-free-gib <GiB>``, at most one, decimal digits only: THE FREE-SPACE FLOOR above;
+  - ``run-writes-gib <GiB>``, at most one, 1 to 9 decimal digits: THE FREE-SPACE FLOOR above;
   - ``requires-grammar <N>``, at most one, the first line that is not blank or a comment: THE
     GRAMMAR FLOOR (grammar.py, ludics#936). A file requiring a grammar above the sending
     checkout's version is refused before any other line is read, naming both versions and the
@@ -518,17 +528,17 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import FrameType, MappingProxyType
 from typing import IO, Any, Literal, assert_never, cast
 
-from ludics import cli, grammar
+from ludics import cli, grammar, proc
 from ludics.fleetworker import execution, graces, revision, slot
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
-from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok
+from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok, standing_on_host
 from ludics.fleetworker.transport import UNREACHABLE, Done, fleet_name, far_argv, is_local, prelude, put_file, substitution
 
 USAGE = (
@@ -649,7 +659,7 @@ NOT_HOME = r"""not_home() {
 #     and nothing else -- every pin it satisfies names exactly <backend> -- and the file names a pin.
 # pin_grammar and pin_scan set the caller's locals (bash scopes dynamically): pin_flags, pin_envs and
 # pin_asks (the file's pins, the asks with `<backend>` for the value), pin_plan (its slot-plan path,
-# or empty), pin_floor (its floor, or empty), pin_report (its run-report path, or empty),
+# or empty), pin_floor and pin_writes (its disk settings, or empty), pin_report (its run-report path, or empty),
 # pin_owed (its owed-record path, or empty), pin_fail (its fail-lines command, or empty),
 # and pin_any (a pin the argv satisfies) and pin_other (the first one naming another backend
 # than pin_target, as `<how>`).
@@ -668,7 +678,7 @@ PIN = f"""FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE='{" ".join(f"{d}={
 pin_grammar() {
   local text="$1" raw d w extra good n=0 sp cr previous need="" first=1 since s
   sp=" $(printf '\t')" cr=$(printf '\r')
-  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_fail=""
+  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail=""
   while IFS= read -r raw || [ -n "$raw" ]; do
     n=$((n + 1))
     d="" w="" extra=""
@@ -705,12 +715,13 @@ pin_grammar() {
           *) [ -n "$previous" ] || good=1 ;;
         esac ;;
       min-free-gib) case "$w" in ''|*[!0-9]*) ;; *) [ -n "$pin_floor" ] || good=1 ;; esac ;;
+      run-writes-gib) case "$w" in ''|*[!0-9]*|??????????*) ;; *) [ -n "$pin_writes" ] || good=1 ;; esac ;;
       # THE FAILING LINES: the rest of the line, as written, is one shell command (no CR, as no
       # other line takes one).
       fail-lines) case "$raw" in *"$cr"*) ;; *) [ -n "$w" ] && [ -z "$pin_fail" ] && good=1 extra="" ;; esac ;;
     esac
     if [ -z "$good" ] || [ -n "$extra" ]; then
-      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
+      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits), requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
       return 1
     fi
     since=1
@@ -726,6 +737,7 @@ pin_grammar() {
       run-report) pin_report=$w ;;
       owed-record) pin_owed=$w ;;
       min-free-gib) pin_floor=$w ;;
+      run-writes-gib) case "$w" in *[1-9]*) pin_writes=$w ;; *) pin_writes=0 ;; esac ;;
       # The line less its leading blanks, the key, the blanks after it and its trailing blanks.
       fail-lines) pin_fail=${raw#"${raw%%[!$sp]*}"}; pin_fail=${pin_fail#fail-lines}; pin_fail=${pin_fail#"${pin_fail%%[!$sp]*}"}
         pin_fail=${pin_fail%"${pin_fail##*[!$sp]}"} ;;
@@ -770,7 +782,7 @@ pin_scan() {
   done
 }
 backend_pin() {
-  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_fail pin_any="" pin_other="" pin_target="" hint="" e
+  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_any="" pin_other="" pin_target="" hint="" e
   shift 2
   pin_grammar "$text" || return 1
   [ "$gpu" = 1 ] && [ -n "$pin_flags$pin_envs" ] || return 0
@@ -800,7 +812,7 @@ backend_pin() {
   return 1
 }
 backend_pin_to() {
-  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_fail pin_any="" pin_other=""
+  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_any="" pin_other=""
   shift 2
   pin_grammar "$text" || return 1
   if [ -z "$pin_flags$pin_envs" ]; then
@@ -976,23 +988,99 @@ leg_flock() {
 }
 """
 
-# THE FREE-SPACE FLOOR (see the header), this verb's far side's and `tip-run`'s. Args: the floor in GiB,
-# the paths. Prints `<GiB free> <path>` for the path with the least free; exit 3 when that is under the
-# floor, 1 with nothing printed when one cannot be read.
-FLOOR_PY = r"""import os, shutil, sys
-floor, paths = int(sys.argv[1]), sys.argv[2:]
+@dataclass(frozen=True)
+class DiskPolicy:
+    floor: str = ""
+    writes: int = 0
+    problem: str = ""
+
+
+def disk_policy(text: str) -> DiskPolicy:
+    """Read the same two settings as the far side. The blob is data on stdin, never shell source."""
+    if "\0" in text:
+        return DiskPolicy(problem=".github/fleet-leg holds NUL bytes")
+    script = PIN + 'pins=$(cat) && pin_grammar "$pins" || exit 1\nprintf "%s:%s" "$pin_floor" "$pin_writes"\n'
+    read = proc.run_tool("bash", ["-c", script], stdin=text.encode("utf-8", "surrogateescape"), timeout=30)
+    if read.rc or not re.fullmatch(r"[0-9]*:[0-9]{0,9}", read.stdout):
+        return DiskPolicy(problem=read.stdout or read.stderr or f"cannot parse .github/fleet-leg (exit {read.rc})")
+    floor, writes = read.stdout.split(":")
+    return DiskPolicy(floor, int(writes or "0"))
+
+
+def disk_claims(records: Sequence[dict[str, Any]], host: str, request: str, sent: int = 0) -> str:
+    """Ship the listing's count and standing paths in the script, outside ssh's argv limit.
+    A standing checkout can also be the worktree of a non-standing request, already charged."""
+    runs = [r for r in records if r.get("state") != "concluded"
+            and execution.field(r, "request", "execution_host") == host
+            and execution.field(r, "request", "kind") == "correctness"
+            and execution.field(r, "request", "standing") is not True]
+    charged = [p for r in runs if (p := execution.recorded_checkout(r))]
+    paths = [path for r in standing_on_host(records, host)
+             if r.get("state") in (*DISPATCHED, "suspended") and not r.get("slot_reservation")
+             and r.get("request_id") != request and (path := execution.recorded_checkout(r))]
+    others = sent + sum(r.get("request_id") != request for r in runs)
+    return (f"floor_others={others}\nfloor_standing=({shlex.join(paths)})\n"
+            f"floor_charged=({shlex.join(charged if paths else [])})\n")
+
+
+# THE FREE-SPACE FLOOR: exit 3 with the shortfall clause, 0 with room, 1 for an unreadable disk.
+# Lock paths come from WORKTREE's physical keys. Only the worktree owner takes an exclusive lock.
+FLOOR_PY = r"""import fcntl, os, shlex, shutil, stat, sys
+floor, writes, others, count = map(int, sys.argv[1:5])
+where, locks, paths = sys.argv[5], sys.argv[6:6+count], sys.argv[6+count:]
+def held(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return True
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
 def room(path):
     while path and not os.path.exists(path):
         path = os.path.dirname(path)
     return shutil.disk_usage(path).free
+others += sum(map(held, set(locks)))
+need = max(floor, writes) + writes * others
 try:
-    least, where = min((room(path), path) for path in paths)
+    least, path = min((room(path), path) for path in paths)
 except OSError:
     sys.exit(1)
-print(f"{least // 2**20 / 1024:.2f} {where}")
-sys.exit(3 if least < floor * 2**30 else 0)
+if least < need * 2**30:
+    why = f"under the floor of {floor} GiB (FLEET_LEG_MIN_FREE_GIB)"
+    if writes:
+        why = (f"need {need} GiB (floor {floor} GiB, run-writes-gib {writes} GiB, "
+               f"{others} other runs on the box)")
+    print(f"only {least // 2**20 / 1024:.2f} GiB free on the filesystem of {shlex.quote(path) if writes else path}{where}, {why}")
+    sys.exit(3)
 """
-FLOOR = f"FLOOR_PY={shlex.quote(FLOOR_PY)}\n"
+FLOOR = f"FLOOR_PY={shlex.quote(FLOOR_PY)}\n" + r"""disk_room() {
+  local py="$1" where="$2" path key others="${floor_others:-0}"
+  local -a locks charged
+  shift 2
+  locks=() charged=()
+  if [ "${pin_writes:-0}" != 0 ]; then
+    for path in ${floor_charged[@]+"${floor_charged[@]}"}; do
+      key=$(canon "$path") && charged+=("$key")
+    done
+    for path in ${floor_standing[@]+"${floor_standing[@]}"}; do
+      key=$(canon "$path") || { others=$((others + 1)); continue; }
+      for path in ${charged[@]+"${charged[@]}"}; do [ "$key" != "$path" ] || continue 2; done
+      [ "$key" = "${wkey:-}" ] || locks+=("$(leg_lock_file "$key")")
+    done
+  fi
+  "$py" -c "$FLOOR_PY" "$min_free" "${pin_writes:-0}" "$others" "${#locks[@]}" "$where" ${locks[@]+"${locks[@]}"} "$@" </dev/null 2>/dev/null
+}
+"""
+
 
 # THE RECEIPT POINTER (#1313, #1411): self-contained stdlib inspector run via scripts/py inside
 # FLEET_LEG_RUNS (no single quotes or $ so it embeds verbatim in -c '...' and stays outside
@@ -1261,10 +1349,11 @@ cdir=$(common "$co"); [ -n "$cdir" ] || refuse "--checkout $co is not a git chec
 # the worktree.
 wkey=$(canon "$wt") || refuse "cannot resolve --worktree $wt on $BOX$(not_home "$wt")"
 # An explicit site floor can be checked before fetching the project config.
+pin_writes=""
 check_floor() {
-if [ "$min_free" != 0 ]; then
-  room=$("$SKILLS_REPO/scripts/py" -c "$FLOOR_PY" "$min_free" "$co" "$wkey" </dev/null 2>/dev/null); frc=$?
-  [ "$frc" -ne 3 ] || refuse "only ${room%% *} GiB free on the filesystem of ${room#* }, under the floor of $min_free GiB (FLEET_LEG_MIN_FREE_GIB); nothing ran: free space there first (fleet-worker.sh farside-close <wave> removes a closed wave's far-side worktrees), or lower the knob for a run that fits"
+if [ "$min_free" != 0 ] || [ "${pin_writes:-0}" != 0 ]; then
+  room=$(disk_room "$SKILLS_REPO/scripts/py" "" "$co" "$wkey"); frc=$?
+  [ "$frc" -ne 3 ] || refuse "${room}; nothing ran: free space there first (fleet-worker.sh farside-close <wave> removes a closed wave's far-side worktrees), or lower the knob for a run that fits"
   [ "$frc" -eq 0 ] || say "NOTE: cannot read the free space of $co or $wt (exit $frc), so the floor of $min_free GiB (FLEET_LEG_MIN_FREE_GIB) is not checked; the leg goes on"
 fi
 }
@@ -1330,7 +1419,7 @@ esac
 # THE BACKEND PIN (see the header): the project's rule at this commit, before the worktree moves.
 pins=$(fleet_leg_read "$co" "$sha"); prc=$?
 [ "$prc" -ne 1 ] || refuse "$pins; nothing ran"
-pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_fail=""
+pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail=""
 if [ "$prc" -eq 0 ]; then
   case " ${nest[*]} " in *" --cpu "*) gpu=0 ;; *) gpu=1 ;; esac
   # --reads-no-config: the caller declares a runner that reads none of the project's configuration, so no
@@ -1343,6 +1432,8 @@ fi
 # With no site override, select the project floor (or default) only after parsing the config.
 if [ -z "$min_free" ]; then
   min_free=${pin_floor:-20}
+  check_floor
+elif [ "$min_free" != 0 ] && [ "${pin_writes:-0}" != 0 ]; then
   check_floor
 fi
 # The worktree: a linked worktree of the checkout, made or moved to the commit, never overwritten.
@@ -1808,7 +1899,7 @@ def min_free_gib(cfg: Config) -> str:
     value = knob(cfg, "FLEET_LEG_MIN_FREE_GIB", "")
     if value and not WHOLE.fullmatch(value):
         die(f"FLEET_LEG_MIN_FREE_GIB must be a whole number of GiB (0 for no floor), not {value!r}")
-    return value
+    return "0" if value and not value.strip("0") else value
 
 
 def refused(text: str, rc: int = 1) -> int:
@@ -1911,6 +2002,8 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
     if again is None:
         return refused(f"unknown request_id {request} after waiting for window {window}: a leg runs only inside"
                        " a dispatched reservation")
+    # The disk check needs the same snapshot as the restored record, after the wait.
+    records[:] = waited
     return again
 
 
@@ -2119,16 +2212,16 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
             # whatever ends it: a heartbeat left to expire would make a window opened just after a
             # short leg wait out the gap for nobody.
             return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
-                           fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
+                           fetch_timeout, records=records, hold=hold, shipped=shipped, no_config=no_config, base=base)
         finally:
             slot.release_waiter(cfg, waiter)
     slot.release_waiter(cfg, waiter)
     return run_leg(cfg, request, record, slot_flags, runner, box, checkout, worktree, remote, rev, control,
-                   fetch_timeout, hold=hold, shipped=shipped, no_config=no_config, base=base)
+                   fetch_timeout, records=records, hold=hold, shipped=shipped, no_config=no_config, base=base)
 
 
 def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[str], runner: list[str], box: str, checkout: str, worktree: str, remote: str, rev: str, control: str,
-            fetch_timeout: str, *, hold: bool = False, shipped: str = "", no_config: bool = False, base: str = "") -> int:
+            fetch_timeout: str, *, records: Sequence[dict[str, Any]] = (), hold: bool = False, shipped: str = "", no_config: bool = False, base: str = "") -> int:
     """The leg on its dispatched record: refuse what the registry would not record, then run it on
     ``box`` (the far side's slot or hold around it) and stream its result."""
     state = execution.jq_text(record.get("state"))
@@ -2213,7 +2306,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
                 return 4
             return refused(f"the --file could not be copied to {box} (exit {sent.rc}); nothing ran")
 
-    script = prelude(cfg, box) + LEG
+    script = prelude(cfg, box) + disk_claims(records, host, request) + LEG
     argv = far_argv(
         cfg, box,
         [checkout, worktree, remote, rev, want, pname, request, fetch_timeout, token, fname, "1" if no_config else "0",

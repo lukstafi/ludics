@@ -1398,6 +1398,70 @@ class Placement(AssignHarness):
         requests = self.write("r.txt", message(*blocks))
         return self.assign([self.base, requests, "--wave", self.wave, *extra], answers, records)
 
+    def test_three_runs_share_the_disk_even_before_the_first_starts(self) -> None:
+        self.order = placement.Order({"cc": ["rog", "minix"]}, disk=legverb.DiskPolicy("20", 31))
+        with mock.patch.object(assign, "disk_room", side_effect=[
+            Done(0, ""), Done(0, ""), Done(3, "only 70 GiB free, need 93 GiB"), Done(0, "")
+        ]) as room:
+            rc, out, err = self.place(*(owed(i, host=None) for i in "abc"),
+                                      answers={i: StepResult(0, "{}") for i in ("a.on-rog", "b.on-rog", "c.on-minix")})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([(c.args[1], c.args[4].splitlines()[0]) for c in room.call_args_list],
+                         [("rog", "floor_others=0"), ("rog", "floor_others=1"), ("rog", "floor_others=2"),
+                          ("minix", "floor_others=0")])
+        self.assertEqual([c[-1] for c in self.calls], ["a.on-rog", "b.on-rog", "c.on-minix"])
+        self.assertIn("ASSIGN NO ROOM c rog: only 70 GiB free, need 93 GiB", err)
+        self.assertIn("placed: minix (request c; no room: rog)", out)
+
+    def test_named_home_counts_the_listing_and_new_dispatches_once(self) -> None:
+        self.order = placement.Order(disk=legverb.DiskPolicy("45", 31))
+        records = [{"request_id": "old", "state": "running", "request": block("old", "tuf")}]
+        with mock.patch.object(assign, "disk_room", side_effect=[Done(0, ""), Done(3, "short"), Done(0, "")]) as room:
+            rc, out, err = self.place(owed("a"), owed("b"), records=records,
+                                      answers={"a": StepResult(0, "{}"), "b.on-rog": StepResult(0, "{}")})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("floor_others=1", room.call_args_list[0].args[4])
+        self.assertIn("floor_others=2", room.call_args_list[1].args[4])
+        self.assertIn("placed: rog (request b; no room: tuf)", out)
+
+    def test_a_reserved_request_waits_for_disk_on_its_own_box(self) -> None:
+        self.order = placement.Order(disk=legverb.DiskPolicy(writes=31))
+        own = {"request_id": "a", "state": "reserved", "request": {**BASE, **owed(), "worker": WORKER},
+               "checkout": owed()["checkout"]}
+        with mock.patch.object(assign, "disk_room", return_value=Done(3, "short")) as room:
+            rc, _, err = self.place(owed(), answers={}, records=[own])
+        self.assertEqual((rc, self.calls, room.call_count), (1, [], 1))
+        self.assertIn("floor_others=0", room.call_args.args[4])
+        self.assertIn("already reserved here", err)
+
+    def test_no_room_anywhere_reserves_nothing(self) -> None:
+        self.order = placement.Order(disk=legverb.DiskPolicy(writes=31))
+        with mock.patch.object(assign, "disk_room", return_value=Done(3, "short")):
+            rc, out, err = self.place(owed(), answers={})
+        self.assertEqual((rc, out, self.calls, self.placements), (1, "", [], []))
+        self.assertIn("no box took it (no room: tuf rog minix)", err)
+
+    def test_unread_disk_is_a_note_and_no_declaration_never_probes(self) -> None:
+        with mock.patch.object(assign, "disk_room", return_value=Done(124, "")) as room:
+            rc, _, err = self.place(owed(), answers={"a": StepResult(0, "{}")})
+            self.assertEqual(rc, 0, err)
+            room.assert_not_called()
+            self.order = placement.Order(disk=legverb.DiskPolicy(writes=31))
+            rc, _, err = self.place(owed("b"), answers={"b": StepResult(0, "{}")})
+            self.assertEqual(rc, 0, err)
+            self.assertIn("cannot read free space on tuf (exit 124)", err)
+
+    def test_bad_disk_policy_holds_new_placements_but_not_a_replay(self) -> None:
+        self.order = placement.Order(disk=legverb.DiskPolicy(problem="bad figure"))
+        rc, _, err = self.place(owed(), answers={})
+        self.assertEqual((rc, self.calls), (ASSIGN_ACTION_REQUIRED, []))
+        self.assertIn("bad figure", err)
+        own = {"request_id": "a", "state": "running", "request": {**BASE, **owed(), "worker": WORKER},
+               "checkout": owed()["checkout"]}
+        rc, _, err = self.place(owed(), answers={}, records=[own])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ASSIGN ALREADY a", err)
+
     def test_a_full_named_box_moves_to_the_next_eligible_box_in_one_call(self) -> None:
         """Done when (ludics#1694): refused on a full box, assigned to a second box with a free slot and the
         need, the board and the message naming that box; an ineligible box (mac: metal only) is never asked."""
