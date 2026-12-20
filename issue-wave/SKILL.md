@@ -1089,10 +1089,11 @@ app in [separate-codex.md](references/separate-codex.md#close-out) or
 [cli-claude.md](references/cli-claude.md#close-out). After verifying a PR merged and closing its row,
 `board close` runs `farside-close <wave> --task <task>` (reads `.github/fleet-regenerable` from
 `origin/<main>`, reports refusals as nonfatal `NOTE`s). At close-out, `fleet-worker.sh farside-close
-<wave>` ([executions.md](references/executions.md#the-gpu-home-box)) sweeps remaining far-side
-and CLI worktrees (open reservations, unlisted ignored paths, `--no-pr`). Never remove a reserved checkout.
-If you commit a parked worker's edits, title the WIP from the staged diff. Use the worker's last
-progress line or hand-back only if it matches. Never guess the next step.
+<wave>` ([executions.md](references/executions.md#the-gpu-home-box)) rechecks far-side and CLI
+worktrees kept for open reservations, unlisted ignored paths or `--no-pr`. Never remove a checkout
+with an outstanding reservation.
+When committing a parked worker's edits, title the WIP from the staged diff. Use the worker's
+progress notes or hand-back only if they match. Never guess the next step.
 For a wave with native Claude workers, put the summary of
 `~/.claude/skills/issue-wave/scripts/cache-misses.py --since <the wave's start date> --session
 <coordinator session id>` in the
