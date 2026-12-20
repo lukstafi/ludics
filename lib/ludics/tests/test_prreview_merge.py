@@ -1008,7 +1008,7 @@ class Production(unittest.TestCase):
                     self.route([])
                     done = self.run_cmd(entry, "--repo", "x/y", *args, WATCH_TIMEOUT="1", WATCH_INTERVAL="1")
                     self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
-                    self.assertIn("PR o/r#7 and --repo x/y name different repositories", done.stderr)
+                    self.assertIn("PR o/r#7 and --repo x/y are two explicit targets that disagree", done.stderr)
                     self.assertEqual(self.calls(), [])
 
     def test_merge_uses_the_qualified_repo_over_a_default_and_accepts_matching_flags(self) -> None:
@@ -1053,7 +1053,7 @@ class Production(unittest.TestCase):
                 (["merge", "o/r#7", "-C", clone, "-C", clone], "merge: -C is given twice"),
                 (["-C", clone, "-C", clone, "merge", "o/r#7"], "-C is given twice before the subcommand"),
                 (["--repo", "o/r", "--repo", "o/r", "merge", "o/r#7"], "--repo is given twice before the subcommand"),
-                (["-C", clone, "--repo=x/y", "merge", "o/r#7"], "PR o/r#7 and --repo x/y name different repositories"),
+                (["-C", clone, "--repo=x/y", "merge", "o/r#7"], "two explicit targets that disagree"),
                 (["-C", clone, "status", "o/r#7"], "status takes none"),
                 (["-C"], "-C needs a directory"),
             ):

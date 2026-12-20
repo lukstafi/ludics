@@ -86,8 +86,8 @@ class Config:
     round_gap: int
     api_attempts: int
     api_backoff: int
-    # Whether ``repo`` came from ``--repo`` (either entry's) rather than ``REPO=`` in the
-    # environment: base reads a lone slashed word by it (#1526, base.positional_target).
+    # Only --repo makes the repository explicit. That determines how base.positional_target
+    # reads a lone slashed word (#1526) and whether pr_arg must refuse a different repo (#1643).
     repo_flag: bool = False
 
 
@@ -981,8 +981,8 @@ def pr_arg(arg: str, repo: str, session: "GhSession | None" = None) -> PrTarget:
         die(f"PR must be a number or owner/name#number, got '{arg}'")
     if (ref.repo and repo and session is not None and session.config.repo_flag
             and ref.repo.casefold() != repo.casefold()):
-        die(f"PR {shell_quote(arg)} and --repo {shell_quote(repo)} name different repositories.",
-            "Name the repository once.")
+        die(f"PR {shell_quote(arg)} and --repo {shell_quote(repo)} are two explicit targets",
+            "that disagree. Name the repo once.")
     target = ref.repo or repo
     if not target and session is not None:
         return checkout_pr(session, ref.num)
