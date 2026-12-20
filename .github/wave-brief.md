@@ -37,8 +37,8 @@ switch there breaks every wave launch.
   `lib/ludics/README.md`, *Which suites drive each module*. Assess uncovered paths and any
   further runs the change reaches. The whole-file carry rule still applies.
 - Run only the launcher sections your change reaches. Use `issue-wave/scripts/test-fleet-worker.sh --list`,
-  then `scripts/run-bash32.sh issue-wave/scripts/test-fleet-worker.sh --jobs 2 <section substring> ...`
-  on either Mac, both parts in one CPU slot. The full run is CI's. The same goes for the
+  then `scripts/run-bash32.sh issue-wave/scripts/test-fleet-worker.sh --jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)" <section substring> ...`
+  in one CPU slot. The full run is CI's. The same goes for the
   big `ship-pr/scripts/test-pr-review*.sh` suites: run the ones your change reaches (their
   `run_tests` takes exact case names only, never substrings, and refuses anything else with exit
   180).
