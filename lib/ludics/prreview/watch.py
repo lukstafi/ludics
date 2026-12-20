@@ -117,7 +117,7 @@ from ludics.prreview.drift import warn_base_drift
 from ludics.prreview.branchtip import Tip, qualified, read_tip, warning
 from ludics.prreview.feeds import Ctx, pr_head_read
 from ludics.prreview.jqsem import JqError, idx, jstr, login_is
-from ludics.prreview.mergebuild import sweep_staging
+from ludics.prreview.mergebuild import sweep_scratch, sweep_staging
 from ludics.prreview.poll import poll
 from ludics.prreview.state import (
     NudgeBarred,
@@ -272,13 +272,14 @@ def _live_msys_pids(env: Mapping[str, str], pids: set[str]) -> set[str] | None:
 
 
 def tmp_sweep_stale(env: Mapping[str, str]) -> None:
-    """Remove what a SIGKILLed run left in TMPDIR: every family keyed by an owning pid that is no
-    longer alive, this user's only. A name with no pid in it names no owner and is left alone.
+    """Sweep build trees in state and the temporary families in TMPDIR for this user's dead pids.
+    A name with no pid in it names no owner and is left alone.
 
     Under Git Bash (a native Python) the pids in those names are MSYS pids, so their liveness is
     the caller's bash's ``kill -0`` (``_live_msys_pids``), and ownership is not read: Windows
     reports no owner through ``stat`` and the scratch root is the user's own. Without that bash a
     leftover stays, the safe way round, as it is for a reused pid."""
+    sweep_scratch(env)
     root = env.get("TMPDIR", "") or "/tmp"
     if root.endswith("/"):
         root = root[:-1]

@@ -278,13 +278,16 @@
 #                          # 0; with --tip also TIP-RUN TIP <branch> <sha> moved|current), TIP-RUN
 #                          # RUNNING ... (exit 3: re-issue) (lib/ludics/fleetworker/tiprun.py)
 #   fleet-worker.sh execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap]
-#                          [--deadline <seconds>] [--allow-suspend <id>]... [--wake] [--message <file>]
+#                          [--deadline <seconds>] [--allow-suspend <id>]... [--allow-drift <id>]...
+#                          [--wave <wave.json>] [--wake] [--message <file>]
 #                          [--unstick <box> <name>] [--status <file>]
 #                          # a worker's EXECUTION_REQUEST blocks, completed by the base's fields and
 #                          # each `execution run` (a measurement: `window <box>`, its deadline the
 #                          # flag's, else the block's, else 3600 s; ludics#1755; one past the wave's
 #                          # window_attention_seconds that would suspend other workers is exit 5 until
-#                          # --allow-suspend names it; ludics#1715); stdout is the
+#                          # --allow-suspend names it; ludics#1715). Declared inputs require --wave:
+#                          # drift or conflict holds until --allow-drift names the measurement,
+#                          # an unavailable comparison holds too (exit 5; ludics#1828). stdout is the
 #                          # EXECUTION_ASSIGNED text, printed only for a step that exited 0, a
 #                          # request's `runner` wrapped into the `execution leg` form; one ASSIGN
 #                          # ASSIGNED|REFUSED|ALREADY|ASLEEP|UNKNOWN line per request on stderr (ASLEEP: its
@@ -561,7 +564,8 @@
 #   FLEET_FETCH_TIMEOUT: wall-clock bound on skills-checkout and project fetches; 300.
 #   FLEET_LEG_MIN_FREE_GIB: `execution leg` and `execution tip-run` refuse a box with less free on
 #     the filesystem of their checkout, or a leg's worktree (a whole number of GiB, read by the
-#     caller; 0 for no floor). Site knob overrides .github/fleet-leg min-free-gib, then default 20.
+#     caller; 0 disables). Site knob overrides .github/fleet-leg min-free-gib, then default 20.
+#     With run-writes-gib W, assign, leg and tip-run require max(floor, W) plus W per other run.
 #   FLEET_GH_TIMEOUT: wall-clock bound on each of the GitHub probe's API calls, `gh api user` and
 #     the try of the credential git returns (git's helper gets twice that plus 5 s, the try
 #     inside it included), in the preflight's session and in a tmux session, and on `execution`'s

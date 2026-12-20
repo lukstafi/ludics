@@ -6,7 +6,7 @@ a window the registry had REFUSED, since nothing tied the message to the step's 
 those steps, in that order, with the message printed only for a request whose step exited 0:
 
     execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <s>]
-                     [--allow-suspend <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]
+                     [--allow-suspend <id>]... [--allow-drift <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]
                      [--unstick <box> <name>] [--status <file>]
 
 It composes the existing ``execution run`` and ``execution window`` calls, each a fleet-worker.sh
@@ -220,7 +220,7 @@ clone, and the project's ``.github/fleet-placement`` order at ``origin/<MAIN>``)
 by box, in order: the block's own ``execution_host`` first when it names one (today's meaning: its
 probe, hold and wake as above), then every other box the wave places the need on (within the
 base's ``triage_boxes`` when it has them), ranked by the project's order and then the roster. It
-moves on only when ``run`` exits ASSIGN_CAPACITY (7, registry.py's THE CAPACITY REFUSAL: no free
+moves on for lack of disk (below) or when ``run`` exits ASSIGN_CAPACITY (7, registry.py's THE CAPACITY REFUSAL: no free
 correctness slot there now, or a measurement holds the box), which a refused ``run`` writes
 nothing for; any other outcome is the block's, as for any block. Every box full is ``ASSIGN
 REFUSED`` (exit 1, the driver's retry). An alternate is probed when it is reached, once per call,
@@ -256,8 +256,17 @@ measurement (``needs`` on one is refused: its box is part of its result), a ``co
 block with no ``needs``. A block that names no box and cannot be placed (no ``--wave``, an order
 that cannot be read, no eligible box on the roster) is action required before anything is asked
 or woken, the whole call held; a block that names its box is then not moved (an ``ASSIGN NOTE``
-says why). The boundary: placement reads the wave file, the order's blob, the listing, each box's
-probe word and each step's exit status, never a refusal's text; that the leg can fetch the commit
+says why). THE DISK CHECK (ludics#1856). For a movable need and a positive run-writes-gib at the order's
+commit, ask each reached roster candidate before run, on its clone and proposed worktree. Use
+leg.py's THE FREE-SPACE FLOOR, including its standing locks, coordinator site override (0 disables)
+and other runs from this listing plus this call's new dispatches (unknown outcomes included).
+One bounded sample per attempt: paths can differ even on one host. Only the floor program's
+exit 3 means ASSIGN NO ROOM, carried as "no room" into the placement or retry. Its stdout is
+a diagnostic only. A reserved home record already owns the id, so a disk refusal there retries
+on that host alone. An unreadable disk gives a NOTE and run is asked. An invalid project policy
+is action required before dispatch. The leg rechecks at its tested commit under its caller's knob.
+The boundary: placement reads the wave file, the two project blobs, the listing, the disk check,
+each box's probe word and each step's exit status, never a refusal's text; that the leg can fetch the commit
 and prepare the worktree on the box is the leg's own check, and a probe says only that the box
 answers this one.
 
@@ -291,6 +300,17 @@ registry.py's ``displaced_workers`` over the listing the call read (again after 
 launched after it is queued into the window as one launched after the opening is, and a
 ``command``'s text, a ``runner`` and the ``purpose`` are not read. A block the registry already
 holds past ``reserved`` (ALREADY) is not judged, and ``execution window`` by hand is not gated.
+
+THE DECLARED INPUTS (ludics#1828). Before reservation or wake, and again on fresh admission,
+compare selected measurements still to dispatch against the live tip of the wave's vars.MAIN.
+Only a full SHA or head-of:<branch> identifies a measured commit. inputs.py defines the Git
+reads. A changed or conflicted path matching a declaration holds the whole call (exit 5), unless
+the coordinator names this historical run with ``--allow-drift <id>``, independent of suspension.
+An unavailable comparison also holds, without an override. Without inputs there is no comparison.
+Missing inputs and patterns naming no file warn in the assignment too, since wave drive does not
+deliver successful stderr. Neither warning alone holds. No inference of missing dependencies,
+no protection against main moving after the read. A window resolving a checked worker branch
+to another commit refuses before dispatch, even after a gap (execution.with_resolution).
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
@@ -364,6 +384,7 @@ still dispatched the assignments in that message. What the steps print themselve
 the refresh line, a refusal) goes to stderr.
 """
 
+import functools
 import json
 import os
 import re
@@ -377,7 +398,7 @@ from dataclasses import dataclass, field
 from typing import Any, TextIO, assert_never, cast
 
 from ludics import cli, proc
-from ludics.fleetworker import execution, leg, placement
+from ludics.fleetworker import execution, inputs, leg, placement, revision as revisions
 from ludics.fleetworker.board import record_placement
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as OPEN  # THE HANDOFF GRAMMAR's request block
@@ -391,7 +412,7 @@ from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, 
                                           run_on)
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
-         " [--allow-suspend <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
+         " [--allow-suspend <id>]... [--allow-drift <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
          " [--unstick <box> <name>] [--status <file>]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
@@ -453,6 +474,7 @@ class AssignArgs:
     wake: bool = False
     wave: str = ""
     skip: list[str] = field(default_factory=lambda: list[str]())
+    drift: list[str] = field(default_factory=lambda: list[str]())
     allow: list[str] = field(default_factory=lambda: list[str]())  # THE LONG WINDOW's approved requests
 
 
@@ -462,13 +484,14 @@ def parse(args: list[str]) -> AssignArgs:
     only: list[str] = []
     skip: list[str] = []
     allow: list[str] = []
+    drift: list[str] = []
     no_gap = wake = False
     deadline = message = status = wave = ""
     unstick: tuple[str, str] | None = None
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--request", "--deadline", "--message", "--status", "--wave", "--skip", "--allow-suspend"):
+        if arg in ("--request", "--deadline", "--message", "--status", "--wave", "--skip", "--allow-suspend", "--allow-drift"):
             if i + 1 >= len(args) or not args[i + 1]:
                 die(f"execution assign: expected a value for {arg} ({USAGE})")
             value = args[i + 1]
@@ -478,6 +501,8 @@ def parse(args: list[str]) -> AssignArgs:
                 skip.append(value)
             elif arg == "--allow-suspend":
                 allow.append(value)
+            elif arg == "--allow-drift":
+                drift.append(value)
             elif arg == "--deadline":
                 if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
                     die("execution assign: --deadline takes a positive whole number of seconds")
@@ -514,7 +539,7 @@ def parse(args: list[str]) -> AssignArgs:
     if wave and os.path.realpath(wave) in {os.path.realpath(p) for p in (message, status) if p}:
         die("execution assign: --wave is read, never written: name another --message or --status file")
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
-                      wave, skip, list(dict.fromkeys(allow)))
+                      wave, skip, drift=list(dict.fromkeys(drift)), allow=list(dict.fromkeys(allow)))
 
 
 def read_text(path: str, what: str) -> str:
@@ -856,7 +881,8 @@ def assigned_revision(stdout: str, block: dict[str, Any]) -> str | None:
     return resolved if isinstance(resolved, str) and OBJECT_ID.fullmatch(resolved) else None
 
 
-def assignment_text(block: dict[str, Any], command: str, revision: str, placed: str = "", deadline: int = 0) -> str:
+def assignment_text(block: dict[str, Any], command: str, revision: str, placed: str = "", deadline: int = 0,
+                    warning: str = "") -> str:
     if "runner" in block:
         form = "run it as: the command above already uses execution leg, which chooses slot or hold from the record's kind"
     else:
@@ -878,6 +904,7 @@ def assignment_text(block: dict[str, Any], command: str, revision: str, placed: 
         *([f"placed: {placed}"] if placed else []),
         *([f"deadline: {deadline}s from the hold's opening, as the registry records it; a longer --deadline on your"
            " execution hold or leg raises it"] if deadline else []),
+        *([f"warning: {warning}"] if warning else []),
     ))
 
 
@@ -1012,6 +1039,22 @@ def probe(cfg: Config, box: str) -> tuple[str, str]:
 
 
 Probe = Callable[[Config, str], tuple[str, str]]
+
+
+ROOM = leg.WORKTREE + leg.FLOOR + r"""min_free="$1" pin_writes="$2"
+disk_room "$SKILLS_REPO/scripts/py" "" "$3" "$4"
+"""
+
+
+def disk_room(cfg: Config, box: str, floor: str, writes: int, claims: str, clone: str, worktree: str) -> Done:
+    """One bounded attempt, including transport. Never turn a failed read into a capacity refusal."""
+    try:
+        argv = far_argv(cfg, box, [floor, str(writes), clone, worktree])
+        script = prelude(cfg, box) + claims + ROOM
+        read = proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=cross_timeout(cfg))
+    except (BoxRefused, OSError) as exc:
+        return Done(1, str(exc))
+    return Done(read.rc, one_line(read.stdout.strip() or read.stderr.strip()))
 
 
 # THE WAKE ROUTINE (the header; wave drive's and --wake's). Its far side, on the lab host after its prelude (which sets SKILLS_REPO, the served checkout as
@@ -1165,6 +1208,8 @@ class Facts:
     within: list[str] | None
     shared: dict[str, list[str]]  # THE SHARED CLONE: every checkout the wave file gives a box
     window_attention: int  # THE LONG WINDOW's bound
+    checkout: str
+    main: str
 
 
 def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
@@ -1180,7 +1225,34 @@ def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
         for box, entry in named.items():
             shared.setdefault(box, []).append(entry.checkout)
     return Facts({box: place.needs for box, place in wave.places.items()},
-                 {box: place.checkout for box, place in wave.places.items()}, order, within, shared, wave.window_attention)
+                 {box: place.checkout for box, place in wave.places.items()}, order, within, shared, wave.window_attention,
+                 checkout=wave.checkout, main=wave.vars.get("MAIN", ""))
+
+
+def show_paths(paths: list[str]) -> str:
+    more = f" and {len(paths) - 5} more" if len(paths) > 5 else ""
+    return ", ".join(one_line(execution.shown(path)) for path in paths[:5]) + more
+
+
+def input_check(block: dict[str, Any], facts: Facts | None,
+                resolve: Callable[[str], str | tuple[str, int]]) -> inputs.Compared | inputs.Uncompared:
+    if not facts or not facts.main:
+        return inputs.Uncompared("supply --wave <wave.json> with vars.MAIN and the coordinator checkout")
+    measured = str(block["requested_revision"])
+    if branch := revisions.head_of(block):
+        head = resolve(branch)
+        if not isinstance(head, str):
+            return inputs.Uncompared(head[0])
+        measured = head
+    elif not OBJECT_ID.fullmatch(measured):
+        return inputs.Uncompared("name a full 40-hex SHA or head-of:<branch>")
+    tip = resolve(facts.main)
+    if not isinstance(tip, str):
+        return inputs.Uncompared(f"measured {measured}, target unavailable: {tip[0]}")
+    result = inputs.compare(facts.checkout, measured, tip, block["inputs"])
+    if isinstance(result, inputs.Uncompared):
+        return inputs.Uncompared(f"measured {measured}, {execution.shown(facts.main)} {tip}: {result.why}")
+    return result
 
 
 def worktree_clone(path: str) -> str:
@@ -1307,10 +1379,12 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     if missing:
         die(f"execution assign: --request {', '.join(missing)} names no block; nothing assigned")
     selected = [block for block in blocks if not parsed.only or block["request_id"] in parsed.only]
-    unasked = [i for i in parsed.allow if not any(b["request_id"] == i and b["kind"] == "measurement" for b in selected)]
-    if unasked:
-        die(f"execution assign: --allow-suspend {', '.join(map(execution.shown, unasked))} names no measurement this call assigns;"
-            " nothing assigned")
+    for flag, approved in (("--allow-suspend", parsed.allow), ("--allow-drift", parsed.drift)):
+        eligible = {b["request_id"] for b in selected if b["kind"] == "measurement" and (flag != "--allow-drift" or "inputs" in b)}
+        if unasked := [i for i in approved if i not in eligible]:
+            qualifier = " with declared inputs" if flag == "--allow-drift" else ""
+            die(f"execution assign: {flag} {', '.join(map(execution.shown, unasked))} names no measurement this call assigns"
+                f"{qualifier}; nothing assigned")
     base_fields = cast(dict[str, Any], base)
     # THE PLACEMENT's facts: the wave's places and, when a block names a need, the project's order.
     facts: Facts | None = load_facts(parsed.wave, base_fields, any("needs" in block for block in selected)) if parsed.wave else None
@@ -1358,7 +1432,9 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 continue  # this worker's dispatched home run is ALREADY, its board repaired whatever the wave says now
             shown_id = execution.shown(block["request_id"])
             need = block["needs"]
-            if "execution_host" in block:
+            if facts and facts.order.disk.problem:
+                why = one_line(f"cannot read project disk settings: {facts.order.disk.problem}")
+            elif "execution_host" in block:
                 # A named box the wave places, but not for this need, contradicts the request: never dispatched there.
                 home = block["execution_host"]
                 why = (f"it names {home} and need {need}, and the wave places {home} for"
@@ -1388,15 +1464,71 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 refused.append(f"{shown_id}: {why}")
         return refused
 
-    def too_long(listed: list[dict[str, Any]]) -> list[str]:
+    warnings: dict[str, str] = {}
+    checked_heads: dict[str, str] = {}
+
+    def measurements(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        pending: list[dict[str, Any]] = []
+        for block in selected:
+            if block["kind"] != "measurement" or answering(listed, block["request_id"]) is not None:
+                continue  # a placed record is a collision, refused below
+            own = execution.record_of(listed, block["request_id"])
+            if own is None or own.get("state") == "reserved":
+                pending.append(block)
+        return pending
+
+    def check_inputs(pending: list[dict[str, Any]]) -> list[str]:
+        """THE DECLARED INPUTS. A wake can take minutes, so resolutions live for one admission."""
+        @functools.cache
+        def resolve(branch: str) -> str | tuple[str, int]:
+            return revisions.branch_head(base_fields["repository"], branch, execution.gh_timeout(cfg))
+
+        refused: list[str] = []
+        warnings.clear()
+        checked_heads.clear()
+        for block in pending:
+            request_id = block["request_id"]
+            shown_id = one_line(execution.shown(request_id))
+            why = ""
+            if "inputs" not in block:
+                warnings[request_id] = "EXACT HEAD ONLY: this measurement declared no inputs"
+            else:
+                found = input_check(block, facts, resolve)
+                if isinstance(found, inputs.Uncompared):
+                    why = f"could not compare declared inputs: {one_line(found.why)}"
+                else:
+                    assert facts is not None
+                    if revisions.head_of(block):
+                        checked_heads[request_id] = found.measured
+                    if found.dead:
+                        warnings[request_id] = (f"EXACT HEAD ONLY: {show_paths(found.dead)} matched no file at"
+                                                f" {found.measured} (write a directory with a trailing /)")
+                    report = (f"measured {found.measured}, {one_line(execution.shown(facts.main))} {found.tip},"
+                              f" merge base {found.base}")
+                    if found.changed:
+                        report += f"; changed inputs: {show_paths(found.changed)}"
+                    if found.conflicts:
+                        report += f"; conflicting inputs: {show_paths(found.conflicts)}"
+                    if not (found.changed or found.conflicts):
+                        err(f"ASSIGN INPUTS COMPARED {shown_id}: {report}")
+                    elif request_id in parsed.drift:
+                        err(f"ASSIGN NOTE {shown_id}: historical run approved: {report}")
+                    else:
+                        why = (f"{report}; ask the worker to rebase and request again, or approve the historical"
+                               f" run with --allow-drift {shown_id}")
+            if request_id in warnings:
+                err(f"ASSIGN WARNING {shown_id}: {warnings[request_id]}")
+            if why:
+                err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
+                refused.append(f"{shown_id}: {why}")
+        return refused
+
+    def too_long(listed: list[dict[str, Any]], pending: list[dict[str, Any]]) -> list[str]:
         """THE LONG WINDOW over the measurements this call would ask: each refused one, said."""
         refused: list[str] = []
         bound = facts.window_attention if facts is not None else WINDOW_ATTENTION
-        for block in selected:
-            own = execution.record_of(listed, block["request_id"])
-            if (block["kind"] != "measurement" or block["request_id"] in parsed.allow
-                    or answering(listed, block["request_id"]) is not None  # a collision, refused as one below
-                    or (own is not None and own.get("state") != "reserved")):
+        for block in pending:
+            if block["request_id"] in parsed.allow:
                 continue
             why = long_window(block, base_fields, listed, parsed.deadline, bound)
             if why:
@@ -1407,11 +1539,14 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
 
     def held_call(listed: list[dict[str, Any]]) -> list[str]:
         """What holds the whole call for the coordinator, judged before anything is asked or woken."""
-        return unplaceable(listed) + in_clone(listed) + too_long(listed)
+        pending = measurements(listed)
+        return unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
 
     held_back = held_call(records)
     if held_back:
         return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(held_back))
+    disk = facts.order.disk if facts else leg.DiskPolicy()
+    site = leg.min_free_gib(cfg) if disk.writes else ""
     for block in selected:
         if "needs" in block and "execution_host" in block and (facts is None or facts.order.problem):
             err(f"ASSIGN NOTE {execution.shown(block['request_id'])}: it is not placed on another box if its own is full"
@@ -1513,6 +1648,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         within: list[str] | None = facts.within if facts is not None else None
         taken: dict[str, list[str]] = {}  # THE PLACEMENT: the worktrees this call placed a run in, per box
         probed: dict[str, tuple[str, str]] = {}  # ... and its alternates' probes, never a hold
+        dispatched: dict[str, int] = {}  # dispatches absent from the listing, including named home runs
         for block in selected:
             request_id, kind = block["request_id"], block["kind"]
             home: str | None = block.get("execution_host")
@@ -1591,6 +1727,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             answer: StepResult | None = None
             asked = block
             full: list[str] = []
+            cramped: list[str] = []
             skipped: list[str] = []
             dozing: list[str] = []  # the skipped ones that are asleep, reported only when no box takes the block
             for box in boxes:
@@ -1616,7 +1753,25 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                             if word == "asleep":
                                 dozing.append(box)
                             continue
-                answer = take(cfg, verb, payload_of(base_fields, asked))
+                if movable and disk.writes and site != "0" and in_roster(cfg, box):
+                    claims = leg.disk_claims(records, box, request_id, dispatched.get(box, 0))
+                    room = disk_room(cfg, box, site or disk.floor or "20", disk.writes, claims, asked["clone"], asked["checkout"])
+                    if room.rc == 3:
+                        cramped.append(box)
+                        if record is not None:
+                            err(f"ASSIGN NO ROOM {shown_id} {execution.shown(box)}: {room.out}; already reserved here")
+                            break
+                        err(f"ASSIGN NO ROOM {shown_id} {execution.shown(box)}: {room.out}; asking the next box")
+                        continue
+                    if room.rc:
+                        err(f"ASSIGN NOTE {shown_id}: cannot read free space on {execution.shown(box)}"
+                            f" (exit {room.rc}); asked as before")
+                payload = payload_of(base_fields, asked)
+                if request_id in checked_heads:
+                    payload["resolved_revision"] = checked_heads[request_id]
+                answer = take(cfg, verb, payload)
+                if kind == "correctness" and record is None and (answer.rc in (0, 4) or answer.unreachable):
+                    dispatched[box] = dispatched.get(box, 0) + 1
                 if answer.rc == ASSIGN_CAPACITY and movable:
                     err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
                         " measurement holds it (above); asking the next box")
@@ -1628,6 +1783,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     answer = StepResult(1, answer.out, answer.diagnostic)
                 break
             tried = "; ".join(([f"full: {' '.join(map(execution.shown, full))}"] if full else [])
+                              + ([f"no room: {' '.join(map(execution.shown, cramped))}"] if cramped else [])
                               + ([f"skipped: {' '.join(map(execution.shown, skipped))}"] if skipped else []))
             if answer is None:
                 err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or ('a wake this call re-read the listing, so the next call places it' if refreshed else 'no box to ask')}); nothing assigned:"
@@ -1673,13 +1829,19 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     " reconcile it, and assign its resolved_revision by hand")
                 unknown = True
                 continue
+            # A window retry can return its original record without resolving the branch again.
+            if request_id in checked_heads and revision != checked_heads[request_id]:
+                err(f"ASSIGN UNKNOWN {shown_id}: window returned {revision}, checked {checked_heads[request_id]};"
+                    " reconcile the existing window before assigning it")
+                unknown = True
+                continue
             command = asked["command"] if "command" in asked else leg_command(fw, asked, revision)
             where = ""
             if "placed_for" in asked:
                 reason = tried or f"the first box of need {block['needs']}'s order"
                 where = f"{box} (request {request_id}; {reason})"
                 err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")
-            texts.append(assignment_text(asked, command, revision, where, deadline))
+            texts.append(assignment_text(asked, command, revision, where, deadline, warnings.get(request_id, "")))
             err(f"ASSIGN ASSIGNED {asked['request_id']} {kind} {box} {revision}")
         if texts:
             texts.append(f"Run only the {len(texts)} assignment{'s' if len(texts) > 1 else ''} above, and end your turn with"

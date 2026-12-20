@@ -1,0 +1,560 @@
+"""Integration loops and their standing reservations."""
+
+import json
+import os
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+
+from ludics.fleetworker import revision, slot, tiprun, wave, waveloop
+from ludics.fleetworker.config import load_config
+from ludics.fleetworker.transport import Done
+from ludics.tests.wave_harness import A, B, C, SCRIPT, captured, rec, wave_data
+from ludics.tests.wave_harness import setUpModule as setUpModule
+
+
+class Loop(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.path = os.path.join(self.dir, "wave.json")
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir), f)
+        self.cfg = load_config(SCRIPT, {"HOME": self.dir})
+        self.calls: list[list[str]] = []
+        self.answers: list[Done] = []
+        self.tips: list[Any] = []
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def fake_run(self, argv: list[str], **_: Any) -> Done:
+        self.calls.append(argv[1:])
+        return self.answers.pop(0)
+
+    def stop(self, _: float) -> None:
+        open(os.path.join(self.dir, "loops.stop"), "w").close()
+
+    def drive(self, records: list[dict[str, Any]], *extra: str) -> tuple[int, str]:
+        tips = iter(self.tips)
+
+        def head(*_args: object) -> Any:
+            return next(tips)
+
+        with (mock.patch.object(waveloop, "listing", return_value=Done(0, json.dumps(records))),
+              mock.patch.object(waveloop, "run", side_effect=self.fake_run),
+              mock.patch.object(revision, "branch_head", side_effect=head),
+              mock.patch.object(waveloop, "sleep", side_effect=self.stop)):
+            rc, out, err = captured(waveloop.cmd_loop, self.cfg, [self.path, "cc", *extra])
+        return rc, out + err
+
+    def starts(self) -> list[list[str]]:
+        return [c for c in self.calls if c[:2] == ["execution", "tip-run"] and c[2] != "--wait"]
+
+    def test_a_restart_waits_on_its_running_run_and_starts_nothing(self) -> None:
+        running = rec(3, "running", handle="bg-run:rog:/runs/x")
+        self.answers = [Done(3, "TIP-RUN RUNNING wv-cc-3 rog /runs/x: RUNNING"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 pass rog {A} /runs/x\n")]
+        self.tips = [A]
+        rc, out = self.drive([rec(1, "concluded", "pass", B), rec(2, "concluded", "not-launched", A), running])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("RESUME wv-cc-3", out)
+        self.assertEqual(self.starts(), [], "a restart must never start a second run")
+        self.assertEqual([c[:4] for c in self.calls], [["execution", "tip-run", "--wait", "wv-cc-3"]] * 2)
+        self.assertIn("STOPPED", out)
+
+    def test_an_outstanding_record_of_any_other_shape_is_unknown(self) -> None:
+        for records in ([rec(1, "launching")], [rec(1, "uncertain")], [rec(1, "running")],
+                        [rec(1, "running", handle="bg-run:rog:/a"), rec(2, "reserved")]):
+            with self.subTest(records):
+                rc, out = self.drive(records)
+                self.assertEqual(rc, 4, out)
+                self.assertIn("UNKNOWN: outstanding", out)
+                self.assertEqual(self.calls, [])
+
+    def test_a_recorded_red_blocks_a_restart_until_resume_after_names_it(self) -> None:
+        records = [rec(1, "concluded", "pass", B), rec(2, "concluded", "fail", A), rec(3, "concluded", "not-launched", C)]
+        rc, out = self.drive(records)
+        self.assertEqual(rc, 1)
+        self.assertIn("RED wv-cc-2 (recorded, fail at", out)
+        self.assertEqual(self.calls, [])
+        self.tips = [A, A]  # explicit recovery judges even the red commit again
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-4 rog {A} /r\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-4 pass rog {A} /r\n")]
+        rc, out = self.drive(records, "--resume-after", "wv-cc-2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.starts()), 1)
+        os.unlink(os.path.join(self.dir, "loops.stop"))
+        rc, out = self.drive([rec(1, "concluded", "cancelled", A)])
+        self.assertEqual(rc, 1)
+        self.assertIn("CANCELLED wv-cc-1", out)
+
+    def test_resume_after_a_targeted_pass_still_judges_the_red_sha(self) -> None:
+        rerun = rec(1, "concluded", "pass", A)
+        rerun["request_id"] = "wv-cc-rerun-1"
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-3 rog {A} /r\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 pass rog {A} /r\n")]
+        self.tips = [A, A]
+        rc, out = self.drive([rec(2, "concluded", "fail", A), rerun], "--resume-after", "wv-cc-2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.starts()), 1)
+        self.assertIn("--tip", self.starts()[0])
+
+    def test_rerun_derives_a_non_integration_payload_and_separate_prefix(self) -> None:
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-rerun-1 rog {A} /r\n")]
+        rc, out = self.drive([rec(2, "concluded", "fail", A)], "--rerun", "wv-cc-2", "--", "tools/repeat", "failed")
+        self.assertEqual(rc, 0, out)
+        start = self.starts()[0]
+        self.assertEqual(start[3:], ["--id-prefix", "wv-cc-rerun", "--checkout", "/home/u/integ", "--cpu",
+                                     "--", "tools/repeat", "failed"])
+        with open(start[2]) as f:
+            payload = json.load(f)
+        self.assertNotIn("integration", payload, "a targeted pass must never replace the integration fail")
+        self.assertEqual(payload["requested_revision"], A)
+        self.assertEqual(payload["execution_host"], "rog")
+        self.assertIn("TIP-RUN STARTED", out)
+
+    def gpu_loop(self) -> None:
+        data = wave_data(self.dir)
+        data["loops"]["cc"].update(purpose="GPU integration loop, hip: tests", integration=False, cpu=False,
+                                   command=["env", "OCANNL_BACKEND=hip", "tools/run", "all"])
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+
+    def test_a_targeted_gpu_rerun_is_served_and_never_claims_the_full_loop(self) -> None:
+        # ludics#1158: the rerun keeps tip-run's backend pin, and without --full-loop its record
+        # says it was no full-loop pass, so it is never the backend's last green.
+        self.gpu_loop()
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-rerun-1 rog {A} /r\n")]
+        rc, out = self.drive([rec(2, "concluded", "fail", A)], "--rerun", "wv-cc-2", "--",
+                             "env", "OCANNL_BACKEND=hip", "tools/repeat")
+        self.assertEqual(rc, 0, out)
+        start = self.starts()[0]
+        self.assertEqual(start[3:], ["--id-prefix", "wv-cc-rerun", "--checkout", "/home/u/integ",
+                                     "--", "env", "OCANNL_BACKEND=hip", "tools/repeat"])
+        with open(start[2]) as f:
+            payload = json.load(f)
+        self.assertEqual((payload["purpose"], payload["requested_revision"], "integration" in payload),
+                         ("GPU integration loop, hip: tests", A, False))
+
+    def test_a_gpu_loops_own_run_says_it_is_the_full_loop(self) -> None:
+        self.gpu_loop()
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-3 rog {A} /r\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 pass rog {A} /r\n")]
+        self.tips = [A, A]
+        rc, out = self.drive([rec(2, "concluded", "pass", B)])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.starts()[0][3:], ["--tip", "master", "--id-prefix", "wv-cc", "--checkout", "/home/u/integ",
+                                                "--full-loop", "--", "env", "OCANNL_BACKEND=hip", "tools/run", "all"])
+
+    def test_rerun_refuses_a_missing_non_red_or_unreadable_revision(self) -> None:
+        for records in ([], [rec(2, "concluded", "pass", A)], [rec(2, "running", "fail", A)],
+                        [rec(2, "concluded", "fail", "bad")]):
+            with self.subTest(records=records):
+                rc, out = self.drive(records, "--rerun", "wv-cc-2", "--", "tools/repeat")
+                self.assertEqual(rc, 2, out)
+                self.assertEqual(self.calls, [])
+
+    def test_a_not_launched_tip_is_run_again_and_a_pass_goes_on(self) -> None:
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-3 rog {A} /runs/a b\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 pass rog {A} /runs/a b\n")]
+        self.tips = [A, A]
+        rc, out = self.drive([rec(1, "concluded", "pass", B), rec(2, "concluded", "not-launched", A)])
+        self.assertEqual(rc, 0, out)
+        start = self.starts()[0]
+        self.assertEqual(start[3:], ["--tip", "master", "--id-prefix", "wv-cc", "--checkout", "/home/u/integ", "--cpu",
+                                     "--", "tools/run", "all"])
+        with open(start[2]) as f:
+            self.assertEqual(json.load(f)["integration"], True)
+        self.assertIn(f"PASS wv-cc-3 at {A}", out)
+
+    def test_a_stop_file_that_is_a_dangling_or_looping_link_stops_the_loop(self) -> None:
+        # #1076: os.path.exists() follows the link and reads either as no stop file.
+        for name, target in (("loops.stop", "nowhere"), ("loop-cc.stop", "loop-cc.stop")):
+            with self.subTest(name):
+                link = os.path.join(self.dir, name)
+                os.symlink(target, link)
+                self.answers, self.tips, self.calls = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {A} /r\n")], [A], []
+                rc, out = self.drive([])
+                os.unlink(link)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("STOPPED (stop file)", out)
+                self.assertEqual(self.starts(), [], "a stopped loop starts nothing")
+
+    def test_a_red_carries_tip_run_s_halt_note_and_ends_as_any_red(self) -> None:
+        note = f"matches the standing halt: its commit {A} is {A[:8]}, which the reason names; the halt's reason: red at {A[:8]}"
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {A} /r\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-1 fail rog {A} /r\nTIP-RUN HALT wv-cc-9 other run\n"
+                                f"TIP-RUN HALT wv-cc-1 {note}\n")]
+        self.tips = [A]
+        rc, out = self.drive([])
+        self.assertEqual(rc, 1)
+        self.assertIn(f"RED wv-cc-1 (fail at {A}, log /r): the coordinator's *On a red at the tip* (references/integration-loop.md), then restart"
+                      f" with --resume-after wv-cc-1 -- {note}\n", out)
+        self.assertNotIn("other run", out, "only the line naming this run is carried")
+
+    def test_red_unknown_and_unread_tip_end_distinctly(self) -> None:
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {A} /r\n"), Done(0, f"TIP-RUN CONCLUDED wv-cc-1 fail rog {A} /r\n")]
+        self.tips = [A]
+        rc, out = self.drive([])
+        self.assertEqual(rc, 1)
+        self.assertIn("RED wv-cc-1 (fail at", out)
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {A} /r\n"), Done(4, "TIP-RUN UNKNOWN wv-cc-1: x\n")]
+        self.tips = [A]
+        rc, out = self.drive([])
+        self.assertEqual(rc, 4)
+        self.assertIn("UNKNOWN: tip-run --wait wv-cc-1 exited 4", out)
+        self.calls = []
+        self.tips = [("gh: down", 1)]
+        rc, out = self.drive([])
+        self.assertEqual(rc, 0)
+        self.assertIn("NOTE the tip of master is unread", out)
+        self.assertEqual(self.calls, [], "an unread tip is never taken as moved")
+
+    def test_a_second_driver_is_refused(self) -> None:
+        import fcntl
+
+        logs = os.path.join(self.dir, "logs")
+        os.makedirs(logs)
+        with open(os.path.join(logs, "loop-cc.lock"), "a") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            rc, out = self.drive([])
+        self.assertEqual(rc, 1)
+        self.assertIn("another driver holds", out)
+
+
+def slot_rec(box: str = "rog", n: int = 1, state: str = "launching") -> dict[str, Any]:
+    return {"request_id": f"wv-cc-slot-{box}-{n}", "state": state, "slot_reservation": True,
+            "request": {"execution_host": box, "repository": "o/staging", "standing": True, "wave": "wv"}}
+
+
+class ReservedLoop(unittest.TestCase):
+    """THE RESERVED SLOT (ludics#1187): the reservation the driver keeps, the ``--reserved`` it passes,
+    and failover to the standby and return (the decision's last conformance case)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.path = os.path.join(self.dir, "wave.json")
+        data = wave_data(self.dir)
+        data["loops"]["cc"].update(reserve_slot=True, standby={"box": "tuf", "checkout": "/home/u/standby"},
+                                   failover_after=600)
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+        self.cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": "rog tuf mx",
+                                        "FLEET_BOX_CORRECTNESS_SLOTS": "rog=4 tuf=3 mx=2"})
+        self.calls: list[list[str]] = []
+        self.answers: list[Done] = []
+        self.records: list[dict[str, Any]] = []
+        self.payloads: list[dict[str, Any]] = []
+        self.keep_concluded = False  # conclude as the registry does, the record kept, concluded
+
+    def edit(self, **entry: Any) -> None:
+        """Edit the cc loop's entry in the wave file, as a coordinator moving its home does."""
+        with open(self.path) as f:
+            data = json.load(f)
+        data["loops"]["cc"].update(entry)
+        data["loops"]["cc"] = {k: v for k, v in data["loops"]["cc"].items() if v is not None}
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+
+    def concluded(self) -> list[str]:
+        return [p["request_id"] for p in self.payloads if p.get("verdict") == "not-launched"]
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def fake_run(self, argv: list[str], **_: Any) -> Done:
+        args = argv[1:]
+        self.calls.append(args)
+        if args[:2] == ["execution", "run"]:
+            with open(args[2]) as f:
+                payload = json.load(f)
+            self.payloads.append(payload)
+            self.records.append(slot_rec(payload["execution_host"], int(payload["request_id"].rsplit("-", 1)[1])))
+            return Done(0, "{}")
+        if args[:2] == ["execution", "conclude"]:
+            with open(args[2]) as f:
+                done = json.load(f)
+            self.payloads.append(done)
+            if self.keep_concluded:
+                self.records = [{**r, "state": "concluded", "verdict": done["verdict"]}
+                                if r["request_id"] == done["request_id"] else r for r in self.records]
+            else:
+                self.records = [r for r in self.records if r["request_id"] != done["request_id"]]
+            return Done(0, "{}")
+        return self.answers.pop(0)
+
+    def drive(self, tips: list[str], clocks: list[float], sleeps: int, *extra: str) -> tuple[int, str]:
+        tip_iter, clock_iter = iter(tips), iter(clocks)
+        slept: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            if len(slept) >= sleeps:
+                open(os.path.join(self.dir, "loops.stop"), "w").close()
+
+        def listed(_cfg: object, *_: object, **__: object) -> Done:
+            return Done(0, json.dumps(self.records))
+
+        def head(*_args: object) -> str:
+            return next(tip_iter)
+
+        with (mock.patch.object(waveloop, "listing", side_effect=listed),
+              mock.patch.object(waveloop, "run", side_effect=self.fake_run),
+              mock.patch.object(revision, "branch_head", side_effect=head),
+              mock.patch.object(waveloop, "clock", side_effect=lambda: next(clock_iter)),
+              mock.patch.object(waveloop, "sleep", side_effect=sleep)):
+            rc, out, err = captured(waveloop.cmd_loop, self.cfg, [self.path, "cc", *extra])
+        return rc, out + err
+
+    def starts(self) -> list[list[str]]:
+        return [c for c in self.calls if c[:2] == ["execution", "tip-run"] and c[2] != "--wait"]
+
+    def test_the_reservation_is_taken_once_and_every_start_names_it(self) -> None:
+        self.records = [rec(1, "concluded", "pass", B)]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.payloads[0]["request_id"], "wv-cc-slot-rog-1")
+        self.assertEqual({k: self.payloads[0][k] for k in ("execution_host", "standing", "slot_reservation", "checkout",
+                                                           "requested_revision", "kind", "transport")},
+                         {"execution_host": "rog", "standing": True, "slot_reservation": True, "checkout": "/home/u/integ",
+                          "requested_revision": "head-of:master", "kind": "correctness", "transport": "coordinator"})
+        self.assertNotIn("integration", self.payloads[0], "a reservation is no integration record")
+        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog: workers' batches there take 2 of 4 slots; slot 3 is the short-batch lane (--short)", out)
+        start = self.starts()[0]
+        self.assertEqual(start[start.index("--reserved") + 1], "wv-cc-slot-rog-1")
+        self.assertEqual(start[start.index("--checkout") + 1], "/home/u/integ")
+        # A restart keeps it, takes none.
+        os.unlink(os.path.join(self.dir, "loops.stop"))
+        self.calls.clear()
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual([c[:2] for c in self.calls if c[:2] == ["execution", "run"]], [])
+        self.assertIn("RESERVED wv-cc-slot-rog-1 on rog (outstanding, kept): workers' batches there take 2 of 4 slots;", out)
+
+    def test_the_reserved_line_counts_the_slots_the_slots_own_order_gives(self) -> None:
+        for slots, tokens, want, cpu, gpu, short in (
+                ("1", "1", "1 of 1 slots; no short-batch lane", [1], [1], None),
+                ("2", "2", "1 of 2 slots; no short-batch lane", [1], [1], None),
+                ("6", "6", "4 of 6 slots; slot 5 is the short-batch lane (--short)", [1, 2, 3, 4], [1, 2, 3, 4], (True, 5)),
+                ("6", "2", "2 of 6 slots with --cpu, 2 with a GPU; slot 5 is the short-batch lane (--cpu --short)", [4, 3], [1, 2], (True, 5)),
+                ("4", "2", "1 of 4 slots with --cpu, 2 with a GPU; no short-batch lane", [3], [1, 2], None),
+                ("4", "3", "0 of 4 slots with --cpu, 2 with a GPU; slot 3 is the short-batch lane (GPU --short)", [], [1, 2], (False, 3)),
+                ("x", "1", "one fewer of its slots", None, None, None), ("4", "x", "one fewer of its slots", None, None, None)):
+            with self.subTest(slots=slots, tokens=tokens):
+                cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": "rog", "FLEET_BOX_CORRECTNESS_SLOTS": f"rog={slots}",
+                                           "FLEET_BOX_GPU_TOKENS": f"rog={tokens}"})
+                self.assertEqual(waveloop.workers_slots(cfg, "rog"), want)
+                if cpu is None:
+                    continue
+                # The same box through a batch's own steps, the reservation read off a registry record.
+                cap, bound = int(slots), int(tokens) if int(tokens) < int(slots) else 0
+                kept = slot.Reservation(cap, "wv-cc-slot-rog-1", False) if cap > 1 else None
+                lane = slot.lane_slot(cap, bound, kept)
+                self.assertEqual([slot.slot_order(cap, bound, c, kept, lane, False) for c in (True, False)], [cpu, gpu])
+                self.assertEqual(lane, short and short[1])
+                if short:
+                    self.assertEqual(slot.slot_order(cap, bound, short[0], kept, lane, True)[0], lane)
+
+    def test_the_loops_refusal_line_carries_the_windows_facts(self) -> None:
+        # THE HOLDER'S FACTS (registry.py, ludics#1698): tip-run's own yield, whole on the loop's line.
+        window = {"request_id": "m-1", "state": "running", "window": True, "hold_opened_at": "2026-12-10T16:00:00+00:00",
+                  "request": {"execution_host": "rog", "kind": "measurement", "wave": "other-wave", "worker": "t9"},
+                  "deadline_at": "2026-12-10T17:00:00+00:00", "deadline_left": 2520}
+        why = tiprun.reserved_refusal([{**slot_rec(), "state": "suspended", "suspended_by": "m-1"}, window], "rog",
+                                      "wv-cc-2", "/home/u/integ", "wv-cc-slot-rog-1")
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, f"TIP-RUN NOT STARTED wv-cc-2: {why}; nothing reserved\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"NOT STARTED at {A} on rog: TIP-RUN NOT STARTED wv-cc-2: its slot reservation wv-cc-slot-rog-1"
+                      " is suspended by m-1, a measurement window holding rog; measurement window m-1 of wave other-wave,"
+                      " task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min); nothing reserved", out)
+
+    def test_a_line_breaking_wave_name_keeps_the_loops_line_whole(self) -> None:
+        # The review checkpoint: the registry's one_line escape, read back through the loop's reader.
+        from ludics.fleetworker import registry
+        window = {"request_id": "m-1", "window": True, "deadline_at": "2026-12-10T17:00:00+00:00", "deadline_left": 2520,
+                  "request": {"execution_host": "rog", "kind": "measurement", "wave": "release\ncandidate", "worker": "t9"}}
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, f"TIP-RUN NOT STARTED wv-cc-2: the reservation was refused (above): box owned by x;"
+                                f" {registry.holder_facts(window)}\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("of wave release\\u000acandidate, task t9, due by 2026-12-10T17:00:00+00:00 (in 42 min)\n", out)
+
+    def test_a_real_pending_mark_with_a_line_break_reaches_the_loops_line_whole(self) -> None:
+        # The confirm checkpoint: a mark as the registry lists it, through tip-run's pending_on and
+        # the loop's reader, the complete line asserted.
+        mark = {"box": "rog", "id": "m-2", "worker": "t\n9", "wave": "release\ncandidate", "deadline": 600,
+                "seen": "2026-12-10T16:00:00+00:00", "expires": "2026-12-10T16:30:00+00:00", "expires_left": 1700}
+        with mock.patch.object(tiprun, "pending_windows", return_value=Done(0, json.dumps([mark]))):
+            why = tiprun.pending_on(self.cfg, "rog")
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, f"TIP-RUN NOT STARTED wv-cc-2: {why}; nothing reserved\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"NOT STARTED at {A} on rog: TIP-RUN NOT STARTED wv-cc-2: pending window m-2 (t\\u000a9, 1700s left)"
+                      " waits for rog; a loop run starts no new run before it opens (registry.py, THE PENDING WINDOW);"
+                      " pending window m-2 of wave release\\u000acandidate, task t\\u000a9, not open yet, so no deadline"
+                      " runs; once its hold opens it is due within 10 min; its mark lapses in 29 min unless it is asked"
+                      " again; nothing reserved\n", out)
+
+    def test_failover_after_the_threshold_and_return_on_the_first_home_start(self) -> None:
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: measurement window m-1 holds rog\n"),
+                        Done(1, "TIP-RUN NOT STARTED wv-cc-3: measurement window m-1 holds rog\n"),
+                        Done(0, f"TIP-RUN STARTED wv-cc-4 tuf {A} /r\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-4 pass tuf {A} /r\n"),
+                        Done(0, f"TIP-RUN STARTED wv-cc-5 rog {C} /r\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-5 pass rog {C} /r\n")]
+        rc, out = self.drive([A, A, C, C], [0, 700], 2)
+        self.assertEqual(rc, 0, out)
+        boxes = [(s[s.index("--checkout") + 1], s[s.index("--reserved") + 1]) for s in self.starts()]
+        self.assertEqual(boxes, [("/home/u/integ", "wv-cc-slot-rog-1"), ("/home/u/integ", "wv-cc-slot-rog-1"),
+                                 ("/home/u/standby", "wv-cc-slot-tuf-1"), ("/home/u/integ", "wv-cc-slot-rog-1")],
+                         "home first every step; the standby only past the threshold")
+        self.assertIn("FAILOVER to tuf: rog has refused every start for 700s (failover_after 600s)", out)
+        self.assertIn("RETURNED to rog: wv-cc-5 runs at home", out)
+        self.assertIn("RELEASED wv-cc-slot-tuf-1 on tuf", out)
+        self.assertEqual([r["request_id"] for r in self.records if r.get("slot_reservation")], ["wv-cc-slot-rog-1"])
+        with open(os.path.join(self.dir, "logs", "loop-cc-standby.json")) as f:
+            self.assertEqual(json.load(f)["execution_host"], "tuf")
+
+    def test_no_failover_before_the_threshold_nor_across_an_idle_tip(self) -> None:
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: x\n"), Done(1, "TIP-RUN NOT STARTED wv-cc-3: x\n")]
+        # Refused at 0, the tip judged (idle: the streak ends), refused again at 700: a streak of 0 s.
+        rc, out = self.drive([A, B, A], [0, 700], 3)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.starts()), 2)
+        self.assertNotIn("FAILOVER", out)
+        self.assertNotIn("/home/u/standby", json.dumps(self.calls))
+
+    def test_an_unknown_start_never_fails_over(self) -> None:
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.answers = [Done(4, "TIP-RUN UNKNOWN wv-cc-2: rog did not answer\n")]
+        rc, out = self.drive([A], [0, 10_000], 5)
+        self.assertEqual(rc, 4, out)
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_a_restart_failed_over_goes_straight_to_the_standby_while_home_refuses(self) -> None:
+        self.records = [rec(1, "concluded", "pass", B), slot_rec(), slot_rec("tuf")]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: x\n"), Done(0, f"TIP-RUN STARTED wv-cc-3 tuf {A} /r\n"),
+                        Done(0, f"TIP-RUN CONCLUDED wv-cc-3 pass tuf {A} /r\n")]
+        rc, out = self.drive([A, A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("RESUME failed over to tuf (wv-cc-slot-tuf-1 outstanding)", out)
+        self.assertEqual([s[s.index("--checkout") + 1] for s in self.starts()], ["/home/u/integ", "/home/u/standby"])
+        self.assertEqual(self.concluded(), [], "a restart that keeps the home and standby releases nothing")
+
+    def test_two_reservations_on_a_box_are_unknown(self) -> None:
+        self.records = [slot_rec(), slot_rec(n=2)]
+        rc, out = self.drive([], [], 1)
+        self.assertEqual(rc, 4)
+        self.assertIn("are all outstanding on rog", out)
+        self.assertEqual(self.calls, [])
+
+    def test_release_concludes_every_reservation_of_the_loop(self) -> None:
+        # Not this loop's: another loop's reservation, a reservation of a loop named cc-slot-rog (its
+        # id has this loop's shape on box "rog-slot-tuf", but it stands on tuf), and that loop's run.
+        # And one of this loop's shape whose record names another wave (a colliding prefix).
+        others = [{**slot_rec("rog"), "request_id": "other-slot-rog-1"},
+                  {**slot_rec("tuf"), "request_id": "wv-cc-slot-rog-slot-tuf-1"},
+                  {**rec(3, "running"), "request_id": "wv-cc-slot-rog-3"},
+                  {**slot_rec("tuf", 2), "request": {**slot_rec("tuf")["request"], "wave": "wv-x"}}]
+        self.records = [slot_rec(), slot_rec("tuf"), *others]
+        rc, out = self.drive([], [], 1, "--release")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p["request_id"] for p in self.payloads], ["wv-cc-slot-rog-1", "wv-cc-slot-tuf-1"])
+        self.assertEqual({p["verdict"] for p in self.payloads}, {"not-launched"})
+        self.assertEqual(self.records, others, "another loop's is not this one's")
+
+    def test_release_after_moving_the_home_concludes_the_old_box_too(self) -> None:
+        # ludics#1394: the entry edited first (rog -> mx), then --release: rog's must not stay outstanding.
+        self.records = [slot_rec(), slot_rec("tuf")]
+        self.edit(box="mx", checkout="/home/u/mx")
+        rc, out = self.drive([], [], 1, "--release")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.concluded(), ["wv-cc-slot-rog-1", "wv-cc-slot-tuf-1"])
+        self.assertEqual(self.records, [])
+        self.assertIn("RELEASED wv-cc-slot-rog-1 on rog", out)
+        self.assertIn("RELEASED: the loop holds no reserved slot", out)
+
+    def test_a_restart_after_moving_the_home_releases_the_old_box_and_keeps_the_standby(self) -> None:
+        # ludics#1394: failed over to tuf, the home edited rog -> mx, restarted with no --release.
+        self.records = [rec(1, "concluded", "pass", B), slot_rec(), slot_rec("tuf")]
+        self.edit(box="mx", checkout="/home/u/mx")
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: x\n"), Done(1, "TIP-RUN NOT STARTED wv-cc-2: y\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.concluded(), ["wv-cc-slot-rog-1"], "only the old home's, never the standby's")
+        self.assertIn("RELEASED wv-cc-slot-rog-1 on rog: no longer the loop's home or standby", out)
+        self.assertIn("RESERVED wv-cc-slot-mx-1 on mx: workers' batches there take 1 of 2 slots; no short-batch lane", out)
+        self.assertIn("RESUME failed over to tuf (wv-cc-slot-tuf-1 outstanding)", out)
+        self.assertLess(out.index("RELEASED wv-cc-slot-rog-1"), out.index("RESERVED wv-cc-slot-mx-1"))
+        self.assertEqual(sorted(r["request_id"] for r in self.records if r.get("slot_reservation")),
+                         ["wv-cc-slot-mx-1", "wv-cc-slot-tuf-1"])
+        self.assertEqual([(s[s.index("--checkout") + 1], s[s.index("--reserved") + 1]) for s in self.starts()],
+                         [("/home/u/mx", "wv-cc-slot-mx-1"), ("/home/u/standby", "wv-cc-slot-tuf-1")])
+
+    def test_a_restart_after_a_case_only_rename_reserves_the_roster_spelling(self) -> None:
+        self.records = [rec(1, "concluded", "pass", B), {**slot_rec(), "request_id": "wv-cc-slot-ROG-1",
+                                                         "request": {**slot_rec()["request"], "execution_host": "ROG"}}]
+        self.keep_concluded = True  # the concluded ROG-1 stays in the full listing ensure() numbers from
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: x\n")]
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.concluded(), ["wv-cc-slot-ROG-1"], "tip-run and the registry compare the host exactly")
+        # next_id folds case, as the registry refuses an id differing from one it holds only by case.
+        self.assertIn("RESERVED wv-cc-slot-rog-2 on rog: workers' batches there take 2 of 4 slots; slot 3 is the short-batch lane (--short)", out)
+        start = self.starts()[0]
+        self.assertEqual(start[start.index("--reserved") + 1], "wv-cc-slot-rog-2")
+
+    def test_a_restart_with_reserve_slot_dropped_releases_every_reservation(self) -> None:
+        self.records = [rec(1, "concluded", "pass", B), slot_rec()]
+        self.edit(reserve_slot=None, standby=None, failover_after=None)
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: x\n")]
+        rc, out = self.drive([A], [], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.concluded(), ["wv-cc-slot-rog-1"])
+        self.assertIn("RELEASED wv-cc-slot-rog-1 on rog: the loop no longer reserves a slot", out)
+        self.assertNotIn("--reserved", self.starts()[0])
+
+    def test_a_rerun_runs_where_the_red_ran_under_that_boxs_reservation(self) -> None:
+        red = rec(4, "concluded", "fail", A)
+        red["request"]["execution_host"] = "tuf"
+        self.records = [red, slot_rec(), slot_rec("tuf")]
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-rerun-1 tuf {A} /r\n")]
+        rc, out = self.drive([], [], 1, "--rerun", "wv-cc-4", "--", "tools/run", "one")
+        self.assertEqual(rc, 0, out)
+        start = self.starts()[0]
+        self.assertEqual((start[start.index("--checkout") + 1], start[start.index("--reserved") + 1]),
+                         ("/home/u/standby", "wv-cc-slot-tuf-1"))
+        with open(os.path.join(self.dir, "logs", "loop-cc-rerun.json")) as f:
+            self.assertEqual(json.load(f)["execution_host"], "tuf")
+
+    def test_the_wave_files_reservation_keys(self) -> None:
+        good = wave_data("/tmp/x")
+        cc = good["loops"]["cc"]
+        loop = wave.parse_wave("/tmp/x/wave.json", {**good, "loops": {"cc": {**cc, "reserve_slot": True}}}).loops["cc"]
+        self.assertEqual((loop.reserve_slot, loop.standby, loop.failover_after), (True, None, 1800))
+        for entry, why in (({**cc, "reserve_slot": True, "cpu": False}, "reserve_slot needs cpu"),
+                           ({**cc, "standby": {"box": "tuf", "checkout": "/s"}}, "standby needs reserve_slot"),
+                           ({**cc, "reserve_slot": True, "standby": {"box": "rog", "checkout": "/s"}}, "another box"),
+                           ({**cc, "reserve_slot": True, "standby": {"box": "tuf"}}, "lacks"),
+                           ({**cc, "reserve_slot": True, "failover_after": 60}, "failover_after needs a standby"),
+                           ({**cc, "reserve_slot": True, "standby": {"box": "tuf", "checkout": "/s"}, "failover_after": 0},
+                            "positive whole number"),
+                           ({**cc, "reserve_slot": "yes"}, "true or false")):
+            with self.subTest(entry=entry):
+                with self.assertRaises(ValueError) as caught:
+                    wave.parse_wave("/tmp/x/wave.json", {**good, "loops": {"cc": entry}})
+                self.assertIn(why, str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

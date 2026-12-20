@@ -24,7 +24,7 @@ from ludics.tests import test_fleetworker_tiprun as tt
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.loopstatement import HEARTBEAT, Event, Statement
 from ludics.fleetworker.transport import Done
-from ludics.tests.test_fleetworker_wave import SCRIPT, captured, wave_data
+from ludics.tests.wave_harness import SCRIPT, captured, wave_data
 
 REPO = "o/staging"
 REF = "refs/integration-loop/cc/master"

@@ -233,22 +233,22 @@ class Grammar(unittest.TestCase):
                 self.assertIsNone(config)
                 self.assertIn(named, err)
 
-    def test_guard_and_its_own_inputs_require_grammar_three(self) -> None:
+    def test_guard_and_its_own_inputs_require_grammar_four(self) -> None:
         base = "command make\ninput *.c\n"
         guard = "guard check docs\nguard-input *.md\nguard-input register\n"
-        current = "requires-grammar 3\n" + base
+        current = "requires-grammar 4\n" + base
         config, err = parsed(current + guard)
         self.assertEqual(config, BuildConfig("make", ("*.c",), guard="check docs", guard_inputs=("*.md", "register")), err)
         for line in ("guard true", "guard-input *.md"):
-            self.assertIn("open it with `requires-grammar 3`", parsed("requires-grammar 2\n" + base + line)[1])
+            self.assertIn("open it with `requires-grammar 4`", parsed("requires-grammar 3\n" + base + line)[1])
             self.assertIn("together", parsed(current + line)[1])
         for line in ("guard", "guard-input", "guard false"):
             self.assertIsNone(parsed(current + guard + line)[0])
-        with mock.patch.object(grammar, "VERSION", 2):
+        with mock.patch.object(grammar, "VERSION", 3):
             text = (Path(__file__).resolve().parents[3] / mergebuild.CONFIG_FILE).read_text()
             refusal, err = parsed_any(text)
             assert isinstance(refusal, AboveGrammar), err
-            self.assertIn("requires ship-pr-merge-build grammar 3", mergebuild.floor_refusal(refusal, "config"))
+            self.assertIn("requires ship-pr-merge-build grammar 4", mergebuild.floor_refusal(refusal, "config"))
 
     def test_a_fleet_lease_requires_every_merge_to_build(self) -> None:
         config, err = parsed("command make\ntrigger always\nlease fleet\n")
@@ -820,6 +820,31 @@ class Build(Repo):
         self.assertEqual(rc, 0, out)
         self.assertIn("PASSED", out)
         self.assertIn("bare (this box has no run-time slots)", out)
+
+    def test_merge_build_scratch_uses_state_unless_tmpdir_is_explicit(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        root = Path(self.dir)
+        tmp = root / "explicit tmp"
+        tmp.mkdir()
+        # The first tempfile call may predate the environment in which the build runs.
+        with mock.patch.object(tempfile, "tempdir", self.dir):
+            for value, expected in (("", root / "state/merge-builds"), (str(tmp), tmp)):
+                with self.subTest(tmpdir=value), mock.patch.dict(os.environ, {"TMPDIR": value}):
+                    seen = root / f"seen-{expected.name}"
+                    rc, out = self.build(head, f"pwd -P > {shlex.quote(str(seen))}")
+                    self.assertEqual(rc, 0, out)
+                    scratch = Path(seen.read_text().strip()).parent
+                    self.assertEqual(scratch.parent, expected)
+                    self.assertFalse(scratch.exists())
+
+    def test_merge_build_scratch_refuses_a_missing_override(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        missing = os.path.join(self.dir, "absent tmp")
+        with mock.patch.dict(os.environ, {"TMPDIR": missing}):
+            rc, out = self.build(head)
+        self.assertEqual(rc, 3, out)
+        self.assertIn(f"{shlex.quote(missing)} cannot be written", out)
+        self.assertFalse(os.path.exists(missing))
 
     def attempts(self) -> list[dict[str, Any]]:
         """The receipts of the commands run, without the rows that settle a passed candidate (#1723)."""
@@ -1651,6 +1676,8 @@ class Scratch(Repo):
     fills it. The full volume is stood in for by the error its write raises."""
 
     def setUp(self) -> None:
+        # Cleanup runs after Repo.tearDown, so save the environment before Repo changes it.
+        self.enterContext(mock.patch.dict(os.environ))
         super().setUp()
         self.temp = os.path.join(self.dir, "temp")
         os.makedirs(os.path.join(self.temp, "run-against-base.1.X"))
@@ -1658,9 +1685,7 @@ class Scratch(Repo):
             f.write(os.urandom(256 * 1024))
             f.flush()
             os.fsync(f.fileno())
-        patcher = mock.patch.object(tempfile, "tempdir", self.temp)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        os.environ["TMPDIR"] = self.temp
 
     def assert_names_it(self, rc: int, out: str, code: str) -> None:
         self.assertEqual(rc, 3, out)
@@ -1714,7 +1739,7 @@ class Scratch(Repo):
             return opener(path, *args, **kwargs)
 
         with self.subTest(step="the plan's"), mock.patch("builtins.open", second_fails):
-            scratch = tempfile.mkdtemp(prefix="pr-review-build.")
+            scratch = tempfile.mkdtemp(prefix="pr-review-build.", dir=self.temp)
             wrong = mergebuild._plan_checkout(  # pyright: ignore[reportPrivateUsage]
                 [], os.path.join(scratch, "plan"), scratch, os.path.join(scratch, "tree"), "/none", head)
             self.assertIn(f"its checkout could not be made: {self.temp} is full (EDQUOT: ", wrong)

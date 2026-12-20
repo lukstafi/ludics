@@ -25,9 +25,15 @@
 #   - a probe over its linux ssh alias (from `wake-lab.sh endpoint-map --roles`) answers within
 #     PROBE_CAP seconds, and reports no counted logind session and a 5-minute load average at most
 #     WAKE_LAB_IDLE_LOAD_MAX (default 1.0). A failed session listing fails the probe. Every session
-#     of class `user` beside the probe's own is counted (a desktop login, another ssh session; one
-#     whose class or state cannot be read too), except:
-#       - one whose processes are all idle plumbing of the Claude desktop app's ssh connection, at
+#     of class `user` beside the probe's own is counted. An unread Class, State, User, Remote,
+#     Type or LockedHint counts too. The exceptions are:
+#       - a live local desktop with Remote=no, Type=wayland or x11 and LockedHint=yes. IdleHint
+#         plays no part. A `claude` (as defined in the closing-session rule below) anywhere in
+#         that user's slice outside the probe's own scope keeps the login counted, as does a
+#         failed slice or process read.
+#         Other light jobs left in a desktop terminal can be suspended if neither the load bound
+#         nor a sleep inhibitor catches them.
+#       - a remote session holding only idle plumbing of the Claude desktop app's ssh connection, at
 #         least one of them the app's own server. The recognised forms, a closed list, read from
 #         the session scope's cgroup.procs and each process's comm and command line:
 #           sshd-session   titled `sshd-session: <user> [priv]` or `sshd-session: <user>@notty`
@@ -99,8 +105,9 @@
 #     since      when it started, as 2026-12-13T11:49:05Z
 #     leader     the name of its leader process
 #     process    the name of a process outside the recognised plumbing forms, `claude` for one in a
-#                closing session; null also when every process is plumbing
-#     counted    true when it keeps the box awake; false for idle app plumbing
+#                closing session or a locked desktop's user slice; null also for a skipped desktop
+#                or when every process is plumbing
+#     counted    true when it keeps the box awake; false for idle app plumbing or a skipped desktop
 #
 # Exit status: 0 every box was handled (a refused or failed sleep or power-down included: it is
 # reported and the clock cleared); 2 usage, or no site file / no idle_sleep_after_of in it.
@@ -165,7 +172,7 @@ publish() {
 
 # The probe run on the box itself: the 5-minute load average, how many other user sessions count
 # (the header's rule), and one word per session read, its fields joined by commas:
-#   <id>,<remote|local>,<since>,<leader>,<a process outside the plumbing forms>,<counted|app-only>
+#   <id>,<remote|local>,<since>,<leader>,<a process outside the plumbing forms>,<counted|app-only|locked>
 # A field that did not read is `?`, and `-` is no such process. A failed listing prints nothing the
 # caller accepts.
 IFS= read -r -d '' PROBE <<'SH'
@@ -173,21 +180,26 @@ own=${XDG_SESSION_ID:-}; n=0; words=
 nl='
 '
 name() { c=$(cat "/proc/$1/comm" 2>/dev/null | tr -cd 'A-Za-z0-9._:@()-'); case "$c" in ''|-) c='?' ;; esac; printf '%s' "$c"; }
-# plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
-# --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
-plumbing() {
+# A process can be named server and still be a claude by its executable path.
+read_process() {
   args=$({ tr '\0' '\n' <"/proc/$1/cmdline"; } 2>/dev/null) && comm=$(cat "/proc/$1/comm" 2>/dev/null) &&
     [ -n "$args" ] && [ -n "$comm" ] || return 2
   exe=${args%%"$nl"*}; rest=${args#*"$nl"}
+  if [ "$comm" = claude ]; then claude=1; fi
+  case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
+}
+# plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
+# --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
+plumbing() {
+  read_process "$1" || return 2
+  [ "$claude" = 0 ] || return 1
   case "$comm" in
     sshd-session) case "$args" in "sshd-session: "*" [priv]"|"sshd-session: "*"@notty") return 0 ;; esac ;;
     sftp-server) [ "$args" = /usr/lib/openssh/sftp-server ] && return 0 ;;
     server)
       printf '%s\n' "$exe" | grep -Eq '^/.+/\.claude/remote/srv/[0-9a-f]+/server$' || return 1
       case "${rest%%"$nl"*}" in --bridge) app=1; return 0 ;; --serve) app=1; serve=1; return 0 ;; esac ;;
-    claude) claude=1 ;;
   esac
-  case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
   return 1
 }
 # scan <scope directory>: sets app (the app's server is there), unread (1: something in the scope did
@@ -217,26 +229,51 @@ scan() {
   done
   unread=1; other='?'
 }
+# GNOME can put a terminal under user@<uid>.service, outside the session scope. Prune the
+# probe's own scope: the find and cat reading the lists would be gone by the time we read /proc.
+slice_clear() {
+  other='?'; claude=0
+  pids=$(find "$1" -path "$1/session-$own.scope" -prune -o -name cgroup.procs -exec cat {} + 2>/dev/null) &&
+    [ -n "$pids" ] || return 1
+  for p in $pids; do
+    read_process "$p" || return 1
+    [ "$claude" = 0 ] || { other=claude; return 1; }
+  done
+  other=-
+}
 ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
 for id in $(printf '%s\n' "$ids" | awk '{print $1}'); do
   [ "$id" = "$own" ] && continue
   class=$(loginctl show-session "$id" -p Class --value 2>/dev/null) && [ -n "$class" ] || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
   [ "$class" = user ] || continue
   state=$(loginctl show-session "$id" -p State --value 2>/dev/null) && [ -n "$state" ] || { n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue; }
-  about=$(TZ=UTC loginctl show-session "$id" -p User -p Remote -p Timestamp -p Leader 2>/dev/null)
+  about=$(TZ=UTC loginctl show-session "$id" -p User -p Remote -p Type -p LockedHint -p Timestamp -p Leader 2>/dev/null) || about=
   uid=$(printf '%s\n' "$about" | sed -n 's/^User=//p')
-  scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
-  scan "$scope"
-  # A closing session holding nothing that counts is skipped on a positive reading alone: the scope
-  # was read in full, or a search that succeeded finds no such scope.
-  if [ "$state" = closing ] && [ "$blocked" = 0 ]; then
-    [ "$unread" = 1 ] || continue
-    found=$(find "${scope%/*}" -mindepth 1 -maxdepth 1 -name "${scope##*/}" 2>/dev/null) && [ -z "$found" ] && continue
-  fi
   where=$(printf '%s\n' "$about" | sed -n 's/^Remote=yes$/remote/p; s/^Remote=no$/local/p')
+  type=$(printf '%s\n' "$about" | sed -n 's/^Type=//p')
+  locked=$(printf '%s\n' "$about" | sed -n 's/^LockedHint=//p')
+  case "$uid" in ''|*[!0-9]*) uid= ;; esac
+  if [ -z "$uid" ] || [ -z "$where" ] || [ -z "$type" ] || [ -z "$locked" ]; then
+    n=$((n + 1)); words="$words $id,?,?,?,?,counted"; continue
+  fi
+  scope=/sys/fs/cgroup/user.slice/user-$uid.slice/session-$id.scope
+  verdict=counted
+  if [ "$state" != closing ] && [ "$where" = local ] && [ "$locked" = yes ] &&
+     { [ "$type" = wayland ] || [ "$type" = x11 ]; }; then
+    if slice_clear "${scope%/*}"; then verdict=locked; fi
+  else
+    scan "$scope"
+    # A closing session holding nothing that counts is skipped on a positive reading alone: the scope
+    # was read in full, or a search that succeeded finds no such scope.
+    if [ "$state" = closing ] && [ "$blocked" = 0 ]; then
+      [ "$unread" = 1 ] || continue
+      found=$(find "${scope%/*}" -mindepth 1 -maxdepth 1 -name "${scope##*/}" 2>/dev/null) && [ -z "$found" ] && continue
+    fi
+    if [ "$where" = remote ] && [ "$app" = 1 ] && [ "$other" = - ]; then verdict=app-only; fi
+  fi
   since=$(printf '%s\n' "$about" | sed -n 's/^Timestamp=[A-Z][a-z]* \([0-9-]*\) \([0-9:]*\) UTC$/\1T\2Z/p')
   leader=$(name "$(printf '%s\n' "$about" | sed -n 's/^Leader=//p')")
-  if [ "$app" = 1 ] && [ "$other" = - ]; then verdict=app-only; else verdict=counted; n=$((n + 1)); fi
+  [ "$verdict" != counted ] || n=$((n + 1))
   words="$words $id,${where:-?},${since:-?},$leader,$other,$verdict"
 done
 printf 'IDLE_PROBE load5=%s sessions=%s:%s\n' "$(cut -d' ' -f2 /proc/loadavg)" "$n" "$words"
@@ -315,7 +352,7 @@ read_sessions() {
     [ -n "$id" ] && [ -n "$process" ] && [ -z "$extra" ] || return 1
     case "$where" in remote) remote=true ;; local) remote=false ;; *) remote=null ;; esac
     case "$verdict" in
-      app-only) counted=false ;;
+      app-only|locked) counted=false ;;
       counted)
         counted=true; n=$((n + 1))
         about="$where, since $since, leader $leader"

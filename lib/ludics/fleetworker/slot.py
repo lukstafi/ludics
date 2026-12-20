@@ -60,8 +60,8 @@ brief:
   listed time left then adds an hour for the launch and drain that no window is expected to use;
   once open, its time left. One that records no readable deadline, or is past it, says nothing and is
   waited for as before. The line names the window, its deadline and the ways on: another box, or an
-  explicit ``--wait-window=<seconds>``, which is never refused early. ``execution leg`` shares the
-  wait and the raises, and is not refused early.
+  explicit ``--wait-window=<seconds>``, which is never refused early. A suspended ``execution leg``
+  shares this check on the caller's box, with the leg's own ``--wait`` (ludics#1829).
 - THE WAITERS (ludics-lite#719): a batch waiting out a measurement reads the registry with
   ``wait``, which records on the anchor that it waits for this box (registry.py's THE WAITERS), so a
   new window keeps its gap only while someone waits; and a batch waiting here, for a window or for a
@@ -1597,6 +1597,8 @@ class Voice:
     prefix: str  # what every line starts with
     proceed: str  # said once nothing holds the box any more
     refused: str  # what a refusal at the bound adds: what did not happen
+    subject: str = "batch"  # whose --wait a long window exceeds
+    elsewhere: str = "run the batch on another box (a standing leg, or an EXECUTION_REQUEST)"
 
 
 SLOT_VOICE = Voice(SLOT_PREFIX, "taking a slot", "no slot taken")
@@ -1756,6 +1758,9 @@ def unopened(record: dict[str, Any]) -> bool:
 def still_needs(record: dict[str, Any]) -> int | None:
     """THE LONG WAIT (the header): the seconds a measurement still needs, its whole budget while its hold
     has not opened and its listed time left after; None where the record does not say, or is past due."""
+    # A leg can still be waiting for its record's restoration beside a concluded window.
+    if record.get("state") == "concluded":
+        return None
     left = deadline_left(record)
     if not left:
         return None
@@ -2006,9 +2011,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
         if not long:
             return False
         ids = ", ".join(jq_text(r.get("request_id")) for r in long)
-        cli.say(f"{voice.prefix} REFUSED {box}: LONG WINDOW: measurement {ids} needs longer than this batch's --wait"
-                f" {patience}, so it is not waited for; {voice.refused}: run the batch on another box (a standing leg,"
-                f" or an EXECUTION_REQUEST), or wait here all the same with"
+        cli.say(f"{voice.prefix} REFUSED {box}: LONG WINDOW: measurement {ids} needs longer than this {voice.subject}'s --wait"
+                f" {patience}, so it is not waited for; {voice.refused}: {voice.elsewhere}, or wait here all the same with"
                 f" --wait-window={max(wait_out(r, poll) for r in long)}{facts_of(long)}")
         return True
 

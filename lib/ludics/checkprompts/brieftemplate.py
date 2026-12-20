@@ -43,7 +43,8 @@ without it has no template to keep, as the suites' trees of copied prompts do no
   string here.
 - REQUIRED. Each shipped part or project part named in ``REQUIRED`` that is present in the tree
   contains its exact pinned text after whitespace normalization. The allowlist covers handoff-marker
-  rules, Gemini's managed-task wakeup instruction, and the project brief's macOS Bash 3.2 helper
+  rules, the checkpoint's detector exemptions, convergence and design handoff, Gemini's
+  managed-task wakeup instruction, and the project brief's macOS Bash 3.2 helper
   prescription. It reads presence only, regardless of Markdown context, and leaves other wording
   and runtime behavior to review.
 
@@ -104,6 +105,33 @@ REQUIRED: tuple[tuple[str, str, str], ...] = (
     (f"{TEMPLATES}/{SHARED_DIR}/after-merge.md",
      "Start your final reply with the plain line `HANDBACK @@T@@`, before any heading or prose.",
      "#1308 pins the shared hand-back first-line rule"),
+    (f"{TEMPLATES}/{REVIEW}/checkpoint.md",
+     "When requesting a detector exemption, name what ends it and what evidence the state's owner provides to justify"
+     " suppressing the alert. Failing toward the alert with a documented boundary is an acceptable answer.",
+     "#1736 pins the reviewer's detector exemption rule"),
+    (f"{TEMPLATES}/{REVIEW}/confirm.md",
+     "For each new finding, cite any confirm since the latest at-open that requested the machinery or whose fix"
+     " introduced it, or say none did. Check the last confirm since that at-open. If its last nonblank line before"
+     " the footer is a valid `VERDICT: blocking` with a positive blocking count, a finding with such a citation"
+     " blocks only on one of ship-pr's after-round-six grounds below, even across invariants."
+     " Name that ground or mark the finding a suggestion.",
+     "#1736 pins the confirm threshold and provenance"),
+    (f"{TEMPLATES}/{REVIEW}/confirm.md",
+     "The PR introduces or materially worsens a defect that materially impairs intended use, causes a consequential"
+     " regression in supported behaviour, or substantially risks data loss, corruption or unauthorized access in"
+     " intended use, foreseeable mistakes or abuse. - The finding invalidates the central claim or its evidence."
+     " - The PR body, comments or reviews show a failing non-advisory check on this head. Exclude a documented"
+     " owned base red (same check and test failing at the base tip, launches halted and owner named by the"
+     " coordinator). Do not query CI.",
+     "#1736 pins the blocking grounds"),
+    (f"{TEMPLATES}/{SHARED_DIR}/checkpoint.md",
+     "Accept a detector exemption only with a bound and evidence from the state's owner."
+     " You may decline it and fail toward the alert with a documented boundary.",
+     "#1736 pins the worker's detector exemption rule"),
+    (f"{TEMPLATES}/{SHARED_DIR}/checkpoint.md",
+     "the last two confirms since the latest at-open both have positive blocking counts and the finding concerns machinery"
+     " any earlier confirm since that at-open requested or its fix added. Propose one design, considering removal first.",
+     "#1736 pins the worker's design handoff"),
     (PROJECT_PART,
      "So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:",
      "#1385 pins the macOS Bash 3.2 helper prescription in the project brief"),

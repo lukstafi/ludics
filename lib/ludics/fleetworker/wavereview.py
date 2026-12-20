@@ -148,7 +148,9 @@ THE DECISION, and the message the worker is resumed with (``<wave dir>/reviews/<
            confirm     blocking: before merging, end the turn with ``CONFIRM_REQUEST <pr> <head>``
   confirm  cleared     ``MERGE CLEARED <pr> <sha>``
            findings    ``MERGE NOT CLEARED <pr> <sha>``: fix or rebut, then ``CONFIRM_REQUEST`` again, or
-                       ``NEEDS_DESIGN <pr> <class>`` for an invariant an earlier verdict blocked on (#1767);
+                       ``NEEDS_DESIGN <pr> <class>`` for an invariant an earlier verdict blocked on (#1767)
+                       or consecutive blocks on confirm-requested machinery (#1736). The reviewer and worker
+                       judge the preceding posted verdict and provenance from the PR feed, not the round count;
                        from confirm round ``STEER_ROUND`` on, a steer to enforce it more simply
   either   unreadable  as ``confirm`` / ``findings``, saying no verdict line was read
 
@@ -195,6 +197,7 @@ from ludics.checkprompts.ceilings import CEILINGS, ceiling_raises, words
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.inputs import DIFF, FETCH_TIMEOUT, FILES
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.takeover import gh_json
 from ludics.fleetworker.transport import run, substitution
@@ -208,7 +211,7 @@ from ludics.prreview.checkpoint import (
     ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
 from ludics.prreview.core import shell_quote
-from ludics.prreview.measurement import hits, matches, measures
+from ludics.prreview.measurement import hits, measures, unmatched
 
 KINDS = ("at-open", "confirm")
 SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "confirm.md",
@@ -230,7 +233,6 @@ PART_NAMES: dict[str, frozenset[str]] = {
 # The confirm round from which a blocking confirm's message steers a recurring invariant to a simpler enforcement,
 # a stuck parser to accepting less (ludics#1447).
 STEER_ROUND = 3
-FETCH_TIMEOUT = 300.0
 LISTING_TIMEOUT = 60.0  # the registry's read for MEASURED INPUTS
 SHOWN_PATHS = 60  # a MEASURED INPUTS line names this many paths of a list, and counts the rest
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
@@ -959,8 +961,7 @@ def changed_paths(call: Call, measured: str) -> list[str] | None:
     if git(call, "cat-file", "-e", f"{measured}^{{commit}}").rc != 0 and \
             git(call, "fetch", "-q", "origin", measured, timeout=FETCH_TIMEOUT).rc != 0:
         return None
-    diff = git(call, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
-               measured, call.sha, "--")
+    diff = git(call, *DIFF, measured, call.sha, "--")
     if diff.rc != 0 or (diff.stdout and not diff.stdout.endswith("\0")):
         raise call.refused(f"the paths changed between the measured {measured[:12]} and {call.sha[:12]} could not be read in"
                            f" {call.wave.checkout} ({diff.stderr.strip()[-200:]}); nothing reviewed", 4)
@@ -969,7 +970,7 @@ def changed_paths(call: Call, measured: str) -> list[str] | None:
 
 def files_at(call: Call, measured: str) -> list[str]:
     """Every file of the measured commit, no directory among them."""
-    tree = git(call, "ls-tree", "-r", "-z", "--name-only", measured)
+    tree = git(call, *FILES, measured)
     if tree.rc != 0:
         raise call.refused(f"the files of the measured {measured[:12]} could not be listed in {call.wave.checkout}"
                            f" ({tree.stderr.strip()[-200:]}); nothing reviewed", 4)
@@ -1014,9 +1015,8 @@ def measured_lines(cfg: Config, call: Call) -> str:
         if touched:
             return (f"CHANGED: {len(touched)} path(s) among its {declared} changed since:"
                     f" {path_list(call, number, [(path, pattern) for path, pattern, _ in touched])}")
-        unmatched = [pattern for pattern in inputs if not any(matches(name, pattern) for name in files(measured))]
-        if unmatched:
-            return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in unmatched)} among its {declared} names no file at the"
+        if dead := unmatched(files(measured), inputs):
+            return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in dead)} among its {declared} names no file at the"
                     " measured commit, so it bounds nothing (a directory is written with a trailing `/`)")
         return (f"UNCHANGED: no declared input changed; {declared}. Other paths changed since:"
                 f" {path_list(call, number, [(path,) for path in changed])}")
@@ -1163,9 +1163,12 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
             " simply, never by another case, or rebut on the module's stated boundary; for a parser or scrubber, narrow"
             " what it accepts to what its producers emit and refuse the rest.")
         return (f"MERGE NOT CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nBlocking findings remain. Fix or rebut each and"
-                f" reply on the PR, then {ask}. But where one you cannot rebut breaks an invariant an earlier verdict"
-                " already blocked on, and no scope decision has settled it, do not fix that instance: end your turn with"
-                " the ways to settle the whole class, your recommendation, and the last line"
+                f" reply on the PR, then {ask}. For a blocker you cannot rebut and no scope decision has settled,"
+                " stop before fixing it if an earlier verdict blocked on that invariant, or if the last two confirms"
+                " since the latest at-open both have positive blocking counts and the finding concerns machinery"
+                " any earlier confirm since that at-open requested or its fix added. Propose one design, considering removal"
+                " first. End your turn with"
+                " alternatives for the whole class, your recommendation, and the last line"
                 f" `NEEDS_DESIGN {call.pr} <the invariant's class>`.{steer}\n")
     return (f"MERGE CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nMerge this head as ship-pr says. A push after this"
             " message is a new head: ask again before merging it.\n")

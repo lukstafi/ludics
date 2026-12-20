@@ -262,6 +262,17 @@ also runs the line of the module that arm calls, which names the verb's own sect
 `FLEET_PYTHON` reach the execution actions through `refresh_box` and the registry. A change to one
 verb's script is one of its named parts.
 
+The `Config` and `load_config` parts apply together only to adding a field and its
+environment lookup. Run the reader module's line too. For example, `skills_repository`
+also selects `fleetworker/lease.py`. `owed` recognises a single new string field, its
+matching keyword (optionally with a new literal default constant) and one changed
+module reading the attribute. See its header for the exact forms. Other config edits
+keep the whole module line. In particular a change to validation can affect every verb.
+
+In `prreview/knobs.py`, the gate loads its knobs together for base, checks and merge,
+even when only one verb uses a value. Watch also reads `stale_base`. The polling caps
+are read before dispatch, so `poll_caps` keeps the whole module line.
+
 For worker verbs and execution actions, `issue-wave/scripts/test-fleet-worker.sh
 --sections-calling <verb> [action [--mode]]` lists sections containing recognised source
 calls, including the suite's worker setup helpers. The closed lexical boundary is in
@@ -301,6 +312,7 @@ reads.
 issue-wave/templates/
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_*.py
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_fleetworker_waveabjudge.py
     lib/ludics/tests/test_fleetworker_board.py
@@ -339,12 +351,15 @@ mutants.py
 
 agy.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
     lib/ludics/tests/test_peerplan.py
 
 claude.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_claude.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
 
@@ -402,7 +417,8 @@ checkprompts/verdicts.py
 checkprompts/ceilings.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
 
 fleetworker/__main__.py fleetworker/config.py fleetworker/identity.py fleetworker/transport.py
     issue-wave/scripts/test-fleet-worker.sh
@@ -415,11 +431,16 @@ fleetworker/__main__.py fleetworker/config.py fleetworker/identity.py fleetworke
 fleetworker/__main__.py:VERBS fleetworker/__main__.py:run_verb
     issue-wave/scripts/test-fleet-worker.sh usage
 
+fleetworker/config.py:Config fleetworker/config.py:load_config
+    lib/ludics/tests/test_fleetworker_config.py
+
 fleetworker/farside.py
     issue-wave/scripts/test-fleet-worker.sh
     issue-wave/scripts/test-fleet-execution.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_launch.py
+    lib/ludics/tests/test_fleetworker_wave_unprep.py
     scripts/test-py.sh
     lib/ludics/tests/test_peerplan.py
 
@@ -477,6 +498,11 @@ fleetworker/handoff.py
     issue-wave/scripts/test-fleet-execution.py
     lib/ludics/tests/test_bash_fragments.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
+    lib/ludics/tests/test_fleetworker_wave_stall.py
     lib/ludics/tests/test_fleetworker_assign.py
     lib/ludics/tests/test_peerplan.py
 
@@ -491,6 +517,18 @@ fleetworker/registry.py
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_prreview_mergebuild.py
+
+fleetworker/registry.py:check_capacity fleetworker/registry.py:owner_list fleetworker/registry.py:slot_holders
+    issue-wave/scripts/test-fleet-worker.sh "execution run" "execution assign" "execution slot" "execution tip-run" "wave kit"
+    issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_fleetworker_registry.py
+    lib/ludics/tests/test_fleetworker_assign.py
+
+fleetworker/execution.py:BATCH_SLOT_WAIT
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "execution slot" "wave kit"
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_wave.py
 
 fleetworker/execution.py:from_run_payload
 fleetworker/execution.py:conclude_from_run
@@ -546,7 +584,7 @@ fleetworker/lease.py
 fleetworker/preflight.py
     issue-wave/scripts/test-fleet-worker.sh preflight refresh "the real checkout" "launch /" execution "wave kit"
     issue-wave/scripts/test-fleet-execution.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_workers.py
     lib/ludics/tests/test_bash_fragments.py
 
@@ -616,7 +654,7 @@ fleetworker/closeout.py
 fleetworker/stalltree.py
     issue-wave/scripts/test-fleet-worker.sh "failure verdicts" "execution slot"
     lib/ludics/tests/test_fleetworker_stalltree.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_stall.py
 
 fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
 fleetworker/graces.py fleetworker/leg.py fleetworker/idleleg.py
@@ -635,6 +673,13 @@ fleetworker/tiprun.py
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
+fleetworker/inputs.py
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "wave kit"
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
+
 fleetworker/assign.py fleetworker/placement.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
     issue-wave/scripts/test-fleet-execution.py
@@ -652,6 +697,7 @@ fleetworker/winwitness_staging.py
 fleetworker/wave.py fleetworker/wavebrief.py fleetworker/waveprep.py fleetworker/waveloop.py fleetworker/wavereview.py fleetworker/wavelaunch.py fleetworker/waveunprep.py fleetworker/wavedrive.py fleetworker/wavedeliver.py fleetworker/wavedecide.py fleetworker/wavedefaults.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_*.py
     lib/ludics/tests/test_fleetworker_deliver.py
     lib/ludics/tests/test_fleetworker_wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli.py
@@ -715,6 +761,58 @@ prreview/core.py prreview/jqsem.py
 prreview/knobs.py prreview/shtext.py prreview/clock.py
     ship-pr/scripts/test-pr-review-*.sh
     lib/ludics/tests/test_prreview_parity.py
+
+prreview/knobs.py:merge_slot_wait prreview/knobs.py:positive_seconds prreview/knobs.py:SLOT_WAIT_MAX
+prreview/knobs.py:never_started prreview/knobs.py:absent_grace prreview/knobs.py:advisory_from_env
+prreview/knobs.py:build_advisory prreview/knobs.py:checks_timing prreview/knobs.py:Timing
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_gate.py
+    lib/ludics/tests/test_prreview_runners.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+
+prreview/knobs.py:stale_base
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_gate.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_watch.py
+
+prreview/knobs.py:pickup prreview/knobs.py:PICKUP prreview/knobs.py:review_clocks
+    ship-pr/scripts/test-pr-review-watch.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-rounds.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-lib.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_readers.py
+    lib/ludics/tests/test_prreview_watch.py
+
+prreview/knobs.py:threads_page_cap
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-reply.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_gate.py
+    lib/ludics/tests/test_prreview_readers.py
+    lib/ludics/tests/test_prreview_writers.py
 
 prreview/base.py
     ship-pr/scripts/test-pr-review-base-*.sh
@@ -812,6 +910,7 @@ prreview/checkpoint.py
     lib/ludics/tests/test_prreview_merge.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_*.py
 
 prreview/merge.py
     ship-pr/scripts/test-pr-review-merge.sh
@@ -833,7 +932,9 @@ prreview/closekw.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-lib.sh
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_launch.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_unprep.py
 
 prreview/gate.py prreview/ere.py prreview/checkruns.py prreview/images.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -868,7 +969,8 @@ prreview/mergelease.py fleetworker/mergelease.py
 prreview/measurement.py
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
-    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
 
 prreview/leasepreflight.py
     lib/ludics/tests/test_prreview_mergelease.py
@@ -952,6 +1054,12 @@ shown without a count cap, and the complete log is retained. Targeted unit negat
 middle diagnostics and cleanup survival. Review regression tests distinguish unstarted receipts,
 scan overrun diagnostics once, handle unreadable logs, and enforce replacement decoding; all fail
 against pre-fix `e23e7b0a`.
+
+Agent notes (wave-20261220-ludics, t1833, #1833). An OCANNL merge on minix-amd-linux
+[peaked at 4.85 GiB](https://github.com/lukstafi/ludics/issues/1833#issuecomment-7885089218)
+including command temporaries. Merge checkouts now use the box's `merge-builds` state directory
+unless `TMPDIR` is set and nonempty. `watch` sweeps dead owners' build directories there on
+every invocation, independently of the interval for log staging and of the usual temporary sweep.
 
 Agent notes (wave-20261125-ludics, t1341; refs #1341): On POSIX `watch` sweeps reserved staging
 across the box after the daily interval. The walk and deletion use directory descriptors and
@@ -1237,7 +1345,9 @@ the PR records the batches and their outcomes.
 
 The driver uses `gate --no-wait`, forwarding `--wait=0 --snapshot` to the base checker. Snapshot mode applies the waiting
 gate's admission checks once, refusing an uncovered or pending tip rather than falling back
-to an older green; a paths-ignore proof can still admit the tip. A missing verdict
+to an older green. A push filter can still admit the tip if every first-parent change since
+the judged commit falls within `paths-ignore` or outside `paths` (#1859, including an alias
+to an earlier `pull_request.paths` list). A missing verdict
 leaves launches for a later tick, after returned turns have been answered. This uses the existing
 one-shot base read rather than a background observer or a saved gate verdict: the coordinator's
 waiting gate retains the branch's one observer, and no saved gate verdict admits a launch.
@@ -1310,7 +1420,7 @@ Agent notes (wave-20261125-ludics, t1344): `wave heartbeat --until-attention` tr
 
 Agent notes (wave-20261117-ludics, t1190): `wavedrive.py`'s exact
 `WINDOWS_WITNESS_REQUEST` marker goes directly to attention without parsing its payload or
-calling assign. `test_fleetworker_wave.py` drives the first tick and repeat ticks, rejects mixed
+calling assign. `test_fleetworker_wave_drive.py` drives the first tick and repeat ticks, rejects mixed
 markers, and executes executions.md's Windows coordinator recipe against fake boot/ssh/registry
 calls, including timeouts and interruption. The recipe reserves on Linux, refuses active work,
 keeps a transcript, and attempts Linux recovery before conclusion; unconfirmed recovery retains

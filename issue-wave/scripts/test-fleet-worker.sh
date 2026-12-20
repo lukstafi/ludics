@@ -3458,6 +3458,23 @@ expect "an interrupt whose turn has no lock file refuses the resume, saying so" 
 eval "$(sed -n 's/^UNSTICK REFUSED .* first run on testbox: \(rm .*\)$/\1/p' <<<"$out")"
 expect "...until the command it prints is run" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=7 " -- "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
 "$FW" attach testbox gi --interval 1 >/dev/null
+# --kill stops just the CLI. Its tool in another session must still bar a resume (ludics#1844).
+gt_tool <<'TOOL'
+echo "$$" > "$T/gt-kill.new" && mv "$T/gt-kill.new" "$T/gt-kill.pid"
+exec sleep 120
+TOOL
+setup_step "could not resume gi for --kill (setup)" "${FWG[@]}" unstick testbox gi --message "$TMP/tool-brief.md"
+gt_wait 30 test -s "$TMP/gt-kill.pid" || ko "the tool command for --kill never started (setup)"
+gt_cli=$(cat "$gi/hold.pid"); gt_child=$(cat "$TMP/gt-kill.pid")
+expect "--kill refuses the resume beside the turn's tool command and prints the way past it" 1 \
+  "^UNSTICK REFUSED testbox/gi: .* still runs: .*pid $gt_child (sleep 120).* first run on testbox: rm .*interrupted$" -- \
+  "${FWG[@]}" unstick testbox gi --kill --message "$TMP/msg.md"
+! proc_alive "$gt_cli" && proc_alive "$gt_child" && [ -f "$gi/interrupted" ] && grep -q '^resumes=8$' "$gi/meta" &&
+  ok "...the CLI stopped, the child and marker remain, and no new turn started" || ko "after --kill of $gt_cli beside $gt_child: $out"
+kill "$gt_child" 2>/dev/null
+expect "...a plain retry resumes once the child stops" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=9 " -- \
+  "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
+"$FW" attach testbox gi --interval 1 >/dev/null
 # A worker of the same name under another state directory has the same tmux session name: its tool
 # command holds its own record's lock, not this one's. (That the session itself is ended is the shared
 # name's, as for every session verb.)
@@ -4937,6 +4954,11 @@ for tfvalue in 999999999 0 lots; do
       env FLEET_LEG_MIN_FREE_GIB=999999999 "${FWT[@]}" execution tip-run "$(tipreq tip-floor-override "$tfproject")" --checkout "$tco" --cpu -- true
   fi
 done
+printf 'requires-grammar 3\nrun-writes-gib 999999999\n' > "$tsrc/.github/fleet-leg" &&
+  git -C "$tsrc" commit -qam "loop disk budget" && git -C "$tsrc" push -q origin main || ko "could not stage loop disk budget (setup)"
+tfproject=$(git -C "$tsrc" rev-parse HEAD)
+expect "the loop budgets its declared write size even with a smaller site floor" 1 "need 999999999 GiB (floor 1 GiB, run-writes-gib 999999999 GiB, 0 other runs" -- \
+  env FLEET_LEG_MIN_FREE_GIB=1 "${FWT[@]}" execution tip-run "$(tipreq tip-budget "$tfproject")" --checkout "$tco" --cpu -- true
 # The request is the loop's shape, or a usage refusal before the anchor is asked.
 expect "an abbreviated revision is refused" 2 "requested_revision must be exactly one full 40-hex commit SHA" -- \
   "${FWT[@]}" execution tip-run "$(tipreq tip-h "${tip:0:12}")" --checkout "$tco" -- echo never
@@ -5245,6 +5267,20 @@ as_run "$(as_base subagent)" "$two" --request as-2
 got=$("$FW" board show w --json | jq -r "$as_placed")
 [ "$got" = "testbox:/worker;testbox:/w/as-1;other:/srv/wt b|testbox,other|null" ] && ok "...beside the earlier placements, each once" || ko "spaced placements: $got"
 "$FW" board set w as-row worker=completed-fixture >/dev/null || ko "could not retire assignment fixture row"
+# The other run on testbox is still launching. Only the committed policy counts, even without an order file.
+as_repo="$TMP/as-project"
+git init -q -b main "$as_repo" && mkdir -p "$as_repo/.github" &&
+  printf 'requires-grammar 3\nrun-writes-gib 999999999\n' > "$as_repo/.github/fleet-leg" &&
+  git -C "$as_repo" add .github/fleet-leg && git -C "$as_repo" commit -qm "placement disk budget" &&
+  git -C "$as_repo" update-ref refs/remotes/origin/main HEAD || ko "could not stage placement disk budget (setup)"
+: > "$as_repo/.github/fleet-leg"
+jq -n --arg co "$as_repo" '{wave:"w",repository:"o/r",checkout:$co,worker_prefix:"w",agent_host:"testbox",transport:"subagent",
+  kind:"claude",standing_purpose:"iterate",vars:{MAIN:"main"},places:{testbox:{needs:["cc"]}}}' > "$TMP/as-wave.json"
+as_need=$(as_msg disk "$(as_block as-disk testbox correctness "$asha" '{"runner":"true","needs":"cc","clone":"/srv/proj","checkout":"/srv/wt"}')")
+FLEET_LEG_MIN_FREE_GIB=1 FLEET_SKILLS_REPO="$TMP/dispatcher" as_run "$(as_base subagent)" "$as_need" --wave "$TMP/as-wave.json"
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q "^ASSIGN NO ROOM as-disk testbox: .*need 1999999998 GiB" <<<"$said" &&
+  grep -q "no box took it (no room: testbox)" <<<"$said" && [ -z "$(state_as as-disk)" ] &&
+  ok "a disk-short box is passed over before reserving, counting the launching run" || ko "placement disk budget: $rc $msg $said"
 # ludics#1475, THE PROBE: a block whose box does not answer ssh is not reserved or dispatched; the
 # call says ASLEEP, exits 1 (retryable) and names the box in its status for the driver to wake.
 asleep=$(as_msg asleep "$(as_block as-y testbox correctness "$asha" '{"command":"tools/test-run.sh run y"}')" \
@@ -5388,6 +5424,8 @@ as_run "$(as_base subagent)" "$long"
 as_run "$(as_base subagent)" "$long" --allow-suspend as-long
 [ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-long' <<<"$msg" && [ "$(state_as as-long),$(state_as as-peer)" = "launching,suspended" ] &&
   ok "...and --allow-suspend assigns it, suspending that worker" || ko "the approved window (rc=$rc): $msg -- $said -- $(state_as as-long),$(state_as as-peer)"
+grep -q '^ASSIGN WARNING as-long: EXACT HEAD ONLY' <<<"$said" && grep -q '^warning: EXACT HEAD ONLY' <<<"$msg" &&
+  ok "a measurement without inputs warns both coordinator and worker" || ko "missing carry warning: $msg -- $said"
 for id in as-long as-peer; do fixture_done "$id"; done
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.
@@ -7143,6 +7181,17 @@ for lfvalue in 999999999 0 lots; do
       env FLEET_LEG_MIN_FREE_GIB=999999999 "${FWL[@]}" execution leg --request leg-fl --rev "$lfproject" --checkout "$lco" --worktree "$fwt" --cpu -- tools/check.sh
   fi
 done
+
+lreq leg-writing
+printf 'requires-grammar 3\nrun-writes-gib 999999999\n' > "$lsrc/.github/fleet-leg" &&
+  git -C "$lsrc" commit -qam "leg disk budget" && git -C "$lsrc" push -q "$lremote" HEAD:floor-writes || ko "could not stage leg disk budget (setup)"
+lfproject=$(git -C "$lsrc" rev-parse HEAD)
+expect "a leg counts the other dispatch in addition to its own writes" 1 "need 1999999998 GiB (floor 1 GiB, run-writes-gib 999999999 GiB, 1 other runs" -- \
+  env FLEET_LEG_MIN_FREE_GIB=1 "${FWL[@]}" execution leg --request leg-fl --rev "$lfproject" --checkout "$lco" --worktree "$TMP/under" --cpu -- tools/check.sh
+[ ! -e "$TMP/under" ] && ok "...before creating the worktree" || ko "an under-budget leg created its worktree"
+fixture_done leg-writing
+expect "a zero site knob disables the write budget too" 0 "execution-leg: exit: 0" -- \
+  "${FWL[@]}" execution leg --request leg-fl --rev "$lfproject" --checkout "$lco" --worktree "$fwt" --cpu -- tools/check.sh
 
 # farside-close (ludics#981): the board's far-side words through the real registry and board; the
 # gates themselves, each against real git, are test_fleetworker_farsideclose.py's. Worktrees made by

@@ -23,7 +23,7 @@
 # main: the shell suites (test-*.sh, which drive the shims end to end), strict pyright
 # (it needs npx and the network, and CI runs it on every PR head), the rest of lint and Python
 # clashes across paths only ONE side changed (the default `same-input` trigger).
-requires-grammar 3
+requires-grammar 4
 command scripts/py scripts/run-python-tests.py --all
 input lib/*.py
 

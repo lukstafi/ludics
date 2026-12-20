@@ -838,7 +838,7 @@ class BackendPin(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(why, ".github/fleet-leg line 2 is not one the fleet reads (slot-plan q): pin-flag <option>,"
                               " pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>,"
-                              " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>,"
+                              " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits),"
                               f" requires-grammar <N> as the first of them (this reader reads grammar {grammar.VERSION}), a # comment or a blank line")
 
 
@@ -855,6 +855,15 @@ class GrammarFloor(unittest.TestCase):
         done = subprocess.run([self.bash, "-c", leg.PIN + reader + 'backend_pin "$@"', "x", text, gpu, "tools/t.sh"],
                               capture_output=True, text=True)
         return done.returncode, done.stdout
+
+    def test_disk_policy_uses_the_leg_grammar(self) -> None:
+        header = "requires-grammar 3\n"
+        self.assertEqual(leg.disk_policy(header + "min-free-gib 42\nrun-writes-gib 031"), leg.DiskPolicy("42", 31))
+        self.assertEqual(leg.disk_policy(header + "run-writes-gib 0"), leg.DiskPolicy())
+        self.assertIn("requires-grammar 3", leg.disk_policy("run-writes-gib 1").problem)
+        for value in ("1\nrun-writes-gib 1", "-1", "1234567890", "1 extra", "1.5", "1\0", ""):
+            with self.subTest(value=value):
+                self.assertTrue(leg.disk_policy(header + "run-writes-gib " + value).problem)
 
     def test_the_pin_renders_this_checkouts_version_and_table(self) -> None:
         since = " ".join(f"{d}={v}" for d, v in sorted(grammar.FLEET_LEG_SINCE.items()))
@@ -1355,9 +1364,34 @@ class WindowWait(unittest.TestCase):
         self.assertEqual(out, "EXECUTION LEG REFUSED: it is suspended by measurement window w1; run the leg once that"
                               " window concludes, or give it --wait-window, which waits for it; measurement window w1 of wave mw, task m, with no deadline recorded\n")
 
+    def test_a_long_window_refuses_the_leg_before_any_wait(self) -> None:
+        restored = [standing("launching"), window("w1", "concluded")]
+        for flags, wait in (([], 3600), (["--wait", "60"], 60)):
+            with self.subTest(wait=wait):
+                held = dict(window("w1"), deadline_at="2026-10-18T05:00:00+00:00", deadline_left=wait + 1)
+                result, out, err, reads = self.wait([restored], ["--wait-window", *flags], first=[standing(), held])
+                self.assertEqual((result, reads, err), (1, 0, ""))
+                self.assertIn(f"EXECUTION LEG REFUSED testbox: LONG WINDOW: measurement w1 needs longer than this leg's"
+                              f" --wait {wait}, so it is not waited for; nothing ran: run the batch on another box", out)
+                self.assertNotIn("standing leg", out)
+                self.assertIn(f"--wait-window={wait + 2}; measurement window w1 of wave mw, task m", out)
+
+    def test_a_raise_past_the_legs_wait_refuses_only_a_bare_wait(self) -> None:
+        held = dict(window("w1"), deadline_at="2026-10-18T01:01:00+00:00", deadline_left=3660,
+                    hold_opened_at=None, deadline=60)
+        raised = dict(held, deadline=18000, deadline_left=21600, deadline_at="2026-10-18T06:00:00+00:00")
+        restored = [standing("launching"), window("w1", "concluded")]
+        reads = [[standing(), raised], restored]
+        result, out, _, count = self.wait(reads, ["--wait", "60", "--wait-window"], first=[standing(), held])
+        self.assertEqual((result, count), (1, 1))
+        self.assertIn("EXECUTION LEG REFUSED testbox: LONG WINDOW", out)
+        result, out, _, count = self.wait(reads, ["--wait", "60", "--wait-window=90"], first=[standing(), held])
+        self.assertEqual((result, out, count), (restored[0], "", 2))
+
     def test_a_window_that_closes_inside_the_bound_lets_the_leg_run(self) -> None:
         restored = [standing("launching"), window("w1", "concluded")]
-        result, out, err, _ = self.wait([[standing(), window("w1")], restored], ["--cpu", "--wait-window=30", "--wait", "0"])
+        held = [standing(), dict(window("w1"), deadline_at="2026-10-18T05:00:00+00:00", deadline_left=18000)]
+        result, out, err, _ = self.wait([held, restored], ["--cpu", "--wait-window=30", "--wait", "0"], first=held)
         assert isinstance(result, dict)
         self.assertEqual((result["state"], out), ("launching", ""))
         self.assertIn("EXECUTION LEG testbox: measurement window w1 holds testbox (coordinator coord; m for o/r#2;", err)
@@ -1392,6 +1426,12 @@ class WindowWait(unittest.TestCase):
         assert isinstance(result, dict)
         self.assertEqual((result["state"], out, reads), ("launching", "", 2))
         self.assertEqual(err.count("measurement window w1 holds testbox"), 1)
+
+    def test_a_concluded_windows_unused_time_does_not_refuse_the_leg(self) -> None:
+        ended = dict(window("w1", "concluded"), deadline_at="2026-10-18T05:00:00+00:00", deadline_left=18000)
+        restored = [standing("launching"), ended]
+        result, out, _, reads = self.wait([restored], ["--wait-window"], first=[standing(), ended])
+        self.assertEqual((result, out, reads), (restored[0], "", 1))
 
     def test_a_record_the_registry_never_restores_is_refused_at_the_bound_naming_its_window(self) -> None:
         stuck = [standing(), window("w1", "concluded")]
@@ -1603,8 +1643,12 @@ class FreeSpaceFloor(unittest.TestCase):
     """THE FREE-SPACE FLOOR (ludics#981): the far side's reading of a filesystem. The refusal, its
     place before the leg's first write and the failed read's note are the shell suite's."""
 
-    def read(self, floor: int, *paths: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([sys.executable, "-I", "-c", leg.FLOOR_PY, str(floor), *paths], capture_output=True, text=True)
+    def read(self, floor: int, *paths: str, writes: int = 0, others: int = 0, locks: tuple[str, ...] = (),
+             free: int | None = None) -> subprocess.CompletedProcess[str]:
+        stub = "" if free is None else (
+            f"import shutil, types\nshutil.disk_usage = lambda path: types.SimpleNamespace(free={free})\n")
+        return subprocess.run([sys.executable, "-I", "-c", stub + leg.FLOOR_PY, str(floor), str(writes), str(others),
+                               str(len(locks)), "", *locks, *paths], capture_output=True, text=True)
 
     def test_a_filesystem_over_the_floor_passes_and_one_under_it_exits_3_naming_the_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1612,21 +1656,73 @@ class FreeSpaceFloor(unittest.TestCase):
             self.assertEqual(self.read(0, tmp).returncode, 0)
             done = self.read(int(free) + 1000, tmp)
             self.assertEqual(done.returncode, 3)
-            gib, where = done.stdout.rstrip("\n").split(" ", 1)
-            self.assertAlmostEqual(float(gib), free, delta=2)
-            self.assertEqual(where, tmp)
+            self.assertAlmostEqual(float(done.stdout.split()[1]), free, delta=2)
+            self.assertIn(f"filesystem of {tmp}, under the floor", done.stdout)
 
     def test_a_worktree_not_made_yet_is_read_at_its_nearest_existing_ancestor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            done = self.read(0, os.path.join(tmp, "not", "yet"))
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertTrue(done.stdout.rstrip("\n").endswith(os.path.join(tmp, "not", "yet")))
+            path = os.path.join(tmp, "not", "yet")
+            done = self.read(999999999, path)
+            self.assertEqual(done.returncode, 3, done.stderr)
+            self.assertIn(path, done.stdout)
 
     def test_a_path_with_a_space_survives_the_reading(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "a b")
             os.mkdir(path)
-            self.assertEqual(self.read(0, path).stdout.rstrip("\n").split(" ", 1)[1], path)
+            self.assertIn(shlex.quote(path), self.read(999999999, path, writes=31).stdout)
+
+    def test_other_runs_raise_the_threshold_by_their_writes(self) -> None:
+        for floor, writes, others, need in [(20, 31, 2, 93), (40, 31, 2, 102), (0, 31, 0, 31), (20, 0, 3, 20)]:
+            with self.subTest(need=need):
+                enough = need * 2**30
+                self.assertEqual(self.read(floor, "/", writes=writes, others=others, free=enough).returncode, 0)
+                short = self.read(floor, "/", writes=writes, others=others, free=enough - 1)
+                self.assertEqual(short.returncode, 3)
+                self.assertIn(f"need {need} GiB" if writes else "under the floor of 20 GiB", short.stdout)
+
+    def test_only_held_standing_locks_consume_room_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, open(os.path.join(tmp, "lock"), "w") as lock:
+            missing = os.path.join(tmp, "unused")
+            locks = (missing, lock.name, lock.name)
+            self.assertEqual(self.read(20, tmp, writes=31, free=31 << 30, locks=locks).returncode, 0)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("need 62 GiB", self.read(20, tmp, writes=31, free=31 << 30, locks=locks).stdout)
+            self.assertFalse(os.path.exists(missing))
+
+    def test_disk_claims_exclude_self_and_idle_reservations(self) -> None:
+        def run(name: str, state: str = "running", box: str = "x", **fields: Any) -> dict[str, Any]:
+            return {"request_id": name, "state": state, "checkout": "/" + name,
+                    "request": {"execution_host": box, "kind": "correctness", **fields}}
+
+        records = [run("own"), run("done", "concluded"), run("far", box="y"), run("slot", standing=True),
+                   run("standing leg", standing=True), run("pending", "reserved"), run("live"), run("starting", "launching")]
+        records[3]["slot_reservation"] = True
+        self.assertIn("floor_others=3\nfloor_standing=('/standing leg')\n", leg.disk_claims(records, "x", "own"))
+
+    def test_suspended_leg_lock_counts_until_drained_and_an_alias_counts_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve()
+            (path / "leg-locks").mkdir()
+            script = f"STATE={shlex.quote(str(path))}\n" + leg.WORKTREE + leg.FLOOR
+            key = subprocess.check_output(["bash", "-c", script + 'leg_lock_file "$1"', "x", str(path)], text=True)
+            records: list[dict[str, Any]] = [{"request_id": "standing", "state": "suspended", "checkout": str(path),
+                                             "request": {"execution_host": "x", "standing": True}}]
+            with open(key, "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                for alias in (False, True):
+                    if alias:
+                        records.append({"request_id": "other", "state": "running", "checkout": str(path) + "/.",
+                                        "request": {"execution_host": "x", "kind": "correctness"}})
+                    check = 'min_free=1 pin_writes=999999999\ndisk_room "$1" "" /'
+                    done = subprocess.run(["bash", "-c", script + leg.disk_claims(records, "x", "me") + check,
+                                           "x", sys.executable], capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 3, done.stderr)
+                    self.assertIn("need 1999999998 GiB", done.stdout)
+
+    def test_site_zero_can_have_leading_zeros(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LEG_MIN_FREE_GIB": "00"}, host="agent")
+        self.assertEqual(leg.min_free_gib(cfg), "0")
 
     def test_a_path_that_cannot_be_read_exits_1_with_nothing_printed(self) -> None:
         done = self.read(0, "relative/nowhere/at/all")

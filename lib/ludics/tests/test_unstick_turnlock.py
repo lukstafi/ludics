@@ -1,5 +1,5 @@
 """ludics.fleetworker.farside's TURN_LOCK (ludics#1789): the lock every process of a gemini turn
-inherits, and THE RULE a resume after an interrupt asks of it. Real processes; the interrupt itself is
+inherits, and THE RULE a resume after --interrupt or --kill asks of it. Real processes; the CLI stop is
 test-fleet-worker.sh's *gemini workers*. The module's name puts it in the last python-unit shard, not
 in test_fleetworker_workers's, which is near its watchdog."""
 
@@ -59,6 +59,23 @@ class TurnLock(unittest.TestCase):
     def exit(self) -> str:
         with open(os.path.join(self.dir, "exit")) as f:
             return f.read().strip()
+
+    def test_only_a_gemini_stop_marks_the_record(self) -> None:
+        for kind, kill in (("claude", 1), ("codex", 1), ("gemini", 0)):
+            self.assertEqual(self.far(f"kind={kind} kill={kill} turn_mark\n").returncode, 0)
+            self.assertFalse(os.path.lexists(self.marker))
+        mark = "kind=gemini kill=1 turn_mark\n"
+        self.assertEqual(self.far(mark).returncode, 0)
+        before = os.stat(self.marker)
+        self.assertEqual(self.far(mark).returncode, 0)
+        self.assertTrue(os.path.samestat(before, os.stat(self.marker)))
+
+    def test_a_stop_cannot_follow_a_marker_link(self) -> None:
+        os.symlink(self.lock, self.marker)
+        done = self.far("kind=gemini kill=1 turn_mark\n")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("nothing was stopped", done.stdout)
+        self.assertFalse(os.path.exists(self.lock))
 
     def test_a_resume_is_clear_only_when_the_lock_is_free(self) -> None:
         # agy has ended; what it detached twice over, under no run of any kind, holds the lock.
