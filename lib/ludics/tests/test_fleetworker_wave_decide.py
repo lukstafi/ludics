@@ -144,6 +144,22 @@ class Decide(WaveDirCase):
         self.assertCountEqual(self.rows(), [("[`t42`] defer", "unreviewed"), ("[`t43`] defer", "unreviewed"),
                                             ("[ambiguous task] defer", "ok")])
 
+    def test_recovery_names_the_original_target_even_if_a_task_records_the_call_before_retry(self) -> None:
+        with self.world():
+            self.comment = Done(3, "")
+            rc, out, _ = self.decide(self.ANSWER, tier="3", call="defer")
+            self.assertEqual(rc, 4, out)
+            self.assertIn("--posted <its URL> and --issue-wide", out)
+            self.comment = Done(0, self.URL + "\n")
+            self.assertEqual(self.decide("## Recommendation\n", "--task", "t42", tier="2", call="defer")[0], 0)
+            self.comment = Done(3, "")
+            rc, out, _ = self.decide(self.ANSWER, tier="3", call="defer")
+            self.assertEqual(rc, 4, out)
+            self.assertIn("--posted <its URL> and --task t42", out)
+            rc, out, _ = self.decide(self.ANSWER, "--posted", self.URL + "1", "--issue-wide", tier="3", call="defer")
+            self.assertEqual(rc, 0, out)
+            self.assertCountEqual(self.rows(), [("defer", "ok"), ("[`t42`] defer", "unreviewed")])
+
     def test_omitted_target_is_recorded_and_a_recovered_url_survives_later_ambiguity(self) -> None:
         recovered = "https://github.com/o/up/issues/2154#issuecomment-99"
         with self.world():

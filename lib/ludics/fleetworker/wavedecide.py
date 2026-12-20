@@ -256,8 +256,10 @@ def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, 
         lines = substitution(done.out).splitlines()
         url = lines[-1].strip() if lines else ""
         if done.rc == 3:
+            # Another task may record this call before recovery, changing what omission means.
+            selection = f"--task {task}" if task else "--issue-wide"
             return refused(issue, "pr-review.sh comment exit 3: the comment may or may not be posted. Read the issue; when it is"
-                                  " there, re-run with --posted <its URL>, else re-run as is", 4)
+                                  f" there, re-run with --posted <its URL> and {selection}, else retry with {selection}", 4)
         if done.rc != 0 or not url.startswith("https://"):
             return refused(issue, f"pr-review.sh comment exit {done.rc}: nothing posted, nothing recorded")
     labelled = proc.run_tool("gh", ["issue", "edit", issue.rsplit("#", 1)[1], "--repo", wave.issue_repository, "--add-label", LABEL],
