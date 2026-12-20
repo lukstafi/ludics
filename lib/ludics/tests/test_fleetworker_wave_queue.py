@@ -798,6 +798,16 @@ class Queue(DriveCase):
             self.once()
             self.assertEqual(self.placed(), ["far"])
 
+    def test_a_malformed_pending_id_cannot_stop_the_driver_writing_a_notice(self) -> None:
+        self.queue({"task": "t50", "profile": "sol", "host": "far"})
+        os.makedirs(os.path.join(self.dir, "pending-windows"))
+        with open(os.path.join(self.dir, "pending-windows", "bad.json"), "w") as f:
+            json.dump({"box": "far", "id": "m\udcff", "expires": "2099-01-01T00:00:00+00:00"}, f)
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.snapshot):
+            self.once()
+            self.assertEqual(self.placed(), ["far"])
+            self.assertEqual(self.attention(), [])
+
     def test_an_unread_registry_does_not_block_placement(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})
         with self.world(), mock.patch.object(wavedrive, "listing", return_value=Done(4, "")):

@@ -602,8 +602,8 @@ by hand past the capacities put 8 workers on a box of 4.
               room for a worker has room for its tests.
   WINDOWS     an open measurement window (even past due) or a live pending mark leaves its box
               no free place, including for a prepared task. Use A LONG WINDOW's bounded snapshot,
-              with marks timed by the anchor. An unread registry or a mark naming no box excludes
-              nothing. This is placement advice at that read, not a lock against a window opening
+              with marks timed by the anchor. An unread registry excludes nothing. A mark needs
+              a box and a valid request ID. This read cannot prevent a window from opening
               later. Hand launches, resumes, legs and workers already there are unchanged.
               With just one possible box, tell the coordinator once per task and window request
               (pending through opening, across restarts), without ending the launch turn. The next
@@ -779,7 +779,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
                                         holder_facts, one_line, pending_facts)
-from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
+from ludics.fleetworker.takeover import DONE_STATES, REQUEST_ID, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
 from ludics.fleetworker.execution import field, listing, record_list
@@ -1325,10 +1325,11 @@ class RegistrySnapshot:
             if window.get("window") is True and isinstance(host, str):
                 blocked.setdefault(host, {})[str(window.get("request_id"))] = holder_facts(window)
         for mark in record_list(data.get("pending")) or []:
-            host = mark.get("box")
-            if isinstance(host, str):
+            host, identity = mark.get("box"), mark.get("id")
+            # live_pending checks expiry and box only. The ID goes into the UTF-8 attention log.
+            if isinstance(host, str) and isinstance(identity, str) and REQUEST_ID.fullmatch(identity):
                 # An opening can leave its mark behind. Prefer the actual deadline in that case.
-                blocked.setdefault(host, {}).setdefault(str(mark.get("id")), pending_facts(mark))
+                blocked.setdefault(host, {}).setdefault(identity, pending_facts(mark))
         return cls(records, blocked)
 
 
