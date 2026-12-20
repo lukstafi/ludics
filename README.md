@@ -1032,6 +1032,8 @@ The `gemini workers` section reuses a worker name on one tmux socket across two 
 It checks status, launch exclusion, refusal to stop the peer, and recovery for an untagged session.
 The supervision fixtures keep closing-reference reads on paginated GraphQL for gh 2.46;
 package cases refuse partial closing populations and preserve the open-PR cap (#1189).
+The `execution tip-run` section counts actual suite starts across direct loop credits, an
+owed-run credit at a merge and a later affected tip. It checks the credited base-gate row.
 The `wave kit` section checks that the review prompt carries the prepared task's scope and
 that a confirm can clear a finding rebutted only in an inline PR reply (#1235).
 The `execution assign` section distinguishes requests that need action, including missing branches
@@ -1656,7 +1658,7 @@ to wait through; without `--wait` the same failure costs only the "not the tip" 
 `push` keeps its last push runs forever, so the fold would present a months-old green as the
 base's. Such a workflow's push rows are now history, and the tip's verdict for it
 comes from a NAMED source or not at all: a coordinator's integration record (a registry record
-marked `"integration": true`) concluded at exactly the tip (`fleet-worker.sh gate` hands them in
+marked `"integration": true`, including a credited pass) concluded at exactly the tip (`fleet-worker.sh gate` hands them in
 as `--integration-records`), else the merged PR's
 head run under the roll-forward rule — the tip must be GitHub's own signed merge commit of one PR
 into this branch, with that PR's head as its second parent, and the retired workflow's OWN run at

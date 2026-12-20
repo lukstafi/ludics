@@ -258,7 +258,7 @@
 #                          # read off the checkout; the verdict the run record's, else --verdict (no
 #                          # default); the record's dirty list, launch head and gone worktree go into
 #                          # the evidence, not a refusal (executions.md, Standing iteration reservation)
-#   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] -- <command...>
+#   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--pin-backend <backend>] [--credit] -- <command...>
 #                          # one integration-loop run (ludics-lite#615): yield to anything outstanding
 #                          # on the box but standing reservations, `execution run` the request (its
 #                          # requested_revision one full SHA, or with --tip the branch's head on
@@ -268,6 +268,8 @@
 #                          # FLEET_LEG_MIN_FREE_GIB free (a GPU-loop purpose's command must pin its
 #                          # backend by .github/fleet-leg there; --full-loop, GPU loop only, records
 #                          # it as the loop's full command, a backend's last-green candidate), and
+#                          # with --credit a pinned integration tip may return TIP-RUN CREDITED
+#                          # (exit 0, citing one executed pass, loopcredit.py), otherwise
 #                          # start the command there under
 #                          # `execution slot --bg <runs> --wait 0` (a GPU token unless --cpu, only
 #                          # if one is free now); prints TIP-RUN STARTED <id> <box> <sha> <dir>

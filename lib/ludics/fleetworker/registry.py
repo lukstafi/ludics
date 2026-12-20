@@ -532,6 +532,14 @@ block, which relays them), `execution slot`'s wait, progress, refusal and slot-t
 tip-run's yields and its relay of this module's refusal (so the integration loop's `NOT STARTED`
 line), and `fleet-worker.sh status <box>`.
 
+THE CREDIT (ludics#1663). Only a launching integration tip-run may conclude pass by credit,
+outside a halt. Its handle is credit:<citation>, never a bg-run. Its observed SHA is the clean
+tip that was checked out. The credit names a different SHA and either a request id (a real
+pass of the same loop, verified here under the lock) or host:/run/directory (the project's
+attestation of one executed owed run). On the execution host, loopcredit.ask checks the merged
+head. tiprun.candidates selects the loop's own executed pass by command, branch and backend.
+No running event or slot is fabricated. The top-level field is extra to older ledger readers.
+
 THE BACKEND MARK (after ludics-lite#793). `pinned_backend` is a top-level record field saying that
 the run's starter checked its command pins that backend: `execution tip-run` writes it on the
 running record of a GPU-loop run, which starts only once the command's pin is checked (tiprun.py,
@@ -1080,6 +1088,41 @@ def check_issue(request: Record) -> None:
                "or omit the field (a post-wave task, an integration run) and say what the work is in purpose")
 
 
+def credit_ok(sha: str, citation: str) -> bool:
+    """The two disjoint citation forms, also used on the statement wire."""
+    host, colon, path = citation.partition(":")
+    return bool(re.fullmatch("[0-9a-f]{40}", sha) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", host)
+                and (not colon or re.fullmatch(r"(?:/[A-Za-z0-9._+@-]+)+", path)
+                     and not {".", ".."}.intersection(path.split("/"))))
+
+
+def check_credit(record: Record, records: dict[str, Record] | None = None) -> None:
+    credit = as_object(record["credit"])
+    if credit is None or set(credit) != {"sha", "record"}:
+        refuse("credit requires sha and record")
+    nonempty(credit, ["sha", "record"])
+    sha, citation = credit["sha"], credit["record"]
+    request = record["request"]
+    if not (credit_ok(sha, citation) and record.get("tip_run") and request.get("integration")
+            and not request["purpose"].startswith("GPU integration loop")
+            and record["state"] == "concluded" and record.get("verdict") == "pass"
+            and record.get("handle") == "credit:" + citation and record.get("observed_sha") != sha):
+        refuse("credit requires an integration tip pass and a distinct executed source")
+    if records is None or ":" in citation:
+        return
+    source = records.get(citation)
+    prefix, _, number = record["request_id"].rpartition("-")
+    if not (source and number.isdigit() and re.fullmatch(re.escape(prefix) + "-[0-9]+", citation, re.I)
+            and source.get("tip_run") and source["request"].get("integration")
+            and source["request"]["wave"] == request["wave"]
+            and source["request"]["repository"].lower() == request["repository"].lower()
+            and source["state"] == "concluded" and source["verdict"] == "pass"
+            and "credit" not in source and source["observed_sha"] == sha
+            and source["handle"].startswith("bg-run:")
+            and any(event["data"].get("state") == "running" for event in source["history"])):
+        refuse("credit needs this loop's executed pass at the cited SHA")
+
+
 def select_leg(record: Record, attempt: str | None) -> bool:
     """THE LEG'S END: supersede a different attempt, preserving the stamp on an idempotent retry."""
     if attempt == record.get("leg_attempt"):
@@ -1152,6 +1195,8 @@ def validate_record(data: Any, path: Path) -> Record:
         refuse(f"invalid slot_reservation mark: {path}")
     if "reserved_by" in record and not (isinstance(record["reserved_by"], str) and record.get("tip_run") is True):
         refuse(f"invalid reserved_by: {path}")
+    if "credit" in record:
+        check_credit(record)
     if "pinned_backend" in record:
         try:
             pinned_backend_ok(record["pinned_backend"], record["request"])
@@ -2284,7 +2329,7 @@ def main(argv: list[str]) -> None:
             refuse("unknown request_id")
         if set(data) - {"request_id", "state", "evidence", "observed_sha", "remote_checkout", "handle", "log", "verdict",
                         "execution_host", "resolved_revision", "pinned_backend", "full_loop", "rebound_revision",
-                        "deadline", "leg_attempt", *CONCLUSION_MARKS}:
+                        "deadline", "leg_attempt", "credit", *CONCLUSION_MARKS}:
             refuse("unknown evidence fields")
         if "leg_attempt" in data:
             if action not in {"release", "hold-open", "leg-end"} or record.get("window") is not True or not valid_attempt(data["leg_attempt"]):
@@ -2340,6 +2385,11 @@ def main(argv: list[str]) -> None:
                 print(json.dumps(lease_free(record), indent=2))
                 return
             refuse("assignment already concluded")
+        if "credit" in data:
+            if action != "conclude" or record["state"] != "launching" or halt_identity is not None:
+                refuse("credit only concludes an unstarted tip-run outside a halt")
+            check_credit({**record, **data, "state": "concluded"}, records)
+            record["credit"] = data["credit"]
         if record["state"] == "suspended" and action not in {"conclude", "release"}:
             refuse(suspended_refusal(record, records))
         if action == "dispatch":
