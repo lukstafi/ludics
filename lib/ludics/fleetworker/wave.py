@@ -1079,7 +1079,8 @@ def read_jsonl(path: str) -> list[dict[str, Any]]:
 LAUNCH = -1  # a queued task's launch
 DELIVER = -2  # a deferred delivery (wavedeliver.py)
 WINDOW = -3  # a measurement window over workers (wavedrive.py, A LONG WINDOW); the record's ``task`` is its box
-TURN_WORDS = {LAUNCH: "launch", DELIVER: "deliver", WINDOW: "window"}
+WAKE = -4  # a launch wake, keyed by physical box outside the task namespace
+TURN_WORDS = {LAUNCH: "launch", DELIVER: "deliver", WINDOW: "window", WAKE: "wake"}
 
 
 def turn_label(turn: object) -> str:

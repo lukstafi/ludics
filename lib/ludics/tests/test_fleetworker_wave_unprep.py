@@ -218,6 +218,37 @@ class Unprep(launch.MixedWave):
             self.assertEqual(self.unprep()[0], 0)
             self.assertEqual(len(self.tombs()), 1)
 
+    def test_host_away_only_relaxes_an_unreachable_remote_read_for_a_move(self) -> None:
+        def move(host: str = "far") -> tuple[int, str, str]:
+            return captured(waveunprep.cmd_unprep, self.cfg, [self.path, "t42", "--host-away", host])
+
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            files = self.files()
+            self.far_state = Done(UNREACHABLE, "")
+            self.assertEqual(self.unprep()[0], 4)
+            self.assertEqual(move("mac")[0], 1)
+            self.records = [{"request_id": "wv-t42-far-iterate", "state": "concluded"}]
+            self.assertIn("registry holds", move()[1])
+            self.records = []
+            self.far_state = Done(0, "unreadable")
+            self.assertEqual(move()[0], 4)
+            self.far_state = Done(0, f"worktree={self.base} dirty=0\n")
+            self.assertEqual(move()[0], 5, "clean at the base: launch can reuse it")
+            self.far_state = Done(0, f"worktree={self.base} dirty=1\n")
+            self.assertEqual(move()[0], 1)
+            self.assertEqual(self.files(), files)
+            self.far_state = Done(UNREACHABLE, "")
+            self.forget_rc = [4]
+            self.assertEqual(move()[0], 4)
+            self.assertEqual((self.manifest()["moving_from"], self.rows), ("far", []))
+            rc, out, err = move()
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("far did not answer; inspect", out)
+            self.assertEqual((self.files(), self.far_calls), ([], []))
+            with open(self.tombs()[0]) as f:
+                self.assertEqual(json.load(f)["launch"]["host"], "far")
+
     def test_what_may_have_launched_or_is_not_this_preps_refuses_removing_nothing(self) -> None:
         with self.world():
             self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
