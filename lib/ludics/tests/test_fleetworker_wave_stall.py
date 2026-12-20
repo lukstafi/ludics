@@ -35,7 +35,7 @@ class DriveWindows(DriveCase):
         return out
 
     def listing(self, _cfg: Any, waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
-        self.assertEqual((waiter, options, timeout), (None, {"active": True, "compact": True}, wavedrive.REGISTRY_WAIT))
+        self.assertEqual((waiter, options, timeout), (None, {"active": True, "compact": True, "pending": True}, wavedrive.REGISTRY_WAIT))
         return self.reads.pop(0) if self.reads else Done(0, self.anchor("list", options))
 
     def worker(self, name: str, wave: str = "wv", box: str = "far", transport: str = "cli") -> None:
@@ -335,7 +335,7 @@ class DriveStall(DriveCase):
     def listing(self, _cfg: Any, waiter: Any, options: Any, *, timeout: float | None = None) -> Done:
         """execution.listing, as the driver's A STALL calls it: bounded, active and compact."""
         self.assertIsNone(waiter)
-        self.assertEqual((options, timeout), ({"active": True, "compact": True}, wavedrive.REGISTRY_WAIT))
+        self.assertEqual((options, timeout), ({"active": True, "compact": True, "pending": True}, wavedrive.REGISTRY_WAIT))
         self.listings += 1
         if self.real_listing is not None:
             return self.real_listing()
@@ -354,7 +354,7 @@ class DriveStall(DriveCase):
         return self.listings
 
     def records(self, *records: dict[str, Any]) -> None:
-        self.out["execution list"] = json.dumps(list(records))
+        self.out["execution list"] = json.dumps({"records": records, "pending": []})
 
     def test_told_once_at_the_bound_and_never_again_while_it_stands(self) -> None:
         self.poll(30000.0)  # the first read starts the clock, however old the stream's quiet already is
@@ -620,7 +620,7 @@ class DriveStall(DriveCase):
               mock.patch.object(slot, "open_hold", side_effect=open_hold), mock.patch.object(slot, "hold", side_effect=ran)):
             captured(slot.cmd_hold, there, ["--request", "wv-t42-m-1",
                                             *(["--deadline", str(hold_deadline)] if hold_deadline else []), "--", "bench/evaluate.py"])
-        self.real_listing = listed
+        self.real_listing = lambda: anchor("list", {"active": True, "compact": True, "pending": True})
         return opens_at + (hold_deadline or 3600)
 
     def test_a_worker_blocked_on_its_own_measurement_is_told_only_after_its_deadline(self) -> None:
@@ -643,7 +643,7 @@ class DriveStall(DriveCase):
                 self.assertEqual(len(self.stalls()), 1, "the deadline passed: the wait explains nothing more")
                 listed = self.real_listing
                 assert listed is not None
-                records = {r["request_id"]: r for r in json.loads(listed().out)}
+                records = {r["request_id"]: r for r in json.loads(listed().out)["records"]}
                 measured = records.pop("wv-t42-m-1")
                 self.assertEqual((measured["state"], measured["deadline"]), ("running", hold_deadline or 3600))
                 self.assertEqual([(r["state"], r["suspended_by"]) for r in records.values()],

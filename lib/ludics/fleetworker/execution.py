@@ -222,7 +222,8 @@ def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str
     it is ``wait`` instead, as lease-free: the same listing, after the registry records that this
     batch is waiting for the box (THE WAITERS in registry.py's header, ludics-lite#719). With
     ``options`` (``list``'s ``active``/``compact`` flags) it is ``execution list``'s own read of them,
-    as ``status --json`` reads the registry (ludics#1165). ``timeout`` bounds the final pending-window
+    as ``status --json`` reads the registry (ludics#1165). The driver adds ``pending`` to get both
+    arrays in one snapshot (registry.py, THE PENDING WINDOW). ``timeout`` bounds the final pending-window
     check with the owned process-group runner; ordinary listings retain their transport path."""
     if waiter is not None:
         payload = json.dumps({"waiter": waiter}, separators=(",", ":"))
@@ -324,9 +325,13 @@ def pending_windows(cfg: Config) -> Done:
 def records_of(text: str) -> list[dict[str, Any]] | None:
     """A listing's records, or None when it is not a JSON array of objects."""
     try:
-        decoded: Any = json.loads(text)
+        return record_list(json.loads(text))
     except ValueError:
         return None
+
+
+def record_list(decoded: Any) -> list[dict[str, Any]] | None:
+    """One decoded array of registry objects, or None when malformed."""
     if not isinstance(decoded, list):
         return None
     items = cast(list[Any], decoded)
