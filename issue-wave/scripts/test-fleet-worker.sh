@@ -3458,6 +3458,23 @@ expect "an interrupt whose turn has no lock file refuses the resume, saying so" 
 eval "$(sed -n 's/^UNSTICK REFUSED .* first run on testbox: \(rm .*\)$/\1/p' <<<"$out")"
 expect "...until the command it prints is run" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=7 " -- "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
 "$FW" attach testbox gi --interval 1 >/dev/null
+# --kill stops just the CLI. Its tool in another session must still bar a resume (ludics#1844).
+gt_tool <<'TOOL'
+echo "$$" > "$T/gt-kill.new" && mv "$T/gt-kill.new" "$T/gt-kill.pid"
+exec sleep 120
+TOOL
+setup_step "could not resume gi for --kill (setup)" "${FWG[@]}" unstick testbox gi --message "$TMP/tool-brief.md"
+gt_wait 30 test -s "$TMP/gt-kill.pid" || ko "the tool command for --kill never started (setup)"
+gt_cli=$(cat "$gi/hold.pid"); gt_child=$(cat "$TMP/gt-kill.pid")
+expect "--kill refuses the resume beside the turn's tool command and prints the way past it" 1 \
+  "^UNSTICK REFUSED testbox/gi: .* still runs: .*pid $gt_child (sleep 120).* first run on testbox: rm .*interrupted$" -- \
+  "${FWG[@]}" unstick testbox gi --kill --message "$TMP/msg.md"
+! proc_alive "$gt_cli" && proc_alive "$gt_child" && [ -f "$gi/interrupted" ] && grep -q '^resumes=8$' "$gi/meta" &&
+  ok "...the CLI stopped, the child and marker remain, and no new turn started" || ko "after --kill of $gt_cli beside $gt_child: $out"
+kill "$gt_child" 2>/dev/null
+expect "...a plain retry resumes once the child stops" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=9 " -- \
+  "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
+"$FW" attach testbox gi --interval 1 >/dev/null
 # A worker of the same name under another state directory has the same tmux session name: its tool
 # command holds its own record's lock, not this one's. (That the session itself is ended is the shared
 # name's, as for every session verb.)

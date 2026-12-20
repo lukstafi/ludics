@@ -1804,14 +1804,16 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 """
 
 
-# THE TURN LOCK (ludics#1789), for UNSTICK's gemini interrupt. Stopping agy alone left its tool commands
-# reparented and running: a batch waiting for a slot then took one and ran beside the resumed turn. So a
-# gemini turn's run.sh (agy_run) holds a shared flock on the record's `turn.lock`, and every process the
-# turn starts inherits the descriptor, a detached one too (agy 1.5.31, on macOS and on Linux, passes it
-# to its tool commands). THE RULE: after an interrupt, a resume is clear only when an exclusive,
-# non-blocking flock on that file succeeds: one test, answered by the kernel. Held, missing, not to be
-# opened or any other error refuses. `$d/interrupted` marks the record from before the interrupt's first
-# signal until a resume is clear, so each later one asks the same; it is the only file this removes.
+# THE TURN LOCK (ludics#1789, #1844), for UNSTICK's gemini --interrupt and --kill. Stopping agy alone
+# left its tool commands reparented and running: a batch waiting for a slot then took one and ran beside
+# the resumed turn. So a gemini turn's run.sh (agy_run) holds a shared flock on the record's `turn.lock`.
+# agy 1.5.31 on macOS and Linux passes descriptor 7 to its tool commands, even detached ones. codex
+# exec 0.177.4 on macOS does not. THE RULE: after either stop, a resume is clear only when an exclusive,
+# non-blocking flock on that file succeeds. Held, missing, not to be
+# opened or any other error refuses. `$d/interrupted` marks the record from before the first signal
+# until a resume is clear, so each later one asks the same. Under the worker lock in the private record,
+# create an absent marker exclusively or reuse a regular file. Refuse all other kinds (including links,
+# FIFOs and devices) before signalling. Only this fixed marker can be removed, never a supplied path.
 #
 # turn_stop: TERM, saying each, to every process that holds THIS record's lock and is in one `ps` snapshot
 # below the CLI, which is what the one pane of the session runs (its run.sh's children). Only the lock
@@ -1828,9 +1830,19 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 # THE BOUNDARY, not seen: a process that closed the descriptor (a Python `subprocess` child, once its
 # Python parent has exited; `execution slot` passes it on to its batch), work on another box but
 # through its local ssh or leg process, and a batch that something other than the turn started for the
-# same checkout. A turn started by a run.sh from before the lock has none, so its interrupt refuses; and
+# same checkout. A turn started by a run.sh from before the lock has none, so its resume after either stop refuses; and
 # a daemon the turn started refuses the resume until it is stopped or the marker is removed.
-TURN_LOCK = r"""lock_pids() {
+TURN_LOCK = r"""turn_mark() {
+  # --interrupt sets kill too. Even if the CLI has just exited, its children can still hold the lock.
+  [ "$kind" = gemini ] && [ "$kill" = 1 ] || return 0
+  perl -MFcntl=:DEFAULT -e '
+    exit 0 if lstat($ARGV[0]) && -f _;
+    sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL) or exit 1' "$d/interrupted" || {
+    printf 'UNSTICK REFUSED %s/%s: cannot write %q; nothing was stopped\n' "$BOX" "$name" "$d/interrupted"
+    exit 1
+  }
+}
+lock_pids() {
   local f
   if [ -d /proc/self/fd ]; then
     for f in /proc/[0-9]*/fd/7; do [ "$f" -ef "$d/turn.lock" ] && { f=${f#/proc/}; printf '%s ' "${f%%/*}"; }; done
@@ -2270,9 +2282,10 @@ if [ -n "$rid" ]; then
     { echo "UNSTICK REFUSED $BOX/$name: its worktree $canon_cwd holds $(printf '%s' "$holds" | tr '\n' ';' | sed 's/;$//; s/;/; /g') on $BOX -- an interrupt would stop that batch mid-flight; nothing was stopped (interrupt it once the batch ends)"; exit 1; }
   running "$name" ||
     { echo "UNSTICK REFUSED $BOX/$name: its turn ended while the interrupt was being checked ($(state_of "$name")); nothing was stopped -- \`unstick --message\` resumes it"; exit 1; }
-  : > "$d/interrupted" || { echo "UNSTICK REFUSED $BOX/$name: cannot write $d/interrupted; nothing was stopped"; exit 1; }
-  turn_stop
 fi
+# Mark before either tmux or the orphan stop can leave a child behind. Only --interrupt targets tools.
+turn_mark
+if [ -n "$rid" ]; then turn_stop; fi
 if alive "$name"; then
   if [ "$kill" != 1 ]; then
     echo "UNSTICK REFUSED $BOX/$name: still running -- a resume beside a live exec gives the branch two writers; pass --kill to stop it first"; exit 1
