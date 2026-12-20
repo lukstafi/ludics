@@ -136,6 +136,17 @@ class Timings(unittest.TestCase):
         self.assertIn("t.test_a: 5.0 -> 69.5", report)
         self.assertIn("Current cut PASS", report)
 
+    def test_only_unknown_escape_flag_retries(self):
+        old = subprocess.CalledProcessError(1, "gh", stderr="unknown flag: --allow-escape-sequences\n\nUsage:")
+        with mock.patch.object(timings, "gh", side_effect=[old, self.logs[11]]) as fetch:
+            self.assertEqual(timings.job_log(11), self.logs[11])
+            fetch.assert_called_with("api", "repos/lukstafi/ludics/actions/jobs/11/logs")
+        failed = subprocess.CalledProcessError(1, "gh", stderr="HTTP 403")
+        with mock.patch.object(timings, "gh", side_effect=failed) as fetch:
+            with self.assertRaises(subprocess.CalledProcessError):
+                timings.job_log(11)
+            fetch.assert_called_once()
+
     def test_run_selection_refuses_before_fetch(self):
         for args in ([], ["--recent", "0"], ["31", "--recent", "3"], ["31", "31"]):
             with self.subTest(args=args), mock.patch.object(timings, "gh") as fetch, \

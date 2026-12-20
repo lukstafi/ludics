@@ -8,7 +8,8 @@ complete shard set and exactly the checkout's module population per run.
 Cuts may move. A split can reuse a module name for much less work, so refuse
 mixed populations instead of blending the old and new timings. Changes within
 a module are up to the caller's choice of runs. Ignore other log lines and
-jobs. Never replay log text or write the table or cuts.
+jobs. Retry without --allow-escape-sequences only on gh's exact unknown-flag
+diagnostic. Never replay log text or write the table or cuts.
 
 Read python-unit's literal part list and watchdog in skill-scripts.yml (no
 general YAML or PYTHON_TEST_CUTS overrides), the runner's default cuts,
@@ -70,8 +71,20 @@ ROW = re.compile(STAMP + r"--- ([0-9]+\.[0-9]{3})s: (\w+(?:\.\w+)*)$", re.M)
 
 def gh(*args: str) -> str:
     return subprocess.run(
-        ["gh", *args], check=True, stdout=subprocess.PIPE, encoding="utf-8", errors="replace",
+        ["gh", *args], check=True, capture_output=True, encoding="utf-8", errors="replace",
     ).stdout
+
+
+def job_log(job_id: int) -> str:
+    endpoint = f"repos/{REPO}/actions/jobs/{job_id}/logs"
+    # As in prreview.rerun.read_job_log, older gh already returns raw logs.
+    # The shard guard also imports this file under plain python3 without lib/.
+    try:
+        return gh("api", "--allow-escape-sequences", endpoint)
+    except subprocess.CalledProcessError as error:
+        if (error.stderr or "").partition("\n")[0] != "unknown flag: --allow-escape-sequences":
+            raise
+        return gh("api", endpoint)
 
 
 def recent_runs(count: int) -> list[int]:
@@ -105,7 +118,7 @@ def read_run(run_id: int, modules: list[str]) -> dict[str, Decimal]:
 
     samples = {}
     for index, _, job_id in jobs:
-        log = gh("api", "--allow-escape-sequences", f"repos/{REPO}/actions/jobs/{job_id}/logs")
+        log = job_log(job_id)
         rows = ROW.findall(log)
         if not rows or HEADER.findall(log) != [(str(index), str(total), str(len(rows)))]:
             raise ValueError(f"run {run_id} job {job_id}: missing or inconsistent shard header or timings")
@@ -195,7 +208,9 @@ def main(argv: list[str]) -> int:
         if len(ids) != len(set(ids)) or min(ids) < 1:
             parser.error("run IDs must be distinct and positive")
         return report(ids)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:
+        parser.error(f"{error}: {error.stderr!r}")
+    except (ValueError, OSError) as error:
         parser.error(str(error))
 
 
