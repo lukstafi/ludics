@@ -141,7 +141,7 @@ from ludics.prreview.core import (
     warn,
 )
 from ludics.prreview.reply import MARKER, mention_refusal
-from ludics.prreview.rerun import cancel_merged
+from ludics.prreview.rerun import INHERITED_RED, cancel_merged
 from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
@@ -1164,6 +1164,7 @@ class Merge:
                         f"REFUSING to merge {repo}#{pr}: {gate.check_red} build check(s) concluded failure on the",
                         "head commit (listed above).",
                         *(recovery.rerun_lines() if opts.rerun_failed_once else []),
+                        INHERITED_RED,
                         "Fix it, or — only if that red is genuinely not about this",
                         "change — re-run with --override '<why this red is unrelated>'.",
                     )

@@ -3896,8 +3896,7 @@ test_an_absent_head_that_conflicts_is_refused_as_a_conflict() {
 
 # ludics#1107: in the Actions outage of 2026-11-11 runs sat queued with no job, refusing cancel and
 # rerun alike, and held heads whose reopened PR had drawn fresh runs that passed
-# (lukstafi/ocannl-staging#1948). Such a run beside a later completed run of its workflow and event
-# is named and not waited for. Alone it is pending still, and so is one that has a job.
+# (lukstafi/ocannl-staging#1948). #1831 extends that rule even to a run that started.
 test_a_never_started_run_does_not_hold_a_head_a_later_run_judged() {
   local never later
   never=$(head_run 100 queued null 2026-09-01T00:00:00Z)
@@ -3906,7 +3905,7 @@ test_a_never_started_run_does_not_hold_a_head_a_later_run_judged() {
   HEAD_RUNS=$(head_runs "$later" "$never")
   run_merge
   assert_eq "$MERGE_RC" 0 "the later run's green merges ($MERGE_OUTPUT)"
-  assert_contains "$MERGE_STDOUT" "  superseded  workflow run 100 (ci): queued with no job, never started; run 200" \
+  assert_contains "$MERGE_STDOUT" "  superseded  workflow run 100 (ci) by pull_request run 200" \
     "naming the run it did not wait for"
   reset
   HEAD_RUNS=$(head_runs "$never")
@@ -3918,8 +3917,40 @@ test_a_never_started_run_does_not_hold_a_head_a_later_run_judged() {
   HEAD_RUNS=$(head_runs "$later" "$never")
   RUN_JOBS='{"jobs":[{"name":"build","conclusion":null,"created_at":"2026-09-01T00:00:00Z"}]}'
   run_merge
-  assert_eq "$MERGE_RC" 4 "a run with a job started, and is waited for ($MERGE_OUTPUT)"
-  assert_not_contains "$MERGE_OUTPUT" "superseded  workflow run" "so it is not superseded"
+  assert_eq "$MERGE_RC" 0 "even a started predecessor gives way to the later run ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "superseded  workflow run 100" "the older run is named"
+}
+
+# #1831: filter=latest still returns the old failed job alongside the new suite.
+test_a_reopened_pr_is_judged_by_its_new_run() {
+  local old
+  old=$(head_run 100 completed failure 2026-09-01T00:00:00Z)
+  reset
+  HEAD_RUNS=$(head_runs "$old" "$(head_run 200 completed success 2026-09-01T00:30:00Z 2)")
+  CHECK_ROWS="$(row red old failure 1)
+$(row green build success 2)"
+  run_merge
+  assert_eq "$MERGE_RC" 0 "the new green clears the old suite's red ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "superseded  workflow run 100 (ci) by pull_request run 200" "which run replaced it"
+  assert_contains "$(cat "$CALLS_FILE")" "CALL pr merge" "the green reached the merge call"
+  reset
+  HEAD_RUNS=$(head_runs "$old" "$(head_run 200 completed failure 2026-09-01T00:30:00Z 2)")
+  CHECK_ROWS="$(row red old failure 1)
+$(row red build failure 2)"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "the new failure refuses"
+  assert_contains "$MERGE_STDOUT" "RED      build (failure)" "the new red is named"
+  assert_not_contains "$MERGE_STDOUT" "RED      old (failure)" "the old red stays out"
+  assert_contains "$MERGE_STDOUT" "superseded  workflow run 100" "even a red fold names the predecessor"
+  assert_contains "$MERGE_STDERR" "rerun keeps the original merge commit" "a rerun misses a base repair"
+  assert_contains "$MERGE_STDERR" "close and reopen the PR" "how to pick up the repaired base"
+  assert_no_merge_call
+  reset
+  HEAD_RUNS=$(head_runs "$old" "$(head_run 200 in_progress null 2026-09-01T00:30:00Z 2)")
+  CHECK_ROWS=$(row red old failure 1)
+  run_merge
+  assert_eq "$MERGE_RC" 4 "the gate waits before the new run creates its first check ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "NO VERDICT YET" "the old failure cannot end the wait"
   assert_no_merge_call
 }
 
@@ -5849,6 +5880,7 @@ tests=(
   test_a_jobless_wait_ends_on_a_conflict_and_only_on_one
   test_an_absent_head_that_conflicts_is_refused_as_a_conflict
   test_a_never_started_run_does_not_hold_a_head_a_later_run_judged
+  test_a_reopened_pr_is_judged_by_its_new_run
   test_a_checks_wait_ends_on_a_stopped_run_nothing_reruns
   test_an_uncomputed_mergeability_is_read_again_never_judged
   test_an_unread_mergeability_neither_refuses_nor_clears

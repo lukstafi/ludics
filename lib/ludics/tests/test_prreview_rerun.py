@@ -270,6 +270,9 @@ class Rerun(unittest.TestCase):
             "  run 103  ci  (pull_request)  completed/success  attempt 2  not re-run",
             "  run 102  docs  (pull_request)  in_progress  attempt 1  not re-run",
             "  run 101  ci  (pull_request)  completed/failure  attempt 1  re-runnable",
+            "A pull_request rerun keeps the original merge commit. If the base caused the failure, once"
+            " it is fixed, close and reopen the PR and wait for a new run of that workflow on this head,"
+            " or push a new head.",
             f"rerun: head={HEAD} sent=0",
         ], "newest first, the trailer last")
         self.assertEqual(gh.sent(), [])
@@ -299,6 +302,8 @@ class Rerun(unittest.TestCase):
             rc, out, err = rerun_with(gh, "o/r#7", *ids)
             with self.subTest(runs=runs, ids=ids):
                 self.assertEqual(rc, 0, out + err)
+                self.assertIn("rerun keeps the original merge commit", out)
+                self.assertIn("close and reopen the PR", out)
                 self.assertEqual(out.splitlines()[-2],
                                  f"rerun o/r#7: once `pr-review.sh rerun o/r#7` lists {attempts}"
                                  " (or the head has moved), await the verdict with: pr-review.sh checks o/r#7 --wait")
@@ -369,6 +374,7 @@ class Rerun(unittest.TestCase):
                                    f"repos/o/r/actions/runs?head_sha={HEAD}&branch={encoded}&event=push&per_page=100",
                                    "--jq", rerun.RUNS_JQ], gh.calls, "the tip's push runs on that branch only")
                     self.assertEqual(gh.sent(), [["run", "rerun", "101", *sent, "--repo", "o/r"]])
+                    self.assertNotIn("merge commit", out)
                     self.assertIn(f"rerun o/r {branch} @{HEAD[:8]}: run 101 (ci, cancelled, attempt 1):", out)
                     self.assertIn(f"once `pr-review.sh rerun tip o/r {shlex.quote(branch)}` lists run 101 at attempt 2"
                                   f" (or the tip has moved), await the verdict with:"

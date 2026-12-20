@@ -98,6 +98,7 @@ class HeadRun:
     # ``run_attempt`` and the ``pull_requests`` numbers, comma-joined (``-`` for none); "" unread.
     attempt: str = ""
     prs: str = ""
+    suite: str = "-"
 
 
 @dataclass(frozen=True)

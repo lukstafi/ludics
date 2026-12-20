@@ -1204,10 +1204,12 @@ sampled merged PR whose check runs show a provider other than Actions, none at a
 its page holds — each of
 which leaves the grace to answer as it did before, while the named inert events do not block the
 recognition, because none of their runs is created at this head; and that the question costs no read at all where it cannot change the answer
-(a head that already has a run, or one already past the grace). A read that fails is exit 3, never a reassuring 0. Only finished runs are
-folded away as superseded, per workflow and event, so a re-triggered invocation does not park the
-gate on its cancelled predecessor while one file's `push` and `pull_request` runs still count
-separately and a queued invocation is never hidden behind a finished twin; and a run whose red is
+(a head that already has a run, or one already past the grace). A read that fails is exit 3, never a reassuring 0. The run fold
+keeps the newest finished run per workflow and event. Push and dispatch keep their separate
+checks and in-flight holds. For `pull_request`, `test-pr-review-merge.sh` pins #1831's exception.
+On the same head the newer run of that workflow replaces the older run and its suite, even
+while pending. The fixtures cover a reopened PR's green, red and wait, including #1107's queued
+predecessor. A run whose red is
 explained entirely by advisory jobs is not a red build signal, since those checks were dropped on
 purpose. A check run is named for its job, not its workflow, so the fold drops one by its run's
 workflow name too, matched through the round's run read by check suite (ludics-lite#785: a
