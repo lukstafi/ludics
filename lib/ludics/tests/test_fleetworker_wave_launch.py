@@ -728,6 +728,12 @@ class MixedWave(WaveDirCase):
                     launch_id = f"wv-t42-{i}"
                     rc, out, err = self.start("t42", "--status", status, "--launch-id", launch_id)
                     self.assertEqual(rc, 1 if want == "not-started" else 4, out + err)
+                    if rc == 4:
+                        detail = "left no readable status" if said is None or said[0] != 2 else f"reported {said[1]}"
+                        self.assertEqual(out.splitlines()[-1], f"WAVE LAUNCH UNKNOWN t42: launch exit 2 {detail};"
+                                         " read status far w1-42 and execution list before retrying")
+                    else:
+                        self.assertNotIn("WAVE LAUNCH UNKNOWN", out)
                     st = wavelaunch.read_wave_launch_status(status, rc, "wv", "t42", "far", launch_id)
                     assert st is not None
                     self.assertEqual(st["outcome"], want)

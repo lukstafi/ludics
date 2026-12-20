@@ -411,10 +411,14 @@ def launched_locked(
             child = read_launch_status(launch_status_path, started.rc, record.host, record.worker)
             outcome = str(child["outcome"]) if child is not None else "uncertain"
             if started.rc == 2:
-                if outcome == "started":
-                    outcome = "uncertain"
                 # The driver can retry exit 1, so require proof that no worker or reservation remains.
-                return finish(1 if outcome in ("pre-start", "not-started") else 4, outcome, record.host)
+                if outcome in ("pre-start", "not-started"):
+                    return finish(1, outcome, record.host)
+                # The driver quotes the last line, which the child may have called a refusal.
+                detail = f"reported {outcome}" if child is not None else "left no readable status"
+                cli.say(f"WAVE LAUNCH UNKNOWN {task}: launch exit 2 {detail}; read status"
+                        f" {record.host} {record.worker} and execution list before retrying")
+                return finish(4, "uncertain" if outcome == "started" else outcome, record.host)
             return finish(started.rc, outcome, record.host)
         worktree = started_worktree(result_path, record)
         if worktree is None:
