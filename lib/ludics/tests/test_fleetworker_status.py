@@ -499,6 +499,39 @@ class LeaseFactsShell(unittest.TestCase):
                          (0, "RELEASED coordinator lease on test: [o/a o/b]\n"))
         self.assertEqual(self.anchor(lease.RELEASE, "SEKRIT", "5"), (0, "RELEASE: you hold no lease\n"))
 
+    def test_named_release_preserves_identity_order_and_marker_until_last(self) -> None:
+        header = "host=h one\ntoken=T\nsince=s1\n"
+        self.lease("a", header + "repo=o/a\nrepo=o/ab\nrepo=o/c\n")
+        marker = os.path.join(self.root, "COORDINATOR")
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write("token=\n")
+
+        def release_one(repo: str) -> int:
+            return self.anchor(lease.RELEASE, "T", "5", repo, bashes=("/bin/bash",))[0]
+
+        self.assertEqual(release_one("o/missing"), 1)
+        self.assertEqual(release_one("o/a"), 0)
+        with open(os.path.join(self.leases, "a", "lease"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), header + "repo=o/ab\nrepo=o/c\n")
+        self.assertEqual(release_one("o/c"), 0)
+        self.assertTrue(os.path.isfile(marker))
+        self.assertEqual(release_one("o/ab"), 0)
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(os.listdir(self.leases), [])
+
+    def test_named_release_keeps_the_lease_if_rename_fails(self) -> None:
+        before = "host=h\ntoken=T\nsince=s1\nrepo=o/a\nrepo=o/b\n"
+        self.lease("a", before)
+        bindir = os.path.join(self.root, "bin")
+        os.mkdir(bindir)
+        os.symlink("/usr/bin/false", os.path.join(bindir, "mv"))
+        done = self.anchor(lease.RELEASE, "T", "5", "o/a", bashes=("/bin/bash",), bindir=bindir)
+        self.assertEqual(done[0], 1)
+        self.assertIn("RELEASE FAILED: could not write the lease", done[1])
+        with open(os.path.join(self.leases, "a", "lease"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(os.listdir(self.leases), ["a"])
+
     def test_an_unread_lease_is_no_caller_and_no_holder(self) -> None:
         """A lease the scan cannot read is nobody's known lease: whoever's token it holds, the halt
         readers and release refuse it as unknown, and the gate does not name it as a repository's
@@ -657,6 +690,23 @@ class LeaseFactsShell(unittest.TestCase):
 
 
 class CommandLine(unittest.TestCase):
+    def test_lease_help_and_errors_are_local(self) -> None:
+        cfg = load_config(SCRIPT, {"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent"}, host="testbox")
+        with mock.patch.object(lease, "check_identity") as identity, mock.patch.object(lease, "_anchor") as anchor:
+            for verb in ("release", "coordinator"):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(entry.run_verb(cfg, verb, ["--help"]), 0)
+                self.assertIn(f"usage: fleet-worker.sh {verb}", out.getvalue())
+                for args in (["--bogus"], ["o/a"], ["--help", "o/a"], ["--repos"], ["--repos", ""],
+                             ["--repos", "a"], ["--repos", "o/a,o/b"], ["--repos", "o/a", "--repos", "o/b"]):
+                    with self.subTest(verb=verb, args=args):
+                        with self.assertRaises(cli.Exit) as caught:
+                            entry.run_verb(cfg, verb, args)
+                        self.assertEqual(caught.exception.rc, 2)
+            identity.assert_not_called()
+            anchor.assert_not_called()
+
     def refused(self, *args: str) -> str:
         with self.assertRaises(cli.Exit) as caught:
             status.since_of(list(args))

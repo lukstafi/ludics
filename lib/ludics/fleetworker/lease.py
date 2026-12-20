@@ -16,8 +16,14 @@ a coordinator runs on:
 ``<id>`` is fixed at the first claim and survives adoption, so a wave's halt and its boards stay
 with its lease. The repositories keep the order they were named in: the first is the wave's CORE
 project, whose name the wave's id and paths are built from (``wave-<date>-<core>``), and it stays
-first through growth and adoption. Repositories are compared lower-cased, as GitHub compares them. An anchor that does
+first through growth and adoption while held. Releasing it leaves the remaining repositories in
+order without changing the wave's id. Repositories are compared lower-cased, as GitHub compares them. An anchor that does
 not answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about a lease.
+
+Named release only changes the caller's existing lease under the anchor lock. A regular lease
+file or a link to one is replaced or unlinked at the lease entry itself. An absent entry owns
+nothing. Dangling links, FIFOs, devices, directories and all other non-regular entries are
+unread (lease_entry). No caller-supplied path, including a descriptor path, is a destination.
 
 THE LEASE GRAMMAR (ludics#1549), a closed list -- what claim writes and nothing else. A lease is
 lines, each of exactly one of these forms:
@@ -62,7 +68,7 @@ from ludics.fleetworker.transport import err, prelude, run_on
 
 # Far-side reads every script below starts with. THE ONE LEASE READER (ludics#1549): a lease file is
 # opened and parsed by ``lease_parse`` alone, called by ``lease_scan`` (every lease, through
-# ``lease_entry``) and by CLAIM's ``publish`` (the lease it stages, before it replaces one); every other reader -- the caller's
+# ``lease_entry``) and by ``publish`` (the lease it stages, before it replaces one); every other reader -- the caller's
 # lease, a repository's holder, a lease's set, the listings -- takes its facts from ``lease_scan``'s
 # THE LEASE FACTS. The one other file of that shape, THE CUTOVER's $ANCHOR_STATE/COORDINATOR, is
 # no lease under leases/ and is read by the cutover alone, transitional as it is.
@@ -337,30 +343,33 @@ def lease_mutation(lost: int = 1) -> str:
 
 LEASE_MUTATION = lease_mutation()
 
+# Claim and partial release stage under the same lock and rename into place, so a failed write
+# never truncates a lease and a reader sees a whole one.
+_PUBLISH = r"""publish() {
+  local dir="$1" since="$2"; shift 2
+  { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$since" && printf 'repo=%s\n' "$@"; } 2>/dev/null > "$tmp" \
+    || { printf '%s\n' "$verb FAILED: could not write the lease at $dir/lease on $BOX (staging it failed); nothing changed"; exit 1; }
+  # The staged record is read back as every reader will read it BEFORE it replaces anything.
+  lease_parse "$tmp" && [ "$lease_token" = "$token" ] \
+    || { printf '%s\n' "$verb FAILED: the lease staged for $dir/lease on $BOX does not read back as this coordinator's lease; nothing changed"; exit 1; }
+  mkdir -p "$dir" 2>/dev/null && mv -f "$tmp" "$dir/lease" 2>/dev/null && return 0
+  printf '%s\n' "$verb FAILED: could not write the lease at $dir/lease on $BOX; nothing changed"; exit 1
+}
+# The set ``publish`` read back from the lease it staged (``lease_parse``' ``lease_repos``).
+written_set() { fact_repos=$lease_repos; fact_set; }
+"""
+
 # Args: host token take lockwait id, then the repositories. Every claim runs under the one lock, so
-# two claims cannot both find a repository free (the lock an older checkout's claim takes too). A record is staged in a temp file and renamed into
-# place, so a failed write never truncates a lease and a reader sees a whole one.
+# two claims cannot both find a repository free (the lock an older checkout's claim takes too).
 #   plain   refuses a repository another lease holds; else founds the caller's lease on the set, in
 #           the order named (the first is the core), or appends to the lease it already holds the
 #           repositories that are new to it
 #   --take  adopts the ONE lease that holds every named repository, with its whole set and nothing
 #           else; refused for a caller that already holds another lease
-CLAIM = LEASES + r"""host="$1" token="$2" take="$3" lockwait="$4" id="$5"; shift 5
+CLAIM = LEASES + _PUBLISH + r"""verb=CLAIM host="$1" token="$2" take="$3" lockwait="$4" id="$5"; shift 5
 mkdir -p "$leases" 2>/dev/null; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "CLAIM FAILED: lease lock on $BOX") || { echo "$msg"; exit 1; }
 tmp="$leases/.claim.$$"; trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
-publish() {
-  local dir="$1" since="$2"; shift 2
-  { printf 'host=%s\ntoken=%s\nsince=%s\n' "$host" "$token" "$since" && printf 'repo=%s\n' "$@"; } 2>/dev/null > "$tmp" \
-    || { echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX (staging it failed); nothing changed"; exit 1; }
-  # The staged record is read back as every reader will read it BEFORE it replaces anything.
-  lease_parse "$tmp" && [ "$lease_token" = "$token" ] \
-    || { echo "CLAIM FAILED: the lease staged for $dir/lease on $BOX does not read back as this coordinator's lease; nothing changed"; exit 1; }
-  mkdir -p "$dir" 2>/dev/null && mv -f "$tmp" "$dir/lease" 2>/dev/null && return 0
-  echo "CLAIM FAILED: could not write the lease at $dir/lease on $BOX; nothing changed"; exit 1
-}
-# The set ``publish`` read back from the lease it staged (``lease_parse``' ``lease_repos``).
-written_set() { fact_repos=$lease_repos; fact_set; }
 # THE CUTOVER (transitional: remove with its tests once no checkout from before ludics#1429 can
 # reach the anchor). Such a checkout keeps one fleet-wide lease in $ANCHOR_STATE/COORDINATOR and
 # reads nothing else, so the two formats are fenced from each other through that one file, under
@@ -425,15 +434,30 @@ claimed "CLAIMED coordinator lease on $BOX for $host: added$added -- now [$(writ
 
 # Under the claims' lock, so a release racing an adoption cannot remove the successor's lease. A
 # wave's standing halt refuses the release: removed with the lease, it would let the next wave on
-# those repositories launch into the red. Args: token lockwait.
-RELEASE = LEASES + r"""token="$1" lockwait="$2"; lock="$ANCHOR_STATE/COORDINATOR.lock"
+# those repositories launch into the red. Args: token lockwait [repository].
+RELEASE = LEASES + _PUBLISH + r"""verb=RELEASE token="$1" lockwait="$2" repo="${3:-}"; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "RELEASE FAILED: lease lock on $BOX") || { echo "$msg -- the lease is still held"; exit 1; }
 trap 'release_lock "$lock"' EXIT
 caller_lease "$token" || { echo "RELEASE FAILED: cannot read every lease under $leases on $BOX, so whether you hold one is unknown"; exit 1; }
 mine=$lease_mine
+if [ -n "$repo" ] && ! lease_holds "$mine" "$repo"; then
+  printf '%s\n' "RELEASE REFUSED: $repo is not in your lease"; exit 1
+fi
 [ -n "$mine" ] || { echo "RELEASE: you hold no lease"; exit 0; }
 if [ -e "$mine/HALT" ] || [ -L "$mine/HALT" ]; then
   echo "RELEASE REFUSED: this wave's halt stands -- \`fleet-worker.sh resume-launches\` once the red is fixed, then release"; exit 1
+fi
+if [ -n "$repo" ]; then
+  # lease_holds selected the caller's facts. Only the last repository takes the full cleanup path.
+  set --
+  for r in $fact_repos; do [ "$r" = "$repo" ] || set -- "$@" "$r"; done
+  if [ "$#" -gt 0 ]; then
+    tmp=$(mktemp "$leases/.claim.XXXXXXXX") || { printf '%s\n' "RELEASE FAILED: cannot stage the lease on $BOX"; exit 1; }
+    trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
+    host=$fact_host
+    publish "$mine" "$fact_since" "$@"
+    printf '%s\n' "RELEASED $repo on $BOX -- still held [$(written_set)]"; exit 0
+  fi
 fi
 repos=$(lease_set "$mine")
 rm -f "$mine/lease" 2>/dev/null
@@ -883,14 +907,29 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
     )
 
 
+RELEASE_USAGE = "usage: fleet-worker.sh release [--repos <owner/repo>]"
+COORDINATOR_USAGE = "usage: fleet-worker.sh coordinator"
+
+
 def cmd_release(cfg: Config, args: list[str]) -> int:
-    del args  # the shell's release took no options and ignored any it was given
+    if args == ["--help"]:
+        cli.say(RELEASE_USAGE)
+        return 0
+    if args and (len(args) != 2 or args[0] != "--repos" or not REPOSITORY.fullmatch(args[1])):
+        die(RELEASE_USAGE)
     check_identity(cfg)
-    return _anchor(cfg, RELEASE, [my_token(cfg), cfg.lock_wait], f"RELEASE UNREACHABLE {cfg.anchor}")
+    words = [my_token(cfg), cfg.lock_wait]
+    if args:
+        words.append(args[1].lower())
+    return _anchor(cfg, RELEASE, words, f"RELEASE UNREACHABLE {cfg.anchor}")
 
 
 def cmd_coordinator(cfg: Config, args: list[str]) -> int:
-    del args
+    if args == ["--help"]:
+        cli.say(COORDINATOR_USAGE)
+        return 0
+    if args:
+        die(COORDINATOR_USAGE)
     check_identity(cfg)
     return _anchor(cfg, COORDINATOR, [my_token(cfg)], f"COORDINATOR UNREACHABLE {cfg.anchor}")
 
