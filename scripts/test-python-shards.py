@@ -936,6 +936,31 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
         self.assertIn(f"shard 0/2 failed (exit 1), run {token}\n".encode(), log)
         self.assertIn(b"ran b\xff\n", log)
 
+    def test_log_stops_at_child_exit(self):
+        # A descendant keeps writing after the shard's watchdog fired.
+        payload = b"x" * 70000
+        record = shards.record
+
+        def run(cmd, *, stdout, **kwargs):
+            stdout.write(payload)
+            if os.name == "posix":
+                self.assertEqual(os.fstat(stdout.fileno()).st_nlink, 0)
+            writer = os.dup(stdout.fileno())
+            self.addCleanup(os.close, writer)
+            writers.append(writer)
+            return subprocess.CompletedProcess(cmd, 1)
+
+        def announce(line, *args):
+            if line.startswith("Python shard "):
+                os.write(writers[0], b"too late")
+            record(line, *args)
+
+        writers = []
+        with mock.patch.object(shards, "record", announce), contextlib.redirect_stdout(io.StringIO()), \
+                io.TextIOWrapper(io.BytesIO(), encoding="utf-8") as errors, contextlib.redirect_stderr(errors):
+            self.assertEqual(shards.run_all_shards(["a"], [], runner=run), 1)
+            self.assertTrue(errors.buffer.getvalue().startswith(payload + b"\nrun-python-tests.py: shard 0/1 failed"))
+
     def test_run_all_shards_and_cli_all(self):
         calls: list[list[str]] = []
 

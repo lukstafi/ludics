@@ -14,10 +14,10 @@ cuts + 1 refuse before loading or spawning tests. New modules automatically
 belong to one range.
 
 --all validates every shard slice up front and runs shards in parallel within
-one batch (--print-jobs reports the limit). Both streams go to a new regular
-file per shard in a private temporary directory. No caller-supplied targets
-or existing paths are accepted. The parent replays these files on stderr
-in shard order after each child exits. Each shard runs in
+one batch (--print-jobs reports the limit). Both streams go to a fresh
+TemporaryFile per shard (anonymous on POSIX), with no caller-supplied path.
+The parent replays each log through the size observed at child exit on
+stderr in shard order. Each shard runs in
 its own child Python process (-B -X utf8 -P) via --modules with that validated
 module list, so each shard receives a fresh LUDICS_TEST_WATCHDOG timer and a
 mid-run edit to cuts or lib/ cannot drop a module. All shards run to completion
@@ -81,6 +81,7 @@ dies (the tests' watchdog) prints no end line.
 import argparse
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 import math
 import os
@@ -88,12 +89,11 @@ from pathlib import Path
 import re
 import secrets
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, BinaryIO
 import unittest
 
 DEFAULT_CUTS_FILE = Path(__file__).resolve().parent / "python-test-cuts.txt"
@@ -477,6 +477,23 @@ def resolve_modules(names: list[str], all_modules: list[str]) -> list[str]:
 JOBS = 2
 
 
+def _replay(log: BinaryIO, size: int, shard: str) -> None:
+    # A descendant can still hold the descriptor after the watchdog kills
+    # the child. Don't wait for EOF or, on POSIX, change a surviving writer's offset.
+    offset = 0
+    while offset < size:
+        count = min(size - offset, 65536)
+        if hasattr(os, "pread"):
+            data = os.pread(log.fileno(), count, offset)
+        else:  # Windows
+            log.seek(offset)
+            data = log.read(count)
+        if not data:
+            raise OSError(f"short read of Python shard {shard} log")
+        sys.stderr.buffer.write(data)
+        offset += len(data)
+
+
 def run_all_shards(
     all_modules: list[str],
     cuts: list[str],
@@ -495,28 +512,27 @@ def run_all_shards(
     started = time.monotonic()
     failures: list[tuple[str, int]] = []
 
-    def run(index: int) -> tuple[str, Path, int]:
+    def run(index: int) -> tuple[str, int, int]:
         token = secrets.token_hex(8)
-        log = Path(directory) / str(index)
-        with log.open("xb") as output:
-            try:
-                completed = runner([*base_cmd, "--token", token, "--modules", *slices[index]],
-                                   stdout=output, stderr=subprocess.STDOUT, check=False)
-            except OSError as error:
-                # Leave the run unclosed, as for a watchdog exit. Other shards still run.
-                output.write(f"run-python-tests.py: cannot start child: {error.strerror}\n".encode())
-                return token, log, 1
-        return token, log, completed.returncode
+        log = logs[index]
+        try:
+            rc = runner([*base_cmd, "--token", token, "--modules", *slices[index]],
+                        stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+        except OSError as error:
+            # Leave the run unclosed, as for a watchdog exit. Other shards still run.
+            log.write(f"run-python-tests.py: cannot start child: {error.strerror}\n".encode())
+            rc = 1
+        return token, rc, os.fstat(log.fileno()).st_size
 
-    # A pipe can stay open in a test's descendant even after the watchdog
-    # kills the child. Replay files instead, without decoding arbitrary bytes.
     # map yields in cut order, so the first failure is independent of timing.
-    with tempfile.TemporaryDirectory(prefix="python-shards-") as directory, ThreadPoolExecutor(JOBS) as pool:
-        for index, (token, log, rc) in enumerate(pool.map(run, range(total))):
+    with ExitStack() as stack:
+        logs = [stack.enter_context(tempfile.TemporaryFile(buffering=0)) for _ in slices]
+        pool = stack.enter_context(ThreadPoolExecutor(JOBS))
+        for index, (token, rc, size) in enumerate(pool.map(run, range(total))):
             shard = f"{index}/{total}"
             record(f"Python shard {shard}: {len(slices[index])} modules, run {token}")
-            with log.open("rb") as output:
-                shutil.copyfileobj(output, sys.stderr.buffer)
+            _replay(logs[index], size, shard)
+            logs[index].close()
             if rc != 0:
                 mapped = 128 - rc if rc < 0 else rc
                 failures.append((shard, mapped))
