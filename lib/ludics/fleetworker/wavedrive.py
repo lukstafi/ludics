@@ -279,8 +279,9 @@ of exactly one row of this checkout's endpoint map (``wake-lab.sh endpoint-map``
 ``all``, and FLEET_BOXES must name one entry per physical box by that map (assign.py's ``roster_split``:
 two names would wake one box twice): anything else is attention, nothing sent, so no roster name can
 widen a wake to the lab.
-Then ``coordinator`` must say this session holds a lease (exit 1 or 3: the driver stops, its lease
-lost; another exit: a retry), and a non-final ledger line ``waking`` naming the box is written FIRST
+Then assign.py's ``lease_held`` must confirm this session's lease. Only ``LEASE_LOST_STATUS`` stops
+the driver. Any other nonzero exit, including an unread lease, leaves the wake for a retry.
+With the lease confirmed, a non-final ledger line ``waking`` naming the box is written FIRST
 (the intent: a driver killed before its spawn counts the box woken all the same, so no restart wakes
 it twice). ``wake-lab.sh --wait --wsl <box>`` then runs on FLEET_LAB_HOST from its served checkout
 (the prelude's SKILLS_REPO, FLEET_SKILLS_REPO there), through the transport (a local bash, or ssh),
@@ -735,7 +736,7 @@ from typing import Any, cast
 from ludics import bgrun, cli
 from ludics.fleetworker import execution
 from ludics.fleetworker.assign import (ACTION_REQUIRED_LINE, CLOSE as REQUEST_CLOSE, OPEN as REQUEST_OPEN, WAKE_NEEDS_A_PERSON,
-                                       roster_split, wake_argv, wake_plan)
+                                       lease_held, roster_split, wake_argv, wake_plan)
 from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
 from ludics.fleetworker.identity import die
@@ -1835,11 +1836,11 @@ class Driver:
         if refused:
             return self.attention(worker, turn, "request", f"{box} does not answer ssh, and is not woken: {refused}; wake it"
                                   " by hand, then assign the turn's request", message)
-        held = self.call("coordinator")
-        if held.rc in (1, 3):
-            raise LeaseLost(f"coordinator exit {held.rc}: this session holds no lease, so {box} is not woken")
-        if held.rc != 0:
-            return self.note(worker, turn, "request", "retry", f"the lease could not be read (coordinator exit {held.rc});"
+        held = lease_held(self.cfg)
+        if held == LEASE_LOST_STATUS:
+            raise LeaseLost(f"lease check exit {held}: this session holds no lease, so {box} is not woken")
+        if held != 0:
+            return self.note(worker, turn, "request", "retry", f"the lease could not be read (lease check exit {held});"
                              f" {box} is not woken yet", tries=tries, next=now() + RETRY)
         self.note(worker, turn, "request", WAKING, f"{box} does not answer: waking it once", box=box, tries=tries, file=message,
                   alternate=spare)

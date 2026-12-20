@@ -606,7 +606,7 @@ class Drive(DriveCase):
             out = self.once()[1]
             self.assertIn("all does not answer ssh, and is not woken: 'all' is no plain box name", out)
             self.assertEqual(self.spawned_wakes(self.calls), [])
-            self.assertNotIn(["coordinator"], self.calls)
+            self.lease_gate.assert_not_called()
 
     def test_two_asleep_boxes_are_woken_in_turn_and_the_turn_assigned_once(self) -> None:
         """Assign holds the whole call while any box sleeps (THE HELD CALL), so the worker is resumed once."""
@@ -821,17 +821,33 @@ class Drive(DriveCase):
                 self.assign_status = {"asleep": ["rog-nv-linux", "rog-nv-wsl"], **({"alternates": True} if alternates else {})}
                 self.assertIn(said, self.once()[1])
                 self.assertEqual(self.spawned_wakes(self.calls), [])
+                self.lease_gate.assert_not_called()
+
+    def test_an_unread_lease_retries_before_the_first_wake(self) -> None:
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux"]}
+        with self.world():
+            self.lease_gate.return_value = 1
+            rc, out = self.once()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("request retry: the lease could not be read (lease check exit 1)", out)
+            self.assertEqual(self.spawned_wakes(self.calls), [])
+            self.assertEqual(self.ledger(), [(0, "request", "retry")])
+            self.lease_gate.return_value = 0
+            self.clock += wavedrive.RETRY
+            self.assertIn("request waking: rog-nv-linux", self.once()[1])
+            self.assertEqual(len(self.spawned_wakes(self.calls)), 1)
 
     def test_a_wake_is_never_sent_by_a_driver_whose_lease_is_gone(self) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
         self.rc["execution assign"], self.assign_status = 1, {"asleep": ["rog-nv-linux"]}
         with self.world():
-            self.rc["coordinator"] = 4
-            self.assertIn("request retry: the lease could not be read (coordinator exit 4); rog-nv-linux is not woken yet",
+            self.lease_gate.return_value = 4
+            self.assertIn("request retry: the lease could not be read (lease check exit 4); rog-nv-linux is not woken yet",
                           self.once()[1])
             self.assertEqual(self.spawned_wakes(self.calls), [])
             self.clock += wavedrive.RETRY
-            self.rc["coordinator"] = 1
+            self.lease_gate.return_value = assign.LEASE_LOST_STATUS
             rc, out = self.once()
             self.assertEqual(rc, 1, out)
             self.assertIn("DRIVE STOPPED", out)
