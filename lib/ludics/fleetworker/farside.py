@@ -500,18 +500,32 @@ state_of() {
 # server started before gpu.sh dropped ROCM_PATH=/usr (2026-09-22) would have gone on handing
 # workers the value that broke hipcc's bitcode discovery. Over ssh the non-login shell has
 # just read the box's startup files. Local bash -s inherits the caller instead (#1670), so use
-# the account's non-interactive shell from HOME with a fixed system PATH and no caller exports.
+# the account's non-interactive shell from HOME with no caller exports. Seed PATH as sshd
+# does on the Macs, or from Ubuntu's PAM environment, since fleet startup prepends to it.
+# Read only literal PATH= lines in /etc/environment (bare or double quoted, last wins).
+# Never source it. Custom sshd/PAM settings or startup conditional on SSH can still differ
+# across transports, in which case the exact comparison below still refuses.
 # Bash needs its ssh startup file explicitly, zsh reads .zshenv itself. Only the four exports
 # cross back, one record per name in order (+value or -), like tmux's single-line values.
 # The final marker distinguishes completion from an early exit 0 in a startup file.
 TMUX_ENV_VARS="PATH ROCM_PATH HIP_PATH OPAM_SWITCH_PREFIX"
 tmux_local_env() {
-  local shell user
+  local shell user line base=/usr/bin:/bin:/usr/sbin:/sbin
+  if [ "$1" = Linux ] && [ -f "$2" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        PATH=\"*\") base=${line#PATH=\"}; base=${base%\"} ;;
+        PATH=*) base=${line#PATH=} ;;
+        *) continue ;;
+      esac
+      case "$base" in ''|*[\"\'\$\`\\\#]*) return 1 ;; esac
+    done < "$2" || return 1
+  fi
   shell=$(/usr/bin/perl -e 'print((getpwuid($<))[8])') || return 1
   user=$(/usr/bin/id -un) || return 1
   case "$shell" in */bash|*/zsh) ;; *) return 1 ;; esac
   CDPATH= cd -- "$HOME" || return 1
-  /usr/bin/env -i HOME="$HOME" USER="$user" LOGNAME="$user" SHELL="$shell" PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+  /usr/bin/env -i HOME="$HOME" USER="$user" LOGNAME="$user" SHELL="$shell" PATH="$base" \
     "$shell" -c '
       if [ -n "${BASH_VERSION:-}" ] && [ -e "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
       exec /usr/bin/perl -e "$1" "${@:2}" >&3
@@ -555,7 +569,7 @@ tmux_env_check() {
   local v fresh record
   if [ "$BOX_IS_LOCAL" = 1 ]; then
     tmux_env_msg="cannot read the local tmux environment from a fresh bash or zsh on $BOX"
-    fresh=$(bounded 10 tmux_local_env) || return 1
+    fresh=$(bounded 10 tmux_local_env "$(/usr/bin/uname -s)" /etc/environment) || return 1
     tmux_exports=()
     {
       for v in $TMUX_ENV_VARS; do
@@ -568,7 +582,7 @@ tmux_env_check() {
       done
       IFS= read -r record && [ "$record" = ready ] || return 1
     } <<< "$fresh"
-    tmux_exe=$(type -P tmux) || return 1
+    tmux_exe=$(type -P tmux) || { tmux_env_msg="no tmux on PATH"; return 1; }
   fi
   tmux_env_msg=$(tmux_run tmux_env_compare)
 }

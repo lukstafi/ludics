@@ -1544,27 +1544,35 @@ class Load(unittest.TestCase):
 
 @unittest.skipIf(shutil.which("bash") is None, "no bash")
 class TmuxEnvironment(unittest.TestCase):
-    """A no-server check followed by the client that would start one."""
+    """Check the exports on the client that would start a server and on its next caller."""
 
-    def client(self, startup: str, *, local: bool = True) -> subprocess.CompletedProcess[str]:
+    def client(self, startup: str, actions: str = "check 1") -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             for rc in (".bashrc", ".zshenv"):
                 (home / rc).write_text(startup)
             tmux = home / "tmux"
             tmux.write_text(
-                '#!/bin/sh\n[ "$1" = new-session ] || exit 1\n'
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                '  show-environment) exec /bin/cat "$HOME/server" ;;\n'
+                '  new-session) printf "PATH=%s\\n" "$PATH" > "$HOME/server" ;;\n'
+                '  *) exit 0 ;;\n'
+                'esac\n'
                 'printf "%s\\n" "$PATH" "${ROCM_PATH-unset}" "${HIP_PATH-unset}" "${OPAM_SWITCH_PREFIX-unset}"\n'
             )
             tmux.chmod(0o755)
             script = farside.HELPERS + """
-tmux_env_check || { printf '%s\\n' "$tmux_env_msg"; exit 1; }
-tm new-session
-"""
+check() (
+  BOX_IS_LOCAL=$1
+  tmux_env_check || { printf '%s\\n' "$tmux_env_msg"; exit 1; }
+  tm new-session
+)
+""" + actions
             return subprocess.run(
                 ["bash", "-c", script], text=True, capture_output=True,
                 env={**os.environ, "HOME": tmp, "STATE": tmp, "TMUX_SOCKET": "", "BOX": "testbox",
-                     "BOX_IS_LOCAL": str(int(local)), "PATH": f"{tmp}:/usr/bin:/bin",
+                     "PATH": f"{tmp}:/usr/bin:/bin",
                      "ROCM_PATH": "caller", "HIP_PATH": "caller", "OPAM_SWITCH_PREFIX": "caller"},
             )
 
@@ -1579,9 +1587,39 @@ tm new-session
         self.assertIn("cannot read the local tmux environment", result.stdout)
 
     def test_ssh_already_supplied_the_reference(self) -> None:
-        result = self.client("exit 1\n", local=False)
+        result = self.client("exit 1\n", "check 0")
         self.assertEqual(result.returncode, 0, result)
         self.assertTrue(result.stdout.endswith(":/usr/bin:/bin\ncaller\ncaller\ncaller\n"), result)
+
+    def test_a_missing_tmux_after_startup_names_the_binary(self) -> None:
+        result = self.client("true\n", "type() { return 1; }\ncheck 1")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertEqual(result.stdout, "no tmux on PATH\n")
+
+    def test_a_nonliteral_pam_path_refuses(self) -> None:
+        result = self.client("true\n", """
+printf '%s\\n' 'PATH="$HOME/bin:$PATH"' > "$HOME/environment"
+bounded() { "$2" Linux "$HOME/environment"; }
+check 1
+""")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("cannot read the local tmux environment", result.stdout)
+
+    def test_local_and_ssh_can_each_use_the_others_server(self) -> None:
+        mac = "/usr/bin:/bin:/usr/sbin:/sbin"
+        ubuntu = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+        for system, record, seed in (("Darwin", "PATH=/ignored", mac), ("Linux", "OTHER=yes", mac),
+                                     ("Linux", f'PATH="{ubuntu}"', ubuntu), ("Linux", f"PATH={ubuntu}", ubuntu)):
+            with self.subTest(system=system, record=record):
+                actions = f"""
+printf '%s' {shlex.quote(record)} > "$HOME/environment"
+bounded() {{ "$2" {system} "$HOME/environment"; }}
+unset ROCM_PATH HIP_PATH OPAM_SWITCH_PREFIX
+check 1 && PATH="$HOME:{seed}" check 0 && check 1
+"""
+                result = self.client('export PATH="$HOME:$PATH"\n', actions)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.count(f":{seed}\n"), 3, result.stdout)
 
 
 @unittest.skipIf(shutil.which("bash") is None, "no bash")
