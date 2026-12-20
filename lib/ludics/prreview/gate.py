@@ -16,6 +16,11 @@ budget (``_unread``, which states what rides out and what does not). A wait also
 wait resolves (``Gate.check``): a PR that conflicts with its base (``conflicting``, ludics#1110), and
 under ``checks`` a stopped run nothing reruns (ludics#1097).
 
+On a whole-head red, report the cancelled runs an override would cover (#1832).
+Use the final round's judged runs and omit cancellations explained by advisory jobs
+alone. An unread job list leaves the cancellation visible. These reads affect only
+the report, never the verdict, waiver record or recovery targets.
+
 SUPERSEDED RUNS (ludics#1831). A rerun keeps the original merge commit. Reopening a PR can
 build the same head on a repaired base, so judge the newest pull_request run even while it
 is pending. This reverses #1107's hold on a predecessor that started. Drop its suite and run
@@ -61,6 +66,7 @@ from ludics.prreview.workflows import RecognitionLimits, Reads, head_within_path
 
 DEFAULT_ADVISORY = knobs.DEFAULT_ADVISORY
 ADVISORY_FILE = ".github/ship-pr-advisory-checks"
+WAIVED_CANCEL = "cancelled — WAIVED: cancelled when --override was given"
 # ``Gate.conflicting``'s projection: the one PR read that ends in this filter.
 MERGEABLE_STATE_JQ = '.mergeable_state // "-"'
 
@@ -576,7 +582,7 @@ class Gate:
                     waived += 1
                     cancelled += 1
                     lines.append(
-                        f"  stopped  {name} (cancelled — WAIVED: cancelled when --override was given)  {url}\n"
+                        f"  stopped  {name} ({WAIVED_CANCEL})  {url}\n"
                     )
                 case "waived":
                     waived += 1
@@ -1040,7 +1046,7 @@ class Gate:
                 " running, or completed with none recorded) — their check runs may not exist yet",
                 holds=holds,
             )
-        # Cancelled runs are asked about their jobs only now, with nothing red or in flight left to
+        # Cancelled runs decide the verdict only with nothing red or in flight left to
         # decide the round first (ludics#958). A held one is the stopped 4 it always was, with a
         # held line; an unread job list holds as well, the old reading, and says so. A held one
         # --override recorded at the first read (#1036) is waived instead: a "cancelled" entry.
@@ -1249,14 +1255,14 @@ class Gate:
         what t1039's attempt counted twice -- (b) its job list says advisory jobs alone explain it
         (``run_red_is_advisory_only``), or (c) the override waives it, as ``run_signal`` waives a
         run. A job list that did not answer is a note line, never a 3: the verdict is red already.
-        Runs in flight, stopped runs and green runs are not read here: a red verdict stands
-        without them, and ``run_signal`` judges them when nothing is red. Under ``--check`` the
+        The final red report adds cancellations separately, even for an explained suite:
+        a red check never accounts for a run's cancellation. Under ``--check`` the
         run list is not read at all, as on every other verdict."""
         if self._round_runs is None:
             if self._round_runs_failure is not None:
                 self.check_lines += (
                     f"  unread   the workflow runs for this head could not be read ({self._round_runs_failure}),"
-                    " so a red run with no build check behind it would not be listed\n"
+                    " so cancelled runs and red runs with no build check behind them would not be listed\n"
                 )
             return 0
         explained_suites = {
@@ -1274,7 +1280,6 @@ class Gate:
                 case "run":
                     pass
                 case "cancelled-run":
-                    # Stopped runs are ``run_signal``'s to judge (the docstring's boundary).
                     continue
             judged = self._judge_red_run(rid, run.suite)
             label = f"workflow run {rid} ({shlex.quote(run.name)}, {run.concl})"
@@ -1300,6 +1305,25 @@ class Gate:
                         " leaves nothing in the check list\n"
                     )
         return red
+
+    def _report_cancelled_runs(self) -> None:
+        """Both red paths stop before judging cancellations. Read jobs only for the
+        final report, so settling or recovering a red does not poll them every round."""
+        for run in self._judged_runs():
+            key = run_waiver(run.rid, run.concl)
+            if run.inflight or key is None:
+                continue
+            match key.kind:
+                case "run":
+                    continue
+                case "cancelled-run":
+                    hold = self.run_stopped_hold(run.rid)
+                    if hold is not None:
+                        label = WAIVED_CANCEL if self.waives(key) else run.concl
+                        note = f" — {hold[0]}" if hold[1] else ""
+                        self.check_lines += (
+                            f"  stopped  workflow run {run.rid} ({shlex.quote(run.name)}, {label}){note}\n"
+                        )
 
     def has_red_pr_run(self) -> bool:
         """Reopening can only replace a pull_request failure. A green PR run beside a
@@ -1638,8 +1662,7 @@ class Gate:
                         case "cancelled-run":
                             self.waived_cancelled += 1
                             self.check_lines += (
-                                f"  stopped  workflow run {waived.name} (cancelled — WAIVED: cancelled when"
-                                " --override was given)\n"
+                                f"  stopped  workflow run {waived.name} ({WAIVED_CANCEL})\n"
                             )
                         case "run":
                             self._waive_record(RunKey("run", waived.rid))
@@ -1892,6 +1915,8 @@ class Gate:
                 pass
             case _:
                 assert_never(self.verdict)
+        if not self.select and self.verdict in ("red", "runred"):
+            self._report_cancelled_runs()
         if self.images_on and self.verdict == "red":
             self.check_lines += image_lines(self.session, repo, pr, self.red_jobs, self._round_runs or [], shlex.quote)
         if self.check_lines:
