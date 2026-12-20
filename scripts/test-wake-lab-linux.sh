@@ -514,10 +514,10 @@ out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/wake-lab.sh" endpoint-map --roles ro
 check '...and takes nothing beside it' '[ "$rc" = 2 ] && [ -n "$out" ]'
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/nova-bad-11/wake-lab.sh" endpoint-map 2>/dev/null); rc=$?
 err=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/nova-bad-11/wake-lab.sh" endpoint-map 2>&1 >/dev/null)
-check '...and answers nothing for a map with one alias on two boxes' '[ "$rc" = 1 ] && [ -z "$out" ] && [[ "$err" == *"$map_bad"*"tuf-amd-linux is on both tuf and nova"* ]]'
+check '...and answers nothing for a map with one alias on two boxes' '[ "$rc" = 3 ] && [ -z "$out" ] && [[ "$err" == *"$map_bad"*"tuf-amd-linux is on both tuf and nova"* ]]'
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/nova-bad-1/wake-lab.sh" endpoint-map 2>/dev/null); rc=$?
 err=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/nova-bad-1/wake-lab.sh" endpoint-map 2>&1 >/dev/null)
-check '...or for an incomplete row' '[ "$rc" = 1 ] && [ -z "$out" ] && [[ "$err" == *"$row_bad"*"no WSL guest alias"* ]]'
+check '...or for an incomplete row' '[ "$rc" = 3 ] && [ -z "$out" ] && [[ "$err" == *"$row_bad"*"no WSL guest alias"* ]]'
 # A RENAMED box is its row renamed and nothing else: `all` and a bare status expand to the map's
 # rows, so no other list in the script still names the old box and refuses it as unknown.
 mkdir "$tmp/renamed"
@@ -924,7 +924,7 @@ sed 's/^  "macbook mac=macbook-pro"/  "macbook mac=macbook-pro linux=macbook-lin
 chmod +x "$tmp/mac-bad/wake-lab.sh"
 out=$(WAKE_LAB_HOSTS="$tmp/absent.sh" "$tmp/mac-bad/wake-lab.sh" endpoint-map 2>&1); rc=$?
 check 'a mac endpoint beside another OS'"'"'s is refused' \
-  'grep -q "macbook mac=macbook-pro linux=" "$tmp/mac-bad/wake-lab.sh" && [ "$rc" = 1 ] && [[ "$out" == *"a macOS endpoint (macbook-pro) beside another OS"* ]]'
+  'grep -q "macbook mac=macbook-pro linux=" "$tmp/mac-bad/wake-lab.sh" && [ "$rc" = 3 ] && [[ "$out" == *"a macOS endpoint (macbook-pro) beside another OS"* ]]'
 SUITE_AT_FOOT=1
 [ "$fail" -eq 0 ]
 exit "$?"

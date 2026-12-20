@@ -39,7 +39,8 @@
 #   wake-lab.sh --list                    dump the router's host table
 #   wake-lab.sh endpoint-map [--roles]    print each box's row of the endpoint map as data, the box
 #                                         and then its ssh aliases (--roles: each as role=alias);
-#                                         needs no site table, takes no box
+#                                         needs no site table, takes no box. Exit 3 means the
+#                                         map failed validation, so retrying the read cannot help.
 # Every verb but `status` and `endpoint-map` needs a box (or `all`): with none, wake-lab.sh prints
 # this and exits 2, sending nothing. A bare invocation is what you type to see the usage, so it must never wake,
 # sleep or restart anything.
@@ -1854,8 +1855,8 @@ if [ "$VERB" = endpoint-map ]; then
     printf '%s\n' "wake-lab.sh: endpoint-map takes no arguments but --roles; nothing was sent." >&2
     exit 2
   fi
-  check_map || exit 1
-  while IFS= read -r t; do check_endpoints "$t" "" || exit 1; done < <(lab_boxes)
+  check_map || exit 3
+  while IFS= read -r t; do check_endpoints "$t" "" || exit 3; done < <(lab_boxes)
   for r in "${ENDPOINT_MAP[@]}"; do
     read -r t rest <<<"$r"
     read -r -a ws <<<"$rest"

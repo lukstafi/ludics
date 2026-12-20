@@ -241,6 +241,25 @@ class DrivePlacement(DriveCase):
         self.assertEqual(self.ledger(), [(0, "request", "retry"), (0, "request", "answered")])
         self.assertEqual(self.attention(), [])
 
+    def test_a_map_rejected_by_wake_lab_needs_action_on_the_first_tick(self) -> None:
+        """Both whole-map and per-row validation can refuse before the registry sees any rows."""
+        self.message = self.request(requested_revision=C, needs=None)
+        with open(os.path.join(self.assign_cfg.checkout, "scripts", "wake-lab.sh")) as f:
+            script = f.read()
+        self.assign_cfg = dataclasses.replace(self.assign_cfg, checkout=self.wavedir)
+        os.makedirs(os.path.join(self.wavedir, "scripts"))
+        cases = ['"one linux=x-linux" "two linux=x-linux"', '"one lnux=x-linux"', '"one mac=x" "one mac=y"']
+        with self.world(), mock.patch.object(self, "step", side_effect=self.run_step):
+            for turn, rows in enumerate(cases):
+                with self.subTest(rows=rows):
+                    self.resumes = turn
+                    self.write("scripts/wake-lab.sh", script.replace("ENDPOINT_MAP=(\n", f"ENDPOINT_MAP=(\n  {rows}\n", 1))
+                    out = self.once()[1]
+                    self.assertIn("execution assign needs action before retrying", out)
+                    self.assertIn("rejected its endpoint map", out)
+        self.assertEqual(self.payloads, [])
+        self.assertEqual(self.ledger(), [(turn, "request", "attention") for turn in range(len(cases))])
+
     def test_a_malformed_endpoint_map_or_aliased_roster_needs_action_on_the_first_tick(self) -> None:
         self.message = self.request(requested_revision=C, needs=None)
         with self.world(), mock.patch.object(self, "step", side_effect=self.run_step):

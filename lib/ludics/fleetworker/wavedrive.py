@@ -137,8 +137,9 @@ THE ANSWERS:
               missing or unreadable-by-this-token ``head-of:`` branch returning 404, or a
               successful GitHub response that does not match the requested commit or name a head)
             - invalid request fields, issue or request id, including an id collision by case
-            - a host outside the exact fleet roster, an empty or aliased roster, a successfully
-              read endpoint map with conflicting aliases, an invalid correctness slot spec, an anchor
+            - a host outside the exact fleet roster, an empty or aliased roster, an endpoint map
+              rejected by ``wake-lab.sh`` as inconsistent or incomplete or by the registry for
+              conflicting aliases, an invalid correctness slot spec, an anchor
               without the required lab lock configuration, or an outstanding record on a host
               no longer in the roster
             - a reserved id whose assignment or window definition differs, or whose reservation
@@ -148,9 +149,8 @@ THE ANSWERS:
               approves it with ``--allow-suspend``, which this driver never passes.
             - declared measurement inputs changed or conflicted with main, or could not be compared
               (assign.py's THE DECLARED INPUTS). The driver never passes ``--allow-drift``.
-            The code sources are ``registry.AssignmentInput``, ``execution.cmd_execution`` (the
-            revision refusals through ``execution.fail(..., refusal_status=...)``),
-            and assign's usage exits.
+            The code sources are ``registry.AssignmentInput``, ``execution.endpoint_map``, the revision
+            refusals through ``execution.fail(..., refusal_status=...)``, and assign's usage exits.
             Only assign's status classifies these refusals. Exit 1 or 5 with assignments in the
             message has resumed the worker with those, so it is attention at once for the
             unassigned blocks. Do not replay the assigned blocks. Exit 5 with no message is
