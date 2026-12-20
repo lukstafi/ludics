@@ -201,6 +201,10 @@ passed through): a runner's output -- a nested leg's sentinel, say -- cannot sta
 when the connection drops after printing it. A runner's own plain sentinel lines pass through as
 output.
 
+For a released window leg only, that same status, including a far refusal, triggers a bounded
+report after the sentinel is flushed (registry.py's THE LEG'S END, ludics#1637). It gives wave
+drive an exit time, never a verdict. A missing status gives none and a failed report only warns.
+
 Each run (the main one, the control) is a nested ``execution slot --deadline`` inside the leg's slot
 or hold, taking none of its own: its process group is reaped when the runner returns, so nothing the
 runner left in the background overlaps the next run. The bound is the leg's ``--deadline``, or a
@@ -2318,12 +2322,26 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
     def stop(far_pid: str) -> tuple[list[str], str]:
         return far_argv(cfg, box, [far_pid, token, str(graces.seconds(graces.FAR_SHELL, cfg.env))]), prelude(cfg, box) + STOP
 
+    # The public attempt on the registry must never reveal the far shell's private status token.
+    attempt = secrets.token_hex(8) if kind == "measurement" and record.get("window") is True else ""
+
+    def ended() -> None:
+        try:
+            rc = execution.end_leg(cfg, request, host, attempt)
+            if rc == 0:
+                return
+            why = f"exit {rc}"
+        except (OSError, cli.Exit) as exc:
+            why = str(exc)
+        sys.stderr.write(f"EXECUTION LEG WARNING: could not confirm the end of {request} on the anchor ({why})"
+                         " so wave drive may miss the open window\n")
+
     ack_wait = ack_wait_s(cfg)  # THE ACKNOWLEDGEMENT's bound, and the release's
 
     return stream(argv, script, box, token, local=is_local(cfg, box), stop=stop,
                   stop_wait=graces.seconds(graces.LEG, cfg.env),
-                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn, deadline=budget),
-                            unsent),
+                  gate=Gate(lambda spawn: execution.release_leg(cfg, request, host, ack_wait, spawn=spawn, deadline=budget, attempt=attempt),
+                            unsent, ended if attempt else None),
                   ack_wait=ack_wait)
 
 
@@ -2400,7 +2418,7 @@ def end_far(box: str, far_pid: str | None, signum: int, stop: Callable[[str], tu
 
 @dataclass(frozen=True)
 class Gate:
-    """THE ACKNOWLEDGEMENT's two hooks (see the header): ``release`` asks the anchor to release the
+    """THE ACKNOWLEDGEMENT (see the header): ``release`` asks the anchor to release the
     leg's body once its far shell has acknowledged, starting its process with the spawn it is given
     (the stream's, which defers a stop as the far side's own spawn does) (``execution.release_leg``: rc 0 released, an
     unreachable Done the anchor did not answer, any other a refusal, its text in ``out``), and
@@ -2408,6 +2426,7 @@ class Gate:
 
     release: Callable[[execution.Spawn], Done]
     unsent: Callable[[str], None]
+    ended: Callable[[], None] | None = None  # THE LEG'S END, only for a measurement window
 
 
 def ack_stub(token: str) -> str:
@@ -2675,6 +2694,8 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     if sentinel is not None:
         out.write(b"execution-leg: exit: %d\n" % sentinel)
         out.flush()
+        if released and gate is not None and gate.ended is not None:
+            gate.ended()
         return sentinel
     if unsent == "refused":
         return refused(f"the anchor did not release the leg's body ({refusal or 'no reason given'});"

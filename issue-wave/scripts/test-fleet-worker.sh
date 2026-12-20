@@ -7304,6 +7304,9 @@ if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; th
   # THE HOLD'S DEADLINE (#1755): the far hold takes no --deadline (each run does), so the release records it.
   got=$("${FWL[@]}" execution list 2>/dev/null | jq -r '.[] | select(.request_id == "leg-wy") | "\(.state) \(.deadline)"')
   [ "$got" = "running 900" ] && ok "...its record running, with the --deadline of its runs" || ko "leg-wy's record: $got"
+  got=$("${FWL[@]}" execution list --active --compact) &&
+    jq -e 'any(.[]; .request_id == "leg-wy" and (.leg_ended_at | type == "string") and (.leg_ended_ago | type == "number"))' <<<"$got" >/dev/null &&
+    ok "...its leg reported the end while the window stays open" || ko "leg-wy missing the leg end: $got"
 else
   ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from collections.abc import Generator
 from typing import Any, cast
 from unittest import mock
@@ -1796,6 +1797,55 @@ class WindowDeadline(RegistryCase):
 
     def opening(self) -> tuple[int, Any, str]:
         return self.call("hold-open", {"request_id": "w", "execution_host": "mac", "evidence": "drained"})
+
+    def test_only_the_current_leg_can_report_its_end_and_the_anchor_ages_it(self) -> None:
+        self.window(extra={"deadline": 1800})
+        first = {"request_id": "w", "execution_host": "mac", "evidence": "leg", "leg_attempt": "a" * 16}
+        self.assertEqual(self.call("leg-end", first)[0], 1, "no release")
+        self.assertEqual(self.call("release", first)[0], 0)
+        _, opened, _ = self.opening()
+        rc, ended, err = self.call("leg-end", first)
+        self.assertEqual(rc, 0, err)
+        at = datetime.fromisoformat(ended["leg_ended_at"])
+        self.assertEqual(ended, {**opened, "leg_ended_at": at.isoformat()})
+        self.assertNotIn("lease_token", ended)
+        path = Path(self.root, "executions", "w.json")
+        stored: dict[str, Any] = json.loads(path.read_text())
+        self.assertNotIn("leg_ended_ago", stored)
+        for bad in ({"leg_ended_at": "bad"}, {"leg_attempt": False}, {"window": False}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "invalid leg_"):
+                registry.validate_record({**stored, **bad}, path)
+        with mock.patch.object(registry, "datetime", wraps=datetime) as clock:
+            for seconds, age in [(-1, 0), (599.9, 599), (600, 600)]:
+                clock.now.return_value = at + timedelta(seconds=seconds)
+                _, [listed], _ = self.call("list", {"active": True, "compact": True})
+                self.assertEqual(listed["leg_ended_ago"], age)
+                self.assertIn("deadline_left", listed)
+                self.assertEqual(self.call("leg-end", first)[1], ended, "a retry cannot restart the grace")
+        second = {**first, "leg_attempt": "b" * 16}
+        _, released, _ = self.call("release", second)
+        self.assertEqual(released, {**opened, "leg_attempt": second["leg_attempt"]})
+        self.assertEqual(self.call("leg-end", first)[0], 1, "a late report for the previous release")
+        self.assertEqual(self.call("leg-end", second)[0], 0)
+        self.assertNotIn("leg_ended_at", self.opening()[1], "a later hold clears the stamp even on a running window")
+        self.assertEqual(self.call("leg-end", second)[0], 1)
+
+    def test_a_leg_end_is_bound_to_its_open_window_and_host(self) -> None:
+        payload = {"request_id": "w", "execution_host": "mac", "evidence": "leg", "leg_attempt": "a" * 16}
+        self.assertEqual(self.call("run", request("other", standing=True))[0], 0)
+        for action in ("release", "leg-end"):
+            self.assertEqual(self.call(action, {**payload, "request_id": "other"})[0], 1)
+        self.window()
+        self.assertEqual(self.call("release", {**payload, "leg_attempt": "bad"})[0], 1)
+        self.assertEqual(self.call("release", payload)[0], 0)
+        for bad in ({"execution_host": "rog"}, {"log": "l"}, {"deadline": 60}, {"leg_attempt": None}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.call("leg-end", {**payload, **bad})[0], 1)
+        self.assertEqual(self.call("leg-end", {k: v for k, v in payload.items() if k != "execution_host"})[0], 1)
+        _, records, _ = self.call("list", {"active": True})
+        self.assertFalse(any("leg_ended_at" in record for record in records))
+        self.assertEqual(self.call("conclude", {"request_id": "w", "verdict": "not-launched", "log": "l", "evidence": "done"})[0], 0)
+        self.assertEqual(self.call("leg-end", payload)[0], 1)
 
     def test_a_hold_opens_its_budget_after_waiting_longer_than_that_budget(self) -> None:
         _, assigned, _ = self.window(extra={"deadline": 60})

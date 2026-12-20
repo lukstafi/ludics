@@ -243,13 +243,18 @@ def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
+def window_action(cfg: Config, action: str, who: str, payload: str) -> tuple[str, list[str]]:
+    """Internal holder and leg reports go directly to the anchor, without a coordinator lease."""
+    script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
+    return script, ["EXECUTION", "x", "x", action, who, "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
+
+
 def open_hold(cfg: Config, request: str, box: str, deadline: int | None = None) -> Done:
     """Publish a drained window's opening on the anchor, without borrowing a coordinator lease: its
     record moves to ``running``, its deadline raised to the hold's (registry.py's THE HOLD'S DEADLINE)."""
     payload = json.dumps({"request_id": request, "execution_host": box,
                           "evidence": "measurement hold drained; opening its budget", **budget_field(deadline)})
-    script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
-    args = ["EXECUTION", "x", "x", "hold-open", "holder", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
+    script, args = window_action(cfg, "hold-open", "holder", payload)
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
@@ -269,8 +274,17 @@ def budget_field(deadline: int | None) -> dict[str, int]:
 type Spawn = Callable[..., "subprocess.Popen[bytes]"]  # a Popen, or a leg's stop-deferring one
 
 
+def end_leg(cfg: Config, request: str, box: str, attempt: str) -> int:
+    """THE LEG'S END (registry.py). Bound the advisory write independently of the runner."""
+    payload = json.dumps({"request_id": request, "execution_host": box, "leg_attempt": attempt,
+                          "evidence": "the released leg reported its status"})
+    script, args = window_action(cfg, "leg-end", "leg", payload)
+    argv = far_argv(cfg, cfg.anchor, args)
+    return proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=30).rc
+
+
 def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: Spawn,
-                deadline: int | None = None) -> Done:
+                deadline: int | None = None, attempt: str = "") -> Done:
     """THE RELEASE (registry.py, ludics#1530): ask the anchor, under its lock and without borrowing a
     coordinator lease, to release a leg's body to its acknowledged far shell. Refused once the
     request is concluded; stamps ``released_at`` once. ``deadline`` is a measurement leg's, for its
@@ -280,9 +294,8 @@ def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: S
     spawn to its reap and ends it, whatever ends this call (leg.py's THE ACKNOWLEDGEMENT)."""
     payload = json.dumps({"request_id": request, "execution_host": box,
                           "evidence": "a leg's far shell acknowledged its start; releasing its body",
-                          **budget_field(deadline)})
-    script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
-    args = ["EXECUTION", "x", "x", "release", "leg", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
+                          **budget_field(deadline), **({"leg_attempt": attempt} if attempt else {})})
+    script, args = window_action(cfg, "release", "leg", payload)
     argv = far_argv(cfg, cfg.anchor, args)
     sys.stdout.flush()
     sys.stderr.flush()
