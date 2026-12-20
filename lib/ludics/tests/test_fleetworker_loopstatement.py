@@ -210,7 +210,7 @@ class Case(unittest.TestCase):
                 n = int(started.group(1).rsplit("-", 1)[1])
                 self.records.append(run_rec(n, "running", sha=started.group(3), box=started.group(2), rid=started.group(1)))
             if line.startswith("TIP-RUN CREDITED "):
-                _, _, rid, box, tip, source, citation = line.split()
+                rid, box, tip, source, citation = line.split()[2:]
                 record = run_rec(2, "concluded", "pass", sha=tip, box=box, rid=rid)
                 evidence = tiprun.credit_evidence(["tools/run", "all"], box, tip, "master", "cc")
                 record.update(credit={"sha": source, "record": citation}, handle="credit:" + citation,
@@ -307,13 +307,17 @@ class Statement_(Case):
         self.records = [run_rec(1, "concluded", "pass", sha=self.sha["G"])]
         self.tip = self.sha["M1"]
         self.answers = [Done(0, f"TIP-RUN CREDITED wv-cc-2 rog {self.tip} {self.sha['G']} wv-cc-1\n")]
-        self.on_sleep = lambda _: self.snapshots.append(self.read())
+        def snapshot(_: float) -> None:
+            self.snapshots.append(self.read())
+
+        self.on_sleep = snapshot
         for _ in range(2):
             rc, out = self.drive()
             self.assertEqual(rc, 0, out)
             got = self.snapshots[-1]
-            assert got and isinstance(got[0], Statement)
+            assert got
             live, parent = got
+            assert isinstance(live, Statement)
             self.assertEqual((parent, live.state), (self.tip, "live"))
             self.assertEqual(live.judged, Event(self.tip, "2026-12-10T10:30:00Z", "wv-cc-2", "rog", "pass",
                                                 (self.sha["G"], "wv-cc-1")))
