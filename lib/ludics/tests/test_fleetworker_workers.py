@@ -1543,6 +1543,48 @@ class Load(unittest.TestCase):
 
 
 @unittest.skipIf(shutil.which("bash") is None, "no bash")
+class TmuxEnvironment(unittest.TestCase):
+    """A no-server check followed by the client that would start one."""
+
+    def client(self, startup: str, *, local: bool = True) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for rc in (".bashrc", ".zshenv"):
+                (home / rc).write_text(startup)
+            tmux = home / "tmux"
+            tmux.write_text(
+                '#!/bin/sh\n[ "$1" = new-session ] || exit 1\n'
+                'printf "%s\\n" "$PATH" "${ROCM_PATH-unset}" "${HIP_PATH-unset}" "${OPAM_SWITCH_PREFIX-unset}"\n'
+            )
+            tmux.chmod(0o755)
+            script = farside.HELPERS + """
+tmux_env_check || { printf '%s\\n' "$tmux_env_msg"; exit 1; }
+tm new-session
+"""
+            return subprocess.run(
+                ["bash", "-c", script], text=True, capture_output=True,
+                env={**os.environ, "HOME": tmp, "STATE": tmp, "TMUX_SOCKET": "", "BOX": "testbox",
+                     "BOX_IS_LOCAL": str(int(local)), "PATH": f"{tmp}:/usr/bin:/bin",
+                     "ROCM_PATH": "caller", "HIP_PATH": "caller", "OPAM_SWITCH_PREFIX": "caller"},
+            )
+
+    def test_only_fresh_exports_reach_a_new_local_server(self) -> None:
+        result = self.client("echo noise\nexport PATH='/a b::/b:/a b:' HIP_PATH='' OPAM_SWITCH_PREFIX='/x=y'\n")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stdout, "/a b::/b:/a b:\nunset\n\n/x=y\n")
+
+    def test_an_incomplete_read_refuses_even_without_a_server(self) -> None:
+        result = self.client("exit 0\n")
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("cannot read the local tmux environment", result.stdout)
+
+    def test_ssh_already_supplied_the_reference(self) -> None:
+        result = self.client("exit 1\n", local=False)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertTrue(result.stdout.endswith(":/usr/bin:/bin\ncaller\ncaller\ncaller\n"), result)
+
+
+@unittest.skipIf(shutil.which("bash") is None, "no bash")
 class TmNew(unittest.TestCase):
     """farside.HELPERS' tm_new: new-session, tried again only while the server it reached was
     exiting (ludics-lite#658)."""
