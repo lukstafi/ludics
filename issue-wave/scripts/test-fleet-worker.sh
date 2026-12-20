@@ -10337,8 +10337,8 @@ section "section watchdog" && {
 # whose pipe an orphan holds open -- a background `sleep` that ignores TERM. The shell blocked
 # reading that pipe ignores TERM too (with an EXIT trap set, bash 3.2 retries the interrupted read),
 # so only the KILL ends either, and the copy's own cleanup never runs: the supervisor's has to.
-# "load" runs first, so the copy also shows a finished section's elapsed-time line. The copy runs
-# with the PATH this suite found and a TMPDIR of its own, which must be empty afterwards (its
+# Only "usage" runs under the short timeout, which also has to allow for setup and tmux startup.
+# The copy runs with the PATH this suite found and a TMPDIR of its own, empty afterwards (its
 # scratch tree and the watchdog's), and writes to a file: a stall the watchdog missed would hold a
 # pipe, and this section would hang on it instead of failing.
 expect "a section timeout that is not a number of seconds is refused before anything runs" 1 \
@@ -10362,14 +10362,12 @@ plant="echo \$\$ > $(printf '%q' "$wd/shell.pid"); tmux -L \"\$FLEET_TMUX_SOCKET
 PLANT="$plant" awk '{ print } $0 == "section \"usage\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
   > "$mir/issue-wave/scripts/test-fleet-worker.sh"
 if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
-  env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=3 \
-    "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" load usage > "$wd/out" 2>&1 </dev/null; rc=$?
+  env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=10 \
+    "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" usage > "$wd/out" 2>&1 </dev/null; rc=$?
   out=$(cat "$wd/out")
-  [ "$rc" -eq 1 ] && grep -qx 'FAIL: section "usage" still running after 3s (FLEET_WORKER_TEST_SECTION_TIMEOUT; raise it on a box this slow); the run'"'"'s process group was stopped' <<<"$out" &&
+  [ "$rc" -eq 1 ] && grep -qx 'FAIL: section "usage" still running after 10s (FLEET_WORKER_TEST_SECTION_TIMEOUT; raise it on a box this slow); the run'"'"'s process group was stopped' <<<"$out" &&
     ok "a section past FLEET_WORKER_TEST_SECTION_TIMEOUT fails the run by its name, exit 1" ||
     ko "the stalled section was not failed by name (rc=$rc) -- $out"
-  grep -qx -- '--- [0-9]*s: load' <<<"$out" && ok "...after the section before it printed its elapsed time" ||
-    ko "no elapsed-time line for the finished section -- $out"
   stall=$(cat "$wd/stall.pid" 2>/dev/null) shell=$(cat "$wd/shell.pid" 2>/dev/null)
   if [ -n "$stall" ] && [ -n "$shell" ]; then
     # A settle, not a deadline: the stall sleeps for an hour unless the watchdog killed it.
@@ -10385,6 +10383,12 @@ if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
   left=$(ls -A "$wd/tmp")
   [ -z "$left" ] && ok "...nor its scratch tree or the watchdog's" || ko "the stopped copy left in its TMPDIR: $left"
 else ko "could not plant the stall in the copy of the suite (setup)"; fi
+# A real section can outlast the stall's deadline on a busy runner. Check its elapsed time separately.
+env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$wd/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=600 \
+  "$BASH" "$HERE/test-fleet-worker.sh" load > "$wd/out" 2>&1 </dev/null; rc=$?
+[ "$rc" -eq 0 ] && grep -qx -- '--- [0-9][0-9]*s: load' "$wd/out" &&
+  ok "a finished section printed its elapsed time" ||
+  ko "expected load to finish and print its elapsed time (rc=$rc) -- $(cat "$wd/out")"
 # ludics#925: a 0 exit counts only from the foot. A copy that says PASS and then leaves with
 # `exit 0` inside "usage", or during the setup, fails, watched (the watchdog passes the child's own
 # failure through) or not (the copy's cleanup trap). A watched child that leaves before that trap
