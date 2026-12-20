@@ -954,6 +954,9 @@ exec "$REAL_MKDIR" "\$@"
 EOF
 chmod +x "$TMP/bin-skew/ps" "$TMP/bin-racy/mkdir"
 REAL_TMUX=$(command -v tmux)
+# A server started directly for a credential fixture must match our scratch HOME even
+# when the runner itself has an opam switch or GPU paths.
+fresh=(env -u ROCM_PATH -u HIP_PATH -u OPAM_SWITCH_PREFIX)
 cat > "$TMP/bin/tmux" <<EOF
 #!/usr/bin/env bash
 # A worker's session only (iw-*): the GitHub probe's own session (ludics-lite#374) goes through.
@@ -2253,8 +2256,6 @@ ln -sfn "$repo/ship-pr" "$HOME/.claude/skills/ship-pr"
 section "preflight (tmux server environment)" && {
 # A stale tmux server environment (ludics-lite#327): a new session takes the server's
 # environment, so a server started before an env.sh/gpu.sh edit hands CLI workers the old values.
-# The shim plays the server. Keep the real server fixtures free of the runner's build variables.
-fresh=(env -u ROCM_PATH -u HIP_PATH -u OPAM_SWITCH_PREFIX)
 # real_server <socket> <session> [VAR=value ...]: a real tmux server on <socket> running <session>,
 # started from a fresh shell with the variables given. A fixture that fails says so: a missing
 # server otherwise reads as one whose credential works, and the case after it as a pass or a fail
@@ -2587,7 +2588,7 @@ grep -q 'PREFLIGHT REFUSED' <<<"$out" && ko "the stale server was caught by the 
 rm -f "$TMP/stale-now"
 # ...and so is its GitHub probe of that server (ludics-lite#374): here the server's credential
 # dies during the base gate, after the preflight's probe of the same server passed.
-"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
+"${fresh[@]}" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g SHIM_GH_DEAD_WHEN "$TMP/gh-dead-now"; rm -f "$TMP/gh-dead-now"
 expect "a tmux server whose GitHub credential dies after the preflight still refuses the launch" 1 "LAUNCH REFUSED testbox/wg: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401)): a CLI worker started now would inherit it" -- \
   env SHIM_BASE_TOUCH="$TMP/gh-dead-now" "$FW" launch testbox wg --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
@@ -3036,7 +3037,7 @@ expect "a resume refuses against a stale tmux server" 1 "UNSTICK REFUSED testbox
 cmp -s "$ISSUE_WAVE_STATE/workers/wo/meta" "$TMP/meta.before" && [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && ok "a resume refused over a stale server leaves meta and exit as they were" || ko "meta or exit changed by a stale-server refusal"
 expect "...and the worker still reads as its previous successful turn" 0 "DONE testbox/wo exit=0" -- within wo "$FW" attach testbox wo --interval 1
 # ...and its GitHub probe of the server (ludics-lite#374): a server handing out a dead credential.
-"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
+"${fresh[@]}" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" new-session -d -s holder374 'sleep 300'
 "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-environment -g SHIM_GH 401
 expect "a resume refuses against a tmux server whose GitHub credential is dead" 1 "UNSTICK REFUSED testbox/wo: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401))" -- \
   "$FW" unstick testbox wo --message "$TMP/msg.md"
