@@ -669,7 +669,7 @@ class MixedWave(WaveDirCase):
                     self.assertIsNotNone(st)
                     assert st is not None
                     self.assertEqual(st["outcome"], want)
-            # Invalid --launch-id, flag-like --status, colliding --status, or nested usage exit 2 writes no status.
+            # Only wave launch's own usage errors leave --status untouched.
             untouched = os.path.join(self.wavedir, "untouched.json")
             for bad, why in (
                 (["--launch-id", "bad id", "--status", untouched], "--launch-id must be"),
@@ -683,14 +683,54 @@ class MixedWave(WaveDirCase):
                 rc, _, err = self.start("t42", *bad)
                 self.assertEqual(rc, 2, bad)
                 self.assertIn(why, err)
-            self.launch, self.launch_status = Done(2, ""), None
-            self.assertEqual(self.start("t42", "--status", untouched, "--launch-id", "wv-t42-u")[0], 2)
             self.assertFalse(os.path.exists(untouched))
             # Unwritable --status emits a NOTE and keeps exit 6.
             self.launch = Done(6, "LAUNCH REFUSED far/w1-42: coordinator lease held by other\n")
             rc, _, err = self.start("t42", "--status", self.wavedir, "--launch-id", "wv-t42-3")
             self.assertEqual(rc, 6)
             self.assertIn("WAVE LAUNCH STATUS NOTE t42:", err)
+
+    def test_far_side_preparation_exit_2_reports_pre_start(self) -> None:
+        def launch(argv: list[str], **_: Any) -> Done:
+            self.assertEqual(argv[1], "launch")
+            spec = workers.parse_spec(self.cfg, argv[2:])
+            rc, out, err = captured(workers.start, self.cfg, spec, False)
+            self.assertEqual(rc, 2, out + err)
+            return Done(rc, out + err)
+
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            status = os.path.join(self.wavedir, "launch-status.json")
+            with (mock.patch.object(wavelaunch, "run", side_effect=launch),
+                  mock.patch.object(workers, "anchor_gate", return_value=0),
+                  mock.patch.object(workers, "run_on", return_value=Done(2, "preparation failed\n")) as far):
+                rc, out, err = self.start("t42", "--status", status, "--launch-id", "wv-t42-1")
+            far.assert_called_once()
+            self.assertIn(farside.LAUNCH_WORKTREE, far.call_args.args[2])
+            self.assertIn("preparation failed", out)
+            self.assertEqual(rc, 1, out + err)
+            st = wavelaunch.read_wave_launch_status(status, rc, "wv", "t42", "far", "wv-t42-1")
+            assert st is not None
+            self.assertEqual(st["outcome"], "pre-start")
+            self.assertEqual(self.manifest()["done"][-1], "ready")
+
+    def test_child_exit_2_needs_proof_before_reporting_a_refusal(self) -> None:
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            self.launch, self.result = Done(2, "LAUNCH REFUSED far/w1-42\n"), None
+            status = os.path.join(self.wavedir, "launch-status.json")
+            for i, (said, want) in enumerate((
+                (None, "uncertain"), ((1, "pre-start"), "uncertain"), ((2, "started"), "uncertain"),
+                ((2, "uncertain"), "uncertain"), ((2, "reserved"), "reserved"), ((2, "not-started"), "not-started"),
+            )):
+                with self.subTest(said=said):
+                    self.launch_status = None if said is None else dict(exit=said[0], host="far", worker="w1-42", outcome=said[1])
+                    launch_id = f"wv-t42-{i}"
+                    rc, out, err = self.start("t42", "--status", status, "--launch-id", launch_id)
+                    self.assertEqual(rc, 1 if want == "not-started" else 4, out + err)
+                    st = wavelaunch.read_wave_launch_status(status, rc, "wv", "t42", "far", launch_id)
+                    assert st is not None
+                    self.assertEqual(st["outcome"], want)
 
     def test_launch_row_reads_the_worker_placement_from_the_structured_result(self) -> None:
         with self.world():
