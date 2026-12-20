@@ -501,9 +501,11 @@ Nothing else is written: no record, no suspension. The window's opening removes 
 its record is published; a crash between them leaves a mark that expires). `pending-windows` is a
 lease-free reader, SHARED like `list`: a JSON array of the live marks, each with `expires_left` in
 whole seconds by this anchor's clock, and a mark it cannot read (or a directory it cannot list) as
-`{"id", "unreadable": true}`, which a reader counts on every box. Its one reader is a reserved loop
-run's start (tiprun.py, THE RESERVED RUN), which yields to a live mark on its box; a running run is
-never touched by one. The boundary: a mark says a window was asked for and could not open, not that
+`{"id", "unreadable": true}`. A reserved loop run's start (tiprun.py, THE RESERVED RUN) counts an
+unreadable mark on every box and yields to a live mark on its box. A running run is never touched.
+The driver's private `list` with active, compact and pending all true returns `{records, pending}`
+under the same snapshot lock. Placement passes over boxes named by live marks and ignores unreadable
+marks, as it does an unread registry. The boundary: a mark says a window was asked for and could not open, not that
 anyone will ask again; the retry is its coordinator's (`execution window --wait-pending`, which asks
 again each poll until the window opens or its bound runs out: execution.py's THE PENDING WAIT;
 `wave drive`'s RETRY; or by hand), and a mark nobody renews holds a loop back for PENDING_TTL
@@ -1999,6 +2001,12 @@ def main(argv: list[str]) -> None:
     records = load_records(directory)
     if action == "list":
         options = as_object(json.loads(raw))
+        # Only the driver's unfiltered snapshot pairs marks with records. Ordinary listings and
+        # waiter replies remain arrays of execution records, even while a window is pending.
+        drive = (argv[2] == "list" and options is not None and set(options) == {"active", "compact", "pending"}
+                 and all(value is True for value in options.values()))
+        if drive:
+            options = {"active": True, "compact": True}
         if (options is None or set(options) - {"active", "compact", "host"}
                 or any(type(value) is not bool for key, value in options.items() if key != "host")):
             refuse("list options must be active/compact booleans and a host")
@@ -2021,7 +2029,10 @@ def main(argv: list[str]) -> None:
                 selected[index] = record | {"deadline_at": at, "deadline_left": time_left(at, now)}
             if (ended := waiter_time(record.get("leg_ended_at"))) is not None:
                 selected[index]["leg_ended_ago"] = max(0, int((now - ended).total_seconds()))
-        print(json.dumps(selected, indent=None if flags.get("compact") else 2))
+        if drive:
+            print(json.dumps({"records": selected, "pending": live_pending(Path(root) / "pending-windows", now)}))
+        else:
+            print(json.dumps(selected, indent=None if flags.get("compact") else 2))
         return
     decoded: Any = json.loads(raw)
     window_box: str | None = None

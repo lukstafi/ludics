@@ -600,8 +600,16 @@ by hand past the capacities put 8 workers on a box of 4.
               slots in use and its queued batches. Those move by the minute and are every wave's,
               and a worker stays for hours; a capacity sized to the box's slots is how a box with
               room for a worker has room for its tests.
+  WINDOWS     an open measurement window (even past due) or a live pending mark leaves its box
+              no free place, including for a prepared task. Use A LONG WINDOW's bounded snapshot,
+              with marks timed by the anchor. An unread registry or a mark naming no box excludes
+              nothing. This is placement advice at that read, not a lock against a window opening
+              later. Hand launches, resumes, legs and workers already there are unchanged.
+              With just one possible box, tell the coordinator once per task and window request
+              (pending through opening, across restarts), without ending the launch turn. The next
+              tick can use the box again as soon as the window concludes or the mark lapses.
   THE CHOICE  the box of THE BOXES with the most free places, the first of them on a tie. With no
-              free place the task waits, silently, as it does for a full host.
+              free place the task waits.
   PREPARED    a task with a prepared record launches on its record's box (A PREPARED task, below),
               and is placed no second time: a pending row's box is asked for its ``capacity``
               and for nothing THE BOXES ask (a box not open, a leg, a ``hosts`` list without it). An approved re-prep (the ledger's ``reassignment``)
@@ -769,11 +777,12 @@ from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, box_key, displaced_workers, endpoint_boxes, holder_facts, one_line
+from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
+                                        holder_facts, one_line, pending_facts)
 from ludics.fleetworker.takeover import DONE_STATES, board_document, state_word
 from ludics.fleetworker.tally import said, suffix
 from ludics.fleetworker.transport import Done, substitution
-from ludics.fleetworker.execution import field, listing, records_of
+from ludics.fleetworker.execution import field, listing, record_list
 # THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
@@ -1296,6 +1305,33 @@ def record_waits(record: dict[str, Any], own: Collection[str]) -> bool:
     return record.get("state") != "concluded" and type(left) is int and left > 0
 
 
+@dataclass(frozen=True)
+class RegistrySnapshot:
+    records: list[dict[str, Any]] | None
+    blocked: dict[str, dict[str, str]]  # canonical launch host -> window request -> holder facts
+
+    @classmethod
+    def read(cls, done: Done) -> "RegistrySnapshot":
+        try:
+            data = as_object(json.loads(done.out)) if done.rc == 0 else None
+        except ValueError:
+            data = None
+        if data is None:
+            return cls(None, {})
+        records = record_list(data.get("records"))
+        blocked: dict[str, dict[str, str]] = {}
+        for window in records or []:
+            host = field(window, "request", "execution_host")
+            if window.get("window") is True and isinstance(host, str):
+                blocked.setdefault(host, {})[str(window.get("request_id"))] = holder_facts(window)
+        for mark in record_list(data.get("pending")) or []:
+            host = mark.get("box")
+            if isinstance(host, str):
+                # An opening can leave its mark behind. Prefer the actual deadline in that case.
+                blocked.setdefault(host, {}).setdefault(str(mark.get("id")), pending_facts(mark))
+        return cls(records, blocked)
+
+
 def past_launch(last: dict[str, Any] | None, row: dict[str, str] | None, ends: tuple[str, ...]) -> bool:
     """A queued task whose row is past ``pending``, or whose last ``launch`` line's status is one of ``ends``."""
     return (last is not None and last.get("status") in ends) or (
@@ -1358,7 +1394,7 @@ class Driver:
         self.busy_path = self.path("logs", "drive.busy")
         self.busy: dict[str, dict[str, Any]] = {}  # A STALL's CPU samples (stalltree.py), loaded each round
         self.tree: Tree | None = None  # the last ``status --tree`` reading's tree (None: unread)
-        self.listed: tuple[list[dict[str, Any]] | None] | None = None  # the round's registry read (``outstanding``)
+        self.listed: RegistrySnapshot | None = None
         self.relay_guard: list[str] = []  # the --expect-* guards of the worker reading this tick (PAIRED PLANNING)
 
     def path(self, *parts: str) -> str:
@@ -1401,14 +1437,14 @@ class Driver:
         self.tell(worker, turn, why, file)
         self.note(worker, turn, kind, "attention", why, file=file, **more)
 
-    def tell(self, worker: Worker, turn: int, why: str, file: str = "", stall: str = "") -> None:
+    def tell(self, worker: Worker, turn: int, why: str, file: str = "", stall: str = "", *, launch_window: str = "") -> None:
         """The attention line itself, with no ledger entry: what must reach the coordinator before a
         step that would stop this turn from being read again (a resume, a close). ``stall``: A
         STALL's identity, kept on the record (STALL ONCE)."""
         extra = {"session": worker.session} if worker.session else {}
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file,
-                     **({"stall": stall} if stall else {})})
+                     **({"stall": stall} if stall else {}), **({"launch_window": launch_window} if launch_window else {})})
         sid = f" session={worker.session}" if worker.session else ""
         self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}{sid}: {why}" + (f" ({file})" if file else ""))
 
@@ -1727,14 +1763,17 @@ class Driver:
         """Whether ``logs/attention.jsonl`` already holds this stall's line (STALL ONCE)."""
         return any(r.get("task") == worker.task and r.get("stall") == identity for r in self.attention_records())
 
-    def outstanding(self) -> list[dict[str, Any]] | None:
-        """The registry's outstanding records, from one ``execution list --active --compact`` a round, and
-        one more after each call of the driver's own that may have moved it (``call``). ``listing``'s
-        bounded read, whose timeout reaps its whole process group; None unread."""
+    def snapshot(self) -> RegistrySnapshot:
+        """One bounded read for stalls, placement and long windows. Cache even a failed read until
+        the next round or a call of the driver's own that may have moved the registry (``call``)."""
         if self.listed is None:
-            done = listing(self.cfg, None, {"active": True, "compact": True}, timeout=REGISTRY_WAIT)
-            self.listed = (records_of(done.out) if done.rc == 0 else None,)
-        return self.listed[0]
+            done = listing(self.cfg, None, {"active": True, "compact": True, "pending": True}, timeout=REGISTRY_WAIT)
+            self.listed = RegistrySnapshot.read(done)
+        return self.listed
+
+    def outstanding(self) -> list[dict[str, Any]] | None:
+        """Active execution records alone. Pending marks never suspend a worker."""
+        return self.snapshot().records
 
     def owned_records(self, worker: Worker) -> list[dict[str, Any]] | None:
         """The worker's outstanding execution records, this wave's and its name's exactly, off the
@@ -2542,6 +2581,17 @@ class Driver:
             self.tell(Worker(queued.task, "", queued.host, {}), LAUNCH, f"the queued task is due, and {where}")
             self.drain_told[queued.task] = held[queued.task]
 
+    def available_boxes(self, slot: Worker, boxes: list[str]) -> list[str]:
+        """Exclude windows before either placement pass, including probe fallback and a fixed host."""
+        blocked = self.snapshot().blocked
+        if len(boxes) == 1 and boxes[0] in blocked:
+            told = [r.get("launch_window") for r in self.attention_records() if r.get("task") == slot.task]
+            for identity, facts in blocked[boxes[0]].items():
+                if identity not in told:
+                    self.tell(slot, LAUNCH, f"waiting to launch on {one_line(boxes[0])}: {facts}; launch by hand to start it sooner",
+                              launch_window=identity)
+        return [box for box in boxes if box not in blocked]
+
     def place(self, queued: Queued, boxes: list[str], capacity: dict[str, int], live: dict[str, int], probe: bool = False) -> str:
         """THE PLACEMENT AT LAUNCH (the header): the box of ``boxes`` with the most free places, the first of them
         on a tie, or "" when none has room. ``probe``: the choice is asked first (THE PROBE), and the next taken
@@ -2716,6 +2766,9 @@ class Driver:
                     continue
                 self.stage_told.pop(queued.task, None)
             # A prepared task launches where its record says; any other is placed (THE PLACEMENT AT LAUNCH, the header).
+            boxes = self.available_boxes(slot, [record.host] if record is not None else boxes)
+            if not boxes:
+                continue
             host = ((record.host if live.get(record.host, 0) < capacity.get(record.host, 0) else "") if record is not None
                     else self.place(queued, boxes, capacity, live))
             if not host:

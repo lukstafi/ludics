@@ -252,7 +252,7 @@ class DriveCase(WaveDirCase):
 
     def listing(self, _cfg: Any, _waiter: Any, _options: Any, *, timeout: float | None = None) -> Done:
         """The round's registry read: nothing outstanding unless a case says otherwise."""
-        return Done(0, "[]")
+        return Done(0, '{"records":[],"pending":[]}')
 
     def once(self) -> tuple[int, str]:
         self.calls.clear()

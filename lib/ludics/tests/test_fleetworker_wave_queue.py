@@ -15,7 +15,7 @@ from ludics.fleetworker import (
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
-from ludics.tests.test_fleetworker_registry import registry_call
+from ludics.tests.test_fleetworker_registry import registry_call, request
 from ludics.tests.test_prreview_base import base_run, gate_stub, pushless_world, runs, world
 from ludics.tests.wave_harness import A, B, C, DriveCase, MIXED, SCRIPT, WaveDirCase, captured, git, row, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
@@ -717,6 +717,93 @@ class Queue(DriveCase):
             self.state = "RUNNING"
             self.once()
             self.assertEqual(self.placed(), ["far"], "the rows are counted: far has the one free place")
+
+    def anchor(self, action: str, payload: object, expected: int = 0) -> Done:
+        rc, out, err = registry_call(self.dir, action, payload, boxes="mac far", slots="mac=2 far=2")
+        self.assertEqual(rc, expected, err)
+        return Done(rc, out)
+
+    def snapshot(self, _cfg: Config, _waiter: object, options: object, *, timeout: float) -> Done:
+        self.assertEqual(timeout, wavedrive.REGISTRY_WAIT)
+        return self.anchor("list", options)
+
+    def window(self, identity: str, expected: int = 0) -> None:
+        measure = request(identity, execution_host="far", worker="owner", kind="measurement")
+        self.anchor("window", {"box": "far", "request": measure, "deadline": 600}, expected)
+
+    def conclude(self, identity: str) -> None:
+        self.anchor("conclude", {"request_id": identity, "verdict": "not-launched", "log": "-", "evidence": "unit"})
+
+    def test_placement_skips_a_window_then_uses_its_box_on_the_next_tick(self) -> None:
+        self.window("m1")
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol", "host": "far"})
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.snapshot) as reads:
+            self.once()
+            self.assertEqual(self.placed(), ["mac"])
+            self.assertNotIn(["refresh", "far"], self.calls)
+            self.assertEqual(reads.call_count, 2, "one snapshot, invalidated by launch, then one shared with A LONG WINDOW")
+            [said] = self.attention()
+            self.assertIn("waiting to launch on far: measurement window m1 of wave w, task owner, due by ", said)
+            self.once()
+            self.assertEqual((self.launched(), self.attention()), ([], [said]), "restart repeats nothing")
+            self.conclude("m1")
+            self.once()
+            self.assertEqual(self.placed(), ["far"])
+
+    def test_prepared_and_single_choice_tasks_wait_through_pending_and_open_windows(self) -> None:
+        self.manifest("t50", "far", B)
+        self.rows = [row("t50", state="pending")]
+        self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol", "hosts": ["far"]})
+        self.anchor("run", request("busy", execution_host="far"))
+        self.window("m1", 3)
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.snapshot) as reads:
+            self.once()
+            self.assertEqual(self.launched(), [])
+            self.assertEqual(reads.call_count, 1)
+            first = self.attention()
+            self.assertEqual(len(first), 2)
+            for said in first:
+                self.assertIn("pending window m1 of wave w, task owner", said)
+                self.assertIn("due within 10 min", said)
+            self.conclude("busy")
+            self.window("m1")
+            self.once()
+            self.assertEqual((self.launched(), self.attention()), ([], first), "one notice even across opening")
+            self.conclude("m1")
+            self.window("m2")
+            self.once()
+            self.assertEqual(len(self.attention()), 4, "another window earns another notice per task")
+            self.conclude("m2")
+            self.once()
+            self.assertEqual([c[1] for c in self.launched()], ["launch", "prep", "launch"])
+            self.assertEqual(self.placed(), ["far"])
+
+    def test_placement_skips_a_live_mark_but_not_an_expired_one_or_its_blocker(self) -> None:
+        self.anchor("run", request("busy", execution_host="far"))
+        self.window("m1", 3)
+        [busy] = json.loads(self.anchor("list", {"active": True, "compact": True}).out)
+        self.assertEqual(busy["request_id"], "busy", "ordinary lists never include marks")
+        self.queue(*({"task": task, "profile": "sol"} for task in ("t50", "t51")))
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.snapshot):
+            self.once()
+            self.assertEqual(self.placed(), ["mac"])
+            self.assertEqual(self.attention(), [])
+            path = os.path.join(self.dir, "pending-windows", "m1.json")
+            with open(path) as f:
+                mark = json.load(f)
+            with open(path, "w") as f:
+                json.dump({**mark, "expires": "2000-01-01T00:00:00+00:00"}, f)
+            with open(os.path.join(self.dir, "pending-windows", "bad.json"), "w") as f:
+                f.write("unreadable")
+            self.once()
+            self.assertEqual(self.placed(), ["far"])
+
+    def test_an_unread_registry_does_not_block_placement(self) -> None:
+        self.queue({"task": "t50", "profile": "sol"})
+        with self.world(), mock.patch.object(wavedrive, "listing", return_value=Done(4, "")):
+            self.once()
+            self.assertEqual(self.placed(), ["far"])
+            self.assertIn("launch", [c[1] for c in self.launched()])
 
     def test_hosts_names_the_boxes_a_task_may_be_placed_on_and_a_leg_is_never_its_host(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "hosts": ["mac", "far"]},
