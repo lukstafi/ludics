@@ -541,6 +541,78 @@ class Stop(unittest.TestCase):
         return subprocess.run([self.bash, "-s", str(pid), token, "10"], input="BOX=box\n" + leg.STOP,
                               capture_output=True, text=True, timeout=60)
 
+    def test_far_stop_during_queued_reader_publication(self) -> None:
+        # Stall just before/after the guardian gets the pid, until the actual far stop's
+        # TERM has reached group.run. A pipe or a sleep alone cannot prove that ordering.
+        for stage in ("before", "after"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fw = root / "fw"
+                fw.write_text(f"""#!/bin/sh
+if [ ! -f first ]; then touch first; printf '%s\\n' '{json.dumps([running()])}'; exit; fi
+sleep 30 &
+echo "$$ $!" > reader
+wait
+""")
+                fw.chmod(0o755)
+                (root / "testbox").mkdir()
+                script = root / "judge"
+                script.write_text("""import signal, sys, time, pathlib
+from ludics.fleetworker import group
+tell, install = group._tell, signal.signal
+received = False
+def observe(sig, handler):
+    def handle(*args):
+        global received
+        received = True
+        return handler(*args)
+    return install(sig, handle if sig == signal.SIGTERM and callable(handler) else handler)
+signal.signal = observe
+def barrier(fd, message):
+    if message == b'D' or not pathlib.Path('first').exists():
+        return tell(fd, message)
+    if sys.argv[-1] == 'after':
+        tell(fd, message)
+    for _ in range(500):
+        if pathlib.Path('reader').exists():
+            pathlib.Path('paused').touch()
+        if received: break
+        time.sleep(.02)
+    if received: pathlib.Path('stopped').touch()
+    if sys.argv[-1] == 'before':
+        tell(fd, message)
+group._tell = barrier
+""" + leg.GATE_PY)
+                env = {k: v for k, v in os.environ.items() if not k.startswith(("FLEET_", "ISSUE_WAVE_"))}
+                env.update(FLEET_LOCAL_BOX="testbox", FLEET_BOXES="testbox", FLEET_SLOT_STATE=tmp, ISSUE_WAVE_STATE=tmp)
+                shell = """trap 'stopped=1' TERM
+"$1" "$2" verdict "$3" it '' testbox correctness /h/wt 25 0.1 "$3" execution slot --wait 20 -- true "$4"
+echo "$?" > status
+"""
+                with (root / "testbox/slot.1").open("w") as lock, (root / "log").open("w") as log:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    proc = subprocess.Popen([self.bash, "-c", shell, "far", PY, str(script), str(fw), stage, "t0kfar"],
+                                            cwd=tmp, env=env, stdout=log, stderr=log)
+                    try:
+                        for _ in range(200):
+                            if proc.poll() is not None or (root / "paused").exists():
+                                break
+                            time.sleep(.05)
+                        self.assertTrue((root / "paused").exists(), (root / "log").read_text())
+                        pids = [int(n) for n in (root / "reader").read_text().split()]
+                        done = self.far_stop(proc.pid, "t0kfar")
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        proc.wait(timeout=10)
+                        self.assertTrue((root / "stopped").exists())
+                        self.assertEqual((root / "status").read_text().strip(), "143")
+                        self.assertFalse(any(running_pid(pid) for pid in pids))
+                        self.assertNotIn("its run left process", done.stderr)
+                        self.assertEqual(list((root / "testbox").glob("waiting.*")), [])
+                    finally:
+                        if proc.poll() is None:
+                            self.far_stop(proc.pid, "t0kfar")
+                            proc.wait(timeout=15)
+
     def test_the_far_stop_ends_the_wrapper_and_the_far_shell_winds_down(self) -> None:
         # A far shell as LEG runs it: TERM deferred by its trap while its `execution slot` child runs.
         with tempfile.TemporaryDirectory() as tmp:
@@ -1475,6 +1547,49 @@ class WindowWait(unittest.TestCase):
             result = leg.await_window(cfg, "it", records[0], records, flags, ["tools/check.sh"])
         return result, out.getvalue(), err.getvalue(), reader.call_count
 
+    def test_fractional_remainder_includes_the_post_yield_listing(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="testbox")
+        for prior, delay, held, expected in ((0, .1, True, 0), (.4, .1, True, 0), (.4, .7, False, 1),
+                                             (0, 1.2, False, 1), (0, .1, False, 0)):
+            with self.subTest(prior=prior, delay=delay, held=held):
+                now = [0.0]
+                ids: list[str] = []
+                attempts: list[str] = []
+                polls: list[str] = []
+
+                def listing(_cfg: object, waiter: dict[str, Any], **kwargs: Any) -> Done:
+                    ids.append(waiter["id"])
+                    if attempts:
+                        now[0] += delay
+                    busy = held if attempts else bool(prior)
+                    return Done(0, json.dumps([standing(), window("w1")] if busy else [running()]))
+
+                def run(*args: Any, **kwargs: Any) -> Any:
+                    attempts.append(args[9])
+                    now[0] += 5  # time on the box is separate
+                    return leg.Held("a" * 40) if len(attempts) == 1 else 0
+
+                def poll(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+                    polls.append(args[3]["id"])
+                    if attempts:
+                        now[0] += .1
+                    else:
+                        now[0] = prior
+                    return [running()]
+
+                with mock.patch.object(execution, "listing", listing), mock.patch.object(slot, "read_registry", poll), \
+                        mock.patch.object(slot, "release_waiter"), mock.patch.object(leg, "run_leg", run), \
+                        mock.patch.object(time, "monotonic", lambda: now[0]), \
+                        mock.patch.object(time, "sleep", lambda s: now.__setitem__(0, now[0] + s)), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree",
+                                               "/w", "--wait-window=1", "--", "true"])
+                self.assertEqual(rc, expected)
+                self.assertEqual(attempts, ["main"] if expected else ["main", "a" * 40])
+                self.assertEqual(len(set(ids)), 2)
+                self.assertEqual(polls, ids[:int(bool(prior))] + (ids[1:] if held else []))
+
     def test_without_wait_window_it_is_refused_at_once_naming_the_window(self) -> None:
         result, out, _, reads = self.wait([], ["--cpu"])
         self.assertEqual((result, reads), (1, 0))
@@ -2377,6 +2492,33 @@ class JudgeOwnsItsRead(unittest.TestCase):
     """THE GATE's judge reads in its own process group, so the reap of its wrapper's command group (a
     stop, a slot's deadline: group.py's kill of the command's group) ends a stalled read with it (the
     at-open checkpoint's finding 5 on #1720)."""
+
+    def test_real_slot_guardian_kills_the_stalled_gate_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reader, fw = root / "reader", root / "fw"
+            fw.write_text('#!/bin/sh\nsleep 30 &\necho "$$ $!" > reader\nwait\n')
+            fw.chmod(0o755)
+            (root / "gate.py").write_text(leg.GATE_PY)
+            wrapper = subprocess.Popen([PY, "-c", """import sys
+from ludics.fleetworker import slot
+slot.run_command(slot.SLOT_PREFIX, "testbox", sys.argv[1:], None, "", None)
+""", "bash", "-c", leg.GATE_SH, "_", PY, "gate.py", "verdict", str(fw), "it", "", "testbox",
+                "correctness", "/h/wt", "25", "", "--", "true"], cwd=tmp)
+            try:
+                for _ in range(100):
+                    if reader.exists() and reader.read_text().strip():
+                        break
+                    time.sleep(.05)
+                pids = [int(p) for p in reader.read_text().split()]
+            finally:
+                wrapper.kill()
+                wrapper.wait(timeout=5)
+            for _ in range(50):
+                if not any(running_pid(pid) for pid in pids):
+                    return
+                time.sleep(.05)
+            self.fail("the reader survived the real guardian")
 
     def test_a_killed_judges_group_takes_its_stalled_read(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

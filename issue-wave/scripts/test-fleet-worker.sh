@@ -7496,6 +7496,77 @@ else
   ko "the planned leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi
 fixture_done leg-wy3; fixture_done leg-y3
+# Drain before publishing the window. An unlisted hold takes the locks without opening
+# a budget. Its command stays behind a barrier while the leg queues owning the tree.
+# Releasing fillers instead could admit the leg and exercise only its ordinary gate.
+drained_leg() {
+  local mode="$1" root="$2" rev="$3" sha="$4" id="drain-$1" measurement="measure-$1"
+  local dir="$TMP/drain-$1" outer queued lock i ready="" start rc
+  local -a box
+  mkdir -p "$dir"
+  box=("${FWL_ENV[@]}" FLEET_SKILLS_REPO="$root" FLEET_SLOT_STATE="$dir/slots")
+  jq --arg id "$id" '.request_id=$id | .worker=$id' "$TMP/leg-y.json" > "$dir/request"
+  setup_step "reserve $id" "${FWL[@]}" execution run "$dir/request"
+  if [ "$mode" = two ]; then
+    jq --arg id "$measurement" '.request_id="second-owner" | .worker=$id' "$dir/request" > "$dir/second"
+    setup_step "second standing owner" "${FWL[@]}" execution run "$dir/second"
+  fi
+  "${box[@]}" "$FW" execution hold --request "$measurement" --deadline 70 -- sh -c '
+    touch "$1/drained"
+    while [ ! -e "$1/released" ]; do sleep 0.1; done
+    exec "$2" execution hold --request "$3" --worktree "$4" --rev "$5" --checkout "$6" -- true
+  ' _ "$dir" "$root/issue-wave/scripts/fleet-worker.sh" "$measurement" "$ywt" "$lb" "$lco" > "$dir/outer" 2>&1 &
+  outer=$!
+  for i in $(seq 150); do [ -e "$dir/drained" ] && break; sleep 0.1; done
+  start=$(marks)
+  "${box[@]}" FLEET_SLOT_WINDOW_POLL=0.2 "$FW" execution leg --request "$id" --rev "$rev" --checkout "$lco" \
+    --worktree "$ywt" --wait 25 --wait-window=60 -- tools/check.sh > "$TMP/leg-ww.out" 2>&1 &
+  queued=$!
+  lock="$ISSUE_WAVE_STATE/leg-locks/$(printf '%s' "$(cd "$(dirname "$ywt")" && pwd -P)/$(basename "$ywt")" | cksum | tr ' ' -)"
+  if [ -e "$dir/drained" ] && leg_said 'waiting up to 25s for an execution slot' &&
+    "$HERE/../../scripts/py" -c '
+import fcntl, sys
+for name in sys.argv[1:]:
+    with open(name) as f:
+        try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: continue
+        raise SystemExit("unexpected free lock " + name)
+' "$lock" "$dir/slots/testbox/slot."{1,2,3,4}; then
+    ok "$mode: all slots drained while the leg owns its worktree"
+  else
+    ko "$mode: no overlap (setup) -- $(tail -8 "$dir/outer" "$TMP/leg-ww.out")"
+  fi
+  legwin "$measurement"
+  for i in $(seq 100); do
+    if grep -q "measurement window $measurement holds testbox" "$TMP/leg-ww.out"; then ready=yes; break; fi
+    sleep 0.1
+  done
+  [ -n "$ready" ] && [ "$(marks)" = "$start" ] && ! grep -Eq 'held for:|observed_sha=|execution-leg: exit:' "$TMP/leg-ww.out" &&
+    ok "$mode: queued leg yields before taking any slot" || ko "$mode: no queued yield -- $(tail -8 "$TMP/leg-ww.out")"
+  [ -n "$ready" ] || kill "$queued" 2>/dev/null
+  touch "$dir/released"
+  wait "$outer" && ok "$mode: nested hold gets the released tree" || ko "$mode: nested hold -- $(tail -8 "$dir/outer")"
+  if [ "$mode" = different ]; then
+    git -C "$lsrc" push -q "$lremote" claude/topic:refs/heads/moving-leg || ko "advance the leg's branch"
+  fi
+  fixture_done "$measurement"
+  wait "$queued"; rc=$?
+  [ "$rc" = 0 ] && [ "$(marks)" = $((start + 1)) ] && [ "$(tail -1 "$LEG_MARK")" = "$sha" ] &&
+    [ "$(grep -c "observed_sha=$sha" "$TMP/leg-ww.out")" = 1 ] && [ "$(grep -c '^execution-leg: exit: 0$' "$TMP/leg-ww.out")" = 1 ] &&
+    ok "$mode: the original commit runs once after conclusion" || ko "$mode: retry rc=$rc -- $(tail -12 "$TMP/leg-ww.out")"
+  [ "$mode" != two ] || fixture_done second-owner
+  fixture_done "$id"
+}
+git -C "$lsrc" push -q "$lremote" main:refs/heads/moving-leg || ko "publish the leg's branch"
+drained_leg different "$TMP/dispatcher" moving-leg "$la"
+drained_leg two "$TMP/dispatcher" planned-gate "$(git -C "$lsrc" rev-parse planned-gate)"
+old_box="$TMP/old-box"
+if mkdir -p "$old_box" && git -C "$HERE/../.." archive -o "$TMP/old.tar" f1e92f301f69ae858ac369fefa82c3cfeccda342 lib scripts/py issue-wave/scripts &&
+  tar -xf "$TMP/old.tar" -C "$old_box"; then
+  drained_leg old "$old_box" "$lb" "$lb"
+else
+  ko "could not extract the pre-own-checkout box"
+fi
 # fill_box: hold testbox's four slots, one batch each, until $TMP/leg-full-go exists; their pids in $fill.
 # The first holds the GPU token, which no --cpu batch takes (#1750), the fourth the short-batch lane,
 # slot 3 of 4 (#1749).
