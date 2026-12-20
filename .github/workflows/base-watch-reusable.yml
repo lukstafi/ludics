@@ -12,8 +12,15 @@ name: base watch (reusable)
 #       with: { branch: main }
 #       permissions: { contents: read, actions: read, issues: write }
 #
-# base-watch.yml's header says why the read is plain `base` and why the watch never reports on
-# itself; the comments below say why each job is shaped as it is.
+# Only the daily backstop also posts advisory sightings (#1687). Dispatch previews that read.
+# The read job owns advisoryreds.py's signature and log grammar. The writer accepts only its
+# JSON rows for positive issue numbers in the calling repository, with a whole first-line
+# run/attempt/job marker. No log, branch or issue text supplies a command or an API path.
+# The advisory step appends only to the runner's own output and summary files. It takes
+# no destination path from a caller.
+# Retry just the advisory report entry while the read outputs are available. Closed issues
+# are skipped, and a missing or oversized handoff fails visibly.
+# A fresh read covers only advisory-reds' current run window, with no historical backfill.
 
 on:
   workflow_call:
@@ -39,6 +46,7 @@ jobs:
     permissions:
       contents: read
       actions: read # the workflow list, each workflow's runs on the branch, and a red run's jobs
+      issues: read # open flake signatures
     outputs:
       # 0 green, 1 RED, 3 the API did not answer (nothing was learned), 4 no verdict for the tip.
       # 2 is a usage error and anything else is the command stopping early — the reporter names
@@ -46,6 +54,7 @@ jobs:
       rc: ${{ steps.base.outputs.rc }}
       # The report verbatim, so the issue carries the evidence and the reporter parses nothing.
       report: ${{ steps.base.outputs.report }}
+      sightings: ${{ steps.advisory.outputs.sightings }}
     steps:
       # pr-review.sh is ludics's. Called from another repository this checks out ludics's
       # main; called from ludics itself the ref is left to the event, so a pull request that
@@ -123,8 +132,39 @@ jobs:
           fi
           exit "$rc"
 
+      - name: Read advisory reds independently of the push verdict
+        id: advisory
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+        shell: python
+        run: |
+          import base64, gzip, html, json, os, subprocess
+
+          # This job can itself be red. Keep quoted failures out of its log or tomorrow's
+          # read could match them a second time against this job (#1687).
+          read = subprocess.run(["ship-pr/scripts/pr-review.sh", "advisory-reds",
+                                 os.environ["GITHUB_REPOSITORY"], os.environ["BRANCH"],
+                                 "--sightings-json"], capture_output=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("<pre>" + html.escape(read.stderr.decode(errors="replace")) + "</pre>", file=summary)
+          if read.returncode not in (0, 1, 3):
+              read.check_returncode()
+          # Even a partial read can confirm matches. Keep the single environment value
+          # below Linux's per-string limit and fail visibly rather than truncate a body.
+          rows = json.loads(read.stdout)
+          payload = base64.b64encode(gzip.compress(read.stdout)).decode() if rows else "none"
+          if len(payload) > 120000:
+              raise SystemExit("Advisory sightings exceed 120000 encoded bytes")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"sightings={payload}", file=output)
+          print(f"Advisory sightings: {len(rows)}")
+          if read.returncode == 3:
+              raise SystemExit("Incomplete advisory read")
+
   report:
-    name: give the red an owner
+    name: give the red an owner (${{ matrix.target }})
     # A scheduled run nobody watches is exactly the state this workflow exists for, so the finding
     # has to leave the run. One issue per red EPISODE, not one per day: while the issue is open the
     # next unattended run comments on it instead, and closing it (the branch is green again) is
@@ -140,10 +180,19 @@ jobs:
     # Unattended runs only: a `workflow_dispatch` run is watched by whoever fired it, and an issue filed
     # under their eyes is noise they then have to close.
     needs: read
-    if: ${{ !cancelled() && needs.read.result != 'skipped' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3' }}
-    # Serialize the lookup-and-create pair when a completion overlaps the daily backstop.
+    if: ${{ !cancelled() && needs.read.result != 'skipped' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && ((needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3') || (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none')) }}
+    # Retry a failed advisory delivery without repeating the base issue write. Separate
+    # queues keep a push completion from displacing a pending daily delivery.
+    strategy:
+      fail-fast: false
+      matrix:
+        target: >-
+          ${{ fromJSON(
+            (needs.read.outputs.rc == '0' || needs.read.outputs.rc == '3') && '["advisory"]' ||
+            (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none') && '["base","advisory"]' ||
+            '["base"]') }}
     concurrency:
-      group: base-watch-report
+      group: base-watch-report-${{ matrix.target }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -151,6 +200,7 @@ jobs:
       issues: write
     steps:
       - name: Open or extend the issue that owns this red
+        if: ${{ matrix.target == 'base' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ inputs.branch }}
@@ -199,3 +249,60 @@ jobs:
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
           fi
+
+      - name: Post each new advisory sighting
+        if: ${{ matrix.target == 'advisory' && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGHTINGS: ${{ needs.read.outputs.sightings }}
+        shell: python
+        run: |
+          import base64, gzip, json, os, re, subprocess
+
+          # Only "none" confirms an empty read. Missing output can also mean the runner
+          # suppressed the handoff after a successful read.
+          if not os.environ.get("SIGHTINGS"):
+              raise SystemExit("Missing advisory sightings output. Check the read job and its output warnings.")
+
+          # Check at write time, including a retry of this job. As in advisoryreds.py,
+          # a quoted marker or an untrusted author's comment cannot suppress a sighting.
+          trusted = r'''.[] | select(.author_association == "OWNER" or .author_association == "MEMBER"
+              or .author_association == "COLLABORATOR" or .user.login == "github-actions[bot]")
+              | (.body // "") | split("\n")[0] | select(test("^<!-- flake-sighting run=[0-9]+ attempt=[0-9]+ job=[0-9]+ -->$"))'''
+          seen = {}
+          failed = False
+          for row in json.loads(gzip.decompress(base64.b64decode(os.environ["SIGHTINGS"], validate=True))):
+              issue, marker, body = row["issue"], row["marker"], row["body"]
+              if (type(issue) is not int or issue < 1 or not body.startswith(marker + "\n")
+                      or not re.fullmatch(r"<!-- flake-sighting run=[0-9]+ attempt=[0-9]+ job=[0-9]+ -->", marker)):
+                  raise SystemExit("Invalid advisory sighting")
+              destination = f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{issue}"
+              endpoint = destination + "/comments"
+              if issue not in seen:
+                  state = subprocess.run(["gh", "api", destination, "--jq", "select(.pull_request == null) | .state"],
+                                         stdout=subprocess.PIPE, text=True)
+                  if state.returncode == 0 and state.stdout.strip() == "closed":
+                      print(f"Skipping closed issue #{issue}")
+                      continue
+                  if state.returncode or state.stdout.strip() != "open":
+                      print(f"Could not verify open issue #{issue}")
+                      failed = True
+                      continue
+                  prior = subprocess.run(["gh", "api", "--paginate", endpoint + "?per_page=100",
+                                          "--jq", trusted], stdout=subprocess.PIPE, text=True)
+                  seen[issue] = set(prior.stdout.split("\n")) if prior.returncode == 0 else None
+              if seen[issue] is None:
+                  print(f"Could not check earlier sightings on #{issue}")
+                  failed = True
+                  continue
+              if marker in seen[issue]:
+                  print(f"Already posted on #{issue}: {marker}")
+                  continue
+              post = subprocess.run(["gh", "api", "-X", "POST", endpoint, "--input", "-", "--jq", ".html_url"],
+                                    input=json.dumps({"body": body}), text=True)
+              if post.returncode:
+                  failed = True
+                  print(f"Could not post on #{issue}: {marker}")
+              seen[issue].add(marker)
+          if failed:
+              raise SystemExit("Incomplete advisory delivery")

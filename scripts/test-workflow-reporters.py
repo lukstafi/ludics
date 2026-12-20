@@ -3,7 +3,7 @@
 
 This deliberately accepts only their current, simple YAML layout. A layout change
 must update this probe; it is not a general YAML or GitHub expression evaluator.
-The shell is executed from the actual run blocks, with gh replaced by a recorder.
+The shell and Python are executed from the actual run blocks, with gh replaced by a recorder.
 """
 import json
 import os
@@ -17,7 +17,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GUARDS = {
     "api-contract": "${{ !cancelled() && github.event_name == 'schedule' && needs.contract.outputs.rc != '0' && needs.contract.outputs.rc != '3' }}",
-    "base-watch-reusable": "${{ !cancelled() && needs.read.result != 'skipped' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3' }}",
+    "base-watch-reusable": "${{ !cancelled() && needs.read.result != 'skipped' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && ((needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3') || (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none')) }}",
 }
 VOCABULARY = {
     "api-contract": {"1": "found a belief", "4": "got a 4xx", "5": "was refused a read"},
@@ -30,7 +30,7 @@ SCHEDULED_GUARDS = {
 
 
 def reporter(text, name):
-    """Fail closed if the report job/guard/single literal run block moves."""
+    """Fail closed if the report job, guards or literal run blocks move."""
     jobs = re.findall(r"^  report:\n(.*?)(?=^  [A-Za-z_-]+:|\Z)", text, re.M | re.S)
     assert len(jobs) == 1, "expected exactly one report job"
     job = jobs[0]
@@ -38,7 +38,14 @@ def reporter(text, name):
     expected = SCHEDULED_GUARDS[name] if name in SCHEDULED_GUARDS else GUARDS[name]
     assert guards == [expected], f"{name}: reporter guard drifted: {guards}"
     runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", job, re.M)
-    assert len(runs) == 1, "expected exactly one literal reporter run block"
+    if name == "base-watch-reusable":
+        assert len(runs) == 2 and "uses:" not in job
+        assert re.findall(r"^        if: (.*)$", job, re.M) == [
+            "${{ matrix.target == 'base' }}",
+            "${{ matrix.target == 'advisory' && github.event_name == 'schedule' }}",
+        ]
+    else:
+        assert len(runs) == 1, "expected exactly one literal reporter run block"
     return "\n".join(line[10:] for line in runs[0].splitlines()) + "\n"
 
 
@@ -98,7 +105,7 @@ class Reporters(unittest.TestCase):
         for name in GUARDS:
             text = (ROOT / f".github/workflows/{name}.yml").read_text()
             shell = reporter(text, name)
-            # 0 and 3 never reach shell: the exact guard pin above owns that.
+            # 0 and 3 never reach the base issue step: the exact guard pin above owns that.
             for rc in ("1", "2", "4", "5", "99", ""):
                 for existing in ("", "123"):
                     with self.subTest(name=name, rc=rc, existing=existing):
@@ -248,6 +255,122 @@ def run_read(shell, rc, event):
         done = subprocess.run(["bash", "-e", "-c", shell], env=env, cwd=tmp, capture_output=True,
                               text=True, timeout=10)
         return done.returncode, [line for line in done.stdout.splitlines() if line.startswith("::error::")]
+
+
+class AdvisorySightings(unittest.TestCase):
+    def setUp(self):
+        text = (ROOT / ".github/workflows/base-watch-reusable.yml").read_text()
+        reporter(text, "base-watch-reusable")
+        read, report = text.split("\n  read:\n")[1].split("\n  report:\n")
+        self.assertNotIn(": write", read)
+        self.assertIn("issues: read", read)
+        self.assertIn("sightings: ${{ steps.advisory.outputs.sightings }}", read)
+        self.assertIn("id: advisory\n        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}", read)
+        self.assertIn("SIGHTINGS: ${{ needs.read.outputs.sightings }}", report)
+        self.assertIn("issues: write", report)
+        self.assertIn("fail-fast: false", report)
+        self.assertIn("group: base-watch-report-${{ matrix.target }}", report)
+        self.assertIn("""target: >-
+          ${{ fromJSON(
+            (needs.read.outputs.rc == '0' || needs.read.outputs.rc == '3') && '["advisory"]' ||
+            (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none') && '["base","advisory"]' ||
+            '["base"]') }}""", report)
+        self.read, self.post = [
+            "\n".join(line[10:] for line in run.splitlines())
+            for run in re.findall(r"^        shell: python\n        run: \|\n((?:          .*\n|\n)+)", text, re.M)
+        ]
+        tmp = tempfile.TemporaryDirectory(prefix="advisory-probe-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = dict(os.environ, PATH=tmp.name + os.pathsep + os.environ["PATH"],
+                        GITHUB_REPOSITORY="fixture/repository", BRANCH="main", GH_TOKEN="fixture-only",
+                        GITHUB_OUTPUT=str(self.root / "out"), GITHUB_STEP_SUMMARY=str(self.root / "summary"),
+                        COMMENTS="[]")
+        script = self.root / "ship-pr/scripts/pr-review.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text(f"#!{sys.executable}\n" + '''import os, sys
+assert sys.argv[1:] == ["advisory-reds", "fixture/repository", "main", "--sightings-json"]
+print("FAIL: <quoted>", file=sys.stderr)
+print(os.environ["ROWS"])
+sys.exit(int(os.environ["RC"]))
+''')
+        script.chmod(0o755)
+        gh = self.root / "gh"
+        gh.write_text(f"#!{sys.executable}\n" + '''import json, os, subprocess, sys
+args = sys.argv[1:]
+assert args[0] == "api"
+if args[1].startswith("repos/"):
+    print("closed" if args[1].endswith("/122") else "open")
+elif "--paginate" in args:
+    assert args[2].endswith("/comments?per_page=100")
+    if os.environ.get("UNREAD") and "/issues/123/" in args[2]:
+        sys.exit(1)
+    subprocess.run(["jq", "-r", args[args.index("--jq") + 1]],
+                   input=os.environ["COMMENTS"], text=True, check=True)
+else:
+    assert args[1:3] == ["-X", "POST"] and args[4:6] == ["--input", "-"]
+    if "/issues/124/" in args[3]:
+        sys.exit(1)
+    with open("posts", "a") as out:
+        print(json.dumps([args[3], json.load(sys.stdin)["body"]]), file=out)
+''')
+        gh.chmod(0o755)
+
+    def invoke(self, step, **env):
+        return subprocess.run([sys.executable, "-c", step], cwd=self.root, env={**self.env, **env},
+                              capture_output=True, text=True, timeout=10)
+
+    def handoff(self, rows, rc=1):
+        done = self.invoke(self.read, ROWS=json.dumps(rows), RC=str(rc))
+        self.assertEqual(done.returncode, 1 if rc == 3 else 0, done.stderr)
+        self.assertNotIn("FAIL:", done.stdout + done.stderr)
+        self.assertIn("FAIL: &lt;quoted&gt;", (self.root / "summary").read_text())
+        line = (self.root / "out").read_text().splitlines()[-1]
+        self.assertTrue(line.startswith("sightings="))
+        return line.split("=", 1)[1]
+
+    def test_schedule_posts_new_matches_only_even_after_a_partial_read(self):
+        marker = "<!-- flake-sighting run=101 attempt=1 job=1001 -->"
+        body = marker + "\nA log with \"quotes\", $HOME and a newline\n"
+        row = dict(issue=479, marker=marker, body=body)
+        prior = marker.replace("1001", "1002")
+        bot = marker.replace("1001", "1003")
+        payload = self.handoff([row, row, dict(row, marker=prior, body=prior + "\nfirst"),
+                                dict(row, marker=bot, body=bot + "\nsecond")], rc=3)
+        comments = [{"author_association": "OWNER", "body": prior + "\nquoting\n" + marker},
+                    {"author_association": "NONE", "body": marker},
+                    {"user": {"login": "github-actions[bot]"}, "body": bot + "\nsighting"}]
+        done = self.invoke(self.post, SIGHTINGS=payload, COMMENTS=json.dumps(comments))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads((self.root / "posts").read_text()),
+                         ["repos/fixture/repository/issues/479/comments", body])
+
+    def test_missing_handoff_names_the_read_job(self):
+        done = self.invoke(self.post, SIGHTINGS="")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Missing advisory sightings output. Check the read job", done.stderr)
+        self.assertFalse((self.root / "posts").exists())
+
+    def test_no_post_for_empty_unread_or_invalid_sightings(self):
+        self.assertEqual(self.handoff([], rc=0), "none")
+        marker = "<!-- flake-sighting run=1 attempt=1 job=2 -->"
+        row = dict(issue=123, marker=marker, body=marker + "\ntext")
+        for value, unread in [(row, "yes"), (dict(row, issue="../123"), ""), (dict(row, body="no marker"), "")]:
+            done = self.invoke(self.post, SIGHTINGS=self.handoff([value]), UNREAD=unread)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertFalse((self.root / "posts").exists())
+
+    def test_one_failed_delivery_does_not_hide_the_next_issue(self):
+        marker = "<!-- flake-sighting run=1 attempt=1 job=2 -->"
+        body = marker + "\ntext"
+        rows = [dict(issue=number, marker=marker, body=body) for number in (122, 123, 124, 125)]
+        done = self.invoke(self.post, SIGHTINGS=self.handoff(rows), UNREAD="yes")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Skipping closed issue #122", done.stdout)
+        self.assertIn("Could not check earlier sightings on #123", done.stdout)
+        self.assertIn("Could not post on #124", done.stdout)
+        self.assertEqual(json.loads((self.root / "posts").read_text()),
+                         ["repos/fixture/repository/issues/125/comments", body])
 
 
 class ReadAnnotation(unittest.TestCase):

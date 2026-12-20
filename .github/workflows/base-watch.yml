@@ -13,9 +13,9 @@ name: base watch
 # so waiting until morning would leave its red unowned (ludics-lite#126). On demand as well, for
 # the same reason the contract check is: to be able to ask.
 #
-# This workflow never appears in its own report: `base` folds `event=push` runs only, and nothing
-# here triggers on push. Giving it a push trigger would make a red base-watch file an issue about
-# base-watch.
+# This workflow never appears in its own push verdict: `base` folds `event=push` runs only, and
+# nothing here triggers on push. The separate advisory read includes prior scheduled and
+# dispatched runs, including this workflow's.
 
 on:
   workflow_run:
