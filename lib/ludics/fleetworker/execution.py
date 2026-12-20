@@ -1542,8 +1542,8 @@ def with_gpu_record(cfg: Config, payload: str) -> str:
 
 def endpoint_map(cfg: Config) -> str | None:
     """The lab's endpoint map as ``wake-lab.sh endpoint-map`` prints it, read from THIS checkout's
-    wake-lab.sh; None when that refuses its own map (the reservation is refused: a map that is
-    there and wrong is a defect to fix). No wake-lab.sh degrades loudly to an empty map: only
+    wake-lab.sh. None means the read failed. The registry judges the rows of a successful
+    read. No wake-lab.sh degrades loudly to an empty map: only
     ``lstat``'s ENOENT is "no wake-lab.sh" (#1076). Any other failure to look it up refuses, and
     whatever is there runs, so a link that dangles or loops, or a directory, is a map that refuses."""
     wake = os.path.join(cfg.checkout, "scripts", "wake-lab.sh")
@@ -2325,7 +2325,7 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
     if action in ("reserve", "run", "dispatch", "window") or (action == "list" and "--host" in args):
         found = endpoint_map(cfg)
         if found is None:
-            return refusal_status
+            return 1  # A later assignment attempt can read the map. No registry call was made.
         map_spec = found
     token = my_token(cfg)
     mutation = lease_mutation(LEASE_LOST_STATUS if assignment_step else cfg.lease_loss_status)

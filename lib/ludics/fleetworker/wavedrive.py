@@ -129,16 +129,16 @@ THE ANSWERS:
             ``asleep`` boxes (assign's ``ASSIGN ASLEEP``: nothing asked for them; or the sleeping
             alternates of a block no box took) is THE WAKE's, below, and a wake spends no try. Any
             other exit 1 with no message is tried again each
-            ``RETRY`` seconds, ``TRIES`` times, then attention (for example, a full box or pending
-            window). The closed list of incurable refusals is assign usage (exit 2), and the
-            following cases reported by assign as exit 5:
+            ``RETRY`` seconds, ``TRIES`` times, then attention (for example, a full box, a pending
+            window or a failed endpoint map read). The closed list of incurable refusals is
+            assign usage (exit 2), and the following cases reported by assign as exit 5:
             - run/window usage
             - rejected revision checks (invalid revision or repository, an absent commit, a
               missing or unreadable-by-this-token ``head-of:`` branch returning 404, or a
               successful GitHub response that does not match the requested commit or name a head)
             - invalid request fields, issue or request id, including an id collision by case
-            - a host outside the exact fleet roster, an empty or aliased roster, an unreadable
-              or invalid configured endpoint map, an invalid correctness slot spec, an anchor
+            - a host outside the exact fleet roster, an empty or aliased roster, a successfully
+              read endpoint map with conflicting aliases, an invalid correctness slot spec, an anchor
               without the required lab lock configuration, or an outstanding record on a host
               no longer in the roster
             - a reserved id whose assignment or window definition differs, or whose reservation
@@ -149,7 +149,7 @@ THE ANSWERS:
             - declared measurement inputs changed or conflicted with main, or could not be compared
               (assign.py's THE DECLARED INPUTS). The driver never passes ``--allow-drift``.
             The code sources are ``registry.AssignmentInput``, ``execution.cmd_execution`` (the
-            endpoint map and revision refusals through ``execution.fail(..., refusal_status=...)``),
+            revision refusals through ``execution.fail(..., refusal_status=...)``),
             and assign's usage exits.
             Only assign's status classifies these refusals. Exit 1 or 5 with assignments in the
             message has resumed the worker with those, so it is attention at once for the

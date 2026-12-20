@@ -1412,11 +1412,10 @@ class WindowGap(WindowCase):
                      execution.Done(3, '{"gap":{"wait":"5"}}'), execution.Done(3, "[]")):
             self.assertIsNone(execution.gap_wait(done), done)
 
-    def test_endpoint_map_refusal_needs_action_only_during_assignment(self) -> None:
-        with mock.patch.dict(os.environ, {"LUDICS_EXECUTION_ASSIGN_STEP": ""}):
-            self.assertEqual(self.run_window([], endpoint_map=None), (1, "", "", [], []))
-        with mock.patch.dict(os.environ, {"LUDICS_EXECUTION_ASSIGN_STEP": "1"}):
-            self.assertEqual(self.run_window([], endpoint_map=None), (5, "", "", [], []))
+    def test_unread_endpoint_map_refuses_window_before_dispatch_even_during_assignment(self) -> None:
+        for step in ("", "1"):
+            with self.subTest(step=step), mock.patch.dict(os.environ, {execution.ASSIGN_STEP_ENV: step}):
+                self.assertEqual(self.run_window([], endpoint_map=None), (1, "", "", [], []))
 
     def test_a_checked_head_moving_during_the_gap_cannot_open_the_window(self) -> None:
         checked = "a" * 40
