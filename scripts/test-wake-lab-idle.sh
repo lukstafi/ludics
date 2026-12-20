@@ -280,6 +280,7 @@ proc 104 server "$server" --serve --socket /home/lukstafi/.claude/remote/run/3b6
 proc 105 claude /home/lukstafi/.claude/remote/ccd-cli/2.1.335 --output-format stream-json
 proc 114 2.1.345-0cb6427 /home/lukstafi/.claude/remote/ccd-cli/2.1.345-0cb6427fc088 --output-format stream-json
 proc 115 2.1.346 /home/lukstafi/.local/bin/claude -p
+proc 116 server /home/lukstafi/.claude/remote/ccd-cli/server
 proc 106 sshd-session 'sshd-session: lukstafi@pts/0'
 proc 107 sftp-server /usr/lib/openssh/sftp-server -R
 proc 108 server "$server" --exec
@@ -326,7 +327,7 @@ desktop_busy "unread process list in the desktop user's slice"
 mv -f "$terminal/list" "$terminal/cgroup.procs"
 printf '%s\n' 111 999 >"$terminal/cgroup.procs"
 desktop_busy "unread process in the desktop user's slice"
-for pid in 105 114 115; do
+for pid in 105 114 115 116; do
   printf '%s\n' 111 "$pid" >"$terminal/cgroup.procs"
   busy_case "locked desktop with a claude in the user slice (pid $pid)" \
     "1 other user session(s): 2 (local, since 2026-12-13T11:49:05Z, leader gnome-session, runs claude))" \

@@ -179,21 +179,26 @@ own=${XDG_SESSION_ID:-}; n=0; words=
 nl='
 '
 name() { c=$(cat "/proc/$1/comm" 2>/dev/null | tr -cd 'A-Za-z0-9._:@()-'); case "$c" in ''|-) c='?' ;; esac; printf '%s' "$c"; }
-# plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
-# --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
-plumbing() {
+# A process can be named server and still be a claude by its executable path.
+read_process() {
   args=$({ tr '\0' '\n' <"/proc/$1/cmdline"; } 2>/dev/null) && comm=$(cat "/proc/$1/comm" 2>/dev/null) &&
     [ -n "$args" ] && [ -n "$comm" ] || return 2
   exe=${args%%"$nl"*}; rest=${args#*"$nl"}
+  if [ "$comm" = claude ]; then claude=1; fi
+  case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
+}
+# plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
+# --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
+plumbing() {
+  read_process "$1" || return 2
+  [ "$claude" = 0 ] || return 1
   case "$comm" in
     sshd-session) case "$args" in "sshd-session: "*" [priv]"|"sshd-session: "*"@notty") return 0 ;; esac ;;
     sftp-server) [ "$args" = /usr/lib/openssh/sftp-server ] && return 0 ;;
     server)
       printf '%s\n' "$exe" | grep -Eq '^/.+/\.claude/remote/srv/[0-9a-f]+/server$' || return 1
       case "${rest%%"$nl"*}" in --bridge) app=1; return 0 ;; --serve) app=1; serve=1; return 0 ;; esac ;;
-    claude) claude=1 ;;
   esac
-  case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
   return 1
 }
 # scan <scope directory>: sets app (the app's server is there), unread (1: something in the scope did
@@ -230,7 +235,7 @@ slice_clear() {
   pids=$(find "$1" -path "$1/session-$own.scope" -prune -o -name cgroup.procs -exec cat {} + 2>/dev/null) &&
     [ -n "$pids" ] || return 1
   for p in $pids; do
-    plumbing "$p" || [ "$?" = 1 ] || return 1
+    read_process "$p" || return 1
     [ "$claude" = 0 ] || { other=claude; return 1; }
   done
   other=-
