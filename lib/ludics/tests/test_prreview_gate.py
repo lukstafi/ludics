@@ -1890,6 +1890,45 @@ class ChecklessRedBesideRedCheck(unittest.TestCase):
         self.assertIn(
             "RED — 1 of 2 build checks failed, and 1 workflow run(s) concluded red with no build check", out)
 
+    def test_a_red_check_lists_cancelled_runs_even_in_its_own_suite(self) -> None:
+        # A cancelled workflow can have a failed job. The override covers both.
+        answers = self.answers("", **{"101": ""})
+        answers["actions/runs?head_sha=h1"] = "\n".join([
+            "2026-01-01T00:00:00Z\t100\t1\tpull_request\tci\tcompleted\tcancelled\t1",
+            "2026-01-01T00:00:00Z\t101\t2\tpush\tother build\tcompleted\tcancelled\t2",
+            "2026-01-01T00:00:00Z\t102\t3\tpush\tdeploy\tcompleted\taction_required\t3",
+        ])
+        rc, out, _clock = self.run_checks([answers])
+        self.assertEqual((rc, out.splitlines()[-1]), (1, "checks: verdict=red branch=current"), out)
+        self.assertIn("RED — 1 of 2 build checks failed\n", out)
+        self.assertIn("RED      lint (failure)", out)
+        self.assertCountEqual([line for line in out.splitlines() if "workflow run " in line], [
+            "  stopped  workflow run 100 (ci, cancelled)",
+            "  stopped  workflow run 101 ('other build', cancelled)",
+        ])
+
+    def test_a_checkless_red_lists_only_current_non_advisory_cancelled_runs(self) -> None:
+        runs = "\n".join([
+            "2026-01-01T00:00:00Z\t101\t2\tpull_request\tsetup\tcompleted\tstartup_failure\t2",
+            "2026-01-01T00:00:00Z\t102\t3\tpull_request\tci\tcompleted\tcancelled\t3\t1\t7",
+            "2026-01-01T00:00:01Z\t103\t3\tpull_request\tci\tcompleted\tcancelled\t4\t1\t7",
+            f"2026-01-01T00:00:00Z\t104\t4\tpush\t{MACOS}\tcompleted\tcancelled\t5",
+            "2026-01-01T00:00:00Z\t105\t5\tpush\tdocs\tcompleted\tcancelled\t6",
+        ])
+        answers = {
+            "check-runs": "",
+            "actions/runs?head_sha=h1": runs,
+            "actions/runs/101/jobs": "",
+            "actions/runs/103/jobs": "build\tcancelled\t-\t-",
+            "actions/runs/105/jobs": f"{MACOS}\tcancelled\t-\t-",
+        }
+        rc, out, _clock = self.run_checks([answers])
+        self.assertEqual((rc, out.splitlines()[-1]), (1, "checks: verdict=runred branch=current"), out)
+        self.assertIn("RED — 1 workflow run(s) for this head concluded red", out)
+        self.assertIn("superseded  workflow run 102", out)
+        self.assertEqual([line for line in out.splitlines() if "cancelled" in line],
+                         ["  stopped  workflow run 103 (ci, cancelled)"])
+
     def test_a_red_check_whose_own_run_is_the_red_one_is_reported_once(self) -> None:
         rc, out, _clock = self.run_checks([self.answers("")])
         self.assertEqual((rc, out.splitlines()[-1]), (1, "checks: verdict=red branch=current"), out)
@@ -1906,10 +1945,11 @@ class ChecklessRedBesideRedCheck(unittest.TestCase):
     def test_an_unread_job_list_beside_a_red_check_is_a_note_not_a_3(self) -> None:
         clock = FakeClock()
         setup = "2026-01-01T00:00:00Z\t101\t2\tpull_request\tsetup\tcompleted\tstartup_failure\t2"
-        rounds = [self.answers(setup)]
+        stopped = "2026-01-01T00:00:00Z\t102\t3\tpush\tdocs\tcompleted\tcancelled\t3"
+        rounds = [self.answers(f"{setup}\n{stopped}")]
 
         def gh(name: str, args: Sequence[str]) -> proc.Completed:
-            if "actions/runs/101/jobs" in " ".join(args):
+            if any(f"actions/runs/{rid}/jobs" in " ".join(args) for rid in (101, 102)):
                 return proc.Completed(1, "", "HTTP 502: Bad Gateway")
             return PhasedGh(clock, rounds)(name, args)
 
@@ -1921,6 +1961,8 @@ class ChecklessRedBesideRedCheck(unittest.TestCase):
             rc = gate.check("7", 0)
         self.assertEqual((rc, gate.verdict, gate.checkless_red), (1, "red", 0), out.getvalue())
         self.assertIn("unread   workflow run 101 (setup, startup_failure): its job list could not be read",
+                      out.getvalue())
+        self.assertIn("stopped  workflow run 102 (docs, cancelled) — its job list could not be read",
                       out.getvalue())
 
     def test_no_red_check_reads_the_run_list_as_before(self) -> None:
