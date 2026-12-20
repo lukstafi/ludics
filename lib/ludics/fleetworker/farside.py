@@ -89,11 +89,10 @@ tm_new() {
 # its session is gone, and nothing is retried. Returns 0 with the session up, 2 when the run
 # started and its session is gone, 1 on any other refusal (any message but "server exited
 # unexpectedly", or that one five times running), with tmux's last message on stderr.
-# Its boundary: it proves which try's command started, never what the run did after. A retry
-# starts a server from this shell, as the first try would have with none running; the
-# tmux_env_check and tmux_gh_check the caller ran just before are not repeated (the probe's own
-# session ending is a server's exit again). Fences left by a session that never ran its command
-# are removed (claimed) on the next call.
+# Its boundary: it proves which try's command started, never what the run did after. The caller
+# holds the probe through all tries. If the server dies anyway, it takes the probe with it.
+# A retry can start a server from this shell without repeating tmux_env_check or tmux_gh_check.
+# Fences left by a session that never ran its command are removed (claimed) on the next call.
 tm_worker() {
   local s f i err owner; s=$(sess "$1")
   owner=$(record_id "$2") || { printf 'cannot identify worker record %q\n' "$2" >&2; return 1; }
@@ -770,9 +769,9 @@ skills_freshness() {
 # unstick), which run it in the server just before new-session, as they repeat tmux_env_check.
 # ``ghprobe(bound)`` is it with gh_bound, each call's wall-clock bound (FLEET_GH_TIMEOUT), set.
 GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is made, `bash <file> <dir> <bound>
-# [tmux]`. It writes gh.rc and gh.out (`gh api user`; rc 127 is no gh on PATH), then git.rc and
-# git.out, then done. The git half asks for github.com's HTTPS credential as a push does, with
-# prompts and askpass off, and once the API call passed, tries the credential git returned against
+# [tmux [launcher-pid start]]`. It writes gh.rc and gh.out (`gh api user`; rc 127 is no gh on
+# PATH), then git.rc and git.out, then done. Git retrieves github.com's HTTPS credential as for
+# a push, prompts and askpass off. Once the API call passed, the probe tries that credential against
 # GitHub: a helper can hold a stale password beside a live GH_TOKEN, and retrieving one proves
 # nothing about it. The credential lives in a variable and in that one call's GH_TOKEN, never in
 # a file: git.out holds git's stderr and gh's error alone. The account must be the one gh's own
@@ -780,11 +779,12 @@ GHPROBE = r"""# gh_probe_write <file>: the probe, one file run wherever it is ma
 # accepted (or retrieved, when there was nothing to try it against), 1 no credential, 2 GitHub
 # refused it, 3 no password, 4 another account's, 5 GitHub did not answer the try; 124 is then the
 # helper's own silence, since the try is bounded inside.
-# With `tmux` it ends by killing its own session, so `remain-on-exit` or an interrupted preflight
-# leaves none behind; the caller never passes it outside a probe session (a shell in the user's own
-# pane has TMUX_PANE too).
+# A worker start holds the probe open past `done` so even the server's only session survives
+# until tm_worker returns. If the launcher dies without running its trap, the probe still kills
+# its own session, even under remain-on-exit. Only a probe session gets the `tmux` argument
+# (a shell in the user's own pane has TMUX_PANE too).
 gh_probe_write() {
-  { printf '%s\n' 'set -u'; declare -f bounded; cat <<'PROBE'
+  { printf '%s\n' 'set -u'; declare -f bounded proc_tick proc_lstart start_is; cat <<'PROBE'
 d="$1" t="$2"
 cd / || exit 1
 # Which token variables this session carries, by name alone (ludics-lite#567).
@@ -810,6 +810,8 @@ printf 'protocol=https\nhost=github.com\n\n' > "$d/cred.in"
 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false GCM_INTERACTIVE=never \
   bounded --stdin "$d/cred.in" "$((2 * t + 5))" git_cred "$(cat "$d/gh.rc")" "$(tail -n 1 "$d/gh.out" 2>/dev/null)" "$t" > "$d/git.out"; echo "$?" > "$d/git.rc"
 : > "$d/done"
+# The server's locale and timezone can differ from the launcher's for ps's lstart.
+while [ -n "${4:-}" ] && kill -0 "$4" 2>/dev/null && LC_ALL=C TZ=UTC0 start_is "$4" "$5"; do sleep 1; done
 [ "${3:-}" != tmux ] || [ -z "${TMUX_PANE:-}" ] || tmux kill-session -t "$TMUX_PANE" 2>/dev/null
 PROBE
   } > "$1"
@@ -857,7 +859,13 @@ gh_verdict() {
   esac
   [ -z "$srv" ]
 }
-# tmux_gh_check [login]: the probe as the command of a throwaway session of the tmux server a CLI
+tmux_gh_session=""
+tmux_gh_release() {
+  [ -n "$tmux_gh_session" ] || return 0
+  tm kill-session -t "=$tmux_gh_session" 2>/dev/null
+  tmux_gh_session=""
+}
+# tmux_gh_check [login [hold]]: the probe as the command of a throwaway session of the tmux server a CLI
 # worker would start in, in the shape `launch` starts one (`bash <file>` via new-session, so
 # update-environment and the default shell, and its startup files, apply as they do for the worker;
 # `run-shell` is not that shape: it runs /bin/sh in the most recent session's environment). A new
@@ -871,9 +879,13 @@ gh_verdict() {
 # tmux_gh_envmsg, set whatever it returns, says the new session carries a GitHub token variable
 # (ludics-lite#567: a CLI worker started there hands the PAT to every process it starts); the
 # preflight notes it when this session itself exports none.
-# The session is not iw-*, so no `ls` reads it as a worker.
+# The session is not iw-*, so no `ls` reads it as a worker. With hold, the caller releases
+# a successful probe after publishing the worker, or on EXIT if it refuses before then.
 tmux_gh_check() {
-  local want="${1:-}" pf pd ps perr waited srv="" had=1
+  local want="${1:-}" pf pd ps perr waited srv="" had=1 launcher=""
+  if [ "${2:-}" = hold ]; then
+    launcher=" $$ $(printf '%q' "$(LC_ALL=C TZ=UTC0 proc_start "$$")")"
+  fi
   tmux_gh_msg=""; tmux_gh_down=""; tmux_gh_envmsg=""
   pf=$(mktemp "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); pd=$(mktemp -d "${TMPDIR:-/tmp}/fw-ghprobe.XXXXXX"); ps="fw-ghprobe-$$"
   gh_probe_write "$pf"
@@ -887,13 +899,14 @@ tmux_gh_check() {
     [ "$ghst" != ok ] || want=$ghlast   # GitHub silent: no login to hold the server to
   fi
   tm show-environment -g >/dev/null 2>&1 || had=0
-  if perr=$(tm_new -d -s "$ps" "bash $(printf '%q' "$pf") $(printf '%q' "$pd") $(printf '%q' "$gh_bound") tmux" 2>&1); then
+  if perr=$(tm_new -d -s "$ps" "bash $(printf '%q' "$pf") $(printf '%q' "$pd") $(printf '%q' "$gh_bound") tmux$launcher" 2>&1); then
+    tmux_gh_session=$ps
     # Both calls' bounds and a margin, in tenths; a session gone without `done` has no more to say.
     waited=0
     while [ ! -e "$pd/done" ] && [ "$waited" -lt $((gh_bound * 30 + 150)) ] && tm has-session -t "=$ps" 2>/dev/null; do
       sleep 0.1; waited=$((waited + 1))
     done
-    tm kill-session -t "=$ps" 2>/dev/null   # a probe past its bound; a finished one has gone itself
+    [ -n "$launcher" ] || tmux_gh_release
     gh_read "$pd"
     if [ -n "$ghenv" ] && [ "$had" = 1 ]; then
       tmux_gh_envmsg="a new session of the running tmux server on $BOX gets $ghenv, so a CLI worker started now hands the fleet PAT to every process it starts: $(tmux_restart_advice "$(tm list-sessions -F '#{session_name}' 2>/dev/null)")"
@@ -908,6 +921,7 @@ tmux_gh_check() {
   fi
   rm -rf "$pd" "$pf"
   [ -n "$srv" ] || return 0
+  tmux_gh_release
   if [ "$had" = 1 ]; then
     tmux_gh_msg="the running tmux server on $BOX gives a new session a GitHub credential that does not work ($srv): a CLI worker started now would inherit it; $(tmux_restart_advice "$(tm list-sessions -F '#{session_name}' 2>/dev/null)")"
   else
@@ -1400,6 +1414,7 @@ mkdir -p "$STATE/locks"; wlock="$STATE/locks/$name"
 msg=$(take_lock "$wlock" 0 "lock") || refuse "another launch or unstick of this name is in progress ($msg)"
 archive=""; started=0
 on_exit() {
+  tmux_gh_release
   # Killed anywhere after archiving the old record and before tmux started: put it back; a
   # fresh record that never reached a session is removed, so the name stays launchable. The
   # session itself is the truth: if it exists, nothing is rolled back whatever the flag says.
@@ -1524,7 +1539,7 @@ fi
 args_save "$d" "$@" || refuse "cannot write $d/cli-args"
 model_meta "$d" "$kind" "$@" || refuse "cannot record the model in $d/meta"
 tmux_env_check || refuse "$tmux_env_msg"   # the preflight's read may be minutes old
-tmux_gh_check || refuse "$tmux_gh_msg"   # and so may its GitHub probe of the server
+tmux_gh_check "" hold || refuse "$tmux_gh_msg"   # and so may its GitHub probe of the server
 tm_worker "$name" "$d"; trc=$?
 if [ "$trc" = 2 ]; then
   started=1   # run.sh ran: its record is the evidence of what it did, never rolled back
@@ -1532,6 +1547,7 @@ if [ "$trc" = 2 ]; then
 fi
 [ "$trc" = 0 ] || refuse "tmux failed"
 started=1
+tmux_gh_release
 # Ownership is now visible as a live session; the box-wide lock can go.
 release_lock "$blaunch"; blaunch=""
 if [ "$kind" = codex ] || [ "$kind" = gemini ]; then
@@ -2158,6 +2174,7 @@ input_restore() {
   else head -n "$ilines" "$d/input.jsonl" > "$d/input.jsonl.new" 2>/dev/null && mv -f "$d/input.jsonl.new" "$d/input.jsonl"; fi
 }
 on_exit() {
+  tmux_gh_release
   # Only backups THIS invocation made are ever restored, and only when the session does not
   # exist (the session is the truth); when it does, the backups are stale and are removed
   # so no later refusal can restore them over a completed turn.
@@ -2439,7 +2456,7 @@ fi
 turn_clear
 # A resume creates a session too, with no preflight in front of it.
 tmux_env_check || { printf '%s\n' "UNSTICK REFUSED $BOX/$name: $tmux_env_msg"; exit 1; }
-tmux_gh_check || { echo "UNSTICK REFUSED $BOX/$name: $tmux_gh_msg"; exit 1; }
+tmux_gh_check "" hold || { echo "UNSTICK REFUSED $BOX/$name: $tmux_gh_msg"; exit 1; }
 # A claude session resumes onto the stream-json channel whatever it ran before (a record from
 # before it has no input.jsonl): the new process reads input.jsonl from the first line the old one
 # never echoed -- a message still queued when it died -- or else from the message's own line.
@@ -2507,6 +2524,7 @@ if [ "$trc" != 0 ]; then
   echo "UNSTICK REFUSED $BOX/$name: tmux failed (previous exit record and meta kept)"; exit 1
 fi
 started=1
+tmux_gh_release
 release_lock "$blaunch"; blaunch=""
 rm -f "$d/exit.prev" "$d/meta.prev"
 if [ "$given" = 1 ]; then
