@@ -7,6 +7,7 @@
 # Usage: test-fleet-worker.sh [section ...] (exit 0 all pass, 1 otherwise; skips with a notice
 #                                          when tmux is not installed, which is the CI runner's
 #                                          state unless the workflow installs it)
+#        test-fleet-worker.sh --jobs N [section ...]  (up to N concurrent local parts)
 #        test-fleet-worker.sh --shard I/N  (part I, 0-based, of N contiguous parts; see below)
 #        test-fleet-worker.sh --sections-calling <verb> [action [--mode]]
 #          lexical listing only; closed reader boundary: lib/ludics/fleetworker/suitecalls.py
@@ -17,6 +18,11 @@
 # before anything runs. The setup the sections share -- the shim CLIs, the scratch skills checkout,
 # the scratch project repo -- runs whatever is selected, and a section that needs more than that
 # (the coordinator lease, a finished worker) takes it explicitly, so any section runs on its own.
+#
+# --jobs accepts only local section selectors. The list of sections that must run alone
+# is empty. Each part writes stdout and stderr to one new regular file in a private
+# mktemp directory. There are no caller-supplied log paths or pre-existing destinations.
+# The parent waits for all parts and forwards interruptions to their supervisors.
 #
 # `--shard I/N` is how CI splits the suite across a matrix (ludics#974): the sections are cut into N
 # contiguous parts at the exact section names in FLEET_WORKER_TEST_CUTS ('|'-separated, N-1 of
@@ -112,7 +118,7 @@ SECTIONS=(
 
 usage() {
   cat <<'USAGE'
-usage: test-fleet-worker.sh [--list] [section ... | --shard I/N]
+usage: test-fleet-worker.sh [--list] [[--jobs N] [section ...] | --shard I/N]
        test-fleet-worker.sh --sections-calling <verb> [action [--mode]]
 
 --sections-calling lists lexical calls without running fixtures. Its closed reader
@@ -127,7 +133,11 @@ argument matching no section is refused before anything runs.
 at the exact section names in FLEET_WORKER_TEST_CUTS ('|'-separated, N-1 of
 them). A cut list that does not make N non-empty parts is refused.
 
-Selected sections run in file order, after the setup they all share: the shim
+--jobs N splits the selection among up to N concurrent processes in one slot.
+Each has its own watchdog and prints one complete log. Any failed part fails
+the run. The default is sequential. --list still prints the selection in file order.
+
+Within each part, sections run in file order after their shared setup: the shim
 CLIs, the scratch skills checkout and the scratch project repo. A section that
 needs more than that -- the coordinator lease, a finished worker to read -- takes
 it itself, so any section stands on its own.
@@ -188,10 +198,28 @@ shard_select() {
 ARGS=("$@")   # as given, for the section watchdog's run of this file
 LIST=0
 SHARD=""
+JOBS=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
     --list) LIST=1 ;;
+    --jobs)
+      case "${2:-}" in
+        ''|0*|*[!0-9]*) printf '%s\n' 'FAIL: --jobs needs a positive decimal integer without leading zeros' >&2; exit 1 ;;
+      esac
+      [ -z "$JOBS" ] || { printf '%s\n' 'FAIL: repeated --jobs' >&2; exit 1; }
+      JOBS=$2; shift
+      ;;
+    --exact=*)
+      # Private part arguments: e.g. "execution leg" is itself a substring of five peers.
+      name=${1#--exact=}
+      matched=0
+      for s in "${SECTIONS[@]}"; do
+        if [ "$name" = "$s" ]; then select_section "$name"; matched=1; break; fi
+      done
+      [ "$matched" -eq 1 ] || { printf 'FAIL: unknown section %q\n' "$name" >&2; exit 1; }
+      NAMED=1
+      ;;
     --shard)
       [ "$#" -ge 2 ] || shard_refuse "want I/N after it"
       SHARD=$2; shift
@@ -213,18 +241,20 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ -n "$SHARD" ]; then
+  [ -z "$JOBS" ] || shard_refuse "cannot combine with --jobs"
   [ "$NAMED" -eq 0 ] || shard_refuse "it selects its own sections, so it takes no section arguments"
   shard_select "$SHARD"
   NAMED=1
 fi
-if [ "$LIST" -eq 1 ]; then
-  # The names a run with these arguments would run, in the order it would run them.
+if [ "$LIST" -eq 1 ] || [ -n "$JOBS" ]; then
+  # Resolve overlapping selectors once, in file order, before balancing.
+  ordered=()
   for s in "${SECTIONS[@]}"; do
     keep=$((1 - NAMED))
     for t in ${SELECTED[@]+"${SELECTED[@]}"}; do [ "$t" = "$s" ] && keep=1; done
-    [ "$keep" -eq 0 ] || printf '%s\n' "$s"
+    [ "$keep" -eq 0 ] || ordered+=("$s")
   done
-  exit 0
+  if [ "$LIST" -eq 1 ]; then printf '%s\n' "${ordered[@]}"; exit 0; fi
 fi
 SECTION_TIMEOUT=${FLEET_WORKER_TEST_SECTION_TIMEOUT:-600}
 case "$SECTION_TIMEOUT" in
@@ -266,6 +296,99 @@ missing_tool() {
 }
 command -v tmux >/dev/null 2>&1 || missing_tool tmux
 command -v jq >/dev/null 2>&1 || missing_tool jq
+
+# Split before the watchdog so each fresh shell gets its own supervisor, scratch tree
+# and pid-based tmux sockets. A timeout kills only that part's process group.
+if [ -n "$JOBS" ]; then
+  count=${#ordered[@]}
+  # Cap before shell arithmetic, even for a decimal too long to fit in a shell integer.
+  if [ "${#JOBS}" -gt "${#count}" ] || [ "$JOBS" -gt "$count" ]; then JOBS=$count; fi
+  weights=() totals=() parts=()
+  for ((i=0; i<JOBS; i++)); do totals[i]=0; done
+  # Serial seconds on macbook-pro (#1898). Unmeasured sections get one typical minute.
+  for name in "${ordered[@]}"; do
+    case "$name" in
+      "base gate") seconds=55 ;;
+      "launch / attach / status / log with a project repo and --repo/--branch") seconds=89 ;;
+      "board") seconds=72 ;;
+      "execution run and conclude --from-run") seconds=99 ;;
+      "execution conclude --from-bg-run") seconds=54 ;;
+      "execution tip-run") seconds=144 ;;
+      "execution revisions resolve") seconds=50 ;;
+      "execution assign") seconds=71 ;;
+      "execution windows-witness") seconds=33 ;;
+      "execution conclude --standing-handback") seconds=95 ;;
+      "execution leg") seconds=128 ;;
+      "execution leg (pins, files, slot plan)") seconds=72 ;;
+      "execution leg (reports, owed record, failing lines)") seconds=101 ;;
+      "execution leg (under bg-run, over ssh, stops, holds)") seconds=85 ;;
+      "execution leg (windows, floor, close-out)") seconds=75 ;;
+      "execution leg (gate)") seconds=29 ;;
+      "prs (the supervision read)") seconds=26 ;;
+      "refresh (execution-only boxes)") seconds=33 ;;
+      "execution slot pipeline warning") seconds=3 ;;
+      "execution slot") seconds=160 ;;
+      "execution slot (sleep guard, holds, windows, groups)") seconds=214 ;;
+      "wave kit") seconds=192 ;;
+      "wave kit (queue waits, lease loss, deliveries)") seconds=164 ;;
+      *) seconds=60 ;;
+    esac
+    weights+=("$seconds")
+  done
+  # Give the longest remaining section to the lightest part. Ties keep file order.
+  for ((i=0; i<count; i++)); do
+    longest=0 lightest=0
+    for ((j=1; j<count; j++)); do
+      if (( weights[j] > weights[longest] )); then longest=$j; fi
+    done
+    for ((j=1; j<JOBS; j++)); do
+      if (( totals[j] < totals[lightest] )); then lightest=$j; fi
+    done
+    parts[longest]=$lightest
+    totals[lightest]=$((totals[lightest] + weights[longest]))
+    weights[longest]=0
+  done
+
+  logs=$(mktemp -d "${TMPDIR:-/tmp}/fleet-worker-parts.XXXXXX") || exit 1
+  logs=$(CDPATH= cd "$logs" && pwd -P) || exit 1
+  pids=() pending="" result=1
+  finish_parts() {
+    trap '' INT TERM HUP
+    local pid
+    for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM "$pid" 2>/dev/null; done
+    for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" 2>/dev/null; done
+    rm -r "${logs:?}"
+    exit "${pending:-$result}"
+  }
+  trap finish_parts EXIT
+  # Defer a signal between launch and recording $!, as in the section watchdog.
+  trap 'pending=130' INT
+  trap 'pending=143' TERM HUP
+  unset TEST_FLEET_WORKER_WATCH
+  for ((i=0; i<JOBS; i++)); do
+    args=()
+    for ((j=0; j<count; j++)); do
+      if [ "${parts[j]}" -eq "$i" ]; then args+=("--exact=${ordered[j]}"); fi
+    done
+    "$BASH" "$0" "${args[@]}" >"$logs/$i" 2>&1 </dev/null &
+    pids[i]=$!
+    [ -z "$pending" ] || exit "$pending"
+  done
+  trap 'pending=130; exit 130' INT
+  trap 'pending=143; exit 143' TERM HUP
+  [ -z "$pending" ] || exit "$pending"
+  failed=0
+  for ((i=0; i<JOBS; i++)); do
+    wait "${pids[i]}"; rc=$?
+    unset 'pids[i]'
+    printf '\n=== fleet part %s/%s (exit %s) ===\n' "$((i+1))" "$JOBS" "$rc" || failed=1
+    cat "$logs/$i" || failed=1
+    [ "$rc" -eq 0 ] || failed=1
+  done
+  printf '\n%s parts (%s sections) in %ss\n' "$JOBS" "$count" "$SECONDS" || failed=1
+  result=$failed
+  exit "$result"
+fi
 
 # --- section watchdog (ludics-lite#640) -------------------------------------------------------
 # A hang used to end in the CI job's own timeout, a cancel that named nothing: three heads of #633
@@ -9986,6 +10109,21 @@ expect "--shard with section arguments is refused" 1 "takes no section arguments
   env -u TEST_FLEET_WORKER_WATCH FLEET_WORKER_TEST_CUTS="${SECTIONS[7]}" "$BASH" "$HERE/test-fleet-worker.sh" --list --shard 0/2 usage
 expect "--shard with nothing after it is refused" 1 "want I/N after it" -- \
   env -u TEST_FLEET_WORKER_WATCH "$BASH" "$HERE/test-fleet-worker.sh" --shard
+for bad in '' 0 -1 1+1; do
+  expect "--jobs refuses $(printf '%q' "$bad")" 1 "needs a positive decimal integer" -- \
+    "$BASH" "$HERE/test-fleet-worker.sh" --list --jobs "$bad"
+done
+expect "a repeated job count is refused" 1 "repeated --jobs" -- \
+  "$BASH" "$HERE/test-fleet-worker.sh" --list --jobs 1 --jobs 2
+expect "local jobs cannot change a CI shard" 1 "cannot combine with --jobs" -- \
+  "$BASH" "$HERE/test-fleet-worker.sh" --list --shard 0/1 --jobs 2
+expect "parallel selection still refuses a miss" 1 "no section matches" -- \
+  "$BASH" "$HERE/test-fleet-worker.sh" --list --jobs 2 load absent-section
+if want=$("$BASH" "$HERE/test-fleet-worker.sh" --list "execution leg") &&
+    got=$("$BASH" "$HERE/test-fleet-worker.sh" --list --jobs 3 "leg (gate)" "execution leg") &&
+    [ "$got" = "$want" ]; then
+  ok "parallel listing keeps file order and de-duplicates overlapping selectors"
+else ko "parallel listing changed the selection: ${got:-missing}"; fi
 }
 
 section "section leftover check" && {
@@ -10020,6 +10158,20 @@ if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
   else
     ko "the clean follow-up section did not complete cleanly with 1 total failure -- $out"
   fi
+  # The same leak in its own part must stay red even when the last part passes.
+  env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$lc/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=600 \
+    "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" --jobs 4 load "section call listing" load > "$lc/parts" 2>&1 </dev/null; rc=$?
+  if [ "$rc" -eq 1 ] && awk '
+    /^=== fleet part 1\/2 \(exit 1\) ===$/ { part=1 }
+    /^FAIL: section "load" left outstanding: leak-other on other/ && part==1 { leak=1 }
+    / passed, 1 failed \(1 of / && leak { first=1 }
+    /^=== fleet part 2\/2 \(exit 0\) ===$/ && first { part=2 }
+    /^--- [0-9]+s: section call listing$/ && part==2 { clean=1 }
+    / passed, 0 failed \(1 of / && clean { last=1 }
+    END { exit !last }
+  ' "$lc/parts"; then
+    ok "parallel parts keep the named failure, whole logs and the clean finish"
+  else ko "parallel parts lost the failure or the clean finish (rc=$rc) -- $(cat "$lc/parts")"; fi
 else
   ko "could not plant the second-host leak in the copy of the suite (setup)"
 fi
