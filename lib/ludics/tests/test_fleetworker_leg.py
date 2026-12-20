@@ -32,7 +32,7 @@ class Stream(unittest.TestCase):
     """The leg's status is the sentinel's when it came, else the far side's own, and ssh's 255 with
     no sentinel is UNREACHABLE (4), since a runner's 255 always comes with one."""
 
-    def run_far(self, script: str, *, local: bool) -> tuple[int, str, str]:
+    def run_far(self, script: str, *, local: bool) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
         class Out:
@@ -109,7 +109,7 @@ class Acknowledgement(unittest.TestCase):
         self.ends: list[bytes] = []
 
     def run_far(self, argv: list[str], *, release: Done = Done(0, ""), local: bool = False,
-                ack_wait: float = leg.ACK_WAIT) -> tuple[int, str, str]:
+                ack_wait: float = leg.ACK_WAIT, can_yield: bool = False) -> tuple[int | leg.Held, str, str]:
         out, said, err = io.BytesIO(), io.StringIO(), io.StringIO()
 
         class Out:
@@ -123,8 +123,22 @@ class Acknowledgement(unittest.TestCase):
 
         gate = leg.Gate(lambda _spawn: release, self.receipts.append, lambda: self.ends.append(out.getvalue()))
         with contextlib.redirect_stderr(err), mock.patch.object(leg.sys, "stdout", Out()):
-            rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait)
+            rc = leg.stream(argv, self.body, "box", "t0k", local=local, gate=gate, ack_wait=ack_wait, can_yield=can_yield)
         return rc, out.getvalue().decode(), said.getvalue() + err.getvalue()
+
+    def test_only_an_unambiguous_yield_can_replay(self) -> None:
+        sha = "a" * 64
+        message = f"execution-leg t0k: held: {sha}"
+        for line, status, wanted in ((message, 3, leg.Held(sha)), (message, 255, 4),
+                                     (message.replace("t0k", "another"), 3, 3), (message[:-1], 3, 3),
+                                     (message + "\n" + message, 3, 3), (message + "\nafter", 3, 3),
+                                     ("execution-leg t0k: exit: 75\n" + message, 3, 75)):
+            with self.subTest(line=line, status=status):
+                self.body = f"printf '%s\\n' {shlex.quote(line)}\nexit {status}\n"
+                rc, out, _ = self.run_far([self.bash, "-s"], can_yield=True)
+                self.assertEqual(rc, wanted)
+                if isinstance(wanted, leg.Held):
+                    self.assertEqual(out, "")
 
     def silent_far(self, then: str = "exit 255") -> list[str]:
         # A transport that keeps every byte it is sent (until the leg closes its stdin) and never
@@ -541,6 +555,94 @@ class Stop(unittest.TestCase):
         return subprocess.run([self.bash, "-s", str(pid), token, "10"], input="BOX=box\n" + leg.STOP,
                               capture_output=True, text=True, timeout=60)
 
+    def test_far_stop_during_queued_reader_publication(self) -> None:
+        # Stall just before/after the guardian gets the pid, until the actual far stop's
+        # TERM has reached group.run. A pipe or a sleep alone cannot prove that ordering.
+        for stage in ("before", "after", "legacy"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                fw = root / "fw"
+                fw.write_text(f"""#!/bin/sh
+if [ ! -f first ]; then touch first; printf '%s\\n' '{json.dumps([running()])}'; exit; fi
+sleep 30 &
+echo "$$ $!" > reader
+wait
+""")
+                fw.chmod(0o755)
+                (root / "testbox").mkdir()
+                script = root / "judge"
+                script.write_text("""import signal, sys, time, pathlib
+from ludics.fleetworker import group, slot
+if sys.argv[-1] == 'legacy':
+    current = slot.cmd_slot
+    slot.cmd_slot = lambda cfg, args: current(cfg, args)
+invoke = group.run
+def budget(command, deadline, *args, **kwargs):
+    if list(pathlib.Path('testbox').glob('waiting.*')):
+        pathlib.Path('budget').write_text(str(deadline))
+    return invoke(command, deadline, *args, **kwargs)
+group.run = budget
+end = group.end_group
+def finish(pgid, grace, leader):
+    end(pgid, grace, leader)
+    if leader.returncode is not None: pathlib.Path('reaped').touch()
+group.end_group = finish
+tell, install = group._tell, signal.signal
+received = False
+def observe(sig, handler):
+    def handle(*args):
+        global received
+        received = True
+        return handler(*args)
+    return install(sig, handle if sig == signal.SIGTERM and callable(handler) else handler)
+signal.signal = observe
+def barrier(fd, message):
+    if message == b'D' or not list(pathlib.Path('testbox').glob('waiting.*')):
+        return tell(fd, message)
+    if sys.argv[-1] == 'after':
+        tell(fd, message)
+    for _ in range(500):
+        if pathlib.Path('reader').exists():
+            pathlib.Path('paused').touch()
+        if received: break
+        time.sleep(.02)
+    if received: pathlib.Path('stopped').touch()
+    if sys.argv[-1] != 'after':
+        tell(fd, message)
+group._tell = barrier
+""" + leg.GATE_PY)
+                env = {k: v for k, v in os.environ.items() if not k.startswith(("FLEET_", "ISSUE_WAVE_"))}
+                env.update(FLEET_LOCAL_BOX="testbox", FLEET_BOXES="testbox", FLEET_SLOT_STATE=tmp, ISSUE_WAVE_STATE=tmp)
+                shell = """trap 'stopped=1' TERM
+"$1" "$2" verdict "$3" it '' testbox correctness /h/wt 25 0.1 "$3" execution slot --wait 20 -- true "$4"
+echo "$?" > status
+"""
+                with (root / "testbox/slot.1").open("w") as lock, (root / "log").open("w") as log:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    proc = subprocess.Popen([self.bash, "-c", shell, "far", PY, str(script), str(fw), stage, "t0kfar"],
+                                            cwd=tmp, env=env, stdout=log, stderr=log)
+                    try:
+                        for _ in range(200):
+                            if proc.poll() is not None or (root / "paused").exists():
+                                break
+                            time.sleep(.05)
+                        self.assertTrue((root / "paused").exists(), (root / "log").read_text())
+                        pids = [int(n) for n in (root / "reader").read_text().split()]
+                        done = self.far_stop(proc.pid, "t0kfar")
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        proc.wait(timeout=10)
+                        self.assertTrue((root / "stopped").exists())
+                        self.assertTrue((root / "reaped").exists())
+                        self.assertLessEqual(float((root / "budget").read_text()), slot.QUEUE_STALE / 2)
+                        self.assertEqual((root / "status").read_text().strip(), "143")
+                        self.assertFalse(any(running_pid(pid) for pid in pids))
+                        self.assertNotIn("its run left process", done.stderr)
+                        self.assertEqual(list((root / "testbox").glob("waiting.*")), [])
+                    finally:
+                        if proc.poll() is None:
+                            self.far_stop(proc.pid, "t0kfar")
+                            proc.wait(timeout=15)
+
     def test_the_far_stop_ends_the_wrapper_and_the_far_shell_winds_down(self) -> None:
         # A far shell as LEG runs it: TERM deferred by its trap while its `execution slot` child runs.
         with tempfile.TemporaryDirectory() as tmp:
@@ -626,6 +728,7 @@ class RecordCheckout(unittest.TestCase):
         streamed = mock.Mock(return_value=0)
         with mock.patch.object(leg, "stream", streamed), contextlib.redirect_stdout(out):
             rc = leg.run_leg(cfg, "it", record, [], ["tools/check.sh"], "testbox", "/h/co", worktree, "origin", "main", "", "300")
+        assert isinstance(rc, int)
         return rc, out.getvalue(), streamed
 
     def test_another_worktree_is_refused_naming_the_recorded_one(self) -> None:
@@ -1475,6 +1578,120 @@ class WindowWait(unittest.TestCase):
             result = leg.await_window(cfg, "it", records[0], records, flags, ["tools/check.sh"])
         return result, out.getvalue(), err.getvalue(), reader.call_count
 
+    def test_fractional_remainder_includes_the_post_yield_listing(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="testbox")
+        for prior, delay, held, expected in ((0, .1, True, 0), (.4, .1, True, 0), (.4, .7, False, 1),
+                                             (0, 1.2, False, 1), (0, .1, False, 0)):
+            with self.subTest(prior=prior, delay=delay, held=held):
+                now = [0.0]
+                ids: list[str] = []
+                attempts: list[str] = []
+                polls: list[str] = []
+
+                def sleep(seconds: float) -> None:
+                    now[0] += seconds
+
+                def listing(_cfg: object, waiter: dict[str, Any], timeout: float | None = None) -> Done:
+                    ids.append(waiter["id"])
+                    if attempts:
+                        now[0] += delay
+                    busy = held if attempts else bool(prior)
+                    return Done(0, json.dumps([standing(), window("w1")] if busy else [running()]))
+
+                def run(*args: Any, **kwargs: Any) -> Any:
+                    attempts.append(args[9])
+                    now[0] += 5  # time on the box is separate
+                    return leg.Held("a" * 40) if len(attempts) == 1 else 0
+
+                def poll(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+                    polls.append(args[3]["id"])
+                    if attempts:
+                        now[0] += .1
+                    else:
+                        now[0] = prior
+                    return [running()]
+
+                with mock.patch.object(execution, "listing", listing), mock.patch.object(slot, "retry_listing", listing), \
+                        mock.patch.object(slot, "read_registry", poll), \
+                        mock.patch.object(slot, "release_waiter"), mock.patch.object(leg, "run_leg", run), \
+                        mock.patch.object(time, "monotonic", lambda: now[0]), \
+                        mock.patch.object(time, "sleep", sleep), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree",
+                                               "/w", "--wait-window=1", "--", "true"])
+                self.assertEqual(rc, expected)
+                self.assertEqual(attempts, ["main"] if expected else ["main", "a" * 40])
+                self.assertEqual(len(set(ids)), 2)
+                self.assertEqual(polls, ids[:int(bool(prior))] + (ids[1:] if held else []))
+
+    def test_no_window_wait_inside_the_slot_that_must_drain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                              {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": tmp,
+                               "FLEET_SLOT_HELD": "testbox 1 1 gpu"}, host="testbox")
+            Path(tmp, "testbox").mkdir()
+            with Path(tmp, "testbox/slot.1").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with mock.patch.object(execution, "listing", return_value=Done(0, json.dumps([running()]))), \
+                        mock.patch.object(slot, "retry_listing", return_value=Done(0, json.dumps([standing(), window("w1")]))), \
+                        mock.patch.object(leg, "run_leg", return_value=leg.Held("a" * 40)) as run, \
+                        mock.patch.object(slot, "release_waiter"), mock.patch.object(leg, "await_window", return_value=1) as wait, \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                    rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree",
+                                               "/w", "--wait-window", "--", "true"])
+                self.assertEqual((rc, run.call_count, wait.call_count), (1, 1, 0))
+                self.assertIn("inside a slot on testbox", out.getvalue())
+
+    def test_stopping_the_returning_caller_ends_its_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp, "reader")
+            script = """import os, sys
+from ludics.fleetworker import slot
+from ludics.fleetworker.config import load_config
+cfg = load_config('/x/issue-wave/scripts/fleet-worker.sh', {}, host='testbox')
+slot.far_argv = lambda *a: ['bash', '-c', 'sleep 30 & echo "$$ $!" > "$1"; wait', '_', sys.argv[1]]
+slot.retry_listing(cfg, {'id': 'it'}, 25)
+"""
+            proc = subprocess.Popen([PY, "-c", script, str(pidfile)])
+            try:
+                for _ in range(100):
+                    if pidfile.exists() and pidfile.read_text().strip():
+                        break
+                    time.sleep(.05)
+                pids = [int(n) for n in pidfile.read_text().split()]
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, -signal.SIGTERM)
+            self.assertFalse(any(running_pid(pid) for pid in pids))
+
+    def test_rebound_while_waiting_or_held_twice(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="testbox")
+        first = running()
+        first["request"].update(standing=False, requested_revision="a" * 40)
+        for rebound in (False, True):
+            with self.subTest(rebound=rebound):
+                reads = [Done(0, json.dumps(records)) for records in ([first], [first, window("w1")])]
+                restored = dict(first, rebound_revision="b" * 40) if rebound else first
+                with mock.patch.object(execution, "listing", return_value=reads[0]), mock.patch.object(slot, "release_waiter"), \
+                        mock.patch.object(slot, "retry_listing", return_value=reads[1]), \
+                        mock.patch.object(slot, "read_registry", return_value=[restored]), \
+                        mock.patch.object(leg, "run_leg", return_value=leg.Held("a" * 40)) as run, \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                    rc = leg.leg_command(cfg, ["--request", "it", "--rev", "a" * 40, "--checkout", "/c", "--worktree",
+                                               "/w", "--wait-window", "--", "true"])
+                self.assertEqual(rc, 1)
+                self.assertIn("changed" if rebound else "held again", out.getvalue())
+                self.assertEqual([c.kwargs["can_yield"] for c in run.call_args_list], [True] if rebound else [True, False])
+
+    def test_a_window_before_suspension_names_the_real_holder(self) -> None:
+        rc, out, _, _ = self.wait([], [], first=[running(), window("w1")])
+        self.assertEqual(rc, 1)
+        self.assertIn("measurement window w1 of wave mw", out)
+        self.assertNotIn("null", out)
+
     def test_without_wait_window_it_is_refused_at_once_naming_the_window(self) -> None:
         result, out, _, reads = self.wait([], ["--cpu"])
         self.assertEqual((result, reads), (1, 0))
@@ -1644,7 +1861,7 @@ def leg_args(co: str, wt: str, *, remote: str = "origin", rev: str = "main", wan
     """The far side's positional arguments, in ``leg.LEG``'s order (the list ``run_leg`` sends), with
     a test's defaults: the next argument it takes is added here, not in every test that runs it."""
     return [co, wt, remote, rev, want, pname, request, fetch_timeout, token, fname, no_config, min_free, base,
-            lock_wait, kind, host, wt, str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
+            lock_wait, kind, host, wt, "15", "0", str(len(wrap)), *wrap, str(len(nest)), *nest, *runner]
 
 
 class ForeignHome(unittest.TestCase):
@@ -2003,6 +2220,14 @@ class WorktreeReading(unittest.TestCase):
 
 class CopyReceipts(unittest.TestCase):
     """THE RECEIPT on each copy branch of ``run_leg``: a staged file that could not reach the box."""
+
+    def test_a_failed_retry_copy_is_no_unreached_leg(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        with mock.patch.object(leg, "put_file", return_value=Done(UNREACHABLE, "")), \
+                mock.patch.object(leg, "publish_run_file") as publish, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(leg.run_leg(cfg, "it", running(), [], ["true"], "testbox", "/co", "/wt", "origin",
+                                         "a" * 40, "patch", "30", retry=True), 4)
+        publish.assert_not_called()
 
     def test_each_copy_that_did_not_reach_the_box_leaves_its_receipt(self) -> None:
         for stage, control, shipped in (("control-copy", True, False), ("file-copy", False, True)):
@@ -2377,6 +2602,37 @@ class JudgeOwnsItsRead(unittest.TestCase):
     """THE GATE's judge reads in its own process group, so the reap of its wrapper's command group (a
     stop, a slot's deadline: group.py's kill of the command's group) ends a stalled read with it (the
     at-open checkpoint's finding 5 on #1720)."""
+
+    def test_real_slot_guardian_kills_the_stalled_gate_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reader, fw = root / "reader", root / "fw"
+            fw.write_text('#!/bin/sh\nsleep 30 &\necho "$$ $!" > reader\nwait\n')
+            fw.chmod(0o755)
+            (root / "gate.py").write_text(leg.GATE_PY)
+            wrapper = subprocess.Popen([PY, "-c", """import sys
+from ludics.fleetworker import slot
+slot.run_command(slot.SLOT_PREFIX, "testbox", sys.argv[1:], None, "", None)
+""", "bash", "-c", leg.GATE_SH, "_", PY, "gate.py", "verdict", str(fw), "it", "", "testbox",
+                "correctness", "/h/wt", "25", "", "--", "true"], cwd=tmp)
+            try:
+                for _ in range(100):
+                    if reader.exists() and reader.read_text().strip():
+                        break
+                    time.sleep(.05)
+                pids = [int(p) for p in reader.read_text().split()]
+            finally:
+                wrapper.kill()
+                wrapper.wait(timeout=5)
+            for _ in range(50):
+                if not any(running_pid(pid) for pid in pids):
+                    return
+                time.sleep(.05)
+            for pid in pids:
+                if running_pid(pid):
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
+            self.fail("the reader survived the real guardian")
 
     def test_a_killed_judges_group_takes_its_stalled_read(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

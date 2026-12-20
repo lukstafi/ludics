@@ -1019,7 +1019,8 @@ The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows,
 and `execution tip-run` check the declared disk budget before placement and launch (#1856).
 The `execution leg` fixtures also exhaust simulated disk space during main and control runs.
 The `execution leg (gate)` section checks that a worktree leg reports its end while its
-measurement window stays open (#1637).
+measurement window stays open (#1637). It also drains the slots before a queued leg yields
+its worktree and retries, including on a box predating `--own-checkout` (#1744).
 
 `test-fleet-worker.sh board` drives no-PR close-out through the real conclude CLI and registry
 (#1123): passed and failed runs conclude their own standing record and finish the row, and a

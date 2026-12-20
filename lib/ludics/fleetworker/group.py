@@ -241,7 +241,7 @@ def _await_exit(pid: int, timeout: float) -> None:
         time.sleep(min(timeout, 0.1))
 
 
-def run(command: Sequence[str], deadline: int | None, label: str,
+def run(command: Sequence[str], deadline: float | None, label: str,
         say: Callable[[str], None], grace: float = GRACE,
         started: Callable[[int], None] | None = None, output: int | None = None, reap: bool = False) -> Outcome:
     """Run ``command`` as a session leader, wait for it under the deadline and the forwarded
@@ -287,7 +287,7 @@ def run(command: Sequence[str], deadline: int | None, label: str,
         _tell(guardian, b"%d\n" % pgid)
         if started is not None:
             started(pgid)
-        until = time.monotonic() + deadline if deadline else None
+        until = time.monotonic() + deadline if deadline is not None else None
         outcome: Outcome | None = None
         try:
             armed[0] = True
