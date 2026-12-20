@@ -11,7 +11,9 @@ including both sides of renames. --paths takes literal checkout-relative names.
 Narrow only regular-file edits with both blobs. Python parts are unique, whole
 top-level AST statement lines, including decorators. The remaining bytes and
 part order must agree. For run_verb, also take the modules in changed literal
-match arms' direct module.function(...) calls. No alias or import resolution.
+match arms' direct module.function(...) calls, even on a whole-module edit.
+No alias or import resolution. The fixture register marks CI-only runs and
+the wave brief supplies the lock for scripts/test-wake-lab.sh.
 Fleet sections require suitecalls' exact column-zero headers in SECTIONS order
 and a standalone closing } completing the group under bash -n. Everything
 between groups, setup, helpers and SECTIONS itself is shared. Ambiguity selects
@@ -26,6 +28,7 @@ from dataclasses import dataclass
 from ludics import cli, proc
 from ludics.checkprompts import suitemap as sm
 from ludics.checkprompts.bytes_view import lat, u
+from ludics.checkprompts.registers import platforms_of
 from ludics.checkprompts.tree import Report, Tree
 from ludics.fleetworker.suitecalls import SECTION
 from ludics.prreview.core import shell_quote
@@ -118,10 +121,14 @@ def parts(source: str, module: str, mapping: sm.SuiteMap) -> Spans:
     return spans
 
 
-def arms(source: str) -> dict[str, tuple[str, set[str]]]:
+def arms(source: str) -> set[tuple[str, frozenset[str]]]:
     lines = source.split("\n")
-    result: dict[str, tuple[str, set[str]]] = {}
-    for node in ast.parse(source.encode("latin1")).body:
+    result: set[tuple[str, frozenset[str]]] = set()
+    try:
+        body = ast.parse(source.encode("latin1")).body
+    except (SyntaxError, ValueError):
+        return result
+    for node in body:
         if not isinstance(node, ast.FunctionDef) or node.name != "run_verb":
             continue
         for statement in node.body:
@@ -138,7 +145,8 @@ def arms(source: str) -> dict[str, tuple[str, set[str]]]:
                     and isinstance(call.func.value, ast.Name)
                 }
                 text = "\n".join(lines[pattern.lineno - 1:case.body[-1].end_lineno])
-                result[ast.dump(pattern)] = text, modules
+                # The same literal can have guarded arms before its fallback.
+                result.add((text, frozenset(modules)))
     return result
 
 
@@ -146,17 +154,11 @@ def module_keys(change: Change, module: str, mapping: sm.SuiteMap) -> list[str]:
     if not change.blobs or not any(k.startswith(module + ":") for k in mapping):
         return [module]
     old, new = change.sources()
-    keys = confined(old, new, parts(old, module, mapping), parts(new, module, mapping))
-    if DISPATCH in keys:
-        left, right = arms(old), arms(new)
-        called: set[str] = set()
-        for name in left.keys() | right.keys():
-            if left.get(name) != right.get(name):
-                for side in (left, right):
-                    if name in side:
-                        called.update(side[name][1])
+    keys = confined(old, new, parts(old, module, mapping), parts(new, module, mapping)) or [module]
+    if module == DISPATCH.split(":")[0]:
+        called = {name for _, modules in arms(old) ^ arms(new) for name in modules}
         keys.extend(sorted(called & mapping.keys()))
-    return keys or [module]
+    return keys
 
 
 def sections(source: str) -> Spans:
@@ -171,10 +173,12 @@ def sections(source: str) -> Spans:
         if source[start:start + 1] != "\n":
             return {}
         # A section itself can contain functions, brace groups and here-docs.
-        # Let the shell recognise a complete group, without executing the suite.
+        # Parse the body as an if branch, without executing it. A previous
+        # "} # comment" closing the section would be an unmatched brace here,
+        # not permission to swallow a following shared helper's closing brace.
         end = source.find("\n}\n", start, limit)
         while end != -1:
-            group = source[header.start():end + 3].encode("latin1")
+            group = ("if :; then" + source[start:end] + "\nfi\n").encode("latin1")
             parsed = proc.run_tool("bash", ["--noprofile", "--norc", "-n"], stdin=group, env={"PATH": os.defpath})
             if not parsed.rc and not parsed.stderr:
                 spans[header[1]] = start, end
@@ -239,11 +243,16 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
             else:
                 result.append(shlex.join(["scripts/py", "-m", "unittest", module]))
             continue
+        platforms = platforms_of(path)
+        if "macos" not in platforms:
+            result.append(f"# CI ({', '.join(platforms)}): " + shell_quote(u(path)))
+            continue
+        if path == "scripts/test-wake-lab.sh":
+            result.append(f"# {path} requires bg-run.sh spawn and the wave's host-local lock (see wave brief)")
+            continue
         prefix = ["scripts/run-bash32.sh"]
         if path.endswith(".py"):
             prefix.append("python3")
-        elif path.endswith(".ps1"):
-            prefix += ["pwsh", "-File"]
         elif path == "ship-pr/scripts/test-post-merge-cleanup.sh":
             prefix = ["env", "SHIP_PR_TEST_JOBS=4", *prefix]
         result.append(shlex.join([*prefix, u(path), *sorted(u(arg) for arg in args)]))

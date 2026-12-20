@@ -51,6 +51,15 @@ class Selections(unittest.TestCase):
         self.assertIn(f"{BASH} ship-pr/scripts/test-pr-review-lib.sh", lines)
         self.assertFalse(any("*" in line for line in lines))
 
+    def test_special_hosts_and_lock(self) -> None:
+        lines = self.select("issue-wave/scripts/test-windows-driver.ps1", "scripts/test-workflow-reporters.py",
+                            "ship-pr/scripts/test-pr-review-hostile.py", "scripts/test-wake-lab.sh")
+        self.assertIn("# CI (windows): issue-wave/scripts/test-windows-driver.ps1", lines)
+        self.assertIn("# CI (ubuntu): scripts/test-workflow-reporters.py", lines)
+        self.assertIn("# CI (ubuntu): ship-pr/scripts/test-pr-review-hostile.py", lines)
+        self.assertTrue(any("test-wake-lab.sh" in line and "host-local lock" in line for line in lines))
+        self.assertFalse(any(line.startswith(BASH) for line in lines))
+
 
 class Narrowing(unittest.TestCase):
     def test_git_range(self) -> None:
@@ -103,9 +112,15 @@ class Narrowing(unittest.TestCase):
                                                         "fleetworker/preflight.py")}
         old = ('def run_verb(v):\n    match v:\n        case "log": return workers.cmd_log()\n'
                '        case "other": return preflight.cmd_refresh()\n')
-        with patch.object(owed.Change, "sources", return_value=(old, old.replace("cmd_log()", "cmd_log(1)"))):
-            self.assertEqual(owed.module_keys(owed.Change(module, ("a", "b")), module, mapping),
-                             [owed.DISPATCH, "fleetworker/workers.py"])
+        def keys(new: str) -> list[str]:
+            with patch.object(owed.Change, "sources", return_value=(old, new)):
+                return owed.module_keys(owed.Change(module, ("a", "b")), module, mapping)
+
+        edit = old.replace("cmd_log()", "cmd_log(1)")
+        self.assertEqual(keys(edit), [owed.DISPATCH, "fleetworker/workers.py"])
+        self.assertEqual(keys("import os\n" + edit), [module, "fleetworker/workers.py"])
+        guarded = old.replace('case "log":', 'case "log" if v: return preflight.cmd_log()\n        case "log":')
+        self.assertEqual(keys(guarded), [owed.DISPATCH, "fleetworker/preflight.py"])
 
     def test_sections_and_shared_helpers(self) -> None:
         from ludics import owed
@@ -121,6 +136,8 @@ class Narrowing(unittest.TestCase):
         self.assertEqual(selected(source.replace("one", "1").replace("two", "2")), ["first", "last"])
         for shared in ("shared", "setup", "footer", "first", "SECTIONS"):
             self.assertEqual(selected(source.replace(shared, "other", 1)), [])
+        source = source.replace("}\nhelper", "} # end\nhelper")
+        self.assertEqual(selected(source.replace("shared", "other")), [])
 
     def test_live_sections(self) -> None:
         from ludics import owed
