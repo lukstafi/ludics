@@ -1542,7 +1542,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         within: list[str] | None = facts.within if facts is not None else None
         taken: dict[str, list[str]] = {}  # THE PLACEMENT: the worktrees this call placed a run in, per box
         probed: dict[str, tuple[str, str]] = {}  # ... and its alternates' probes, never a hold
-        sent: dict[str, int] = {}  # dispatches absent from the listing, including named home runs
+        dispatched: dict[str, int] = {}  # dispatches absent from the listing, including named home runs
         for block in selected:
             request_id, kind = block["request_id"], block["kind"]
             home: str | None = block.get("execution_host")
@@ -1648,7 +1648,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                                 dozing.append(box)
                             continue
                 if movable and disk.writes and site != "0" and in_roster(cfg, box):
-                    claims = leg.disk_claims(records, box, request_id, sent.get(box, 0))
+                    claims = leg.disk_claims(records, box, request_id, dispatched.get(box, 0))
                     room = disk_room(cfg, box, site or disk.floor or "20", disk.writes, claims, asked["clone"], asked["checkout"])
                     if room.rc == 3:
                         cramped.append(box)
@@ -1662,7 +1662,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                             f" (exit {room.rc}); asked as before")
                 answer = take(cfg, verb, payload_of(base_fields, asked))
                 if kind == "correctness" and record is None and (answer.rc in (0, 4) or answer.unreachable):
-                    sent[box] = sent.get(box, 0) + 1
+                    dispatched[box] = dispatched.get(box, 0) + 1
                 if answer.rc == ASSIGN_CAPACITY and movable:
                     err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
                         " measurement holds it (above); asking the next box")
