@@ -199,6 +199,7 @@ ARGS=("$@")   # as given, for the section watchdog's run of this file
 LIST=0
 SHARD=""
 JOBS=""
+PART=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
@@ -212,6 +213,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --exact=*)
       # Private part arguments: e.g. "execution leg" is itself a substring of five peers.
+      PART=1
       name=${1#--exact=}
       matched=0
       for s in "${SECTIONS[@]}"; do
@@ -354,8 +356,13 @@ if [ -n "$JOBS" ]; then
   pids=() pending="" result=1
   finish_parts() {
     trap '' INT TERM HUP
-    local pid
-    for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM "$pid" 2>/dev/null; done
+    local pid owner
+    # A later part may have finished long before its turn to print, freeing its
+    # pid for reuse. Only a supervisor still parented by this shell gets TERM.
+    for pid in ${pids[@]+"${pids[@]}"}; do
+      read -r owner <<<"$(ps -o ppid= -p "$pid" 2>/dev/null)"
+      [ "$owner" != "$$" ] || kill -TERM "$pid" 2>/dev/null
+    done
     for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" 2>/dev/null; done
     rm -r "${logs:?}"
     exit "${pending:-$result}"
@@ -467,11 +474,13 @@ watch_end() {
   rm -rf "${WATCH:?}"
   exit "$1"
 }
-if [ "$SECTION_TIMEOUT" -gt 0 ] && [ -z "${TEST_FLEET_WORKER_WATCH:-}" ]; then
+# A parallel part needs the supervisor's group cleanup on interruption even with
+# its timer disabled. The parent can only signal the supervisor itself.
+if [ -z "${TEST_FLEET_WORKER_WATCH:-}" ] && { [ "$SECTION_TIMEOUT" -gt 0 ] || [ "$PART" -eq 1 ]; }; then
   # A ps that cannot print fields answers empty for every process, which reads as a run already
   # over: the watchdog would stop watching at once and block on the run instead. Refused up front.
   [ "$PROC_READING" = kill ] || ps -o pgid=,stat= -p "$$" >/dev/null 2>&1 || {
-    echo "FAIL: the section watchdog reads processes with ps -o, which this host's ps refuses; FLEET_WORKER_TEST_SECTION_TIMEOUT=off runs the suite unwatched" >&2
+    echo "FAIL: the section watchdog reads processes with ps -o, which this host's ps refuses; FLEET_WORKER_TEST_SECTION_TIMEOUT=off runs the sequential suite unwatched" >&2
     exit 1
   }
   WATCH=$(mktemp -d "${TMPDIR:-/tmp}/fleet-worker-watch.XXXXXX")
@@ -498,7 +507,7 @@ if [ "$SECTION_TIMEOUT" -gt 0 ] && [ -z "${TEST_FLEET_WORKER_WATCH:-}" ]; then
   since=$(date +%s) label="the start-up"
   while proc_alive "$child"; do
     [ ! -f "$WATCH/now" ] || read -r since label < "$WATCH/now" || true
-    if [ $(($(date +%s) - since)) -ge "$SECTION_TIMEOUT" ]; then
+    if [ "$SECTION_TIMEOUT" -gt 0 ] && [ $(($(date +%s) - since)) -ge "$SECTION_TIMEOUT" ]; then
       stop_group "$child"
       wait "$child" 2>/dev/null
       echo "FAIL: $label still running after ${SECTION_TIMEOUT}s (FLEET_WORKER_TEST_SECTION_TIMEOUT; raise it on a box this slow); the run's process group was stopped"
@@ -10199,6 +10208,10 @@ printf '#!/bin/sh\nexit 1\n' > "$wd/nops/ps" && chmod +x "$wd/nops/ps"
 expect "a host whose ps cannot print fields is refused, not watched blind (every run would read as over)" 1 \
   "reads processes with ps -o, which this host's ps refuses" -- \
   env -u TEST_FLEET_WORKER_WATCH PATH="$wd/nops:$SUITE_PATH" "$BASH" "$HERE/test-fleet-worker.sh" usage
+expect "parallel parts still require process supervision with the timer off" 1 \
+  "reads processes with ps -o, which this host's ps refuses" -- \
+  env -u TEST_FLEET_WORKER_WATCH PATH="$wd/nops:$SUITE_PATH" FLEET_WORKER_TEST_SECTION_TIMEOUT=off \
+    "$BASH" "$HERE/test-fleet-worker.sh" --jobs 2 load "section call listing"
 cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$mir/issue-wave/scripts/"
 [ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$mir/issue-wave/scripts/"
 cp "$HERE/../../scripts/py" "$mir/scripts/py"
