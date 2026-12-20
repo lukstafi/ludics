@@ -376,9 +376,15 @@ def no_pr_payloads(cfg: Config, wave: str, task: str, records: list[dict[str, An
         unreachable = any(why.rc == 4 for _, why in failures)
         if len(candidates) != 1 or unreachable or ambiguous:
             detail = "; ".join(f"record {shlex.quote(request)}: {' '.join(why.text.splitlines())}" for request, why in failures)
+            if unreachable:
+                remedy = "; retry board close when the host answers"
+            elif ambiguous:
+                remedy = ""  # AmbiguousBgRun already names the box-selection command.
+            else:
+                remedy = ("; give --run the project's test-run directory for that checkout or a bg-run.sh directory"
+                          " whose request file names the standing record")
             raise refused(wave, task, f"run {shlex.quote(directory)} matches {len(candidates)} standing records;"
-                          " need exactly one box and checkout; give --run the project's test-run directory for that"
-                          " checkout or a bg-run.sh directory whose request file names the standing record"
+                          f" need exactly one box and checkout{remedy}"
                           + (f"; {detail}" if detail else "") + "; nothing closed", 4 if unreachable else 1)
         request, serialized = candidates[0]
         if request in matched:
