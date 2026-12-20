@@ -307,6 +307,7 @@ from ludics.prreview.core import shell_quote
 from ludics.prreview.jqsem import path as json_path
 
 MODES = ("none", "paired", "paired+critique")
+# THE TIER: the site's profile for each difficulty tier (issue-wave/SKILL.md, Launch).
 TIER_PROFILES = {"D1": "light", "D1/D2": "light", "D2": "light", "D2/D3": "strong", "D3": "strong"}
 TIERS = tuple(TIER_PROFILES)
 STAGE = re.compile(r"[a-z0-9]+")  # THE STAGE (the header)
