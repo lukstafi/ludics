@@ -37,6 +37,14 @@ WHAT IT REFUSES, with nothing removed and nothing written (exit 1):
 A read that does not answer (the anchor, the registry, the board, origin, the host) is exit 4,
 nothing removed. No manifest at all is ``nothing recorded to undo``, exit 0: a finished run's re-run.
 
+A MOVE (ludics#1862). The driver's internal --host-away <box> binds the move to this
+ready CLI prep's host, without a reassignment approval. Only an unreachable remote host may
+leave its worktree unchecked. A CLI launch under this task lock must reserve before starting
+the worker (workers.py), and the complete registry above retains even concluded ids. It can
+make a worktree before reserving. Nothing there is removed: keep the path in the archived
+manifest and name it for inspection. An answering host still has to report absence. The
+fence records the move so a driver recovering after row removal can finish it.
+
 WHAT IT REMOVES, in this order, each skipped when it is absent already:
   1. the fence: ``unprepare`` appended to the manifest's ``done``, so ``wave launch`` refuses the
      task from here on (its last step is no longer prep's ``ready``);
@@ -216,15 +224,18 @@ def check_origin(wave: Wave, task: str, record: Record) -> None:
         raise Stop(1, f"WAVE UNPREP REFUSED {task}: branch {record.branch} exists on origin (a worker pushed); nothing removed")
 
 
-def check_worktree(cfg: Config, task: str, record: Record) -> None:
+def check_worktree(cfg: Config, task: str, record: Record, *, moving: bool) -> str:
     seen = run_on(cfg, record.host, prelude(cfg, record.host) + WORKTREE_STATE, [record.worktree], capture=True)
     said = substitution(seen.out).splitlines()[-1] if seen.out.strip() else ""
+    if moving and record.remote and seen.unreachable:
+        return f"{record.host} did not answer; inspect {shlex.quote(record.worktree)} there for a worktree left before reservation"
     if seen.unreachable or seen.rc != 0 or not (said == "worktree=absent" or STATE.fullmatch(said)):
         raise Stop(4, f"WAVE UNPREP UNKNOWN {task}: the worktree path {shlex.quote(record.worktree)} on {record.host} could not be"
                       f" read (exit {seen.rc}); nothing removed")
     if said != "worktree=absent":
         raise Stop(1, f"WAVE UNPREP REFUSED {task}: {shlex.quote(record.worktree)} exists on {record.host} ({said}): prep makes no"
                       " worktree for a CLI task, so a launch began; read status there; nothing removed")
+    return ""
 
 
 def check_files(task: str, files: list[tuple[str, str, str]]) -> None:
@@ -245,7 +256,8 @@ def check_files(task: str, files: list[tuple[str, str, str]]) -> None:
                           " task's file of the same name (a task id that ends in a leg's suffix or in -base); nothing removed")
 
 
-def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | None = None) -> int:
+def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | None = None, *,
+               away: str | None = None) -> int:
     gated = anchor_gate(cfg, "WAVE UNPREP", task, False, repo=wave.repository)
     if gated != 0:
         return gated
@@ -255,6 +267,9 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
         cli.say(f"WAVE UNPREP {task}: nothing recorded to undo (no prep manifest {shlex.quote(path)})")
         return 0
     manifest, record, done = read_back
+    if away is not None and (away != record.host or "reassignment" in manifest or
+                             (done[-1:] != [READY] and not (done[-1:] == [FENCE] and manifest.get("moving_from") == away))):
+        raise Stop(1, f"WAVE UNPREP REFUSED {task}: no movable prep on {shlex.quote(away)}; nothing removed")
     if approval is not None:
         legacy = "reassignment" not in manifest
         saved = legacy_reassignment(wave, record, approval["reason"]) if legacy else manifest["reassignment"]
@@ -265,7 +280,7 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
     check_registry(cfg, task, [record.standing, *(leg.standing for leg in record.legs)])
     check_row(cfg, wave, task, record)
     check_origin(wave, task, record)
-    check_worktree(cfg, task, record)
+    unchecked = check_worktree(cfg, task, record, moving=away is not None)
     check_files(task, files)
     removed: list[str] = []
     notes: list[str] = []
@@ -280,6 +295,8 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
 
     if done[-1:] != [FENCE] or (approval is not None and "reassignment" not in manifest):
         fenced_steps = done if done[-1:] == [FENCE] else [*done, FENCE]
+        if away is not None:
+            manifest["moving_from"] = away
         if approval is not None:
             manifest["reassignment"] = approval
         try:
@@ -288,6 +305,8 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
             return failed("fence", f"cannot write {shlex.quote(path)} ({exc.strerror})")
         done = fenced_steps
     expected = {"branch": record.branch, **reassignment_row(approval)} if approval is not None else None
+    if away is not None:
+        expected = {"branch": record.branch, "agent_host": away, "transport": "cli", "reassignment_reason": ""}
     rc = forget_row(cfg, wave.wave, task, record.worker, expected=expected)
     if rc != 0:
         return failed("row", f"the row's removal exited {rc} (above)", mutation_failure_status(rc))
@@ -325,13 +344,14 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
     for note in notes:
         cli.say(f"WAVE UNPREP NOTE {task}: {note}")
     cli.say(f"WAVE UNPREP {task}: unprepared: {len(removed)} piece(s) removed, the manifest kept as {shlex.quote(tomb)};"
-            " wave prep it again under its own id")
+            + (f" {unchecked}" if unchecked else " wave prep it again under its own id"))
     return 0
 
 
 def cmd_unprep(cfg: Config, args: list[str]) -> int:
     bound = len(args) == 4 and args[2] == "--reassignment-approval"
-    if (len(args) != 2 and not bound) or args[0].startswith("--") or args[1].startswith("--"):
+    moving = len(args) == 4 and args[2] == "--host-away"
+    if (len(args) != 2 and not (bound or moving)) or args[0].startswith("--") or args[1].startswith("--"):
         die(f"wave unprep: name the wave file and the task; usage: {USAGE}")
     if not TASK.fullmatch(args[1]):
         die(f"wave unprep: task {args[1]!r} does not match {TASK.pattern}")
@@ -339,7 +359,7 @@ def cmd_unprep(cfg: Config, args: list[str]) -> int:
     approval = parse_reassignment(args[3]) if bound else None
     try:
         with task_lock(wave.directory, args[1], "WAVE UNPREP"):
-            return unprepared(cfg, wave, args[1], approval)
+            return unprepared(cfg, wave, args[1], approval, away=args[3] if moving else None)
     except Stop as stop:
         cli.say(stop.line)
         return stop.rc

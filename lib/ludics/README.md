@@ -1408,6 +1408,13 @@ dispatch inheritance and the not-launched exception. The new Drive and registry 
 
 Agent notes (wave-20261125-ludics, t1345): Driver startup retries busy non-blocking flocks for 50 ms. Plain heartbeat carries forward any saved loop liveness sample. Until-attention checks loops last seen stopped before its first sleep. The wave fixtures hold the real shared probe across startup and verify that the original code refuses both verbs.
 
+Agent notes (wave-20261220-ludics, t1862). Launch wakes share assignment's asynchronous
+wake routine. The separate `wake` turn records a physical box and the queued task so an
+intent survives restart without masking a launch hold. A host refusal lets a prepared task
+try another box inside its retry interval. Only the driver's guarded `--host-away` move
+can leave an unreachable remote worktree unchecked. The registry must still show no
+reservation, including concluded ones. The archived manifest retains the path.
+
 Agent notes (wave-20261220-ludics, t1865). `Driver.available_boxes` filters the candidates
 when a task is due, including a prepared task's sole host. The queue tests use a scratch
 registry to check that placement and A LONG WINDOW share a snapshot. Only the anchor judges a
