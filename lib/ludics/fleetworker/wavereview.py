@@ -195,6 +195,7 @@ from ludics.checkprompts.ceilings import CEILINGS, ceiling_raises, words
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.inputs import DIFF, FETCH_TIMEOUT, FILES
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.takeover import gh_json
 from ludics.fleetworker.transport import run, substitution
@@ -208,7 +209,7 @@ from ludics.prreview.checkpoint import (
     ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
 from ludics.prreview.core import shell_quote
-from ludics.prreview.measurement import hits, matches, measures
+from ludics.prreview.measurement import hits, measures, unmatched
 
 KINDS = ("at-open", "confirm")
 SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "confirm.md",
@@ -230,7 +231,6 @@ PART_NAMES: dict[str, frozenset[str]] = {
 # The confirm round from which a blocking confirm's message steers a recurring invariant to a simpler enforcement,
 # a stuck parser to accepting less (ludics#1447).
 STEER_ROUND = 3
-FETCH_TIMEOUT = 300.0
 LISTING_TIMEOUT = 60.0  # the registry's read for MEASURED INPUTS
 SHOWN_PATHS = 60  # a MEASURED INPUTS line names this many paths of a list, and counts the rest
 PR_NUMBER = re.compile(r"[1-9][0-9]*")
@@ -959,8 +959,7 @@ def changed_paths(call: Call, measured: str) -> list[str] | None:
     if git(call, "cat-file", "-e", f"{measured}^{{commit}}").rc != 0 and \
             git(call, "fetch", "-q", "origin", measured, timeout=FETCH_TIMEOUT).rc != 0:
         return None
-    diff = git(call, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none",
-               measured, call.sha, "--")
+    diff = git(call, *DIFF, measured, call.sha, "--")
     if diff.rc != 0 or (diff.stdout and not diff.stdout.endswith("\0")):
         raise call.refused(f"the paths changed between the measured {measured[:12]} and {call.sha[:12]} could not be read in"
                            f" {call.wave.checkout} ({diff.stderr.strip()[-200:]}); nothing reviewed", 4)
@@ -969,7 +968,7 @@ def changed_paths(call: Call, measured: str) -> list[str] | None:
 
 def files_at(call: Call, measured: str) -> list[str]:
     """Every file of the measured commit, no directory among them."""
-    tree = git(call, "ls-tree", "-r", "-z", "--name-only", measured)
+    tree = git(call, *FILES, measured)
     if tree.rc != 0:
         raise call.refused(f"the files of the measured {measured[:12]} could not be listed in {call.wave.checkout}"
                            f" ({tree.stderr.strip()[-200:]}); nothing reviewed", 4)
@@ -1014,9 +1013,8 @@ def measured_lines(cfg: Config, call: Call) -> str:
         if touched:
             return (f"CHANGED: {len(touched)} path(s) among its {declared} changed since:"
                     f" {path_list(call, number, [(path, pattern) for path, pattern, _ in touched])}")
-        unmatched = [pattern for pattern in inputs if not any(matches(name, pattern) for name in files(measured))]
-        if unmatched:
-            return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in unmatched)} among its {declared} names no file at the"
+        if dead := unmatched(files(measured), inputs):
+            return (f"EXACT HEAD ONLY: {', '.join(shlex.quote(p) for p in dead)} among its {declared} names no file at the"
                     " measured commit, so it bounds nothing (a directory is written with a trailing `/`)")
         return (f"UNCHANGED: no declared input changed; {declared}. Other paths changed since:"
                 f" {path_list(call, number, [(path,) for path in changed])}")

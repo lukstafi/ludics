@@ -1017,7 +1017,8 @@ that a confirm can clear a finding rebutted only in an inline PR reply (#1235).
 The `execution assign` section distinguishes requests that need action, including missing branches
 and noncanonical hosts, from full boxes and pending windows. It checks that a missing branch's
 `ASSIGN ACTION REQUIRED` summary carries the request ID and the cure. Driver unit cases pin
-first-try attention and the six-try backoff.
+first-try attention and the six-try backoff. A measurement without declared inputs must warn both
+the coordinator and the assigned worker.
 The suite runs its ~1000 assertions top to bottom in one shell, which takes about
 sixteen minutes on CI's Ubuntu runner, twenty-four on its macOS one, and up to sixteen on a mac
 shared with other workers. Arguments

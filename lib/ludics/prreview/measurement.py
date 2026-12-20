@@ -53,7 +53,8 @@ write; a PR merged after the record concludes but before the measuring PR merges
 
 THE OTHER READER. ``wave review`` (wavereview.py's MEASURED INPUTS, ludics#1761) asks of a CONCLUDED
 measurement whether its declared inputs changed up to the reviewed head, with this module's
-``measures``, ``matches`` and ``hits``, so a pattern means one thing to both.
+``measures``, ``matches`` and ``hits``, also used by execution assign for drift and conflicts (ludics#1828).
+Both readers use ``unmatched`` for the exact-head warning.
 """
 
 import fnmatch
@@ -195,6 +196,11 @@ def candidates(records: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]
 def matches(name: str, pattern: str) -> bool:
     """One path against one declared pattern (WHAT IS READ: the whole path, a trailing ``/`` a directory)."""
     return fnmatch.fnmatchcase(name, pattern + "*" if pattern.endswith("/") else pattern)
+
+
+def unmatched(names: list[str], inputs: list[str]) -> list[str]:
+    """A result can carry to another head only if every pattern names a measured file."""
+    return [pattern for pattern in inputs if not any(matches(name, pattern) for name in names)]
 
 
 def hits(rows: list[tuple[str, ...]], inputs: list[Any]) -> tuple[tuple[str, str, str], ...]:
