@@ -1960,13 +1960,30 @@ class DrivePaired(DriveCase):
         with self.world():
             self.once()
         self.assertEqual(self.sent(), ["PEER_PLAN\n\nA\r\nB `c`\r\n"], "line endings as the run wrote them")
-        self.session = "0199-b"
-        self.finish(self.plan_run, "peer-plan.md", "\n\n")
-        for name in ("claude-plan.md", "claude-plan.from"):
-            os.remove(os.path.join(self.plans, name))
+        for session, blank in (("0199-b", "\n\n"), ("0199-c", "")):
+            with self.subTest(blank=blank), self.world():
+                self.session = session
+                self.finish(self.plan_run, "peer-plan.md", blank)
+                for name in ("claude-plan.md", "claude-plan.from"):
+                    os.remove(os.path.join(self.plans, name))
+                _, out = self.once()
+                self.assertIn("ended rc=0, but its peer-plan.md was blank", out)
+                self.assertEqual(self.sent(), [])
+
+    def test_a_peer_output_read_error_is_distinct_from_a_blank_plan(self) -> None:
         with self.world():
             self.once()
-        self.assertIn("ended rc=0, and its peer-plan.md did not read", self.attention()[-1])
+            self.finish(self.plan_run, "peer-plan.md", "A plan.\n")
+            original: Any = open
+
+            def unreadable(path: str, *args: Any, **kwargs: Any) -> Any:
+                if path == os.path.join(self.plans, "peer-plan.md"):
+                    raise OSError("read failed")
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(wavedrive, "open", unreadable, create=True):
+                self.once()
+        self.assertIn("peer-plan.md did not read", self.attention()[-1])
         self.assertEqual(self.sent(), [])
 
     def test_the_peer_deadline_holds_while_the_worker_runs_or_is_gone(self) -> None:
@@ -2069,6 +2086,17 @@ class DrivePaired(DriveCase):
         self.assertNotIn("unstick", out)
         self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
 
+    def test_a_replacement_during_save_plan_gets_no_immediate_failure_instruction(self) -> None:
+        self.statuses = [self.status_line()]
+        self.session = "replacement"
+        self.verdicts[self.plan_run] = "rc=1"
+        with self.world():
+            _, out = self.once()
+        self.assertIn("turn 0 session=0199-a", out)
+        self.assertIn("the worker's session changed", out)
+        self.assertNotIn("unstick", out)
+        self.assertIn(f"`peer-plan.sh clean {self.plans}`, step 6", out)
+
     def test_a_failed_run_no_turn_will_read_is_reported_once_by_the_sweep(self) -> None:
         """The sweep reports a terminal failure against its recorded turn, whatever worker could take a relay: a
         same-name replacement (a new session), another name, or a dropped row. Once, across rounds."""
@@ -2101,6 +2129,8 @@ class DrivePaired(DriveCase):
                 self.assertIn(f"turn 0 session=0199-a: {told[0]}", out)
                 self.assertNotIn("unstick", out)
                 self.assertNotIn("the worker waits", told[0])
+                self.assertIn(f"`peer-plan.sh clean {self.plans}`, step 6", told[0])
+                self.assertNotIn("after the resume", told[0])
                 ready = self.msg(0).removesuffix(".md") + ".unavailable.md"
                 self.assertIn(ready, out)
                 with open(ready) as f:
@@ -2118,7 +2148,7 @@ class DrivePaired(DriveCase):
                 if case == "session":
                     self.session = "replacement"
                 elif case == "name":
-                    self.rows = [row("t42", worker="w2-42")]
+                    self.rows = [row("t42", worker="w2-42", planning="paired+critique", plan_dir="/replacement")]
                 elif case in ("dropped", "blank"):
                     self.rows = [row("t42", state="dropped")]
                 elif case == "resumed":
@@ -2137,14 +2167,52 @@ class DrivePaired(DriveCase):
                 self.assertIn(f"turn 0 session={old}", out)
                 self.assertIn(self.plan_run, out)
                 self.assertNotIn("unstick", out)
+                self.assertIn(f"`peer-plan.sh clean {self.plans}`, step 6", out)
+                self.assertNotIn("If this was paired", out)
                 self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
                 if case == "blank":
-                    self.assertIn("peer-plan.md did not read", out)
+                    self.assertIn("peer-plan.md was blank", out)
                     with open(self.attention_file()) as f:
                         self.assertTrue(f.read().startswith("PEER_PLAN_UNAVAILABLE "))
                 else:
                     self.assertEqual(self.attention_file(), os.path.join(self.plans, "peer-plan.md"))
                     self.assertIn(self.attention_file(), out)
+
+    def test_an_older_run_uses_the_dropped_rows_mode_only_for_its_own_directory(self) -> None:
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        for mode, directory, clean, conditional in (("paired", self.plans, True, False),
+                                                    ("paired+critique", self.plans, False, False),
+                                                    ("paired+critique", "/replacement", True, True)):
+            with self.subTest(mode=mode, directory=directory), self.world():
+                self.rows = [row("t42", state="dropped", planning=mode, plan_dir=directory)]
+                with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+                    f.write(json.dumps({"task": "t42", "worker": "w1-42", "session": "old", "turn": 0, "kind": "plan",
+                                        "status": "planning", "run": self.plan_run, "stage": "first", "plan_dir": self.plans}) + "\n")
+                self.verdicts[self.plan_run] = "rc=1"
+                _, out = self.once()
+                self.assertIn("ended rc=1", out)
+                self.assertEqual(f"`peer-plan.sh clean {self.plans}`, step 6" in out, clean)
+                self.assertEqual("If this was paired" in out, conditional)
+                self.assertNotIn("unstick", out)
+
+    def test_only_the_critique_ends_paired_with_critique_when_the_row_is_gone(self) -> None:
+        self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans)]
+        with self.world():
+            self.once()
+            self.verdicts[self.plan_run] = "rc=1"
+            self.state = "RUNNING"
+            _, out = self.once()
+            self.assertIn("ended rc=1", out)
+            self.assertNotIn("peer-plan.sh clean", out)
+            self.state, self.resumes, self.message = "EXITED(0)", 1, self.RECONCILED
+            self.once()
+            self.finish(self.critique_run, "critique.md", "Critique.\n")
+            self.rows = []
+            _, out = self.once()
+        self.assertEqual(self.attention_file(), os.path.join(self.plans, "critique.md"))
+        self.assertIn(f"`peer-plan.sh clean {self.plans}`, step 6", out)
+        self.assertNotIn("unstick", out)
+        self.assertEqual(self.peer(), [])
 
     def test_a_claude_wakeup_can_still_collect_a_valid_plan(self) -> None:
         self.rows = [row("t42", kind="claude", planning="paired", plan_dir=self.plans)]

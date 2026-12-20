@@ -250,8 +250,11 @@ otherwise than ``rc=0`` with its output, or ran past the wait. For the last, the
 ``PEER_PLAN_UNAVAILABLE``/``PEER_CRITIQUE_UNAVAILABLE`` message, with the run's log tail, is left
 ready in ``msgs/`` and named. Only a live row in this round's board and a settled returned turn
 matching the recorded worker, session, counter and turn get a resume command, with the same guards
-as a relay, and the clean (step 6) when that ends the planning. The guards check subsequent session
-and counter changes, not later board edits. A ``paired+critique`` second plan after a first that went to
+as a relay. The guards check subsequent session and counter changes, not later board edits.
+An unavailable message or undeliverable output at the last stage comes with the step 6 clean
+even without a resume command. The recorded mode decides whether this is the last stage. For older
+runs use the board row for that plan directory, or ask the coordinator to check the mode if the
+row is gone. A ``paired+critique`` second plan after a first that went to
 attention (the coordinator answered it by hand) is critiqued all the same: ``critique`` reads the
 planning run's verdict itself. A Claude worker that begins a turn of its own while its relay
 waits is A REVIEW OUTRUN's: the planning and critiquing lines are open runs as a review is.
@@ -1074,6 +1077,23 @@ def relay_guards(worker: Worker, turn: int, resumes: str) -> list[str]:
 
 def unstick_argv(worker: Worker, message: str, guard: Sequence[str]) -> list[str]:
     return ["unstick", worker.box, worker.name, *guard, "--message", message]
+
+
+def peer_cleanup(worker: Worker, entry: dict[str, Any], *, resume: bool = False) -> str:
+    """Step 6 belongs to the recorded planning, even if a replacement has a different mode or directory."""
+    directory = str(entry.get("plan_dir", ""))
+    mode = entry.get("planning")
+    if not mode and worker.fields.get("plan_dir") == directory:
+        mode = worker.fields.get("planning")  # older ledger lines predate the recorded mode
+    critic = entry.get("stage") == "reconciled"
+    if not critic and mode == "paired+critique":
+        return ""
+    command = f"`peer-plan.sh clean {shlex.quote(directory)}`, step 6"
+    if not critic and mode != "paired":
+        return f" If this was paired without critique, clean it once the directory is no longer needed ({command})."
+    if resume:
+        return f"; that ends its planning, so clean it after the resume ({command})"
+    return f" Clean it once no worker or run needs the directory ({command})."
 
 
 @dataclass(frozen=True)
@@ -2111,7 +2131,7 @@ class Driver:
                                   message, stage=stage)
         status, who = ("planning", "peer planner") if stage == "first" else ("critiquing", "critic")
         self.note(worker, turn, "plan", status, f"the {who}'s run {run} waited on for the {stage} plan", run=run, stage=stage,
-                  plan_dir=d, since=now())
+                  plan_dir=d, planning=mode, since=now())
         self.collect_plan(worker, turn, self.ledger[-1])
 
     def peer_outcome(self, entry: dict[str, Any]) -> PeerOutcome:
@@ -2125,15 +2145,15 @@ class Driver:
         if verdict is None or verdict.word is not bgrun.Word.RC or verdict.status != 0:
             return PeerOutcome(verdict.word if verdict else None, output, "", f"ended {line or f'bg-run.sh wait exit {rc}'}")
         try:
-            if not nonempty(output):
+            if not os.path.isfile(output):
                 return PeerOutcome(verdict.word, output, "", f"ended rc=0 with no {name}")
             # Keep the bytes of this read for the relay, including the original line endings.
             with open(output, encoding="utf-8", errors="surrogateescape", newline="") as f:
                 payload = f.read()
         except OSError:
-            payload = ""
-        if not payload.strip():
             return PeerOutcome(verdict.word, output, "", f"ended rc=0, and its {name} did not read")
+        if not payload.strip():
+            return PeerOutcome(verdict.word, output, "", f"ended rc=0, but its {name} was blank")
         return PeerOutcome(verdict.word, output, payload, "")
 
     def peer_receiver(self, owner: Worker, turn: int, entry: dict[str, Any], live: Worker | None) -> tuple[str, list[str]]:
@@ -2143,6 +2163,7 @@ class Driver:
             return "the board no longer serves this worker", []
         if self.last(owner, turn) is not entry:
             return "a later ledger line superseded this turn's peer run", []
+        # Even in collect_plan, save-plan and critique may have taken minutes since the tick's reading.
         got = self.reading(live, timeout=PEER_STATUS_WAIT)
         if got is None:
             return "", []
@@ -2165,7 +2186,7 @@ class Driver:
             return "", []
         return "", relay_guards(owner, turn, read.group(3))
 
-    def expire_peer_runs(self, served: dict[str, Worker], only: str = "") -> None:
+    def expire_peer_runs(self, rows: dict[str, dict[str, str]], served: dict[str, Worker], only: str = "") -> None:
         """THE PEER DEADLINE covers every recorded peer run, served or not. Only wave turn narrows it
         to one task. A later state attention can prevent collection without closing the run."""
         last: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -2178,7 +2199,7 @@ class Driver:
                 continue
             task, run = str(e.get("task")), str(e.get("run", ""))
             live = served.get(task)
-            fields = live.fields if live else {}
+            fields = rows.get(task, {})
             owner = Worker(task, str(e.get("worker")), fields.get("agent_host", ""), fields, session=str(e.get("session", "")),
                            count=str(e.get("count", "resumes")))
             result = self.peer_outcome(e)
@@ -2193,7 +2214,7 @@ class Driver:
                                             f" and stop it if it runs on: `{shlex.quote(helper)} stop {shlex.quote(run)}`")
                 self.note(owner, e["turn"], "plan", EXPIRED, f"the peer run {run} expired {int(PLAN_WAIT) // 60}m after its"
                                                               " PLAN_READY", run=run, stage=e.get("stage", ""),
-                          plan_dir=e.get("plan_dir", ""), since=e.get("since", 0))
+                          plan_dir=e.get("plan_dir", ""), planning=e.get("planning"), since=e.get("since", 0))
                 execute([helper, "stop", run])
                 continue
             lost, guard = self.peer_receiver(owner, e["turn"], e, live)
@@ -2201,7 +2222,7 @@ class Driver:
                 self.unavailable(owner, e["turn"], e, result.ended, guard, lost)
             elif lost:
                 self.attention(owner, e["turn"], "plan", f"the peer run {shlex.quote(run)} for {shlex.quote(owner.name)}"
-                               f" finished but {lost}. Nothing sent. The output is yours.",
+                               f" finished but {lost}. Nothing sent. The output is yours.{peer_cleanup(owner, e)}",
                                result.output, stage=e.get("stage", ""))
 
     def collect_plan(self, worker: Worker, turn: int, last: dict[str, Any]) -> None:
@@ -2251,18 +2272,16 @@ class Driver:
         except OSError:
             tail = ["(no log)"]
         ready = self.turn_file(worker, turn, "unavailable.md")
-        final = critic or worker.fields.get("planning") == "paired"
-        clean = (f"; that ends its planning, so clean it after the resume (`peer-plan.sh clean {shlex.quote(str(last.get('plan_dir', '')))}`,"
-                 " step 6)" if final else "")
         write_atomically(ready, f"{word} the {who}'s run {run} {what}. Its log ends:\n\n"
                                 + "".join(f"    {text}\n" for text in tail))
         if guard:
             command = shlex.join(unstick_argv(worker, ready, guard))
             action = (f"the worker waits: resume it with the prepared message (`{command}`), or start the {who} again"
-                      f" by hand (paired-planning.md, step {step}){clean}")
+                      f" by hand (paired-planning.md, step {step})")
         else:
             action = f"{lost or 'no matching returned turn confirmed'} for {shlex.quote(worker.name)}. Prepared message not sent."
-        self.attention(worker, turn, "plan", f"the {who}'s run {shlex.quote(run)} {what}; {action}", ready,
+        clean = peer_cleanup(worker, last, resume=bool(guard))
+        self.attention(worker, turn, "plan", f"the {who}'s run {shlex.quote(run)} {what}; {action}{clean}", ready,
                        stage=str(last.get("stage", "")))
 
     def unconfirmed(self, worker: Worker, pr: str) -> str:
@@ -2942,7 +2961,7 @@ class Driver:
             return 1
         before = dict(self.stalls)
         # THE PEER DEADLINE (the header): every recorded peer run, served or not.
-        self.expire_peer_runs({w.task: w for w in workers}, only)
+        self.expire_peer_runs(dict(rows_of(doc)), {w.task: w for w in workers}, only)
         for worker in workers:
             if not only or worker.task == only:
                 self.tick(worker)
