@@ -7,7 +7,7 @@ issue. The maintainer's rule (2026-11-13) is that the wave does not hold such a 
 every decision taken is surfaced: on the issue, by a label, and in a ledger the project keeps.
 
     wave decide <wave.json> <issue number> --tier 2|mid-wave|3 --call <one line> --body-file <file>
-                --by <model> [--task <task>] [--posted <url>]
+                --by <model> [--task <task> | --issue-wide] [--posted <url>]
     wave decisions <wave.json>
 
 WHAT ``decide`` DOES, in this order:
@@ -31,8 +31,11 @@ WHAT ``decide`` DOES, in this order:
    record names (its launch record's issue, or a source task's source issue), which the review
    never reads. A posted one prints a NOTE: a decision that widens the scope again reaches the
    reviewer through a fresh at-open review only, since a confirm judges the change since its head.
-2. A record of this issue and call BY THE SAME AUTHORITY (the maintainer for tier 3, the wave for
-   the other two) in ``<wave dir>/decisions.jsonl`` is the decision already made: it is printed
+2. Select the task with ``--task``, or the issue itself with ``--issue-wide``. Omit both to reuse
+   the only target recorded for this issue and call (issue-wide for a new call). Several targets
+   require an explicit choice. A record of this issue, call and target BY THE SAME AUTHORITY
+   (the maintainer for tier 3, the wave for the other two) in ``<wave dir>/decisions.jsonl``
+   is the decision already made: it is printed
    again, and nothing is posted twice. The maintainer's answer to a call the wave recorded is
    another decision, in the wave's own words or not: it is posted and recorded.
    A SCOPE DECISION is not matched by its call: the issue's comments, not the ledger, are what the
@@ -46,8 +49,10 @@ WHAT ``decide`` DOES, in this order:
 3. The lease (not the halt).
 4. The comment, on ``<issue_repository>#<N>`` through ``pr-review.sh comment``: with
    ``--coordinator <model>``, whose footer marks the wave's own post, for tiers 2 and mid-wave;
-   plain for tier 3, whose heading says whose it is. An ambiguous post (exit 3) refuses with exit
-   4: read the issue, and re-run with ``--posted <url>`` when the comment is there.
+   plain for tier 3, with the target inserted below the required heading in a fresh temporary
+   regular file. The input is never rewritten. An ambiguous post (exit 3) refuses with exit
+   4: read the issue, and re-run with the posted target and ``--posted <url>`` when the comment
+   is there. Recovery trusts the supplied URL and target, without reading the remote comment.
 5. The label ``design-joint`` on the issue (``gh issue edit --add-label``). A tracker without the
    label is a ``NOTE``, not a refusal: the record is what the ledger reads.
 6. The record, appended to ``decisions.jsonl``: when, the issue, the tier, the task, the call, who
@@ -56,12 +61,15 @@ WHAT ``decide`` DOES, in this order:
 
 ``decisions`` prints the wave's records as the rows of the project's ledger, newest first:
 ``| date | issue | the call | who decided | comment | status |``, under that header. A wave's own
-record that the maintainer's record of the same issue and call answers is not printed: the
+record that the maintainer's record of the same issue, call and target answers is not printed: the
 maintainer's row is the decision, and the wave's would stay ``unreviewed`` beside it. The coordinator
 adds them to the project's ledger file in ONE close-out commit per wave, so the ledger is no file
 every worker appends to. Which file that is, and its review, are the project's.
 
-What neither verb reads: the decision's merits, the body past its first line, or the ledger file.
+Old tier-3 records with no task take their target from preceding JSONL records alone, in append
+order. An ambiguous answer is shown for reconciliation and answers no row. No history is rewritten.
+The target comes only from flags and records, never free text. Only the first nonblank body line
+is classified, apart from the scope placeholder check above. Neither verb reads the project ledger.
 
 Exit: 0 recorded (or already); 1 refused; 2 usage; 4 the anchor or GitHub did not answer.
 """
@@ -70,6 +78,7 @@ import fcntl
 import json
 import os
 import re
+import tempfile
 from typing import Any, cast
 
 from ludics import cli, proc
@@ -82,6 +91,7 @@ from ludics.fleetworker.wave import REVIEW_NAME, USAGE, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import PLACEHOLDER
 from ludics.fleetworker.wavelaunch import record_of
 from ludics.fleetworker.waveprep import TASK
+from ludics.prreview.reply import read_body_file
 
 TIERS = ("2", "mid-wave", "3")
 MAINTAINER_HEADING = "## Decision update (maintainer, via the wave coordinator)"
@@ -98,6 +108,12 @@ def ledger_path(wave: Wave) -> str:
     return os.path.join(wave.directory, "decisions.jsonl")
 
 
+def target_of(records: list[dict[str, Any]], issue: str, call: str) -> str | None:
+    """An empty string means issue-wide. None means the caller must disambiguate."""
+    targets = {e["task"] for e in records if e.get("issue") == issue and e.get("call") == call and e["task"] is not None}
+    return next(iter(targets), "") if len(targets) <= 1 else None
+
+
 def records_of(wave: Wave) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     try:
@@ -108,7 +124,12 @@ def records_of(wave: Wave) -> list[dict[str, Any]]:
                 except ValueError:
                     continue
                 if isinstance(entry, dict):
-                    out.append(cast(dict[str, Any], entry))
+                    record = cast(dict[str, Any], entry)
+                    if not record.get("task"):
+                        # A task added later must never reopen a historical approval.
+                        legacy = maintainers(record) and not record.get("issue_wide")
+                        record["task"] = target_of(out, record.get("issue", ""), record.get("call", "")) if legacy else ""
+                    out.append(record)
     except FileNotFoundError:
         pass
     return out
@@ -128,10 +149,17 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
     if len(args) < 2 or args[0].startswith("--") or not args[1].lstrip("#").isdigit():
         die(f"wave decide: name the wave file and the issue's number; usage: {USAGE}")
     opts = {"--tier": "", "--call": "", "--body-file": "", "--by": "", "--task": "", "--posted": ""}
+    issue_wide = False
     rest = args[2:]
     while rest:
+        if rest[0] == "--issue-wide":
+            issue_wide = True
+            rest = rest[1:]
+            continue
         if rest[0] not in opts or len(rest) < 2:
             die(f"wave decide: {'unknown option ' + rest[0] if rest[0] not in opts else rest[0] + ' needs a value'}; usage: {USAGE}")
+        if rest[0] == "--task" and not rest[1]:
+            die("wave decide: --task needs a value")
         opts[rest[0]] = rest[1]
         rest = rest[2:]
     wave = load_wave(args[0], "decide")
@@ -144,11 +172,16 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
         die("wave decide: --by takes the coordinator's model, as letters, digits, spaces and . _ + / - (e.g. 'Claude Opus 5.5')")
     if task and not TASK.fullmatch(task):
         die(f"wave decide: --task {task!r} does not match {TASK.pattern}")
-    try:
-        with open(opts["--body-file"], encoding="utf-8") as f:
-            body = f.read()
-    except OSError as exc:
-        die(f"wave decide: --body-file {opts['--body-file']!r} cannot be read ({exc.strerror})")
+    if task and issue_wide:
+        die("wave decide: choose either --task or --issue-wide")
+    if tier == "3":
+        body = read_body_file("wave decide", opts["--body-file"])
+    else:
+        try:
+            with open(opts["--body-file"], encoding="utf-8") as f:
+                body = f.read()
+        except OSError as exc:
+            die(f"wave decide: --body-file {opts['--body-file']!r} cannot be read ({exc.strerror})")
     issue = f"{wave.issue_repository}#{args[1].lstrip('#')}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), "")
     if tier == "3" and first != MAINTAINER_HEADING:
@@ -163,7 +196,8 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
             return refused(issue, why)
     with open(os.path.join(wave.directory, "decisions.lock"), "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        return decided(cfg, wave, issue, tier, call, by, task, opts["--body-file"], opts["--posted"], scope)
+        return decided(cfg, wave, issue, tier, call, by, task if task or issue_wide else None, opts["--body-file"],
+                       body, opts["--posted"], scope)
 
 
 def scope_refusal(wave: Wave, tier: str, task: str, first: str, body: str, number: str) -> str:
@@ -188,12 +222,20 @@ def scope_refusal(wave: Wave, tier: str, task: str, first: str, body: str, numbe
     return ""
 
 
-def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str, body_file: str, url: str,
-            scope: bool = False) -> int:
+def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str | None, body_file: str,
+            body: str, url: str, scope: bool) -> int:
     """Steps 2 to 6, under the wave's decisions lock."""
-    for entry in records_of(wave):
-        if (url and entry.get("url") == url) or (not scope and entry.get("issue") == issue and entry.get("call") == call
-                                                 and maintainers(entry) == (tier == "3")):
+    records = records_of(wave)
+    if url and any(e.get("url") == url for e in records):
+        cli.say(f"WAVE DECIDE {issue}: already recorded ({url}); nothing posted")
+        return 0
+    if task is None:
+        task = target_of(records, issue, call)
+        if task is None:
+            return refused(issue, "this call has several targets, select one with --task <task> or --issue-wide")
+    for entry in records:
+        if (not scope and entry.get("issue") == issue and entry.get("call") == call and entry["task"] == task
+                and maintainers(entry) == (tier == "3")):
             cli.say(f"WAVE DECIDE {issue}: already recorded ({entry.get('url')}); nothing posted")
             return 0
     gated = anchor_gate(cfg, "WAVE DECIDE", issue, True)
@@ -201,8 +243,16 @@ def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, 
         return gated
     if not url:
         helper = os.path.join(cfg.checkout, "ship-pr", "scripts", "pr-review.sh")
-        done = run([helper, "comment", issue, "--body-file", body_file, *([] if tier == "3" else ["--coordinator", by])],
-                   capture=True)
+        command = [helper, "comment", issue, "--body-file"]
+        if tier == "3":
+            target = f"**Task** `{task}`" if task else "**Issue-wide**"
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=wave.directory) as post:
+                answer = body.lstrip().removeprefix(MAINTAINER_HEADING).lstrip("\r\n")
+                post.write(f"{MAINTAINER_HEADING}\n\n{target}\n\n{answer}")
+                post.flush()
+                done = run([*command, post.name], capture=True)
+        else:
+            done = run([*command, body_file, "--coordinator", by], capture=True)
         lines = substitution(done.out).splitlines()
         url = lines[-1].strip() if lines else ""
         if done.rc == 3:
@@ -214,14 +264,18 @@ def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, 
                              timeout=gh_timeout(cfg))
     if labelled.rc != 0:
         cli.say(f"WAVE DECIDE NOTE {issue}: the label {LABEL} was not added (gh exit {labelled.rc}: {labelled.stderr.strip()[-160:]})")
-    entry = {"at": utc_now(), "issue": issue, "tier": tier, "task": task, "call": call,
-             "who": "maintainer" if tier == "3" else f"coordinator of {wave.wave} ({by})", "url": url,
-             "status": "ok" if tier == "3" else "unreviewed"}
+    record: dict[str, Any] = {
+        "at": utc_now(), "issue": issue, "tier": tier, "task": task, "call": call,
+        "who": "maintainer" if tier == "3" else f"coordinator of {wave.wave} ({by})", "url": url,
+        "status": "ok" if tier == "3" else "unreviewed",
+    }
+    if tier == "3" and not task:
+        record["issue_wide"] = True
     with open(ledger_path(wave), "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())
-    cli.say(f"WAVE DECIDE {issue}: tier {tier} recorded as {entry['status']}: {call} ({url})")
+    cli.say(f"WAVE DECIDE {issue}: tier {tier} recorded as {record['status']}: {call} ({url})")
     if scope:
         cli.say(f"WAVE DECIDE NOTE {issue}: {task}'s reviewer reads this at its next review; a decision that widens the scope again"
                 " reaches it through a fresh at-open review only (wave review ... --kind at-open, with --again on a head already"
@@ -239,8 +293,8 @@ def cmd_decisions(cfg: Config, args: list[str]) -> int:
         die(f"wave decisions: name the wave file; usage: {USAGE}")
     wave = load_wave(args[0], "decisions")
     every = records_of(wave)
-    answered = {(e.get("issue"), e.get("call")) for e in every if maintainers(e)}
-    kept = [e for e in every if maintainers(e) or (e.get("issue"), e.get("call")) not in answered]
+    answered = {(e.get("issue"), e.get("call"), e["task"]) for e in every if maintainers(e) and e["task"] is not None}
+    kept = [e for e in every if maintainers(e) or (e.get("issue"), e.get("call"), e["task"]) not in answered]
     # Newest first; records of one second keep the file's order, its last line the newest.
     records = [e for _, _, e in sorted(((str(e.get("at", "")), n, e) for n, e in enumerate(kept)), key=lambda t: t[:2], reverse=True)]
     if not records:
@@ -248,6 +302,8 @@ def cmd_decisions(cfg: Config, args: list[str]) -> int:
         return 0
     cli.say(HEADER)
     for entry in records:
-        cli.say(f"| {str(entry.get('at', ''))[:10]} | {cell(str(entry.get('issue', '')))} | {cell(str(entry.get('call', '')))} |"
+        task = entry["task"]
+        prefix = "[ambiguous task] " if task is None else f"[`{task}`] " if task else ""
+        cli.say(f"| {str(entry.get('at', ''))[:10]} | {cell(str(entry.get('issue', '')))} | {cell(prefix + str(entry.get('call', '')))} |"
                 f" {cell(str(entry.get('who', '')))} | [comment]({entry.get('url', '')}) | {cell(str(entry.get('status', '')))} |")
     return 0
