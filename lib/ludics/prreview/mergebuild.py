@@ -2363,7 +2363,8 @@ def _run(
                                            config.timeout, log_dir=log_dir, candidate=candidate)
     finally:
         if not recorded and subject.repo and outcome in ("failed", "overran"):
-            risk = " A retry may still accept an older pass." if candidate is not None else ""
+            risk = (" A retry may still reuse an earlier local pass or, where enabled, a CI pass for this merge."
+                    if candidate is not None else "")
             warn(f"merge build {subject.label}: could not confirm the {name} receipt ({outcome}).{risk}")
     if candidate is not None and outcome == "passed" and log_dir is not None and ran_for is not None:
         buildhistory.settle(subject.repo, config.command, ran_for, log_dir, candidate)  # the retention completed

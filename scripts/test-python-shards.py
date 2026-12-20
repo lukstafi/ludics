@@ -5,8 +5,8 @@ Boundary: reads python-unit's literal part list and LUDICS_TEST_WATCHDOG scalar,
 pins its single-axis strategy, job name template and --shard invocation at their
 checked-in indentation, and compares the expanded names with the merge-build
 parser's jobs in .github/ship-pr-merge-build. Other step and job semantics
-(conditions, checkout, environment) are outside the name check. Reads
-plus every non-comment line of skill-scripts.yml (refusing workflow-only
+(conditions, checkout, environment) are outside the name check. The suite
+also reads every non-comment line of skill-scripts.yml (refusing workflow-only
 PYTHON_TEST_CUTS), scripts/python-test-cuts.txt, test_*.py paths under lib/,
 and MODULE_TIMINGS in scripts/run-python-tests.py. This checks that workflow
 shape, cuts-file syntax, and recorded-timing headroom, not general YAML, live

@@ -1427,10 +1427,11 @@ class Build(Repo):
         self.assertEqual(rc, 1, out)
         self.assertIn("could not confirm the build receipt (failed)", out)
         self.assertIn("could not confirm the base receipt (failed)", out)
-        self.assertEqual(out.count("A retry may still accept an older pass."), 1, out)
+        risk = "A retry may still reuse an earlier local pass or, where enabled, a CI pass for this merge."
+        self.assertEqual(out.count(risk), 1, out)
         said, _ = self.overrun(head, 1)
         self.assertIn("could not confirm the build receipt (overran)", said)
-        self.assertIn("A retry may still accept an older pass.", said)
+        self.assertIn(risk, said)
 
     def test_an_overrun_past_tight_passes_says_a_re_run_likely_repeats_it(self) -> None:
         """A pass within the bound's last fifth is the #1994 case: the bound was already tight."""
