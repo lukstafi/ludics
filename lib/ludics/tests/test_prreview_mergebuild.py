@@ -2882,6 +2882,33 @@ class Refresh(Repo):
         self.assertIn("PASSED in", out)
         self.assertIsNotNone(refreshed)
 
+    def test_skipped_guard_reconsiders_a_concurrent_merge(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        base = git(self.work, "rev-parse", "HEAD~1")
+        config = BuildConfig("false", ("*.py",), guard="exit 18", guard_inputs=("*.sh",))
+        sides = drift.Drift(0, "main", head, base, [], {}, ["api.sh"], [])
+        with mock.patch.object(mergebuild, "read_config", return_value=config), mock.patch.object(
+            mergebuild, "_build", side_effect=AssertionError("one-sided change started a build")
+        ):
+            verdict = mergebuild.merge_build(GhSession(load_config({})), "owner/repo", "7", head, sides, 10, checkout=self.clone)
+        assert verdict is not None
+        self.assertEqual(verdict.base_sha, base)
+        rc, out, _ = self.refresh(verdict, tip)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("guard failed (exit 18)", out)
+
+    def test_refresh_checks_both_steps_with_two_merge_bases(self) -> None:
+        left, right = self.sides("keep", "seam() { :; }")
+        tree = git(self.work, "merge-tree", "--write-tree", left, right)
+        head = git(self.work, "commit-tree", tree, "-p", left, "-p", right, "-m", "head")
+        tip = git(self.work, "commit-tree", tree, "-p", right, "-p", left, "-m", "tip")
+        git(self.work, "push", "-q", self.remote, f"{tip}:refs/heads/main", f"{head}:refs/pull/7/head")
+        config = BuildConfig("true", ("*.sh",), guard="true", guard_inputs=("*.md",))
+        rc, out, _ = self.refresh(mergebuild.BuildVerdict(head, "main", right, config), tip)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("guard PASSED", out)
+        self.assertIn("PASSED in", out)
+
     def test_refresh_picks_up_a_new_guard_clash(self) -> None:
         head, tip = self.sides("keep", "seam() { :; }")
         config = BuildConfig("true", ("*.sh",), guard="exit 17", guard_inputs=("*.sh",))

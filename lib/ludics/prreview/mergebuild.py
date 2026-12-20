@@ -79,7 +79,8 @@ names of renames. Unread comparisons, overlap, exhaustion, and movement before a
 refuse with both base SHAs (merge.py's MERGE LEASE). A retarget refuses with both branches, and an
 unread target or tip refuses without guessing. If the read sees an already merged PR, confirm the
 landing over REST instead of writing.
-Skipped builds and dry runs carry no verdict to refresh. GitHub pins only the head:
+When the PR touches a guard input, bind even a skip to the observed base so a concurrent
+merge can make the guard due. Other skips and dry runs carry no verdict to refresh. GitHub pins only the head:
 base movement between the last re-read and the call itself stays with the integration loop.
 
 BUILD INPUTS -- the boundary. A path is a build input when one ``input`` glob matches the WHOLE
@@ -1416,7 +1417,7 @@ def merge_build(
     docstring); return to merge, or end the command with its refusal. ``checkout`` is ``merge
     -C``'s clone (None: the working directory); ``override`` is ``--override``'s reason;
     ``slot_wait`` THE SLOT WAIT's override; ``clock`` dates THE MERGE REF's jobs (None: the
-    environment's). Skipping both steps returns None."""
+    environment's). A skip carries a verdict only for a PR touching a guard input."""
     touched = config_touched(drift)
 
     def note(state: str) -> None:
@@ -1435,10 +1436,13 @@ def merge_build(
         return None
     note("read below")
     steps, why = select_steps(drift, config)
+    # A second PR changing guard inputs can land between this drift read and the last ref check.
+    bind_skip = config.guard is not None and bool(build_inputs(drift.pr_paths or [], config.guard_inputs, drift.renamed))
     if not (steps.command or steps.guard):
         cli.say(f"merge build {repo}#{pr}: no build — {why}")
-        return None
-    if os.name == "nt":
+        if not bind_skip:
+            return None
+    elif os.name == "nt":
         fail(
             2,
             f"NOT merging {repo}#{pr}: {why}, and the merge build runs on POSIX hosts only (the fleet's",
@@ -1457,6 +1461,10 @@ def merge_build(
             "so the merge commit cannot be built. Retry.",
         )
 
+    skipped = BuildVerdict(gated, drift.base_ref, drift.base_sha, config, steps=Steps(False, False)) if bind_skip else None
+    if not (steps.command or steps.guard):
+        return skipped
+
     def merge_ref() -> tuple[mergeref.Tested, ...] | str:
         now = (clock or clock_from_env(os.environ)).now()
         return mergeref.tested(session, repo, gated, config.merge_ref_jobs, now)
@@ -1465,7 +1473,7 @@ def merge_build(
         repo, pr, gated, drift.base_ref, drift.base_sha, config, why, checkout=checkout, ceiling=ceiling, override=override,
         candidates=comment_candidates(drift, config), slot_wait=slot_wait, steps=steps,
         merge_ref=merge_ref if config.merge_ref_jobs else None,
-    )
+    ) or skipped
 
 
 def refresh_build(
@@ -1474,6 +1482,8 @@ def refresh_build(
     slot_wait: SlotOverride | None = None,
 ) -> BuildVerdict:
     """Rebuild an admitted candidate on the newly observed base (BASE FRESHNESS)."""
+    if os.name == "nt":
+        fail(2, f"NOT merging {repo}#{pr}: the base moved. Refresh the merge build on a POSIX host.")
     refreshed = _build(
         repo, pr, verdict.head_sha, verdict.base_ref, base_sha, verdict.config,
         "refreshing the merge-build verdict after base movement",
@@ -1642,6 +1652,24 @@ def _build_in_scratch(
             fail(3, f"{stop}: the build's repository could not be made ({made}).")
         if subject.disjoint_from is not None:
             _require_disjoint(stop, tree, quiet, gated, base_ref, subject.disjoint_from, tip)
+        previously_built = steps.command
+        if refresh and config.guard is not None and not (steps.command and steps.guard):
+            # A base advance can introduce a guard clash during a build or vice versa.
+            from ludics.prreview.mergedry import local_drift
+
+            fork = _git([*quiet, "merge-base", "--all", tip, gated], tree)
+            if fork.rc == 0 and _SHA.fullmatch(fork.stdout.strip()):
+                drift = local_drift(tree, tip, gated, fork.stdout.strip(), base_ref)
+            else:
+                # Multiple merge bases leave the paths unknown. Both checks are due.
+                drift = Drift(3)
+            due, _ = select_steps(drift, config)
+            if due.command and not steps.command:
+                candidates = comment_candidates(drift, config)
+            steps = Steps(steps.command or due.command, steps.guard or due.guard)
+            if not (steps.command or steps.guard):
+                cli.say(f"merge build {subject.label}: still no build after base movement")
+                return BuildVerdict(gated, base_ref, tip, config, steps=steps)
         merged = _git([*quiet, "merge-tree", "--write-tree", "--no-messages", tip, gated], tree)
         if merged.rc == 1:
             fail(
@@ -1656,28 +1684,15 @@ def _build_in_scratch(
                 f"{stop}: {why}, and git could not compute the merge of {gated[:8]} into",
                 f"{base_ref} at {tip[:8]} ({_first_line(merged)}; `git merge-tree --write-tree` needs git >= 2.38).{_if_full(scratch)}",
             )
-        previously_built = steps.command
-        if refresh and config.guard is not None:
-            # A base advance can introduce a guard clash during a build or vice versa.
-            from ludics.prreview.mergedry import local_drift
-
-            fork = _git([*quiet, "merge-base", "--all", tip, gated], tree)
-            if fork.rc != 0 or not _SHA.fullmatch(fork.stdout.strip()):
-                fail(3, f"{stop}: could not read a unique merge base for the guard refresh.")
-            drift = local_drift(tree, tip, gated, fork.stdout.strip(), base_ref)
-            due, _ = select_steps(drift, config)
-            if due.command and not steps.command:
-                candidates = comment_candidates(drift, config)
-            steps = Steps(steps.command or due.command, steps.guard or due.guard)
         if steps.command and candidates is not None:
             # COMMENTS ONLY: read again before the checkout and the slot.
             why_not = _comments_only(subject, quiet, tree, tip, gated, written, config, candidates)
             if why_not:
                 activity = "plan" if plan_only else "build"
                 cli.say(f"merge build {subject.label}: no {activity} — {why_not}")
-                if not steps.guard:
-                    return None
                 steps = replace(steps, command=False)
+                if not steps.guard:
+                    return BuildVerdict(gated, base_ref, tip, config, steps=steps) if refresh else None
         merge_sha, err = _commit_out(
             quiet, tree, written, tip, gated, f"ship-pr merge build of {subject.label}", "the merge commit",
             checkout=not plan_only,

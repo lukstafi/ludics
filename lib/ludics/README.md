@@ -886,7 +886,7 @@ prreview/advisoryreds.py
 ```
 
 Agent notes (#1826). A guard is independent of the main build. Keep it ahead of slot selection,
-build history and merge-ref substitution. A guard-only verdict binds the same parents as a build.
+build history and merge-ref substitution. A guard-only verdict and a skip on a PR touching guard inputs bind the same parents as a build.
 On refresh either trigger can become true while the other step runs. The dry-run fixture uses
 the repository config and the real prompt checker on two individually green edits.
 
