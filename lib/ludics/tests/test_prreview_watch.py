@@ -534,11 +534,39 @@ class Pieces(unittest.TestCase):
                 os.mkdir(os.path.join(root, name))
             for name in (f"pr-review-err.{dead.pid}", f"pr-review-gh.{live}.X", "pr-review-gh.vswQwU"):
                 open(os.path.join(root, name), "w").close()
-            tmp_sweep_stale({"TMPDIR": root + "/"})
+            tmp_sweep_stale({"TMPDIR": root + "/", "SHIP_PR_STATE_DIR": root + "/state"})
             self.assertEqual(sorted(os.listdir(root)),
                              sorted([f"pr-review-snap.{live}.BBBB", f"pr-review-gh.{live}.X", "pr-review-gh.vswQwU"]))
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+    def test_merge_build_scratch_sweep_checks_state_and_tmpdir(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / "state"
+            builds = state / "merge-builds"
+            builds.mkdir(parents=True)
+            with subprocess.Popen([sys.executable, "-c", "pass"]) as child:
+                child.wait()
+            dead = f"pr-review-build.{child.pid}.abandoned"
+            live = f"pr-review-build.{os.getpid()}.active"
+            for parent in (builds, Path(root)):
+                (parent / dead).mkdir()
+                (parent / dead / "tree").mkdir()
+                (parent / live).mkdir()
+            # A receipt can share the prefix, and other temporary families do not live here.
+            receipt = builds / f"pr-review-build.{child.pid}.org--repo.jsonl"
+            receipt.touch()
+            link = builds / (dead + "-link")
+            link.symlink_to(builds / live)
+            other = builds / f"pr-review-test.{child.pid}.suite"
+            other.mkdir()
+            tmp_sweep_stale({"SHIP_PR_STATE_DIR": str(state), "TMPDIR": root})
+            for parent in (builds, Path(root)):
+                self.assertFalse((parent / dead).exists())
+                self.assertTrue((parent / live).is_dir())
+            self.assertTrue(receipt.is_file())
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(other.is_dir())
 
 
 # --- the production path ------------------------------------------------------------------------------

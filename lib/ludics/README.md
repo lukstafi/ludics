@@ -936,6 +936,12 @@ middle diagnostics and cleanup survival. Review regression tests distinguish uns
 scan overrun diagnostics once, handle unreadable logs, and enforce replacement decoding; all fail
 against pre-fix `e23e7b0a`.
 
+Agent notes (wave-20261220-ludics, t1833, #1833). An OCANNL merge on minix-amd-linux
+[peaked at 4.85 GiB](https://github.com/lukstafi/ludics/issues/1833#issuecomment-7885089218)
+including command temporaries. Merge checkouts now use the box's `merge-builds` state directory
+unless `TMPDIR` is set and nonempty. `watch` sweeps dead owners' build directories there on
+every invocation, independently of the interval for log staging and of the usual temporary sweep.
+
 Agent notes (wave-20261125-ludics, t1341; refs #1341): On POSIX `watch` sweeps reserved staging
 across the box after the daily interval. The walk and deletion use directory descriptors and
 recheck age under the existing command lock. The seven-day bound uses mtime on the command
