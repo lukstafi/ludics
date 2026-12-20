@@ -460,10 +460,11 @@ loop` makes for a wave's loops:
 
 ```
 fleet-worker.sh execution tip-run <reserve.json> [--tip <branch>] [--base <branch>] --checkout <dir> \
-  [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--reserved <id>] -- <command...>
+  [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--reserved <id>] [--pin-backend <backend>] [--credit] -- <command...>
 fleet-worker.sh execution tip-run --wait <id> [--within <s>] [--tip <branch>]
 ```
 
+- `--credit` lets the pinned cc loop accept a cited pass before taking a slot (see `loopcredit.py`).
 - **The request** is the coordinator's non-standing `correctness` request at exactly one full
   SHA, or at none under `--tip`, which writes the branch's head on GitHub into it. Under
   `--id-prefix` it names no `request_id` either, and the run takes `<prefix>-<n>`, one past the

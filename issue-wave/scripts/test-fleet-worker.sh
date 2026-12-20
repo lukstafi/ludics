@@ -4793,6 +4793,47 @@ expect "--id-prefix beside a named request id is refused" 2 "--id-prefix allocat
 expect "a GPU-loop purpose that does not name its backend is refused" 2 "names its backend, as 'GPU integration loop, <backend>: ...'" -- \
   "${FWT[@]}" execution tip-run "$(tipreq tip-l "$pinned" '{"purpose":"GPU integration loop: cuda"}')" --checkout "$tco" -- echo never
 [ -z "$(state_of tip-l)" ] && ok "...each before anything is reserved" || ko "tip-l was reserved: $(state_of tip-l)"
+# A real tip-run invokes the hook in the pinned checkout before taking the slot. The marker counts
+# executions independently of the registry and the hook sees each tip's own tree.
+git -C "$tsrc" checkout -q -b credit pins || ko "could not branch the credit fixture"
+jq 'del(.request_id,.requested_revision)' "$(tipreq tip-credit "$pinned" '{"purpose":"cc integration loop","integration":true,"repository":"example/project"}')" > "$TMP/credit.json"
+credit_tip() {
+  credit_sha=$(git -C "$tsrc" rev-parse HEAD)
+  git -C "$tsrc" push -q origin credit && printf 'credit %s\n' "$credit_sha" > "$TMP/credit-heads" || ko "could not publish credit tip"
+}
+credit_tip
+credit_cmd=(env SHIM_GH_HEADS="$TMP/credit-heads" "${FWT[@]}" execution tip-run "$TMP/credit.json" --tip credit --checkout "$tco"
+  --id-prefix w-credit --pin-backend cc --credit --cpu -- env OCANNL_BACKEND=cc sh -c 'printf "ran\n" >> "$1"' _ "$TMP/suite-marker")
+expect "without the hook the pinned loop executes" 0 "^TIP-RUN STARTED w-credit-1 testbox $pinned /" -- "${credit_cmd[@]}"
+expect "the executed pass is a credit candidate" 0 "^TIP-RUN CONCLUDED w-credit-1 pass " -- "${FWT[@]}" execution tip-run --wait w-credit-1 --within 60
+cat > "$tsrc/.github/fleet-loop-credit" <<'HOOK'
+#!/bin/sh
+[ "$FLEET_LOOP_BACKEND" = cc ] && [ "$2" = OCANNL_BACKEND=cc ] || exit 1
+if [ -n "$FLEET_LOOP_MERGED_SHA" ]; then
+  printf 'owed %s worker:/runs/one\n' "$FLEET_LOOP_MERGED_SHA"
+elif git diff --quiet "$FLEET_LOOP_TESTED_SHA" "$FLEET_LOOP_TIP_SHA" -- f; then
+  printf 'loop %s %s\n' "$FLEET_LOOP_TESTED_SHA" "$FLEET_LOOP_TESTED_RUN"
+fi
+HOOK
+chmod +x "$tsrc/.github/fleet-loop-credit" && git -C "$tsrc" add .github/fleet-loop-credit &&
+  git -C "$tsrc" commit -q -m hook || ko "could not stage the project hook"
+credit_tip
+expect "unread changes credit the original executed pass" 0 "^TIP-RUN CREDITED w-credit-2 testbox $credit_sha $pinned w-credit-1$" -- "${credit_cmd[@]}"
+printf 'docs\n' > "$tsrc/docs" && git -C "$tsrc" add docs && git -C "$tsrc" commit -q -m docs || ko "could not stage docs"
+credit_tip
+expect "the next credit still cites the execution" 0 "^TIP-RUN CREDITED w-credit-3 testbox $credit_sha $pinned w-credit-1$" -- "${credit_cmd[@]}"
+git -C "$tsrc" checkout -q -b owed HEAD~1 && printf 'change\n' > "$tsrc/f" && git -C "$tsrc" commit -q -am change &&
+  git -C "$tsrc" checkout -q credit && git -C "$tsrc" merge -q --no-ff -m merged owed || ko "could not stage owed merge"
+owed_sha=$(git -C "$tsrc" rev-parse owed)
+credit_tip
+expect "the project's executed owed run covers the merged head" 0 "^TIP-RUN CREDITED w-credit-4 testbox $credit_sha $owed_sha worker:/runs/one$" -- "${credit_cmd[@]}"
+expect "the credited tip reaches the base gate" 0 "^$credit_sha[[:space:]]pass[[:space:]]w-credit-4[[:space:]]" -- "${FWT[@]}" execution integration-records example/project
+[ "$(cat "$TMP/suite-marker")" = ran ] && ok "only the original suite ran" || ko "suite ran for a credit"
+printf 'changed again\n' > "$tsrc/f" && git -C "$tsrc" commit -q -am affected || ko "could not stage affected change"
+credit_tip
+expect "an affected tip executes" 0 "^TIP-RUN STARTED w-credit-5 testbox $credit_sha /" -- "${credit_cmd[@]}"
+expect "the affected run concludes normally" 0 "^TIP-RUN CONCLUDED w-credit-5 pass " -- "${FWT[@]}" execution tip-run --wait w-credit-5 --within 60
+git -C "$tsrc" checkout -q main || ko "could not return the fixture to main"
 # THE YIELD: a worker's assigned leg (any non-standing record) on the box, and nothing is reserved.
 jq -n '{request_id:"tip-leg", wave:"w", worker:"w1", transport:"subagent", issue:"o/r#1", purpose:"cuda leg",
   agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:"origin/main", kind:"correctness"}' > "$TMP/tip-leg.json"

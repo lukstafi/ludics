@@ -668,7 +668,7 @@ fleetworker/holdrecord.py
 fleetworker/farsideclose.py
     issue-wave/scripts/test-fleet-worker.sh "execution leg"
 
-fleetworker/tiprun.py
+fleetworker/tiprun.py fleetworker/loopcredit.py
     issue-wave/scripts/test-fleet-worker.sh "launch /" tip-run
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
@@ -1302,6 +1302,11 @@ correctness and hold for measurement. Assignment text names those forms and leav
 and manually supplied leg commands wrapped once. The CLI brief removes the unusable coordinator
 session id and distinguishes stopping spawned records from foreground start tasks (#1162).
 Unit and shell cases cover routing; negative controls fail with the relevant fixes undone.
+
+Agent notes (wave-20261220-ludics, t1663): `tip-run --credit` only asks a project hook
+after checkout and pin checks. The integration row still has four columns. Read the
+registry's `credit` or the statement's `credited` for the executed SHA and citation.
+Older readers decline statements carrying the extra line and otherwise work as before.
 
 Post-wave diagnostics (wave-20261115-ludics, p2; refs #1158 and #1155): a started GPU
 `tip-run` without `--full-loop` emits one stderr NOTE naming the targeted run, `full_loop: false`,

@@ -1151,7 +1151,7 @@ class Base:
         if rec is not None:
             return Source(
                 "green" if rec.verdict == "pass" else "red",
-                f"source (b): integration record {rec.rid} ran the tip {rec.sha[:8]} and concluded"
+                f"source (b): integration record {rec.rid} judged the tip {rec.sha[:8]} and concluded"
                 f" {rec.verdict} ({rec.when})",
                 f"integration record {rec.rid}",
             )
@@ -1160,7 +1160,7 @@ class Base:
             return None
         name = f"PR #{tp.num}'s head run (roll-forward rule)"
         if tp.verdict == "none":
-            return Source(tp.verdict, f"no integration record ran the tip {sha[:8]}, and {tp.why}", name)
+            return Source(tp.verdict, f"no integration record judged the tip {sha[:8]}, and {tp.why}", name)
         return Source(tp.verdict, f"source (a): {tp.why}", name, tp.first)
 
     def record_at(self, sha: str) -> Record | None:

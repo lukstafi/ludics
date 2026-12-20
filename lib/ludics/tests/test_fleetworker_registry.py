@@ -1020,6 +1020,56 @@ class StoredRequest(RegistryCase):
         self.assertIn("kind must be correctness or measurement", err)
 
 
+class LoopCredit(RegistryCase):
+    def launch(self, n: int, **extra: Any) -> str:
+        identity = f"w-cc-{n}"
+        req = request(identity, transport="coordinator", worker="coordinator", integration=True, tip_run=True,
+                      requested_revision=str(n) * 40)
+        rc, _, why = self.call("run", {**req, **extra})
+        self.assertEqual(rc, 0, why)
+        return identity
+
+    def credit(self, n: int, source: str, sha: str = "1" * 40, **extra: Any) -> tuple[int, Any, str]:
+        return self.call("conclude", {"request_id": f"w-cc-{n}", "verdict": "pass", "log": "citation", "evidence": "checked",
+                                      "observed_sha": str(n) * 40, "remote_checkout": "/co", "handle": "credit:" + source,
+                                      "credit": {"sha": sha, "record": source}, **extra})
+
+    def test_pass_is_direct_and_credit_is_never_a_source(self) -> None:
+        source = self.launch(1)
+        self.assertEqual(self.call("record", {"request_id": source, "state": "running", "handle": "bg-run:mac:/run",
+                                              "observed_sha": "1" * 40, "remote_checkout": "/co", "evidence": "started"})[0], 0)
+        self.assertEqual(self.call("conclude", {"request_id": source, "verdict": "pass", "log": "/log", "evidence": "ok"})[0], 0)
+        credited = self.launch(2)
+        for citation, sha in [(source, "3" * 40), ("missing", "1" * 40), ("box:relative", "1" * 40)]:
+            self.assertEqual(self.credit(2, citation, sha)[0], 1)
+        rc, record, why = self.credit(2, source)
+        self.assertEqual(rc, 0, why)
+        self.assertEqual(record["credit"], {"sha": "1" * 40, "record": source})
+        self.assertEqual(self.credit(2, source)[0], 0, "identical retry")
+        self.launch(3)
+        rc, _, why = self.credit(3, credited, "2" * 40)
+        self.assertEqual(rc, 1)
+        self.assertIn("executed pass", why)
+
+    def test_owed_citation_needs_no_request_id_and_no_start(self) -> None:
+        self.launch(2)
+        for bad in ("waiver", "host:/", "a:/x b:/y", "host:/../log"):
+            self.assertEqual(self.credit(2, bad)[0], 1)
+        self.assertEqual(self.credit(2, "host:/runs/one", verdict="fail")[0], 1)
+        rc, record, why = self.credit(2, "host:/runs/one")
+        self.assertEqual(rc, 0, why)
+        self.assertEqual(record["credit"]["record"], "host:/runs/one")
+        self.assertEqual(self.call("list", {"active": True})[:2], (0, []))
+
+    def test_halt_needs_an_execution(self) -> None:
+        self.launch(2)
+        with open(os.path.join(self.root, "HALT"), "w") as halt:
+            halt.write("red\n")
+        rc, _, why = self.credit(2, "host:/runs/one")
+        self.assertEqual(rc, 1)
+        self.assertIn("outside a halt", why)
+
+
 class BackendMark(RegistryCase):
     """THE BACKEND MARK: `pinned_backend`, top-level, written by a record alone, the backend the
     purpose names."""

@@ -25,7 +25,12 @@ its line); the subject line and anything else are for people and are not read:
   integration-loop: v1 state stopped written=<UTC> why=<stop-file|red|cancelled|refused|unknown|release>
   integration-loop: v1 judged sha=<40 hex> verdict=<pass|fail|timeout> at=<UTC> record=<request id> box=<box>
   integration-loop: v1 started sha=<40 hex> at=<UTC> record=<request id> box=<box>
+  integration-loop: v1 credited sha=<executed sha> record=<request id or host:/run/dir>
   integration-loop: v1 green sha=<40 hex> record=<request id>
+
+A ``credited`` line only accompanies a judged pass. It cites the actual execution
+(loopcredit.py), while judged names the checked tip, its reservation, box and credit time.
+A credit never updates started. Older readers reject the unknown line and fail closed.
 
 ``loop`` and ``state`` stand once each; ``judged`` once the loop's runs have judged a tip, ``started``
 once one started, ``green`` only beside a red ``judged`` whose span the driver reported: the
@@ -45,7 +50,8 @@ the wave and the repository, and whose running evidence begins with the words ti
 loop's command as the entry names it now, at the run's box and commit, at the tip of the entry's
 branch (tiprun.py's ``ran_head``: fixed words at a fixed position, so no argv word can stand in for
 the branch), and ends with its pin of the entry's backend checked (``pin_checked``); ``started``
-from those records too. The driver itself holds the same line: such a run alone makes a tip judged
+from those records too. For a credit, judged instead requires tip-run's exact concluding
+evidence for the same command, box, tip, branch and pin (tiprun.eligible). The driver itself holds the same line: such a run alone makes a tip judged
 at THE RECOVERY, and a recovered run outside it is waited on without renewing anything and its pass
 judges nothing, so the tip runs again as the entry stands. So a run
 from before the entry named the backend, of a command or branch the entry has since changed, or of
@@ -136,6 +142,8 @@ Followed, when the statement carries each optional line, by:
   started-box=<box>
   green-sha=<40 hex>
   green-record=<request id>
+  credited-sha=<executed sha>
+  credited-record=<request id or host:/run/dir>
 
 Exit codes:
   0  live; facts on stdout, stderr empty.
@@ -185,7 +193,7 @@ from typing import Any, assert_never
 from ludics import cli, proc
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import ref_name_ok
+from ludics.fleetworker.registry import credit_ok, ref_name_ok
 from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import err
 from ludics.fleetworker.wave import LOOP_BACKEND
@@ -262,6 +270,7 @@ class Event:
     record: str
     box: str
     verdict: str = ""
+    credited: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -303,6 +312,8 @@ def render(st: Statement) -> str:
         lines.append(f"{LINE}started sha={s.sha} at={s.at} record={s.record} box={s.box}")
     if st.green:
         lines.append(f"{LINE}green sha={st.green[0]} record={st.green[1]}")
+    if st.judged and st.judged.credited:
+        lines.append(f"{LINE}credited sha={st.judged.credited[0]} record={st.judged.credited[1]}")
     return "\n".join(lines) + "\n"
 
 
@@ -321,8 +332,9 @@ def parse(message: str) -> Statement | str:
         if line.startswith(LINE):
             kind, _, rest = line[len(LINE):].partition(" ")
             found.setdefault(kind, []).append(rest)
-    if set(found) - {"loop", "state", "judged", "started", "green"}:
-        return f"an unknown line kind ({', '.join(sorted(set(found) - {'loop', 'state', 'judged', 'started', 'green'}))})"
+    unknown = set(found) - {"loop", "state", "judged", "started", "green", "credited"}
+    if unknown:
+        return f"an unknown line kind ({', '.join(sorted(unknown))})"
     if any(len(v) != 1 for v in found.values()) or "loop" not in found or "state" not in found:
         return "not exactly one loop and one state line (and at most one of each other)"
     head, _, cmd = found["loop"][0].partition(" coverage=full cmd=")
@@ -347,6 +359,13 @@ def parse(message: str) -> Statement | str:
                 return "a judged verdict that judged nothing"
             events[kind] = Event(got["sha"], got["at"], got["record"], got["box"], got.get("verdict", ""))
     green: tuple[str, str] | None = None
+    if "credited" in found:
+        got = _words(found["credited"][0], ("sha", "record"))
+        judged = events.get("judged")
+        if (not judged or judged.verdict != "pass" or not got or not credit_ok(got["sha"], got["record"])
+                or judged.sha == got["sha"] or judged.record == got["record"]):
+            return "a malformed credit or no distinct judged pass"
+        events["judged"] = Event(judged.sha, judged.at, judged.record, judged.box, judged.verdict, (got["sha"], got["record"]))
     if "green" in found:
         got = _words(found["green"][0], ("sha", "record"))
         if got is None or not SHA40.fullmatch(got["sha"]):
@@ -647,6 +666,8 @@ def format_facts(commit: str, st: Statement) -> str:
             f"green-sha={st.green[0]}",
             f"green-record={st.green[1]}",
         ]
+    if st.judged and st.judged.credited:
+        lines += [f"credited-sha={st.judged.credited[0]}", f"credited-record={st.judged.credited[1]}"]
     return "\n".join(lines)
 
 
