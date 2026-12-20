@@ -1418,6 +1418,12 @@ class WindowWait(unittest.TestCase):
         self.assertEqual((result["state"], out, reads), ("launching", "", 2))
         self.assertEqual(err.count("measurement window w1 holds testbox"), 1)
 
+    def test_a_concluded_windows_unused_time_does_not_refuse_the_leg(self) -> None:
+        ended = dict(window("w1", "concluded"), deadline_at="2026-10-18T05:00:00+00:00", deadline_left=18000)
+        restored = [standing("launching"), ended]
+        result, out, _, reads = self.wait([restored], ["--wait-window"], first=[standing(), ended])
+        self.assertEqual((result, out, reads), (restored[0], "", 1))
+
     def test_a_record_the_registry_never_restores_is_refused_at_the_bound_naming_its_window(self) -> None:
         stuck = [standing(), window("w1", "concluded")]
         result, out, _, _ = self.wait([stuck] * 10000, ["--wait-window=1"])

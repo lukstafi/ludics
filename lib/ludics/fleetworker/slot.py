@@ -1758,6 +1758,9 @@ def unopened(record: dict[str, Any]) -> bool:
 def still_needs(record: dict[str, Any]) -> int | None:
     """THE LONG WAIT (the header): the seconds a measurement still needs, its whole budget while its hold
     has not opened and its listed time left after; None where the record does not say, or is past due."""
+    # A leg can still be waiting for its record's restoration beside a concluded window.
+    if record.get("state") == "concluded":
+        return None
     left = deadline_left(record)
     if not left:
         return None
