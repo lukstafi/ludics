@@ -268,7 +268,8 @@ never a relay. Ended other than ``rc=0`` with its output: the step's UNAVAILABLE
 run's recorded turn, once (the final line closes that turn, so its own read never reports it
 again). A valid output whose worker is gone, replaced or retired, or whose turn can no longer
 collect it, goes to the coordinator by path in a final plan attention line. A busy worker or
-unreadable status alone leaves the relay pending. A REVIEW OUTRUN can still collect a valid output,
+unreadable status alone leaves the relay pending. The receiver probe times out after 15 seconds
+so a hung box cannot block the sweep indefinitely. A REVIEW OUTRUN can still collect a valid output,
 but the later turn gets no manual command for an earlier failure. BOUNDARY: the deadline is decided when a
 round reads it: a run still running then is expired even if it would finish a moment later.
 A first plan already in the plan directory whose ``claude-plan.from`` does not name this turn's
@@ -802,6 +803,7 @@ OPEN_RUNS = (*OPEN_REVIEW, *OPEN_PLAN)  # a turn whose answer a background run s
 PAIRED = ("paired", "paired+critique")  # the board's ``planning`` values that pair a task
 RELAYING = "relaying"  # PAIRED PLANNING: a relay on record before its unstick, so never sent twice
 PLAN_WAIT = 1800.0  # PAIRED PLANNING: a peer run still going this long after its PLAN_READY is stopped
+PEER_STATUS_WAIT = 15.0  # a terminal run's receiver check must leave the sweep free to expire other runs
 PEER_PLAN_WAIT = 300.0  # a peer-plan.sh verb's own bound: gh, the board, a worktree and a spawn
 ISSUE_REF = re.compile(r"[\w.-]+/[\w.-]+#[0-9]+")  # peer-plan.sh start's --issue
 RETURNED = re.compile(r"(EXITED\([0-9]+\)|IDLE)")
@@ -1415,13 +1417,14 @@ class Driver:
 
     # --- one worker, one tick ---------------------------------------------------------------------
 
-    def reading(self, worker: Worker, tree: bool = False) -> tuple[str, str, int | None, re.Match[str] | None] | None:
+    def reading(self, worker: Worker, tree: bool = False,
+                timeout: float | None = None) -> tuple[str, str, int | None, re.Match[str] | None] | None:
         """One ``status`` read: the state, the session, the turn (None: a status line whose counter this
         driver cannot read) and the line's match; None when the box did not answer. ``tree``: read with
         ``--tree``, its tree kept in ``self.tree`` for A STALL."""
-        done = self.call("status", worker.box, worker.name, *(["--tree"] if tree else []))
+        done = self.call("status", worker.box, worker.name, *(["--tree"] if tree else []), timeout=timeout)
         self.tree = None
-        if done.rc == 4:
+        if done.rc in (4, 124):
             return None
         if tree:
             self.tree = parse_tree(done.out)
@@ -2140,7 +2143,7 @@ class Driver:
             return "the board no longer serves this worker", []
         if self.last(owner, turn) is not entry:
             return "a later ledger line superseded this turn's peer run", []
-        got = self.reading(live)
+        got = self.reading(live, timeout=PEER_STATUS_WAIT)
         if got is None:
             return "", []
         state, session, current, read = got

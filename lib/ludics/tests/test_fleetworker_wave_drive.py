@@ -2056,6 +2056,19 @@ class DrivePaired(DriveCase):
                 self.assertNotIn("the worker waits", out)
                 self.assertEqual(self.sent(), [])
 
+    def test_a_hung_receiver_probe_is_bounded_and_cannot_supply_a_command(self) -> None:
+        with self.world():
+            self.once()
+            self.verdicts[self.plan_run] = "rc=1"
+            self.rc["status"] = 124  # even the fake's matching stdout cannot establish a receiver
+            with mock.patch.object(wavedrive, "execute", side_effect=self.execute) as calls:
+                _, out = self.once()
+        probes = [c.args[1] for c in calls.call_args_list if c.args[0][1:] == ["status", "far", "w1-42"]]
+        self.assertEqual(probes, [15.0])
+        self.assertIn("ended rc=1", out)
+        self.assertNotIn("unstick", out)
+        self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
+
     def test_a_failed_run_no_turn_will_read_is_reported_once_by_the_sweep(self) -> None:
         """The sweep reports a terminal failure against its recorded turn, whatever worker could take a relay: a
         same-name replacement (a new session), another name, or a dropped row. Once, across rounds."""
