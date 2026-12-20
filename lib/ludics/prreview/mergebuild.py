@@ -2353,11 +2353,18 @@ def _run(
         outcome = "passed"
     else:
         outcome = "failed"
-    with _retain(subject.repo, subject.pr, gated, tip, name, log, status) as log_dir:
-        if log_dir:
-            cli.say(f"merge build {subject.label}: retained log/status in {shlex.quote(log_dir)}")
-        buildhistory.record(subject.repo, config.command, outcome, took if ran_for is None else ran_for,
-                            config.timeout, log_dir=log_dir, candidate=candidate)
+    # Retention itself can refuse before the receipt write on a full disk.
+    recorded = False
+    try:
+        with _retain(subject.repo, subject.pr, gated, tip, name, log, status) as log_dir:
+            if log_dir:
+                cli.say(f"merge build {subject.label}: retained log/status in {shlex.quote(log_dir)}")
+            recorded = buildhistory.record(subject.repo, config.command, outcome, took if ran_for is None else ran_for,
+                                           config.timeout, log_dir=log_dir, candidate=candidate)
+    finally:
+        if not recorded and subject.repo and outcome in ("failed", "overran"):
+            warn(f"merge build {subject.label}: could not confirm the {name} receipt ({outcome})."
+                 " A retry may still accept an older pass.")
     if candidate is not None and outcome == "passed" and log_dir is not None and ran_for is not None:
         buildhistory.settle(subject.repo, config.command, ran_for, log_dir, candidate)  # the retention completed
     return _Ran("" if timed_out else rc_text, done, took if ran_for is None else ran_for,

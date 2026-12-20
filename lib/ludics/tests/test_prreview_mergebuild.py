@@ -1420,6 +1420,15 @@ class Build(Repo):
         self.assertIn("A re-run will likely repeat this overrun (1 earlier overrun(s))", refusal)
         self.assertIn("raise `timeout` in .github/ship-pr-merge-build", refusal)
 
+    def test_lost_receipt_warns_on_failure_and_overrun(self) -> None:
+        head, _ = self.sides("sleep 30", "seam() { :; }")
+        (Path(self.dir) / "state/merge-builds/owner--repo.jsonl").mkdir(parents=True)
+        rc, out = self.build(head, "exit 3")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("could not confirm the build receipt (failed)", out)
+        said, _ = self.overrun(head, 1)
+        self.assertIn("could not confirm the build receipt (overran)", said)
+
     def test_an_overrun_past_tight_passes_says_a_re_run_likely_repeats_it(self) -> None:
         """A pass within the bound's last fifth is the #1994 case: the bound was already tight."""
         head, _ = self.sides("sleep 30", "seam() { :; }")
