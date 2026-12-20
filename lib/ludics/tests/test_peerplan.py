@@ -146,6 +146,17 @@ class PeerPlan(harness.PeerPlanCase):
         self.fleet("board", "set", "w", "t7", "planning=paired")
         self.assertEqual(self.wait(self.start_on_board("t7", "--wave-file", path)), "rc=0")
 
+    def test_wave_start_records_the_explicit_critic_probed_by_preflight(self) -> None:
+        path = os.path.join(self.tmp, "wave.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(wave_data(self.tmp, wave="w", planning={"planner": {"model": "gpt-6.2-sol"}}), f)
+        self.paired_board("paired+critique")
+        run = self.start_on_board("t7", "--wave-file", path, "--critic-model", "opus", "--critic-effort", "medium")
+        self.assertEqual(self.wait(run), "rc=0")
+        self.critique_ok()
+        with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"model": "opus", "effort": "medium"})
+
     def test_critique_needs_a_model_and_a_supplied_wave_supersedes_the_saved_critic(self) -> None:
         path = os.path.join(self.tmp, "wave.json")
         with open(path, "w", encoding="utf-8") as f:

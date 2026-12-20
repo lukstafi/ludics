@@ -61,7 +61,9 @@ PLANNING). It hands you, the worker waiting: step 5, an unpairable `PLAN_READY`,
    `--wave-file` reads the wave name, selects the planner and records the critic in `meta.json`.
    `planning.by_kind` overrides `planning.planner` and `planning.critic` for a worker kind.
    A profile's critic takes precedence. A missing required model stops the start before allocation.
-   Without a wave file, pass `--model` to each verb and `--wave <wave>` with `--task` to start.
+   As in preflight, `start` accepts `--model` for the planner and `--critic-model` and
+   `--critic-effort` for the recorded critic. Without a wave file, name each model explicitly
+   and pass `--wave <wave>` with `--task` to start.
    The script fetches the issue with `gh` and starts the planner in a detached worktree of the
    base under `<plan-dir>`. Claude uses `claude -p` with read and search tools and GPT uses
    `codex exec`. A `gemini-...` model runs through `agy` in a clone with no remote in place of the

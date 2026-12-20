@@ -2,7 +2,7 @@
 
     peer-plan.sh start <dir> --issue <owner/repo>#<n> --checkout <path> --base <ref>
                        [--wave-file <wave.json>] [--model <m>] [--effort <e>]
-                       [--wave <wave> --task <task>] [--managed]
+                       [--critic-model <m>] [--critic-effort <e>] [--wave <wave> --task <task>] [--managed]
     peer-plan.sh save-plan <dir> (--from-transcript <file> | --from-file <file>) [--reconciled]
     peer-plan.sh critique <dir> --plan <file> [--wave-file <wave.json>] [--model <m>] [--effort <e>] [--managed]
     peer-plan.sh clean <dir>
@@ -30,7 +30,8 @@ no deadline of its own: ``bg-run.sh stop <run>`` ends it, the planner included.
 
 THE PLANNER comes from ``--model`` or the wave file's planner for the task's worker kind. Without
 a wave file, name each model explicitly. A wave-backed ``paired+critique`` board row also needs a
-critic at start, before allocation. Plain ``paired`` needs only the planner.
+critic at start, before allocation. ``--critic-model`` and ``--critic-effort`` override the critic
+recorded at start. Plain ``paired`` needs only the planner.
 A model in ``CLAUDE_MODELS`` or one named ``claude-...`` runs as ``claude -p`` (built by ``ludics.claude.readonly_argv``) with the tools
 ``Read,Grep,Glob`` and nothing else, and with ``--strict-mcp-config`` and no MCP config, since
 ``--tools`` names built-in tools only and the coordinator's own MCP servers could write: no tool
@@ -143,16 +144,12 @@ def validate_options(options: dict[str, str]) -> None:
             raise ValueError(f"{name} must match {REVIEW_NAME.pattern}, got {shlex.quote(options[name])}")
 
 
-def missing_model(role: str) -> str:
-    return (f"missing {role} model: copy planning from fleet-worker.sh wave defaults <kind> --project <core>"
-            " into the wave file or name the model explicitly")
-
-
 def select_model(role: str, configured: PlanningModel | None, model: str | None, effort: str | None) -> PlanningModel:
     """Dispatch and preflight must agree even when only the model or only the effort is overridden."""
     chosen = PlanningModel(model) if model else configured
     if chosen is None:
-        raise ValueError(missing_model(role))
+        raise ValueError(f"missing {role} model: copy planning from fleet-worker.sh wave defaults <kind> --project <core>"
+                         " into the wave file or name the model explicitly")
     return PlanningModel(chosen.model, "" if is_gemini(chosen.model) else effort or chosen.effort or DEFAULT_EFFORT)
 
 
@@ -189,7 +186,8 @@ def remove_worktree(d: str, checkout: str, worktree: str, name: str = "worktree"
 
 USAGE = f"""\
 usage: {PROG} start <dir> --issue <owner/repo>#<n> --checkout <path> --base <ref>
-          [--wave-file <wave.json>] [--model <m>] [--effort <e>] [--wave <wave> --task <task>] [--managed]
+          [--wave-file <wave.json>] [--model <m>] [--effort <e>] [--critic-model <m>] [--critic-effort <e>]
+          [--wave <wave> --task <task>] [--managed]
        {PROG} save-plan <dir> (--from-transcript <file> | --from-file <file>) [--reconciled]
        {PROG} critique <dir> --plan <file> [--wave-file <wave.json>] [--model <m>] [--effort <e>] [--managed]
        {PROG} clean <dir>"""
@@ -536,7 +534,8 @@ def validate_board_target(wave: str, task: str, d: str) -> str:
 
 
 def start(args: Sequence[str]) -> int:
-    d, values = parse(args, {"--issue", "--checkout", "--base", "--model", "--effort", "--wave", "--task", "--wave-file"},
+    d, values = parse(args, {"--issue", "--checkout", "--base", "--model", "--effort", "--critic-model",
+                             "--critic-effort", "--wave", "--task", "--wave-file"},
                       frozenset({"--managed"}))
     required(values, "--issue", "--checkout", "--base")
     try:
@@ -557,8 +556,6 @@ def start(args: Sequence[str]) -> int:
         if wave.planning is not None:
             pm = wave.planning.planner_for(worker_kind)
         cm = wave.critic_for(worker_kind, worker_profile)
-        if cm is not None:
-            cm = select_model("critic", cm, None, None)
     if "--wave" in values or "--task" in values:
         required(values, "--wave", "--task")
         if not WAVE.fullmatch(values["--wave"]):
@@ -574,11 +571,11 @@ def start(args: Sequence[str]) -> int:
     if not os.path.isdir(checkout):
         raise cli.Exit(1, f"--checkout {checkout} is not a directory")
     try:
-        if "--wave" in values:
-            mode = validate_board_target(values["--wave"], values["--task"], d)
-            if mode == "paired+critique" and "--wave-file" in values and cm is None:
-                raise ValueError(missing_model("critic"))
+        mode = validate_board_target(values["--wave"], values["--task"], d) if "--wave" in values else None
         planner = select_model("planner", pm, values.get("--model"), values.get("--effort"))
+        if (cm is not None or "--critic-model" in values or "--critic-effort" in values
+                or (mode == "paired+critique" and "--wave-file" in values)):
+            cm = select_model("critic", cm, values.get("--critic-model"), values.get("--critic-effort"))
     except ValueError as err:
         raise usage(str(err)) from None
     issue = proc.run_tool(

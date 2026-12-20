@@ -213,7 +213,8 @@ def coordinator_preflight(cfg: Config, box: str, args: list[str]) -> int:
         die(f"preflight --planner: run on the wave's coordinator box {shlex.quote(wave.agent_host)}")
 
     planning = wave.planning or Planning()
-    active_kinds = sorted({wave.kind, *planning.by_kind, *(p.kind for p in wave.profiles.values())})
+    worker_kinds = {wave.kind, *(p.kind for p in wave.profiles.values())}
+    active_kinds = sorted(worker_kinds | planning.by_kind.keys())
     roles: list[tuple[str, str, str, str]] = []
 
     def probe_role(label: str, configured: PlanningModel | None, model_flag: str, effort_flag: str) -> tuple[str, str, str, str]:
@@ -230,7 +231,9 @@ def coordinator_preflight(cfg: Config, box: str, args: list[str]) -> int:
             roles.append(probe_role("planner", planning.planner, "--model", "--effort"))
         else:
             for kind in active_kinds:
-                roles.append(probe_role(f"planner ({kind})", planning.planner_for(kind), "--model", "--effort"))
+                pm = planning.planner_for(kind)
+                if pm is not None or kind in worker_kinds:
+                    roles.append(probe_role(f"planner ({kind})", pm, "--model", "--effort"))
     if mode == "paired+critique":
         critics: list[tuple[str, str, str, str]] = []
         if "--critic-model" in options or not planning.by_kind:

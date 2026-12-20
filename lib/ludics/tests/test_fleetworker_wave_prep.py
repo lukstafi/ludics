@@ -98,7 +98,7 @@ class CoordinatorPreflight(WaveDirCase):
             ])
 
     def test_missing_role_refuses_before_any_headless_turn(self) -> None:
-        cases = (
+        cases: tuple[tuple[str, dict[str, Any], str], ...] = (
             ("paired", {}, "planner"),
             ("paired", {"planning": {"critic": {"model": "opus"}}}, "planner"),
             ("paired+critique", {"planning": {"planner": {"model": "opus"}}}, "critic"),
@@ -114,6 +114,15 @@ class CoordinatorPreflight(WaveDirCase):
                 self.assertIn(f"missing {missing} model", err)
                 self.assertIn("fleet-worker.sh wave defaults <kind> --project <core>", err)
                 probe.assert_not_called()
+
+    def test_an_unused_critic_override_does_not_require_a_planner_for_its_kind(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir, planning={"by_kind": {"claude": {"planner": {"model": "opus"}},
+                                            "codex": {"critic": {"model": "fable"}}}},
+        )))
+        with FakeTool("claude") as claude:
+            claude.route((When(prefix=("-p", "--model", "opus")), self.ok))
+            self.assertEqual(self.probe("--mode", "paired"), (0, "PREFLIGHT OK mac planner (claude) (claude opus)\n", ""))
 
     def test_partial_planning_by_kind_still_probes_wave_planner_for_uncovered_worker_kind(self) -> None:
         self.write("wave.json", json.dumps(wave_data(
