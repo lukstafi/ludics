@@ -1024,15 +1024,20 @@ class ShellReadingsTest(Case):
         slots_tree(self.root)
         os.symlink(self.root, f"{self.base}/linked-root")
         self.expect("a root that is a symbolic link finds no slot statement", 1, none, CP, f"{self.base}/linked-root")
-        # The shim takes its root from its logical path. Give the linked fixture the real
-        # scripts directory (scripts/py finds lib/ physically) without scanning the live tree.
-        os.symlink(os.path.dirname(CP), f"{self.root}/scripts")
-        self.expect(
+        # The shim takes its root from its logical path, but scripts/py needs the real lib/.
+        # Forward only the interpreter so the scan stays inside the linked fixture.
+        copy_prompts(self.root, "scripts/check-prompts.sh")
+        wrapper = f"{self.root}/scripts/py"
+        write(wrapper, '#!/bin/sh\nexec "$REAL_PY" "$@"\n')
+        os.chmod(wrapper, 0o755)
+        result = self.expect(
             "the default root through a symbolic link finds no slot statement",
             1,
             none,
             f"{self.base}/linked-root/scripts/check-prompts.sh",
+            env={"REAL_PY": os.path.join(SRC, "scripts/py")},
         )
+        self.assertIn(f"FAIL: {CEILINGS}: missing word-ceiling register", result.out)
 
     # The root is entered with `cd "$ROOT" && pwd`: the logical path when it is a directory, and the
     # physical one when it is not -- `lnk/../root` through a symbolic link lands where the kernel does.
