@@ -135,7 +135,11 @@ def map_block(lines: list[str]) -> tuple[int, list[str]] | str:
 
 def sections(tree: Tree, suite: str) -> list[str] | str | None:
     """The suite's ``SECTIONS=(`` names; None when it declares none, a reason when it is malformed."""
-    lines = records(tree.read(suite) or "")
+    return section_names(tree.read(suite) or "")
+
+
+def section_names(source: str) -> list[str] | str | None:
+    lines = records(source)
     try:
         start = lines.index("SECTIONS=(")
     except ValueError:

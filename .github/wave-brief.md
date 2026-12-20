@@ -33,8 +33,9 @@ switch there breaks every wave launch.
   checkout, so an `--all` green never carries across a rebase. The shell suites drive the shims end to end: run the ones your
   change reaches. New behaviour gets unit cases in `lib/ludics/tests/` and, where the issue names a
   suite case, a case in the matching shell or Python suite.
-- Which suites a `lib/ludics` or `issue-wave/templates/` change reaches: `lib/ludics/README.md`, *Which suites drive each
-  module* (check-prompts keeps it naming only modules, suites and sections that exist).
+- Include `scripts/py -m ludics.owed --base origin/main` output in the PR body. It reads
+  `lib/ludics/README.md`, *Which suites drive each module*. Assess uncovered paths and any
+  further runs the change reaches. The whole-file carry rule still applies.
 - `issue-wave/scripts/test-fleet-worker.sh` in full is about 1000 assertions and 13-15 minutes on
   the coordinator's box. Run only the sections your change reaches: `test-fleet-worker.sh --list`,
   then `test-fleet-worker.sh <section substring> ...`. The full run is CI's. The same goes for the
