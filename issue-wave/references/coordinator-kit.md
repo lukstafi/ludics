@@ -435,10 +435,9 @@ driver hands you as an attention line.
    assignment. A busy box or other retryable refusal goes to attention after six tries. Read
    the assignment diagnostics and relay the cure before asking the worker to try again.
    The heartbeat prints each new attention line and returns early when one arrives. Answer the
-   turn by hand; the worker's next turn is the driver's again. When a reply to a parked attention
-   turn must wait on an execution concluding, a prerequisite task landing, a measurement window
-   clearing, or an explicit readiness signal, queue it through the driver instead of writing an
-   ad-hoc background resume helper (`deliver-when.sh`):
+   turn by hand. The driver handles the next. Queue deferred replies through the driver.
+   Passing results protect inputs until owner PR merge (`--after-task`), closure or hand-back
+   without a PR (signal `--when-ready` for either). Execution conclusion alone cannot release them.
 
    ```
    fleet-worker.sh wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file> \

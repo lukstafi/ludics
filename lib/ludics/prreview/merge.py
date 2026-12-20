@@ -21,7 +21,7 @@ review round:
   EVERY attempt and gateway resend: the body again, the commit series, the open review threads,
   the merge queue, an ABSENT verdict's base (ludics-lite#523), the review checkpoint's hold on the
   gated head — including head-bound measurement checkpoints (#1412) — with ``--over-checkpoint``'s one post (checkpoint.py, #1242),
-  the MEASUREMENT INPUTS of every unconcluded measurement record of the repository, read afresh
+  the MEASUREMENT INPUTS of active measurements and passing results awaiting their owners, read afresh
   from the fleet's registry (measurement.py, #1695), with ``--over-measurement``'s one post, then the lease's ownership
   and the head branch tip (read with the current base when a local build ran, #1241);
   then what the merge goes over (an override's
@@ -197,7 +197,7 @@ class Options:
     # ``--over-checkpoint <reason>`` (#1242): merge over the review checkpoint's hold, the reason
     # posted on the PR just before the merge call (checkpoint.py).
     over_checkpoint: str = ""
-    # ``--over-measurement <reason>`` (#1695): merge over the declared inputs of an unconcluded
+    # ``--over-measurement <reason>`` (#1695): merge over the declared inputs of a protected
     # measurement, accepting its re-measurement, the reason posted on the PR (measurement.py).
     over_measurement: str = ""
     # ``-C <dir>``: the clone the merge build uses (mergebuild.py, ludics-lite#730); None is the
@@ -1408,12 +1408,17 @@ class Merge:
 
     def measurement_gate(self) -> None:
         """The MEASUREMENT INPUTS (measurement.py, #1695), read afresh before every attempt and resend,
-        after the review checkpoint: a PR changing an unconcluded measurement's declared inputs is
+        after the review checkpoint: a PR changing a protected measurement's declared inputs is
         refused, exit 1, unless --over-measurement, whose reason is posted once per set of holds it
         goes over; files that could not be established beside such a measurement are 3; a registry
         that could not be read is said, once per reason, and merges (fail open)."""
         repo, pr, head, why = self.repo, self.num, self.gate.check_sha, self.opts.over_measurement
         outcome = measurement.gate(self.session, repo, pr, head)
+        if isinstance(outcome, (measurement.Clear, measurement.Held)):
+            for reason in outcome.unread:
+                if reason not in self.measurement_unread:
+                    self.measurement_unread.add(reason)
+                    warn(f"MEASUREMENT INPUTS UNREAD: {reason}")
         match outcome:
             case measurement.NotRead(why=unread):
                 if unread and unread not in self.measurement_unread:
@@ -1421,7 +1426,7 @@ class Merge:
                     warn(f"MEASUREMENT INPUTS UNREAD: {unread}; {repo}#{pr} is not checked against a measurement's inputs")
                 return
             case measurement.Unknown(why=unknown):
-                fail(3, f"NOT merging {repo}#{pr} at {head[:8]}: an unconcluded measurement of {repo} declares inputs,",
+                fail(3, f"NOT merging {repo}#{pr} at {head[:8]}: a measurement of {repo} declares protected inputs,",
                      f"and the PR's changed files could not be established: {unknown}. Re-run merge.")
             case measurement.Clear(owned=owned):
                 for rid in owned:
@@ -1438,14 +1443,19 @@ class Merge:
                 assert_never(outcome)
         said = "; ".join(measurement.said(h) for h in holds)
         if not why:
-            ids = " ".join(f"--after-execution {shlex.quote(measurement.describe_id(h.record))}" for h in holds)
+            ids = " ".join(f"--after-execution {shlex.quote(measurement.describe_id(h.record))}" for h in holds
+                           if not h.record.get("owner_branch"))
+            waits: list[str] = []
+            if ids:
+                waits.append(f"For ownerless records wait for conclusion (`wave deliver ... {ids}`).")
+            if any(h.record.get("owner_branch") for h in holds):
+                waits.extend(["After a pass wait for the owner's PR to merge or close. If none opens, wait for hand-back.",
+                              "Use `wave deliver ... --after-task <owner task>` for a same-wave merge, or --when-ready otherwise."])
             fail(
                 1,
-                f"REFUSING to merge {repo}#{pr} at {head[:8]}: a measurement of {repo} is not concluded, and this PR",
-                f"changes what it measures — {said}. Merging now would make it describe a tree that is no longer",
-                "the base. Merge again once that record concludes (`fleet-worker.sh execution list --active`",
-                "lists it), or ask its coordinator: a wave worker ends its turn reporting this refusal, and a",
-                f"driver resumes it with `wave deliver ... {ids}`. Only to merge on purpose,",
+                f"REFUSING to merge {repo}#{pr} at {head[:8]}: this PR changes protected measurement inputs — {said}.",
+                "Report this refusal to the coordinator and retry once all holds clear.", *waits,
+                "Only to merge on purpose,",
                 "accepting the re-measurement: --over-measurement '<why>', which posts the reason on the PR.",
             )
         key = frozenset(measurement.describe_id(h.record) for h in holds)

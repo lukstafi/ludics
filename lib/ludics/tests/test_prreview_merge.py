@@ -680,22 +680,31 @@ class Production(unittest.TestCase):
     # The base's renames since the merge base (measurement.py), ahead of GREEN's drift compare.
     BASE_RENAMES: Route = (["compare/headsha...basesha", '.status == "renamed"'], 0, json.dumps({"n": 0, "r": []}) + "\n", "")
 
-    def test_a_measurements_declared_inputs_hold_the_merge_until_it_concludes(self) -> None:
-        """#1695's Done-when: a PR touching a declared input is refused while the record is open,
-        and the same head merges once it concludes; the base merges it either way."""
+    def test_a_measurements_declared_inputs_hold_the_merge_until_its_owner_lands(self) -> None:
+        """The same head waits through the window and the owner's PR, then merges."""
         entry = self.entries()[0]
         self.route([self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
         done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring())
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("REFUSING to merge o/r#7 at headsha: a measurement of o/r is not concluded", done.stderr)
+        self.assertIn("REFUSING to merge o/r#7 at headsha: this PR changes protected measurement inputs", done.stderr)
         for want in ("measurement window wv-t1-box-m1", "wave wv", "worker w1-1 for o/r#1", "bench/a/run.py (bench/)",
-                     "--after-execution wv-t1-box-m1", "--over-measurement"):
+                     "--after-task", "--over-measurement"):
             self.assertIn(want, done.stderr)
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
-        self.route([self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
-        done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring("concluded"))
+        owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},
+                 "base": {"repo": {"full_name": "o/r"}}}
+        listing = ["pulls?state=open&per_page=100"]
+        self.route([(listing, 0, json.dumps([owner]), ""), self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
+        anchor = self._measuring("concluded")
+        done = self.run_cmd(entry, "merge", "o/r#7", **anchor)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("owner PR #8", done.stderr)
+        self.assertNotIn("--after-execution", done.stderr)
+        self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
+        self.route([(listing, 0, "[]", ""), self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
+        done = self.run_cmd(entry, "merge", "o/r#7", **anchor)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn("MEASUREMENT INPUTS UNREAD", done.stderr, "released by the conclusion, not by an unread registry")
+        self.assertNotIn("MEASUREMENT INPUTS UNREAD", done.stderr, "released by owner closure, not by an unread registry")
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]],
                          [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
         self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")

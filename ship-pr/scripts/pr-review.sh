@@ -240,9 +240,9 @@
 #                                          # clears the head; --over-checkpoint posts its
 #                                          # reason on the PR and goes over the hold (#1242;
 #                                          # see prreview/checkpoint.py).
-#                                          # On a fleet box, an unconcluded measurement whose
-#                                          # declared inputs the PR changes holds it (1) until
-#                                          # it concludes; --over-measurement posts its reason
+#                                          # On a fleet box, changed measurement inputs hold (1)
+#                                          # through execution and, on a pass, while awaiting
+#                                          # the owner PR; --over-measurement posts its reason
 #                                          # and goes over it (#1695; prreview/measurement.py).
 #                                          # --override waives exactly the reds of the gate's
 #                                          # FIRST read (by check suite and name), never a check
