@@ -314,12 +314,12 @@
 #                                          # recognizable in-flight ship-pr merge processes
 #                                          # (default: fleet roster), with no lease acquisition
 #   pr-review.sh local-review <base> [--out <dir>] [-C <dir>]
-#                                          # the local Codex review before the PR opens: HEAD
-#                                          # against its merge base with origin/<base>, the
+#                                          # the local Codex review before the PR opens. Fetch
+#                                          # origin/<base> and require HEAD to contain it. The
 #                                          # transcript to <dir>/run.log, the verdict alone to
 #                                          # <dir>/verdict.md (ludics-lite#750; see
-#                                          # prreview/localreview.py). Reads no PR, fetches
-#                                          # nothing; exit 2 = refused, nothing launched.
+#                                          # prreview/localreview.py). Reads no PR.
+#                                          # Exit 2 = refused, nothing launched.
 #   pr-review.sh base [owner/name] [branch] [--wait[=seconds]] [--interim]
 #                                          # is the branch you are about to work off CI-green?
 #                                          # --wait holds until the CURRENT tip has its verdict —
@@ -1001,7 +1001,7 @@ main() {
   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
                                              # compare served readers, anchor directories, and in-flight merges
   pr-review.sh local-review <base> [--out <dir>] [-C <dir>]  # the local Codex review before the
-                                             # PR opens: HEAD against origin/<base>'s merge base,
+                                             # PR opens: HEAD must contain the fetched origin/<base>,
                                              # the transcript to <dir>/run.log, the verdict alone
                                              # to <dir>/verdict.md (ship-pr's Open)
   pr-review.sh rerun <pr> [<run-id>...]      # the head's runs; with ids, re-run their failed jobs

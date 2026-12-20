@@ -250,23 +250,23 @@ the review verb once, from the checkout:
 ~/.claude/skills/ship-pr/scripts/pr-review.sh local-review <base>   # [--out <dir>] [-C <dir>]
 ```
 
-It reviews `HEAD` against its merge base with `origin/<base>` through `codex exec review`, the
-transcript to `<dir>/run.log` and only the verdict to `<dir>/verdict.md` (a fresh `mktemp -d`
-without `--out`), and prints both paths before it launches. It owns what the pasted command it
-replaces kept getting wrong (ludics-lite#750): the merge base goes in the prompt, since `--base`
-refuses one; the prompt says not to run tests, or the review runs suites in a sandbox that takes no
-run-time slot (ludics-lite#609); and it launches nothing, exit 2, on a base ref it cannot resolve,
-no merge base, no commit past it, or an uncommitted change to a tracked file. It fetches nothing,
-so fetch first. Exit 0 means a verdict was written; codex's own failure is propagated, and 1 means
-it ended without a verdict. Read `verdict.md`, not the transcript, which is the whole agent run;
+It fetches `origin/<base>` (for a stack, name the sibling branch). If `HEAD` lacks that tip,
+stop before opening the PR, rebase onto the tip or merge it, then retry. This refusal, a failed
+fetch, no commit past the tip or an uncommitted tracked change all exit 2 before launch.
+It reviews the commits above the tip through `codex exec review`. The prompt names the merge
+base (a prompt and `--base` cannot be combined, ludics-lite#750) and forbids running tests
+outside a run-time slot (ludics-lite#609). It prints both output paths before launch,
+`<dir>/run.log` and `<dir>/verdict.md` (a fresh `mktemp -d` without `--out`).
+Exit 0 means a verdict was written. Codex's own failure is propagated, and 1 means it ended
+without a verdict. Read `verdict.md`, which holds only the last message, and
 open `run.log` only on a failure. It runs for minutes, so give it a long timeout or a background
 run (a native issue-wave worker: `bg-run.sh spawn`, since no timeout outlasts its cap, as for
 `watch` below). Fix the findings you agree with and commit, then run the gates above on that commit — they
 gate the head you push, so they come after the local review, not before it. Name each finding you
 dismiss, with the reason, in the PR body so the reviewer's first round does not raise it again. Do
-not re-run it to a clean pass, and do not run it on later rounds: it gates nothing, the reviewer's
-👍 stays the review gate, and its job is to spend the first round's findings before the reviewer
-sees the code. Where `codex` is missing (exit 127) or not logged in, skip it and say so in the body.
+not re-run it to a clean pass, and do not run it on later rounds. The reviewer's
+👍 stays the review gate. Where `codex` is missing (exit 127) or not logged in, skip the local
+review and say so in the body.
 
 Write the body as the reviewer's map, not a changelog: what is now true that was not, what the
 tests pin, what changes for existing users, and where the risky corner is. Reviewers — human and

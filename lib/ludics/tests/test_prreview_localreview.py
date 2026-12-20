@@ -1,8 +1,7 @@
 """``local-review`` (lib/ludics/prreview/localreview.py), driven through a fake ``codex`` binary.
 
-Each case builds a scratch checkout whose ``refs/remotes/origin/main`` is set by hand (nothing is
-fetched, as the verb fetches nothing). The refusals pin that nothing was launched: the fake's call
-log stays empty. The last class runs the production path, pr-review.sh's main exec'ing the Python.
+Each case builds a scratch checkout and a local bare origin. The fake's empty call log pins that
+refusals launch nothing. The last class runs pr-review.sh's main exec'ing the Python.
 """
 
 import io
@@ -58,7 +57,10 @@ class Checkout(unittest.TestCase):
         git(self.work, "init", "-q", "-b", "main")
         self.commit("a.txt", "base\n")
         self.base = git(self.work, "rev-parse", "HEAD")
-        git(self.work, "update-ref", "refs/remotes/origin/main", self.base)
+        self.origin = os.path.join(self.dir, "origin.git")
+        git(self.work, "init", "-q", "--bare", self.origin)
+        git(self.work, "remote", "add", "origin", self.origin)
+        git(self.work, "push", "-q", "origin", "main")
         git(self.work, "checkout", "-q", "-b", "topic")
         self.commit("a.txt", "change\n")
         self.head = git(self.work, "rev-parse", "HEAD")
@@ -92,21 +94,51 @@ class Refusals(Checkout):
     def test_no_merge_base_is_refused(self) -> None:
         git(self.work, "checkout", "-q", "--orphan", "other")
         self.commit("b.txt", "unrelated\n")
-        git(self.work, "update-ref", "refs/remotes/origin/main", git(self.work, "rev-parse", "HEAD"))
+        git(self.work, "push", "-q", "origin", "+HEAD:main")
         git(self.work, "checkout", "-q", "topic")
         with FakeTool("codex") as codex:
             codex.script(self.verdict_answer())
             self.assert_refused(self.review(), codex, "have no merge base")
         self.assertFalse(os.path.exists(os.path.join(self.out, localreview.LOG)))
 
-    def test_a_base_with_no_remote_tracking_ref_is_refused(self) -> None:
+    def test_deleted_base_is_refused_even_with_a_cached_tip(self) -> None:
+        git(self.origin, "update-ref", "-d", "refs/heads/main")
+        self.assertEqual(git(self.work, "rev-parse", "origin/main"), self.base)
         with FakeTool("codex") as codex:
-            done = invoke(lambda: localreview.run(["nope", "-C", self.work, "--out", self.out]))
-            self.assert_refused(done, codex, "origin/nope is not a commit")
-            self.assertIn("git fetch origin nope", done[2])
+            codex.script(self.verdict_answer())
+            self.assert_refused(self.review(), codex, "could not fetch origin/main")
+
+    def test_refspec_is_not_a_base_branch(self) -> None:
+        with FakeTool("codex") as codex:
+            for base in ("main:refs/heads/topic", "*", "@{-1}"):
+                with self.subTest(base=base):
+                    done = invoke(lambda: localreview.run([base, "-C", self.work]))
+                    self.assert_refused(done, codex, "literal base branch")
+
+    def test_symbolic_tracking_ref_cannot_redirect_the_fetch(self) -> None:
+        git(self.work, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/topic")
+        with FakeTool("codex") as codex:
+            self.assert_refused(self.review(), codex, "symbolic")
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), self.head)
+
+    def test_behind_fetched_base_is_refused_before_launch(self) -> None:
+        git(self.work, "checkout", "-q", "main")
+        self.commit("b.txt", "advanced\n")
+        tip = git(self.work, "rev-parse", "HEAD")
+        # Push by path so the cached origin/main still makes topic look current.
+        git(self.work, "push", "-q", self.origin, "main")
+        git(self.work, "checkout", "-q", "topic")
+        self.assertEqual(git(self.work, "rev-parse", "origin/main"), self.base)
+        with FakeTool("codex") as codex:
+            codex.script(self.verdict_answer())
+            done = self.review()
+            self.assert_refused(done, codex, f"behind origin/main {tip[:8]}")
+            self.assertIn("Rebase onto origin/main", done[2])
+        self.assertEqual(git(self.work, "rev-parse", "origin/main"), tip)
+        self.assertFalse(os.path.exists(self.out))
 
     def test_head_at_the_merge_base_is_refused(self) -> None:
-        git(self.work, "update-ref", "refs/remotes/origin/main", self.head)
+        git(self.work, "push", "-q", "origin", "HEAD:main")
         with FakeTool("codex") as codex:
             self.assert_refused(self.review(), codex, "nothing to review")
 
@@ -183,6 +215,21 @@ class Launch(Checkout):
             done = invoke(lambda: localreview.run(["origin/main", "-C", self.work, "--out", self.out]))
             self.assertEqual(done[0], 0, done[2])
             self.assertIn("against the base branch origin/main,", codex.calls()[0][4])
+
+    def test_stacked_branch_uses_the_sibling_even_when_main_has_diverged(self) -> None:
+        git(self.work, "push", "-q", self.origin, "HEAD:refs/heads/stack/first")
+        self.commit("b.txt", "second\n")
+        head = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "checkout", "-q", "main")
+        self.commit("c.txt", "advanced\n")
+        git(self.work, "push", "-q", "origin", "main")
+        git(self.work, "checkout", "-q", "topic")
+        git(self.work, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+        with FakeTool("codex") as codex:
+            codex.script(self.verdict_answer())
+            done = invoke(lambda: localreview.run(["origin/stack/first", "-C", self.work, "--out", self.out]))
+            self.assertEqual(done[0], 0, done[2])
+            self.assertEqual(codex.calls()[0][4], localreview.prompt_text("origin/stack/first", self.head, head))
 
     def test_a_nonzero_codex_exit_is_propagated(self) -> None:
         with FakeTool("codex") as codex:
