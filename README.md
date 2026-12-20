@@ -755,9 +755,10 @@ This repository also declares a merge build
 (`.github/ship-pr-merge-build`, ludics-lite#721): when `main` has moved since a PR's head and both
 sides changed a `lib/*.py` path, `pr-review.sh merge` runs the package's unit tests on the PR
 merged with `main`'s tip and refuses the merge when they fail, as the merge of #700 and #698 would
-have been refused. It does not run the shell suites, pyright or the lint, and it does not build a
-clash in files that are not `lib/*.py` or across paths only one side changed: those stay the
-integration loop's, on `main`. Alongside the suites runs the `lint` job, which is
+have been refused. Independently, when each side changed a skill, reference or the word-ceiling
+register, it runs `scripts/check-prompts.sh` on that merge before taking any slot (#1826).
+The shell suites, pyright, the rest of lint and Python clashes across different files stay with
+the integration loop on `main`. Alongside the suites runs the `lint` job, which is
 `scripts/preflight.sh` step by step: `bash -n`, shellcheck at error severity, the mode bits, the
 PowerShell parse, the parse guard (`scripts/check-parse-guards.sh`, with
 `scripts/test-check-parse-guards.sh` beside it), and the jq

@@ -885,6 +885,11 @@ prreview/advisoryreds.py
     lib/ludics/tests/test_prreview_advisoryreds.py
 ```
 
+Agent notes (#1826). A guard is independent of the main build. Keep it ahead of slot selection,
+build history and merge-ref substitution. A guard-only verdict binds the same parents as a build.
+On refresh either trigger can become true while the other step runs. The dry-run fixture uses
+the repository config and the real prompt checker on two individually green edits.
+
 Agent notes (#1241, #1269): `Merge.merge_call` carries `BuildVerdict` and checks both live refs in
 one GraphQL response just before sending the merge. A moved base gets `refresh_build`, including
 a fresh plan and the configured `recheck` or `command`. The extra refresh is reserved for a

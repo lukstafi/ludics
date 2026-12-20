@@ -5,8 +5,8 @@ Why. A merge-build config is judged only by the default branch's copy (mergebuil
 NOTE), so a PR that adds or changes one cannot show it working through ``merge``; #738's worker
 proved its config refuses a known clash with a Python driver swapping ``read_config`` and a scratch
 bare remote whose path ended in ``owner/name``. This verb is that negative control: merge the two
-revisions as merge would (base first, head second), apply the config's trigger, and run its
-command in the same scratch build. It never merges, never reads or touches a PR, and fetches
+revisions as merge would (base first, head second), apply the independent triggers, and run
+the selected guard and command in the same scratch build. It never merges, never reads or touches a PR, and fetches
 nothing.
 
 WHAT IT READS -- the boundary. A local checkout (``-C <dir>``, else the working directory): the two
@@ -53,7 +53,6 @@ from ludics.prreview.mergebuild import (
     CONFIG_FILE,
     AboveGrammar,
     BuildConfig,
-    build_reason,
     clone_of,
     comment_candidates,
     dry_build,
@@ -62,6 +61,7 @@ from ludics.prreview.mergebuild import (
     parse_config,
     read_config,
     run_git,
+    select_steps,
     slot_override,
 )
 
@@ -228,14 +228,14 @@ def run(session: GhSession, args: list[str]) -> int:
     if plan_only and config.plan is None:
         cli.say(f"merge build {label}: no plan — no plan line in the merge-build config ({source})")
         return 0
-    why, why_not = build_reason(drift, config)
-    if why is None:
-        cli.say(f"merge build {label}: no {activity} — {why_not} ({source})")
+    steps, why = select_steps(drift, config, plan_only=plan_only)
+    if not (steps.command or steps.guard):
+        cli.say(f"merge build {label}: no {activity} — {why} ({source})")
         return 0
     if os.name == "nt":
         fail(2, f"merge-build: the merge {activity} runs on POSIX hosts only (the fleet's macOS and Linux boxes).")
     dry_build(
         repo, head, base_arg, base, config, f"{why} ({source})", root, comment_candidates(drift, config),
-        plan_only=plan_only, slot_wait=override,
+        plan_only=plan_only, slot_wait=override, steps=steps,
     )
     return 0

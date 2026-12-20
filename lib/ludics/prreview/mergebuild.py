@@ -21,6 +21,8 @@ naming it:
 
     # a comment (first non-blank character `#`), and blank lines, are ignored
     command <shell command>    exactly one: run by `sh -c` at the root of the merged tree
+    guard <shell command>      at most one (grammar 3): THE GUARD, independent of command
+    guard-input <glob>         one or more with guard, none without (grammar 3)
     recheck <shell command>    at most one: replaces `command` only on a refresh (BASE FRESHNESS)
     lease fleet                at most one, requires `trigger always`: merge.py's MERGE LEASE
     input <glob>               one or more: the BUILD INPUTS (below); under `trigger always`
@@ -45,6 +47,17 @@ naming it:
                                both versions and the refresh; a directive newer than the file's
                                floor refuses, asking for the header
 
+THE GUARD (#1826). For a cheap check only. Its trigger is any-input over guard-input globs
+(BUILD INPUTS), independent of the main trigger and comments exclusions. Unknown sides count
+as for the main build. Run it once on the merge commit, before any plan, cached pass, merge-ref
+substitution or slot, in an isolated checkout when both commands are due. Like the command it
+gets the merge environment and closed stdin. Its output goes directly to stderr. Only exit zero
+passes. A failure refuses (exit 1, no base comparison or override), a launch failure or timeout
+(60 seconds) refuses with exit 3. A guard alone still binds a verdict to the candidate. A refresh
+of a config with a guard checks the new local drift for newly due work, keeping previously due
+steps. A newly due command runs in full. The dry run does the same initial selection except that
+--plan-only never runs a guard or lets one trigger a plan.
+
 BASE FRESHNESS (#1241). A passing build or one accepted over a failure shared with the base
 admits only the candidate it built. Before each merge attempt, one GraphQL response binds the
 PR's target name to its live ref and checks the head against its live ref and the gated SHA.
@@ -58,7 +71,7 @@ shared failure (``verdict.shared_failure`` is set), the refresh falls back to th
 so ``recheck`` cannot bypass owed-run admission or drop an overridden failure record without
 re-checking skipped tiers. Each ``BuildVerdict`` preserves the original ``BuildConfig`` so a
 second refresh can still fall back to the full ``command`` after a first refresh ran ``recheck``.
-It does not repeat the trigger or the comments-only decision. A red on a refreshed base requires a fresh override
+An admitted command stays due without repeating its comments-only decision. A red on a refreshed base requires a fresh override
 reason, so a reason supplied for the previous base cannot admit it. Repeat the pre-call checks
 after that build. One more refresh is allowed for a fast-forward delta whose paths are disjoint
 from the PR's paths at the previous merge base. Git's NUL-delimited name-only diffs count both
@@ -554,6 +567,7 @@ from ludics.prreview.gate import github_file_absent
 CONFIG_LEAF = "ship-pr-merge-build"
 CONFIG_FILE = f".github/{CONFIG_LEAF}"
 DEFAULT_TIMEOUT = 1200
+GUARD_TIMEOUT = 60
 PLAN_TIMEOUT = 300  # THE PLAN's default bound
 MAX_TIMEOUT = 86400  # a day: a larger `timeout` is a config error, refused before anything is built
 # The least a free slot (THE SLOT WAIT) and a measurement holding the box (WINDOW WAIT) are waited for. Equal to,
@@ -625,6 +639,8 @@ class BuildConfig:
     fleet_lease: bool = False
     merge_ref_jobs: tuple[mergeref.Job, ...] = ()  # THE MERGE REF; none: nothing is read
     merge_ref_rest: str | None = None  # None beside jobs: they leave nothing
+    guard: str | None = None
+    guard_inputs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -667,6 +683,8 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
     fleet_lease = False
     merge_ref_jobs: list[mergeref.Job] = []
     merge_ref_rest: str | None = None
+    guard: str | None = None
+    guard_inputs: list[str] = []
     need: int | None = None
     first = True
     for n, raw in enumerate(text.split("\n"), 1):
@@ -702,6 +720,13 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
                 warn(f"{where} names a second command line; a merge build runs one command: {line}")
                 return None
             command = value
+        elif key == "guard" and value:
+            if guard is not None:
+                warn(f"{where} names a second guard line")
+                return None
+            guard = value
+        elif key == "guard-input" and value:
+            guard_inputs.append(value)
         elif key == "recheck" and value:
             if recheck is not None:
                 warn(f"{where} names a second recheck line: {line}")
@@ -763,7 +788,7 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
                 f"{where} holds a line that is none of `command <shell command>`, `recheck <shell command>`, `input <glob>`,",
                 f"`comments <glob>`, `timeout <seconds>`, `trigger same-input|any-input|always`, `plan <shell command>`,",
                 f"`plan-timeout <seconds>`, `merge-ref-job <workflow file> <job name>`, `merge-ref-rest <shell command>|nothing`,",
-                f"`lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
+                f"`guard <shell command>`, `guard-input <glob>`, `lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
                 f"grammar {grammar.VERSION}), a # comment or a blank line: {line}",
             )
             return None
@@ -788,6 +813,9 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
             "`merge-ref-rest` line: the jobs and what they leave to run here (a command, or `nothing`) go together.",
         )
         return None
+    if bool(guard_inputs) != (guard is not None):
+        warn(f"{where} needs a `guard` and one or more `guard-input` lines together")
+        return None
     if fleet_lease and trigger != "always":
         warn(f"{where}'s `lease fleet` requires `trigger always` so every merge participates")
         return None
@@ -795,6 +823,7 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
         command, tuple(inputs), DEFAULT_TIMEOUT if timeout is None else timeout, trigger or "same-input", tuple(comments),
         plan, PLAN_TIMEOUT if plan_timeout is None else plan_timeout, recheck, fleet_lease,
         tuple(merge_ref_jobs), None if merge_ref_rest == NOTHING else merge_ref_rest,
+        guard, tuple(guard_inputs),
     )
 
 
@@ -837,6 +866,21 @@ def build_reason(drift: Drift, config: BuildConfig) -> tuple[str | None, str]:
         f"trigger any-input, and {'the PR' if not mine else 'the base'} changed no build input"
         f" ({' '.join(config.inputs)})"
     )
+
+
+@dataclass(frozen=True)
+class Steps:
+    command: bool = True
+    guard: bool = False
+
+
+def select_steps(drift: Drift, config: BuildConfig, *, plan_only: bool = False) -> tuple[Steps, str]:
+    """The independent triggers, plus the reason to build (or to skip both)."""
+    why, skip = build_reason(drift, config)
+    guard = None
+    if config.guard is not None and not plan_only:
+        guard, _ = build_reason(drift, BuildConfig(config.guard, config.guard_inputs, trigger="any-input"))
+    return Steps(why is not None, guard is not None), why or guard or skip
 
 
 @dataclass(frozen=True)
@@ -1353,6 +1397,7 @@ class BuildVerdict:
     config: BuildConfig
     shared_failure: str | None = None
     log_paths: tuple[str, ...] = ()
+    steps: Steps = Steps()
 
 
 def retained_build_logs(paths: tuple[str, ...]) -> str:
@@ -1371,7 +1416,7 @@ def merge_build(
     docstring); return to merge, or end the command with its refusal. ``checkout`` is ``merge
     -C``'s clone (None: the working directory); ``override`` is ``--override``'s reason;
     ``slot_wait`` THE SLOT WAIT's override; ``clock`` dates THE MERGE REF's jobs (None: the
-    environment's). A skipped build returns None."""
+    environment's). Skipping both steps returns None."""
     touched = config_touched(drift)
 
     def note(state: str) -> None:
@@ -1389,9 +1434,9 @@ def merge_build(
         note("absent there: nothing is built")
         return None
     note("read below")
-    why, why_not = build_reason(drift, config)
-    if why is None:
-        cli.say(f"merge build {repo}#{pr}: no build — {why_not}")
+    steps, why = select_steps(drift, config)
+    if not (steps.command or steps.guard):
+        cli.say(f"merge build {repo}#{pr}: no build — {why}")
         return None
     if os.name == "nt":
         fail(
@@ -1418,7 +1463,7 @@ def merge_build(
 
     return _build(
         repo, pr, gated, drift.base_ref, drift.base_sha, config, why, checkout=checkout, ceiling=ceiling, override=override,
-        candidates=comment_candidates(drift, config), slot_wait=slot_wait,
+        candidates=comment_candidates(drift, config), slot_wait=slot_wait, steps=steps,
         merge_ref=merge_ref if config.merge_ref_jobs else None,
     )
 
@@ -1434,7 +1479,7 @@ def refresh_build(
         "refreshing the merge-build verdict after base movement",
         checkout=checkout, ceiling=ceiling, prior_override_base=prior_override_base,
         disjoint_from=verdict.base_sha if require_disjoint else None,
-        previous_logs=verdict.log_paths,
+        previous_logs=verdict.log_paths, steps=verdict.steps,
         refresh=True,
         prior_shared_failure=verdict.shared_failure is not None,
         slot_wait=slot_wait,
@@ -1496,7 +1541,7 @@ def _build(
     checkout: str | None = None, ceiling: Ceiling | None = None, dry: bool = False, override: str = "",
     candidates: Candidates | None = None, plan_only: bool = False, prior_override_base: str | None = None,
     disjoint_from: str | None = None,
-    previous_logs: tuple[str, ...] = (),
+    previous_logs: tuple[str, ...] = (), steps: Steps = Steps(),
     refresh: bool = False,
     prior_shared_failure: bool = False,
     slot_wait: SlotOverride | None = None,
@@ -1523,14 +1568,14 @@ def _build(
         return _build_in_scratch(
             subject, repo, gated, base_ref, tip, config, why, checkout or os.getcwd(), ceiling, override, candidates,
             plan_only=plan_only, previous_logs=previous_logs, refresh=refresh, prior_shared_failure=prior_shared_failure,
-            merge_ref=merge_ref,
+            merge_ref=merge_ref, steps=steps,
         )
 
 
 def _build_in_scratch(
     subject: _Subject, repo: str, gated: str, base_ref: str, tip: str, config: BuildConfig, why: str,
     where: str, ceiling: Ceiling | None, override: str, candidates: Candidates | None, *, plan_only: bool,
-    previous_logs: tuple[str, ...], refresh: bool = False, prior_shared_failure: bool = False,
+    previous_logs: tuple[str, ...], steps: Steps, refresh: bool = False, prior_shared_failure: bool = False,
     merge_ref: MergeRef | None = None,
 ) -> BuildVerdict | None:
     stop, pr = subject.stop, subject.pr
@@ -1611,13 +1656,28 @@ def _build_in_scratch(
                 f"{stop}: {why}, and git could not compute the merge of {gated[:8]} into",
                 f"{base_ref} at {tip[:8]} ({_first_line(merged)}; `git merge-tree --write-tree` needs git >= 2.38).{_if_full(scratch)}",
             )
-        if candidates is not None:
+        previously_built = steps.command
+        if refresh and config.guard is not None:
+            # A base advance can introduce a guard clash during a build or vice versa.
+            from ludics.prreview.mergedry import local_drift
+
+            fork = _git([*quiet, "merge-base", "--all", tip, gated], tree)
+            if fork.rc != 0 or not _SHA.fullmatch(fork.stdout.strip()):
+                fail(3, f"{stop}: could not read a unique merge base for the guard refresh.")
+            drift = local_drift(tree, tip, gated, fork.stdout.strip(), base_ref)
+            due, _ = select_steps(drift, config)
+            if due.command and not steps.command:
+                candidates = comment_candidates(drift, config)
+            steps = Steps(steps.command or due.command, steps.guard or due.guard)
+        if steps.command and candidates is not None:
             # COMMENTS ONLY: read again before the checkout and the slot.
             why_not = _comments_only(subject, quiet, tree, tip, gated, written, config, candidates)
             if why_not:
                 activity = "plan" if plan_only else "build"
                 cli.say(f"merge build {subject.label}: no {activity} — {why_not}")
-                return None
+                if not steps.guard:
+                    return None
+                steps = replace(steps, command=False)
         merge_sha, err = _commit_out(
             quiet, tree, written, tip, gated, f"ship-pr merge build of {subject.label}", "the merge commit",
             checkout=not plan_only,
@@ -1629,6 +1689,19 @@ def _build_in_scratch(
             f"merge build {subject.label}: merge commit {merge_sha}, parents {base_ref} at {tip}"
             f" and the gated head {gated}"
         )
+        verdict = BuildVerdict(gated, base_ref, tip, config, steps=steps)
+        if steps.guard:
+            assert config.guard is not None
+            checkout = tree
+            if steps.command:
+                checkout = os.path.join(scratch, "guard")
+                problem = _plan_checkout(quiet, checkout, scratch, tree, objects, merge_sha)
+                if problem:
+                    fail(3, f"{stop}: guard: {problem}")
+            _guard(subject, config.guard, checkout, _command_env(base_ref, tip, gated, refresh))
+            if not steps.command:
+                return verdict
+            _remove_held(checkout)
         plan_result: PlanVerdict | None = None
         if config.plan is not None:
             # THE PLAN: before the slot probe, so a refusal takes no slot.
@@ -1639,7 +1712,7 @@ def _build_in_scratch(
         if plan_only:
             return None
         run_config = config
-        if refresh and config.recheck is not None:
+        if refresh and previously_built and config.recheck is not None:
             fallback_reasons: list[str] = []
             if prior_shared_failure:
                 fallback_reasons.append("previous build was accepted with --override over a shared failure")
@@ -1658,18 +1731,18 @@ def _build_in_scratch(
         if candidate is not None and not refresh and not unplanned:
             log = _passed_log(subject, config.command, candidate)
             if log is not None:
-                return BuildVerdict(gated, base_ref, tip, config, log_paths=(log,))
+                return replace(verdict, log_paths=(log,))
             if merge_ref is not None:
                 doubt = _merge_ref(subject, merge_ref, config, quiet, tree, tip, gated, written, candidate)
                 if doubt is not None:
                     cli.say(f"merge build {subject.label}: the PR's merge ref does not stand in for the build: {doubt}; building")
                 elif config.merge_ref_rest is None:
-                    return BuildVerdict(gated, base_ref, tip, config)
+                    return verdict
                 else:
                     run_config = replace(config, command=config.merge_ref_rest)
                     log = _passed_log(subject, run_config.command, candidate)
                     if log is not None:
-                        return BuildVerdict(gated, base_ref, tip, config, log_paths=(log,))
+                        return replace(verdict, log_paths=(log,))
         runner = _slot_runner()
         ran = _run(
             subject, run_config, runner, ceiling, tree, scratch, "build", base_ref, tip, gated,
@@ -1679,7 +1752,7 @@ def _build_in_scratch(
         if ran.log_dir is not None:
             log_paths = tuple(dict.fromkeys((*log_paths, os.path.join(ran.log_dir, "build.log"))))
         # Preserve the original BuildConfig so a later refresh can still fall back to full command.
-        verdict = BuildVerdict(gated, base_ref, tip, config, log_paths=log_paths)
+        verdict = replace(verdict, log_paths=log_paths)
         if ran.status == "0":
             cli.say(f"merge build {subject.label}: PASSED in {ran.took}s ({run_config.command})")
             return verdict
@@ -2248,6 +2321,19 @@ def _run(
                 log, log_dir, ran_for is not None, tuple(earlier), slot_wait)
 
 
+def _guard(subject: _Subject, command: str, checkout: str, env: dict[str, str]) -> None:
+    cli.say(f"merge build {subject.label}: guard before any slot, bound {GUARD_TIMEOUT}s: {command}")
+    try:
+        done = _supervised(["sh", "-c", command], checkout, GUARD_TIMEOUT, env, forward=True, end_group=True)
+    except (OSError, ValueError) as exc:
+        fail(3, f"{subject.stop}: guard could not start ({exc}).")
+    if done.timed_out:
+        fail(3, f"{subject.stop}: guard did not finish within {GUARD_TIMEOUT}s.")
+    if done.rc != 0:
+        fail(1, f"{subject.refuse}: guard failed (exit {done.rc}). See its output above. --override cannot skip it.")
+    cli.say(f"merge build {subject.label}: guard PASSED")
+
+
 def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, scratch: str, merge_sha: str,
           base_ref: str, tip: str, gated: str, objects: str, *, plan_only: bool, refresh: bool) -> PlanVerdict | None:
     """THE PLAN (module docstring): run ``config.plan`` in a checkout of its own of the merge
@@ -2325,9 +2411,9 @@ def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, s
 
 
 def _plan_checkout(quiet: list[str], checkout: str, scratch: str, tree: str, objects: str, merge_sha: str) -> str:
-    """THE PLAN's own repository at ``checkout``, the merge commit checked out in full there: it
-    borrows the clone's objects and the build repository's (where the merge commit was written),
-    so nothing the plan does reaches the build's tree. Returns what went wrong, or ""."""
+    """A separate checkout for the plan or guard. It borrows the clone's objects and the build
+    repository's (where the merge commit was written), so writes stay out of the build's tree.
+    Returns what went wrong, or ""."""
     with _INTERRUPTS.held():
         made = _new_repo(scratch, checkout, objects)
     _INTERRUPTS.check()
@@ -2808,13 +2894,14 @@ def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], ga
 def dry_build(
     repo: str, head: str, base_ref: str, base: str, config: BuildConfig, why: str, checkout: str,
     candidates: Candidates | None = None, *, plan_only: bool = False, slot_wait: SlotOverride | None = None,
+    steps: Steps = Steps(),
 ) -> None:
     """THE DRY RUN's build (mergedry.py): ``head`` merged into ``base`` in ``checkout`` as it is,
     ``candidates`` read again as merge's are (COMMENTS ONLY). The plan-only read ends before the
     slot probe. ``slot_wait``: THE SLOT WAIT's override."""
     _build(
         repo, "", head, base_ref, base, config, why, checkout=checkout, dry=True, candidates=candidates,
-        plan_only=plan_only, slot_wait=slot_wait,
+        plan_only=plan_only, slot_wait=slot_wait, steps=steps,
     )
 
 
