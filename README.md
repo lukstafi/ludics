@@ -719,6 +719,15 @@ less than 30 s headroom under `LUDICS_TEST_WATCHDOG` (#1336). A module with no r
 charged 5 s, and a shard without one must leave room for that charge too, so the first new module
 in a shard does not turn the check red (#1632).
 
+Run `scripts/py scripts/python-timings.py --recent 5` to check the cuts against five recent
+green main pushes, or supply run IDs instead of `--recent 5` to repeat a sample. This reads
+GitHub Actions via `gh` (with `--allow-escape-sequences` for job logs). Choose runs with the
+checkout's module set, especially after a split. The report prints a replacement
+`MODULE_TIMINGS` table of medians rounded to tenths, the changes, and the headroom verdict
+using those same values. It suggests contiguous cuts for the same shard count, minimizing the
+largest load, then the next largest and so on. It edits nothing. Exit 0 means the current cuts
+pass, 1 means they fail even if the suggestion passes, and 2 means no usable report.
+
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every pull request and every push to `main`. No job there
 runs past 30 minutes, and the target is a p90 of 20 (the maintainer's decision on ludics#974): a

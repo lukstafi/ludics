@@ -10,7 +10,8 @@ CI logs, or application test source. Synthetic lists and temp files exercise
 additions, cuts-file parsing and refusals, env override vs file default,
 --all orchestration, bad cuts, and headroom refusals (including the pre-#1336
 4-shard plan and the pre-#1823 6-shard one); a fake clock exercises timing, load order and failure semantics.
-A temporary copy of this checker and runner probes bytecode-free importing.
+Synthetic gh replies exercise python-timings.py without network access.
+A temporary copy of the checker, report and runner probes bytecode-free importing.
 """
 
 from collections import Counter
@@ -18,6 +19,7 @@ from collections.abc import Sequence
 import contextlib
 import importlib.util
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -35,32 +37,12 @@ from unittest import mock
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("shards", ROOT / "scripts/run-python-tests.py")
+spec = importlib.util.spec_from_file_location("timings", ROOT / "scripts/python-timings.py")
 assert spec and spec.loader
-shards = importlib.util.module_from_spec(spec)
-sys.modules["shards"] = shards
-spec.loader.exec_module(shards)
-
-
-def _workflow_python_unit(workflow_text: str | None = None) -> tuple[list[int], list[str], float]:
-    workflow = (
-        (ROOT / ".github/workflows/skill-scripts.yml").read_text(encoding="utf-8")
-        if workflow_text is None
-        else workflow_text
-    )
-    code_lines = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
-    if re.search(r"\bPYTHON_TEST_CUTS\b", code_lines):
-        raise AssertionError(
-            "skill-scripts.yml must read cuts from scripts/python-test-cuts.txt, not set PYTHON_TEST_CUTS"
-        )
-    job = workflow.split("\n  python-unit:\n", 1)[1].split("\n  # ----", 1)[0]
-    parts = re.search(r"^        part: \[([0-9, ]+)\]$", job, re.M)
-    watchdog = re.search(r"^          LUDICS_TEST_WATCHDOG:\s*'?([0-9]+(?:\.[0-9]+)?)'?$", job, re.M)
-    if parts is None or watchdog is None:
-        raise AssertionError("could not parse part and LUDICS_TEST_WATCHDOG from python-unit")
-    rows = [int(x) for x in parts[1].split(",")]
-    cuts = shards.load_cuts(shards.DEFAULT_CUTS_FILE)
-    return rows, cuts, float(watchdog[1])
+timings = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(timings)
+shards = timings.shards
+_workflow_python_unit = timings.workflow_python_unit
 
 
 def _main_over(
@@ -81,6 +63,108 @@ def _main_over(
             assert isinstance(exited.code, int)
             rc = exited.code
     return rc, stderr.getvalue(), ran
+
+
+class Timings(unittest.TestCase):
+    stamp = "2026-12-20T16:12:12.1776007Z "
+    names = ["t.test_a", "t.test_b", "t.test_c"]
+
+    def setUp(self):
+        self.run_info = {
+            "workflowName": "skill scripts", "headBranch": "main", "event": "push", "conclusion": "success",
+            "jobs": [
+                {"name": "unrelated", "conclusion": "skipped"},
+                {"name": "python unit tests, shard 1 of 2 (ubuntu)", "databaseId": 12, "conclusion": "success"},
+                {"name": "python unit tests, shard 0 of 2 (ubuntu)", "databaseId": 11, "conclusion": "success"},
+            ],
+        }
+        self.logs = {
+            11: ("\x1b[31mnoise\x1b[0m\n--- 500.000s: t.test_a\n"
+                 f"{self.stamp}Python shard 0/2: 2 modules\n"
+                 f"{self.stamp}--- 70.045s: t.test_a\n"
+                 f"{self.stamp}--- 50.000s: t.test_b\n"),
+            12: (f"{self.stamp}Python shard 1/2: 1 modules\n"
+                 f"{self.stamp}--- 3.000s: t.test_c\n"),
+        }
+
+        patch = mock.patch.object(timings, "gh", self.fake_gh)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fake_gh(self, *args):
+        if args[:2] == ("run", "list"):
+            self.assertEqual(args[2:], (
+                "--repo", "lukstafi/ludics", "--workflow", "skill-scripts.yml", "--branch", "main",
+                "--event", "push", "--status", "success", "--limit", "3", "--json", "databaseId",
+            ))
+            return json.dumps([{"databaseId": i} for i in (31, 32, 33)])
+        if args[:2] == ("run", "view"):
+            self.seconds = {"31": "69.000", "32": "70.045", "33": "180.000"}[args[2]]
+            return json.dumps(self.run_info)
+        self.assertEqual(args[:2], ("api", "--allow-escape-sequences"))
+        job = int(args[2].split("/")[-2])
+        self.assertEqual(args[2], f"repos/lukstafi/ludics/actions/jobs/{job}/logs")
+        return self.logs[job].replace("70.045", self.seconds)
+
+    def cli(self, *args):
+        out = io.StringIO()
+        with mock.patch.object(timings, "workflow_python_unit", return_value=([0, 1], [self.names[2]], 200)), \
+                mock.patch.object(shards, "modules", return_value=self.names), \
+                mock.patch.object(shards, "MODULE_TIMINGS", {"t.test_a": 5.0, "t.test_b": 50.0}), \
+                contextlib.redirect_stdout(out):
+            rc = timings.main(list(args))
+        return rc, out.getvalue()
+
+    def test_recent_medians_drive_both_cuts(self):
+        rc, report = self.cli("--recent", "3")
+        self.assertEqual(rc, 1)
+        self.assertIn("Green main runs: 31 32 33", report)
+        self.assertIn('    "t.test_a": 70.0,', report)
+        self.assertIn("t.test_a: 5.0 -> 70.0", report)
+        self.assertIn("t.test_c: new -> 3.0", report)
+        self.assertNotIn("t.test_b: 50.0 ->", report)
+        self.assertNotIn("\x1b", report)
+        self.assertIn("Current cut FAIL", report)
+        self.assertIn("planned 120.0s", report)
+        self.assertIn("Suggested python-test-cuts.txt:\nt.test_b\nSuggested cut PASS", report)
+        self.assertIn("shard 1/2: 53.0s", report)
+
+    def test_explicit_runs_even_median_and_pass(self):
+        self.logs[11] = self.logs[11].replace("50.000", "10.000")
+        rc, report = self.cli("31", "32")
+        self.assertEqual(rc, 0)
+        self.assertIn("t.test_a: 5.0 -> 69.5", report)
+        self.assertIn("Current cut PASS", report)
+
+    def test_run_selection_refuses_before_fetch(self):
+        for args in ([], ["--recent", "0"], ["31", "--recent", "3"], ["31", "31"]):
+            with self.subTest(args=args), mock.patch.object(timings, "gh") as fetch, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                timings.main(args)
+            self.assertEqual(error.exception.code, 2)
+            fetch.assert_not_called()
+
+    def test_reject_unusable_samples(self):
+        for field, value in (("event", "pull_request"), ("headBranch", "topic"),
+                             ("workflowName", "other"), ("conclusion", "failure")):
+            with self.subTest(field=field), mock.patch.dict(self.run_info, {field: value}), \
+                    self.assertRaisesRegex(ValueError, "push to main"):
+                timings.read_run(32, self.names)
+        for jobs in (self.run_info["jobs"][:-1], self.run_info["jobs"] * 2):
+            with mock.patch.dict(self.run_info, jobs=jobs), self.assertRaisesRegex(ValueError, "shards"):
+                timings.read_run(32, self.names)
+        for before, after, error in (
+            ("1 modules", "2 modules", "header"), ("3.000", "3x000", "timings"),
+            ("t.test_c", "t.test_b", "duplicate timing"), ("t.test_c", "t.test_old", "module set"),
+        ):
+            with self.subTest(after=after), mock.patch.dict(self.logs, {12: self.logs[12].replace(before, after)}), \
+                    self.assertRaisesRegex(ValueError, error):
+                timings.read_run(32, self.names)
+
+    def test_suggestion_breaks_ties_by_next_heaviest(self):
+        names = list("abcd")
+        self.assertEqual(timings.suggest(names, dict(zip(names, [10, 1, 1, 3])), 3), ["b", "d"])
+        self.assertEqual(timings.suggest(names, dict.fromkeys(names, 0), 4), ["b", "c", "d"])
 
 
 class Shards(unittest.TestCase):
@@ -332,7 +416,7 @@ class Shards(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="python-shards-") as temporary:
             scripts = Path(temporary) / "scripts"
             scripts.mkdir()
-            for name in ("run-python-tests.py", "test-python-shards.py"):
+            for name in ("run-python-tests.py", "python-timings.py", "test-python-shards.py"):
                 shutil.copyfile(ROOT / "scripts" / name, scripts / name)
             environment = os.environ.copy()
             environment.pop("PYTHONDONTWRITEBYTECODE", None)
@@ -744,7 +828,7 @@ class Shards(unittest.TestCase):
             1,
         )
         self.assertNotEqual(base, with_top_env)
-        with self.assertRaises(AssertionError) as top_err:
+        with self.assertRaises(ValueError) as top_err:
             _workflow_python_unit(with_top_env)
         self.assertIn("scripts/python-test-cuts.txt", str(top_err.exception))
 
@@ -754,7 +838,7 @@ class Shards(unittest.TestCase):
             1,
         )
         self.assertNotEqual(base, with_env)
-        with self.assertRaises(AssertionError) as env_err:
+        with self.assertRaises(ValueError) as env_err:
             _workflow_python_unit(with_env)
         self.assertIn("scripts/python-test-cuts.txt", str(env_err.exception))
 
@@ -764,7 +848,7 @@ class Shards(unittest.TestCase):
             1,
         )
         self.assertNotEqual(base, with_inline)
-        with self.assertRaises(AssertionError) as inline_err:
+        with self.assertRaises(ValueError) as inline_err:
             _workflow_python_unit(with_inline)
         self.assertIn("scripts/python-test-cuts.txt", str(inline_err.exception))
 
@@ -776,7 +860,7 @@ class Shards(unittest.TestCase):
             1,
         )
         self.assertNotEqual(base, with_github_env)
-        with self.assertRaises(AssertionError) as gh_env_err:
+        with self.assertRaises(ValueError) as gh_env_err:
             _workflow_python_unit(with_github_env)
         self.assertIn("scripts/python-test-cuts.txt", str(gh_env_err.exception))
 
