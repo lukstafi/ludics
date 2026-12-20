@@ -233,6 +233,23 @@ class Grammar(unittest.TestCase):
                 self.assertIsNone(config)
                 self.assertIn(named, err)
 
+    def test_guard_and_its_own_inputs_require_grammar_four(self) -> None:
+        base = "command make\ninput *.c\n"
+        guard = "guard check docs\nguard-input *.md\nguard-input register\n"
+        current = "requires-grammar 4\n" + base
+        config, err = parsed(current + guard)
+        self.assertEqual(config, BuildConfig("make", ("*.c",), guard="check docs", guard_inputs=("*.md", "register")), err)
+        for line in ("guard true", "guard-input *.md"):
+            self.assertIn("open it with `requires-grammar 4`", parsed("requires-grammar 3\n" + base + line)[1])
+            self.assertIn("together", parsed(current + line)[1])
+        for line in ("guard", "guard-input", "guard false"):
+            self.assertIsNone(parsed(current + guard + line)[0])
+        with mock.patch.object(grammar, "VERSION", 3):
+            text = (Path(__file__).resolve().parents[3] / mergebuild.CONFIG_FILE).read_text()
+            refusal, err = parsed_any(text)
+            assert isinstance(refusal, AboveGrammar), err
+            self.assertIn("requires ship-pr-merge-build grammar 4", mergebuild.floor_refusal(refusal, "config"))
+
     def test_a_fleet_lease_requires_every_merge_to_build(self) -> None:
         config, err = parsed("command make\ntrigger always\nlease fleet\n")
         self.assertEqual(config, BuildConfig("make", (), trigger="always", fleet_lease=True))
@@ -310,6 +327,26 @@ class Inputs(unittest.TestCase):
         renamed = {"docs/api.txt": ["src/api.ml"], "src/api.ml": ["docs/api.txt"]}
         self.assertEqual(build_inputs(["docs/api.txt"], ("*.ml",), renamed), ["docs/api.txt"])
         self.assertEqual(build_inputs(["docs/api.txt"], ("*.ml",)), [])
+
+    def test_repository_guard_is_independent_of_the_python_build(self) -> None:
+        config, err = parsed((Path(__file__).resolve().parents[3] / mergebuild.CONFIG_FILE).read_text())
+        assert config is not None, err
+        prompt, other = "routines/a/references/.note.md", "b/SKILL.md"
+        register, code = "scripts/prompt-word-ceilings.txt", "lib/a/b.py"
+        for mine, theirs, command, guard in (
+            ([prompt], [code], False, False),
+            ([code], [other], False, False),
+            ([prompt], [other], False, True),
+            ([other], [register], False, True),
+            ([register], [register], False, True),
+            ([code, prompt], [code], True, False),
+            ([code, prompt], [code, register], True, True),
+        ):
+            with self.subTest(mine=mine, theirs=theirs):
+                sides = drift.Drift(0, "main", "h", "t", sorted(set(mine) & set(theirs)), {}, mine, theirs)
+                self.assertEqual(mergebuild.select_steps(sides, config)[0], mergebuild.Steps(command, guard))
+                self.assertEqual(mergebuild.select_steps(sides, config, plan_only=True)[0], mergebuild.Steps(command, False))
+        self.assertEqual(mergebuild.select_steps(drift.Drift(3), config)[0], mergebuild.Steps(True, True))
 
     def test_the_trigger_decides_on_the_two_sides(self) -> None:
         same = BuildConfig("make", ("*.ml",))
@@ -2845,6 +2882,66 @@ class Refresh(Repo):
         self.assert_untouched(refs)
         return rc, out.getvalue(), refreshed
 
+    def test_guard_only_binds_the_tip_without_a_slot_and_refresh_can_add_the_build(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        config = BuildConfig("test ! -e guard-mark", ("*.sh",), guard="touch guard-mark", guard_inputs=("*.sh",),
+                             recheck="exit 71")
+        # Initially only the guard sees inputs on both sides (a different shell file on main).
+        base = git(self.work, "rev-parse", "HEAD~1")
+        git(self.work, "switch", "-q", "--detach", base)
+        Path(self.work, "other.sh").write_text("true\n")
+        git(self.work, "add", "other.sh")
+        git(self.work, "commit", "-qm", "other")
+        first = git(self.work, "rev-parse", "HEAD")
+        git(self.clone, "fetch", "-q", self.work, first)
+        sides = drift.Drift(0, "main", head, first, [], {}, ["api.sh"], ["other.sh"])
+        with mock.patch.object(mergebuild, "read_config", return_value=config), mock.patch.object(
+            mergebuild, "_slot_runner", side_effect=AssertionError("guard took a slot")
+        ):
+            verdict = mergebuild.merge_build(GhSession(load_config({})), "owner/repo", "7", head, sides, 10, checkout=self.clone)
+        assert verdict is not None
+        self.assertEqual(verdict.base_sha, first)
+        rc, out, refreshed = self.refresh(verdict, tip)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("guard PASSED", out)
+        self.assertIn("PASSED in", out)
+        self.assertIsNotNone(refreshed)
+
+    def test_skipped_guard_reconsiders_a_concurrent_merge(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        base = git(self.work, "rev-parse", "HEAD~1")
+        config = BuildConfig("false", ("*.py",), guard="exit 18", guard_inputs=("*.sh",))
+        sides = drift.Drift(0, "main", head, base, [], {}, ["api.sh"], [])
+        with mock.patch.object(mergebuild, "read_config", return_value=config), mock.patch.object(
+            mergebuild, "_build", side_effect=AssertionError("one-sided change started a build")
+        ):
+            verdict = mergebuild.merge_build(GhSession(load_config({})), "owner/repo", "7", head, sides, 10, checkout=self.clone)
+        assert verdict is not None
+        self.assertEqual(verdict.base_sha, base)
+        rc, out, _ = self.refresh(verdict, tip)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("guard failed (exit 18)", out)
+
+    def test_refresh_checks_both_steps_with_two_merge_bases(self) -> None:
+        left, right = self.sides("keep", "seam() { :; }")
+        tree = git(self.work, "merge-tree", "--write-tree", left, right)
+        head = git(self.work, "commit-tree", tree, "-p", left, "-p", right, "-m", "head")
+        tip = git(self.work, "commit-tree", tree, "-p", right, "-p", left, "-m", "tip")
+        git(self.work, "push", "-q", self.remote, f"{tip}:refs/heads/main", f"{head}:refs/pull/7/head")
+        config = BuildConfig("true", ("*.sh",), guard="true", guard_inputs=("*.md",))
+        rc, out, _ = self.refresh(mergebuild.BuildVerdict(head, "main", right, config), tip)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("guard PASSED", out)
+        self.assertIn("PASSED in", out)
+
+    def test_refresh_picks_up_a_new_guard_clash(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        config = BuildConfig("true", ("*.sh",), guard="exit 17", guard_inputs=("*.sh",))
+        initial = mergebuild.BuildVerdict(head, "main", git(self.work, "rev-parse", "HEAD~1"), config)
+        rc, out, _ = self.refresh(initial, tip)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("guard failed (exit 17)", out)
+
     def test_refresh_runs_recheck_when_plan_gives_a_verdict_and_no_prior_override(self) -> None:
         head, base1 = self.sides("keep", "seam() { :; }")
         base2 = self.advance_base("sibling1.md")
@@ -3626,6 +3723,42 @@ class DryRun(Repo):
 
     def fetched(self) -> None:
         git(self.clone, "fetch", "-q", "origin", "refs/pull/7/head:refs/remotes/origin/pr7", "main:refs/remotes/origin/main")
+
+    def test_two_prompt_edits_fit_separately_and_refuse_together(self) -> None:
+        from ludics.tests.test_checkprompts_cli_checks import CP, NOTES_REF, ceilings_tree
+
+        fixture = os.path.join(self.dir, "prompts")
+        ceilings_tree(fixture, "one\ntwo\nthree\n", {NOTES_REF: 4})
+        shutil.copytree(fixture, self.work, dirs_exist_ok=True)
+        # Run the real checker against the candidate's root without vendoring the package.
+        check = Path(self.work, "scripts/check-prompts.sh")
+        check.write_text(f"#!/bin/sh\nexec {shlex.quote(CP)} .\n")
+        check.chmod(0o755)
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-qm", "ceiling four")
+        notes = Path(self.work, NOTES_REF)
+        notes.write_text("one\ntwo\nthree four\n")
+        git(self.work, "commit", "-qam", "head")
+        head = git(self.work, "rev-parse", "HEAD")
+        subprocess.run([check], cwd=self.work, check=True)
+        git(self.work, "switch", "-q", "--detach", "HEAD~1")
+        config = str(Path(__file__).resolve().parents[3] / mergebuild.CONFIG_FILE)
+        args = ("--base", "HEAD", "--head", head, "--config", config)
+        Path(self.work, "unrelated").touch()
+        git(self.work, "add", "unrelated")
+        git(self.work, "commit", "-qm", "no prompt change")
+        skipped = self.dry(*args, cwd=self.work)
+        self.assertEqual(skipped.returncode, 0, skipped.stderr)
+        self.assertIn("no build", skipped.stdout)
+        self.assertNotIn("merge commit", skipped.stdout)
+        notes.write_text("zero one\ntwo\nthree\n")
+        git(self.work, "commit", "-qam", "base")
+        subprocess.run([check], cwd=self.work, check=True)
+        done = self.dry(*args, cwd=self.work)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(NOTES_REF, done.stderr)
+        self.assertIn("5 words, over its ceiling of 4", done.stderr)
+        self.assertIn("guard failed", done.stderr)
 
     def test_a_second_checkout_is_refused_before_anything_is_read(self) -> None:
         # ludics#1759: the last -C no longer silently wins.
