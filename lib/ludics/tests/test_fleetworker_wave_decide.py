@@ -10,7 +10,9 @@ from unittest import mock
 
 from ludics.fleetworker import wavedecide, waveprep
 from ludics.fleetworker.transport import Done
+from ludics.prreview import comment, reply
 from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.test_prreview_writers import Gh, field, ok, session
 from ludics.tests.wave_harness import WaveDirCase, captured
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -19,6 +21,7 @@ class Decide(WaveDirCase):
     """wave decide: a decision posted under the right heading, labelled, and recorded for the ledger."""
 
     URL = "https://github.com/o/up/issues/2154#issuecomment-7"
+    ANSWER = "## Decision update (maintainer, via the wave coordinator)\n\nThe GPU witness is required.\n"
 
     def setUp(self) -> None:
         super().setUp()
@@ -45,6 +48,11 @@ class Decide(WaveDirCase):
     def records(self) -> list[dict[str, Any]]:
         with open(os.path.join(self.wavedir, "decisions.jsonl")) as f:
             return [json.loads(line) for line in f]
+
+    def rows(self) -> list[tuple[str, str]]:
+        rc, out, err = captured(wavedecide.cmd_decisions, self.cfg, [self.path])
+        self.assertEqual(rc, 0, err)
+        return [(row.split(" | ")[2], row.split(" | ")[-1].removesuffix(" |")) for row in out.splitlines()[2:]]
 
     def test_a_mid_wave_call_is_posted_as_the_waves_own_labelled_and_recorded_unreviewed(self) -> None:
         with self.world() as gh:
@@ -104,12 +112,92 @@ class Decide(WaveDirCase):
                                                               ["part 2 may add a bounded replay", "maintainer"]],
                          "the wave's row that the maintainer answered is not printed beside the maintainer's")
 
+    def test_issue_wide_and_task_recommendations_can_be_answered_separately(self) -> None:
+        call = "defer the GPU witness"
+        with self.world() as gh:
+            self.assertEqual(self.decide("## Recommendation\n", tier="2", call=call)[0], 0)
+            self.assertEqual(self.decide("## Adopted\n", "--task", "t42", call=call)[0], 0)
+            self.assertEqual([e["task"] for e in self.records()], ["", "t42"])
+            rc, out, _ = self.decide(self.ANSWER, tier="3", call=call)
+            self.assertEqual((rc, len(self.shim_calls), len(gh.calls())), (1, 2, 2), out)
+            self.assertIn("--issue-wide", out)
+            self.assertEqual(self.decide(self.ANSWER, "--issue-wide", tier="3", call=call)[0], 0)
+            self.assertCountEqual(self.rows(), [(call, "ok"), ("[`t42`] " + call, "unreviewed")])
+            self.assertEqual(self.decide(self.ANSWER, "--task", "t42", tier="3", call=call)[0], 0)
+            self.assertCountEqual(self.rows(), [(call, "ok"), ("[`t42`] " + call, "ok")])
+
+    def test_historical_answer_uses_only_the_preceding_records_and_still_matches_a_retry(self) -> None:
+        with open(os.path.join(self.wavedir, "decisions.jsonl"), "w") as f:
+            for task, tier in (("t42", "2"), ("", "3"), ("t43", "mid-wave")):
+                f.write(json.dumps({"issue": "o/up#2154", "call": "defer", "task": task, "tier": tier,
+                                    "status": "ok" if tier == "3" else "unreviewed"}) + "\n")
+        self.assertCountEqual(self.rows(), [("[`t42`] defer", "ok"), ("[`t43`] defer", "unreviewed")])
+        with self.world():
+            self.assertEqual(self.decide(self.ANSWER, "--task", "t42", tier="3", call="defer")[0], 0)
+            self.assertEqual((self.shim_calls, self.records()[1]["task"]), ([], ""))
+
+    def test_ambiguous_historical_answer_remains_visible_and_covers_neither_task(self) -> None:
+        with open(os.path.join(self.wavedir, "decisions.jsonl"), "w") as f:
+            for task in ("t42", "t43"):
+                f.write(json.dumps({"issue": "o/up#2154", "call": "defer", "task": task, "tier": "mid-wave", "status": "unreviewed"}) + "\n")
+            f.write(json.dumps({"issue": "o/up#2154", "call": "defer", "tier": "3", "status": "ok"}) + "\n")
+        self.assertCountEqual(self.rows(), [("[`t42`] defer", "unreviewed"), ("[`t43`] defer", "unreviewed"),
+                                            ("[ambiguous task] defer", "ok")])
+
+    def test_recovery_names_the_original_target_even_if_a_task_records_the_call_before_retry(self) -> None:
+        with self.world():
+            self.comment = Done(3, "")
+            rc, out, _ = self.decide(self.ANSWER, tier="3", call="defer")
+            self.assertEqual(rc, 4, out)
+            self.assertIn("--posted <its URL> and --issue-wide", out)
+            self.comment = Done(0, self.URL + "\n")
+            self.assertEqual(self.decide("## Recommendation\n", "--task", "t42", tier="2", call="defer")[0], 0)
+            self.comment = Done(3, "")
+            rc, out, _ = self.decide(self.ANSWER, tier="3", call="defer")
+            self.assertEqual(rc, 4, out)
+            self.assertIn("--posted <its URL> and --task t42", out)
+            rc, out, _ = self.decide(self.ANSWER, "--posted", self.URL + "1", "--issue-wide", tier="3", call="defer")
+            self.assertEqual(rc, 0, out)
+            self.assertCountEqual(self.rows(), [("defer", "ok"), ("[`t42`] defer", "unreviewed")])
+
+    def test_omitted_target_is_recorded_and_a_recovered_url_survives_later_ambiguity(self) -> None:
+        recovered = "https://github.com/o/up/issues/2154#issuecomment-99"
+        with self.world():
+            self.assertEqual(self.decide("## Recommendation\n", "--task", "t42", tier="2")[0], 0)
+            self.assertEqual(self.decide(self.ANSWER, "--posted", recovered, tier="3")[0], 0)
+            self.assertEqual(self.records()[1]["task"], "t42")
+            self.assertEqual(self.decide("## Recommendation\n", "--task", "t43", tier="2")[0], 0)
+            self.assertEqual(self.decide(self.ANSWER, "--posted", recovered, tier="3")[0], 0)
+            self.assertEqual((len(self.shim_calls), len(self.records())), (2, 3))
+
+    def test_posted_answer_names_the_selected_task_and_leaves_its_sibling_outstanding(self) -> None:
+        gh = Gh(lambda _: ok(self.URL + "\n"))
+
+        def post(argv: list[str], **_: Any) -> Done:
+            self.assertEqual(argv[1], "comment")
+            rc, out, err = captured(comment.run, session(gh), argv[2:])
+            self.assertEqual(rc, 0, err)
+            return Done(rc, out)
+
+        with self.world():
+            for task in ("t42", "t43"):
+                self.assertEqual(self.decide("## Recommendation\n", "--task", task, tier="2", call="defer")[0], 0)
+            with mock.patch.object(wavedecide, "run", side_effect=post):
+                self.assertEqual(self.decide(self.ANSWER, "--task", "t42", tier="3", call="defer")[0], 0)
+            self.assertEqual(field(gh.calls[0], "body"), "## Decision update (maintainer, via the wave coordinator)\n\n"
+                             "**Task** `t42`\n\nThe GPU witness is required.\n" + reply.MARKER)
+            with open(self.body) as original:
+                self.assertEqual(original.read(), self.ANSWER)
+            self.assertCountEqual(self.rows(), [("[`t42`] defer", "ok"), ("[`t43`] defer", "unreviewed")])
+            self.assertEqual(self.decide(self.ANSWER, "--task", "t43", tier="3", call="defer")[0], 0)
+            self.assertCountEqual(self.rows(), [("[`t42`] defer", "ok"), ("[`t43`] defer", "ok")])
+
     def test_the_tier_and_the_heading_must_agree_on_whose_decision_it_is(self) -> None:
         heading = "## Decision update (maintainer, via the wave coordinator)"
         with self.world():
             rc, out, _ = self.decide(f"{heading}\n\nDefine all three specs.\n", tier="3", call="define all three specs")
             self.assertEqual(rc, 0, out)
-            self.assertEqual(self.shim_calls[0][1:], ["comment", "o/up#2154", "--body-file", self.body], "the maintainer's answer carries no wave footer")
+            self.assertEqual(self.shim_calls[0][1:-1], ["comment", "o/up#2154", "--body-file"], "the maintainer's answer carries no wave footer")
             self.assertEqual((self.records()[0]["who"], self.records()[0]["status"]), ("maintainer", "ok"))
             self.shim_calls.clear()
             for text, tier, why in (("## Recommendation\n\nx\n", "3", "a tier-3 body starts with the line"),
@@ -221,6 +309,8 @@ class Decide(WaveDirCase):
                           ([*good[:4], "--call", "  ", *good[6:]], "--call takes the decision in one line"),
                           ([*good[:8], "--by", "Opus (5.5)"], "--by takes the coordinator's model"),
                           ([*good, "--task", "7x"], "--task '7x' does not match"),
+                          ([*good, "--task", "t42", "--issue-wide"], "choose either --task or --issue-wide"),
+                          ([*good, "--task", ""], "--task needs a value"),
                           ([*good[:6], "--body-file", "/nonexistent/body.md", *good[8:]], "cannot be read"),
                           ([*good, "--task"], "--task needs a value"), ([*good, "--force", "1"], "unknown option --force")):
             rc, _, err = captured(wavedecide.cmd_decide, self.cfg, args)

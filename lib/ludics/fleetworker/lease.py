@@ -126,6 +126,8 @@ lease_parse() {
 #   lease_mine       the directory of the first lease, in directory order, that reads and holds
 #                    ``token``, from that same read;
 #   lease_unread     1 when any entry is unread.
+#   lease_unread_names  The original basenames for coordinator's diagnostic only. A name that
+#                    is no lease id must stay out of the tab-separated facts.
 # Returns 1, nothing set, when the leases directory is there and cannot be searched, or when nothing
 # at its path cannot be trusted as nothing: no leases directory is no leases only in a state root
 # that is a searchable directory, or that is itself absent from a searchable parent (no ancestor
@@ -133,7 +135,7 @@ lease_parse() {
 # dropped); a relative one with no leases directory is unread.
 lease_scan() {
   local d name root="$ANCHOR_STATE" parent tab=$'\t' nl=$'\n'
-  lease_facts_out= lease_mine= lease_unread=
+  lease_facts_out= lease_mine= lease_unread= lease_unread_names=()
   if [ ! -e "$leases" ] && [ ! -L "$leases" ]; then
     while [ "$root" != / ] && [ "${root%/}" != "$root" ]; do root=${root%/}; done
     case $root in /*) ;; *) return 1 ;; esac
@@ -148,15 +150,20 @@ lease_scan() {
     name=${d##*/}
     case $name in
       [!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
-        lease_unread=1; lease_facts_out="${lease_facts_out}unread$tab$nl"; continue ;;
+        lease_mark_unread "$name" ""; continue ;;
     esac
     lease_entry "$d"
     case $? in
       0) if [ -z "$lease_mine" ] && [ -n "${1:-}" ] && [ "$lease_token" = "$1" ]; then lease_mine=$d; fi
          lease_facts_out="${lease_facts_out}live$tab$name$tab$lease_host$tab$lease_since$tab$lease_repos$nl" ;;
-      1) lease_unread=1; lease_facts_out="${lease_facts_out}unread$tab$name$nl" ;;
+      1) lease_mark_unread "$name" "$name" ;;
     esac
   done
+}
+lease_mark_unread() {
+  lease_unread=1
+  lease_unread_names+=("$1")
+  lease_facts_out="${lease_facts_out}unread"$'\t'"$2"$'\n'
 }
 # Whether every lease can be read: the scan done (``lease_scan [token]``), and no entry unread. A
 # lease that is not read leaves its repositories' ownership unknown, which the readers that must
@@ -476,7 +483,11 @@ echo "RELEASED coordinator lease on $BOX: [$repos]"
 
 # Every lease, the caller's marked: exit 0 the caller holds one, 1 only others do or a lease cannot
 # be read, 3 nobody. Args: token.
-COORDINATOR = LEASES + r"""leases_read "$1" || { echo "COORDINATOR: cannot read every lease under $leases on $BOX"; exit 1; }
+COORDINATOR = LEASES + r"""leases_read "$1" || {
+  printf '%s\n' "COORDINATOR: cannot read every lease under $leases on $BOX"
+  [ -z "$lease_unread" ] || LC_ALL=C printf 'unread %q\n' "${lease_unread_names[@]}"
+  exit 1
+}
 mine=$lease_mine any=0 lease_rest=$lease_facts_out
 while lease_next; do
   any=1

@@ -279,8 +279,9 @@ of exactly one row of this checkout's endpoint map (``wake-lab.sh endpoint-map``
 ``all``, and FLEET_BOXES must name one entry per physical box by that map (assign.py's ``roster_split``:
 two names would wake one box twice): anything else is attention, nothing sent, so no roster name can
 widen a wake to the lab.
-Then ``coordinator`` must say this session holds a lease (exit 1 or 3: the driver stops, its lease
-lost; another exit: a retry), and a non-final ledger line ``waking`` naming the box is written FIRST
+Then assign.py's ``lease_held`` must confirm this session's lease. Only ``LEASE_LOST_STATUS`` stops
+the driver. Any other nonzero exit, including an unread lease, leaves the wake for a retry.
+With the lease confirmed, a non-final ledger line ``waking`` naming the box is written FIRST
 (the intent: a driver killed before its spawn counts the box woken all the same, so no restart wakes
 it twice). ``wake-lab.sh --wait --wsl <box>`` then runs on FLEET_LAB_HOST from its served checkout
 (the prelude's SKILLS_REPO, FLEET_SKILLS_REPO there), through the transport (a local bash, or ssh),
@@ -387,10 +388,18 @@ window belongs to, which can defer it, is told of every wave's. ONCE: the record
 id and the reservations named, and before telling, the driver looks for them there, so a restart
 repeats nothing, and a worker launched into an open window is named alone. The boundary: the stored
 ``deadline`` is judged, so a raise past the bound (a hold's, a leg's) is told when it is recorded and a
-pending window's start allowance never counts; a shorter window is routine and silent. It answers no
+pending window's start allowance never counts; a shorter window gets no length warning. It answers no
 turn, resumes nobody and moves no stall clock. A registry that does not answer tells nothing, and the
 next round asks again; a window opened and concluded between two reads is never seen; a wave with no
 driver running has no such line, and ``wave turn`` does not look.
+
+A LEG THAT ENDED (ludics#1637). On the same snapshot, the owning wave gets one line per reported
+leg attempt still awaiting conclusion after ten minutes, enough time for the worker to hand back
+its result. The anchor measures that age (registry.py's THE LEG'S END). Even a short window over
+only a coordinator loop can strand it. Name all suspended reservations but keep this warning
+independent of the long window's per-reservation reminders. It proves only that the leg reported
+exit. No status, an older leg, a lost report or a plain hold gives no such signal. A later release
+or hold may have overtaken the snapshot. Only the normal result path concludes the window.
 
 EXPLAINED WAITS hold the clock off, as a native run in flight does, and neither they nor a wall
 clock that ran back re-arm a stall already told. They are the registry's alone: in one bounded
@@ -638,11 +647,20 @@ THE GATE is the launch gate, ``gate --target-repo <repository> --base-branch <MA
 a task is prepared, with ``--no-wait``: a single checker read, no base observer held and no
 polling pause. Pending (exit 4) is read again next tick, without a retry backoff. After 600 seconds of
 pending snapshots at the same observed remote tip (or continuously unreadable tip samples),
-one non-final attention line wakes the
-heartbeat; it admits nothing and changes no retry. The timer and told-once are in memory:
-a verdict (any non-4 exit), a changed tip sample (including readable↔unreadable), or a driver
-restart resets both. Repeated unreadable samples do not reset the interval. Exit 4 also covers
-an unanswered anchor; the notice names both possible causes. Only pending reads sample ``git ls-remote origin refs/heads/<MAIN>`` (10 s timeout);
+one non-final attention line wakes the heartbeat. Every 1800 seconds of NO VERDICT with no
+run in flight or pending source reported wakes it again. A running, source-pending or unknown
+sample breaks this second interval.
+Both clocks are in memory and reset on any non-4 exit, a changed tip sample (including
+readable↔unreadable), or a driver restart. Neither notice admits anything or changes a retry.
+RUN STATUS (#1860). Read gate stderr for the snapshot's NO VERDICT header for this repo,
+branch and sampled eight-digit tip. After the generic unjudged-tip header, also read the
+checker's indented ``(... is running now at <sha8>)`` and ``no verdict  ... — not yet:``
+source lines. Either can still settle the tip, through a push filter or a merged PR's checks.
+The checker reports the newest run per workflow and can omit an older run even at the same SHA.
+An unreadable tip, unmatched report or unanswered anchor leaves run status unknown.
+The non-waiting report's ``NO VERDICT YET`` header requires a pending run in flight.
+A snapshot with one takes the unjudged-tip exit first (or reports red at the tip).
+Only pending reads sample ``git ls-remote origin refs/heads/<MAIN>`` (10 s timeout);
 this diagnostic sample observes changes between ticks, not moves away and back between reads,
 and is never an admission proof. A tick with no gate read leaves the sample unchanged; elapsed wall time includes those gaps;
 the coordinator's waiting gate keeps its one observer. VERDICT FILE BOUNDARY: no saved gate verdict is accepted, for any SHA, age or writer.
@@ -730,12 +748,13 @@ import tempfile
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
+from enum import Enum
 from typing import Any, cast
 
 from ludics import bgrun, cli
 from ludics.fleetworker import execution
 from ludics.fleetworker.assign import (ACTION_REQUIRED_LINE, CLOSE as REQUEST_CLOSE, OPEN as REQUEST_OPEN, WAKE_NEEDS_A_PERSON,
-                                       roster_split, wake_argv, wake_plan)
+                                       lease_held, roster_split, wake_argv, wake_plan)
 from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
 from ludics.fleetworker.identity import die
@@ -786,6 +805,7 @@ def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str
 POLL = 30
 ATTACH_WAIT = 60.0  # attach answers at once for an exited worker; one that started running since is left for the next tick
 RETRY, TRIES = 300, 6
+GATE_REMINDER = 1800  # seconds between alerts while the snapshot shows no verdict or activity
 FILL = 300.0  # THE FILL: a tick's launch pass starts no further task once it has run this long
 FINAL = ("answered", "attention")
 WAKING = "waking"  # THE WAKE's ledger status: not final
@@ -795,6 +815,7 @@ OPEN_PLAN = (PLANNING, CRITIQUING, EXPIRED)  # PAIRED PLANNING: a peer run the n
 OPEN_RUNS = (*OPEN_REVIEW, *OPEN_PLAN)  # a turn whose answer a background run still owns
 PAIRED = ("paired", "paired+critique")  # the board's ``planning`` values that pair a task
 RELAYING = "relaying"  # PAIRED PLANNING: a relay on record before its unstick, so never sent twice
+LEG_RESULT_WAIT = 600  # A LEG THAT ENDED: allow time for the worker to report EXECUTION_RESULT
 PLAN_WAIT = 1800.0  # PAIRED PLANNING: a peer run still going this long after its PLAN_READY is stopped
 PEER_PLAN_WAIT = 300.0  # a peer-plan.sh verb's own bound: gh, the board, a worktree and a spawn
 ISSUE_REF = re.compile(r"[\w.-]+/[\w.-]+#[0-9]+")  # peer-plan.sh start's --issue
@@ -869,6 +890,14 @@ NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "tri
 HALT_LINE = re.compile(r"HALTED(?: fleet-wide)? \S+ id=([^ \n]+) ")
 CUED = "cued"  # a native entry's ledger status once its cue was told: never told again, and no launch decision
 BEGUN = (*FINAL, CUED, "launching")  # a launch line of a task that is past "not yet launched" (A DRAINED BOX, the header)
+
+
+class GateActivity(Enum):
+    TIP = "snapshot reports runs in flight at the tip"
+    OLDER = "snapshot reports a run in flight at an older commit"
+    SOURCE = "snapshot reports a pending verdict source"
+    IDLE = "snapshot reports no run in flight or pending verdict source"
+    UNKNOWN = "no verdict, or the anchor did not answer"
 
 
 @dataclass(frozen=True)
@@ -1276,6 +1305,7 @@ class Driver:
         self.gate_pending_tip: str | None = None
         self.gate_pending_since = 0.0
         self.gate_pending_told = False
+        self.gate_idle_since: float | None = None
         self.deliver_refusals: dict[str, tuple[int, int, str]] = {}  # corrupt deliveries/*.json told once per signature
         self.stall_path = self.path("logs", "drive.stall")
         self.stalls: dict[str, dict[str, Any]] = {}  # A STALL's clocks, loaded each round
@@ -1345,16 +1375,33 @@ class Driver:
     def attention_records(self) -> list[dict[str, Any]]:
         return read_jsonl(self.path("logs", "attention.jsonl"))
 
+    def tell_window(self, box: str, identity: Any, why: str, **facts: Any) -> None:
+        append_line(self.path("logs", "attention.jsonl"),
+                    {"at": utc_now(), "task": one_line(box), "turn": WINDOW, "why": why, "file": "", "window": identity, **facts})
+        self.say(f"DRIVE ATTENTION {one_line(box)} {label(WINDOW)}: {why}")
+
     def windows(self) -> None:
-        """A LONG WINDOW (the header): each open measurement window past the wave's bound that suspends
-        workers told once, and again only for a reservation not yet named."""
+        """A LONG WINDOW and A LEG THAT ENDED share the round's read, but have different audiences."""
+        def names(held: list[dict[str, Any]]) -> str:
+            return ", ".join(one_line(f"{field(r, 'request', 'worker')} of {field(r, 'request', 'wave')} ({r.get('request_id')})")
+                             for r in held)
+
         records = self.outstanding() or []
         for window in records:
-            deadline = window.get("deadline")
-            if window.get("window") is not True or (type(deadline) is int and deadline <= self.wave.window_attention):
+            if window.get("window") is not True:
                 continue
             identity, owner = window.get("request_id"), field(window, "request", "wave")
             box = str(field(window, "request", "execution_host"))
+            age, attempt = window.get("leg_ended_ago"), window.get("leg_attempt")
+            if (owner == self.wave.wave and type(age) is int and age >= LEG_RESULT_WAIT and isinstance(attempt, str)
+                    and not any(a.get("window") == identity and a.get("leg_attempt") == attempt for a in self.attention_records())):
+                suspended = [r for r in records if r.get("state") == "suspended" and r.get("suspended_by") == identity]
+                impact = f", suspending {names(suspended)}" if suspended else ""
+                self.tell_window(box, identity, f"{holder_facts(window)}: its leg ended {age // 60} min ago and the window is"
+                                 f" still open{impact}. Check the run and recover the worker's EXECUTION_RESULT.", leg_attempt=attempt)
+            deadline = window.get("deadline")
+            if type(deadline) is int and deadline <= self.wave.window_attention:
+                continue
             held = [r for r in displaced_workers(records, box, owner, field(window, "request", "worker"))
                     if r.get("suspended_by") == identity and self.wave.wave in (owner, field(r, "request", "wave"))]
             if not held:
@@ -1363,14 +1410,9 @@ class Driver:
             fresh = [r for r in held if r.get("request_id") not in told]
             if not fresh:
                 continue
-            who = ", ".join(one_line(f"{field(r, 'request', 'worker')} of {field(r, 'request', 'wave')} ({r.get('request_id')})")
-                            for r in fresh)
-            why = (f"{holder_facts(window)}, suspends {who}: their batches on {one_line(box)} cannot run until it concludes, so move"
+            why = (f"{holder_facts(window)}, suspends {names(fresh)}: their batches on {one_line(box)} cannot run until it concludes, so move"
                    " them to another box or end the measurement (said once per reservation)")
-            append_line(self.path("logs", "attention.jsonl"),
-                        {"at": utc_now(), "task": one_line(box), "turn": WINDOW, "why": why, "file": "", "window": identity,
-                         "suspended": [r.get("request_id") for r in fresh]})
-            self.say(f"DRIVE ATTENTION {one_line(box)} {label(WINDOW)}: {why}")
+            self.tell_window(box, identity, why, suspended=[r.get("request_id") for r in fresh])
 
     def say(self, line: str) -> None:
         cli.say(line)
@@ -1835,11 +1877,11 @@ class Driver:
         if refused:
             return self.attention(worker, turn, "request", f"{box} does not answer ssh, and is not woken: {refused}; wake it"
                                   " by hand, then assign the turn's request", message)
-        held = self.call("coordinator")
-        if held.rc in (1, 3):
-            raise LeaseLost(f"coordinator exit {held.rc}: this session holds no lease, so {box} is not woken")
-        if held.rc != 0:
-            return self.note(worker, turn, "request", "retry", f"the lease could not be read (coordinator exit {held.rc});"
+        held = lease_held(self.cfg)
+        if held == LEASE_LOST_STATUS:
+            raise LeaseLost(f"lease check exit {held}: this session holds no lease, so {box} is not woken")
+        if held != 0:
+            return self.note(worker, turn, "request", "retry", f"the lease could not be read (lease check exit {held});"
                              f" {box} is not woken yet", tries=tries, next=now() + RETRY)
         self.note(worker, turn, "request", WAKING, f"{box} does not answer: waking it once", box=box, tries=tries, file=message,
                   alternate=spare)
@@ -2691,6 +2733,28 @@ class Driver:
         expected = reassignment_of(self.wave.wave, reason, issue, source, self.wave.profiles[queued.profile], host)
         return expected if expected == approval else None
 
+    def gate_activity(self, sha: str) -> GateActivity:
+        """RUN STATUS. The checker's report uses the tip's own runs (tipfly) for the snapshot header.
+        The parenthesized NO VERDICT forms follow settlement with no runs in flight."""
+        if not sha:
+            return GateActivity.UNKNOWN
+        prefix = f"{self.wave.repository} {self.wave.vars['MAIN']}: NO VERDICT"
+        tip = f"{prefix} for the tip {sha[:8]} — "
+        lines = iter(self.err.split("\n"))
+        for line in lines:
+            if line.startswith(tip + "pending: its own run of "):
+                return GateActivity.TIP
+            if line.startswith(f"{prefix} (tip {sha[:8]}) — "):
+                return GateActivity.IDLE
+            if line == tip + "not green, not red (see above)":
+                for detail in lines:
+                    if re.fullmatch(r"           \(.+ is running now at [0-9a-f]{8}\)", detail):
+                        return GateActivity.OLDER
+                    if detail.startswith("  no verdict  ") and " — not yet: source (a): " in detail:
+                        return GateActivity.SOURCE
+                return GateActivity.IDLE
+        return GateActivity.UNKNOWN
+
     def gate_open(self, slot: Worker) -> bool:
         """THE GATE (the header)."""
         if now() < self.gate_next:
@@ -2699,6 +2763,7 @@ class Driver:
         if done.rc != 4:
             self.gate_pending_tip = None
             self.gate_pending_told = False
+            self.gate_idle_since = None
         if done.rc == 0:
             self.gate_refusal = ""
             return True
@@ -2707,10 +2772,22 @@ class Driver:
                                   f"refs/heads/{self.wave.vars['MAIN']}"], timeout=10)
             fields = tip.split()
             sha = fields[0] if rc == 0 and len(fields) == 2 and SHA40.fullmatch(fields[0]) and fields[1] == f"refs/heads/{self.wave.vars['MAIN']}" else ""
+            stamp = now()
             if sha != self.gate_pending_tip:
-                self.gate_pending_tip, self.gate_pending_since, self.gate_pending_told = sha, now(), False
-            elif not self.gate_pending_told and now() - self.gate_pending_since >= 600:
-                self.tell(slot, LAUNCH, f"the launch gate has stayed pending (no verdict, or the anchor did not answer) for at least 600 s;"
+                self.gate_pending_tip, self.gate_pending_since, self.gate_pending_told = sha, stamp, False
+                self.gate_idle_since = None
+            activity = self.gate_activity(sha)
+            if activity is not GateActivity.IDLE:
+                self.gate_idle_since = None
+            elif self.gate_idle_since is None:
+                self.gate_idle_since = stamp
+            if self.gate_idle_since is not None and stamp - self.gate_idle_since >= GATE_REMINDER:
+                self.tell(slot, LAUNCH, f"the launch gate cannot judge this tip ({sha}). For at least {GATE_REMINDER} s,"
+                          " snapshots have shown no verdict, no run in flight and no pending source. Check which workflow has no verdict.")
+                self.gate_idle_since = stamp
+                self.gate_pending_told = True
+            elif not self.gate_pending_told and stamp - self.gate_pending_since >= 600:
+                self.tell(slot, LAUNCH, f"the launch gate has stayed pending ({activity.value}) for at least 600 s;"
                           f" tip sample {sha or 'unreadable'};"
                           " no queued task is admitted; retrying next tick")
                 self.gate_pending_told = True

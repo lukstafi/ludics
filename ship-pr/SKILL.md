@@ -897,10 +897,9 @@ what is left of `--wait`, at least 30 min, or `--slot-wait <seconds>` (`SHIP_PR_
 with `timeout` at most 1800 s, in the short-batch lane too),
 before the merge, and the merge refused when that build fails. The merge still waits only on the head's
 own verdict, so roll-forward stands. `prreview/mergebuild.py`'s
-header states the rest: the file's grammar (THE CONFIG: `command`, `recheck`, `input`, `comments`,
-`timeout`, `trigger`, `plan`, `plan-timeout`, `merge-ref-job`, `merge-ref-rest`, `lease fleet`,
-`requires-grammar`; any other line refuses with exit 2), when it builds (by default, when a path both
-sides changed is a build input), the refresh when the base moves before the call (BASE FRESHNESS), the base-alone
+header gives the grammar (THE CONFIG, unknown lines refuse with exit 2), the independent
+slot-free `guard` when each side changed a `guard-input` (no override), the build trigger
+(by default, a build input changed on both sides), the refresh when the base moves before the call (BASE FRESHNESS), the base-alone
 comparison after a failure, the hosts and clones it needs (a full clone on a POSIX host), its exit
 statuses, and where each attempt's logs are kept (`log_dir` in its receipt). What is yours:
 

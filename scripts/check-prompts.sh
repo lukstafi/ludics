@@ -7,7 +7,9 @@
 # lib/ludics's map of the suites that drive each module). The one CI job that runs on every head
 # (#55).
 #
-# Usage: check-prompts.sh [root]   (root defaults to this checkout; exit 0 all pass, 1 otherwise)
+# Usage: check-prompts.sh [root]   (exit 0 all pass, 1 otherwise)
+#        Without a root, check this checkout and require its word-ceiling register.
+#        An explicit root may omit the register.
 #        check-prompts.sh --one <dir>   (frontmatter only, for an installed task's directory)
 #        check-prompts.sh --ceilings [root]   (prints scripts/prompt-word-ceilings.txt at today's sizes)
 #

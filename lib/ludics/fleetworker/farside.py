@@ -77,8 +77,8 @@ tm_new() {
 # execs run.sh: a directory made for that try alone, which the command removes (`rmdir <fence> &&
 # exec bash run.sh`). rmdir is atomic and a command whose rmdir fails exits, so each fence is
 # passed once, by its try's command or by this function. After a try that met an exiting server,
-# a live session by the worker's name is that try having worked: its command passes the fence, or
-# has (the caller holds the name's lock and found no session before). After any failed try
+# a live session tagged with this record is that try having worked (only launches in the same
+# state directory share the lock). After any failed try
 # this function removes the fence itself: success proves that try's command never started run.sh
 # and never will (a late one finds no fence), so a retry is safe; failure proves run.sh started and
 # its session is gone, and nothing is retried. Returns 0 with the session up, 2 when the run
@@ -90,13 +90,16 @@ tm_new() {
 # session ending is a server's exit again). Fences left by a session that never ran its command
 # are removed (claimed) on the next call.
 tm_worker() {
-  local s f i err; s=$(sess "$1")
+  local s f i err owner; s=$(sess "$1")
+  owner=$(record_id "$2") || { printf 'cannot identify worker record %q\n' "$2" >&2; return 1; }
   for f in "$2"/start.*; do [ ! -d "$f" ] || rmdir "$f" 2>/dev/null; done
   for i in 1 2 3 4 5; do
     f=$(mktemp -d "$2/start.XXXXXX" 2>/dev/null) || { printf '%s\n' "cannot make a start fence under $2" >&2; return 1; }
-    err=$(tm new-session -d -s "$s" "rmdir $(printf '%q' "$f") 2>/dev/null && exec bash $(printf '%q' "$2/run.sh")" 2>&1 >/dev/null) && return 0
-    case "$err" in *"server exited unexpectedly"*) ! tm has-session -t "=$s" 2>/dev/null || return 0 ;; esac
-    if ! rmdir "$f" 2>/dev/null; then alive "$1" && return 0; printf '%s\n' "$err" >&2; return 2; fi
+    # One tmux command group: a duplicate name must never retag the winner.
+    err=$(tm new-session -d -s "$s" "rmdir $(printf '%q' "$f") 2>/dev/null && exec bash $(printf '%q' "$2/run.sh")" \
+      \; set-option -t "=$s:" @iw-owner "$owner" 2>&1 >/dev/null) && return 0
+    case "$err" in *"server exited unexpectedly"*) [ "$(session_owner "$1")" != "$owner" ] || return 0 ;; esac
+    if ! rmdir "$f" 2>/dev/null; then [ "$(session_owner "$1")" = "$owner" ] && return 0; printf '%s\n' "$err" >&2; return 2; fi
     case "$err" in *"server exited unexpectedly"*) sleep 0.2 ;; *) break ;; esac
   done
   printf '%s\n' "$err" >&2; return 1
@@ -120,7 +123,27 @@ re_lit() { printf '%s' "$1" | sed 's/[][\.*^$+?(){}|/]/\\&/g'; }
 # tmux turns a `.` in a session name into `_`, so a dotted worker's session was never found by its
 # own name (and `a.b` would share `a_b`'s): names map `.` to `+`, which no worker name contains.
 sess() { printf 'iw-%s' "${1//./+}"; }
-alive() { tm has-session -t "=$(sess "$1")" 2>/dev/null; }
+# The directory's device and inode survive path aliases and keep arbitrary paths out of tmux
+# formats. Only the session-local option counts. show-options -q alone also succeeds for a
+# missing session, so ask has-session first. Option commands take a pane target (trailing colon).
+record_id() { perl -e 'my @s = stat $ARGV[0]; -d _ or exit 1; print "$s[0]-$s[1]"' "$1"; }
+session_owner() {
+  local s; s=$(sess "$1")
+  tm has-session -t "=$s" \; show-options -qv -t "=$s:" @iw-owner 2>/dev/null
+}
+alive() {
+  local owner; owner=$(session_owner "$1") || return 1
+  # Pre-cutover sessions remain visible. Stopping one requires a positive match below.
+  [ -z "$owner" ] || [ "$owner" = "$(record_id "$WORKERS/$1")" ]
+}
+# The worker can exit during turn_stop. Never resolve the name in a second client after
+# checking it: even a session id can be reused if the server restarted.
+stop_owned() {
+  local s="$1" changed
+  changed=$(tm if-shell -F -t "=$s:" "#{==:#{@iw-owner},$2}" "kill-session -t =$s" "display-message -p changed" 2>/dev/null) &&
+    [ -z "$changed" ] && return 0
+  ! tm has-session -t "=$s" 2>/dev/null
+}
 WORKERS="$STATE/workers"
 # take_lock <dir> <wait-seconds> <label>: a mkdir lock that records its holder's pid, so a lock
 # left by a killed shell or a rebooted box is reclaimed instead of wedging the name forever.
@@ -1304,7 +1327,7 @@ on_exit() {
 trap on_exit EXIT; trap 'exit 143' TERM HUP INT
 blaunch=""
 [ -f "$d/meta" ] || fresh=1
-if alive "$name"; then refuse "already running"; fi
+if tm has-session -t "=$(sess "$name")" 2>/dev/null; then refuse "already running"; fi
 if [ -f "$d/meta" ]; then
   # tmux gone is not the CLI gone: a reparented orphan can still write and commit, and
   # --replace must not put a second CLI beside it.
@@ -2283,14 +2306,28 @@ if [ -n "$rid" ]; then
   running "$name" ||
     { echo "UNSTICK REFUSED $BOX/$name: its turn ended while the interrupt was being checked ($(state_of "$name")); nothing was stopped -- \`unstick --message\` resumes it"; exit 1; }
 fi
-# Mark before either tmux or the orphan stop can leave a child behind. Only --interrupt targets tools.
-turn_mark
-if [ -n "$rid" ]; then turn_stop; fi
-if alive "$name"; then
+# Refuse before marking or signalling any part of a turn. A different state directory has
+# its own launch lock, so check the owner again inside the server that executes kill-session.
+s=$(sess "$name")
+if owner=$(session_owner "$name"); then
+  ours=$(record_id "$d") || { printf 'UNSTICK REFUSED %s/%s: cannot identify %q\n' "$BOX" "$name" "$d"; exit 1; }
+  if [ -n "$owner" ] && [ "$owner" != "$ours" ]; then
+    printf 'UNSTICK REFUSED %s/%s: tmux session %s belongs to another worker record -- wait for it to end\n' "$BOX" "$name" "$s"; exit 1
+  fi
   if [ "$kill" != 1 ]; then
     echo "UNSTICK REFUSED $BOX/$name: still running -- a resume beside a live exec gives the branch two writers; pass --kill to stop it first"; exit 1
   fi
-  tm kill-session -t "=$(sess "$name")"
+  if [ -z "$owner" ]; then
+    tmx=tmux; [ -z "$TMUX_SOCKET" ] || tmx="tmux -L $(printf '%q' "$TMUX_SOCKET")"
+    # -o leaves a new worker's tag intact if it took the name while the operator checked.
+    printf "UNSTICK REFUSED %s/%s: tmux session %s has no recorded owner -- only after verifying it runs %q on %s, run there and retry: %s set-option -o -t '=%s:' @iw-owner %s\n" "$BOX" "$name" "$s" "$d/run.sh" "$BOX" "$tmx" "$s" "$ours"; exit 1
+  fi
+else owner=""; fi
+# Mark before either tmux or the orphan stop can leave a child behind. Only --interrupt targets tools.
+turn_mark
+if [ -n "$rid" ]; then turn_stop; fi
+if [ -n "$owner" ]; then
+  stop_owned "$s" "$owner" || { printf 'UNSTICK REFUSED %s/%s: tmux session changed or could not be stopped -- check status and retry\n' "$BOX" "$name"; exit 1; }
   for i in $(seq 1 30); do alive "$name" || break; sleep 1; done
 fi
 # The tmux session is gone; make sure the CLI it ran is too (it could have been reparented).

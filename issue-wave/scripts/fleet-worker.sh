@@ -415,7 +415,7 @@
 #   fleet-worker.sh wave deliver <wave.json> (--list [--task <task>] [--all] | --ready <id> | --cancel <id>)
 #                          # inspect, signal readiness for, or cancel deferred deliveries
 #   fleet-worker.sh wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file>
-#                          --by <model> [--task <task>] [--posted <url>]   # a design decision
+#                          --by <model> [--task <task> | --issue-wide] [--posted <url>]   # a design decision
 #                          # surfaced: posted on the issue under the heading its tier needs (a
 #                          # wave's own post, or the maintainer's answer), labelled design-joint,
 #                          # and recorded for the project's ledger (wavedecide.py)

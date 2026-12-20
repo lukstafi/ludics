@@ -959,7 +959,8 @@ if [ -n "\${SHIM_TMUX_FAIL_NEW:-}" ]; then case " \$* " in *" new-session "*" -s
 if [ -n "\${SHIM_TMUX_EXITING:-}" ] && [ "\$(cat "\$SHIM_TMUX_EXITING")" -gt 0 ]; then
   case " \$* " in *" new-session "*" -s "\${SHIM_TMUX_EXITING_S:-*}" "*)
     echo \$((\$(cat "\$SHIM_TMUX_EXITING") - 1)) > "\$SHIM_TMUX_EXITING"
-    cmd=\${@: -1}; [ -z "\${SHIM_TMUX_EXITING_CMD:-}" ] || printf '%s\n' "\$cmd" >> "\$SHIM_TMUX_EXITING_CMD"
+    for a in "\$@"; do [ "\$a" = ';' ] && break; cmd=\$a; done
+    [ -z "\${SHIM_TMUX_EXITING_CMD:-}" ] || printf '%s\n' "\$cmd" >> "\$SHIM_TMUX_EXITING_CMD"
     case "\${SHIM_TMUX_EXITING_HOW:-}" in created|ran) "$REAL_TMUX" "\$@" || exit 1 ;; esac
     if [ "\${SHIM_TMUX_EXITING_HOW:-}" = ran ]; then
       pre=(); for a in "\$@"; do [ "\$a" = new-session ] && break; pre+=("\$a"); done
@@ -982,7 +983,7 @@ fi
 # server on the test socket answers.
 if [ -n "\${SHIM_TMUX_GENV:-}" ] && { [ -z "\${SHIM_TMUX_GENV_WHEN:-}" ] || [ -e "\$SHIM_TMUX_GENV_WHEN" ]; }; then
   case " \$* " in
-    *" list-sessions "*|*" show-environment "*|*" show-options "*)
+    *" list-sessions "*|*" show-environment "*|*" show-options -gv update-environment "*)
       [ "\$SHIM_TMUX_GENV" != none ] || { echo "no server running on /tmp/shim/\${FLEET_TMUX_SOCKET:-default}" >&2; exit 1; }
       case " \$* " in
         *" list-sessions "*) for s in \${SHIM_TMUX_SESSIONS:-}; do echo "\$s"; done ;;
@@ -3486,9 +3487,7 @@ kill "$gt_child" 2>/dev/null
 expect "...a plain retry resumes once the child stops" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=9 " -- \
   "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
 "$FW" attach testbox gi --interval 1 >/dev/null
-# A worker of the same name under another state directory has the same tmux session name: its tool
-# command holds its own record's lock, not this one's. (That the session itself is ended is the shared
-# name's, as for every session verb.)
+# The peer shares the socket and name, but holds its own record's turn lock and owns its session.
 FWP=(env ISSUE_WAVE_STATE="$TMP/peer st" "$FW"); git init -q -b master "$TMP/peer-proj"
 gt_tool <<'TOOL'
 echo "$$" > "$T/gt-peer.new" && mv "$T/gt-peer.new" "$T/gt-peer.pid"
@@ -3498,10 +3497,26 @@ setup_step "could not claim the peer's lease (setup)" "${FWP[@]}" claim --repos 
 setup_step "could not launch the peer's gi (setup)" "${FWP[@]}" launch testbox gi --target-repo example/project --kind gemini --brief "$TMP/tool-brief.md" --cwd "$TMP/peer-proj" --no-cross
 gt_wait 30 test -s "$TMP/gt-peer.pid" || ko "the peer's tool command never started (setup)"
 gt_peer=$(cat "$TMP/gt-peer.pid")
-expect "an interrupt of a record whose session name a peer's worker holds" 0 "^INTERRUPTED testbox/gi " -- "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
+gt_peer_cli=$(cat "$TMP/peer st/workers/gi/hold.pid")
+expect "the first record stays finished while the peer runs" 0 "^EXITED(0) testbox/gi " -- "$FW" status testbox gi
+expect "launch still reserves the name across state directories" 1 "LAUNCH REFUSED testbox/gi: already running" -- \
+  "$FW" launch testbox gi --replace --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross
+expect "--kill cannot take the peer's session" 1 "^UNSTICK REFUSED testbox/gi: .*belongs to another worker record" -- "$FW" unstick testbox gi --kill --message "$TMP/msg.md"
+"$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" has-session -t =iw-gi && proc_alive "$gt_peer_cli" && [ ! -e "$gi/interrupted" ] &&
+  ok "...the peer's session and CLI survive and no stop was marked" || ko "peer CLI $gt_peer_cli after --kill: $out"
+expect "an interrupt of the finished record refuses" 1 "^UNSTICK REFUSED testbox/gi: .*EXITED(0)" -- "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
 ! grep -q "INTERRUPT STOPPING" <<<"$out" && proc_alive "$gt_peer" && ok "...signals no tool command of the peer's" || ko "the peer's tool command $gt_peer: $out"
 kill "$gt_peer" 2>/dev/null
-"$FW" attach testbox gi --interval 1 >/dev/null
+# A worker launched before the cutover. Prove the recovery command against the known peer.
+setup_step "could not remove the owner (setup)" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-option -u -t =iw-gi: @iw-owner
+expect "an untagged session still reads as running" 0 "^RUNNING testbox/gi " -- "${FWP[@]}" status testbox gi
+expect "a legacy kill refuses with the socket and recovery command" 1 \
+  "no recorded owner .*on testbox, run there and retry: tmux -L $FLEET_TMUX_SOCKET set-option -o -t '=iw-gi:' @iw-owner [0-9-]*$" -- \
+  "${FWP[@]}" unstick testbox gi --kill --message "$TMP/msg.md"
+proc_alive "$gt_peer_cli" && [ ! -e "$TMP/peer st/workers/gi/interrupted" ] && ok "...before stopping or marking the turn" || ko "legacy CLI $gt_peer_cli: $out"
+setup_step "could not restore the owner (setup)" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-option -o -t =iw-gi: @iw-owner "${out##* }"
+expect "the printed owner admits a retry" 0 "^RESUMED testbox/gi " -- "${FWP[@]}" unstick testbox gi --kill --message "$TMP/msg.md"
+"${FWP[@]}" attach testbox gi --interval 1 >/dev/null
 }
 
 section "log --last-result (fixture streams)" && {
@@ -7345,6 +7360,10 @@ if leg_said "another leg is using it (lock .*); waiting up to 3600s for it$"; th
   # THE HOLD'S DEADLINE (#1755): the far hold takes no --deadline (each run does), so the release records it.
   got=$("${FWL[@]}" execution list 2>/dev/null | jq -r '.[] | select(.request_id == "leg-wy") | "\(.state) \(.deadline)"')
   [ "$got" = "running 900" ] && ok "...its record running, with the --deadline of its runs" || ko "leg-wy's record: $got"
+  got=$("${FWL[@]}" execution list --active) &&
+    jq -e '.[] | select(.request_id == "leg-wy") | (.leg_ended_at | type == "string") and (.leg_ended_ago | type == "number")
+      and (.leg_attempt != null and .leg_attempt == .history[-1].data.leg_attempt)' <<<"$got" >/dev/null &&
+    ok "...the leg that opened the hold reported its end" || ko "leg-wy missing the opening leg attempt or its end"
 else
   ko "the leg never waited for its worktree: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; touch "$TMP/leg-go"; wait "$first" "$lww" 2>/dev/null
 fi

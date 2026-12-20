@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
@@ -531,6 +532,21 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("ok: a b/SKILL.md: frontmatter names 'a b'", out)
         self.assertTrue(out.endswith("\ncheck-prompts: 3 passed, 0 failed\n"), out)
+
+    def test_only_the_default_root_requires_a_register(self) -> None:
+        self.write("alpha/SKILL.md", "---\nname: alpha\ndescription: A skill.\n---\n")
+        self.write("README.md", "| `alpha` | x |\n")
+        self.write("routines/README.md", "")
+        with unittest.mock.patch.object(entry, "this_checkout", return_value=self.root):
+            self.assertEqual(self.run_checker(self.root)[0], 0)
+            rc, out = self.run_checker()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("FAIL: scripts/prompt-word-ceilings.txt: missing word-ceiling register", out)
+            self.write("scripts/prompt-word-ceilings.txt", "12 alpha/SKILL.md\n")
+            rc, out = self.run_checker()
+            self.assertEqual(rc, 0, out)
+            self.assertIn("within its word ceiling in scripts/prompt-word-ceilings.txt", out)
+            self.assertEqual(self.run_checker("--ceilings"), self.run_checker("--ceilings", self.root))
 
     def test_one_mode(self) -> None:
         self.write("task/SKILL.md", "---\nname: other\ndescription: Installed.\n---\n")

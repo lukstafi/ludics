@@ -538,6 +538,17 @@ class LeaseFactsShell(unittest.TestCase):
         self.assertEqual(os.listdir(self.leases), ["a"])
         self.assertEqual(os.listdir(os.path.join(self.leases, "a")), ["lease"])
 
+    def test_coordinator_names_each_unread_entry_without_listing_partial_ownership(self) -> None:
+        self.lease("a", "host=h\ntoken=SEKRIT\nsince=s\nrepo=o/a\n")
+        self.lease("bad-1", "token=BAD\n")
+        self.lease("bad\nunread fake", "")
+        os.symlink("gone", os.path.join(self.leases, "dangling"))
+        rc, out = self.anchor(lease.COORDINATOR, "SEKRIT")
+        self.assertEqual(rc, 1)
+        heading, *entries = out.splitlines()
+        self.assertEqual(heading, f"COORDINATOR: cannot read every lease under {self.leases} on test")
+        self.assertCountEqual(entries, ["unread bad-1", r"unread $'bad\nunread fake'", "unread dangling"])
+
     def test_an_unread_lease_is_no_caller_and_no_holder(self) -> None:
         """A lease the scan cannot read is nobody's known lease: whoever's token it holds, the halt
         readers and release refuse it as unknown, and the gate does not name it as a repository's

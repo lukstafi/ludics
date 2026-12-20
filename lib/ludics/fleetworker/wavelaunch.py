@@ -42,7 +42,7 @@ WHAT IT DOES, in this order:
    THE TRIAGE OWNER) adds ``--force --allow-red-base <its reason> --triage-halt <its halt>``: a halt
    is admitted only when it is the one the owner was appointed under, and a red base only while
    that halt stands. Its output is printed whole; a
-   status other than 0 is this verb's, and nothing below runs.
+   nonzero exit stops here and is passed through except for exit 2 (THE STATUS below).
 5. Each leg's standing reservation (``execution run`` of the payload prep wrote), on the far-side
    worktree a leg will make.
 6. The row: ``worktree`` (the path launch made, read from its structured result), ``state=launched``,
@@ -80,7 +80,10 @@ shared with ``board spawned``; ``""`` when omitted) and ``outcome`` is one of ``
 Step 4 passes its own fresh ``--status`` file to ``launch`` and propagates ``launch``'s outcome only
 when that file passes ``workers.read_launch_status`` (matching exit, host and worker); any missing,
 malformed or mismatched child status fails closed to ``uncertain``, never inferred from stdout/stderr
-prose. Steps 1-3 write ``pre-start``; steps 5-7 (after worker startup) always write ``started``,
+prose. A far-side preparation can exit 2. Validate against that child exit before translating it
+to 1 for ``pre-start`` or ``not-started``, otherwise 4 (a contradictory ``started`` is ``uncertain``).
+Only this verb's own usage errors return 2 on the single-task path.
+Steps 1-3 write ``pre-start``; steps 5-7 (after worker startup) always write ``started``,
 including on a post-start lease loss (exit 6). A write failure prints a ``WAVE LAUNCH STATUS NOTE``
 on stderr and leaves the exit status unchanged.
 
@@ -405,10 +408,17 @@ def launched_locked(
         started = run([*cfg.shim_command(), "launch", *launch_words(wave, prepared, result_path, launch_status_path)], capture=True)
         cli.emit(substitution(started.out))
         if started.rc != 0:
-            if started.rc == 2:
-                return 2
             child = read_launch_status(launch_status_path, started.rc, record.host, record.worker)
             outcome = str(child["outcome"]) if child is not None else "uncertain"
+            if started.rc == 2:
+                # The driver can retry exit 1, so require proof that no worker or reservation remains.
+                if outcome in ("pre-start", "not-started"):
+                    return finish(1, outcome, record.host)
+                # The driver quotes the last line, which the child may have called a refusal.
+                detail = f"reported {outcome}" if child is not None else "left no readable status"
+                cli.say(f"WAVE LAUNCH UNKNOWN {task}: launch exit 2 {detail}; read status"
+                        f" {record.host} {record.worker} and execution list before retrying")
+                return finish(4, "uncertain" if outcome == "started" else outcome, record.host)
             return finish(started.rc, outcome, record.host)
         worktree = started_worktree(result_path, record)
         if worktree is None:

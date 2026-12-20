@@ -156,7 +156,7 @@ def run(argv: list[str]) -> int:
     check_suite_map(report, tree)
     check_reading_list(report, tree)
     check_section_refs(report, tree)
-    check_ceilings(report, tree)
+    check_ceilings(report, tree, required=not given)
     if tree.is_file(BRIEF_TEMPLATE_PREP):
         from ludics.checkprompts.brieftemplate import check_brief_template
         check_brief_template(report, tree, prep=BRIEF_TEMPLATE_PREP)

@@ -755,9 +755,10 @@ This repository also declares a merge build
 (`.github/ship-pr-merge-build`, ludics-lite#721): when `main` has moved since a PR's head and both
 sides changed a `lib/*.py` path, `pr-review.sh merge` runs the package's unit tests on the PR
 merged with `main`'s tip and refuses the merge when they fail, as the merge of #700 and #698 would
-have been refused. It does not run the shell suites, pyright or the lint, and it does not build a
-clash in files that are not `lib/*.py` or across paths only one side changed: those stay the
-integration loop's, on `main`. Alongside the suites runs the `lint` job, which is
+have been refused. Independently, when each side changed a skill, reference or the word-ceiling
+register, it runs `scripts/check-prompts.sh` on that merge before taking any slot (#1826).
+The shell suites, pyright, the rest of lint and Python clashes across different files stay with
+the integration loop on `main`. Alongside the suites runs the `lint` job, which is
 `scripts/preflight.sh` step by step: `bash -n`, shellcheck at error severity, the mode bits, the
 PowerShell parse, the parse guard (`scripts/check-parse-guards.sh`, with
 `scripts/test-check-parse-guards.sh` beside it), and the jq
@@ -876,10 +877,11 @@ blank line between entries so that sibling branches' edits merge (#1732), counte
 `LC_ALL=C wc -w` counts (#1479): a file over its line, or with none, is refused, so a PR that
 adds words cuts or moves others, or raises its line where the diff shows it. Its CLI suite — split across
 `lib/ludics/tests/test_checkprompts_cli.py` and `lib/ludics/tests/test_checkprompts_cli_checks.py`
-(where the link, verdict, suite-map, brief-template, word-ceiling and live-checkout probes live) — runs it
+(where the link, verdict, suite-map, brief-template and word-ceiling probes live) — runs it
 against scratch trees, one per defect (native Codex own-part placeholders without planning
-parts among them), with the well-formed tree as the control, and ends by
-running it on this checkout.
+parts among them), with the well-formed tree as the control. Preflight's `prompts` step and CI's
+small guards run it on the checkout. That default run requires the word-ceiling register even
+though an explicit root may omit it.
 
 `check-jq-shapes.sh` is the jq shape guard, run in the lint job on every head over every
 `*/scripts/*.sh` and `scripts/*.sh` in the checkout — the lint job's own file list, less
@@ -1000,6 +1002,8 @@ only that repository, with the same halt protection as a full release (#1857).
 
 The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows, floor, close-out)`
 and `execution tip-run` check the declared disk budget before placement and launch (#1856).
+The `execution leg (gate)` section checks that a worktree leg reports its end while its
+measurement window stays open (#1637).
 
 `test-fleet-worker.sh board` drives no-PR close-out through the real conclude CLI and registry
 (#1123): passed and failed runs conclude their own standing record and finish the row, and a
@@ -1015,6 +1019,8 @@ or by the message file's name, and conflict refusal (#1342).
 prepared worktree, starts no worker, and a retry cannot silently adopt an outstanding dispatch;
 a start refused before `run.sh` concludes its reservation `not-launched`, while one after which
 `run.sh` had run stays `LAUNCH UNKNOWN` with its reservation and record kept (#1023).
+The `gemini workers` section reuses a worker name on one tmux socket across two state directories.
+It checks status, launch exclusion, refusal to stop the peer, and recovery for an untagged session.
 The supervision fixtures keep closing-reference reads on paginated GraphQL for gh 2.46;
 package cases refuse partial closing populations and preserve the open-PR cap (#1189).
 The `execution tip-run` section counts actual suite starts across direct loop credits, an
@@ -1786,6 +1792,12 @@ carrying it as a failed check could not merge the fix. The two jobs live in
 `base-watch-reusable.yml`, a `workflow_call` workflow that base-watch.yml calls with `branch: main`
 and that another repository calls the same way from its own triggers, running ludics's
 `pr-review.sh` against its own branch and filing in its own tracker (ludics-lite#349).
+
+The daily run also reads `pr-review.sh advisory-reds` (#1687). Even on a green base, the
+report job comments on each open flake issue whose signature matched a red advisory job.
+It checks the same first-line marker as `--post`, including earlier Actions bot comments.
+Dispatch previews the read in the job summary without writing to issues. Completion triggers
+still read only the push verdict.
 
 `test-post-merge-cleanup.sh` runs its cases concurrently, each in its own process group with a
 deadline (`SHIP_PR_TEST_CASE_TIMEOUT`, five minutes by default): a stalled case is killed and
