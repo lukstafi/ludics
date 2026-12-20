@@ -501,7 +501,7 @@ class LeaseFactsShell(unittest.TestCase):
 
     def test_named_release_preserves_identity_order_and_marker_until_last(self) -> None:
         header = "host=h one\ntoken=T\nsince=s1\n"
-        self.lease("a", header + "repo=o/a\nrepo=o/ab\nrepo=o/c\n")
+        self.lease("a", header + "repo=O/A\nrepo=o/Ab\nrepo=o/c\n")
         marker = os.path.join(self.root, "COORDINATOR")
         with open(marker, "w", encoding="utf-8") as f:
             f.write("token=\n")
@@ -512,7 +512,7 @@ class LeaseFactsShell(unittest.TestCase):
         self.assertEqual(release_one("o/missing"), 1)
         self.assertEqual(release_one("o/a"), 0)
         with open(os.path.join(self.leases, "a", "lease"), encoding="utf-8") as f:
-            self.assertEqual(f.read(), header + "repo=o/ab\nrepo=o/c\n")
+            self.assertEqual(f.read(), header + "repo=o/Ab\nrepo=o/c\n")
         self.assertEqual(release_one("o/c"), 0)
         self.assertTrue(os.path.isfile(marker))
         self.assertEqual(release_one("o/ab"), 0)
@@ -524,13 +524,19 @@ class LeaseFactsShell(unittest.TestCase):
         self.lease("a", before)
         bindir = os.path.join(self.root, "bin")
         os.mkdir(bindir)
-        os.symlink("/usr/bin/false", os.path.join(bindir, "mv"))
+        mv = os.path.join(bindir, "mv")
+        with open(mv, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\nprintf "%s\\n" "${2%/*}" > "$STATE/staged-in"\nexit 1\n')
+        os.chmod(mv, 0o755)
         done = self.anchor(lease.RELEASE, "T", "5", "o/a", bashes=("/bin/bash",), bindir=bindir)
         self.assertEqual(done[0], 1)
         self.assertIn("RELEASE FAILED: could not write the lease", done[1])
+        with open(os.path.join(self.root, "staged-in"), encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), os.path.join(self.leases, "a"))
         with open(os.path.join(self.leases, "a", "lease"), encoding="utf-8") as f:
             self.assertEqual(f.read(), before)
         self.assertEqual(os.listdir(self.leases), ["a"])
+        self.assertEqual(os.listdir(os.path.join(self.leases, "a")), ["lease"])
 
     def test_an_unread_lease_is_no_caller_and_no_holder(self) -> None:
         """A lease the scan cannot read is nobody's known lease: whoever's token it holds, the halt

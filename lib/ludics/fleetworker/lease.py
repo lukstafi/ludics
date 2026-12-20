@@ -440,24 +440,29 @@ msg=$(take_lock "$lock" "$lockwait" "RELEASE FAILED: lease lock on $BOX") || { e
 trap 'release_lock "$lock"' EXIT
 caller_lease "$token" || { echo "RELEASE FAILED: cannot read every lease under $leases on $BOX, so whether you hold one is unknown"; exit 1; }
 mine=$lease_mine
-if [ -n "$repo" ] && ! lease_holds "$mine" "$repo"; then
-  printf '%s\n' "RELEASE REFUSED: $repo is not in your lease"; exit 1
+if [ -n "$repo" ]; then
+  # Claim writes lowercase, but the lease grammar also admits mixed case. Preserve the spelling
+  # and order of every other field. The grammar excludes whitespace and glob characters.
+  matched=; set --
+  if lease_find "$mine"; then
+    LC_ALL=C
+    shopt -s nocasematch
+    for r in $fact_repos; do case "$r" in "$repo") matched=1 ;; *) set -- "$@" "$r" ;; esac; done
+    shopt -u nocasematch
+  fi
+  [ -n "$matched" ] || { printf '%s\n' "RELEASE REFUSED: $repo is not in your lease"; exit 1; }
 fi
 [ -n "$mine" ] || { echo "RELEASE: you hold no lease"; exit 0; }
 if [ -e "$mine/HALT" ] || [ -L "$mine/HALT" ]; then
   echo "RELEASE REFUSED: this wave's halt stands -- \`fleet-worker.sh resume-launches\` once the red is fixed, then release"; exit 1
 fi
-if [ -n "$repo" ]; then
-  # lease_holds selected the caller's facts. Only the last repository takes the full cleanup path.
-  set --
-  for r in $fact_repos; do [ "$r" = "$repo" ] || set -- "$@" "$r"; done
-  if [ "$#" -gt 0 ]; then
-    tmp=$(mktemp "$leases/.claim.XXXXXXXX") || { printf '%s\n' "RELEASE FAILED: cannot stage the lease on $BOX"; exit 1; }
-    trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
-    host=$fact_host
-    publish "$mine" "$fact_since" "$@"
-    printf '%s\n' "RELEASED $repo on $BOX -- still held [$(written_set)]"; exit 0
-  fi
+if [ -n "$repo" ] && [ "$#" -gt 0 ]; then
+  # Stage beside the lease even when its directory links to another filesystem.
+  tmp=$(mktemp "$mine/.claim.XXXXXXXX") || { printf '%s\n' "RELEASE FAILED: cannot stage the lease on $BOX"; exit 1; }
+  trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
+  host=$fact_host
+  publish "$mine" "$fact_since" "$@"
+  printf '%s\n' "RELEASED $repo on $BOX -- still held [$(written_set)]"; exit 0
 fi
 repos=$(lease_set "$mine")
 rm -f "$mine/lease" 2>/dev/null
