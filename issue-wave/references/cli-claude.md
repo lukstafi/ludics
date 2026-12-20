@@ -185,12 +185,10 @@ with the wait to run in the foreground.
   receipt's `still_queued` counts it) and runs next.
   With no receipt within `FLEET_DELIVERY_WAIT`, the line reads `INTERRUPT UNCONFIRMED` and the
   message is NOT sent. That is a wedged CLI: use `--kill`. A Claude `--interrupt` never falls back
-  to a kill or a resume, and leaves a detached `bg-run.sh` run going. A live Gemini worker takes
-  `--interrupt --message <file>`: its turn's process and tool commands are stopped and the
-  conversation resumed with the message;
-  refused, naming the record, while it holds an open execution of its own (a non-standing
-  registry record, a slot held for its worktree), and after the stop, naming it, while anything the
-  turn started still runs.
+  to a kill or a resume, and leaves a detached `bg-run.sh` run going. Gemini
+  `--interrupt --message <file>` stops the live CLI and its tools unless it holds a non-standing
+  execution or a worktree slot. Gemini `--kill` stops only the CLI. Both refuse to resume while
+  children hold the turn lock. Inspect them, stop as needed and retry with `--message`.
   For a wedged Claude worker, or a live Codex exec (which has no
   input channel), pass `--kill`: the script stops the CLI process, then
   resumes the recorded session in a new process (`RESUMED`) - full context retained,
