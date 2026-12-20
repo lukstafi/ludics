@@ -11,6 +11,7 @@ additions, cuts-file parsing and refusals, env override vs file default,
 --all orchestration, bad cuts, and headroom refusals (including the pre-#1336
 4-shard plan and the pre-#1823 6-shard one); a fake clock exercises timing, load order and failure semantics.
 Synthetic gh replies exercise python-timings.py without network access.
+A synthetic --all log goes through the merge build's shared-red reader.
 A temporary copy of the checker, report and runner probes bytecode-free importing.
 """
 
@@ -29,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -677,6 +679,21 @@ class Shards(unittest.TestCase):
         self.assertEqual(lines.count("banner"), 3, lines)  # the parent and two children, each a line
         self.assertEqual(lines.count("cleanup"), 3, lines)  # the children's before the parent's records, and the parent's
 
+        # Use the package's interpreter even when the guard itself runs under an older python3.
+        parsed = subprocess.run(
+            [str(ROOT / "scripts/py"), "-c", """
+import json, sys
+from ludics.prreview import mergebuild
+runs = mergebuild._runner_scopes(sys.stdin.read().splitlines())
+print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
+                  [line for scope, line in runs.literal().elements() if scope == 'shard']]))
+"""], input="\n".join(lines), capture_output=True, text=True, check=True,
+        )
+        failure = "FAIL AssertionError fx.test_a.T.test_a"
+        self.assertEqual(json.loads(parsed.stdout), [
+            2, [], [["unittest", failure]], [f"run-python-tests.py: shard 0/2 failed (exit 1): {failure}"],
+        ])
+
     def test_what_the_last_fixture_prints_lands_inside_the_run(self):
         """#1536: stdout to a file is block-buffered, and the last module's teardown runs after
         the last module's timing line: it is flushed before the summary, on a line of its own
@@ -875,24 +892,69 @@ class Shards(unittest.TestCase):
             _workflow_python_unit(with_github_env)
         self.assertIn("scripts/python-test-cuts.txt", str(gh_env_err.exception))
 
+    def test_print_jobs(self):
+        jobs = io.StringIO()
+        with contextlib.redirect_stdout(jobs):
+            self.assertEqual(shards.main(["--print-jobs"]), 0)
+        self.assertEqual(jobs.getvalue(), f"{shards.JOBS}\n")
+
+    def test_parallel_jobs(self):
+        # The first pair must overlap, then the free worker must take c
+        # while a is still running. No elapsed-time assertion on a busy host.
+        pair = threading.Barrier(2, timeout=10)
+        third = threading.Event()
+        workers = set()
+
+        def run(cmd, **kwargs):
+            workers.add(threading.get_ident())
+            if cmd[-1] == "c":
+                third.set()
+            else:
+                pair.wait()
+                if cmd[-1] == "a":
+                    self.assertTrue(third.wait(10))
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(shards.run_all_shards(["a", "b", "c"], ["b", "c"], runner=run), 0)
+        self.assertEqual(len(workers), 2)
+
+    def test_spawn_failure_names_its_run_and_does_not_drop_the_next_shard(self):
+        def run(cmd, **kwargs):
+            if cmd[-1] == "a":
+                raise OSError(11, "no process")
+            kwargs["stdout"].write(b"ran b\xff")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        stdout = io.StringIO()
+        with io.TextIOWrapper(io.BytesIO(), encoding="utf-8") as errors, \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(errors):
+            self.assertEqual(shards.run_all_shards(["a", "b"], ["b"], runner=run), 1)
+            log = errors.buffer.getvalue()
+        token = stdout.getvalue().splitlines()[1].split()[-1]
+        self.assertIn(b"cannot start child: no process", log)
+        self.assertIn(f"shard 0/2 failed (exit 1), run {token}\n".encode(), log)
+        self.assertIn(b"ran b\xff\n", log)
+
     def test_run_all_shards_and_cli_all(self):
         calls: list[list[str]] = []
 
-        def ok_runner(cmd: list[str], *, check: bool = False):
+        def ok_runner(cmd: list[str], *, check: bool = False, **kwargs):
             self.assertFalse(check)
             calls.append(cmd)
             return subprocess.CompletedProcess(cmd, 0)
 
-        stdout, stderr = io.StringIO(), io.StringIO()
+        stdout = io.StringIO()
         with mock.patch.object(shards.time, "monotonic", side_effect=[10.0, 14.5]), \
-                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                contextlib.redirect_stdout(stdout):
             rc = shards.run_all_shards(
                 ["a", "b", "c", "d"],
                 ["b", "d"],
                 script_path=Path("/repo/scripts/run-python-tests.py"),
                 runner=ok_runner,
             )
-        self.assertEqual(rc, 0, stderr.getvalue())
+        self.assertEqual(rc, 0)
+        calls.sort(key=lambda cmd: cmd[cmd.index("--modules") + 1])
         self.assertEqual([cmd[cmd.index("--modules"):] for cmd in calls], [
             ["--modules", "a"],
             ["--modules", "b", "c"],
@@ -924,26 +986,28 @@ class Shards(unittest.TestCase):
         # Runs every shard even after an early failure and reports all failed shards.
         for fail_rc, expected_rc in ((1, 1), (-9, 137)):
             calls.clear()
-            codes = iter([0, fail_rc, 2])
+            codes = {"a": 0, "b": fail_rc, "c": 2}
 
-            def fail_runner(cmd: list[str], *, check: bool = False):
+            def fail_runner(cmd: list[str], **kwargs):
                 calls.append(cmd)
-                return subprocess.CompletedProcess(cmd, next(codes))
+                return subprocess.CompletedProcess(cmd, codes[cmd[-1]])
 
-            stdout, stderr = io.StringIO(), io.StringIO()
+            stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
             with mock.patch.object(shards.time, "monotonic", side_effect=[1.0, 3.0]), \
                     contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 rc = shards.run_all_shards(["a", "b", "c"], ["b", "c"], runner=fail_runner)
+            errors = stderr.buffer.getvalue().decode()
             self.assertEqual(rc, expected_rc)
+            calls.sort(key=lambda cmd: cmd[-1])
             self.assertEqual([cmd[cmd.index("--modules"):] for cmd in calls], [
                 ["--modules", "a"],
                 ["--modules", "b"],
                 ["--modules", "c"],
             ])
             tokens = [cmd[cmd.index("--token") + 1] for cmd in calls]
-            self.assertRegex(stderr.getvalue(), rf"(?m)^run-python-tests\.py: shard 1/3 failed \(exit -?[0-9]+\), run {tokens[1]}$")
-            self.assertIn(f"run-python-tests.py: shard 2/3 failed (exit 2), run {tokens[2]}\n", stderr.getvalue())
-            self.assertIn(f"2 of 3 shards failed (2.0s): 1/3 (exit {expected_rc}), 2/3 (exit 2)", stderr.getvalue())
+            self.assertRegex(errors, rf"(?m)^run-python-tests\.py: shard 1/3 failed \(exit -?[0-9]+\), run {tokens[1]}$")
+            self.assertIn(f"run-python-tests.py: shard 2/3 failed (exit 2), run {tokens[2]}\n", errors)
+            self.assertIn(f"2 of 3 shards failed (2.0s): 1/3 (exit {expected_rc}), 2/3 (exit 2)", errors)
 
         # --all and --modules reject incompatible flags and invalid module names.
         for bad_argv in (

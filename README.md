@@ -702,9 +702,13 @@ under `GITHUB_ACTIONS=true` instead of skipping. Unlike the four above, this one
 failure, and refuses a tracked `test-*.sh` it cannot classify.
 
 The Python shard runner (`scripts/run-python-tests.py`) reads its cuts from
-`scripts/python-test-cuts.txt` by default (overridable via `PYTHON_TEST_CUTS`; `--all` runs
-every shard sequentially in its own child process so each gets a fresh `LUDICS_TEST_WATCHDOG`,
-#1401). `--modules` takes `ludics.tests.test_x` or the bare `test_x`, optionally with
+`scripts/python-test-cuts.txt` by default (overridable via `PYTHON_TEST_CUTS`). Within one slot,
+`--all` runs up to two shards at once (#1836). Read that limit with
+`scripts/py scripts/run-python-tests.py --print-jobs`. Each child gets a fresh
+`LUDICS_TEST_WATCHDOG` (#1401). The parent replays each child's combined output on stderr
+in shard order after it exits and returns the first failing status in that order.
+`test-python-shards.py` checks overlap, whole logs and the merge build's shared-red reader.
+`--modules` takes `ludics.tests.test_x` or the bare `test_x`, optionally with
 `.Class.test_method`, and exits 2 before loading anything on a module it does not find (#1733).
 It prints `--- <seconds>s: <module>` after each loaded module suite,
 using a monotonic clock. A module's final class/module teardown is counted in the next module's
