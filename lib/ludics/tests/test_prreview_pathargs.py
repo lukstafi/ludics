@@ -52,7 +52,7 @@ POSITIONAL = ("body", "scan")
 
 NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("__main__.py", "--repo"), ("__main__.py", "--repo="),
-    ("advisoryreds.py", "--post"),
+    ("advisoryreds.py", "--post"), ("advisoryreds.py", "--sightings-json"),
     ("body.py", "--allow-close"),
     ("base.py", "--snapshot"), ("base.py", "--greens"), ("base.py", "--greens="), ("base.py", "--interim"),
     ("base.py", "--last-green"), ("base.py", "--last-green="), ("base.py", "--wait"), ("base.py", "--wait="),
