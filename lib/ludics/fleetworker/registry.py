@@ -2005,8 +2005,8 @@ def main(argv: list[str]) -> None:
         # waiter replies remain arrays of execution records, even while a window is pending.
         drive = (argv[2] == "list" and options is not None and set(options) == {"active", "compact", "pending"}
                  and all(value is True for value in options.values()))
-        if drive:
-            options = {"active": True, "compact": True}
+        if drive and options is not None:
+            del options["pending"]
         if (options is None or set(options) - {"active", "compact", "host"}
                 or any(type(value) is not bool for key, value in options.items() if key != "host")):
             refuse("list options must be active/compact booleans and a host")
