@@ -311,6 +311,10 @@
 #                          # keeps the PRs that close or reference an issue the wave's records name;
 #                          # its last line, PRS <repo>: <n> open PRs listed above: #a ..., names
 #                          # every PR printed, so a tail that cut a line still names its PR
+#   fleet-worker.sh last-pushed <branch>
+#                          # in your checkout, print the full SHA of the latest "update by push"
+#                          # in origin/<branch>'s reflog (one writer across worktrees); exit 1
+#                          # without a recorded push, 2 for usage (wave branch names)
 #   fleet-worker.sh sibling-scan <owner/repo> [--wave <id>] [--branch <scan branch>] [--remote <name>]
 #                          [--base <rev>] [--worktree <dir>] [--logs <dir>] -- <scan command> [arg...]
 #                          # from a checkout of the repo: each open PR (prs' selection; --wave

@@ -630,6 +630,10 @@ fleetworker/supervision.py
     lib/ludics/tests/test_fleetworker_supervision.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
+fleetworker/lastpushed.py
+    issue-wave/scripts/test-fleet-worker.sh last-pushed
+    lib/ludics/tests/test_fleetworker_lastpushed.py
+
 fleetworker/siblingscan.py
     issue-wave/scripts/test-fleet-worker.sh sibling-scan
     lib/ludics/tests/test_fleetworker_siblingscan.py
