@@ -60,6 +60,8 @@ def ok(doc: Any) -> GhOk:
     return GhOk(json.dumps(doc))
 
 
+OPEN = "repos/o/r/pulls?state=open&per_page=100"
+HISTORY = "repos/o/r/pulls?state=all&head=o:claude/w1-1&per_page=100"
 FILES = "repos/o/r/pulls/7/files?per_page=100"
 PULL = "repos/o/r/pulls/7"
 COMPARE = f"repos/o/r/compare/{HEAD}...{'b' * 40}"  # the base's changes, bound to pr()'s base SHA
@@ -70,7 +72,7 @@ def files(*rows: dict[str, str]) -> GhOk:
 
 
 class Candidates(unittest.TestCase):
-    def test_only_unconcluded_measurements_of_this_repository_with_inputs(self) -> None:
+    def test_only_active_measurements_and_passes_with_owners_in_this_repository(self) -> None:
         keep = record("keep", inputs=["bench/"])
         records = [
             keep,
@@ -80,7 +82,11 @@ class Candidates(unittest.TestCase):
             record("empty", inputs=[]),
             record("elsewhere", repo="o/other", inputs=["bench/"]),
         ]
-        self.assertEqual(m.candidates(records, "O/R"), [keep])
+        for verdict in ("fail", "timeout", "cancelled", "not-launched"):
+            records.append(record(state="concluded", inputs=["bench/"], verdict=verdict))
+        records.append(record(state="concluded", inputs=["bench/"], verdict="pass", owner=None))
+        passed = record("pass", state="concluded", inputs=["bench/"], verdict="pass")
+        self.assertEqual(m.candidates([*records, passed], "O/R"), [keep, passed])
         for state in ("reserved", "launching", "running", "uncertain", "suspended"):
             self.assertEqual(len(m.candidates([record(state=state, inputs=["x"])], "o/r")), 1, state)
 
@@ -128,6 +134,80 @@ class Gate(unittest.TestCase):
         session = Session({})
         self.assertEqual(self.outcome(m.NotRead("anchor down"), session), m.NotRead("anchor down"))
         self.assertEqual(session.asked, [])
+
+    def test_passing_inputs_follow_the_open_owner_across_pages_and_exempt_only_it(self) -> None:
+        done = record(state="concluded", inputs=["bench/"], verdict="pass")
+        owner = {**pr(ref="claude/w1-1"), "state": "open", "number": 8}
+        fork = {**pr(ref="claude/w1-1", head_repo="fork/r"), "state": "open", "number": 9}
+        session = Session({PULL: [ok(pr())], OPEN: [GhOk(json.dumps([fork]) + json.dumps([owner]))],
+                           FILES: [files({"filename": "bench/x"})]})
+        out = self.outcome([done], session)
+        assert isinstance(out, m.Held)
+        self.assertIn("owner PR #8", m.said(out.holds[0]))
+        self.assertNotIn("due to conclude", m.said(out.holds[0]))
+        self.assertEqual(self.outcome([done], Session({PULL: [ok(pr())], OPEN: [ok([fork])]})), m.Clear())
+        mine = Session({OPEN: [ok([owner])], PULL: [ok(owner)]})
+        self.assertEqual(self.outcome([done], mine), m.Clear(("wv-t1-m",)))
+        self.assertEqual(mine.asked, [OPEN, PULL])
+        session = Session({PULL: [ok(pr())], OPEN: [ok([owner])], FILES: [GhFailed()]})
+        self.assertIsInstance(self.outcome([done], session), m.Unknown)
+
+    def test_passing_inputs_before_a_pr_release_at_handback_or_closure(self) -> None:
+        done = record(state="concluded", inputs=["bench/"], verdict="pass", created_at="2026-12-20T12:00:00.123+00:00")
+        live = record("standing", kind="correctness", owner=None, state="suspended")
+        live["request"]["standing"] = True
+        routes = {PULL: [ok(pr())], OPEN: [ok([])], FILES: [files({"filename": "bench/x"})]}
+        session = Session({**routes, HISTORY: [ok([])]})
+        out = self.outcome([done, {**done, "request_id": "second"}, live], session)
+        assert isinstance(out, m.Held)
+        self.assertEqual(len(out.holds), 2)
+        self.assertIn("awaiting the first PR", m.said(out.holds[0]))
+        self.assertEqual((session.asked.count(OPEN), session.asked.count(HISTORY)), (1, 1))
+        old = {**pr(ref="claude/w1-1"), "state": "closed", "number": 7, "closed_at": "2026-12-19T13:00:00Z"}
+        self.assertIsInstance(self.outcome([done, live], Session({**routes, HISTORY: [ok([old])]})), m.Held)
+        for merged in (True, False):
+            closed = {**old, "number": 8, "merged": merged, "closed_at": "2026-12-20T12:00:00Z"}
+            self.assertEqual(self.outcome([done, live], Session({**routes, HISTORY: [ok([old, closed])]})), m.Clear())
+        reopened = {**old, "state": "open", "closed_at": None}
+        self.assertIsInstance(self.outcome([done, live], Session({**routes, HISTORY: [ok([reopened])]})), m.Held)
+        for changes in ({"repository": "o/other"}, {"wave": "old"}, {"worker": "another"}, {"standing": False}):
+            other = {**live, "request": {**live["request"], **changes}}
+            session = Session({PULL: [ok(pr())], OPEN: [ok([])]})
+            self.assertEqual(self.outcome([done, {**live, "state": "concluded"}, other], session), m.Clear())
+            self.assertNotIn(HISTORY, session.asked)
+
+    def test_released_pass_never_requires_a_gated_pr_read(self) -> None:
+        done = record(state="concluded", inputs=["bench/"], verdict="pass")
+        for owners in (ok([]), GhFailed()):
+            session = Session({OPEN: [owners], PULL: [GhFailed()]})
+            out = self.outcome([done], session)
+            assert isinstance(out, m.Clear)
+            self.assertEqual(bool(out.unread), isinstance(owners, GhFailed))
+            self.assertEqual(session.asked, [OPEN])
+
+    def test_unread_owners_skip_only_dependent_holds(self) -> None:
+        done = record(state="concluded", inputs=["bench/"], verdict="pass")
+        active = record("active", inputs=["bench/"])
+        for answer in (GhFailed(), GhOk(""), GhOk("[{"), ok({"message": "error"}), ok([{}])):
+            session = Session({PULL: [ok(pr())], OPEN: [answer], FILES: [files({"filename": "bench/x"})]})
+            out = self.outcome([done, active], session)
+            assert isinstance(out, m.Held)
+            self.assertEqual([h.record for h in out.holds], [active])
+            self.assertIn("open PRs unread", out.unread[0])
+        for reply in (GhFailed(), ok(pr())):
+            session = Session({OPEN: [GhFailed()], PULL: [reply], FILES: [GhFailed()]})
+            unknown = self.outcome([done, active], session)
+            assert isinstance(unknown, m.Unknown)
+            self.assertIn("open PRs unread", unknown.unread[0])
+        live = record("standing", kind="correctness", owner=None)
+        live["request"]["standing"] = True
+        owner = {**pr(ref="other"), "state": "open", "number": 10}
+        session = Session({PULL: [ok(pr())], OPEN: [ok([owner])], HISTORY: [GhFailed()],
+                           FILES: [files({"filename": "bench/x"})]})
+        out = self.outcome([done, live, {**done, "owner_branch": "other", "request_id": "other"}], session)
+        assert isinstance(out, m.Held)
+        self.assertEqual([h.owner_pr for h in out.holds], [10])
+        self.assertIn("claude/w1-1 PRs unread", out.unread[0])
 
     def test_a_touched_input_holds_and_an_untouched_one_does_not(self) -> None:
         rec = record(inputs=["bench/"])

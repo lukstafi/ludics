@@ -708,6 +708,8 @@ The Python shard runner (`scripts/run-python-tests.py`) reads its cuts from
 `LUDICS_TEST_WATCHDOG` (#1401). The parent replays each child's combined output on stderr
 in shard order after it exits and returns the first failing status in that order.
 `test-python-shards.py` checks overlap, whole logs and the merge build's shared-red reader.
+It also checks that `.github/ship-pr-merge-build` names every Ubuntu unit shard in
+`skill-scripts.yml` and no other job. Update both files when the shard count changes.
 `--modules` takes `ludics.tests.test_x` or the bare `test_x`, optionally with
 `.Class.test_method`, and exits 2 before loading anything on a module it does not find (#1733).
 It prints `--- <seconds>s: <module>` after each loaded module suite,
@@ -1015,6 +1017,7 @@ only that repository, with the same halt protection as a full release (#1857).
 
 The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows, floor, close-out)`
 and `execution tip-run` check the declared disk budget before placement and launch (#1856).
+The `execution leg` fixtures also exhaust simulated disk space during main and control runs.
 The `execution leg (gate)` section checks that a worktree leg reports its end while its
 measurement window stays open (#1637).
 

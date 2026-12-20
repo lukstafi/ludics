@@ -22,7 +22,7 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
 
 - ``<base.json>``: one JSON object, the coordinator's completion of every request in the call, of
   BASE_FIELDS only: ``wave``, ``worker``, ``transport``, ``agent_host``, ``repository`` (required,
-  nonempty strings), ``issue`` and ``purpose`` (optional strings), and THE TRIAGE BASE. The base's
+  nonempty strings), ``issue`` and ``purpose`` (optional strings), THE TRIAGE BASE and THE MEASUREMENT'S OWNER. The base's
   ``purpose`` is retained for the shared Windows witness base format. Assignment takes its purpose
   from the request block. Nothing a worker cannot be trusted to choose comes from the worker: a
   block cannot set the transport, the wave, ``standing``, ``integration`` or any triage field, so
@@ -40,7 +40,10 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   the task's PR ships, as ``wave prep`` writes it. It is never a request field: it rides beside a
   measurement block's ``inputs`` as the record's ``owner_branch`` (registry.py's THE MEASUREMENT'S
   INPUTS), so the one PR ``pr-review.sh merge`` lets change them is the coordinator's word, never
-  the worker's. A block declaring no inputs carries no owner.
+  the worker's. Before any assignment check, append the base's optional ``inputs`` to each measurement
+  block, skipping patterns already declared by the worker. Both lists and their union must pass
+  ``inputs_problem``. No combined declaration means no owner. Correctness and the separate Windows
+  witness never inherit these fields.
 - the requests file (``-``: stdin): the worker's final message as written, of which only the blocks
   are read -- a line that is, stripped of blanks, ``EXECUTION_REQUEST``, then everything up to a line
   that is, stripped, ``END_EXECUTION_REQUEST``, which must be one JSON object of BLOCK_FIELDS only.
@@ -417,7 +420,7 @@ USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
 BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
-BASE_OWNER = ("branch",)  # THE MEASUREMENT'S OWNER (the header): beside a measurement's inputs, never in a request
+BASE_OWNER = ("branch", "inputs")  # THE MEASUREMENT'S OWNER (the header): beside a measurement's inputs, never in a request
 BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
 BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs",
@@ -568,6 +571,8 @@ def base_problem(base: Any) -> str | None:
             return f"the base's {key} must be a nonempty string"
     if "branch" in fields and not (isinstance(fields["branch"], str) and ref_name_ok(fields["branch"])):
         return "the base's branch must be one branch name: the branch the task's PR ships"
+    if "inputs" in fields and (problem := inputs_problem(fields["inputs"])):
+        return f"the base's {problem}"
     given = [key for key in BASE_TRIAGE if key in fields]
     if given and len(given) != len(BASE_TRIAGE):
         return f"the base gives {', '.join(BASE_TRIAGE)} together or none of them (THE TRIAGE BASE), not only {', '.join(given)}"
@@ -1370,7 +1375,14 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             name = cast(dict[str, Any], block).get("request_id") if isinstance(block, dict) else None
             label = f" ({name})" if isinstance(name, str) and execution.shown(name) == name else ""
             die(f"execution assign: block {n}{label} {problem}; nothing assigned")
-        blocks.append(cast(dict[str, Any], block))
+        fields = cast(dict[str, Any], block)
+        if fields["kind"] == "measurement" and "inputs" in base:
+            # Drift approval, comparison, dispatch and replay must see exactly the same declaration.
+            combined = list(dict.fromkeys([*fields.get("inputs", []), *base["inputs"]]))
+            if problem := inputs_problem(combined):
+                die(f"execution assign: block {n} with the base's inputs: {problem}; nothing assigned")
+            fields["inputs"] = combined
+        blocks.append(fields)
     ids = [block["request_id"] for block in blocks]
     twice = sorted({i for i in ids if ids.count(i) > 1})
     if twice:

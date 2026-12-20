@@ -1420,6 +1420,19 @@ class Build(Repo):
         self.assertIn("A re-run will likely repeat this overrun (1 earlier overrun(s))", refusal)
         self.assertIn("raise `timeout` in .github/ship-pr-merge-build", refusal)
 
+    def test_lost_receipt_warns_on_failure_and_overrun(self) -> None:
+        head, _ = self.sides("sleep 30", "seam() { :; }")
+        (Path(self.dir) / "state/merge-builds/owner--repo.jsonl").mkdir(parents=True)
+        rc, out = self.build(head, "exit 3")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("could not confirm the build receipt (failed)", out)
+        self.assertIn("could not confirm the base receipt (failed)", out)
+        risk = "A retry may still reuse an earlier local pass or, where enabled, a CI pass for this merge."
+        self.assertEqual(out.count(risk), 1, out)
+        said, _ = self.overrun(head, 1)
+        self.assertIn("could not confirm the build receipt (overran)", said)
+        self.assertIn(risk, said)
+
     def test_an_overrun_past_tight_passes_says_a_re_run_likely_repeats_it(self) -> None:
         """A pass within the bound's last fifth is the #1994 case: the bound was already tight."""
         head, _ = self.sides("sleep 30", "seam() { :; }")
@@ -3221,6 +3234,30 @@ class MergeRef(Repo):
         with self.no_slot():
             rc, out, verdict = self.merge(actions)
         self.assertEqual((rc, self.ran(), verdict and verdict.base_sha), (0, [], self.tip), out)
+
+    def test_repository_shards_spare_only_the_python_build(self) -> None:
+        """Unknown drift calls for both steps. Only the command can take the CI pass."""
+        text = (Path(__file__).resolve().parents[3] / mergebuild.CONFIG_FILE).read_text()
+        config, err = parsed(text)
+        assert config is not None, err
+        self.assertEqual(config.command, "scripts/py scripts/run-python-tests.py --all")
+        self.assertTrue(config.merge_ref_jobs)
+        self.assertIsNone(config.merge_ref_rest)
+        actions = _Actions(text, self.head, *self.merge_of(self.base, self.head))
+        actions.run[3] = ".github/workflows/skill-scripts.yml"
+        jobs = actions.jobs["50/attempts/1"]
+        jobs.clear()
+        for i, job in enumerate(config.merge_ref_jobs, 900):
+            jobs.append({**actions.job, "id": i, "name": job.name})
+            actions.logs[str(i)] = actions.checkout
+        with self.no_slot(), mock.patch.object(mergebuild, "_guard") as guard:
+            rc, out, verdict = self.merge(actions)
+        self.assertEqual(rc, 0, out)
+        self.assertIsNotNone(verdict)
+        guard.assert_called_once()
+        self.assertEqual(guard.call_args.args[1], "scripts/check-prompts.sh")
+        self.assertIn("https://github.com/owner/repo/actions/runs/50/attempts/1", out)
+        self.assertIn(f"{len(jobs)} job(s); nothing is left to run", out)
 
     def test_jobs_of_two_workflows_stand_in_together(self) -> None:
         actions = self.actions("two", jobs=self.JOBS + "merge-ref-job lint.yaml lint\n")

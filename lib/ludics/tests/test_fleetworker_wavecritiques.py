@@ -864,6 +864,9 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
         with open(os.path.join(p41, "critic.json"), "w", encoding="utf-8") as f:
             f.write("{corrupt json\n")
 
+        p43 = self._make_plan_dir("w1-43", 43)
+        os.unlink(os.path.join(p43, "critic.json"))
+
         # Single-parent commit on main (simulating rebase merge) + later main commit so checkout HEAD != merge_sha.
         with open(os.path.join(self.repo, "rebase.py"), "w", encoding="utf-8") as f:
             f.write("r = 1\n")
@@ -890,6 +893,10 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
                 {"task": "t41", "fields": {
                     "state": "merged", "planning": "paired+critique", "plan_dir": p41,
                     "kind": "gemini", "model": "gemini-4-neon-high", "pr": "41",
+                }},
+                {"task": "t43", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": p43,
+                    "kind": "gemini", "model": "gemini-4-neon-high", "pr": "43",
                 }},
                 {"task": "t42", "fields": {
                     "state": "merged", "planning": "paired+critique", "plan_dir": p42,
@@ -934,11 +941,12 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
                 Answer(stdout=json.dumps({"is_error": False, "result": json.dumps(v42), "session_id": "s"})),
             ))
             rc, stdout, _ = self._run_cmd([self.wave_path, "--out", out_dir, "--table", table], board)
-            # Partial success (exit 3): t42 audited, t40 omitted (failed critique-run), ../escape + t41 errored.
+            # Partial success (exit 3): t42 audited, t40 omitted (failed critique-run), ../escape, t41 and t43 errored.
             self.assertEqual(rc, 3)
             self.assertIn("audited=1", stdout)
             self.assertIn("not delivered", stdout)
             self.assertIn("unreadable critic.json", stdout)
+            self.assertIn("t43: no critic.json or critic_model in meta.json", stdout)
             self.assertFalse(os.path.exists(os.path.join(self.tmp, "escape")))
             with open(os.path.join(out_dir, "t42", "in", "reconciled-plan.md"), encoding="utf-8") as f:
                 self.assertIn("Linked PR answer.", f.read())

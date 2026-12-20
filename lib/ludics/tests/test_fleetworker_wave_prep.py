@@ -15,7 +15,6 @@ from ludics.fleetworker import preflight, takeover, waveprep
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
-from ludics.peerplan import plan
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.wave_harness import SCRIPT, WaveDirCase, captured, git, placed, placed_in, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
@@ -28,8 +27,11 @@ class CoordinatorPreflight(WaveDirCase):
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "mac", "FLEET_PROBE_TIMEOUT": "1"})
         return captured(preflight.cmd_preflight, cfg, [box, "--planner", self.path, *args])
 
-    def test_default_planner_critic_and_wave_reviewer_each_get_a_headless_turn(self) -> None:
-        self.write("wave.json", json.dumps(wave_data(self.dir, review={"kind": "claude", "model": "opus"})))
+    def test_wave_planner_critic_and_reviewer_each_get_a_headless_turn(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir, review={"kind": "claude", "model": "opus"},
+            planning={"planner": {"model": "fable"}, "critic": {"model": "gpt-6.3-astra"}},
+        )))
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route(
                 (When(prefix=("-p", "--model", "fable"), has=("high", "json")), self.ok),
@@ -94,11 +96,39 @@ class CoordinatorPreflight(WaveDirCase):
                 "PREFLIGHT OK mac reviewer (gemini) (codex gpt-6.3-astra)",
             ])
 
-    def test_partial_planning_by_kind_still_probes_fallback_for_uncovered_worker_kind(self) -> None:
+    def test_missing_role_refuses_before_any_headless_turn(self) -> None:
+        cases: tuple[tuple[str, dict[str, Any], str], ...] = (
+            ("paired", {}, "planner"),
+            ("paired", {"planning": {"critic": {"model": "opus"}}}, "planner"),
+            ("paired+critique", {"planning": {"planner": {"model": "opus"}}}, "critic"),
+            ("paired", {"planning": {"by_kind": {"codex": {"planner": {"model": "opus"}}}}}, "planner (claude)"),
+            ("paired+critique", {"planning": {"planner": {"model": "opus"},
+                                              "by_kind": {"codex": {"critic": {"model": "opus"}}}}}, "critic (claude)"),
+        )
+        for mode, settings, missing in cases:
+            with self.subTest(mode=mode, settings=settings), mock.patch.object(preflight, "probe_coordinator_turn", return_value="") as probe:
+                self.write("wave.json", json.dumps(wave_data(self.dir, review={"kind": "claude", "model": "opus"}, **settings)))
+                rc, out, err = self.probe("--mode", mode)
+                self.assertEqual((rc, out), (2, ""), err)
+                self.assertIn(f"missing {missing} model", err)
+                self.assertIn("fleet-worker.sh wave defaults <kind> --project <core>", err)
+                probe.assert_not_called()
+
+    def test_an_unused_critic_override_does_not_require_a_planner_for_its_kind(self) -> None:
+        self.write("wave.json", json.dumps(wave_data(
+            self.dir, planning={"by_kind": {"claude": {"planner": {"model": "opus"}},
+                                            "codex": {"critic": {"model": "fable"}}}},
+        )))
+        with FakeTool("claude") as claude:
+            claude.route((When(prefix=("-p", "--model", "opus")), self.ok))
+            self.assertEqual(self.probe("--mode", "paired"), (0, "PREFLIGHT OK mac planner (claude) (claude opus)\n", ""))
+
+    def test_partial_planning_by_kind_still_probes_wave_planner_for_uncovered_worker_kind(self) -> None:
         self.write("wave.json", json.dumps(wave_data(
             self.dir, transport="subagent", kind="gemini",
             profiles={"sol": {"transport": "cli", "kind": "codex"}},
-            planning={"by_kind": {"gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}}}},
+            planning={"planner": {"model": "fable"},
+                      "by_kind": {"gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}}}},
         )))
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route((When(prefix=("-p", "--model", "fable"), has=("high",)), self.ok))
@@ -115,7 +145,7 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route((When(prefix=("-p", "--model", "fable")), self.ok),
                          (When(prefix=("-p", "--model", "opus"), has=("medium",)), self.ok))
-            rc, out, err = self.probe("--mode", "paired+critique", "--critic-model", "opus", "--critic-effort", "medium")
+            rc, out, err = self.probe("--mode", "paired+critique", "--model", "fable", "--critic-model", "opus", "--critic-effort", "medium")
             self.assertEqual((rc, err), (0, ""))
             self.assertEqual(out.splitlines(), ["PREFLIGHT OK mac planner (claude fable)", "PREFLIGHT OK mac critic (claude opus)"])
             self.assertEqual(codex.calls(), [], "a named critic replaces the default's probe")
@@ -168,7 +198,7 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude:
             with open(os.path.join(claude.dir, "claude"), "w") as f:
                 f.write("#!/bin/sh\nsleep 4\n")
-            rc, out, err = self.probe("--mode", "paired")
+            rc, out, err = self.probe("--mode", "paired", "--model", "fable")
             self.assertEqual((rc, out), (1, ""))
             self.assertIn("claude headless probe timed out after 1s", err)
             self.assertNotIn("claude auth login", err)
@@ -177,8 +207,8 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude:
             claude.script(Answer(stdout='{"is_error":false,"result":"not logged in"}'),
                           Answer(1, '{"is_error":true,"result":"service down","session_id":"invalid api key"}'))
-            self.assertEqual(self.probe("--mode", "paired")[0], 0)
-            rc, _, err = self.probe("--mode", "paired")
+            self.assertEqual(self.probe("--mode", "paired", "--model", "fable")[0], 0)
+            rc, _, err = self.probe("--mode", "paired", "--model", "fable")
             self.assertEqual(rc, 1)
             self.assertIn("no successful headless result", err)
             self.assertNotIn("claude auth login", err)
@@ -189,7 +219,7 @@ class CoordinatorPreflight(WaveDirCase):
             self.assertEqual(self.probe("--mode", "paired", box="other")[0], 2)
             self.assertEqual(claude.calls(), [])
         with mock.patch.dict(os.environ, {"PATH": self.dir}):
-            self.assertEqual(self.probe("--mode", "paired"), (0, "PREFLIGHT SKIP mac planner (claude fable):"
+            self.assertEqual(self.probe("--mode", "paired", "--model", "fable"), (0, "PREFLIGHT SKIP mac planner (claude fable):"
                                                              " claude is absent from PATH\n", ""))
 
     def test_non_claude_models_use_their_own_cli(self) -> None:
@@ -206,9 +236,26 @@ class CoordinatorPreflight(WaveDirCase):
             argv, = agy.calls()
             self.assertNotIn("--dangerously-skip-permissions", argv)
 
+    def test_profile_critic_covers_its_kind_only_while_all_profiles_of_that_kind_name_one(self) -> None:
+        data = wave_data(
+            self.dir, planning={"planner": {"model": "opus"}, "by_kind": {"claude": {"critic": {"model": "opus"}}}},
+            profiles={"sol": {"transport": "cli", "kind": "codex", "critic": {"model": "fable"}}},
+        )
+        self.write("wave.json", json.dumps(data))
+        with FakeTool("claude") as claude:
+            claude.route((When(prefix=("-p",)), self.ok))
+            rc, out, err = self.probe("--mode", "paired+critique")
+            self.assertEqual((rc, err), (0, ""))
+            self.assertIn("critic (profile sol) (claude fable)", out)
+            data["profiles"]["other"] = {"transport": "cli", "kind": "codex"}
+            self.write("wave.json", json.dumps(data))
+            rc, out, err = self.probe("--mode", "paired+critique")
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn("missing critic (codex) model", err)
+
     def test_profile_critic_overrides_are_probed_under_paired_critique(self) -> None:
         self.write("wave.json", json.dumps(wave_data(
-            self.dir,
+            self.dir, planning={"planner": {"model": "fable"}, "critic": {"model": "gpt-6.3-astra"}},
             profiles={
                 "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high",
                         "critic": {"model": "opus", "effort": "high"}},
@@ -291,6 +338,19 @@ class Prep(WaveDirCase):
                                             "repository": "o/staging", "branch": "claude/w1-42", "issue": "o/up#42"})
         self.assertTrue(os.path.isdir(os.path.join(self.wavedir, "scratch", "t42", "runs")))
 
+    def test_coordinator_inputs_go_to_the_assign_base_and_manifest_only(self) -> None:
+        with self.world():
+            for pattern in ("../src", ""):
+                self.assertEqual(self.prep("t42", "--base", "main", "--input", pattern)[0], 2)
+            self.assertEqual(self.shim_calls, [])
+            rc, out, err = self.prep("t42", "--base", "main", "--input", "a b/*.ml", "--input", "bench/")
+            self.assertEqual(rc, 0, out + err)
+        for name in ("reserve/t42-base.json", "prep/t42.json"):
+            with open(os.path.join(self.wavedir, name)) as f:
+                self.assertEqual(json.load(f)["inputs"], ["a b/*.ml", "bench/"])
+        with open(self.shim_calls[0][2]) as f:
+            self.assertNotIn("inputs", json.load(f))
+
     def prep_notes(self, task: str, *args: str) -> list[str]:
         self.write(f"tasks/{task}.md", "# Task @@T@@: @@ISSUE@@\n")
         with self.world():
@@ -346,7 +406,7 @@ class Prep(WaveDirCase):
     def test_prep_notes_follow_the_resolved_critic_only_in_critique_mode(self) -> None:
         worker = {"transport": "cli", "kind": "codex"}
         profiles = {"kind": {**worker, "model": "gpt-kind"}, "wave": {**worker, "model": "gpt-wave"},
-                    "default": {**worker, "model": plan.CRITIC_MODEL},
+                    "astra": {**worker, "model": "gpt-6.3-astra"},
                     "override": {**worker, "model": "gpt-kind", "critic": {"model": "opus"}}}
         args = ("--mode", "paired+critique", "--profile")
         self.rewave(profiles=profiles, planning={"critic": {"model": "gpt-wave"},
@@ -361,10 +421,9 @@ class Prep(WaveDirCase):
             self.rewave(profiles=profiles, planning={"critic": {"model": "gpt-wave"}})
             self.assertEqual(self.prep_notes("t46", *args, "wave"),
                              ["WAVE PREP NOTE t46: the worker and its paired+critique critic both use model gpt-wave."])
-        with self.subTest(source="built-in"):
+        with self.subTest(source="no critic"):
             self.rewave(profiles=profiles)
-            self.assertEqual(self.prep_notes("t47", *args, "default"),
-                             [f"WAVE PREP NOTE t47: the worker and its paired+critique critic both use model {plan.CRITIC_MODEL}."])
+            self.assertEqual(self.prep_notes("t47", *args, "astra"), [])
 
     def test_a_triage_owner_is_prepared_under_its_halt(self) -> None:
         """waveprep.py's THE TRIAGE OWNER (ludics#1476): the halt's generation read in place of its

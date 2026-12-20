@@ -153,8 +153,9 @@
 # such instead of as "no such thread".
 #
 # Usage (<pr> is owner/name#number, or a number with the repo named by --repo/REPO=, or a bare
-# number typed in the checkout whose branch is that PR's head; see the repo note at
-# prreview/core.py's resolve_repo — any other bare number is refused, never guessed from the cwd):
+# number typed in the checkout whose branch is that PR's head. A qualified PR overrides REPO=
+# and must agree with --repo. Any other bare number is refused, never guessed from the cwd.
+# See the repo note at prreview/core.py's resolve_repo):
 #   pr-review.sh [--repo owner/name] poll <pr> [watermark]
 #                                          # new comments/reviews above the watermark, each stamped
 #                                          # with the commit it is about; ends with one machine
@@ -197,15 +198,21 @@
 #                                          # judged check is still running, so every red is
 #                                          # reported at once, exit 1 as before
 #   pr-review.sh rerun <pr> [<run-id>... [--all]]
-#   pr-review.sh rerun <pr> cancel <run-id>...
+#   pr-review.sh rerun <pr> cancel <run-id>... [--force]
 #                                          # the head's workflow runs, one line each; with run
 #                                          # ids, re-runs the failed jobs of those (gh run rerun
 #                                          # <id> --failed; with --all, every job), each a
 #                                          # finished red or cancelled run of the PR's head;
-#                                          # `cancel` cancels head runs still in flight; else
-#                                          # nothing is sent. Inside
+#                                          # `cancel` requires in-flight head runs and complete,
+#                                          # nonempty job lists. Jobs that may be running block
+#                                          # cancellation unless --force is given. Inside
 #                                          # the polling budget, unlike a raw gh call or a
 #                                          # `retry` one (ludics#1111, #1484; see prreview/rerun.py)
+#   pr-review.sh rerun <pr> repeat <run-id> <job-id>
+#                                          # repeat one successful job of a successful head run
+#                                          # and its dependents. A red repeat of a required job
+#                                          # makes the head red. After each successful attempt,
+#                                          # get the new id from `rerun <pr> jobs <run-id>`.
 #   pr-review.sh rerun tip <owner/name> <branch> [<run-id>... [--all]]
 #                                          # the same for the branch tip's runs, a run of the tip
 #                                          # only, never a cancel: what `base` names for a tip
@@ -240,9 +247,9 @@
 #                                          # clears the head; --over-checkpoint posts its
 #                                          # reason on the PR and goes over the hold (#1242;
 #                                          # see prreview/checkpoint.py).
-#                                          # On a fleet box, an unconcluded measurement whose
-#                                          # declared inputs the PR changes holds it (1) until
-#                                          # it concludes; --over-measurement posts its reason
+#                                          # On a fleet box, changed measurement inputs hold (1)
+#                                          # through execution and, on a pass, while awaiting
+#                                          # the owner PR; --over-measurement posts its reason
 #                                          # and goes over it (#1695; prreview/measurement.py).
 #                                          # --override waives exactly the reds of the gate's
 #                                          # FIRST read (by check suite and name), never a check
@@ -1005,6 +1012,8 @@ main() {
                                              # the transcript to <dir>/run.log, the verdict alone
                                              # to <dir>/verdict.md (ship-pr's Open)
   pr-review.sh rerun <pr> [<run-id>...]      # the head's runs; with ids, re-run their failed jobs
+  pr-review.sh rerun <pr> repeat <run-id> <job-id>  # repeat a successful job and its dependents
+                                             # a red repeat of a required job makes the head red
   pr-review.sh rerun tip <owner/name> <branch> [<run-id>...]  # the same for a branch tip's runs
   pr-review.sh comment <pr> <body>           # a plain PR comment (a summary round, a review nudge)
   pr-review.sh reply|comment ... --body-file <path>  # the body from a file, instead of an argument
@@ -1030,6 +1039,7 @@ main() {
   <pr> is owner/name#number, or a number with --repo/REPO= naming the repo; a bare number with
   no repo named resolves only to the checkout's own PR (its head is the checked-out branch) and
   is REFUSED otherwise, never guessed from the cwd (a PR number names one PR in every repo).
+  A qualified PR overrides REPO= and is refused if it disagrees with --repo.
   The run argument takes the same form, and a bare run id without -R/REPO is refused." ;;
   esac
 }

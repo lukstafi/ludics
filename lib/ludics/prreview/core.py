@@ -86,8 +86,8 @@ class Config:
     round_gap: int
     api_attempts: int
     api_backoff: int
-    # Whether ``repo`` came from ``--repo`` (either entry's) rather than ``REPO=`` in the
-    # environment: base reads a lone slashed word by it (#1526, base.positional_target).
+    # Only --repo makes the repository explicit. That determines how base.positional_target
+    # reads a lone slashed word (#1526) and whether pr_arg must refuse a different repo (#1643).
     repo_flag: bool = False
 
 
@@ -973,12 +973,16 @@ def checkout_pr(session: "GhSession", num: str) -> PrTarget:
 
 
 def pr_arg(arg: str, repo: str, session: "GhSession | None" = None) -> PrTarget:
-    """``pr_arg``: the PR an argument names. A repo in the argument wins over ``repo`` (from
-    --repo or REPO=); with neither, a ``session`` resolves a bare number against the checkout
-    (``checkout_pr``), and without one the call is refused."""
+    """A qualified PR overrides REPO= and must agree with an explicit --repo. With neither
+    repository named, a session resolves a bare number against the checkout (``checkout_pr``),
+    and without one the call is refused."""
     ref = parse_ref(arg)
     if ref is None:
         die(f"PR must be a number or owner/name#number, got '{arg}'")
+    if (ref.repo and repo and session is not None and session.config.repo_flag
+            and ref.repo.casefold() != repo.casefold()):
+        die(f"PR {shell_quote(arg)} and --repo {shell_quote(repo)} are two explicit targets",
+            "that disagree. Name the repo once.")
     target = ref.repo or repo
     if not target and session is not None:
         return checkout_pr(session, ref.num)

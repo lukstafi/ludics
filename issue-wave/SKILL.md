@@ -400,9 +400,9 @@ Every D3 gets `paired+critique` and an issue on the D2/D3 border gets
 `paired`. A second model plans the issue read-only next to the worker, whatever the worker's model,
 and the worker reconciles the two plans before it codes
 ([paired-planning.md](references/paired-planning.md)); in `paired+critique` the worker hands the
-reconciled plan back first, and a critic reads it in a fresh read-only session. The planner and
-critic are the wave file's `planning` (*Launch*), read per task kind by `peer-plan.sh --wave-file`
-and `preflight --planner`, else `peer-plan.sh`'s built-in pair.
+reconciled plan back first, and a critic reads it in a fresh read-only session. Set the planner
+(and critic for `paired+critique`) in the wave file's `planning` (*Launch*).
+`peer-plan.sh --wave-file` and `preflight --planner` require each selected model.
 D1 and plain D2 issues get neither. List the mode per issue in the wave summary, where it is
 veto-able like tier 2. Under a Claude or Antigravity (Neon) coordinator a Codex worker's issue
 pairs like any other. Under a Codex coordinator, pairing a Codex worker is a tier-3 question, and
@@ -952,10 +952,10 @@ A merge the user grants past a gate, with `--allow-no-verdict` (a CI outage's wi
 or `--over-checkpoint`, is yours alone, as workers refuse relayed consent (ludics#559). For each PR
 it covers that only that gate holds, have its worker stop its merge wait and hand back, run `merge`
 with that flag (in a window: under `timeout` for its remainder, none left: skip it), read the PR's
-state, resume the worker with it, and re-check each merge's master run. Before an `--override`, read
-the head's `rerun <pr>` listing beside `checks`, and merge only when the grant names every red or
-cancelled run and check there. Read the worker's `watch` and `merge --wait` reports, at most one
-plain `checks`, and arm no observer (ship-pr's *polling budget*).
+state, resume the worker with it, and re-check each merge's master run. Skip `--override` on unread
+runs or unnamed failures. Both `checks` and the grant must name every red or cancelled run and
+check. Read the worker's `watch` and `merge --wait` reports, at most one plain `checks`, and arm no
+observer (ship-pr's *polling budget*).
 
 ### Re-check for a rival PR before each queued launch
 

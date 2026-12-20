@@ -39,6 +39,12 @@ sys.modules["shards"] = shards
 spec.loader.exec_module(shards)
 
 
+def python_unit_job(workflow: str) -> str:
+    if "\n  python-unit:\n" not in workflow:
+        raise ValueError("missing python-unit job")
+    return workflow.split("\n  python-unit:\n", 1)[1].split("\n  # ----", 1)[0]
+
+
 def workflow_python_unit(workflow_text: str | None = None) -> tuple[list[int], list[str], float]:
     workflow = (
         (ROOT / ".github/workflows/skill-scripts.yml").read_text(encoding="utf-8")
@@ -50,9 +56,7 @@ def workflow_python_unit(workflow_text: str | None = None) -> tuple[list[int], l
         raise ValueError(
             "skill-scripts.yml must read cuts from scripts/python-test-cuts.txt, not set PYTHON_TEST_CUTS"
         )
-    if "\n  python-unit:\n" not in workflow:
-        raise ValueError("missing python-unit job")
-    job = workflow.split("\n  python-unit:\n", 1)[1].split("\n  # ----", 1)[0]
+    job = python_unit_job(workflow)
     parts = re.search(r"^        part: \[([0-9, ]+)\]$", job, re.M)
     watchdog = re.search(r"^          LUDICS_TEST_WATCHDOG:\s*'?([0-9]+(?:\.[0-9]+)?)'?$", job, re.M)
     if parts is None or watchdog is None:

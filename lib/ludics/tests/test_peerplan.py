@@ -13,6 +13,7 @@ import unittest
 
 from ludics.tests import peerplan_harness as harness
 from ludics.tests.peerplan_harness import git
+from ludics.tests.wave_harness import wave_data
 
 
 class PeerPlan(harness.PeerPlanCase):
@@ -43,10 +44,10 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertIn("`````json\n", first.stdin)
 
         # The documented form: the reconciled plan saved at its record path, and that path handed in.
-        self.critique_ok()
+        self.critique_ok("--model", "gpt-6.3-astra")
         second = self.codex_calls()[1]
         argv = second.argv
-        # THE CRITIC: Astra by default, in a fresh read-only session in the planner's worktree.
+        # THE CRITIC: explicit Astra, in a fresh read-only session in the planner's worktree.
         self.assertEqual(argv, ["exec", "--json", "-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=high",
                                 "-s", "read-only", "-C", wt, "-o", os.path.join(self.dir, "critique.md"), "-"])
         self.assertEqual(os.path.realpath(second.cwd), os.path.realpath(wt))
@@ -54,7 +55,7 @@ class PeerPlan(harness.PeerPlanCase):
         with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"model": "gpt-6.3-astra", "effort": "high"})
 
-        again = self.entry("critique", self.dir, "--plan", self.reconciled())
+        again = self.entry("critique", self.dir, "--plan", self.reconciled(), "--model", "gpt-6.3-astra")
         self.assertEqual(again.returncode, 1)
         self.assertIn("one per plan", again.stderr)
 
@@ -64,10 +65,9 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertNotIn(wt, git("-C", self.repo, "worktree", "list"))
         self.assertTrue(os.path.exists(os.path.join(self.dir, "peer-plan.md")))
 
-    def test_the_default_planner_is_fable_and_the_default_critic_astra_in_a_fresh_session(self) -> None:
-        """THE PLANNER: with no --model, Fable plans through claude -p, read-only by its tools; THE
-        CRITIC: with no --model, Astra critiques through codex, never resuming the planner."""
-        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main")
+    def test_explicit_planner_and_critic_without_a_wave_file_run_in_fresh_sessions(self) -> None:
+        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main",
+                          "--model", "fable")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
         wt = os.path.join(self.dir, "worktree")
@@ -83,7 +83,7 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertNotIn("--mcp-config", first.argv)
         self.assertEqual(os.path.realpath(first.cwd), os.path.realpath(wt))
         self.assertIn("one of two planners", first.stdin)
-        self.critique_ok()
+        self.critique_ok("--model", "gpt-6.3-astra")
         self.assertEqual(len(self.codex_calls(self.claude)), 1, "the planner's session is not resumed")
         critic, = self.codex_calls()
         self.assertEqual(critic.argv[:4], ["exec", "--json", "-m", "gpt-6.3-astra"])
@@ -92,9 +92,9 @@ class PeerPlan(harness.PeerPlanCase):
         # The peer plan reaches the critic labelled as the second plan.
         self.assertIn("## The second plan\n\n```markdown\nplan\n```", critic.stdin)
 
-    def test_the_paired_row_records_the_default_planner_and_an_unpaired_row_has_none(self) -> None:
+    def test_the_paired_row_records_the_named_planner_and_an_unpaired_row_has_none(self) -> None:
         self.paired_board("paired")
-        self.assertEqual(self.wait(self.start_on_board("t7")), "rc=0")
+        self.assertEqual(self.wait(self.start_on_board("t7", "--model", "fable")), "rc=0")
         rows = self.board_fields()
         self.assertEqual((rows["t7"]["planner"], rows["t7"]["planner_effort"], rows["t7"]["model"]),
                          ("fable", "high", "worker/high"))
@@ -127,6 +127,55 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
         self.assertFalse(os.path.exists(critic_wt))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "worktree")))
+
+    def test_start_requires_a_planner_before_allocation(self) -> None:
+        path = os.path.join(self.tmp, "wave.json")
+        self.assert_start_refused("missing planner model", "--effort", "low")
+        for planning in ({}, {"planning": {"critic": {"model": "opus"}}}):
+            with self.subTest(planning=planning):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(wave_data(self.tmp, **planning), f)
+                self.assert_start_refused("fleet-worker.sh wave defaults <kind> --project <core>", "--wave-file", path)
+
+    def test_wave_start_requires_a_critic_only_for_paired_critique(self) -> None:
+        path = os.path.join(self.tmp, "wave.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(wave_data(self.tmp, wave="w", planning={"planner": {"model": "opus"}}), f)
+        self.paired_board("paired+critique")
+        self.assert_start_refused("missing critic model", "--wave-file", path, "--task", "t7")
+        self.fleet("board", "set", "w", "t7", "planning=paired")
+        self.assertEqual(self.wait(self.start_on_board("t7", "--wave-file", path)), "rc=0")
+
+    def test_wave_start_records_the_explicit_critic_probed_by_preflight(self) -> None:
+        path = os.path.join(self.tmp, "wave.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(wave_data(self.tmp, wave="w", planning={"planner": {"model": "gpt-6.2-sol"}}), f)
+        self.paired_board("paired+critique")
+        run = self.start_on_board("t7", "--wave-file", path, "--critic-model", "opus", "--critic-effort", "medium")
+        self.assertEqual(self.wait(run), "rc=0")
+        self.critique_ok()
+        with open(os.path.join(self.dir, "critic.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"model": "opus", "effort": "medium"})
+
+    def test_critique_needs_a_model_and_a_supplied_wave_supersedes_the_saved_critic(self) -> None:
+        path = os.path.join(self.tmp, "wave.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(wave_data(self.tmp), f)
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        for args in ((), ("--wave-file", path)):
+            with self.subTest(args=args):
+                if args:
+                    _, configured = self.scope_wave()
+                    self.dir = os.path.join(self.tmp, "second-plan")
+                    done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo,
+                                      "--base", "main", "--wave-file", configured)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
+                done = self.entry("critique", self.dir, "--plan", self.reconciled(), *args)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("missing critic model", done.stderr)
+                self.assertIn("fleet-worker.sh wave defaults <kind> --project <core>", done.stderr)
+                self.assertFalse(os.path.lexists(os.path.join(self.dir, "critic.json")))
 
     def test_wave_file_selects_cross_family_planner_and_critic_without_model_flags(self) -> None:
         wavedir = os.path.join(self.tmp, "wave-neon")
@@ -269,7 +318,8 @@ class PeerPlan(harness.PeerPlanCase):
                                  "critic": {"model": "opus", "effort": "medium"}},
                     "sol-astra": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
                 },
-                "planning": {"by_kind": {"codex": {"critic": {"model": "gpt-6.3-astra", "effort": "high"}}}},
+                "planning": {"planner": {"model": "fable"},
+                             "by_kind": {"codex": {"critic": {"model": "gpt-6.3-astra", "effort": "high"}}}},
             }, f)
         with open(os.path.join(wavedir, "prep", "t7.json"), "w", encoding="utf-8") as f:
             json.dump({"task": "t7", "wave": "w", "profile": "sol-opus", "launch": {"kind": "codex"}}, f)
@@ -366,12 +416,12 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertTrue(os.path.exists(os.path.join(wt, "agy-scratch.txt")), "the planner wrote in its clone")
         mark = os.path.join(wt, ".git", "ludics-clone")
         os.rename(mark, mark + ".kept")
-        done = self.entry("critique", self.dir, "--plan", self.reconciled())
+        done = self.entry("critique", self.dir, "--plan", self.reconciled(), "--model", "gpt-6.3-astra")
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("a clone this plan directory did not make", done.stderr)
         self.assertTrue(os.path.exists(os.path.join(wt, "agy-scratch.txt")), "a refused critique restores nothing")
         os.rename(mark + ".kept", mark)
-        self.critique_ok()
+        self.critique_ok("--model", "gpt-6.3-astra")
         critic, = self.codex_calls()
         self.assertEqual(os.path.realpath(critic.cwd), os.path.realpath(wt))
         with open(os.path.join(self.codex.dir, "calls.jsonl"), encoding="utf-8") as f:

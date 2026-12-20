@@ -306,7 +306,7 @@ class PeerPlanCase(unittest.TestCase):
         self.assertIn("`author.login` is one of `maint`, `o` may", stdin)
 
     def start(self) -> str:
-        """A codex planner, named: the default is Fable, which claude runs."""
+        """A standalone codex planner, with no wave file."""
         done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main", "--model", "gpt-6.2-sol")
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()

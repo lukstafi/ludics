@@ -95,6 +95,7 @@ SECTIONS=(
   "execution leg (windows, floor, close-out)"
   "execution leg (gate)"
   "prs (the supervision read)"
+  "last-pushed"
   "sibling-scan (a new scan on the open sibling heads)"
   "refresh (execution-only boxes)"
   "execution slot pipeline warning"
@@ -1439,6 +1440,7 @@ end_worker() {
 # worker is ended, which ends the attach, and named in $TMP/overdue, which fails the section even
 # where the caller drops the verdict (section_left). In a section that ends at its first failure the
 # exit ends it here, or fails the `expect` that runs this in its $(...), which ends it.
+# With a different worker state, set ISSUE_WAVE_STATE on within too: end_worker reads it.
 within() {
   local w="$1" bound wrc; shift
   rm -f "$TMP/overdue.$w"
@@ -2624,10 +2626,10 @@ grep -q -- "{ tail -n +1 -f .*input.jsonl .* | {" "$ISSUE_WAVE_STATE/workers/w1/
   ok "a claude worker runs one stream-json process fed from its input channel" || ko "claude command: $(cat "$ISSUE_WAVE_STATE/workers/w1/run.sh")"
 [ "$(jq -j '.message.content' "$ISSUE_WAVE_STATE/workers/w1/input.jsonl")" = "$(cat "$brief")" ] && [ "$(grep -c '' "$ISSUE_WAVE_STATE/workers/w1/input.jsonl")" -eq 1 ] &&
   ok "the brief is the channel's first line, byte for byte" || ko "input.jsonl: $(cat "$ISSUE_WAVE_STATE/workers/w1/input.jsonl")"
-expect "attach returns IDLE when the turn ends: the process stays up for the next message" 0 "IDLE testbox/w1 success is_error=false .* | awaiting input" -- "$FW" attach testbox w1 --interval 1
+expect "attach returns IDLE when the turn ends: the process stays up for the next message" 0 "IDLE testbox/w1 success is_error=false .* | awaiting input" -- within w1 "$FW" attach testbox w1 --interval 1
 expect "...ls reads it as IDLE" 0 "testbox/w1 IDLE kind=claude" -- "$FW" ls testbox
 expect "...status names the turn state and no unread input" 0 "IDLE testbox/w1 kind=claude .* | turn=ended background_tasks=0 unread=0 | " -- "$FW" status testbox w1
-expect "...and attach re-armed on an IDLE worker answers at once" 0 "IDLE testbox/w1 " -- "$FW" attach testbox w1 --interval 30
+expect "...and attach re-armed on an IDLE worker answers at once" 0 "IDLE testbox/w1 " -- within w1 "$FW" attach testbox w1 --interval 30
 expect "close ends an IDLE worker and prints the final verdict" 0 "DONE testbox/w1 exit=0 success is_error=false" -- "$FW" close testbox w1
 [ ! -e "$ISSUE_WAVE_STATE/workers/w1/feeder.pid" ] && ok "the process's end removes its feeder pid" || ko "feeder pid left behind"
 expect "close of an ended worker prints its verdict as it stands" 0 "DONE testbox/w1 exit=0" -- "$FW" close testbox w1
@@ -2683,7 +2685,7 @@ need_lease   # this section and every one below launch workers; see the shared s
 # Its result text says `is_error=false`: the verdict reads the field, never the text.
 printf 'FAIL on purpose; is_error=false\n' > "$TMP/fail.md"
 "$FW" launch testbox wf --target-repo example/project --kind claude --brief "$TMP/fail.md" --cwd "$proj" >/dev/null
-expect "an erroring turn attaches as FAILED idle, exit 1: the process awaits input" 1 "FAILED testbox/wf idle error_during_execution is_error=true .* | awaiting input" -- "$FW" attach testbox wf --interval 1
+expect "an erroring turn attaches as FAILED idle, exit 1: the process awaits input" 1 "FAILED testbox/wf idle error_during_execution is_error=true .* | awaiting input" -- within wf "$FW" attach testbox wf --interval 1
 expect "...and its close reports the failed last turn" 1 "FAILED testbox/wf exit=0 error_during_execution is_error=true" -- "$FW" close testbox wf
 tail -n +1 -f "$ISSUE_WAVE_STATE/workers/wf/input.jsonl" >/dev/null 2>&1 & stale=$!; echo "$stale" > "$ISSUE_WAVE_STATE/workers/wf/feeder.pid"
 expect "close of an ended worker still prints its verdict" 1 "FAILED testbox/wf exit=0" -- "$FW" close testbox wf
@@ -2691,15 +2693,15 @@ sleep 0.5; kill -0 "$stale" 2>/dev/null && { ko "...but left a feeder that outli
 wait "$stale" 2>/dev/null
 # A CLI that outlived its session and finished its turn idles on its input forever: attach says so.
 bash -c 'sleep 6; :' claude "$ISSUE_WAVE_STATE/workers/wf/" >/dev/null 2>&1 & orphan=$!; t0=$(date +%s)
-expect "attach reports an orphaned CLI whose turn ended, rather than waiting on it" 1 "ORPHANED testbox/wf: its turn ended but the CLI outlived its tmux session" -- "$FW" attach testbox wf --interval 1
+expect "attach reports an orphaned CLI whose turn ended, rather than waiting on it" 1 "ORPHANED testbox/wf: its turn ended but the CLI outlived its tmux session" -- within wf "$FW" attach testbox wf --interval 1
 [ $(( $(date +%s) - t0 )) -lt 5 ] && ok "...at once" || ko "attach waited out the orphan"
 kill "$orphan" 2>/dev/null; wait "$orphan" 2>/dev/null
 printf 'HALFTURN\n' > "$TMP/half.md"
 "$FW" launch testbox whalf --target-repo example/project --kind claude --brief "$TMP/half.md" --cwd "$proj" >/dev/null
-expect "a process that ended inside a later turn is FAILED, not DONE on the earlier result" 1 "FAILED testbox/whalf exit=0 success is_error=false .* | the process ended mid-turn (turn=working" -- "$FW" attach testbox whalf --interval 1
+expect "a process that ended inside a later turn is FAILED, not DONE on the earlier result" 1 "FAILED testbox/whalf exit=0 success is_error=false .* | the process ended mid-turn (turn=working" -- within whalf "$FW" attach testbox whalf --interval 1
 printf 'SILENT\n' > "$TMP/silent.md"
 "$FW" launch testbox wsil --target-repo example/project --kind claude --brief "$TMP/silent.md" --cwd "$proj" >/dev/null
-expect "exit 0 with no terminal event is FAILED, not DONE" 1 "FAILED testbox/wsil exit=0 no terminal event" -- "$FW" attach testbox wsil --interval 1
+expect "exit 0 with no terminal event is FAILED, not DONE" 1 "FAILED testbox/wsil exit=0 no terminal event" -- within wsil "$FW" attach testbox wsil --interval 1
 printf 'SLEEP 30\n' > "$TMP/slow.md"
 # status's unreadable sources (ludics#1668): a worker working in a repository of its own, which the
 # cases below break, read once it has gone (status reads the same fields in any state).
@@ -2728,7 +2730,7 @@ out=$("$FW" status testbox wslot 2>/dev/null)
   ok "...and a signed tip under log.showSignature is one status line with its hash" || ko "signed tip status -- $out"
 "$FW" launch testbox wv --target-repo example/project --kind claude --brief "$TMP/slow.md" --cwd "$proj" >/dev/null
 sleep 1; tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wv
-expect "a killed session with no exit record is VANISHED, exit 3" 3 "VANISHED testbox/wv" -- "$FW" attach testbox wv --interval 1
+expect "a killed session with no exit record is VANISHED, exit 3" 3 "VANISHED testbox/wv" -- within wv "$FW" attach testbox wv --interval 1
 expect "relaunching a vanished name refuses without --replace" 1 "left no exit record" -- "$FW" launch testbox wv --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 # An orphan: tmux gone, a process still carrying the worker's state dir. Supervision must see it.
 bash -c 'trap "kill \$! 2>/dev/null; exit 0" TERM; sleep 60 & wait' claude "$ISSUE_WAVE_STATE/workers/wv/" >/dev/null 2>&1 & orphan=$!; sleep 0.5
@@ -2765,7 +2767,7 @@ exec "$REAL_SLEEP" "$@"
 SH
 chmod +x "$TMP/bin-orphan-attach/sleep"
 expect "attach waits for the orphan to exit and then reports VANISHED" 3 "VANISHED testbox/wv" -- \
-  env PATH="$TMP/bin-orphan-attach:$PATH" REAL_SLEEP="$real_sleep" ORPHAN_PID="$orphan" ORPHAN_MARK="$TMP/orphan-attach-polled" \
+  within wv env PATH="$TMP/bin-orphan-attach:$PATH" REAL_SLEEP="$real_sleep" ORPHAN_PID="$orphan" ORPHAN_MARK="$TMP/orphan-attach-polled" \
   "$FW" attach testbox wv --interval 7
 [ -e "$TMP/orphan-attach-polled" ] && ! kill -0 "$orphan" 2>/dev/null && ok "attach held while the orphan lived" || ko "attach returned before the orphan exited"
 kill "$orphan" 2>/dev/null; wait "$orphan" 2>/dev/null
@@ -2775,12 +2777,12 @@ expect "status --tree says a worker with no CLI process" 0 "^TREE? no CLI proces
 printf 'The watch is ARMED; it will wake me\n' > "$TMP/strand.md"
 "$FW" launch testbox wst --target-repo example/project --kind claude --brief "$TMP/strand.md" --cwd "$proj" >/dev/null
 expect "a final message announcing a pending wait marks IDLE as a PROBABLE STRAND when no background task is listed, exit still 0" 0 \
-  'IDLE testbox/wst .* | PROBABLE STRAND: the final message says "will wake me"; no background task of the worker is pending' -- "$FW" attach testbox wst --interval 1
+  'IDLE testbox/wst .* | PROBABLE STRAND: the final message says "will wake me"; no background task of the worker is pending' -- within wst "$FW" attach testbox wst --interval 1
 expect "...and so does the DONE its close prints" 0 \
   'DONE testbox/wst exit=0 .* | PROBABLE STRAND: the final message says "will wake me"' -- "$FW" close testbox wst
 printf 'The watch returned rc=0 and it merged\n' > "$TMP/nostrand.md"
 "$FW" launch testbox wns --target-repo example/project --kind claude --brief "$TMP/nostrand.md" --cwd "$proj" >/dev/null
-out=$("$FW" attach testbox wns --interval 1 2>&1)
+out=$(within wns "$FW" attach testbox wns --interval 1 2>&1)
 grep -q '^IDLE testbox/wns ' <<<"$out" && ! grep -q 'PROBABLE STRAND' <<<"$out" && ok "a final message with no listed phrase is a plain IDLE" || ko "unlisted final message: $out"
 settle wns
 # A turn that ends with a background task listed is not the worker idle: the task's completion
@@ -2793,7 +2795,7 @@ for i in $(seq 1 40); do grep -q '"tasks":\[\]' "$ISSUE_WAVE_STATE/workers/wbg/s
 expect "...and the task list clearing starts the task's turn before its notification or init: RUNNING, turn=working" 0 "RUNNING testbox/wbg .* turn=working background_tasks=0 " -- "$FW" status testbox wbg
 for i in $(seq 1 40); do grep -q '"task_notification"' "$ISSUE_WAVE_STATE/workers/wbg/stream.jsonl" 2>/dev/null && break; sleep 0.25; done
 expect "...as does the notification before the init" 0 "RUNNING testbox/wbg .* turn=working background_tasks=0 " -- "$FW" status testbox wbg
-expect "...attach waits for the turn the task's completion starts" 0 "IDLE testbox/wbg .*background task done" -- "$FW" attach testbox wbg --interval 1
+expect "...attach waits for the turn the task's completion starts" 0 "IDLE testbox/wbg .*background task done" -- within wbg "$FW" attach testbox wbg --interval 1
 settle wbg
 # A feeder that outlived its CLI must not follow the archived record forever after a --replace.
 tail -n +1 -f "$ISSUE_WAVE_STATE/workers/wbg/input.jsonl" >/dev/null 2>&1 & stale=$!; echo "$stale" > "$ISSUE_WAVE_STATE/workers/wbg/feeder.pid"
@@ -2806,7 +2808,7 @@ printf 'BG 4\n' > "$TMP/bg4b.md"; printf 'SILENT\n' > "$TMP/silent-msg.md"
 "$FW" launch testbox wqs --target-repo example/project --kind claude --brief "$TMP/bg4b.md" --cwd "$proj" >/dev/null
 for i in $(seq 1 20); do grep -q '"background_tasks_changed","tasks":\[{' "$ISSUE_WAVE_STATE/workers/wqs/stream.jsonl" 2>/dev/null && break; sleep 0.25; done
 FLEET_DELIVERY_WAIT=0 "$FW" unstick testbox wqs --message "$TMP/silent-msg.md" >/dev/null
-expect "a message echoed but never answered before the CLI exited is FAILED, not the earlier turn's DONE" 1 "FAILED testbox/wqs exit=0 no terminal event" -- "$FW" attach testbox wqs --interval 1
+expect "a message echoed but never answered before the CLI exited is FAILED, not the earlier turn's DONE" 1 "FAILED testbox/wqs exit=0 no terminal event" -- within wqs "$FW" attach testbox wqs --interval 1
 }
 
 section "unstick" && {
@@ -3275,7 +3277,7 @@ need_lease
 expect "codex launch captures the thread id from the stream" 0 "LAUNCHED testbox/c1 kind=codex session=0199-shim-" -- \
   "$FW" launch testbox c1 --target-repo example/project --kind codex --brief "$brief" --cwd "$proj"
 grep -qF -- "codex exec --json --yolo -C $(printf '%q' "$proj") -o " "$ISSUE_WAVE_STATE/workers/c1/run.sh" && grep -qF -- "last-message.md - < " "$ISSUE_WAVE_STATE/workers/c1/run.sh" && ok "codex command shape (brief on stdin, -o last message)" || ko "codex command: $(cat "$ISSUE_WAVE_STATE/workers/c1/run.sh")"
-expect "codex attach reads turn.completed and the last message" 0 "DONE testbox/c1 exit=0 turn.completed .*codex did: Fix issue" -- "$FW" attach testbox c1 --interval 1
+expect "codex attach reads turn.completed and the last message" 0 "DONE testbox/c1 exit=0 turn.completed .*codex did: Fix issue" -- within c1 "$FW" attach testbox c1 --interval 1
 expect "codex log prints agent messages" 0 "codex did: Fix issue" -- "$FW" log testbox c1
 printf '{"type":"item.completed","item":{"type":"agent_mes' >> "$ISSUE_WAVE_STATE/workers/c1/stream.jsonl"; printf '\n{"type":"item.completed","item":{"type":"agent_message","text":"after the damage"}}\n' >> "$ISSUE_WAVE_STATE/workers/c1/stream.jsonl"
 expect "a truncated JSONL line does not hide the events after it" 0 "after the damage" -- "$FW" log testbox c1
@@ -3285,29 +3287,31 @@ expect "codex unstick resumes by thread id (from the stream) with --yolo" 0 "RES
 tid=$(sed -n '/^session=/ { s/^session=//; p; q; }' "$ISSUE_WAVE_STATE/workers/c1/meta")
 grep -q -- "codex exec resume $tid --yolo --json -" "$ISSUE_WAVE_STATE/workers/c1/run.sh" && ok "codex resume command shape" || ko "codex resume: $(cat "$ISSUE_WAVE_STATE/workers/c1/run.sh")"
 settle c1
-expect "a resumed turn that emits nothing is FAILED even though the first turn succeeded" 1 "FAILED testbox/c1 exit=0 no terminal event" -- \
-  env SHIM_CODEX_SILENT_RESUME=1 bash -c '"$0" unstick testbox c1 --message "$1" && "$0" attach testbox c1 --interval 1' "$FW" "$TMP/msg.md"
+if out=$(SHIM_CODEX_SILENT_RESUME=1 "$FW" unstick testbox c1 --message "$TMP/msg.md" 2>&1); then
+  expect "a resumed turn that emits nothing is FAILED even though the first turn succeeded" 1 "FAILED testbox/c1 exit=0 no terminal event" -- \
+    within c1 "$FW" attach testbox c1 --interval 1
+else ko "could not resume c1 silently (setup): $out"; fi
 "$FW" unstick testbox c1 --message "$TMP/msg.md" >/dev/null
-expect "the resumed codex turn's verdict carries the NEW message, from the stream" 0 "DONE testbox/c1 exit=0 turn.completed .*| codex did: Stop and answer now" -- "$FW" attach testbox c1 --interval 1
+expect "the resumed codex turn's verdict carries the NEW message, from the stream" 0 "DONE testbox/c1 exit=0 turn.completed .*| codex did: Stop and answer now" -- within c1 "$FW" attach testbox c1 --interval 1
 printf 'Watch armed; it wakes me later\n' > "$TMP/cstrand.md"
 "$FW" launch testbox cst --target-repo example/project --kind codex --brief "$TMP/cstrand.md" --cwd "$proj" >/dev/null
 expect "a codex turn's last agent message is read for the strand mark too" 0 \
-  'DONE testbox/cst exit=0 turn.completed .* | PROBABLE STRAND: the final message says "wakes me"' -- "$FW" attach testbox cst --interval 1
+  'DONE testbox/cst exit=0 turn.completed .* | PROBABLE STRAND: the final message says "wakes me"' -- within cst "$FW" attach testbox cst --interval 1
 # ludics#539: a resume keeps the launch's model args and writes the last message again.
 expect "a codex launch names the model and effort its args resolve to" 0 "LAUNCHED testbox/c2 kind=codex session=0199-shim-[^ ]* model=gpt-6.1-sol effort=medium " -- \
   "$FW" launch testbox c2 --target-repo example/project --kind codex --brief "$brief" --cwd "$proj" --no-cross -- -m gpt-6.1-sol -c model_reasoning_effort=medium
 c2=$ISSUE_WAVE_STATE/workers/c2
 grep -qx 'box=testbox' "$c2/meta" && grep -q '^host=' "$c2/meta" && grep -qx 'model_from=args' "$c2/meta" && ok "meta records the fleet name, the host and where the model came from" || ko "c2 meta: $(cat "$c2/meta")"
-"$FW" attach testbox c2 --interval 1 >/dev/null
+within c2 "$FW" attach testbox c2 --interval 1 >/dev/null
 expect "a resume without args reuses the launch's" 0 "RESUMED testbox/c2 kind=codex .* model=gpt-6.1-sol args=recorded " -- "$FW" unstick testbox c2 --message "$TMP/msg.md"
 grep -qF -- "--yolo --json -o $(printf '%q' "$c2/last-message.md") -m gpt-6.1-sol -c model_reasoning_effort=medium - < " "$c2/run.sh" && ok "the resume's command carries -o and the recorded args" || ko "c2 resume: $(cat "$c2/run.sh")"
-"$FW" attach testbox c2 --interval 1 >/dev/null
+within c2 "$FW" attach testbox c2 --interval 1 >/dev/null
 grep -q "codex did: Stop and answer now" "$c2/last-message.md" && ok "last-message.md is the resumed turn's" || ko "last-message.md after a resume: $(cat "$c2/last-message.md")"
 expect "a resume's own args replace the recorded ones" 0 "RESUMED testbox/c2 kind=codex .* model=gpt-6-astra args=given " -- "$FW" unstick testbox c2 --message "$TMP/msg.md" -- -m gpt-6-astra
-"$FW" attach testbox c2 --interval 1 >/dev/null
+within c2 "$FW" attach testbox c2 --interval 1 >/dev/null
 expect "...for later resumes too" 0 "RESUMED testbox/c2 kind=codex .* model=gpt-6-astra args=recorded " -- "$FW" unstick testbox c2 --message "$TMP/msg.md"
 grep -qF -- " -m gpt-6-astra - < " "$c2/run.sh" && ! grep -q 'gpt-6.1-sol' "$c2/run.sh" && ok "...with the replacement args alone" || ko "c2 run.sh: $(cat "$c2/run.sh")"
-"$FW" attach testbox c2 --interval 1 >/dev/null
+within c2 "$FW" attach testbox c2 --interval 1 >/dev/null
 expect "a launch whose model this box's codex cannot serve is refused at the preflight" 1 "LAUNCH REFUSED testbox/c3: .*codex cannot run headless in a tmux session with -m gpt-unservable" -- \
   "$FW" launch testbox c3 --target-repo example/project --kind codex --brief "$brief" --cwd "$proj" --no-cross -- -m gpt-unservable
 [ ! -e "$ISSUE_WAVE_STATE/workers/c3" ] && ok "...leaving no record" || ko "a refused launch left $ISSUE_WAVE_STATE/workers/c3"
@@ -3317,7 +3321,7 @@ expect "with no model flag, meta takes the config's top-level model and effort" 
   "$FW" launch testbox c4 --target-repo example/project --kind codex --brief "$brief" --cwd "$proj" --no-cross
 grep -qx 'model_from=config' "$ISSUE_WAVE_STATE/workers/c4/meta" && ok "...and says so (model_from=config)" || ko "c4 meta: $(cat "$ISSUE_WAVE_STATE/workers/c4/meta")"
 rm -f "$HOME/.codex/config.toml"
-"$FW" attach testbox c4 --interval 1 >/dev/null
+within c4 "$FW" attach testbox c4 --interval 1 >/dev/null
 }
 
 section "gemini workers" && {
@@ -3329,7 +3333,7 @@ grep -qF -- "agy --input-format stream-json --output-format stream-json --danger
   ok "gemini command shape (the brief as one stream-json line on stdin, the state dir on the command line)" || ko "gemini command: $(cat "$g1/run.sh")"
 [ "$(jq -r '.message.content' "$g1/brief.jsonl")" = "$(cat "$brief")" ] && [ "$(grep -c '' "$g1/brief.jsonl")" = 1 ] &&
   ok "...and brief.jsonl is the brief whole, one line, no shell word of it in run.sh" || ko "brief.jsonl: $(cat "$g1/brief.jsonl")"
-expect "gemini attach reads the result's SUCCESS and its response" 0 "DONE testbox/g1 exit=0 result status=SUCCESS turns=1 gemini did: Fix issue" -- "$FW" attach testbox g1 --interval 1
+expect "gemini attach reads the result's SUCCESS and its response" 0 "DONE testbox/g1 exit=0 result status=SUCCESS turns=1 gemini did: Fix issue" -- within g1 "$FW" attach testbox g1 --interval 1
 expect "gemini log prints each turn's response" 0 "gemini did: Fix issue" -- "$FW" log testbox g1
 expect "gemini status names the last event" 0 "kind=gemini session=agy-shim-.* last=result:SUCCESS" -- "$FW" status testbox g1
 sed -i.bak '/^session=/d' "$g1/meta" && rm -f "$g1/meta.bak"
@@ -3338,16 +3342,18 @@ expect "gemini unstick resumes the conversation in a new process" 0 "RESUMED tes
 cid=$(sed -n '/^session=/ { s/^session=//; p; q; }' "$g1/meta")
 grep -qF -- "--log-file $(printf '%q' "$g1/agy.log") --conversation $cid < $(printf '%q' "$g1/messages")/" "$g1/run.sh" &&
   ok "gemini resume command shape" || ko "gemini resume: $(cat "$g1/run.sh")"
-expect "the resumed gemini turn's verdict carries the NEW message" 0 "DONE testbox/g1 exit=0 result status=SUCCESS .*gemini did: Stop and answer now" -- "$FW" attach testbox g1 --interval 1
-expect "a resumed turn that emits nothing is FAILED" 1 "FAILED testbox/g1 exit=0 no terminal event" -- \
-  env SHIM_AGY_SILENT_RESUME=1 bash -c '"$0" unstick testbox g1 --message "$1" && "$0" attach testbox g1 --interval 1' "$FW" "$TMP/msg.md"
+expect "the resumed gemini turn's verdict carries the NEW message" 0 "DONE testbox/g1 exit=0 result status=SUCCESS .*gemini did: Stop and answer now" -- within g1 "$FW" attach testbox g1 --interval 1
+if out=$(SHIM_AGY_SILENT_RESUME=1 "$FW" unstick testbox g1 --message "$TMP/msg.md" 2>&1); then
+  expect "a resumed turn that emits nothing is FAILED" 1 "FAILED testbox/g1 exit=0 no terminal event" -- \
+    within g1 "$FW" attach testbox g1 --interval 1
+else ko "could not resume g1 silently (setup): $out"; fi
 expect "a gemini launch names the model its args resolve to" 0 "LAUNCHED testbox/g2 kind=gemini session=agy-shim-[^ ]* model=gemini-4-neon-high effort=default " -- \
   "$FW" launch testbox g2 --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross -- --model gemini-4-neon-high
-"$FW" attach testbox g2 --interval 1 >/dev/null
+within g2 "$FW" attach testbox g2 --interval 1 >/dev/null
 expect "a resume without args reuses the launch's" 0 "RESUMED testbox/g2 kind=gemini .* model=gemini-4-neon-high args=recorded " -- "$FW" unstick testbox g2 --message "$TMP/msg.md"
 grep -qF -- " --model gemini-4-neon-high --conversation " "$ISSUE_WAVE_STATE/workers/g2/run.sh" || grep -qF -- " --conversation " "$ISSUE_WAVE_STATE/workers/g2/run.sh" && grep -qF -- "gemini-4-neon-high" "$ISSUE_WAVE_STATE/workers/g2/run.sh" &&
   ok "...the resume's command carries the recorded args" || ko "g2 resume: $(cat "$ISSUE_WAVE_STATE/workers/g2/run.sh")"
-"$FW" attach testbox g2 --interval 1 >/dev/null
+within g2 "$FW" attach testbox g2 --interval 1 >/dev/null
 expect "a launch whose model this box's agy cannot serve is refused at the preflight" 1 "LAUNCH REFUSED testbox/g3: .*agy cannot run headless in a tmux session with --model gemini-unservable" -- \
   "$FW" launch testbox g3 --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross -- --model gemini-unservable
 [ ! -e "$ISSUE_WAVE_STATE/workers/g3" ] && ok "...leaving no record" || ko "a refused launch left $ISSUE_WAVE_STATE/workers/g3"
@@ -3358,7 +3364,7 @@ expect "a brief past agy's one-message bound is refused, not sent cut" 1 "LAUNCH
 head -c 100000 /dev/zero | tr '\0' '"' > "$TMP/quoted-brief.md"
 expect "a brief under the bound whose JSON encoding is past it still launches" 0 "LAUNCHED testbox/g5 kind=gemini" -- \
   "$FW" launch testbox g5 --target-repo example/project --kind gemini --brief "$TMP/quoted-brief.md" --cwd "$proj" --no-cross
-"$FW" attach testbox g5 --interval 1 >/dev/null
+within g5 "$FW" attach testbox g5 --interval 1 >/dev/null
 n5=$(sed -n 's/^resumes=//p' "$ISSUE_WAVE_STATE/workers/g5/meta")
 expect "a resume message past the bound is refused before anything is stopped" 1 "UNSTICK REFUSED testbox/g5: the message is 200000 bytes, past agy's one-message bound (180000): agy would cut its end; nothing was changed" -- \
   "$FW" unstick testbox g5 --kill --message "$TMP/huge-brief.md"
@@ -3415,7 +3421,7 @@ ggot=$(jq -r '.message.content' "$gjsonl" 2>/dev/null)
   ok "...resuming its own conversation on the whole message, prefixed by one line saying the turn was interrupted" ||
   ko "the resumed input: run.sh $(cat "$gi/run.sh") -- message $(cat "$gjsonl" 2>/dev/null)"
 goff=$(sed -n 's/^turn_offset=//p' "$gi/meta" | head -n 1)
-expect "...and the resumed turn reads it" 0 "DONE testbox/gi exit=0 result status=SUCCESS .*gemini did: (fleet-worker: your previous turn" -- "$FW" attach testbox gi --interval 1
+expect "...and the resumed turn reads it" 0 "DONE testbox/gi exit=0 result status=SUCCESS .*gemini did: (fleet-worker: your previous turn" -- within gi "$FW" attach testbox gi --interval 1
 [ "$(tail -n +"$((goff + 1))" "$gi/stream.jsonl" | jq -r 'select(.event == "init") | .conversation_id')" = "$gcid" ] &&
   ok "...in the conversation the stopped turn had (the resumed agy's own init)" || ko "the resumed turn's init: $(tail -n +"$((goff + 1))" "$gi/stream.jsonl")"
 [ -n "$ghold" ] && ! proc_alive "$ghold" &&
@@ -3448,7 +3454,7 @@ gt_batch() { # what the RESUMED turn runs: a batch in the box's one slot, which 
 TOOL
 }
 gt_resumed() { # the resumed turn ends, its batch having had the slot and no interrupted one
-  expect "...and the resumed turn ends" 0 "DONE testbox/gi exit=0 " -- "$FW" attach testbox gi --interval 1
+  expect "...and the resumed turn ends" 0 "DONE testbox/gi exit=0 " -- within gi "$FW" attach testbox gi --interval 1
   [ "$(cat "$TMP/gt-resumed-ran" 2>/dev/null)" = "resumed turn in a slot: held" ] && ok "...having taken the slot and run its batch" ||
     ko "the resumed turn ran no batch in the slot: $(cat "$TMP/gt-resumed-ran" 2>&1)"
   [ -z "$(ls "$TMP" | grep '^gt-ran-')" ] && ok "...no interrupted batch having run, nor the tool command's next step" || ko "an interrupted batch ran: $(ls "$TMP"/gt-ran-*)"
@@ -3509,7 +3515,7 @@ expect "an interrupt whose turn has no lock file refuses the resume, saying so" 
   "${FWG[@]}" unstick testbox gi --interrupt --message "$TMP/msg.md"
 eval "$(sed -n 's/^UNSTICK REFUSED .* first run on testbox: \(rm .*\)$/\1/p' <<<"$out")"
 expect "...until the command it prints is run" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=7 " -- "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
-"$FW" attach testbox gi --interval 1 >/dev/null
+within gi "$FW" attach testbox gi --interval 1 >/dev/null
 # --kill stops just the CLI. Its tool in another session must still bar a resume (ludics#1844).
 gt_tool <<'TOOL'
 echo "$$" > "$T/gt-kill.new" && mv "$T/gt-kill.new" "$T/gt-kill.pid"
@@ -3526,7 +3532,7 @@ expect "--kill refuses the resume beside the turn's tool command and prints the 
 kill "$gt_child" 2>/dev/null
 expect "...a plain retry resumes once the child stops" 0 "^RESUMED testbox/gi kind=gemini session=$gcid resume=9 " -- \
   "${FWG[@]}" unstick testbox gi --message "$TMP/msg.md"
-"$FW" attach testbox gi --interval 1 >/dev/null
+within gi "$FW" attach testbox gi --interval 1 >/dev/null
 # The peer shares the socket and name, but holds its own record's turn lock and owns its session.
 FWP=(env ISSUE_WAVE_STATE="$TMP/peer st" "$FW"); git init -q -b master "$TMP/peer-proj"
 gt_tool <<'TOOL'
@@ -3556,7 +3562,7 @@ expect "a legacy kill refuses with the socket and recovery command" 1 \
 proc_alive "$gt_peer_cli" && [ ! -e "$TMP/peer st/workers/gi/interrupted" ] && ok "...before stopping or marking the turn" || ko "legacy CLI $gt_peer_cli: $out"
 setup_step "could not restore the owner (setup)" "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" set-option -o -t =iw-gi: @iw-owner "${out##* }"
 expect "the printed owner admits a retry" 0 "^RESUMED testbox/gi " -- "${FWP[@]}" unstick testbox gi --kill --message "$TMP/msg.md"
-"${FWP[@]}" attach testbox gi --interval 1 >/dev/null
+ISSUE_WAVE_STATE="$TMP/peer st" within gi "${FWP[@]}" attach testbox gi --interval 1 >/dev/null
 }
 
 section "log --last-result (fixture streams)" && {
@@ -3817,7 +3823,7 @@ expect "......the lease standing: a refused target is no lost lease" 1 "example/
 expect "the other wave's gate passes on its own repository" 0 "" -- "${B[@]}" gate --target-repo example/project
 expect "...and it launches onto the box the two waves share" 0 "LAUNCHED testbox/h5" -- \
   "${B[@]}" launch testbox h5 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
-"${B[@]}" attach testbox h5 --interval 1 >/dev/null 2>&1; "${B[@]}" close testbox h5 >/dev/null 2>&1
+ISSUE_WAVE_STATE="$TMP/state-b" within h5 "${B[@]}" attach testbox h5 --interval 1 >/dev/null 2>&1; "${B[@]}" close testbox h5 >/dev/null 2>&1
 "$FW" halt "other red at abc1234" >/dev/null
 expect "a wave's halt refuses its own gate" 1 "GATE REFUSED native-worker: launches halted -- .*other red" -- "$FW" gate --target-repo example/other
 expect "...and leaves the other wave launching" 0 "" -- "${B[@]}" gate --target-repo example/project
@@ -5350,8 +5356,9 @@ grep -qx "ASSIGN ASSIGNED as-1 correctness testbox $asha" <<<"$said" && grep -qx
   ko "states: $(state_as as-1),$(state_as as-2)"
 grep -Fqx "command: tools/test-run.sh run a" <<<"$msg" && grep -Fqx "checkout: /w/as-1" <<<"$msg" && grep -Fqx "revision: $asha" <<<"$msg" &&
   ok "...a command sent as written, with its revision and checkout" || ko "as-1's assignment: $msg"
-grep -Fqx "run it as: an execution leg command runs as written; for a bare batch on testbox, execution slot --cpu --wait 1800 --wait-window -- <command> (use --gpu instead of --cpu for a GPU batch), a plain harness or benchmark as <command> = fleet-worker.sh execution hold --record <a new run directory, EXECUTION_RESULT's run> -- <it>; when <command> is the project's test runner, its own record is the run" <<<"$msg" &&
-  ok "...a direct correctness command names its slot wrapper" || ko "correctness form missing: $msg"
+# Composition pins the wording. The generated leg has its own line, so check as-1 alone.
+awk '/^EXECUTION_ASSIGNED / {direct = ($2 == "as-1")} direct && /^run it as: [^[:space:]]/ {found = 1} END {exit !found}' <<<"$msg" &&
+  ok "...a direct correctness command has run instructions" || ko "correctness form missing: $msg"
 grep -Fq 'run it as: the command above already uses execution leg' <<<"$msg" &&
   ok "...a generated leg runs as written" || ko "leg form missing: $msg"
 grep -Fq "execution leg --request as-2 --rev $asha --checkout /srv/proj --worktree '/srv/wt b' --wait-window -- tools/test-run.sh run --suite b" <<<"$msg" &&
@@ -5570,7 +5577,7 @@ as_run "$TMP/as-base-cli.json" "$cli_req" --wake --message "$TMP/as-cli-note.md"
   [ -z "$(state_as as-cli)" ] && [ "$(cat "$TMP/as-cli-note.md")" = "Coordinator note" ] &&
   ok "a CLI worker's assignment without --unstick asks nothing, its --message file untouched" || ko "a CLI base without --unstick (rc=$rc): $msg -- $said"
 setup_step "could not launch the gemini worker (setup)" "$FW" launch testbox w1696 --target-repo example/project --kind gemini --brief "$brief" --cwd "$proj" --no-cross
-"$FW" attach testbox w1696 --interval 1 >/dev/null 2>&1
+within w1696 "$FW" attach testbox w1696 --interval 1 >/dev/null 2>&1
 cp -R "$TMP/dispatcher" "$TMP/as-wake"
 cat > "$TMP/as-wake/scripts/wake-lab.sh" <<'WAKEEOF'
 #!/usr/bin/env bash
@@ -5597,7 +5604,7 @@ heard=""; for f in "$ISSUE_WAVE_STATE/workers/w1696/messages/"*.jsonl; do heard=
   [ -n "$heard" ] && jq -se --rawfile expected "$TMP/as-cli.md" '. == [{event: "user", message: {content: $expected}}]' "$heard" >/dev/null &&
   ok "...its next turn the EXECUTION_ASSIGNED text and nothing else" || ko "the gemini worker heard: $(cat "$heard" 2>&1)"
 expect "...which the worker's turn answers" 0 "DONE testbox/w1696 exit=0 result status=SUCCESS .*gemini did: EXECUTION_ASSIGNED as-cli" -- \
-  "$FW" attach testbox w1696 --interval 1
+  within w1696 "$FW" attach testbox w1696 --interval 1
 "$FW" close testbox w1696 >/dev/null 2>&1
 fixture_done as-cli
 }
@@ -6017,7 +6024,7 @@ expect "row with absent transport applies the CLI exit gate" 0 '; row set; NOTE 
 [ -d "$cw_wt_open/_build" ] && ok "...absent-transport row kept its worktree" || ko "absent-transport row lost worktree"
 # 6) Positive CLI path: a real IDLE Claude worker is closed, confirmed EXITED via real status, and loses its worktree.
 setup_step "could not launch w-idle-close (setup)" env SHIM_BASE_TIP="$cw_base" "$FW" launch testbox w-idle-close --target-repo example/project --kind claude --brief "$brief" --repo "$TMP/cw-fc/co" --branch claude/idle-close
-setup_step "w-idle-close never became IDLE (setup)" "$FW" attach testbox w-idle-close --interval 1
+setup_step "w-idle-close never became IDLE (setup)" within w-idle-close "$FW" attach testbox w-idle-close --interval 1
 cw_wt_idle="$TMP/cw-fc/co-worktrees/w-idle-close"
 mkdir -p "$cw_wt_idle/_build" && printf 'built\n' > "$cw_wt_idle/_build/o"
 cw_idle_st=$("$FW" status testbox w-idle-close)
@@ -6265,6 +6272,42 @@ expect "a slot refusal inside a started control is no control" 1 "NO CONTROL: th
   sh -c 'if [ -e broken ]; then exit 75; fi'
 [ "$(last_line)" = "execution-leg: exit: 1" ] && ! grep -q "control failed as required" <<<"$out" &&
   [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted without a passing verdict" || ko "the refused control left a patch or a verdict: $out"
+# The runner can hang or return before the first sample. Make its results file unwritable
+# at the full sample, so the verdict must travel independently of the normal status append.
+mv "$TMP/dispatcher/scripts/py" "$TMP/dispatcher/scripts/py.real"
+cat > "$TMP/dispatcher/scripts/py" <<'PYWRAP'
+#!/bin/sh
+case "$2" in
+  *os.statvfs*)
+    if [ "$4" = "$LEG_FULL_RUN" ]; then
+      shift
+      exec "$(dirname "$0")/py.real" -c 'import os, sys, types
+def full(path):
+    os.chmod(sys.argv[5], 0o400)
+    return types.SimpleNamespace(f_bavail=0)
+os.statvfs = full
+sys.argv.pop(0)
+exec(sys.argv[0])' "$@"
+    fi ;;
+esac
+exec "$(dirname "$0")/py.real" "$@"
+PYWRAP
+chmod +x "$TMP/dispatcher/scripts/py"
+expect "a hung main run loses the disk before its deadline" 1 "DISK FULL during main run: .* (ending runner)" -- \
+  env LEG_FULL_RUN=main "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu \
+  --deadline 30 -- sh -c 'trap "printf terminated; exit 1" TERM; sleep 60 & wait'
+[ "$(last_line)" = "execution-leg: exit: 1" ] && grep -q "terminated" <<<"$out" && ! grep -q "Permission denied" <<<"$out" &&
+  ok "...the sentinel survived the lost results file" || ko "missing runner, status or failed append: $out"
+expect "a disk-full sample cannot turn a missing executable into a completed run" 1 "EXECUTION LEG REFUSED testbox: the runner is not an executable command" -- \
+  env LEG_FULL_RUN=main "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- tools/no-such-runner.sh
+grep -q "DISK FULL" <<<"$out" && ! grep -q "execution-leg: exit" <<<"$out" &&
+  ok "...no sentinel without a runner" || ko "missing disk diagnosis or false completion: $out"
+expect "a disk-full control failure gives no credit" 1 "DISK FULL during control run: .* (runner exit 4)" -- \
+  env LEG_FULL_RUN=control "${FWL[@]}" execution leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu \
+  --control "$TMP/break.patch" -- tools/check.sh
+[ "$(last_line)" = "execution-leg: exit: 1" ] && ! grep -q "control failed as required" <<<"$out" &&
+  [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted without credit" || ko "patch or passing verdict after disk loss: $out"
+mv "$TMP/dispatcher/scripts/py.real" "$TMP/dispatcher/scripts/py"
 expect "a control the runner does not catch fails the leg" 1 "CONTROL PASSED: the runner passed with" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/harmless.patch" -- tools/check.sh
 [ "$(last_line)" = "execution-leg: exit: 1" ] && [ -z "$(git -C "$lwt" status --porcelain)" ] && ok "...reverted, its sentinel 1" || ko "last line $(last_line)"
@@ -7713,6 +7756,27 @@ grep -q CROSS_REFERENCED_EVENT "$P/calls" && ko "a cross-reference read for a wa
 expect "...and only in the repository the worker's records name" 0 "^PRS o/other: no open PRs closing or referencing an issue of wave wvp, or on a branch of its workers$" -- "$FW" prs o/other --wave wvp
 fixture_done prs-p
 unset SHIM_PRS
+}
+
+section "last-pushed" && {
+# A different clone advances the remote alone. A sibling worktree's fetch then advances the
+# tracking ref shared with the worker, past both of its recorded pushes (ludics#1642).
+lp="$TMP/last-pushed"
+git init -q --bare "$lp.git" && git init -q -b wave/topic "$lp" &&
+  git -C "$lp" remote add origin "$lp.git" &&
+  git -C "$lp" commit -q --allow-empty -m first && git -C "$lp" push -q origin wave/topic &&
+  git -C "$lp" commit -q --allow-empty -m second && git -C "$lp" push -q origin wave/topic &&
+  pushed=$(git -C "$lp" rev-parse HEAD) &&
+  git -C "$lp" commit -q --allow-empty -m local &&
+  git clone -q -b wave/topic "$lp.git" "$lp-other" &&
+  git -C "$lp-other" commit -q --allow-empty -m other && git -C "$lp-other" push -q origin wave/topic &&
+  [ "$(git -C "$lp" rev-parse origin/wave/topic)" = "$pushed" ] &&
+  git -C "$lp" worktree add -q --detach "$lp-sibling" && git -C "$lp-sibling" fetch -q origin &&
+  [ "$(git -C "$lp" rev-parse origin/wave/topic)" = "$(git -C "$lp-other" rev-parse HEAD)" ] ||
+  ko "last-pushed: move the shared tip (setup)"
+out=$(cd "$lp" && "$FW" last-pushed wave/topic) && [ "$out" = "$pushed" ] &&
+  ok "last-pushed prints only the second push after a sibling fetch" ||
+  ko "last-pushed: wanted $pushed, got $out; log: $(git -C "$lp" reflog show --format='%H %gs' origin/wave/topic)"
 }
 
 section "sibling-scan (a new scan on the open sibling heads)" && {
@@ -9179,6 +9243,9 @@ expect "render substitutes literally" 0 "^WAVE RENDER $K/out.md: 1 part(s), 5 va
 [ "$(cat "$K/out.md")" = 'Worker w: /a|b on b at x (`$(touch "$TMP/pwned")` | & \1)' ] && [ ! -e "$TMP/pwned" ] &&
   ok "...every byte of the prose and the values as given" || ko "rendered: $(cat "$K/out.md")"
 printf '# Task @@T@@: @@ISSUE@@\n\nVerification is cc only. Live GPU evidence is out of scope.\n' > "$K/tasks/t77.md"
+expect "coordinator preflight refuses a missing planner before probing" 2 "missing planner model" -- \
+  "${FWK[@]}" preflight testbox --planner "$K/wave.json" --mode paired
+kit_wave '.planning = {planner:{model:"fable"}}'
 expect "coordinator preflight runs the paired planner through the JSON CLI" 0 "^PREFLIGHT OK testbox planner (claude fable)$" -- \
   "${FWK[@]}" preflight testbox --planner "$K/wave.json" --mode paired
 export SHIM_GH_PR_LIST="$K/prs.json"; echo '[]' > "$SHIM_GH_PR_LIST"
@@ -9385,7 +9452,7 @@ got=$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t61
 expect "wave launch starts the triage owner under the halt" 0 "^WAVE LAUNCH t61: launched testbox/wk-61 " -- "${FWK[@]}" wave launch "$K/wave.json" t61
 got=$("${FWK[@]}" execution list | jq -r '.[] | select(.request_id == "wkv-t61-testbox-iterate") | "\(.halt_identity) \(.triage_boxes | join(","))"')
 [ "$got" = "$thid other,testbox" ] && ok "...its standing record the halt's triage" || ko "record: $got"
-"${FWK[@]}" attach testbox wk-61 --interval 1 >/dev/null 2>&1
+within wk-61 "${FWK[@]}" attach testbox wk-61 --interval 1 >/dev/null 2>&1
 treq=$(jq -c -n --arg rev "$pbase" '{request_id:"t61-other-1", execution_host:"other", kind:"correctness", requested_revision:$rev,
   purpose:"the owner leg", command:"true"}')
 printf '    EXECUTION_REQUEST\n%s\n    END_EXECUTION_REQUEST\n' "$treq" > "$K/t61-request.md"
@@ -9441,7 +9508,7 @@ awk '/^BOARD SET wkv: "t81" worktree state /{b=NR} /^DRIVE t81 launch: launch an
   ok "...its line about the launch after the launch's own lines" || ko "the driver's line is out of order: $out"
 [ "$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t81") | .fields | "\(.state) \(.base) \(.transport)"')" = "launched $pbase cli" ] &&
   ok "...its row launched, at the tip, a CLI worker's" || ko "t81's row: $("${FWK[@]}" board show wkv --json | jq -c '.tasks[] | select(.task == "t81") | .fields')"
-"$FW" attach testbox wk-81 --interval 1 >/dev/null 2>&1
+within wk-81 "$FW" attach testbox wk-81 --interval 1 >/dev/null 2>&1
 expect "the driver starts the review a worker's turn asked for" 0 "^DRIVE t81 turn 0: review reviewing: wave review at-open of #14 at ${pbase:0:8} started in $K/logs/drive-runs/" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'HANDBACK t81\nMerged https://github.com/example/project/pull/14. Nothing to propose.\n' > "$K/say"
@@ -9454,7 +9521,7 @@ done
 [ -n "$answered" ] && ok "...and resumes the worker with the review's message once it ends" || ko "the review turn was not answered: $out $(cat "$K"/logs/drive-runs/*/log 2>&1 | tail -n 5)"
 grep -q "^REVIEW_POSTED 14 $pbase$" "$ISSUE_WAVE_STATE/workers/wk-81/messages/"*.md && ok "...the message the worker got is the review's" || ko "the resume message: $(ls "$ISSUE_WAVE_STATE/workers/wk-81/messages" 2>&1)"
 [ "$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t81") | .fields.review')" = "clean@${pbase:0:8}" ] && ok "...and the row carries the verdict" || ko "row review: $("${FWK[@]}" board show wkv --json | jq -c '.tasks[] | select(.task == "t81") | .fields')"
-"$FW" attach testbox wk-81 --interval 1 >/dev/null 2>&1
+within wk-81 "$FW" attach testbox wk-81 --interval 1 >/dev/null 2>&1
 jq -n --arg m "$(printf 'a%.0s' $(seq 40))" '{number:14, state:"MERGED", headRefName:"codex/wk-81", mergeCommit:{oid:$m}}' > "$K/pr-view.json"
 expect "the hand-back turn closes the task: the merge read from GitHub, the standing record concluded, the row merged" 0 \
   '^DRIVE t81 turn 1: handback answered: BOARD CLOSE wkv: "t81" merged example/project#14 at aaaaaaaaaaaa; 1 standing concluded, 0 already; row set' -- \
@@ -9497,7 +9564,7 @@ export SHIM_AGY_PROGRESS="$K/agy-progress" SHIM_AGY_SAY="$K/agy-say"
 jq -n '{capacity:{testbox:1}, tasks:[{task:"t88", profile:"neon", host:"testbox"}]}' > "$K/queue.json"
 expect "wave drive launches a queued gemini task" 0 "^DRIVE t88 launch: launch answered: WAVE LAUNCH t88: launched testbox/wk-88 " -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
-"$FW" attach testbox wk-88 --interval 1 >/dev/null 2>&1
+within wk-88 "$FW" attach testbox wk-88 --interval 1 >/dev/null 2>&1
 jq -n --arg m "$(printf 'd%.0s' $(seq 40))" '{number:16, state:"MERGED", headRefName:"gemini/wk-88", mergeCommit:{oid:$m}}' > "$K/pr-view.json"
 expect "a gemini hand-back with quoted markers after reactive-wakeup progress steps closes" 0 \
   '^DRIVE t88 turn 0: handback answered: BOARD CLOSE wkv: "t88" merged example/project#16 at dddddddddddd; 1 standing concluded, 0 already; row set' -- \
@@ -9509,33 +9576,33 @@ printf 'Summary before marker.\nHANDBACK t89\nMerged https://github.com/example/
 jq -n '{capacity:{testbox:1}, tasks:[{task:"t89", profile:"neon", host:"testbox"}]}' > "$K/queue.json"
 expect "wave drive launches the negative-control gemini task" 0 "^DRIVE t89 launch: launch answered: WAVE LAUNCH t89: launched testbox/wk-89 " -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
-"$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
+within wk-89 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "an unlisted leading line inside the final gemini step stays attention" 0 \
   "^DRIVE ATTENTION t89 turn 0 session=[^ :][^ :]*: no marker this driver answers;" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'HANDBACK t89\nMerged https://github.com/example/project/pull/17.\nREVIEW_REQUEST 17 %s\n' "$pbase" > "$K/agy-say"
 printf 'try again\n' > "$K/retry-msg.md"
 setup_step "could not resume wk-89 (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
-"$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
+within wk-89 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "a second marker inside the final gemini step stays attention" 0 \
   "^DRIVE ATTENTION t89 turn 1 session=[^ :][^ :]*: a final message with more than one marker: review, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'REVIEW_REQUEST 17 %s\n' "$pbase" > "$K/agy-progress"
 printf 'HANDBACK t89\nMerged https://github.com/example/project/pull/17.\n' > "$K/agy-say"
 setup_step "could not resume wk-89 for earlier REVIEW_REQUEST (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
-"$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
+within wk-89 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "a REVIEW_REQUEST in an earlier gemini step before HANDBACK stays attention" 0 \
   "^DRIVE ATTENTION t89 turn 2 session=[^ :][^ :]*: a final message with more than one marker: review, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'EXECUTION_RESULT {"request_id":"req-1","run":"/tmp/run-1","exit":0,"observed_sha":"%s"}\n' "$pbase" > "$K/agy-progress"
 setup_step "could not resume wk-89 for earlier EXECUTION_RESULT (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
-"$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
+within wk-89 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "an EXECUTION_RESULT in an earlier gemini step before HANDBACK stays attention" 0 \
   "^DRIVE ATTENTION t89 turn 3 session=[^ :][^ :]*: a final message with more than one marker: result, handback" -- "${FWD[@]}" wave drive "$K/wave.json" --once
 printf 'Waiting for the assigned checks.\n' > "$K/agy-progress"
 printf 'Checks completed and the PR merged.\n' > "$K/agy-say"
 setup_step "could not resume wk-89 for the marker-less final (setup)" "$FW" unstick testbox wk-89 --message "$K/retry-msg.md"
-"$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
+within wk-89 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "a marker-less Gemini final is re-prompted once" 0 \
   '^DRIVE t89 turn 4: reprompt answered: asked for the same final message with a marker first' -- "${FWD[@]}" wave drive "$K/wave.json" --once
-"$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
+within wk-89 "$FW" attach testbox wk-89 --interval 1 >/dev/null 2>&1
 expect "a fresh driver leaves the second marker-less Gemini final to the coordinator" 0 \
   '^DRIVE ATTENTION t89 turn 5 session=[^ :][^ :]*: no marker this driver answers;' -- "${FWD[@]}" wave drive "$K/wave.json" --once
 expect "another fresh driver leaves the attended final alone" 0 '^$' -- "${FWD[@]}" wave drive "$K/wave.json" --once
@@ -9553,7 +9620,7 @@ printf 'HANDBACK t1354\nRUN %s  \n' "$run1354" > "$K/say"
 jq -n '{capacity:{testbox:1}, tasks:[{task:"t1354", profile:"sol", host:"testbox"}]}' > "$K/queue.json"
 expect "wave drive launches the trailing-space RUN hand-back task" 0 "^DRIVE t1354 launch: launch answered: WAVE LAUNCH t1354: launched testbox/wk-1354 " -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
-"$FW" attach testbox wk-1354 --interval 1 >/dev/null 2>&1
+within wk-1354 "$FW" attach testbox wk-1354 --interval 1 >/dev/null 2>&1
 expect "a hand-back with RUN /abs/path and trailing spaces closes against its real record" 0 \
   '^DRIVE t1354 turn 0: handback answered: BOARD CLOSE wkv: "t1354" done, no PR; 1 standing concluded, 0 already; row set' -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
@@ -9596,7 +9663,7 @@ grep -Fq "WAVE PREP NOTE t86: 'example/project#86' is even: the split assigns a 
   ok "...the driver shows the off-arm prep's NOTE" || ko "queued split note: $out"
 [ "$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t86") | .fields.base')" = "$moved" ] && ok "...its row at the moved tip" || ko "t86's base is not $moved"
 jq -n --arg m "$(printf 'b%.0s' $(seq 40))" '{number:15, state:"MERGED", headRefName:"codex/wk-86", mergeCommit:{oid:$m}}' > "$K/pr-view.json"
-"$FW" attach testbox wk-86 --interval 1 >/dev/null 2>&1
+within wk-86 "$FW" attach testbox wk-86 --interval 1 >/dev/null 2>&1
 # Each tick on its own: a tick reads the board once, before its turns, so the tick whose hand-back
 # frees the slot must not start t83 (its launch line would print after the close in that tick too).
 ticks="" closed="" started=""
@@ -9817,7 +9884,7 @@ printf 'NEEDS_DESIGN waiting on blocker\n' > "$K/say"
 jq -n '{capacity:{testbox:1}, tasks:[{task:"t96", profile:"sol", host:"testbox"}]}' > "$K/queue.json"
 expect "wave drive launches t96 for deferred delivery tests" 0 "^DRIVE t96 launch: launch answered: WAVE LAUNCH t96: launched testbox/wk-96 " -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
-"$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
+within wk-96 "$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
 expect "t96 turn 0 goes to attention so the coordinator owns its parked basis" 0 \
   "^DRIVE ATTENTION t96 turn 0 session=[^ :][^ :]*: no marker this driver answers; the last line starts 'NEEDS_DESIGN'" -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
@@ -9860,7 +9927,7 @@ expect "wave deliver --ready marks t96-2 ready" 0 "^WAVE DELIVER t96: marked rea
 expect "once ready, wave drive delivers t96-2 via guarded unstick" 0 \
   "^DRIVE t96 deliver: deliver answered: delivered t96-2 " -- \
   "${FWD[@]}" wave drive "$K/wave.json" --once
-"$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
+within wk-96 "$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
 # Turn 1 emitted EXECUTION_REBIND; let wave drive read it to attention, then queue t96-3, advance wk-96
 # to turn 2 with another EXECUTION_REBIND, and prove t96-3 is superseded on turn advancement!
 expect "wk-96 turn 1 EXECUTION_REBIND reaches attention" 0 \
@@ -9870,7 +9937,7 @@ expect "wave deliver queues t96-3 on turn 1" 0 "^WAVE DELIVER t96: queued t96-3 
   "${FWD[@]}" wave deliver "$K/wave.json" t96 --turn 1 --message "$K/deliver-msg-b.md" --when-ready
 printf 'continue\n' > "$K/manual-resume.md"
 setup_step "could not resume wk-96 for turn 2 (setup)" "$FW" unstick testbox wk-96 --message "$K/manual-resume.md"
-"$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
+within wk-96 "$FW" attach testbox wk-96 --interval 1 >/dev/null 2>&1
 setup_step "could not mark t96-3 ready (setup)" "${FWD[@]}" wave deliver "$K/wave.json" --ready t96-3
 msgs_before_t2=$(ls "$ISSUE_WAVE_STATE/workers/wk-96/messages" 2>/dev/null | wc -l | tr -d ' ')
 expect "a newer EXECUTION_REBIND turn supersedes queued delivery t96-3 before sending" 0 \
@@ -9915,8 +9982,8 @@ expect "...and a map that does not match leaves the host unnamed" 4 "UNREACHABLE
 mkdir "$TMP/glob-cwd"; touch "$TMP/glob-cwd/cache=testbox"
 expect "hostname-map tokens do not expand as filenames in the launcher's cwd" 0 "EXITED(0) testbox/w1" -- \
   bash -c 'cd "$1" && exec env -u FLEET_LOCAL_BOX FLEET_HOSTNAME_MAP="*=testbox" "$2" status testbox w1' _ "$TMP/glob-cwd" "$FW"
-expect "attach rejects a zero interval" 2 "positive number of seconds" -- "$FW" attach testbox w1 --interval 0
-expect "attach rejects a non-numeric interval" 2 "positive number of seconds" -- "$FW" attach testbox w1 --interval fast
+expect "attach rejects a zero interval" 2 "positive number of seconds" -- within w1 "$FW" attach testbox w1 --interval 0
+expect "attach rejects a non-numeric interval" 2 "positive number of seconds" -- within w1 "$FW" attach testbox w1 --interval fast
 expect "missing brief refuses" 2 "readable file" -- "$FW" launch testbox nb --target-repo example/project --kind claude --brief "$TMP/none.md" --cwd "$proj"
 ( cd "$TMP" && "$FW" launch testbox rel --target-repo example/project --kind claude --brief "$brief" --cwd "pro j" >/dev/null ) && settle rel
 grep -q "^cwd=$proj\$" "$ISSUE_WAVE_STATE/workers/rel/meta" && ok "a relative --cwd is recorded as its absolute path" || ko "relative cwd recorded: $(grep '^cwd=' "$ISSUE_WAVE_STATE/workers/rel/meta")"

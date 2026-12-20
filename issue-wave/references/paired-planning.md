@@ -1,9 +1,9 @@
 # Paired planning
 
 A D3 issue, or one on the D2/D3 border, gets two plans written independently before any code: the
-worker's own, and one from Fable, run read-only through `claude -p`. The worker
+worker's own and a read-only peer plan. The worker
 reconciles them, so one implementer, one PR and one review stay as before. A D3's reconciled plan
-is then critiqued by a third model, Astra, before the worker codes. What it buys is a
+then gets a fresh critique before the worker codes. What it buys is a
 second model's reading of the design while changing it is still cheap. The first review of a D3
 otherwise does that reading, one round at a time (ludics-lite#547).
 
@@ -16,18 +16,17 @@ passing:
   change couples semantics, interacting states or verification logic (the signals of SKILL.md's
   *Codex model choice*). Two plans, then one reconciliation.
 - **`paired+critique`** for every D3: the same, and the worker hands its reconciled plan back before
-  it codes. Astra critiques that plan against the code in a fresh read-only session, with the
+  it codes. The critic checks that plan against the code in a fresh read-only session, with the
   second plan beside it, and the worker answers the critique before it posts the plan and codes.
 - No pairing for D1 and plain D2 issues.
 
-The planner and critic are the wave file's `planning`, else `peer-plan.sh`'s built-in Fable and
-Astra: the same beside every worker, whatever its model, so both arms of an A/B plan against the
-same peer. The retro of 2026-11-27
+Copy `planning` from `fleet-worker.sh wave defaults <kind> --project <core>` into the wave file.
+If the fragment omits it, name the models yourself. Both modes require a planner and
+`paired+critique` also requires a critic. The retro of 2026-11-27
 (`retro-20261127-3way` in the issue-wave state directory) found a fresh Astra critique worth about
 two design catches per D3 that review would not have made cheaply. It also found that a critic
 resuming its own planning session blamed the worker for proposals from its own plan. So the critic
-reads the reconciled plan cold, with the second plan labelled as the second planner's. A Sol
-worker's critic is of its own family: the close-out checks whether that costs anything. Under a Claude
+reads the reconciled plan cold, with the second plan labelled as the second planner's. Under a Claude
 coordinator, a Codex worker's issue is paired like any other. Under any other coordinator,
 pairing a Codex worker is the user's call: put it in the decision gate's batched question, and
 the issue plans alone unless the user confirms. Any transport works, because the plans travel
@@ -59,17 +58,17 @@ PLANNING). It hands you, the worker waiting: step 5, an unpairable `PLAN_READY`,
      --checkout <the project's main checkout> --base <that sha> --wave-file <wave.json> --task <task>
    ```
 
-   Passing `--wave-file <wave.json>` reads the wave name and, when `wave.json` defines a `planning`
-   section (including cross-family `by_kind` entries), picks the configured planner and records the
-   configured critic in `meta.json` automatically with no `--model` overrides (or omit `--wave-file`
-   and pass `--wave <wave>` to use the defaults, Fable + Astra).
-   Then it reads the issue with `gh` (the planner's sandbox has no network) and adds a detached
-   worktree of the base under `<plan-dir>`. Then it starts the configured planner (Fable at high by
-   default through `claude -p` with only read and search tools; `--model`/`--effort` or `wave.json`'s
-   `planning` to change them: a GPT model runs through `codex exec`, and a `gemini-...` model such
-   as `gemini-4-neon-high` through `agy` in a clone of the base with no remote, in place of the
-   worktree, since agy has no read-only mode: what it writes stays in the clone) there in the
-   background, read-only, and prints a `bg-run.sh` run directory. A native Codex coordinator, whose
+   `--wave-file` reads the wave name, selects the planner and records the critic in `meta.json`.
+   `planning.by_kind` overrides `planning.planner` and `planning.critic` for a worker kind.
+   A profile's critic takes precedence. A missing required model stops the start before allocation.
+   As in preflight, `start` accepts `--model` for the planner and `--critic-model` and
+   `--critic-effort` for the recorded critic. Without a wave file, name each model explicitly
+   and pass `--wave <wave>` with `--task` to start.
+   The script fetches the issue with `gh` and starts the planner in a detached worktree of the
+   base under `<plan-dir>`. Claude uses `claude -p` with read and search tools and GPT uses
+   `codex exec`. A `gemini-...` model runs through `agy` in a clone with no remote in place of the
+   worktree, since agy has no read-only mode. The script prints the background run's
+   `bg-run.sh` directory. A native Codex coordinator, whose
    local `spawn` runs die ([native-codex.md](native-codex.md#local-managed-command-sessions)),
    passes `--managed` to `start` and `critique` instead. That only allocates and records the run
    directory, and the coordinator runs `bg-run.sh start <run> -- peer-plan.sh _run plan <plan-dir>`
@@ -118,10 +117,10 @@ PLANNING). It hands you, the worker waiting: step 5, an unpairable `PLAN_READY`,
 
    Wait on the run directory it prints the same way. A coordinator that started the plan with
    `--managed` passes it here too, and runs `bg-run.sh start <run> -- peer-plan.sh _run critique
-   <plan-dir>` in a managed session, as for the plan. `--model` and `--effort` name another critic
-   (`plan.py`'s header, THE CRITIC); when `--wave-file` was passed to `start` (or to `critique`),
-   the wave file's configured critic is used automatically, otherwise the default is Astra at high
-   effort. A gemini critic reuses a gemini planner's clone (restored to the base) or makes its own
+   <plan-dir>` in a managed session, as for the plan. `critique` takes its critic from `--model`,
+   then a supplied `--wave-file`, otherwise the record from `start`. Both verbs accept `--effort`.
+   Replacing the model drops its configured effort. Omitted effort defaults to high except for
+   Gemini, whose slug carries it. A gemini critic reuses a gemini planner's clone (restored to the base) or makes its own
    disposable clone at `<plan-dir>/critic-worktree` after a non-gemini planner, and `clean` removes
    both. The critique waits for the planning run to end, not for its plan: after
    `PEER_PLAN_UNAVAILABLE` it runs on the reconciled plan alone, and it refuses while the planning

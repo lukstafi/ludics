@@ -812,13 +812,17 @@ a `gh run` loop of your own, which passes no polling budget:
 ```bash
 ~/.claude/skills/ship-pr/scripts/pr-review.sh rerun <owner>/<repo>#<pr>              # the head's runs
 ~/.claude/skills/ship-pr/scripts/pr-review.sh rerun <owner>/<repo>#<pr> <run-id>...  # re-run their failed jobs
-pr-review.sh rerun <pr> jobs <run-id>              # latest attempt's job status and conclusion
+pr-review.sh rerun <pr> jobs <run-id>              # latest ids, statuses and conclusions
+pr-review.sh rerun <pr> repeat <run-id> <job-id>   # successful job and dependents of a green run
 pr-review.sh rerun <pr> failed-jobs <run-id>       # red jobs only
 pr-review.sh rerun <pr> job-log <run-id> <job-id> [tail-lines]  # a completed red job's log tail
 pr-review.sh rerun <pr> wait <run-id> [seconds]    # until the run finishes, then rerun <pr> <run-id>
-pr-review.sh rerun <pr> <run-id>... --all          # re-run every job, not only the failed ones
-pr-review.sh rerun <pr> cancel <run-id>...         # cancel a run of the head still in flight
+pr-review.sh rerun <pr> <run-id>... --all          # every job of red or cancelled runs
+pr-review.sh rerun <pr> cancel <run-id>... [--force]  # cancel in-flight head runs (running jobs require --force)
 ```
+
+**A red repeat of a required job makes the head red.** Choose a leaf for isolation.
+Refresh ids with `jobs` after each success.
 
 `rerun <pr> wait` is a build observer: stop the PR's `checks --wait` or `merge --wait` before
 starting it. The log of any other job is `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs

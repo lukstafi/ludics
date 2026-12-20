@@ -366,8 +366,9 @@ class Composition(unittest.TestCase):
                            ("measurement", "execution hold --request a --record <a new run directory, EXECUTION_RESULT's run> -- <command>")):
             with self.subTest(kind=kind):
                 text = assign.assignment_text(block("a", kind=kind), "true", SHA)
-                self.assertIn(form, text)
-                self.assertIn("when <command> is the project's test runner, its own record is the run", text)
+                expected = ("run it as: an execution leg command runs as written; for a bare batch on rog, "
+                            f"{form}; when <command> is the project's test runner, its own record is the run")
+                self.assertEqual([line for line in text.splitlines() if line.startswith("run it as:")], [expected])
                 leg = block("a", kind=kind, runner="true", clone="/c", checkout="/w")
                 text = assign.assignment_text(leg, leg_command("fw", leg, SHA), SHA)
                 self.assertIn("run it as: the command above already uses execution leg", text)
@@ -2042,6 +2043,40 @@ class InputDrift(AssignHarness):
         self.held(self.ask(self.request("run")), "unique merge base")
         self.tip = SHA
         self.held(self.ask(self.request("run")), SHA, "unavailable")
+
+    def test_coordinator_inputs_protect_an_inputless_request(self) -> None:
+        self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic", "inputs": ["src/"]}))
+        self.main(**{"src/a": "changed"})
+        self.held(self.ask(block("c", host="tuf"), self.request()), "src/a", "--allow-drift m")
+        rc, out, err = self.ask(block("c", host="tuf"), self.request(), extra=["--allow-drift", "m"])
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("EXACT HEAD ONLY", out + err)
+        ordinary, window = self.payloads
+        self.assertFalse({"inputs", "branch", "owner_branch"} & set(ordinary))
+        self.assertEqual(self.calls[-1][1], "window")
+        self.assertEqual((window["inputs"], window["owner_branch"]), (["src/"], "topic"))
+
+    def test_coordinator_inputs_complete_drift_warning_payload_and_replay(self) -> None:
+        self.base = self.write("base.json", json.dumps({**BASE, "inputs": ["src/", "run", "missing"]}))
+        self.main(**{"src/a": "changed"})
+        self.held(self.ask(self.request("run")), "src/a")
+        rc, out, err = self.ask(self.request("run"), extra=["--allow-drift", "m"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("EXACT HEAD ONLY: missing matched no file", out)
+        self.assertEqual(self.payloads[0]["inputs"], ["run", "src/", "missing"])
+        record = {"request_id": "m", "state": "launching", "inputs": ["run"],
+                  "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        self.assertIn("ASSIGN INPUTS DIFFER", self.ask(self.request("run"), records=[record])[2])
+        self.assertNotIn("ASSIGN INPUTS DIFFER", self.ask(self.request("run"), records=[
+            {**record, "inputs": self.payloads[0]["inputs"]}])[2])
+
+    def test_coordinator_inputs_validate_each_list_and_the_union_before_dispatch(self) -> None:
+        for bad in ([], ["../src"], ["x", "x"]):
+            self.assertIsNotNone(base_problem({**BASE, "inputs": bad}))
+        self.base = self.write("base.json", json.dumps({**BASE, "inputs": [str(n) for n in range(64)]}))
+        with self.assertRaisesRegex(cli.Exit, "65 patterns"):
+            self.ask(block("c", host="tuf"), self.request("run"))
+        self.assertEqual(self.events, [])
 
     def test_no_inputs_warns_and_assigns_without_reading_git(self) -> None:
         rc, out, err = self.ask(self.request(), wave=False)

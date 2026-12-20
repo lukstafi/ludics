@@ -41,6 +41,7 @@ VERBS = (
     "ls",
     "load",
     "prs",
+    "last-pushed",
     "sibling-scan",
     "board",
     "farside-close",
@@ -140,6 +141,10 @@ def run_verb(cfg: Config, verb: str, rest: list[str]) -> int:
             return supervision.cmd_load(cfg, rest)
         case "prs":
             return supervision.cmd_prs(cfg, rest)
+        case "last-pushed":
+            from ludics.fleetworker import lastpushed
+
+            return lastpushed.cmd_last_pushed(rest)
         case "sibling-scan":
             return siblingscan.cmd_sibling_scan(cfg, rest)
         case "board":

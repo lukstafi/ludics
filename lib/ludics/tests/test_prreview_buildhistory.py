@@ -70,6 +70,12 @@ class TheRecord(unittest.TestCase):
         record("o/r", "make", "passed", 7, 100)
         self.assertEqual(read("o/r", "make"), [])
 
+    def test_a_short_write_is_a_lost_receipt(self) -> None:
+        with mock.patch.object(os, "write", return_value=1) as write:
+            self.assertFalse(record("o/r", "make", "failed", 7, 100))
+        write.assert_called_once()
+        self.assertTrue(record("o/r", "make", "failed", 7, 100))
+
     def test_no_state_directory_and_no_repository_are_no_history(self) -> None:
         """Never a relative path: the suites' forward names no directory (budget.py), and a file
         would land in the clone the merge runs in."""

@@ -3,11 +3,16 @@
 ``wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]
 [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier <tier>]
 [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
-[--stage <s>]`` makes what a worker needs before it is spawned: its
+[--stage <s>] [--input <pattern>]...`` makes what a worker needs before it is spawned: its
 worktree and branch, its scratch directory, its standing reservations (the agent host's, and one per
 GPU home box ``--legs`` names), its rendered brief, its ``execution assign`` base, and its board row.
 Each wave's ``next.sh`` did this by hand, and each copy lost an exit status in a pipe, rendered the
 brief after the worktree existed, and printed rival PRs without refusing on one.
+
+ASSIGN BASE AND MANIFEST. In a trusted wave directory, prep requires both paths absent at
+preflight (lexists rejects regular files, symlinks, FIFOs, devices and every other existing entry).
+Only the manifest is replaced on later steps of this prep. No descriptor destinations or concurrent
+changes to the directory are supported.
 
 THE TASK. ``<task>`` is the board's task id. A ``t<N>`` task is issue N of the wave file's
 ``issue_repository`` unless ``--issue`` names another; any other id (a post-wave ``p8``) is no
@@ -123,7 +128,7 @@ there is a reassignment reason. Launch's ``-native`` alias counts for its profil
 subagent with the same kind, model and effort.
 
 THE CRITIC. Independently, successful ``paired+critique`` prep notes an exact match between the
-worker's named model and the critic resolved from this wave file or peer-plan's default. It
+worker's named model and a critic resolved from this wave file. It
 cannot predict a later override or infer an unnamed worker model. Both notes go to stderr only.
 
 THE ACCEPTANCE (ludics#1412). ``--acceptance measurement`` marks a measurement-accepted task, one
@@ -231,7 +236,8 @@ IN ORDER, every read before any write:
      ``<wave>-<task>-<box>-iterate`` on its far-side worktree, each with its own execution host),
      the brief (``briefs/brief-<task>.md``) and the assign base (``reserve/<task>-base.json``,
      ``execution assign``'s base: wave, worker, transport, agent_host, repository, the task's branch
-     (assign.py's THE MEASUREMENT'S OWNER), and issue for an issue task; a --source task's records and base name no issue), then the
+     and optional measurement inputs from --input (assign.py's THE MEASUREMENT'S OWNER),
+     and issue for an issue task; a --source task's records and base name no issue), then the
      board row with ``state=pending`` (``tier=`` with --tier; and, with a --mode, ``plan_dir=$ISSUE_WAVE_STATE/plans/<wave>-<N>``,
      ``<wave>-<task>`` for a --source task, so two tasks of one source never share one; ``<wave>-<N>-<stage>`` with --stage). Each step's exit is read, never piped away, and recorded in
      the manifest once it is confirmed.
@@ -296,11 +302,11 @@ from ludics.fleetworker.config import SHORT_BOUND, Config, in_roster
 from ludics.fleetworker.execution import BATCH_SLOT_WAIT, gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triage_gate
+from ludics.fleetworker.registry import inputs_problem
 from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import fleet_name, run
 from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, LEGACY_SPLIT_KINDS, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
-from ludics.peerplan import plan
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
 from ludics.prreview.core import shell_quote
@@ -363,6 +369,7 @@ class Prep:
     triage: str = ""  # --triage (THE TRIAGE OWNER); "" for every other task
     triage_extra: list[str] = field(default_factory=lambda: [])  # --triage-boxes, as named
     triage_halt: str = ""  # the halt's generation the triage gate read; "" until then
+    inputs: list[str] = field(default_factory=lambda: [])
     stage: str = ""  # --stage (THE STAGE); "" for an unstaged task
 
     def __post_init__(self) -> None:
@@ -503,7 +510,7 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
     opts: dict[str, Any] = {"base": "", "issue": "", "source": "", "mode": "none", "legs": "", "allow_rival": set(),
                             "profile": "", "host": "", "tier": None, "acceptance": None, "reassignment_reason": None,
                             "reassignment_approval": None, "driver_config": None, "triage": None, "triage_boxes": None,
-                            "stage": None}
+                            "stage": None, "inputs": []}
     rest = args[2:]
     i = 0
     while i < len(rest):
@@ -512,10 +519,12 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
                "--allow-rival": "allow_rival", "--profile": "profile", "--host": "host",
                "--tier": "tier", "--acceptance": "acceptance", "--reassignment-reason": "reassignment_reason",
                "--reassignment-approval": "reassignment_approval", "--driver-config": "driver_config",
-               "--triage": "triage", "--triage-boxes": "triage_boxes", "--stage": "stage"}.get(word)
+               "--triage": "triage", "--triage-boxes": "triage_boxes", "--stage": "stage", "--input": "inputs"}.get(word)
         if key is None or i + 1 >= len(rest):
             die(f"wave prep: {'unknown option ' + word if key is None else word + ' needs a value'}; usage: {USAGE}")
-        if key == "allow_rival":
+        if key == "inputs":
+            opts[key].append(rest[i + 1])
+        elif key == "allow_rival":
             opts[key].add(rest[i + 1].lstrip("#"))
         else:
             opts[key] = rest[i + 1]
@@ -658,6 +667,8 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
             die(f"wave prep: --triage-boxes names {box!r}, which is not a FLEET_BOXES entry")
     if len(set(extra)) != len(extra):
         die("wave prep: --triage-boxes names a box twice")
+    if opts["inputs"] and (problem := inputs_problem(opts["inputs"])):
+        die(f"wave prep: {problem}")
     if opts["stage"] is not None:
         problem = stage_problem(wave, opts["stage"], bool(opts["source"]))
         if problem:
@@ -683,7 +694,7 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
         legs.append(wave.legs[box])
     prep = Prep(wave, task, number, issue_ref, source_ref, opts["base"], opts["mode"], legs, opts["allow_rival"],
                 cfg.path(cfg.state), profile, host, opts["tier"] or "", opts["acceptance"] or "", reassignment_reason=reason or "",
-                triage=triage or "", triage_extra=extra, stage=opts["stage"] or "")
+                triage=triage or "", triage_extra=extra, stage=opts["stage"] or "", inputs=opts["inputs"])
     if prep.acceptance == "measurement" and prep.wave.review_for(prep.kind) is None:
         die(f"wave prep: --acceptance measurement needs a configured reviewer for worker kind {prep.kind!r} in {path}")
     if approval is not None and approval != prep.reassignment:
@@ -726,7 +737,7 @@ def note_worker_critic(prep: Prep) -> None:
     if prep.mode != "paired+critique" or not prep.model:
         return
     critic = prep.wave.critic_for(prep.kind, prep.profile)
-    if prep.model == (critic.model if critic else plan.CRITIC_MODEL):
+    if critic is not None and prep.model == critic.model:
         cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",
                  f"the worker and its paired+critique critic both use model {shlex.quote(prep.model)}.")
 
@@ -1217,7 +1228,7 @@ def record(prep: Prep, step: str) -> None:
             "legs": [{"box": leg.box, "suffix": leg.suffix, "worktree": prep.leg_worktree(leg), "standing": prep.standing_id(leg.box)}
                      for leg in prep.legs],
             **({"triage": prep.triage, "triage_halt": prep.triage_halt} if prep.triage else {})},
-        **acceptance, **stage, **reassignment, "done": prep.done}, indent=1) + "\n")
+        **({"inputs": prep.inputs} if prep.inputs else {}), **acceptance, **stage, **reassignment, "done": prep.done}, indent=1) + "\n")
 
 
 def board_fields(prep: Prep, brief: str) -> list[str]:
@@ -1285,12 +1296,15 @@ def write(cfg: Config, prep: Prep, brief: str, payloads: list[tuple[str, dict[st
         record(prep, f"standing reservation {payload['request_id']} on {payload['execution_host']} ({path})")
     brief_path = prep.path("briefs", f"brief-{prep.task}.md")
     base_path = prep.path("reserve", f"{prep.task}-base.json")
-    base = {"wave": prep.wave.wave, "worker": prep.worker, "transport": prep.transport,
-            "agent_host": prep.host, "repository": prep.wave.repository,
-            # THE MEASUREMENT'S OWNER (assign.py): the one PR a measurement's declared inputs admit.
-            "branch": prep.branch}
+    base: dict[str, Any] = {
+        "wave": prep.wave.wave, "worker": prep.worker, "transport": prep.transport,
+        "agent_host": prep.host, "repository": prep.wave.repository,
+        # THE MEASUREMENT'S OWNER (assign.py): the one PR a measurement's declared inputs admit.
+        "branch": prep.branch}
     if prep.issue_ref:
         base["issue"] = prep.issue_ref
+    if prep.inputs:
+        base["inputs"] = prep.inputs
     base.update(prep.triage_fields())
     try:
         write_atomically(brief_path, brief)

@@ -25,10 +25,11 @@ to `@@MAIN@@`.
   fixes (ship-pr's *Monitor*); never just before a confirm: `merge` builds the merge commit itself
   (ship-pr's *How stale the base has grown*). The pre-open rebase comes before any pushed-SHA
   leg, and `origin/@@MAIN@@` moving while that leg runs calls for no second rebase before
-  opening, for the same reason. A rebase of a branch already pushed (for a leg before
-  opening, or on `CONFLICTS` after) goes up as `git push --force-with-lease=@@BR@@:<the SHA you last
-  pushed> origin @@BR@@`: your own branch only, never `--force`, `-f`, a bare lease or a `+`
-  refspec. Use this push only on your own `claude/w*` branch. Where you know
+  opening. After rebasing an already pushed branch, read the SHA you last pushed with
+  `~/.claude/skills/issue-wave/scripts/fleet-worker.sh last-pushed @@BR@@` in your worktree.
+  If it fails, stop and report. Push with `git push --force-with-lease=@@BR@@:<that SHA> origin @@BR@@`,
+  never `--force`, `-f`, a bare lease or a `+` refspec. Use this push only on your own
+  `claude/w*` branch. Where you know
   before the rebase that the push is unavailable (a branch outside `claude/w*`, an adopted PR's
   branch), merge `origin/@@MAIN@@` instead of rebasing. If the push is first refused after a rebase,
   leave HEAD as it is, push nothing else, and end your turn reporting the SHA you hold, the push you

@@ -694,22 +694,31 @@ class Production(unittest.TestCase):
     # The base's renames since the merge base (measurement.py), ahead of GREEN's drift compare.
     BASE_RENAMES: Route = (["compare/headsha...basesha", '.status == "renamed"'], 0, json.dumps({"n": 0, "r": []}) + "\n", "")
 
-    def test_a_measurements_declared_inputs_hold_the_merge_until_it_concludes(self) -> None:
-        """#1695's Done-when: a PR touching a declared input is refused while the record is open,
-        and the same head merges once it concludes; the base merges it either way."""
+    def test_a_measurements_declared_inputs_hold_the_merge_until_its_owner_lands(self) -> None:
+        """The same head waits through the window and the owner's PR, then merges."""
         entry = self.entries()[0]
         self.route([self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
         done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring())
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("REFUSING to merge o/r#7 at headsha: a measurement of o/r is not concluded", done.stderr)
+        self.assertIn("REFUSING to merge o/r#7 at headsha: this PR changes protected measurement inputs", done.stderr)
         for want in ("measurement window wv-t1-box-m1", "wave wv", "worker w1-1 for o/r#1", "bench/a/run.py (bench/)",
-                     "--after-execution wv-t1-box-m1", "--over-measurement"):
+                     "--after-execution wv-t1-box-m1", "--after-task", "--over-measurement"):
             self.assertIn(want, done.stderr)
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
-        self.route([self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
-        done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring("concluded"))
+        owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},
+                 "base": {"repo": {"full_name": "o/r"}}}
+        listing = ["pulls?state=open&per_page=100"]
+        self.route([(listing, 0, json.dumps([owner]), ""), self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
+        anchor = self._measuring("concluded")
+        done = self.run_cmd(entry, "merge", "o/r#7", **anchor)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("owner PR #8", done.stderr)
+        self.assertNotIn("--after-execution", done.stderr)
+        self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
+        self.route([(listing, 0, "[]", ""), self.BASE_RENAMES, *GREEN, *self._pr_routes("bench/a/run.py")])
+        done = self.run_cmd(entry, "merge", "o/r#7", **anchor)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertNotIn("MEASUREMENT INPUTS UNREAD", done.stderr, "released by the conclusion, not by an unread registry")
+        self.assertNotIn("MEASUREMENT INPUTS UNREAD", done.stderr, "released by owner closure, not by an unread registry")
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]],
                          [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
         self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")
@@ -1004,6 +1013,36 @@ class Production(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("usage: merge <pr>", done.stdout + done.stderr)
 
+    def test_every_pr_command_refuses_conflicting_repositories_before_gh(self) -> None:
+        body = Path(self.dir, "body.md")
+        body.write_text("Updated description.\n")
+        for entry in self.entries():
+            for args in (
+                ("merge", "o/r#7"), ("watch", "o/r#7"), ("checks", "o/r#7"),
+                ("rerun", "o/r#7"), ("rerun", "o/r#7", "jobs", "123"),
+                ("poll", "o/r#7"), ("status", "o/r#7"), ("rounds", "o/r#7"),
+                ("reply", "o/r#7", "123", "Done"), ("resolve", "o/r#7", "123"),
+                ("comment", "o/r#7", "Done"), ("body", "o/r#7", str(body)),
+                ("status-state", "o/r#7"),
+            ):
+                if args[0] == "status-state" and entry == [PR_REVIEW]:
+                    continue  # Internal to the Python dispatcher.
+                with self.subTest(entry=entry[0], args=args):
+                    self.route([])
+                    done = self.run_cmd(entry, "--repo", "x/y", *args, WATCH_TIMEOUT="1", WATCH_INTERVAL="1")
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                    self.assertIn("PR o/r#7 and --repo x/y are two explicit targets that disagree", done.stderr)
+                    self.assertEqual(self.calls(), [])
+
+    def test_merge_uses_the_qualified_repo_over_a_default_and_accepts_matching_flags(self) -> None:
+        for entry in self.entries():
+            for args in (("merge", "o/r#7"), ("--repo=O/R", "merge", "o/r#7"), ("--repo", "o/r", "merge", "7")):
+                with self.subTest(entry=entry[0], args=args):
+                    self.route(GREEN)
+                    done = self.run_cmd(entry, *args, REPO="x/y")
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertTrue(done.stdout.endswith("o/r#7 merged=true state=closed\n"), done.stdout)
+
     def test_a_checkout_is_taken_in_every_position_on_the_line(self) -> None:
         """ludics#1759: six workers of one wave spelled the merge line four ways, and
         ``-C <dir> merge <pr> --wait`` (git's position, before the subcommand) printed the usage and
@@ -1037,6 +1076,7 @@ class Production(unittest.TestCase):
                 (["merge", "o/r#7", "-C", clone, "-C", clone], "merge: -C is given twice"),
                 (["-C", clone, "-C", clone, "merge", "o/r#7"], "-C is given twice before the subcommand"),
                 (["--repo", "o/r", "--repo", "o/r", "merge", "o/r#7"], "--repo is given twice before the subcommand"),
+                (["-C", clone, "--repo=x/y", "merge", "o/r#7"], "two explicit targets that disagree"),
                 (["-C", clone, "status", "o/r#7"], "status takes none"),
                 (["-C"], "-C needs a directory"),
             ):
