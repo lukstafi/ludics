@@ -38,8 +38,8 @@ before a lease was a set of repositories, ludics#1429). One JSON object on stdou
   generated_at  this box's clock, boardstore's STAMP (``%Y-%m-%dT%H:%M:%SZ``)
   since_hours   the window given, a number, or null for every board
   leases        one per coordinator lease: {"host", "since", "repositories", "halt"}, host and since
-                each a string or null, repositories in the lease's order (the wave's core project
-                first), halt that wave's halt as ``halt`` below; never the token.
+                each a string or null, repositories in current lease order, halt that wave's halt
+                as ``halt`` below. A named release can remove the core project. The token is omitted.
                 Null when the leases could not be read, which ``errors`` then names
   halt          the fleet-wide HALT marker's text (``""`` for an empty one), or null with no halt --
                 and null when HALT could not be read, which ``errors`` then names
