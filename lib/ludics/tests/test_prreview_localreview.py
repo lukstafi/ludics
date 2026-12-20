@@ -51,7 +51,7 @@ class Checkout(unittest.TestCase):
 
     def setUp(self) -> None:
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-localreview-test."))
-        self.work = os.path.join(self.dir, "work")
+        self.work = os.path.join(self.dir, "work copy")
         self.out = os.path.join(self.dir, "out")
         os.makedirs(self.work)
         git(self.work, "init", "-q", "-b", "main")
@@ -98,7 +98,9 @@ class Refusals(Checkout):
         git(self.work, "checkout", "-q", "topic")
         with FakeTool("codex") as codex:
             codex.script(self.verdict_answer())
-            self.assert_refused(self.review(), codex, "have no merge base")
+            done = self.review()
+            self.assert_refused(done, codex, "have no merge base")
+            self.assertIn(r"work\ copy", done[2])
         self.assertFalse(os.path.exists(os.path.join(self.out, localreview.LOG)))
 
     def test_deleted_base_is_refused_even_with_a_cached_tip(self) -> None:
@@ -107,6 +109,17 @@ class Refusals(Checkout):
         with FakeTool("codex") as codex:
             codex.script(self.verdict_answer())
             self.assert_refused(self.review(), codex, "could not fetch origin/main")
+
+    def test_fetch_usage_error_names_the_git_requirement(self) -> None:
+        run_git = localreview.run_git
+
+        def old_git(args: list[str], cwd: str) -> proc.Completed:
+            if args[0] == "fetch":
+                return proc.Completed(129, "", "error: unknown option 'porcelain'\n")
+            return run_git(args, cwd)
+
+        with mock.patch.object(localreview, "run_git", old_git), FakeTool("codex") as codex:
+            self.assert_refused(self.review(), codex, "fetch --porcelain requires Git 2.41 or newer")
 
     def test_refspec_is_not_a_base_branch(self) -> None:
         with FakeTool("codex") as codex:
@@ -248,7 +261,7 @@ class Launch(Checkout):
             self.assertIn("against the base branch origin/main,", codex.calls()[0][4])
 
     def test_stacked_branch_uses_the_sibling_even_when_main_has_diverged(self) -> None:
-        git(self.work, "push", "-q", self.origin, "HEAD:refs/heads/stack/first")
+        git(self.work, "push", "-q", self.origin, "HEAD:refs/heads/stack/first(x)")
         self.commit("b.txt", "second\n")
         head = git(self.work, "rev-parse", "HEAD")
         git(self.work, "checkout", "-q", "main")
@@ -258,9 +271,10 @@ class Launch(Checkout):
         git(self.work, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
         with FakeTool("codex") as codex:
             codex.script(self.verdict_answer())
-            done = invoke(lambda: localreview.run(["origin/stack/first", "-C", self.work, "--out", self.out]))
+            done = invoke(lambda: localreview.run(["origin/stack/first(x)", "-C", self.work, "--out", self.out]))
             self.assertEqual(done[0], 0, done[2])
-            self.assertEqual(codex.calls()[0][4], localreview.prompt_text("origin/stack/first", self.head, head))
+            self.assertIn(r"origin/stack/first\(x\)", done[1])
+            self.assertEqual(codex.calls()[0][4], localreview.prompt_text("origin/stack/first(x)", self.head, head))
 
     def test_a_nonzero_codex_exit_is_propagated(self) -> None:
         with FakeTool("codex") as codex:

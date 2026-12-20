@@ -119,7 +119,8 @@ def _fetch_base(root: str, base: str) -> str:
          "--no-write-fetch-head", "--refmap=", REMOTE, f"+refs/heads/{base}:{tracking}"], root,
     )
     if fetched.rc != 0:
-        _refuse(f"could not fetch {name} ({shell_quote(first_line(fetched))}).")
+        hint = " fetch --porcelain requires Git 2.41 or newer." if fetched.rc == 129 else ""
+        _refuse(f"could not fetch {name} ({shell_quote(first_line(fetched))}).{hint}")
     # The tracking ref is shared across worktrees. Pin this fetch's new OID even if another
     # fetch moves it before we read HEAD. --verbose includes unchanged refs, and a fast
     # forward's flag is itself a space in "<flag> <old> <new> <destination>".
@@ -160,7 +161,8 @@ def run(args: list[str]) -> int:
     root = top.stdout.strip() if top is not None and top.rc == 0 else ""
     if not root:
         _refuse(f"{where} is not a directory inside a git checkout; run it in one, or pass -C <dir>.")
-    base_ref = shell_quote(f"{REMOTE}/{base}")
+    base_ref = f"{REMOTE}/{base}"
+    quoted_base = shell_quote(base_ref)
     base_sha = _fetch_base(root, base)
     done = run_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], root)
     head = done.stdout.strip()
@@ -170,16 +172,17 @@ def run(args: list[str]) -> int:
     merge_base = found.stdout.strip()
     if found.rc != 0 or not merge_base:
         _refuse(
-            f"HEAD {head[:8]} and {base_ref} {base_sha[:8]} have no merge base in {root} ({first_line(found)});",
+            f"HEAD {head[:8]} and {quoted_base} {base_sha[:8]} have no merge base in {shell_quote(root)}",
+            f"({first_line(found)});",
             "a review against none would read the working tree alone.",
         )
     if merge_base != base_sha:
         _refuse(
-            f"HEAD {head[:8]} is behind {base_ref} {base_sha[:8]}.",
-            f"Rebase onto {base_ref} or merge it into the branch, then retry local-review.",
+            f"HEAD {head[:8]} is behind {quoted_base} {base_sha[:8]}.",
+            f"Rebase onto {quoted_base} or merge it into the branch, then retry local-review.",
         )
     if merge_base == head:
-        _refuse(f"HEAD {head[:8]} has no commit beyond {base_ref}'s merge base: there is nothing to review.")
+        _refuse(f"HEAD {head[:8]} has no commit beyond {quoted_base}'s merge base: there is nothing to review.")
     status = run_git(["status", "--porcelain", "--untracked-files=no"], root)
     if status.rc != 0:
         _refuse(f"git could not read the checkout's status in {root} ({first_line(status)}).")
@@ -196,7 +199,7 @@ def run(args: list[str]) -> int:
     log = os.path.join(directory, LOG)
     count = run_git(["rev-list", "--count", f"{merge_base}..{head}"], root).stdout.strip() or "?"
     cli.say(
-        f"local review of HEAD {head[:8]} against {base_ref} (merge base {merge_base[:8]}, {count} commit(s)):"
+        f"local review of HEAD {head[:8]} against {quoted_base} (merge base {merge_base[:8]}, {count} commit(s)):"
         f" verdict {verdict}, transcript {log}"
     )
     argv = [*prefix, *codex_argv(verdict, prompt_text(base_ref, merge_base, head))]
