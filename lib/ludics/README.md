@@ -1354,10 +1354,14 @@ reader beside an isolated live observer, and confirms that observer survives the
 The ordinary gate's wait, integration-record recheck, advisory policy and lease/halt checks stay
 in place. `--no-wait` and outer `--wait` are mutually exclusive. Drive and gate unit cases pin the
 same-tick answer, checker arguments and option refusal. Pending snapshots return exit 4: the
-driver retries next tick without moving its retry deadline, with the once-only sustained-pending
-notice described below. Red refusals still notify
+driver retries next tick without moving its retry deadline. Red refusals still notify
 once and back off. Regression controls and macOS verification are recorded in
 [PR #1171](https://github.com/lukstafi/ludics/pull/1171).
+
+Agent notes (wave-20261220-ludics, t1860). The ten-minute notice distinguishes a run in
+flight at the tip from a missing verdict with no such run. In the latter case the driver
+wakes the heartbeat again every 30 minutes. `wavedrive.py`'s THE GATE defines the snapshot
+headers and resets. The Queue tests use the checker's own reports on gate stderr.
 
 Agent notes (wave-20261117-ludics, t1192): shared/requests.md shows a multi-command
 leg using `--file` and the exact runner word `{file}`, with a leading project-supplied
