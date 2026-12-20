@@ -17,6 +17,8 @@
 #     probe past its deadline, a failed session listing, a session whose class does not read, an
 #     endpoint row with no linux alias -- with the probe's own session, a closing one and non-user
 #     classes as the controls that are not counted;
+#   - only a positively locked local desktop is skipped, and only without a claude in its user's
+#     slice, including programs outside the session scope;
 #   - an ssh session holding only the Claude app's idle plumbing is not counted, and the same one is
 #     with a `claude` or any other process beside it, a near miss of each recognised form, no app
 #     server, a child cgroup, a process or scope that does not read, or a process list that does
@@ -106,8 +108,9 @@ cmd=${cmd//\/sys\/fs\/cgroup/$FAKE_ROOT/cgroup}
 XDG_SESSION_ID=${FAKE_OWN_SESSION:-7} bash -c "${cmd//\/proc\//$FAKE_ROOT/proc/}"
 SSH
 # The fake loginctl: FAKE_SESSIONS holds "id:class:state" words; FAKE_LOGINCTL_FAIL=list fails the
-# listing, =class every Class query, =blank answers one with nothing and exit 0. The other properties are one fixed login (its time given in
-# local time unless TZ asks for UTC), led by the pid in $FAKE_ROOT/leader-<id>.
+# listing, =class every Class query, =blank answers one with nothing and exit 0. A property name
+# omits that field, =about fails after printing the fields. The login's time is given in local
+# time unless TZ asks for UTC, its leader is the pid in $FAKE_ROOT/leader-<id>.
 cat >"$tmp/bin/loginctl" <<'LOGINCTL'
 #!/usr/bin/env bash
 [ "${FAKE_LOGINCTL_FAIL:-}" = list ] && [ "$1" = list-sessions ] && exit 1
@@ -123,9 +126,18 @@ case "$1" in
         Class) echo "${rest%%:*}" ;;
         State) echo "${rest#*:}" ;;
         User)
-          echo User=1000
+          for prop in "$@"; do
+            [ "$prop" = "${FAKE_LOGINCTL_FAIL:-}" ] && continue
+            case "$prop" in
+              User) echo User=1000 ;;
+              Remote) echo "Remote=${FAKE_REMOTE:-yes}" ;;
+              Type) echo "Type=${FAKE_TYPE:-tty}" ;;
+              LockedHint) echo "LockedHint=${FAKE_LOCKED:-no}" ;;
+            esac
+          done
           if [ "${TZ:-}" = UTC ]; then echo 'Timestamp=Sun 2026-12-13 11:49:05 UTC'; else echo 'Timestamp=Sun 2026-12-13 12:49:05 CET'; fi
-          echo Remote=yes; echo "Leader=$(cat "$FAKE_ROOT/leader-$2" 2>/dev/null)" ;;
+          echo "Leader=$(cat "$FAKE_ROOT/leader-$2" 2>/dev/null)"
+          if [ "${FAKE_LOGINCTL_FAIL:-}" = about ]; then exit 1; fi ;;
       esac
     done ;;
 esac
@@ -268,6 +280,7 @@ proc 104 server "$server" --serve --socket /home/lukstafi/.claude/remote/run/3b6
 proc 105 claude /home/lukstafi/.claude/remote/ccd-cli/2.1.335 --output-format stream-json
 proc 114 2.1.345-0cb6427 /home/lukstafi/.claude/remote/ccd-cli/2.1.345-0cb6427fc088 --output-format stream-json
 proc 115 2.1.346 /home/lukstafi/.local/bin/claude -p
+proc 116 server /home/lukstafi/.claude/remote/ccd-cli/server
 proc 106 sshd-session 'sshd-session: lukstafi@pts/0'
 proc 107 sftp-server /usr/lib/openssh/sftp-server -R
 proc 108 server "$server" --exec
@@ -283,6 +296,44 @@ app_quiet() { # app_quiet <label> <sessions> [env assignments...]
   run "FAKE_SESSIONS=$2" "${@:3}" --
   contains "$out" 'rog: quiet; clock started' && ok "quiet: $1" || ko "quiet: $1 -- $out"
 }
+# A terminal runs under the user manager, beside the login's scope. The probe's own short-lived
+# process (999) is gone by the time its command line would be read.
+desktop='7:user:active 2:user:active'
+locked=(FAKE_REMOTE=no FAKE_TYPE=wayland FAKE_LOCKED=yes)
+proc 120 gnome-session /usr/bin/gnome-session
+scope 2 120
+scope 7 999
+mkdir -p "$FAKE_ROOT/cgroup/user.slice/user-1001.slice"
+printf '%s\n' 105 >"$FAKE_ROOT/cgroup/user.slice/user-1001.slice/cgroup.procs"
+terminal=$FAKE_ROOT/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/terminal.scope
+mkdir -p "$terminal"
+printf '%s\n' 111 >"$terminal/cgroup.procs"
+app_quiet "locked local Wayland desktop with a light terminal job" "$desktop" "${locked[@]}"
+[ "$(field 'd["sessions"]')" = "[{'id': '2', 'remote': False, 'since': '2026-12-13T11:49:05Z', 'leader': 'gnome-session', 'process': None, 'counted': False}]" ] \
+  && ok "locked desktop stays listed as uncounted" || ko "locked desktop stays listed as uncounted: $(field d)"
+app_quiet "locked local X11 desktop" "$desktop" "${locked[@]}" FAKE_TYPE=x11
+desktop_busy() {
+  busy_case "$1" "1 other user session(s): 2 (" "FAKE_SESSIONS=$desktop" "${locked[@]}" "${@:2}"
+}
+desktop_busy "unlocked desktop" FAKE_LOCKED=no
+desktop_busy "text console even with LockedHint=yes" FAKE_TYPE=tty
+desktop_busy "remote desktop even with LockedHint=yes" FAKE_REMOTE=yes
+for prop in User Remote Type LockedHint about; do
+  desktop_busy "unread desktop property $prop" "FAKE_LOGINCTL_FAIL=$prop"
+done
+mv "$terminal/cgroup.procs" "$terminal/list"
+ln -s nowhere "$terminal/cgroup.procs"
+desktop_busy "unread process list in the desktop user's slice"
+mv -f "$terminal/list" "$terminal/cgroup.procs"
+printf '%s\n' 111 999 >"$terminal/cgroup.procs"
+desktop_busy "unread process in the desktop user's slice"
+for pid in 105 114 115 116; do
+  printf '%s\n' 111 "$pid" >"$terminal/cgroup.procs"
+  busy_case "locked desktop with a claude in the user slice (pid $pid)" \
+    "1 other user session(s): 2 (local, since 2026-12-13T11:49:05Z, leader gnome-session, runs claude))" \
+    "FAKE_SESSIONS=$desktop" "${locked[@]}"
+done
+
 scope 17149 100 101 102 103 104
 app_quiet "a session holding only the app's bridge, server, sftp-server and sshd-sessions" "$APP"
 [ "$(field 'd["sessions"]')" = "[{'id': '17149', 'remote': True, 'since': '2026-12-13T11:49:05Z', 'leader': 'sshd-session', 'process': None, 'counted': False}]" ] \
