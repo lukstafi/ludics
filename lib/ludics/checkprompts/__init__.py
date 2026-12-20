@@ -5,7 +5,8 @@ forward to ``scripts/py -m ludics.checkprompts``. It is the one CI job that runs
 regardless of what changed (ludics-lite#55): a prompt-only PR would otherwise reach the merge gate
 with no verdict at all, which ``pr-review.sh merge`` refuses as ABSENT.
 
-    check-prompts.sh [root]        every check over the checkout (root defaults to this one)
+    check-prompts.sh [root]        every check over the given root or this checkout by default.
+                                   Only the default run requires the word-ceiling register.
     check-prompts.sh --one <dir>   one prompt directory, frontmatter only: no index and no
                                    directory-name equality, since installed scheduler IDs may
                                    differ from prompt names
