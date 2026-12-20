@@ -18,7 +18,8 @@ that block every line is one of:
   applied), and only these bind one: ``def``, ``async def``, ``class``, and an assignment or
   annotated assignment whose target is a plain name (``X = ...``, ``X = Y = ...``, ``X: T = ...``).
   A name bound any other way (a tuple target, an import, a
-  ``for``, a name under an ``if``) is no part, and a module whose source does not parse has none;
+  ``for``, a name under an ``if``) is no part, and a module whose source does not parse has none.
+  The one directory word allowed alongside modules is exactly ``issue-wave/templates/``;
 - a SUITE line: exactly four spaces, then words as POSIX ``shlex`` splits
   them. The first is a suite's path from the checkout root, or a glob (``*``, ``?``, ``[``; read
   by ``fnmatch``, whose ``*`` also crosses a ``/``) matching at least one. A suite is a
@@ -54,6 +55,8 @@ from ludics.checkprompts.bytes_view import WS, lat, records
 from ludics.checkprompts.tree import Report, Tree
 
 PACKAGE = "lib/ludics"
+TEMPLATES = "issue-wave/templates/"
+type SuiteMap = dict[str, list[tuple[str, ...]]]
 README = "lib/ludics/README.md"
 HEADING = "## Which suites drive each module"
 FENCE = "```"
@@ -80,6 +83,16 @@ def modules(tree: Tree) -> list[str]:
     return sorted(found)
 
 
+def bindings(node: ast.stmt) -> set[str]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {node.name}
+    if isinstance(node, ast.Assign):
+        return {t.id for t in node.targets if isinstance(t, ast.Name)}
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return {node.target.id}
+    return set()
+
+
 def top_names(source: bytes) -> set[str] | str:
     """The names a module's source binds at its top level, as the docstring's allowlist reads
     them, or why there are none (it does not parse). The source goes in as BYTES, so Python's own
@@ -88,15 +101,7 @@ def top_names(source: bytes) -> set[str] | str:
         body = ast.parse(source).body
     except (SyntaxError, ValueError) as e:
         return f"it does not parse as Python ({e})"
-    names: set[str] = set()
-    for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-    return names
+    return {name for node in body for name in bindings(node)}
 
 
 def suites(tree: Tree) -> list[str]:
@@ -150,6 +155,14 @@ def check_suite_map(report: Report, tree: Tree) -> None:
     # A root without the package has no modules to map.
     if not tree.is_file(PACKAGE + "/__init__.py"):
         return
+    mapping = read_suite_map(report, tree)
+    if mapping is not None:
+        count = sum(bool(MODULE.fullmatch(word)) for word in mapping)
+        report.ok(f"{README}: every one of the {count} modules names the suites that drive it")
+
+
+def read_suite_map(report: Report, tree: Tree) -> SuiteMap | None:
+    """All words of a paragraph share its list of commands, with globs expanded."""
     if not tree.is_file(README):
         report.ko(README, "missing: it maps the suites that drive each module of lib/ludics")
         return
@@ -174,20 +187,23 @@ def check_suite_map(report: Report, tree: Tree) -> None:
     # group's first module line while no suite line has served it yet; ``group`` whether the
     # paragraph has a module line at all.
     head: int | None = None
-    group = False
+    mapping: SuiteMap = {}
+    group: list[tuple[str, ...]] | None = None
     for n, line in enumerate(lines):
         if line.strip(WS) == "":
             if head is not None:
                 ko(head, "a module line with no suite line under it")
-            head, group = None, False
+            head, group = None, None
             continue
         if line[:1] not in WS:
-            if group and head is None:
+            if group is not None and head is None:
                 ko(n, "a module line under suite lines: a blank line separates the groups")
             if head is None:
                 head = n
-            group = True
+            if group is None:
+                group = []
             for word in line.split():
+                mapping[word] = group
                 part = PART.fullmatch(word)
                 if part is not None:
                     module, name = part.groups()
@@ -205,9 +221,9 @@ def check_suite_map(report: Report, tree: Tree) -> None:
                         ko(n, f"names '{word}' again (first on line {first + named[word] + 1})")
                     else:
                         named[word] = n
-                elif MODULE.fullmatch(word) is None:
+                elif word != TEMPLATES and MODULE.fullmatch(word) is None:
                     ko(n, f"'{word}' is not a module path relative to lib/ludics, nor a part of one (<module>.py:<name>)")
-                elif word not in known_modules:
+                elif word != TEMPLATES and word not in known_modules:
                     ko(n, f"names '{word}', which is no module of lib/ludics")
                 elif word in named:
                     ko(n, f"names '{word}' again (first on line {first + named[word] + 1})")
@@ -217,7 +233,7 @@ def check_suite_map(report: Report, tree: Tree) -> None:
         if not line.startswith("    ") or line[4:5] in WS:
             ko(n, "neither a module line (no indent) nor a suite line (four spaces, then the suite)")
             continue
-        if not group:
+        if group is None:
             ko(n, "a suite line with no module line above it in its group")
             continue
         head = None
@@ -228,14 +244,17 @@ def check_suite_map(report: Report, tree: Tree) -> None:
             continue
         path, args = words[0], words[1:]
         if any(c in path for c in GLOB_CHARS):
-            if not any(fnmatch.fnmatchcase(s, path) for s in known_suites):
+            matches = [s for s in known_suites if fnmatch.fnmatchcase(s, path)]
+            if not matches:
                 ko(n, f"the glob '{path}' matches no suite")
             if args:
                 ko(n, f"the glob '{path}' takes no section arguments")
+            group.extend((s,) for s in matches)
             continue
         if path not in known_suites:
             ko(n, f"'{path}' is not a suite: no such scripts/test-*, */scripts/test-*, */hooks/test-* or {PACKAGE}/tests/test_*.py file")
             continue
+        group.append(tuple(words))
         if not args:
             continue
         if path not in section_cache:
@@ -256,5 +275,4 @@ def check_suite_map(report: Report, tree: Tree) -> None:
     for module in sorted(known_modules - set(named)):
         report.ko(README, f"module '{module}' has no line in the map of the suites that drive it")
         bad = True
-    if not bad:
-        report.ok(f"{README}: every one of the {len(known_modules)} modules names the suites that drive it")
+    return None if bad else mapping
