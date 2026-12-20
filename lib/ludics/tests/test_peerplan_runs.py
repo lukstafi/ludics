@@ -67,7 +67,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
 
     def test_a_plan_dir_changed_after_allocation_refuses_before_dispatch(self) -> None:
         self.paired_board("paired")
-        run = self.start_on_board("t7", "--managed")
+        run = self.start_on_board("t7", "--model", "fable", "--managed")
         self.fleet("board", "set", "w", "t7", f"plan_dir={self.dir}-other")
         before = self.board_fields()
         subprocess.run([BG_RUN, "start", run, "--", ENTRY, "_run", "plan", self.dir],
@@ -81,7 +81,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
     def test_a_stdout_only_board_lease_refusal_is_in_the_run_log(self) -> None:
         self.paired_board("paired")
         self.fleet("release")
-        run = self.start_on_board("t7")
+        run = self.start_on_board("t7", "--model", "fable")
         self.assertEqual(self.wait(run), "rc=1")
         with open(os.path.join(run, "log"), encoding="utf-8") as f:
             self.assertIn("you hold no coordinator lease", f.read())
@@ -102,7 +102,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
         first = self.codex_calls()[0]
         self.assertIn("gpt-6.2-sol", first.argv)
         self.assertIn("model_reasoning_effort=medium", first.argv)
-        done = self.entry("critique", self.dir, "--plan", self.reconciled(), "--managed")
+        done = self.entry("critique", self.dir, "--model", "gpt-6.3-astra", "--plan", self.reconciled(), "--managed")
         self.assertEqual(done.returncode, 0, done.stderr)
         run = done.stdout.strip()
         self.assertEqual(len(self.codex_calls()), 1, "nothing started")
@@ -118,7 +118,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
         mine = os.path.join(self.tmp, "elsewhere.md")
         with open(mine, "w", encoding="utf-8") as f:
             f.write("from elsewhere\n")
-        done = self.entry("critique", self.dir, "--plan", mine)
+        done = self.entry("critique", self.dir, "--model", "gpt-6.3-astra", "--plan", mine)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
         with open(os.path.join(self.dir, "reconciled-plan.md"), encoding="utf-8") as f:
@@ -133,10 +133,10 @@ class PeerPlanRuns(harness.PeerPlanCase):
         # while leaving <dir>/runs intact so settled() reads the finished planning run directly
         # instead of spinning for BG_RUN_START_GRACE.
         with mock.patch.dict(os.environ, {"FLEET_RUNNER_GRACE": "bad"}):
-            done = self.entry("critique", self.dir, "--plan", mine)
+            done = self.entry("critique", self.dir, "--model", "gpt-6.3-astra", "--plan", mine)
         self.assertEqual(done.returncode, 1)
         self.assertIn("bg-run.sh spawn failed", done.stderr)
-        done = self.entry("critique", self.dir, "--plan", mine)
+        done = self.entry("critique", self.dir, "--model", "gpt-6.3-astra", "--plan", mine)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.wait(done.stdout.strip()), "rc=0")
 
@@ -219,7 +219,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
         fake.route((When(has=("worktree", "add")), Answer(rc=128, stderr="fatal: injected worktree add failure\n")),
                    through=real)
         with fake:
-            done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main")
+            done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main", "--model", "fable")
         self.assertEqual(done.returncode, 1)
         self.assertIn("injected worktree add failure", done.stderr)
         self.assertFalse(os.path.exists(self.dir))
@@ -261,7 +261,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
 
     def test_start_refuses_without_a_gh_account(self) -> None:
         self.answer_gh(login="not a login")
-        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main")
+        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main", "--model", "fable")
         self.assertEqual(done.returncode, 1)
         self.assertIn("gh account", done.stderr)
         self.assertFalse(os.path.exists(self.dir))
@@ -277,19 +277,19 @@ class PeerPlanRuns(harness.PeerPlanCase):
 
     def test_start_refuses_a_used_directory(self) -> None:
         os.makedirs(self.dir)
-        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main")
+        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main", "--model", "fable")
         self.assertEqual(done.returncode, 1)
         self.assertIn("fresh directory", done.stderr)
 
     def test_start_refuses_an_unknown_base(self) -> None:
-        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "nope")
+        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "nope", "--model", "fable")
         self.assertEqual(done.returncode, 1)
         self.assertIn("is not a commit", done.stderr)
         self.assertFalse(os.path.exists(self.dir))
 
     def test_start_refuses_an_unreadable_issue(self) -> None:
         self.answer_gh(issue=Answer(rc=1, stderr="HTTP 404\n"))
-        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main")
+        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main", "--model", "fable")
         self.assertEqual(done.returncode, 1)
         self.assertIn("HTTP 404", done.stderr)
 
@@ -298,7 +298,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
         os.environ["FAKE_CODEX_MODE"] = "fail"
         self.assertEqual(self.wait(self.start()), "rc=5")
         del os.environ["FAKE_CODEX_MODE"]
-        self.critique_ok()
+        self.critique_ok("--model", "gpt-6.3-astra")
         critic = self.codex_calls()[1]
         self.assertIn("## The second plan\n\nUnavailable: the second planner's run gave the implementer no plan (rc=5", critic.stdin)
         self.assertIn("my reconciled plan", critic.stdin)
@@ -313,7 +313,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
         self.assertEqual(self.wait(run), "STOPPED")
         self.assertTrue(os.path.exists(os.path.join(self.dir, "peer-plan.md")), "the stopped planner left a file")
         del os.environ["FAKE_CODEX_MODE"]
-        self.critique_ok()
+        self.critique_ok("--model", "gpt-6.3-astra")
         critic = self.codex_calls()[1]
         self.assertIn("## The second plan\n\nUnavailable: the second planner's run gave the implementer no plan (STOPPED",
                       critic.stdin)
@@ -331,7 +331,7 @@ class PeerPlanRuns(harness.PeerPlanCase):
                 run = self.start()
                 self.hung_codex()
                 self.assertEqual(os.path.exists(os.path.join(self.dir, "peer-plan.md")), mode == "write-then-hang")
-                done = self.entry("critique", self.dir, "--plan", self.reconciled(), "--managed")
+                done = self.entry("critique", self.dir, "--model", "gpt-6.3-astra", "--plan", self.reconciled(), "--managed")
                 subprocess.run([BG_RUN, "stop", run], capture_output=True, check=False)
                 self.assertEqual(done.returncode, 1, done.stdout)
                 self.assertIn("is still live", done.stderr)

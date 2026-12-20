@@ -17,8 +17,8 @@ WHAT IT READS (fail-closed allowlist):
                 with ``planning == "paired+critique"``; unmerged rows (``takeover.phase_of != "merged"``),
                 missing ``plan_dir``, or unavailable ``critique.md`` are omitted with explicit notes.
   plan dir      ``meta.json`` (via ``peerplan.plan.load_meta``), ``critic.json`` (via
-                ``peerplan.plan.load_critic`` when present, else ``meta.critic_model`` /
-                ``plan.CRITIC_MODEL``), ``critique.md``, pre-critique ``reconciled-plan.md``
+                ``peerplan.plan.load_critic`` when present, else require ``meta.critic_model``),
+                ``critique.md``, pre-critique ``reconciled-plan.md``
                 (fallback ``claude-plan.md``), ``peer-plan.md`` (honoring ``plan-run`` verdict via
                 ``plan.settled`` when present so a failed planner's partial file is not treated as
                 delivered; fallback legacy ``astra-plan.md``), ``issue.json`` (pre-planning
@@ -817,7 +817,9 @@ def _load_critic_model(plan_dir: str, meta: plan.Meta) -> tuple[str | None, str]
             return plan.load_critic(plan_dir).model, ""
         except cli.Exit as exc:
             return None, f"unreadable critic.json ({exc.message})"
-    return meta.critic_model or plan.CRITIC_MODEL, ""
+    if not meta.critic_model:
+        return None, "no critic.json or critic_model in meta.json to identify the critic"
+    return meta.critic_model, ""
 
 
 def _assigned_scope(plan_dir: str) -> tuple[str | None, str]:

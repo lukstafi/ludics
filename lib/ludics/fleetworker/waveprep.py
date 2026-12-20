@@ -123,7 +123,7 @@ there is a reassignment reason. Launch's ``-native`` alias counts for its profil
 subagent with the same kind, model and effort.
 
 THE CRITIC. Independently, successful ``paired+critique`` prep notes an exact match between the
-worker's named model and the critic resolved from this wave file or peer-plan's default. It
+worker's named model and a critic resolved from this wave file. It
 cannot predict a later override or infer an unnamed worker model. Both notes go to stderr only.
 
 THE ACCEPTANCE (ludics#1412). ``--acceptance measurement`` marks a measurement-accepted task, one
@@ -300,7 +300,6 @@ from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import fleet_name, run
 from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, LEGACY_SPLIT_KINDS, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
-from ludics.peerplan import plan
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
 from ludics.prreview.core import shell_quote
@@ -726,7 +725,7 @@ def note_worker_critic(prep: Prep) -> None:
     if prep.mode != "paired+critique" or not prep.model:
         return
     critic = prep.wave.critic_for(prep.kind, prep.profile)
-    if prep.model == (critic.model if critic else plan.CRITIC_MODEL):
+    if critic is not None and prep.model == critic.model:
         cli.note(f"WAVE PREP NOTE {shlex.quote(prep.task)}",
                  f"the worker and its paired+critique critic both use model {shlex.quote(prep.model)}.")
 
