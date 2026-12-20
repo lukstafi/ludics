@@ -1745,7 +1745,7 @@ exec "$REAL_TMUX" "$@"
     def fences(self) -> list[str]:
         return [n for n in os.listdir(self.rec) if n.startswith("start.")]
 
-    def cold_start(self, *, resume: bool = False, refuse: bool = False) -> None:
+    def cold_env(self) -> dict[str, str]:
         """Observe the real server at each worker new-session, even when a restart would win the race."""
         root = Path(self.dir)
         peer = [self.real, "-L", self.sock]
@@ -1758,7 +1758,9 @@ exec sleep 30""",
             "tmux": r"""
 case " $* " in *" new-session "*" -s iw-w "*)
   sessions=$("$REAL_TMUX" -L "$TMUX_SOCKET" list-sessions -F '#{pid} #{session_name}' 2>/dev/null)
-  printf '%s\n' "$sessions" >> "$STATE/attempts" ;;
+  printf '%s\n' "$sessions" >> "$STATE/attempts"
+  [ -z "${REFUSE_WORKER:-}" ] || exit 1 ;;
+*" kill-session -t =fw-ghprobe-"*) : > "$STATE/released" ;;
 esac
 exec "$REAL_TMUX" -f /dev/null "$@"
 """,
@@ -1766,6 +1768,17 @@ exec "$REAL_TMUX" -f /dev/null "$@"
             path = root / "bin" / tool
             path.write_text("#!/bin/sh\n" + body + "\n")
             path.chmod(0o755)
+        env = {
+            "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"], "HOME": self.dir, "SHELL": "/bin/sh",
+            "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "REAL_TMUX": self.real, "TMUX_SOCKET": self.sock,
+        }
+        if "TMUX_TMPDIR" in os.environ:
+            env["TMUX_TMPDIR"] = os.environ["TMUX_TMPDIR"]
+        return env
+
+    def cold_start(self, *, resume: bool = False, refuse: bool = False) -> None:
+        root = Path(self.dir)
+        env = self.cold_env()
         (root / "incoming").mkdir()
         (root / "incoming/w-stamp.md").write_text("hello\n")
         if resume:
@@ -1781,21 +1794,20 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         else:
             script = farside.LAUNCH
             args = ["w", "codex", self.dir, "", "", "", "", "coord", "0", "stamp", "5", "", "far", ""]
-        env = {
-            "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"], "HOME": self.dir, "SHELL": "/bin/sh",
-            "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "REAL_TMUX": self.real, "TMUX_SOCKET": self.sock,
-        }
-        if "TMUX_TMPDIR" in os.environ:
-            env["TMUX_TMPDIR"] = os.environ["TMUX_TMPDIR"]
+            if refuse:
+                env["REFUSE_WORKER"] = "1"
         done = subprocess.run(
             ["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + script,
             env=env, capture_output=True, text=True, timeout=30,
         )
-        after = subprocess.run([*peer, "list-sessions", "-F", "#{pid} #{session_name}"], capture_output=True, text=True)
+        after = subprocess.run([self.real, "-L", self.sock, "list-sessions", "-F", "#{pid} #{session_name}"],
+                               capture_output=True, text=True)
         if refuse:
             self.assertEqual(done.returncode, 1, done)
-            self.assertIn("cannot write", done.stdout)
-            self.assertFalse((root / "attempts").exists())
+            self.assertIn("cannot write" if resume else "LAUNCH REFUSED far/w: tmux failed", done.stdout)
+            self.assertEqual((root / "attempts").exists(), not resume)
+            # The orphan fallback could win the race after exit. Require the launcher's own release.
+            self.assertTrue((root / "released").exists())
             self.assertEqual(after.stdout, "")
         else:
             self.assertEqual(done.returncode, 0, done)
@@ -1812,6 +1824,25 @@ exec "$REAL_TMUX" -f /dev/null "$@"
 
     def test_refusal_between_probe_and_resume_releases_the_probe(self) -> None:
         self.cold_start(resume=True, refuse=True)
+
+    def test_refused_worker_session_releases_the_launch_probe(self) -> None:
+        self.cold_start(refuse=True)
+
+    def test_held_probe_reaps_itself_after_launcher_death(self) -> None:
+        # A dead pane stays visible unless the probe explicitly ends its own session.
+        script = farside.HELPERS + farside.ghprobe("5") + r"""
+tmux_gh_check "" hold || exit 1
+tm set-option -w -t "=$tmux_gh_session:" remain-on-exit on || exit 2
+kill -KILL "$$"
+"""
+        done = subprocess.run(["bash", "-s"], input=script, env=self.cold_env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, -9, done)
+        for _ in range(50):
+            after = subprocess.run([self.real, "-L", self.sock, "list-sessions"], capture_output=True, text=True)
+            if not after.stdout:
+                return
+            time.sleep(0.1)
+        self.fail("probe outlived its launcher")
 
     def test_tries_that_created_nothing_are_retried_and_their_late_commands_start_nothing(self) -> None:
         rc, err, calls = self.start(["none", "none"])

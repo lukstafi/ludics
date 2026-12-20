@@ -89,11 +89,10 @@ tm_new() {
 # its session is gone, and nothing is retried. Returns 0 with the session up, 2 when the run
 # started and its session is gone, 1 on any other refusal (any message but "server exited
 # unexpectedly", or that one five times running), with tmux's last message on stderr.
-# Its boundary: it proves which try's command started, never what the run did after. A retry
-# starts a server from this shell, as the first try would have with none running; the
-# tmux_env_check and tmux_gh_check the caller ran just before are not repeated (the probe's own
-# session ending is a server's exit again). Fences left by a session that never ran its command
-# are removed (claimed) on the next call.
+# Its boundary: it proves which try's command started, never what the run did after. The caller
+# holds the probe through all tries. If the server dies anyway, it takes the probe with it.
+# A retry can start a server from this shell without repeating tmux_env_check or tmux_gh_check.
+# Fences left by a session that never ran its command are removed (claimed) on the next call.
 tm_worker() {
   local s f i err owner; s=$(sess "$1")
   owner=$(record_id "$2") || { printf 'cannot identify worker record %q\n' "$2" >&2; return 1; }
