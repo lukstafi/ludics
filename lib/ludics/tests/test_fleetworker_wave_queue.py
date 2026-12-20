@@ -937,6 +937,7 @@ class Queue(DriveCase):
 
     def test_launch_wake_after_a_window_still_exhausts_awake_places_first(self) -> None:
         self.window("m1")
+        self.cfg = dataclasses.replace(self.cfg, lab_host="remote-lab", local_box="mac")
         data = wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"}, **MIXED)
         data["hosts"] = {**data["hosts"], "other": {"checkout": "/other/repo", "scratch": "/other/scratch"}}
         self.write("wave.json", json.dumps(data))
@@ -951,8 +952,8 @@ class Queue(DriveCase):
             self.queue({"task": "t51", "profile": "sol"}, capacity={"far": 3, "other": 2, "mac": 1})
             self.once()
             self.assertNotIn(["refresh", "far"], self.calls)
-            [spawn] = self.launch_wakes()
-            self.assertIn("other", spawn)
+            script = os.path.join(self.wavedir, "logs", "drive-runs", "wake.sh")
+            self.assertEqual(self.launch_wakes(), [assign.wake_argv(self.cfg, "other", script, assign.wake_anchor(self.cfg, "other"))])
 
     def test_launch_wake_failed_spawn_is_spent_even_under_an_alias(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "hosts": ["far"]})
@@ -1057,6 +1058,45 @@ class Queue(DriveCase):
             self.once()
             self.assertEqual(self.launched(), [])
             self.clock += wavedrive.RETRY
+            self.once()
+            self.assertEqual([c[1] for c in self.launched()], ["launch"])
+
+    def test_kept_checkout_on_a_drained_box_needs_one_manual_inspection(self) -> None:
+        with self.world():
+            self.refused_preparation()
+            self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 0, "mac": 1})
+            self.rc["wave unprep"] = waveunprep.KEEP_PREP
+            before = len(self.attention())
+            self.once()
+            self.assertEqual(self.launched(), [["wave", "unprep", self.path, "t50", "--host-away", "far"]])
+            for _ in range(2):
+                self.clock += wavedrive.RETRY
+                self.once()
+                self.assertEqual(self.launched(), [])
+            self.assertEqual(self.ledger()[-1], (-1, "launch", "attention"))
+            [notice] = self.attention()[before:]
+            self.assertIn("far is drained", notice)
+            self.assertIn("Inspect it by hand", notice)
+
+    def test_kept_checkout_on_a_shut_box_retries_without_repeating_notices(self) -> None:
+        with self.world():
+            self.refused_preparation()
+            driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+            self.rc = {"refresh": 1, "wave unprep": waveunprep.KEEP_PREP}
+            self.out["wave unprep"] = "checkout kept"
+            for _ in range(3):
+                self.tick(driver)
+                self.assertEqual([c[1] for c in self.launched()], ["unprep"])
+                self.clock += wavedrive.RETRY
+            self.assertEqual(sum("checkout kept" in line for line in self.attention()), 1)
+            self.rc = {"wave launch": 1, "wave unprep": waveunprep.KEEP_PREP}
+            self.out["wave launch"] = "LAUNCH REFUSED far/w1-50: preflight refused"
+            self.once()
+            self.once()
+            self.assertEqual(sum("checkout kept" in line for line in self.attention()), 1)
+            self.assertEqual(sum("the queued launch was refused" in line for line in self.attention()), 1)
+            self.clock += wavedrive.RETRY
+            self.rc = {}
             self.once()
             self.assertEqual([c[1] for c in self.launched()], ["launch"])
 

@@ -639,8 +639,9 @@ un-prepared through A STALE PREPARED TASK's guarded step. Check the queue as for
 placement first. The destination counts for this pass and the next pass places afresh.
 A host refusal's retry deadline also ends the shut interval, so the move alone can bypass
 that backoff. A fenced removal can finish inside it too. A clean worktree at the prepared
-base keeps the preparation for a retry there. Keep the refused host and deadline across restart. Probe failures and their
-notices stay in memory. waveunprep.py's A MOVE defines the unreachable worktree boundary.
+base prevents a move. If drained, tell the coordinator once for manual inspection, final.
+Otherwise keep the preparation for retry there, with one notice per task and box. Keep the
+refused host and deadline across restart. Probe failures and their notices stay in memory. waveunprep.py's A MOVE defines the unreachable worktree boundary.
 BOUNDARY: a ``host`` entry bypasses probing, moving and waking. A reassignment approval
 binds its host. Full capacity or a window alone leaves a preparation in place. The box
 can still disappear between a probe and launch, where A SLOT HELD continues to apply.
@@ -2933,7 +2934,7 @@ class Driver:
                 # A window on the prepared host already stopped this entry above. Filter
                 # alternatives too, without issuing a single-host notice for a fallback.
                 boxes = self.available_boxes(slot, [home, *others])
-                host = self.place(queued, ranked(boxes[1:]))
+                host = self.place(queued, ranked([box for box in boxes if box != home]))
             if not host:
                 sleepers = [box for box in ranked(boxes) if box in self.asleep and now() < self.shut.get(box, 0)]
                 if not queued.host and (waiting_on := self.wake_for(slot, sleepers)):
@@ -2943,7 +2944,7 @@ class Driver:
             if home and host != home:
                 if self.drifted(slot, queued):
                     continue
-                self.unprepare(slot, f"{home} is shut or drained and {host} has room", away=home)
+                self.unprepare(slot, f"{home} is shut or drained and {host} has room", away=home, drained=capacity[home] == 0)
             else:
                 self.start(queued, slot, row, record, last, host)
             end = self.ledger[-1] if len(self.ledger) > lines else {}
@@ -3100,7 +3101,8 @@ class Driver:
                 highest = max(highest, int(m.group(1)))
         return launch_attempt_id(self.wave.wave, task, max(seen, highest) + 1)
 
-    def unprepare(self, slot: Worker, moved: str, approval: dict[str, str] | None = None, *, away: str | None = None) -> None:
+    def unprepare(self, slot: Worker, moved: str, approval: dict[str, str] | None = None, *,
+                  away: str | None = None, drained: bool = False) -> None:
         """Both stale and displaced preparations pass through the same fenced removal."""
         bound = (["--reassignment-approval", json.dumps(approval)] if approval is not None else
                  ["--host-away", away] if away else [])
@@ -3109,8 +3111,14 @@ class Driver:
         if done.rc == 4:
             return  # a read that did not answer: the next tick's
         if away and done.rc == KEEP_PREP:
-            self.tell(slot, LAUNCH, said)
-            return self.note(slot, LAUNCH, "launch", "retry", said[:300], next=now() + RETRY)
+            if drained:
+                return self.attention(slot, LAUNCH, "launch", f"{away} is drained and the checkout prevents a move."
+                                      f" Inspect it by hand before unpreparing or launching this task: {said}")
+            if not any(e.get("kept") == away for e in self.turn_lines(slot, LAUNCH)):
+                self.tell(slot, LAUNCH, f"{said}. Keeping the preparation for a retry on {away}")
+            # A refused launch alternating with a refused move is still one retry sequence.
+            tries = (self.last(slot, LAUNCH) or {}).get("tries", 0)
+            return self.note(slot, LAUNCH, "launch", "retry", said[:300], kept=away, tries=tries, next=now() + RETRY)
         if done.rc != 0:
             return self.attention(slot, LAUNCH, "launch", f"{moved}, and its un-prepare"
                                                           f" refused: {said[:300]}; it is yours")

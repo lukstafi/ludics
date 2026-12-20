@@ -239,7 +239,7 @@ def check_worktree(cfg: Config, task: str, record: Record, *, moving: bool, read
     if said != "worktree=absent":
         if moving and ready and state and state.groups() == (record.base, "0"):
             raise Stop(KEEP_PREP, f"WAVE UNPREP REFUSED {task}: {shlex.quote(record.worktree)} exists on {record.host}"
-                       " clean at the prepared base; keep the preparation for a retry there")
+                       " clean at the prepared base; nothing removed")
         raise Stop(1, f"WAVE UNPREP REFUSED {task}: {shlex.quote(record.worktree)} exists on {record.host} ({said}): prep makes no"
                       " worktree for a CLI task, so a launch began; read status there; nothing removed")
     return ""
