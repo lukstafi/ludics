@@ -13,7 +13,11 @@ invalid/missing/unordered cuts, empty parts, and a shard count unequal to
 cuts + 1 refuse before loading or spawning tests. New modules automatically
 belong to one range.
 
---all validates every shard slice up front and runs each shard sequentially in
+--all validates every shard slice up front and runs shards in parallel within
+one batch (--print-jobs reports the limit). Both streams go to a fresh
+TemporaryFile per shard (anonymous on POSIX), with no caller-supplied path.
+The parent replays each log through the size observed at child exit on
+stderr in shard order. Each shard runs in
 its own child Python process (-B -X utf8 -P) via --modules with that validated
 module list, so each shard receives a fresh LUDICS_TEST_WATCHDOG timer and a
 mid-run edit to cuts or lib/ cannot drop a module. All shards run to completion
@@ -76,6 +80,8 @@ dies (the tests' watchdog) prints no end line.
 
 import argparse
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass
 import math
 import os
@@ -85,8 +91,9 @@ import secrets
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
-from typing import Any
+from typing import Any, BinaryIO
 import unittest
 
 DEFAULT_CUTS_FILE = Path(__file__).resolve().parent / "python-test-cuts.txt"
@@ -465,6 +472,28 @@ def resolve_modules(names: list[str], all_modules: list[str]) -> list[str]:
     return resolved
 
 
+# One slot still holds one batch. Even six pairs fit on the measured MacBook
+# (#1836). Keep this fixed across runs and share it with shell callers.
+JOBS = 2
+
+
+def _replay(log: BinaryIO, size: int, shard: str) -> None:
+    # A descendant can still hold the descriptor after the watchdog kills
+    # the child. Don't wait for EOF or, on POSIX, change a surviving writer's offset.
+    offset = 0
+    while offset < size:
+        count = min(size - offset, 65536)
+        if hasattr(os, "pread"):
+            data = os.pread(log.fileno(), count, offset)
+        else:  # Windows
+            log.seek(offset)
+            data = log.read(count)
+        if not data:
+            raise OSError(f"short read of Python shard {shard} log")
+        sys.stderr.buffer.write(data)
+        offset += len(data)
+
+
 def run_all_shards(
     all_modules: list[str],
     cuts: list[str],
@@ -482,17 +511,32 @@ def run_all_shards(
     base_cmd.append(str(script))
     started = time.monotonic()
     failures: list[tuple[str, int]] = []
-    for index, selected in enumerate(slices):
-        shard = f"{index}/{total}"
-        # The shard's records name its child's report by the token the child runs under.
+
+    def run(index: int) -> tuple[str, int, int]:
         token = secrets.token_hex(8)
-        record(f"Python shard {shard}: {len(selected)} modules, run {token}")
-        completed = runner([*base_cmd, "--token", token, "--modules", *selected], check=False)
-        rc = completed.returncode
-        if rc != 0:
-            mapped = 128 - rc if rc < 0 else rc
-            failures.append((shard, mapped))
-            record(f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}", sys.stderr)
+        log = logs[index]
+        try:
+            rc = runner([*base_cmd, "--token", token, "--modules", *slices[index]],
+                        stdout=log, stderr=subprocess.STDOUT, check=False).returncode
+        except OSError as error:
+            # Leave the run unclosed, as for a watchdog exit. Other shards still run.
+            log.write(f"run-python-tests.py: cannot start child: {error.strerror}\n".encode())
+            rc = 1
+        return token, rc, os.fstat(log.fileno()).st_size
+
+    # map yields in cut order, so the first failure is independent of timing.
+    with ExitStack() as stack:
+        logs = [stack.enter_context(tempfile.TemporaryFile(buffering=0)) for _ in slices]
+        pool = stack.enter_context(ThreadPoolExecutor(JOBS))
+        for index, (token, rc, size) in enumerate(pool.map(run, range(total))):
+            shard = f"{index}/{total}"
+            record(f"Python shard {shard}: {len(slices[index])} modules, run {token}")
+            _replay(logs[index], size, shard)
+            logs[index].close()
+            if rc != 0:
+                mapped = 128 - rc if rc < 0 else rc
+                failures.append((shard, mapped))
+                record(f"run-python-tests.py: shard {shard} failed (exit {rc}), run {token}", sys.stderr)
     elapsed = time.monotonic() - started
     if failures:
         summary = ", ".join(f"{shard} (exit {rc})" for shard, rc in failures)
@@ -509,8 +553,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--all",
         action="store_true",
-        help="run every shard sequentially in its own process (fresh watchdog per shard)",
+        help=f"run every shard, up to {JOBS} at once (fresh watchdog per shard)",
     )
+    mode.add_argument("--print-jobs", action="store_true", help="print the parallel jobs per batch and exit")
     mode.add_argument(
         "--modules",
         action="extend",
@@ -545,6 +590,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--list requires --shard")
     if args.watchdog is not None and not args.check_headroom:
         parser.error("--watchdog requires --check-headroom")
+
+    if args.print_jobs:
+        print(JOBS)
+        return 0
 
     root = Path(__file__).resolve().parent.parent / "lib"
     if args.modules is not None:
