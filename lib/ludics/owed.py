@@ -12,6 +12,12 @@ Narrow only regular-file edits with both blobs. Python parts are unique, whole
 top-level AST statement lines, including decorators. The remaining bytes and
 part order must agree. For run_verb, also take the modules in changed literal
 match arms' direct module.function(...) calls, even on a whole-module edit.
+Config and load_config narrow only together: one new bare `name: str`, its
+Config keyword from _or_default/_unset_default(env, "KEY", default) or
+env.get("KEY", default), and optionally a new DEFAULT_NAME string assignment
+used there. Require one modified mapped module with a direct .name load in
+its new blob. Include that module's whole line. This does not look through
+getattr, infer receiver types or search unchanged files for other readers.
 No alias or import resolution. The fixture register marks CI-only runs and
 the wave brief supplies the lock for scripts/test-wake-lab.sh.
 Fleet sections require suitecalls' exact column-zero headers in SECTIONS order
@@ -35,6 +41,8 @@ from ludics.prreview.core import shell_quote
 
 FLEET = "issue-wave/scripts/test-fleet-worker.sh"
 DISPATCH = "fleetworker/__main__.py:run_verb"
+CONFIG = "fleetworker/config.py"
+CONFIG_PARTS = [CONFIG + ":Config", CONFIG + ":load_config"]
 UNITS = sm.PACKAGE + "/tests/"
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] | --paths PATH ...)"
 
@@ -150,10 +158,88 @@ def arms(source: str) -> set[tuple[str, frozenset[str]]]:
     return result
 
 
-def module_keys(change: Change, module: str, mapping: sm.SuiteMap) -> list[str]:
+def config_field(old: str, new: str) -> str | None:
+    """Removing just the new field, keyword and optional default must recover the old module."""
+    before = ast.parse(old.encode("latin1"))
+    after = ast.parse(new.encode("latin1"))
+    classes = [n for n in after.body if isinstance(n, ast.ClassDef) and n.name == "Config"]
+    loaders = [n for n in after.body if isinstance(n, ast.FunctionDef) and n.name == "load_config"]
+    if len(classes) != 1 or len(loaders) != 1:
+        return None
+    match loaders[0].body[-1]:
+        case ast.Return(value=ast.Call(func=ast.Name(id="Config"), keywords=keywords)):
+            pass
+        case _:
+            return None
+    existing = {name for c in before.body if isinstance(c, ast.ClassDef) and c.name == "Config"
+                for stmt in c.body for name in sm.bindings(stmt)}
+    fields = [stmt for stmt in classes[0].body if isinstance(stmt, ast.AnnAssign)
+              and isinstance(stmt.target, ast.Name) and stmt.target.id not in existing]
+    match fields:
+        case [ast.AnnAssign(target=ast.Name(id=name), annotation=ast.Name(id="str"), value=None)]:
+            classes[0].body.remove(fields[0])
+        case _:
+            return None
+    added = [k for k in keywords if k.arg == name]
+    if len(added) != 1:
+        return None
+    keywords.remove(added[0])
+    match added[0].value:
+        case ast.Call(func=ast.Name(id="_or_default" | "_unset_default"),
+                      args=[ast.Name(id="env"), ast.Constant(value=str()), default], keywords=[]):
+            pass
+        case ast.Call(func=ast.Attribute(value=ast.Name(id="env"), attr="get"),
+                      args=[ast.Constant(value=str()), default], keywords=[]):
+            pass
+        case _:
+            return None
+    removed: list[ast.stmt | ast.keyword] = [fields[0], added[0]]
+    if isinstance(default, ast.Name) and default.id == "DEFAULT_" + name.upper():
+        constants = [n for n in after.body if default.id in sm.bindings(n)]
+        match constants:
+            case [ast.Assign(targets=[ast.Name()], value=ast.Constant(value=str()))]:
+                after.body.remove(constants[0])
+                removed.append(constants[0])
+            case _:
+                return None
+    elif not isinstance(default, ast.Constant) or not isinstance(default.value, str):
+        return None
+    if ast.dump(before) != ast.dump(after):
+        return None
+    lines = new.split("\n")
+    for node in sorted(removed, key=lambda n: n.lineno, reverse=True):
+        del lines[node.lineno - 1:node.end_lineno]
+    return name if "\n".join(lines) == old else None
+
+
+def config_keys(old: str, new: str, diff: list[Change], mapping: sm.SuiteMap) -> list[str]:
+    try:
+        field = config_field(old, new)
+        if field and all(key in mapping for key in CONFIG_PARTS):
+            readers: list[str] = []
+            for change in diff:
+                if not change.blobs or not change.path.startswith(sm.PACKAGE + "/"):
+                    continue
+                module = change.path[len(sm.PACKAGE) + 1:]
+                if module == CONFIG or module not in mapping:
+                    continue
+                source = change.sources()[1]
+                if any(isinstance(n, ast.Attribute) and n.attr == field and isinstance(n.ctx, ast.Load)
+                       for n in ast.walk(ast.parse(source.encode("latin1")))):
+                    readers.append(module)
+            if len(readers) == 1:
+                return [*CONFIG_PARTS, *readers]
+    except (SyntaxError, ValueError):
+        pass
+    return [CONFIG]
+
+
+def module_keys(change: Change, module: str, mapping: sm.SuiteMap, diff: list[Change] | None = None) -> list[str]:
     if not change.blobs or not any(k.startswith(module + ":") for k in mapping):
         return [module]
     old, new = change.sources()
+    if module == CONFIG:
+        return config_keys(old, new, diff or [], mapping)
     keys = confined(old, new, parts(old, module, mapping), parts(new, module, mapping)) or [module]
     if module == DISPATCH.split(":")[0]:
         called = {name for _, modules in arms(old) ^ arms(new) for name in modules}
@@ -226,7 +312,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
             for run in mapping[sm.TEMPLATES]:
                 add(*run)
         elif path.startswith(sm.PACKAGE + "/") and (module := path[len(sm.PACKAGE) + 1:]) in mapping:
-            for key in module_keys(change, module, mapping):
+            for key in module_keys(change, module, mapping, diff):
                 for run in mapping[key]:
                     add(*run)
         else:

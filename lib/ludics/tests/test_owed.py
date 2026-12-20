@@ -4,11 +4,13 @@ import contextlib
 import shlex
 import tempfile
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
 from ludics import proc
 from ludics.checkprompts import suitemap
+from ludics.checkprompts.tree import Report, Tree
 
 ROOT = Path(__file__).resolve().parents[3]
 FLEET = "issue-wave/scripts/test-fleet-worker.sh"
@@ -59,6 +61,80 @@ class Selections(unittest.TestCase):
         self.assertIn("# CI (ubuntu): ship-pr/scripts/test-pr-review-hostile.py", lines)
         self.assertTrue(any("test-wake-lab.sh" in line and "host-local lock" in line for line in lines))
         self.assertFalse(any(line.startswith(BASH) for line in lines))
+
+
+class ReaderParts(unittest.TestCase):
+    """Exercise committed-blob selection against the checked map, including the #1677 shape."""
+
+    tree = Tree(str(ROOT))
+    mapping: suitemap.SuiteMap
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        mapping = suitemap.read_suite_map(Report(actions=False), cls.tree)
+        assert mapping is not None
+        cls.mapping = mapping
+
+    def select(self, edits: Mapping[str, tuple[str, str]]) -> list[str]:
+        from ludics import owed
+
+        diff = [owed.Change("lib/ludics/" + module, ("a", "b")) for module in edits]
+
+        def sources(change: owed.Change) -> tuple[str, str]:
+            return edits[change.path.removeprefix("lib/ludics/")]
+
+        with patch.object(owed.Change, "sources", sources):
+            return owed.commands(diff, self.tree, self.mapping)
+
+    def test_one_config_reader(self) -> None:
+        config = "fleetworker/config.py"
+        old = "class Config:\n    x: str\n\ndef load_config(env):\n    return Config(\n        x='x',\n    )\n"
+        new = ("DEFAULT_SKILLS_REPOSITORY = 'org/repo'\n" +
+               old.replace("x: str", "x: str\n    skills_repository: str")
+               .replace("x='x',", "x='x',\n        skills_repository=_or_default(env, 'KEY', DEFAULT_SKILLS_REPOSITORY),"))
+        read = ("repo = ''", "repo = cfg.skills_repository")
+        reader = {"fleetworker/lease.py": read}
+        expected = self.select(reader)
+        expected.append("# included in --all: ludics.tests.test_fleetworker_config")
+        for addition in (new, new.replace("_or_default", "_unset_default"),
+                         new.replace("_or_default(env, ", "env.get("),
+                         new.split("\n", 1)[1].replace("DEFAULT_SKILLS_REPOSITORY", "''")):
+            with self.subTest(addition=addition):
+                self.assertCountEqual(self.select({config: (old, addition), **reader}), expected)
+        for extra in ({}, {"fleetworker/lease.py": ("", "repo = cfg.other")},
+                      {**reader, "fleetworker/slot.py": read}):
+            self.assertIn(f"{BASH} {FLEET}", self.select({config: (old, new), **extra}))
+        for mixed in ("import sys\n" + new, new.replace("x='x'", "x='y'"),
+                      new.replace("_or_default", "validate"), old.replace("x: str", "x: int"),
+                      new.replace("'org/repo'", "42"), new.replace("DEFAULT_SKILLS_REPOSITORY", "DEFAULT_OTHER")):
+            with self.subTest(mixed=mixed):
+                self.assertIn(f"{BASH} {FLEET}", self.select({config: (old, mixed), **reader}))
+
+    def test_capacity_and_batch_wait(self) -> None:
+        for module, before, after, sections in (
+            ("registry", "def check_capacity(): return 1", "def check_capacity(): return 2",
+             {"execution run", "execution assign", "execution slot", "execution tip-run", "wave kit"}),
+            ("execution", "BATCH_SLOT_WAIT = '600'", "BATCH_SLOT_WAIT = '1800'",
+             {"execution assign", "execution slot", "wave kit"}),
+        ):
+            with self.subTest(module=module):
+                lines = self.select({f"fleetworker/{module}.py": (before, after)})
+                self.assertIn(shlex.join([BASH, FLEET, *sorted(sections)]), lines)
+                self.assertEqual(f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py" in lines,
+                                 module == "registry")
+
+    def test_knobs_by_verb(self) -> None:
+        for name in ("merge_slot_wait", "stale_base", "never_started", "review_clocks"):
+            with self.subTest(name=name):
+                old = f"def {name}(env): return 1"
+                lines = self.select({"prreview/knobs.py": (old, old.replace("1", "2"))})
+                for suite in ("merge", "base-red", "checks-absent"):
+                    self.assertEqual(f"{BASH} ship-pr/scripts/test-pr-review-{suite}.sh" in lines,
+                                     name != "review_clocks")
+                self.assertEqual(f"{BASH} ship-pr/scripts/test-pr-review-watch.sh" in lines,
+                                 name in ("stale_base", "review_clocks"))
+                self.assertNotIn(f"{BASH} ship-pr/scripts/test-pr-review-reply.sh", lines)
+                self.assertIn("# included in --all: ludics.tests.test_prreview_parity", lines)
 
 
 class Narrowing(unittest.TestCase):
