@@ -43,7 +43,9 @@ leave its worktree unchecked. A CLI launch under this task lock must reserve bef
 the worker (workers.py), and the complete registry above retains even concluded ids. It can
 make a worktree before reserving. Nothing there is removed: keep the path in the archived
 manifest and name it for inspection. An answering host still has to report absence. The
-fence records the move so a driver recovering after row removal can finish it.
+fence records the move so a driver recovering after row removal can finish it. Before
+the fence, a clean worktree at the prepared base refuses a move with KEEP_PREP. As in
+wavelaunch.ready_place, a launch can retry there without discarding anything.
 
 WHAT IT REMOVES, in this order, each skipped when it is absent already:
   1. the fence: ``unprepare`` appended to the manifest's ``done``, so ``wave launch`` refuses the
@@ -79,7 +81,7 @@ lock itself. Its internal ``--reassignment-approval`` checks the saved manifest 
 approved board fields under the deletion lock. A conflict preserves the row, with the fence
 left in place if it was already written.
 
-Exit: 0 unprepared or nothing recorded; 1 refused or failed; 2 usage; 4 unknown.
+Exit: 0 unprepared or nothing recorded; 1 refused or failed; 2 usage; 4 unknown; 5 keep the preparation (move only).
 """
 
 import json
@@ -102,6 +104,7 @@ from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import STATE, WORKTREE_STATE, Record, record_of
 from ludics.fleetworker.waveprep import READY, TASK, Stop, parse_reassignment, reassignment_of, reassignment_row, task_lock
 
+KEEP_PREP = 5  # a clean checkout the launch can reuse but a move must not abandon
 FENCE = "unprepare"  # this verb's own step: a manifest that ends with it is no prep's ready one
 EXACT = ("manifest", READY, FENCE)  # the CLI prep steps (waveprep.write) a step may be, whole
 PREFIXES = ("scratch ", "standing payload ", "brief ", "board row ")  # ...or by its first words
@@ -224,15 +227,19 @@ def check_origin(wave: Wave, task: str, record: Record) -> None:
         raise Stop(1, f"WAVE UNPREP REFUSED {task}: branch {record.branch} exists on origin (a worker pushed); nothing removed")
 
 
-def check_worktree(cfg: Config, task: str, record: Record, *, moving: bool) -> str:
+def check_worktree(cfg: Config, task: str, record: Record, *, moving: bool, ready: bool) -> str:
     seen = run_on(cfg, record.host, prelude(cfg, record.host) + WORKTREE_STATE, [record.worktree], capture=True)
     said = substitution(seen.out).splitlines()[-1] if seen.out.strip() else ""
     if moving and record.remote and seen.unreachable:
         return f"{record.host} did not answer; inspect {shlex.quote(record.worktree)} there for a worktree left before reservation"
-    if seen.unreachable or seen.rc != 0 or not (said == "worktree=absent" or STATE.fullmatch(said)):
+    state = STATE.fullmatch(said)
+    if seen.unreachable or seen.rc != 0 or not (said == "worktree=absent" or state):
         raise Stop(4, f"WAVE UNPREP UNKNOWN {task}: the worktree path {shlex.quote(record.worktree)} on {record.host} could not be"
                       f" read (exit {seen.rc}); nothing removed")
     if said != "worktree=absent":
+        if moving and ready and state and state.groups() == (record.base, "0"):
+            raise Stop(KEEP_PREP, f"WAVE UNPREP REFUSED {task}: {shlex.quote(record.worktree)} exists on {record.host}"
+                       " clean at the prepared base; keep the preparation for a retry there")
         raise Stop(1, f"WAVE UNPREP REFUSED {task}: {shlex.quote(record.worktree)} exists on {record.host} ({said}): prep makes no"
                       " worktree for a CLI task, so a launch began; read status there; nothing removed")
     return ""
@@ -280,7 +287,7 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
     check_registry(cfg, task, [record.standing, *(leg.standing for leg in record.legs)])
     check_row(cfg, wave, task, record)
     check_origin(wave, task, record)
-    unchecked = check_worktree(cfg, task, record, moving=away is not None)
+    unchecked = check_worktree(cfg, task, record, moving=away is not None, ready=done[-1:] == [READY])
     check_files(task, files)
     removed: list[str] = []
     notes: list[str] = []

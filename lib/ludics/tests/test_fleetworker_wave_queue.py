@@ -935,6 +935,38 @@ class Queue(DriveCase):
             self.once()
             self.assertEqual(len(self.launch_wakes()), 1, "one wake for both waiting tasks")
 
+    def test_launch_wake_after_a_window_still_exhausts_awake_places_first(self) -> None:
+        self.window("m1")
+        data = wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"}, **MIXED)
+        data["hosts"] = {**data["hosts"], "other": {"checkout": "/other/repo", "scratch": "/other/scratch"}}
+        self.write("wave.json", json.dumps(data))
+        self.queue({"task": "t50", "profile": "sol"}, capacity={"far": 3, "other": 2, "mac": 1})
+        self.rc["refresh"] = 4
+        with (self.world(), mock.patch.object(execution, "endpoint_map", return_value="far\nother\nmac"),
+              mock.patch.object(wavedrive, "listing", side_effect=self.snapshot)):
+            self.once()
+            self.assertEqual((self.placed(), self.launch_wakes()), (["mac"], []))
+            self.assertNotIn(["refresh", "far"], self.calls)
+            self.rows, self.state = [row("t50", agent_host="mac")], "RUNNING"
+            self.queue({"task": "t51", "profile": "sol"}, capacity={"far": 3, "other": 2, "mac": 1})
+            self.once()
+            self.assertNotIn(["refresh", "far"], self.calls)
+            [spawn] = self.launch_wakes()
+            self.assertIn("other", spawn)
+
+    def test_launch_wake_failed_spawn_is_spent_even_under_an_alias(self) -> None:
+        self.queue({"task": "t50", "profile": "sol", "hosts": ["far"]})
+        self.rc = {"refresh": 4, "bg-run.sh spawn": 1}
+        with self.world(), mock.patch.object(execution, "endpoint_map", return_value="far alias\nmac"):
+            self.assertIn("could not be started", self.once()[1])
+            data = wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"}, **MIXED)
+            data["hosts"] = {"alias": data["hosts"]["far"]}
+            self.write("wave.json", json.dumps(data))
+            self.queue({"task": "t50", "profile": "sol", "hosts": ["alias"]}, capacity={"alias": 1})
+            self.once()
+            self.assertIn(["refresh", "alias"], self.calls)
+            self.assertEqual(self.launch_wakes(), [])
+
     def test_launch_wake_of_a_prepared_box_only_when_it_cannot_move_elsewhere(self) -> None:
         self.manifest("t50", "far", B)
         self.rows = [row("t50", state="pending")]
@@ -1005,6 +1037,66 @@ class Queue(DriveCase):
             self.once()
             self.assertEqual(self.placed(), ["mac"], "the next prep moves inside the backoff")
             self.assertEqual(self.launched()[0][3], "t50")
+
+    def refused_preparation(self) -> None:
+        self.queue({"task": "t50", "profile": "sol"})
+        self.rc["wave launch"] = 1
+        self.out["wave launch"] = "LAUNCH REFUSED far/w1-50: preflight refused"
+        self.once()
+        self.assertEqual(self.placed(), ["far"])
+        self.rc, self.out = {}, {}
+        self.manifest("t50", "far", B)
+        self.rows = [row("t50", state="pending")]
+
+    def test_move_recovery_retries_a_reusable_checkout_on_its_original_host(self) -> None:
+        with self.world():
+            self.refused_preparation()
+            self.rc["wave unprep"] = 5
+            self.once()
+            self.assertEqual(self.ledger()[-1], (-1, "launch", "retry"))
+            self.once()
+            self.assertEqual(self.launched(), [])
+            self.clock += wavedrive.RETRY
+            self.once()
+            self.assertEqual([c[1] for c in self.launched()], ["launch"])
+
+    def test_move_recovery_finishes_after_a_lost_row_ack_inside_the_backoff(self) -> None:
+        with self.world():
+            self.refused_preparation()
+            self.rc["wave unprep"] = 4
+            self.once()
+            self.rows = []
+            path = os.path.join(self.wavedir, "prep", "t50.json")
+            with open(path) as f:
+                manifest = json.load(f)
+            with open(path, "w") as f:
+                json.dump({**manifest, "done": ["ready", waveunprep.FENCE], "moving_from": "far"}, f)
+            self.rc = {}
+            self.once()
+            self.assertEqual(self.launched(), [["wave", "unprep", self.path, "t50", "--host-away", "far"]])
+
+    def test_move_recovery_keeps_a_host_refusal_past_the_tasks_launch(self) -> None:
+        with self.world():
+            self.refused_preparation()
+            self.once()
+            self.rows = []
+            self.once()
+            self.assertEqual(self.placed(), ["mac"])
+            self.queue({"task": "t51", "profile": "sol", "hosts": ["far"]})
+            self.once()
+            self.assertEqual(self.launched(), [])
+            self.clock += wavedrive.RETRY
+            self.once()
+            self.assertEqual(self.placed(), ["far"])
+
+    def test_move_recovery_rechecks_capacity_when_the_manifest_host_differs(self) -> None:
+        self.manifest("t50", "mac", B)
+        self.rows = [row("t50", state="pending")]
+        self.queue({"task": "t50", "profile": "sol", "hosts": ["far", "mac"]},
+                   {"task": "t51", "profile": "sol", "host": "far"}, capacity={"far": 1})
+        with self.world():
+            self.assertIn("queue.json gives that box no capacity", self.once()[1])
+            self.assertEqual(self.launched()[0][3], "t51")
 
     def test_a_task_prepared_on_a_box_no_placement_would_choose_still_launches_there(self) -> None:
         """A prepared task is placed no second time: its box is asked for a capacity, and for nothing a new placement asks.

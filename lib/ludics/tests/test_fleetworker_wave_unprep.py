@@ -234,7 +234,9 @@ class Unprep(launch.MixedWave):
             self.far_state = Done(0, "unreadable")
             self.assertEqual(move()[0], 4)
             self.far_state = Done(0, f"worktree={self.base} dirty=0\n")
-            self.assertIn("exists on far", move()[1])
+            self.assertEqual(move()[0], 5, "clean at the base: launch can reuse it")
+            self.far_state = Done(0, f"worktree={self.base} dirty=1\n")
+            self.assertEqual(move()[0], 1)
             self.assertEqual(self.files(), files)
             self.far_state = Done(UNREACHABLE, "")
             self.forget_rc = [4]

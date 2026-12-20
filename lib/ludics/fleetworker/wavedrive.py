@@ -638,7 +638,8 @@ A MOVE (ludics#1862). A shut or drained preparation with an answering alternativ
 un-prepared through A STALE PREPARED TASK's guarded step. Check the queue as for a fresh
 placement first. The destination counts for this pass and the next pass places afresh.
 A host refusal's retry deadline also ends the shut interval, so the move alone can bypass
-that backoff. Keep the refused host and deadline across restart. Probe failures and their
+that backoff. A fenced removal can finish inside it too. A clean worktree at the prepared
+base keeps the preparation for a retry there. Keep the refused host and deadline across restart. Probe failures and their
 notices stay in memory. waveunprep.py's A MOVE defines the unreachable worktree boundary.
 BOUNDARY: a ``host`` entry bypasses probing, moving and waking. A reassignment approval
 binds its host. Full capacity or a window alone leaves a preparation in place. The box
@@ -808,7 +809,7 @@ from ludics.fleetworker.waveprep import (
     CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
-from ludics.fleetworker.waveunprep import FENCE, legacy_reassignment
+from ludics.fleetworker.waveunprep import FENCE, KEEP_PREP, legacy_reassignment
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 
@@ -2751,11 +2752,16 @@ class Driver:
         self.tell_drained(capacity, waiting, rows, open_boxes, alternatives)
         live = slots_held(doc)
         # A SLOT HELD (the header): a launch that may have started a worker whose row does not say so yet.
-        launch_ends: dict[str, dict[str, Any]] = {str(e.get("task")): e for e in self.ledger if e.get("turn") == LAUNCH}
-        for task, entry in launch_ends.items():
+        launch_ends: dict[str, dict[str, Any]] = {}
+        for entry in self.ledger:
+            if entry.get("turn") != LAUNCH:
+                continue
+            launch_ends[str(entry.get("task"))] = entry
+            # A host refusal can outlive the task that moved away and launched elsewhere.
             if entry.get("shut") and entry.get("next", 0) > now():
                 box = entry["shut"]
                 self.shut[box] = max(self.shut.get(box, 0), entry["next"])
+        for task, entry in launch_ends.items():
             if entry.get("holds") and state_word(rows.get(task, {}).get("state", "pending")) == "pending":
                 live[str(entry["holds"])] = live.get(str(entry["holds"]), 0) + 1
         began: float | None = None  # THE FILL: when this tick's first start began
@@ -2852,8 +2858,9 @@ class Driver:
                 continue  # A DRAINED BOX (the header): ``tell_drained`` told it, and its prepared record is read once the capacity is raised
             record = self.prepared(queued.task) if row is not None else None
             given = [queued.host] if queued.host else list(queued.hosts)
-            if record is not None and record.host not in (given or capacity):
-                names = f"the queue names {', '.join(given)} for it" if given else "queue.json gives that box no capacity"
+            if record is not None and (record.host not in capacity or given and record.host not in given):
+                names = (f"the queue names {', '.join(given)} for it" if given and record.host not in given else
+                         "queue.json gives that box no capacity")
                 self.attention(slot, LAUNCH, "launch", f"the task is prepared on {record.host}, and {names}:"
                                                        " a prepared task launches where it was prepared; launch it by hand")
                 continue
@@ -2892,7 +2899,7 @@ class Driver:
                 others = []
             # A host refusal shuts the box until exactly the retry deadline. Waiting out
             # that deadline before looking elsewhere would send the task straight back.
-            if last and last.get("status") == "retry" and now() < float(last.get("next", 0)):
+            if not fenced and last and last.get("status") == "retry" and now() < float(last.get("next", 0)):
                 if not others or last.get("shut") != home:
                     continue
             if home:
@@ -3101,14 +3108,16 @@ class Driver:
         said = (substitution(done.out).splitlines() or [f"wave unprep exit {done.rc}"])[-1]
         if done.rc == 4:
             return  # a read that did not answer: the next tick's
+        if away and done.rc == KEEP_PREP:
+            self.tell(slot, LAUNCH, said)
+            return self.note(slot, LAUNCH, "launch", "retry", said[:300], next=now() + RETRY)
         if done.rc != 0:
             return self.attention(slot, LAUNCH, "launch", f"{moved}, and its un-prepare"
                                                           f" refused: {said[:300]}; it is yours")
         if approval is not None:
             return self.note(slot, LAUNCH, "launch", "unprepared", said[:300], reassignment=approval)
         self.tell(slot, LAUNCH, f"{moved}: un-prepared, to be prepared again at the tip under its own id: {said}")
-        retry = {"shut": away, "next": self.shut[away]} if away and away in self.shut and away not in self.asleep else {}
-        self.note(slot, LAUNCH, "launch", "unprepared", said[:300], **retry)
+        self.note(slot, LAUNCH, "launch", "unprepared", said[:300])
 
     def start(self, queued: Queued, slot: Worker, row: dict[str, str] | None, record: Record | None, last: dict[str, Any] | None,
               host: str) -> None:
