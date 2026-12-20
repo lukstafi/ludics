@@ -27,9 +27,11 @@ requires-grammar 3
 command scripts/py scripts/run-python-tests.py --all
 input lib/*.py
 
-# Each side changed a prompt or its register (#1826). Check all prompts, including cross-file
-# links and ceilings lowered on one side while the other adds words. The globs cross slashes
-# and match dotfiles, covering routines and dotted references too.
+# The guard uses any-input independently of the Python trigger (#1826). Each side must touch
+# a skill, reference or register. This covers ceilings and links between skills and references,
+# including a heading renamed on one side and cited on the other. The globs cross slashes and
+# match dotfiles, covering routines and dotted references too. A code citation, README link or
+# suite map edit alone on either side leaves that interaction to the integration loop.
 guard scripts/check-prompts.sh
 guard-input */SKILL.md
 guard-input */references/*.md
