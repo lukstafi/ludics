@@ -1,10 +1,3 @@
-**If you may finish without a PR**, use the project's recorded test-run for that checkout
-or wrap the whole final verification batch in `bg-run.sh`. Its command must write the standing
-reservation ID as the only line of `$BG_RUN_DIR/request` at launch (a direct
-`execution leg --request <id>` does this, a plain slot does not).
-In a no-PR hand-back message, give each standing reservation you used exactly one plain
-`RUN <absolute run directory>` line naming its final verification. List other runs only in the table.
-
 ## Requests: anything beyond your standing reservations
 
 A leg on another box not covered by your task section, a measurement (only for a timing-grade
