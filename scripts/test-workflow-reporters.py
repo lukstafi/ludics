@@ -242,6 +242,12 @@ else:
         self.assertEqual(json.loads((self.root / "posts").read_text()),
                          ["repos/fixture/repository/issues/479/comments", body])
 
+    def test_missing_handoff_names_the_read_job(self):
+        done = self.invoke(self.post, SIGHTINGS="")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Missing advisory sightings output. Check the read job", done.stderr)
+        self.assertFalse((self.root / "posts").exists())
+
     def test_no_post_for_empty_unread_or_invalid_sightings(self):
         self.assertEqual(self.handoff([], rc=0), "none")
         marker = "<!-- flake-sighting run=1 attempt=1 job=2 -->"

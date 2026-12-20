@@ -259,6 +259,11 @@ jobs:
         run: |
           import base64, gzip, json, os, re, subprocess
 
+          # Only "none" confirms an empty read. Missing output can also mean the runner
+          # suppressed the handoff after a successful read.
+          if not os.environ.get("SIGHTINGS"):
+              raise SystemExit("Missing advisory sightings output. Check the read job and its output warnings.")
+
           # Check at write time, including a retry of this job. As in advisoryreds.py,
           # a quoted marker or an untrusted author's comment cannot suppress a sighting.
           trusted = r'''.[] | select(.author_association == "OWNER" or .author_association == "MEMBER"
