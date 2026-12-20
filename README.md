@@ -1058,7 +1058,9 @@ deadline or measurement cases. `test-fleet-worker.sh 'execution slot'` still sel
 The `execution leg (reports, owed record, failing lines)` section also checks that `owed-record` receives the main runner's on-box
 record path, request ID and observed SHA only on a clean pass, plus the parser refusal and the
 warning if publication fails, and that the main run's `run-report`, never the control's, gets that
-path too (#1768).
+path too (#1768). A failed main run gives the same path to `fail-lines` even as the only hook.
+The `execution leg` section checks that a control runner returning 75 (slot refused) leaves a
+clean worktree and a `NO CONTROL` verdict (#1858).
 The "wave kit" section also prepares a shipped CLI brief without a wave-local common.md:
 a project part absent at the stacked base comes from the default tip, and the brief retains
 the explicit base origin (#1099).
