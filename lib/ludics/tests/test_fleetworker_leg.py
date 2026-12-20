@@ -838,7 +838,7 @@ class BackendPin(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(why, ".github/fleet-leg line 2 is not one the fleet reads (slot-plan q): pin-flag <option>,"
                               " pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>,"
-                              " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>,"
+                              " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits),"
                               f" requires-grammar <N> as the first of them (this reader reads grammar {grammar.VERSION}), a # comment or a blank line")
 
 
@@ -855,6 +855,15 @@ class GrammarFloor(unittest.TestCase):
         done = subprocess.run([self.bash, "-c", leg.PIN + reader + 'backend_pin "$@"', "x", text, gpu, "tools/t.sh"],
                               capture_output=True, text=True)
         return done.returncode, done.stdout
+
+    def test_disk_policy_uses_the_leg_grammar(self) -> None:
+        header = "requires-grammar 3\n"
+        self.assertEqual(leg.disk_policy(header + "min-free-gib 42\nrun-writes-gib 031"), leg.DiskPolicy("42", 31))
+        self.assertEqual(leg.disk_policy(header + "run-writes-gib 0"), leg.DiskPolicy())
+        self.assertIn("requires-grammar 3", leg.disk_policy("run-writes-gib 1").problem)
+        for value in ("1\nrun-writes-gib 1", "-1", "1234567890", "1 extra", "1.5", "1\0", ""):
+            with self.subTest(value=value):
+                self.assertTrue(leg.disk_policy(header + "run-writes-gib " + value).problem)
 
     def test_the_pin_renders_this_checkouts_version_and_table(self) -> None:
         since = " ".join(f"{d}={v}" for d, v in sorted(grammar.FLEET_LEG_SINCE.items()))
@@ -1603,8 +1612,12 @@ class FreeSpaceFloor(unittest.TestCase):
     """THE FREE-SPACE FLOOR (ludics#981): the far side's reading of a filesystem. The refusal, its
     place before the leg's first write and the failed read's note are the shell suite's."""
 
-    def read(self, floor: int, *paths: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([sys.executable, "-I", "-c", leg.FLOOR_PY, str(floor), *paths], capture_output=True, text=True)
+    def read(self, floor: int, *paths: str, writes: int = 0, others: int = 0, locks: tuple[str, ...] = (),
+             free: int | None = None) -> subprocess.CompletedProcess[str]:
+        stub = "" if free is None else (
+            f"import shutil, types\nshutil.disk_usage = lambda path: types.SimpleNamespace(free={free})\n")
+        return subprocess.run([sys.executable, "-I", "-c", stub + leg.FLOOR_PY, str(floor), str(writes), str(others),
+                               str(len(locks)), "", *locks, *paths], capture_output=True, text=True)
 
     def test_a_filesystem_over_the_floor_passes_and_one_under_it_exits_3_naming_the_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1612,21 +1625,49 @@ class FreeSpaceFloor(unittest.TestCase):
             self.assertEqual(self.read(0, tmp).returncode, 0)
             done = self.read(int(free) + 1000, tmp)
             self.assertEqual(done.returncode, 3)
-            gib, where = done.stdout.rstrip("\n").split(" ", 1)
-            self.assertAlmostEqual(float(gib), free, delta=2)
-            self.assertEqual(where, tmp)
+            self.assertAlmostEqual(float(done.stdout.split()[1]), free, delta=2)
+            self.assertIn(f"filesystem of {tmp}, under the floor", done.stdout)
 
     def test_a_worktree_not_made_yet_is_read_at_its_nearest_existing_ancestor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            done = self.read(0, os.path.join(tmp, "not", "yet"))
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertTrue(done.stdout.rstrip("\n").endswith(os.path.join(tmp, "not", "yet")))
+            path = os.path.join(tmp, "not", "yet")
+            done = self.read(999999999, path)
+            self.assertEqual(done.returncode, 3, done.stderr)
+            self.assertIn(path, done.stdout)
 
     def test_a_path_with_a_space_survives_the_reading(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "a b")
             os.mkdir(path)
-            self.assertEqual(self.read(0, path).stdout.rstrip("\n").split(" ", 1)[1], path)
+            self.assertIn(shlex.quote(path), self.read(999999999, path, writes=31).stdout)
+
+    def test_other_runs_raise_the_threshold_by_their_writes(self) -> None:
+        for floor, writes, others, need in [(20, 31, 2, 93), (40, 31, 2, 102), (0, 31, 0, 31), (20, 0, 3, 20)]:
+            with self.subTest(need=need):
+                enough = need * 2**30
+                self.assertEqual(self.read(floor, "/", writes=writes, others=others, free=enough).returncode, 0)
+                short = self.read(floor, "/", writes=writes, others=others, free=enough - 1)
+                self.assertEqual(short.returncode, 3)
+                self.assertIn(f"need {need} GiB" if writes else "under the floor of 20 GiB", short.stdout)
+
+    def test_only_held_standing_locks_consume_room_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, open(os.path.join(tmp, "lock"), "w") as lock:
+            missing = os.path.join(tmp, "unused")
+            locks = (missing, lock.name, lock.name)
+            self.assertEqual(self.read(20, tmp, writes=31, free=31 << 30, locks=locks).returncode, 0)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("need 62 GiB", self.read(20, tmp, writes=31, free=31 << 30, locks=locks).stdout)
+            self.assertFalse(os.path.exists(missing))
+
+    def test_disk_claims_exclude_self_and_idle_reservations(self) -> None:
+        def run(name: str, state: str = "running", box: str = "x", **fields: Any) -> dict[str, Any]:
+            return {"request_id": name, "state": state, "checkout": "/" + name,
+                    "request": {"execution_host": box, "kind": "correctness", **fields}}
+
+        records = [run("own"), run("done", "concluded"), run("far", box="y"), run("slot", standing=True),
+                   run("standing leg", standing=True), run("pending", "reserved"), run("live"), run("starting", "launching")]
+        records[3]["slot_reservation"] = True
+        self.assertEqual(leg.disk_claims(records, "x", "own"), "floor_others=3\nfloor_standing=('/standing leg')\n")
 
     def test_a_path_that_cannot_be_read_exits_1_with_nothing_printed(self) -> None:
         done = self.read(0, "relative/nowhere/at/all")

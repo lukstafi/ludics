@@ -15,15 +15,20 @@ taken for an absent file. An absent file, or one that names no line for a need, 
 boxes by the roster (FLEET_BOXES, as written). A project file ranks eligible boxes; it authorizes
 none: a box it names that the wave does not place for the need, or that is off the roster, is no
 candidate.
+
+The same regular-blob rules at the same commit apply to ``.github/fleet-leg`` (ludics#1856).
+Only its disk settings are used, read with leg.PIN's grammar. Absence means no placement
+disk check. The grammar is checked even when no order file exists.
 """
 
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from ludics import proc
+from ludics.fleetworker import leg
 from ludics.fleetworker.registry import checkout_key
 
 PLACEMENT_FILE = ".github/fleet-placement"
@@ -40,6 +45,7 @@ class Order:
     needs: dict[str, list[str]] = field(default_factory=lambda: {})
     problem: str = ""
     source: str = ""
+    disk: leg.DiskPolicy = leg.DiskPolicy()
 
 
 def parse_order(text: str, source: str) -> Order:
@@ -77,21 +83,29 @@ def project_order(checkout: str, main: str) -> Order:
     sha = tip.stdout.strip()
     if tip.rc != 0 or not SHA40.fullmatch(sha):
         return Order(problem=f"refs/remotes/origin/{main} names no commit in {checkout}")
-    source = f"{PLACEMENT_FILE} at origin/{main} {sha[:12]}"
-    listed = git(checkout, "ls-tree", "-z", sha, "--", PLACEMENT_FILE)
+    text, source, problem = project_file(checkout, main, sha, PLACEMENT_FILE)
+    order = Order(problem=problem, source=source) if problem else parse_order(text, source)
+    config, _, problem = project_file(checkout, main, sha, ".github/fleet-leg")
+    return replace(order, disk=leg.DiskPolicy(problem=problem) if problem else leg.disk_policy(config) if config else leg.DiskPolicy())
+
+
+def project_file(checkout: str, main: str, sha: str, name: str) -> tuple[str, str, str]:
+    """Text, source and problem. Both files must describe one snapshot even during a fetch."""
+    source = f"{name} at origin/{main} {sha[:12]}"
+    listed = git(checkout, "ls-tree", "-z", sha, "--", name)
     if listed.rc != 0:
-        return Order(problem=f"{source} cannot be listed ({listed.stderr.strip()[-200:]})", source=source)
+        return "", source, f"{source} cannot be listed ({listed.stderr.strip()[-200:]})"
     entry = listed.stdout.rstrip("\0")
     if not entry:
-        return Order(source=f"no {PLACEMENT_FILE} at origin/{main} {sha[:12]}")
+        return "", f"no {source}", ""
     meta, _, path = entry.partition("\t")
     mode, kind, obj = (meta.split() + ["", "", ""])[:3]
-    if path != PLACEMENT_FILE or kind != "blob" or mode not in BLOB_MODES or not SHA40.fullmatch(obj):
-        return Order(problem=f"{source} is no regular file (mode {mode or '?'}, {kind or '?'})", source=source)
+    if path != name or kind != "blob" or mode not in BLOB_MODES or not SHA40.fullmatch(obj):
+        return "", source, f"{source} is no regular file (mode {mode or '?'}, {kind or '?'})"
     shown = git(checkout, "cat-file", "blob", obj)
     if shown.rc != 0:
-        return Order(problem=f"{source} cannot be read ({shown.stderr.strip()[-200:]})", source=source)
-    return parse_order(shown.stdout, source)
+        return "", source, f"{source} cannot be read ({shown.stderr.strip()[-200:]})"
+    return shown.stdout, source, ""
 
 
 def candidates(need: str, places: Mapping[str, Sequence[str]], order: Order, roster: Sequence[str],

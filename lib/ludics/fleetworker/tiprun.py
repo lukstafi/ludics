@@ -145,7 +145,8 @@ an argument; a value that is no whole number is a usage refusal before GitHub or
 and 0 turns the check off). The site knob overrides the tested commit's
 ``min-free-gib <GiB>`` directive, then the default 20; the config is parsed even with no backend. An
 explicit site floor precedes the fetch; without it the floor check follows the fetch and config
-reading, before checkout or slot writes. #981's first witness was this path: a CUDA integration run cut off at
+reading, before checkout or slot writes. A declared run-writes-gib is checked after parsing even
+with a positive site floor, counting other runs from the post-reservation listing (ludics#1856). #981's first witness was this path: a CUDA integration run cut off at
 17 MB free, dune exit 2 and no named failure. A disk it reads under the floor refuses the run, naming
 the box, the free space and the floor, so it ends as any far-side refusal does, ``TIP-RUN NOT STARTED
 <id>: only <n> GiB free ...``, its record concluded ``not-launched``, and the loop tries again at its
@@ -155,7 +156,7 @@ fails with something else on a full disk; like the leg's it runs outside ``bound
 files such a disk would deny. It runs the ``scripts/py`` of the ``fleet-worker.sh`` this run starts,
 the one interpreter the slot needs on the box anyway, and not ``$SKILLS_REPO``'s, which a local box's
 run does not use. A read that fails is a ``TIP-RUN NOTE <box>:`` on stderr and the run goes on: the
-floor refuses a disk it has read, never one it could not. Its boundary: one reading of the filesystem
+floor refuses a disk it has read, never one it could not. Its boundary: the filesystem
 of ``--checkout``, before the run. What the run then writes, and a filesystem the checkout is not on
 (``--runs``, ``$STATE``, a dune cache), is outside it.
 
@@ -273,7 +274,7 @@ from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker import lease, revision
 from ludics.fleetworker.execution import field, gh_timeout, listing, pending_windows, record_of, records_of, same_checkout
 from ludics.fleetworker.identity import die, my_token
-from ludics.fleetworker.leg import BASE, FLOOR, PIN, min_free_gib
+from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
@@ -313,7 +314,7 @@ HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 # (FLEET_LEG_MIN_FREE_GIB, 0 for none), the base branch (empty: origin/HEAD's) and the flag it came
 # from, the fetch bound in seconds (FLEET_FETCH_TIMEOUT), the slot reservation (empty: none), then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
 # (and `said=` for ended), or one TIP-RUN REFUSED line, exit 1, when nothing was started.
-FAR = PIN + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}"; shift 12
+FAR = PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}"; shift 12
 refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 [ -n "$runs" ] || runs="$(expand_tilde "$STATE")/tip-runs"
 [ -n "$fw" ] || fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
@@ -322,10 +323,11 @@ cd "$co" 2>/dev/null || refuse "no checkout $co on $BOX"
 dirty=$(git status --porcelain </dev/null 2>/dev/null) || refuse "$co on $BOX is not a git checkout"
 [ -z "$dirty" ] || refuse "$co on $BOX has uncommitted changes ($(printf '%s\n' "$dirty" | grep -c '') path(s)): a run over them verifies nothing, and they are not this run's to discard"
 # An explicit site floor precedes the fetch; the project floor needs the tested commit.
+pin_writes=""
 check_floor() {
-if [ "$min_free" != 0 ]; then
-  room=$("$(dirname "$fw")/../../scripts/py" -c "$FLOOR_PY" "$min_free" "$co" </dev/null 2>/dev/null); frc=$?
-  [ "$frc" -ne 3 ] || refuse "only ${room%% *} GiB free on the filesystem of ${room#* } on $BOX, under the floor of $min_free GiB (FLEET_LEG_MIN_FREE_GIB); nothing ran: free space there first (fleet-worker.sh farside-close <wave> removes a closed wave's far-side worktrees), or lower the knob for a run that fits"
+if [ "$min_free" != 0 ] || [ "${pin_writes:-0}" != 0 ]; then
+  room=$(disk_room "$(dirname "$fw")/../../scripts/py" " on $BOX" "$co"); frc=$?
+  [ "$frc" -ne 3 ] || refuse "${room}; nothing ran: free space there first (fleet-worker.sh farside-close <wave> removes a closed wave's far-side worktrees), or lower the knob for a run that fits"
   [ "$frc" -eq 0 ] || printf '%s\n' "TIP-RUN NOTE $BOX: cannot read the free space of $co (exit $frc), so the floor of $min_free GiB (FLEET_LEG_MIN_FREE_GIB) is not checked; the run goes on" >&2
 fi
 }
@@ -358,6 +360,8 @@ if [ "$prc" -eq 0 ]; then
 fi
 if [ -z "$min_free" ]; then
   min_free=${pin_floor:-20}
+  check_floor
+elif [ "$min_free" != 0 ] && [ "${pin_writes:-0}" != 0 ]; then
   check_floor
 fi
 if [ -n "$backend" ]; then
@@ -808,7 +812,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     base, base_how = (parsed.base, "--base") if parsed.base else (parsed.tip, "--tip") if parsed.tip else ("", "")
     far = [parsed.checkout, sha, parsed.runs, fw, kind, str(SETTLE), checked, min_free, base, base_how, fetch_timeout,
            parsed.reserved, *parsed.command]
-    done = run_on(cfg, box, prelude(cfg, box) + FAR, far, capture=True)
+    done = run_on(cfg, box, prelude(cfg, box) + disk_claims(records, box, request_id) + FAR, far, capture=True)
     text = done.out.rstrip("\n")
     if done.unreachable:
         uncertain = {"request_id": request_id, "state": "uncertain",

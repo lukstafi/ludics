@@ -137,10 +137,10 @@ wave's file.
 
 ## Owed runs placed by need
 
-`--wave` places a long correctness run that names a need (a run class, such as `cc-full`) on a
-free box the wave file's `places` allows for it, ranked by the project's `.github/fleet-placement`
-(`need <name> <box>...` at `origin/<MAIN>`), then the roster (assign.py, THE PLACEMENT). A box
-`hosts`, `legs` or the agent host's `checkout` does not name gives its clone:
+`--wave` places correctness runs by need (e.g. `cc-full`) on free boxes in `places`, ranked by
+`.github/fleet-placement` (`need <name> <box>...` at `origin/<MAIN>`), then roster.
+`.github/fleet-leg`'s `run-writes-gib` skips disk-short boxes (assign.py, THE PLACEMENT).
+Give the clone unless `hosts`, `legs` or the agent's `checkout` supplies it:
 
 ```json
 "places": {"minix-amd-linux": {"needs": ["cc-full"]}, "macbook-pro": {"needs": ["cc-full"], "checkout": "/Users/lukstafi/ocannl-staging"}}

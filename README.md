@@ -996,6 +996,9 @@ instead (#1100). It is one `grep` over that one file, and its header states the 
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.
 
+The `test-fleet-worker.sh` sections `execution assign`, `execution leg (windows, floor, close-out)`
+and `execution tip-run` check the declared disk budget before placement and launch (#1856).
+
 `test-fleet-worker.sh board` drives no-PR close-out through the real conclude CLI and registry
 (#1123): passed and failed runs conclude their own standing record and finish the row, and a
 repeated close writes nothing. The fixtures use payload files rather than accepting JSON in argv.

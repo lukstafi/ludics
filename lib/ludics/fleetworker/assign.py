@@ -220,7 +220,7 @@ clone, and the project's ``.github/fleet-placement`` order at ``origin/<MAIN>``)
 by box, in order: the block's own ``execution_host`` first when it names one (today's meaning: its
 probe, hold and wake as above), then every other box the wave places the need on (within the
 base's ``triage_boxes`` when it has them), ranked by the project's order and then the roster. It
-moves on only when ``run`` exits ASSIGN_CAPACITY (7, registry.py's THE CAPACITY REFUSAL: no free
+moves on for lack of disk (below) or when ``run`` exits ASSIGN_CAPACITY (7, registry.py's THE CAPACITY REFUSAL: no free
 correctness slot there now, or a measurement holds the box), which a refused ``run`` writes
 nothing for; any other outcome is the block's, as for any block. Every box full is ``ASSIGN
 REFUSED`` (exit 1, the driver's retry). An alternate is probed when it is reached, once per call,
@@ -256,8 +256,16 @@ measurement (``needs`` on one is refused: its box is part of its result), a ``co
 block with no ``needs``. A block that names no box and cannot be placed (no ``--wave``, an order
 that cannot be read, no eligible box on the roster) is action required before anything is asked
 or woken, the whole call held; a block that names its box is then not moved (an ``ASSIGN NOTE``
-says why). The boundary: placement reads the wave file, the order's blob, the listing, each box's
-probe word and each step's exit status, never a refusal's text; that the leg can fetch the commit
+says why). THE DISK CHECK (ludics#1856). For a movable need and a positive run-writes-gib at the order's
+commit, ask each reached roster candidate before run, on its clone and proposed worktree. Use
+leg.py's THE FREE-SPACE FLOOR, including its standing locks, coordinator site override (0 disables)
+and other runs from this listing plus this call's new dispatches (unknown outcomes included).
+One bounded sample per attempt: paths can differ even on one host. Only the floor program's
+exit 3 means ASSIGN NO ROOM, carried as "no room" into the placement or retry. Its stdout is
+a diagnostic only. An unreadable disk gives a NOTE and run is asked. An invalid project policy
+is action required before dispatch. The leg rechecks at its tested commit under its caller's knob.
+The boundary: placement reads the wave file, the two project blobs, the listing, the disk check,
+each box's probe word and each step's exit status, never a refusal's text; that the leg can fetch the commit
 and prepare the worktree on the box is the leg's own check, and a probe says only that the box
 answers this one.
 
@@ -1014,6 +1022,22 @@ def probe(cfg: Config, box: str) -> tuple[str, str]:
 Probe = Callable[[Config, str], tuple[str, str]]
 
 
+ROOM = leg.WORKTREE + leg.FLOOR + r"""min_free="$1" pin_writes="$2"
+disk_room "$SKILLS_REPO/scripts/py" "" "$3" "$4"
+"""
+
+
+def disk_room(cfg: Config, box: str, floor: str, writes: int, claims: str, clone: str, worktree: str) -> Done:
+    """One bounded attempt, including transport. Never turn a failed read into a capacity refusal."""
+    try:
+        argv = far_argv(cfg, box, [floor, str(writes), clone, worktree])
+        script = prelude(cfg, box) + claims + ROOM
+        read = proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=cross_timeout(cfg))
+    except (BoxRefused, OSError) as exc:
+        return Done(1, str(exc))
+    return Done(read.rc, one_line(read.stdout.strip() or read.stderr.strip()))
+
+
 # THE WAKE ROUTINE (the header; wave drive's and --wake's). Its far side, on the lab host after its prelude (which sets SKILLS_REPO, the served checkout as
 # FLEET_SKILLS_REPO names it there). Args: the box, the anchor as a fleet name.
 WAKE_FAR = 'exec env WAKE_LAB_ANCHOR="$2" "$SKILLS_REPO/scripts/wake-lab.sh" --wait --wsl "$1"\n'
@@ -1358,7 +1382,9 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 continue  # this worker's dispatched home run is ALREADY, its board repaired whatever the wave says now
             shown_id = execution.shown(block["request_id"])
             need = block["needs"]
-            if "execution_host" in block:
+            if facts and facts.order.disk.problem:
+                why = one_line(f"cannot read project disk settings: {facts.order.disk.problem}")
+            elif "execution_host" in block:
                 # A named box the wave places, but not for this need, contradicts the request: never dispatched there.
                 home = block["execution_host"]
                 why = (f"it names {home} and need {need}, and the wave places {home} for"
@@ -1412,6 +1438,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     held_back = held_call(records)
     if held_back:
         return finish(ASSIGN_ACTION_REQUIRED, ACTION_REQUIRED_LINE + "; ".join(held_back))
+    disk = facts.order.disk if facts else leg.DiskPolicy()
+    site = leg.min_free_gib(cfg) if disk.writes else ""
     for block in selected:
         if "needs" in block and "execution_host" in block and (facts is None or facts.order.problem):
             err(f"ASSIGN NOTE {execution.shown(block['request_id'])}: it is not placed on another box if its own is full"
@@ -1513,6 +1541,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         within: list[str] | None = facts.within if facts is not None else None
         taken: dict[str, list[str]] = {}  # THE PLACEMENT: the worktrees this call placed a run in, per box
         probed: dict[str, tuple[str, str]] = {}  # ... and its alternates' probes, never a hold
+        sent: dict[str, int] = {}  # dispatches absent from the listing, including named home runs
         for block in selected:
             request_id, kind = block["request_id"], block["kind"]
             home: str | None = block.get("execution_host")
@@ -1591,6 +1620,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             answer: StepResult | None = None
             asked = block
             full: list[str] = []
+            cramped: list[str] = []
             skipped: list[str] = []
             dozing: list[str] = []  # the skipped ones that are asleep, reported only when no box takes the block
             for box in boxes:
@@ -1616,7 +1646,19 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                             if word == "asleep":
                                 dozing.append(box)
                             continue
+                if movable and disk.writes and site != "0" and in_roster(cfg, box):
+                    claims = leg.disk_claims(records, box, request_id, sent.get(box, 0))
+                    room = disk_room(cfg, box, site or disk.floor or "20", disk.writes, claims, asked["clone"], asked["checkout"])
+                    if room.rc == 3:
+                        err(f"ASSIGN NO ROOM {shown_id} {execution.shown(box)}: {room.out}; asking the next box")
+                        cramped.append(box)
+                        continue
+                    if room.rc:
+                        err(f"ASSIGN NOTE {shown_id}: cannot read free space on {execution.shown(box)}"
+                            f" (exit {room.rc}); asked as before")
                 answer = take(cfg, verb, payload_of(base_fields, asked))
+                if kind == "correctness" and record is None and (answer.rc in (0, 4) or answer.unreachable):
+                    sent[box] = sent.get(box, 0) + 1
                 if answer.rc == ASSIGN_CAPACITY and movable:
                     err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
                         " measurement holds it (above); asking the next box")
@@ -1628,6 +1670,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     answer = StepResult(1, answer.out, answer.diagnostic)
                 break
             tried = "; ".join(([f"full: {' '.join(map(execution.shown, full))}"] if full else [])
+                              + ([f"no room: {' '.join(map(execution.shown, cramped))}"] if cramped else [])
                               + ([f"skipped: {' '.join(map(execution.shown, skipped))}"] if skipped else []))
             if answer is None:
                 err(f"ASSIGN REFUSED {shown_id}: no box took it ({tried or ('a wake this call re-read the listing, so the next call places it' if refreshed else 'no box to ask')}); nothing assigned:"
