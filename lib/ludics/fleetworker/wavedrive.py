@@ -638,11 +638,20 @@ THE GATE is the launch gate, ``gate --target-repo <repository> --base-branch <MA
 a task is prepared, with ``--no-wait``: a single checker read, no base observer held and no
 polling pause. Pending (exit 4) is read again next tick, without a retry backoff. After 600 seconds of
 pending snapshots at the same observed remote tip (or continuously unreadable tip samples),
-one non-final attention line wakes the
-heartbeat; it admits nothing and changes no retry. The timer and told-once are in memory:
-a verdict (any non-4 exit), a changed tip sample (including readable↔unreadable), or a driver
-restart resets both. Repeated unreadable samples do not reset the interval. Exit 4 also covers
-an unanswered anchor; the notice names both possible causes. Only pending reads sample ``git ls-remote origin refs/heads/<MAIN>`` (10 s timeout);
+one non-final attention line wakes the heartbeat. Every 1800 seconds of NO VERDICT with no
+run in flight or pending source reported wakes it again. A running, source-pending or unknown
+sample breaks this second interval.
+Both clocks are in memory and reset on any non-4 exit, a changed tip sample (including
+readable↔unreadable), or a driver restart. Neither notice admits anything or changes a retry.
+RUN STATUS (#1860). Read gate stderr for the snapshot's NO VERDICT header for this repo,
+branch and sampled eight-digit tip. After the generic unjudged-tip header, also read the
+checker's indented ``(... is running now at <sha8>)`` and ``no verdict  ... — not yet:``
+source lines. Either can still settle the tip, through a push filter or a merged PR's checks.
+The checker reports the newest run per workflow and can omit an older run even at the same SHA.
+An unreadable tip, unmatched report or unanswered anchor leaves run status unknown.
+The non-waiting report's ``NO VERDICT YET`` header requires a pending run in flight.
+A snapshot with one takes the unjudged-tip exit first (or reports red at the tip).
+Only pending reads sample ``git ls-remote origin refs/heads/<MAIN>`` (10 s timeout);
 this diagnostic sample observes changes between ticks, not moves away and back between reads,
 and is never an admission proof. A tick with no gate read leaves the sample unchanged; elapsed wall time includes those gaps;
 the coordinator's waiting gate keeps its one observer. VERDICT FILE BOUNDARY: no saved gate verdict is accepted, for any SHA, age or writer.
@@ -730,6 +739,7 @@ import tempfile
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
+from enum import Enum
 from typing import Any, cast
 
 from ludics import bgrun, cli
@@ -786,6 +796,7 @@ def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str
 POLL = 30
 ATTACH_WAIT = 60.0  # attach answers at once for an exited worker; one that started running since is left for the next tick
 RETRY, TRIES = 300, 6
+GATE_REMINDER = 1800  # seconds between alerts while the snapshot shows no verdict or activity
 FILL = 300.0  # THE FILL: a tick's launch pass starts no further task once it has run this long
 FINAL = ("answered", "attention")
 WAKING = "waking"  # THE WAKE's ledger status: not final
@@ -869,6 +880,14 @@ NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "tri
 HALT_LINE = re.compile(r"HALTED(?: fleet-wide)? \S+ id=([^ \n]+) ")
 CUED = "cued"  # a native entry's ledger status once its cue was told: never told again, and no launch decision
 BEGUN = (*FINAL, CUED, "launching")  # a launch line of a task that is past "not yet launched" (A DRAINED BOX, the header)
+
+
+class GateActivity(Enum):
+    TIP = "snapshot reports runs in flight at the tip"
+    OLDER = "snapshot reports a run in flight at an older commit"
+    SOURCE = "snapshot reports a pending verdict source"
+    IDLE = "snapshot reports no run in flight or pending verdict source"
+    UNKNOWN = "no verdict, or the anchor did not answer"
 
 
 @dataclass(frozen=True)
@@ -1276,6 +1295,7 @@ class Driver:
         self.gate_pending_tip: str | None = None
         self.gate_pending_since = 0.0
         self.gate_pending_told = False
+        self.gate_idle_since: float | None = None
         self.deliver_refusals: dict[str, tuple[int, int, str]] = {}  # corrupt deliveries/*.json told once per signature
         self.stall_path = self.path("logs", "drive.stall")
         self.stalls: dict[str, dict[str, Any]] = {}  # A STALL's clocks, loaded each round
@@ -2691,6 +2711,28 @@ class Driver:
         expected = reassignment_of(self.wave.wave, reason, issue, source, self.wave.profiles[queued.profile], host)
         return expected if expected == approval else None
 
+    def gate_activity(self, sha: str) -> GateActivity:
+        """RUN STATUS. The checker's report uses the tip's own runs (tipfly) for the snapshot header.
+        The parenthesized NO VERDICT forms follow settlement with no runs in flight."""
+        if not sha:
+            return GateActivity.UNKNOWN
+        prefix = f"{self.wave.repository} {self.wave.vars['MAIN']}: NO VERDICT"
+        tip = f"{prefix} for the tip {sha[:8]} — "
+        lines = iter(self.err.split("\n"))
+        for line in lines:
+            if line.startswith(tip + "pending: its own run of "):
+                return GateActivity.TIP
+            if line.startswith(f"{prefix} (tip {sha[:8]}) — "):
+                return GateActivity.IDLE
+            if line == tip + "not green, not red (see above)":
+                for detail in lines:
+                    if re.fullmatch(r"           \(.+ is running now at [0-9a-f]{8}\)", detail):
+                        return GateActivity.OLDER
+                    if detail.startswith("  no verdict  ") and " — not yet: source (a): " in detail:
+                        return GateActivity.SOURCE
+                return GateActivity.IDLE
+        return GateActivity.UNKNOWN
+
     def gate_open(self, slot: Worker) -> bool:
         """THE GATE (the header)."""
         if now() < self.gate_next:
@@ -2699,6 +2741,7 @@ class Driver:
         if done.rc != 4:
             self.gate_pending_tip = None
             self.gate_pending_told = False
+            self.gate_idle_since = None
         if done.rc == 0:
             self.gate_refusal = ""
             return True
@@ -2707,10 +2750,22 @@ class Driver:
                                   f"refs/heads/{self.wave.vars['MAIN']}"], timeout=10)
             fields = tip.split()
             sha = fields[0] if rc == 0 and len(fields) == 2 and SHA40.fullmatch(fields[0]) and fields[1] == f"refs/heads/{self.wave.vars['MAIN']}" else ""
+            stamp = now()
             if sha != self.gate_pending_tip:
-                self.gate_pending_tip, self.gate_pending_since, self.gate_pending_told = sha, now(), False
-            elif not self.gate_pending_told and now() - self.gate_pending_since >= 600:
-                self.tell(slot, LAUNCH, f"the launch gate has stayed pending (no verdict, or the anchor did not answer) for at least 600 s;"
+                self.gate_pending_tip, self.gate_pending_since, self.gate_pending_told = sha, stamp, False
+                self.gate_idle_since = None
+            activity = self.gate_activity(sha)
+            if activity is not GateActivity.IDLE:
+                self.gate_idle_since = None
+            elif self.gate_idle_since is None:
+                self.gate_idle_since = stamp
+            if self.gate_idle_since is not None and stamp - self.gate_idle_since >= GATE_REMINDER:
+                self.tell(slot, LAUNCH, f"the launch gate cannot judge this tip ({sha}). For at least {GATE_REMINDER} s,"
+                          " snapshots have shown no verdict, no run in flight and no pending source. Check which workflow has no verdict.")
+                self.gate_idle_since = stamp
+                self.gate_pending_told = True
+            elif not self.gate_pending_told and stamp - self.gate_pending_since >= 600:
+                self.tell(slot, LAUNCH, f"the launch gate has stayed pending ({activity.value}) for at least 600 s;"
                           f" tip sample {sha or 'unreadable'};"
                           " no queued task is admitted; retrying next tick")
                 self.gate_pending_told = True
