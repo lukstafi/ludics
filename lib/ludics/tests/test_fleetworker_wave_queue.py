@@ -750,6 +750,19 @@ class Queue(DriveCase):
             self.once()
             self.assertEqual(self.placed(), ["far"])
 
+    def test_window_launch_advice_waits_until_the_task_is_otherwise_due(self) -> None:
+        self.window("m1")
+        self.queue({"task": "t50", "profile": "sol", "host": "far", "after": ["t42"]})
+        with self.world(), mock.patch.object(wavedrive, "listing", side_effect=self.snapshot):
+            self.assertIn("no row or queue entry: t42;", self.once()[1])
+            self.rows = [row("t42", state="merged #7")]
+            self.rc["halted"] = 1
+            self.once()
+            self.assertEqual(len(self.attention()), 1, "only the missing prerequisite, no launch advice under a halt")
+            self.rc["halted"] = 0
+            self.assertIn("waiting to launch on far: measurement window m1", self.once()[1])
+            self.assertEqual(self.launched(), [])
+
     def test_prepared_and_single_choice_tasks_wait_through_pending_and_open_windows(self) -> None:
         self.manifest("t50", "far", B)
         self.rows = [row("t50", state="pending")]

@@ -605,8 +605,8 @@ by hand past the capacities put 8 workers on a box of 4.
               with marks timed by the anchor. An unread registry excludes nothing. A mark needs
               a box and a valid request ID. This read cannot prevent a window from opening
               later. Hand launches, resumes, legs and workers already there are unchanged.
-              With just one possible box, tell the coordinator once per task and window request
-              (pending through opening, across restarts), without ending the launch turn. The next
+              For an otherwise due task with one possible box, tell the coordinator once per task
+              and request (pending through opening, across restarts), without ending the launch turn. The next
               tick can use the box again as soon as the window concludes or the mark lapses.
   THE CHOICE  the box of THE BOXES with the most free places, the first of them on a tie. With no
               free place the task waits.
@@ -2583,7 +2583,7 @@ class Driver:
             self.drain_told[queued.task] = held[queued.task]
 
     def available_boxes(self, slot: Worker, boxes: list[str]) -> list[str]:
-        """Exclude windows before either placement pass, including probe fallback and a fixed host."""
+        """Exclude windows from the final choice and probe fallback. Only a due task gets launch advice."""
         blocked = self.snapshot().blocked
         if len(boxes) == 1 and boxes[0] in blocked:
             told = [r.get("launch_window") for r in self.attention_records() if r.get("task") == slot.task]
@@ -2767,9 +2767,6 @@ class Driver:
                     continue
                 self.stage_told.pop(queued.task, None)
             # A prepared task launches where its record says; any other is placed (THE PLACEMENT AT LAUNCH, the header).
-            boxes = self.available_boxes(slot, [record.host] if record is not None else boxes)
-            if not boxes:
-                continue
             host = ((record.host if live.get(record.host, 0) < capacity.get(record.host, 0) else "") if record is not None
                     else self.place(queued, boxes, capacity, live))
             if not host:
@@ -2793,6 +2790,9 @@ class Driver:
                 halt = None
                 if halt_read()[0] != 0:
                     return  # ...and a halt raised since the pass began ends it: a prep under one is refused, final
+            boxes = self.available_boxes(slot, [record.host] if record is not None else boxes)
+            if not boxes:
+                continue
             began = now() if began is None else began
             if record is None and not (host := self.place(queued, boxes, capacity, live, probe=True)):
                 continue  # THE PROBE (the header): no box that answers has room for it

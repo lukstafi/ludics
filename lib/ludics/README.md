@@ -1405,7 +1405,7 @@ dispatch inheritance and the not-launched exception. The new Drive and registry 
 Agent notes (wave-20261125-ludics, t1345): Driver startup retries busy non-blocking flocks for 50 ms. Plain heartbeat carries forward any saved loop liveness sample. Until-attention checks loops last seen stopped before its first sleep. The wave fixtures hold the real shared probe across startup and verify that the original code refuses both verbs.
 
 Agent notes (wave-20261220-ludics, t1865). `Driver.available_boxes` filters the candidates
-before ranking and probing, including a prepared task's sole host. The queue tests use a scratch
+when a task is due, including a prepared task's sole host. The queue tests use a scratch
 registry to check that placement and A LONG WINDOW share a snapshot. Only the anchor judges a
 pending mark's expiry. Its request ID survives renewal and opening, so it keys one launch notice
 per task in the attention log.
