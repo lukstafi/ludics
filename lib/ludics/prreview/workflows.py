@@ -209,7 +209,11 @@ class Reads:
             if not isinstance(item, str) or not item or any(c in item for c in ("\n", "\r", "\t", "\0")):
                 return None
             out.append(item)
-        if digest != _cache_digest(version, sha, out):
+        try:
+            expected = _cache_digest(version, sha, out)
+        except UnicodeEncodeError:
+            return None
+        if digest != expected:
             return None
         return out
 
@@ -229,26 +233,30 @@ class Reads:
         else:
             if not stat.S_ISREG(st.st_mode):
                 return
-        payload = (
-            json.dumps(
-                {
-                    "v": COMMIT_CACHE_VERSION,
-                    "sha": sha,
-                    "files": files,
-                    "sha256": _cache_digest(COMMIT_CACHE_VERSION, sha, files),
-                },
-                separators=(",", ":"),
-                ensure_ascii=False,
+        try:
+            payload = (
+                json.dumps(
+                    {
+                        "v": COMMIT_CACHE_VERSION,
+                        "sha": sha,
+                        "files": files,
+                        "sha256": _cache_digest(COMMIT_CACHE_VERSION, sha, files),
+                    },
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+                + "\n"
             )
-            + "\n"
-        )
+            encoded = payload.encode("utf-8")
+        except UnicodeEncodeError:
+            return
         fd = -1
         tmp = ""
         try:
             fd, tmp = tempfile.mkstemp(prefix=f".{sha}.", suffix=".tmp", dir=shard_dir)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            with os.fdopen(fd, "wb") as handle:
                 fd = -1
-                handle.write(payload)
+                handle.write(encoded)
             os.replace(tmp, dest)
             tmp = ""
         except OSError:

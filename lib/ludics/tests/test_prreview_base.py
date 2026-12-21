@@ -2139,7 +2139,7 @@ class LongRangePathFilterCache(unittest.TestCase):
             )
 
     def test_corrupt_and_nonregular_cache_entries_are_reread_not_trusted(self) -> None:
-        commits = self._chain(6)
+        commits = self._chain(7)
         answers = self._range_world(commits)
         with tempfile.TemporaryDirectory() as state:
             rc0, out0, err0, _ = base_run(answers, ["main", "--snapshot"], state=state)
@@ -2158,7 +2158,12 @@ class LongRangePathFilterCache(unittest.TestCase):
             # 4) Wrong SHA in valid JSON must not be trusted.
             with open(self._cache_file(state, commits[5]), "w", encoding="utf-8") as f:
                 json.dump({"v": 1, "sha": commits[0], "files": ["src/wrong.ml"]}, f)
-            # 5) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
+            # 5) Escaped lone surrogate in files triggers UnicodeEncodeError in digest: treat as miss.
+            with open(self._cache_file(state, commits[6]), "w", encoding="utf-8") as f:
+                f.write(
+                    f'{{"v":1,"sha":"{commits[6]}","files":["src/\\ud800.ml"],"sha256":"{"0" * 64}"}}\n'
+                )
+            # 6) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
             decoy = os.path.join(state, "decoy.json")
             with open(decoy, "w", encoding="utf-8") as f:
                 json.dump({"v": 1, "sha": commits[3], "files": ["src/decoy.ml"]}, f)
@@ -2177,10 +2182,11 @@ class LongRangePathFilterCache(unittest.TestCase):
                     f"repos/o/r/commits/{commits[3]}?per_page=100",
                     f"repos/o/r/commits/{commits[4]}?per_page=100",
                     f"repos/o/r/commits/{commits[5]}?per_page=100",
+                    f"repos/o/r/commits/{commits[6]}?per_page=100",
                 },
             )
             self.assertTrue(os.path.islink(link_path), "a symlink destination must not be replaced")
-            # Now commits[1], [2], [4], [5] were atomically healed; only the symlink re-reads.
+            # Now commits[1], [2], [4], [5], [6] were atomically healed; only the symlink re-reads.
             rc2, out2, err2, gh2 = base_run(bad_answers, ["main", "--snapshot"], state=state)
             self.assertEqual(rc2, 4, out2 + err2)
             self.assertEqual(
