@@ -2139,7 +2139,7 @@ class LongRangePathFilterCache(unittest.TestCase):
             )
 
     def test_corrupt_and_nonregular_cache_entries_are_reread_not_trusted(self) -> None:
-        commits = self._chain(5)
+        commits = self._chain(6)
         answers = self._range_world(commits)
         with tempfile.TemporaryDirectory() as state:
             rc0, out0, err0, _ = base_run(answers, ["main", "--snapshot"], state=state)
@@ -2147,10 +2147,18 @@ class LongRangePathFilterCache(unittest.TestCase):
             # 1) Truncated JSON regular file.
             with open(self._cache_file(state, commits[1]), "w", encoding="utf-8") as f:
                 f.write('{"v":1,"sha":')
-            # 2) Valid JSON with wrong SHA claiming an innocent path while API says lean/Proof.lean.
+            # 2) Duplicate-key JSON claiming an innocent second files list while API says lean/Proof.lean.
             with open(self._cache_file(state, commits[2]), "w", encoding="utf-8") as f:
-                json.dump({"v": 1, "sha": commits[0], "files": ["src/innocent.ml"]}, f)
-            # 3) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
+                f.write(
+                    f'{{"v":1,"sha":"{commits[2]}","files":["lean/Proof.lean"],"files":["src/innocent.ml"]}}\n'
+                )
+            # 3) Deeply nested JSON triggering RecursionError must be treated as a cache miss.
+            with open(self._cache_file(state, commits[4]), "w", encoding="utf-8") as f:
+                f.write("[" * 5000 + "]" * 5000)
+            # 4) Wrong SHA in valid JSON must not be trusted.
+            with open(self._cache_file(state, commits[5]), "w", encoding="utf-8") as f:
+                json.dump({"v": 1, "sha": commits[0], "files": ["src/wrong.ml"]}, f)
+            # 5) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
             decoy = os.path.join(state, "decoy.json")
             with open(decoy, "w", encoding="utf-8") as f:
                 json.dump({"v": 1, "sha": commits[3], "files": ["src/decoy.ml"]}, f)
@@ -2167,10 +2175,12 @@ class LongRangePathFilterCache(unittest.TestCase):
                     f"repos/o/r/commits/{commits[1]}?per_page=100",
                     f"repos/o/r/commits/{commits[2]}?per_page=100",
                     f"repos/o/r/commits/{commits[3]}?per_page=100",
+                    f"repos/o/r/commits/{commits[4]}?per_page=100",
+                    f"repos/o/r/commits/{commits[5]}?per_page=100",
                 },
             )
             self.assertTrue(os.path.islink(link_path), "a symlink destination must not be replaced")
-            # Now commits[1] and commits[2] were atomically healed on disk; only the symlink re-reads.
+            # Now commits[1], [2], [4], [5] were atomically healed; only the symlink re-reads.
             rc2, out2, err2, gh2 = base_run(bad_answers, ["main", "--snapshot"], state=state)
             self.assertEqual(rc2, 4, out2 + err2)
             self.assertEqual(

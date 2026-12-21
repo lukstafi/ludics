@@ -67,6 +67,15 @@ MAX_CACHED_PATHS = 600
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key: {key}")
+        out[key] = value
+    return out
+
+
 def _is_real_dir(path: str) -> bool:
     try:
         st = os.lstat(path)
@@ -163,8 +172,11 @@ class Reads:
         if len(raw_bytes) > MAX_COMMIT_CACHE_BYTES:
             return None
         try:
-            loaded: object = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            loaded: object = json.loads(
+                raw_bytes.decode("utf-8"),
+                object_pairs_hook=_no_duplicate_keys,
+            )
+        except (ValueError, RecursionError):
             return None
         if not isinstance(loaded, dict):
             return None
