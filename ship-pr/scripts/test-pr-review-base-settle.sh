@@ -217,11 +217,13 @@ test_a_merge_reached_through_its_second_parent_is_not_recognized() {
 test_a_range_longer_than_the_cap_is_not_recognized() {
   reset_fixture
   RUNS_1=$(runs_json 1 "$(jq -cn --arg a "$SHA_A" '[{conclusion:"success", head_sha:$a, id:5081}]')")
-  COMPARE_COMMITS=$(jq -cn '[range(21) | "cccccccccccccccccccccccccccccccccccc" + (1000 + . | tostring)]')
+  COMPARE_COMMITS=$(jq -cn '[range(251) | "cccccccccccccccccccccccccccccccccccc" + (1000 + . | tostring)]')
   FILES_DEFAULT='[{"filename":"docs/notes.md"}]'
   run_base --wait=2
   assert_eq "$BASE_RC" 4 "a range past the cap explains no absence"
   assert_not_contains "$BASE_OUTPUT" "within the paths-ignore of" "no recognition may be claimed"
+  assert_contains "$BASE_OUTPUT" "path-filter proof for ci not attempted: 251 commits > cap 250" \
+    "the refusal names the workflow, commit count and cap"
   assert_eq "$(grep -c "commits/cccccccccccccccccccccccccccccccccccc1000" "$REQUEST_LOG")" 0 \
     "and it spends no per-commit read on a range it has already refused"
 }
