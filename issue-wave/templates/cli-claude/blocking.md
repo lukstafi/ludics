@@ -24,8 +24,10 @@ The other sections call a command run this way a long run. One `wait` per Bash c
 - `RUNNING` (3): the designed return: re-issue the wait, in the same turn.
 - `STARTING` (4): re-issue it once; a second one means the launch failed.
 - `STOPPED` (7): the run was stopped on purpose (`bg-run.sh stop`). Do not re-arm it.
-- `DIED` (5): the run was killed. Re-arm it with a new `spawn`, and for `merge --wait` first
-  re-read the merge state.
+- `DIED` (5): the run was killed. Re-arm a watch, a wait or your own batch with a new `spawn`,
+  and for `merge --wait` first re-read the merge state. Never re-run an assigned command, a leg
+  or a hold that died: its command may still be running on its box, so report it to the
+  coordinator.
 
 Never `bg-run.sh stop` your own watch or merge wait in order to end a turn "with nothing running":
 stopping is only for a pause the coordinator asks for. Never write a `sleep`/`until` loop of your

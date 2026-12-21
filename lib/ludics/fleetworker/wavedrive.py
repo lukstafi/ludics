@@ -2113,7 +2113,7 @@ class Driver:
                 return self.attention(worker, turn, "result", f"{request} could not be concluded off {where} (neither run record"
                                                               " reads); worker was NOT resumed: reconcile this completed run and conclude it by hand,"
                                                               " then relay to the worker: run future assigned commands under bg-run.sh new/start"
-                                                              " (native Claude: spawn/wait) and report that record's directory as run, not its runs/"
+                                                              " (a Claude worker: spawn/wait) and report that record's directory as run, not its runs/"
                                                               " parent or a plain log directory; the run-record rule beside EXECUTION_RESULT in Requests also allows"
                                                               " tools/test-run.sh paths run last when the assignment itself is the project runner;"
                                                               " do not rerun this completed command", message)

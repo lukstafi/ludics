@@ -111,7 +111,7 @@ You will be resumed with one of:
 - `EXECUTION_ASSIGNED <request_id>` with the exact command and revision: run only that, at that
   revision (after a rebase, end your turn with `EXECUTION_REBIND <id> <new pushed sha>` first).
   Every assigned command needs its own run record: use the *Blocking rule*'s `bg-run.sh new` /
-  `start` recipe (native Claude: `spawn` / `wait`), wrapping the entire assigned command, including
+  `start` recipe (a Claude worker: `spawn` / `wait`), wrapping the entire assigned command, including
   its slot, hold or leg wrapper; its `log` retains a direct shell leg's transcript. A bg-run
   conclusion also reads the last runner sentinel in that log: a harness with intentionally red
   nested tests needs its own final `harness: exit: <status>` line as well as its returned status.
