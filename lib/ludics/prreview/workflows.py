@@ -11,13 +11,42 @@ contradict.
 Every gh call is the shell's, argument for argument (``--jq`` filters included), and its output is
 read the way the shell read it (see ``shtext``). The two YAML readers were checked against the
 shell's awk programs on 6,000 generated workflow texts, each read four ways: identical answers.
+
+COMMIT FILE-LIST CACHE (ludics#1948). A commit's changed file list is immutable, so ``commit_files``
+caches valid API answers (0 < count < 300) under the ship-pr state directory
+(``session.budget.dir`` when non-empty) at ``commit-files/<sha[:2]>/<sha>.json``, keyed by full
+40-char lowercase hex commit SHA, with no expiry. Only valid JSON objects
+``{"v": 1, "sha": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 600, each entry a
+non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the SHA-256 of
+canonical ``[v, sha, files]``) are trusted; any other content, truncation, checksum mismatch, or
+read error is treated as absent and re-read from GitHub. Cache failures never change a verdict.
+
+DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
+  - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
+    cache subdirectories via ``lstat``) and atomically renames a sibling temp file into place
+    (``tempfile.mkstemp`` + ``os.replace``).
+  - regular file: read via ``lstat`` + ``O_NOFOLLOW``/``O_NONBLOCK`` + ``fstat`` (capped at
+    ``MAX_COMMIT_CACHE_BYTES``), and atomically replaced on write via temp file + ``os.replace``
+    (healing corrupt regular files and keeping concurrent writers whole).
+  - symlink, directory, FIFO, device, socket, descriptor path, or any other non-regular entry:
+    treated as absent without opening on read, and left untouched (not replaced) on write.
+The instant between ``lstat`` and ``os.replace`` on write is not closed; ``os.replace`` replaces
+only the directory entry and never opens or follows the destination.
 """
 
+import contextlib
+import hashlib
+import json
+import os
 import re
+import stat
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 from ludics.prreview.core import GhOk, GhSession, GhUnanswered
+from ludics.prreview.knobs import IGNORE_MAX_COMMITS
 from ludics.prreview.workflow_yaml import paths_ignore_covers, workflow_filter, workflow_keys
 from ludics.prreview.shtext import (
     after_line,
@@ -30,8 +59,45 @@ from ludics.prreview.shtext import (
 )
 
 CONTENTS_DIR_CAP_DEFAULT = 1000
-IGNORE_MAX_COMMITS_DEFAULT = 20
+IGNORE_MAX_COMMITS_DEFAULT = IGNORE_MAX_COMMITS
 HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
+
+COMMIT_CACHE_DIR = "commit-files"
+COMMIT_CACHE_VERSION = 1
+MAX_COMMIT_CACHE_BYTES = 1_048_576
+MAX_CACHED_PATHS = 600
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _cache_digest(version: int, sha: str, files: list[str]) -> str:
+    canonical = json.dumps([version, sha, files], separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key: {key}")
+        out[key] = value
+    return out
+
+
+def _is_real_dir(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode)
+
+
+def _ensure_real_dir(path: str) -> bool:
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return False
+    return _is_real_dir(path)
+
 
 @dataclass(frozen=True)
 class RecognitionLimits:
@@ -61,6 +127,147 @@ class Reads:
         # unread rather than an answer, which the gate past the run-creation grace tells apart. A
         # refusal (a 404 for a file one end lacks) is GitHub's answer, and is not recorded.
         self.unanswered: GhUnanswered | None = None
+        # Set to ``(total_commits, cap)`` when the most recent ``range_files`` call refused a
+        # range solely because ``total_commits > cap`` (ludics#1948); cleared on every call.
+        self.range_cap_exceeded: tuple[int, int] | None = None
+
+    def _commit_cache_paths(self, sha: str) -> tuple[str, str, str] | None:
+        budget = self.session.budget
+        state_dir = budget.dir if budget is not None else ""
+        if not state_dir or _COMMIT_SHA.fullmatch(sha) is None:
+            return None
+        cache_root = os.path.join(state_dir, COMMIT_CACHE_DIR)
+        shard_dir = os.path.join(cache_root, sha[:2])
+        return cache_root, shard_dir, os.path.join(shard_dir, f"{sha}.json")
+
+    def _read_commit_cache(self, sha: str) -> list[str] | None:
+        paths = self._commit_cache_paths(sha)
+        if paths is None:
+            return None
+        cache_root, shard_dir, dest = paths
+        if not (_is_real_dir(cache_root) and _is_real_dir(shard_dir)):
+            return None
+        try:
+            st = os.lstat(dest)
+        except OSError:
+            return None
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        try:
+            fd = os.open(dest, flags)
+        except OSError:
+            return None
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
+                fst = os.fstat(handle.fileno())
+                if not stat.S_ISREG(fst.st_mode) or fst.st_size > MAX_COMMIT_CACHE_BYTES:
+                    return None
+                raw_bytes = handle.read(MAX_COMMIT_CACHE_BYTES + 1)
+        except OSError:
+            return None
+        finally:
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+        if len(raw_bytes) > MAX_COMMIT_CACHE_BYTES:
+            return None
+        try:
+            loaded: object = json.loads(
+                raw_bytes.decode("utf-8"),
+                object_pairs_hook=_no_duplicate_keys,
+            )
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(loaded, dict):
+            return None
+        doc = cast(dict[object, object], loaded)
+        if set(doc.keys()) != {"v", "sha", "files", "sha256"}:
+            return None
+        version = doc["v"]
+        if type(version) is not int or version != COMMIT_CACHE_VERSION:
+            return None
+        if doc["sha"] != sha:
+            return None
+        digest = doc["sha256"]
+        if not isinstance(digest, str):
+            return None
+        files_obj = doc["files"]
+        if not isinstance(files_obj, list):
+            return None
+        files_list = cast(list[object], files_obj)
+        if not 0 < len(files_list) < MAX_CACHED_PATHS:
+            return None
+        out: list[str] = []
+        for item in files_list:
+            if not isinstance(item, str) or not item or any(c in item for c in ("\n", "\r", "\t", "\0")):
+                return None
+            out.append(item)
+        try:
+            expected = _cache_digest(version, sha, out)
+        except UnicodeEncodeError:
+            return None
+        if digest != expected:
+            return None
+        return out
+
+    def _write_commit_cache(self, sha: str, files: list[str]) -> None:
+        paths = self._commit_cache_paths(sha)
+        if paths is None:
+            return
+        cache_root, shard_dir, dest = paths
+        if not (_ensure_real_dir(cache_root) and _ensure_real_dir(shard_dir)):
+            return
+        try:
+            st = os.lstat(dest)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return
+        else:
+            if not stat.S_ISREG(st.st_mode):
+                return
+        try:
+            payload = (
+                json.dumps(
+                    {
+                        "v": COMMIT_CACHE_VERSION,
+                        "sha": sha,
+                        "files": files,
+                        "sha256": _cache_digest(COMMIT_CACHE_VERSION, sha, files),
+                    },
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            encoded = payload.encode("utf-8")
+        except UnicodeEncodeError:
+            return
+        fd = -1
+        tmp = ""
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=f".{sha}.", suffix=".tmp", dir=shard_dir)
+            with os.fdopen(fd, "wb") as handle:
+                fd = -1
+                handle.write(encoded)
+            os.replace(tmp, dest)
+            tmp = ""
+        except OSError:
+            pass
+        finally:
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            if tmp:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
 
     def read(self, args: list[str]) -> str | None:
         result = self.session.retry("read", args)
@@ -110,6 +317,9 @@ class Reads:
         return files or None
 
     def commit_files(self, sha: str) -> list[str] | None:
+        cached = self._read_commit_cache(sha)
+        if cached is not None:
+            return cached
         raw = self.read(
             [
                 "api",
@@ -124,9 +334,14 @@ class Reads:
         count = count_nonempty(raw)
         if not 0 < count < 300:
             return None
-        return nonempty_lines(raw.replace("\t", "\n"))
+        files = nonempty_lines(raw.replace("\t", "\n"))
+        if not files:
+            return None
+        self._write_commit_cache(sha, files)
+        return files
 
     def range_files(self, vsha: str, tip: str) -> list[str] | None:
+        self.range_cap_exceeded = None
         cap = self.limits.ignore_max_commits
         cmp = self.read(
             [
@@ -148,7 +363,10 @@ class Reads:
         if behind != "0":
             return None
         n = int(count)
-        if not 0 < n <= cap:
+        if n > cap:
+            self.range_cap_exceeded = (n, cap)
+            return None
+        if n <= 0:
             return None
         if sum(1 for line in rows.split("\n") if re.match(r"[0-9a-f]{7,}\t", line)) != n:
             return None

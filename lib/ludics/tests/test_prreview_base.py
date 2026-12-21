@@ -333,7 +333,7 @@ class WaitLoop(unittest.TestCase):
             with self.subTest(shape=shape), tempfile.TemporaryDirectory() as state:
                 clock = FakeClock()
                 answers = world(C, page)
-                answers.update({f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                answers.update({f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                     {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
                     f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "src/x.ml"}]})})
                 # Even a live coordinator observer must not refuse this one-shot read.
@@ -353,7 +353,7 @@ class WaitLoop(unittest.TestCase):
 
     def test_snapshot_preserves_the_paths_ignore_proof(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": A}),
-                        **{f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                        **{f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                             {"total_commits": 1, "behind_by": 0,
                              "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
                            f"repos/o/r/commits/{C}?per_page=100": json.dumps(
@@ -391,7 +391,7 @@ class WaitLoop(unittest.TestCase):
             with self.subTest(text=text, path=path):
                 answers = world(C, runs({"conclusion": "success", "head_sha": A}), **{
                     f"repos/o/r/contents/.github/workflows/ci.yml?ref={C}": text,
-                    f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                    f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                         {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
                     f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": path}]})})
                 clock = FakeClock()
@@ -409,7 +409,7 @@ class WaitLoop(unittest.TestCase):
             "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
                 {"workflow_id": 2, "name": "lint", "conclusion": "success", "head_sha": A}),
             f"repos/o/r/contents/.github/workflows/lint.yml?ref={C}": "on:\n  push:\n    paths: [docs/*.md]",
-            f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+            f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                 {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]})})
         for path, expected in (("docs/a.txt", 0), ("docs/a.md", 4), ("src/a.ml", 4)):
             with self.subTest(path=path):
@@ -431,7 +431,7 @@ class WaitLoop(unittest.TestCase):
         ):
             with self.subTest(shape=shape):
                 answers = world(C, runs({"conclusion": "success", "head_sha": A}),
-                                **{f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                                **{f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                                     {"total_commits": 1, "behind_by": 0,
                                      "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
                                    f"repos/o/r/commits/{C}?per_page=100": json.dumps(
@@ -525,7 +525,7 @@ class WaitLoop(unittest.TestCase):
 
     def test_the_absence_grace_settles_on_the_clock_and_not_before(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": A}),
-                        **{f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                        **{f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                             {"total_commits": 1, "behind_by": 0,
                              "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
                            f"repos/o/r/commits/{C}?per_page=100": json.dumps(
@@ -539,7 +539,7 @@ class WaitLoop(unittest.TestCase):
 
     def test_a_docs_only_tip_settles_without_the_clock(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": A}),
-                        **{f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+                        **{f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                             {"total_commits": 1, "behind_by": 0,
                              "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
                            f"repos/o/r/commits/{C}?per_page=100": json.dumps(
@@ -572,7 +572,7 @@ class WaitLoop(unittest.TestCase):
         prev = at(B, 8, "2026-10-05T10:00:00Z")
         stale = at(A, 4, "2026-09-24T09:00:00Z")
         answers = world(C, "", **{
-            f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+            f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                 {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
             f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "src/x.ml"}]})})
         answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = [
@@ -613,7 +613,7 @@ class WaitLoop(unittest.TestCase):
         fly = at(C, 9, "2026-10-05T10:30:00Z", status="in_progress", conclusion=None)
         prev = at(B, 8, "2026-10-05T10:00:00Z")
         answers = world(C, "", **{
-            f"repos/o/r/compare/{B}...{C}?per_page=20": json.dumps(
+            f"repos/o/r/compare/{B}...{C}?per_page=250": json.dumps(
                 {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": B}]}]}),
             f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "src/x.ml"}]})})
         answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = [
@@ -675,7 +675,7 @@ class WaitLoop(unittest.TestCase):
             "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": [
                 lint(at(C, 20, "2026-10-05T11:00:00Z", status="in_progress", conclusion=None)),
                 lint(at(C, 20, "2026-10-05T11:00:00Z"))],
-            f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+            f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                 {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
             f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "docs/x.md"}]})})
         page = "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"
@@ -765,7 +765,7 @@ class WaitLoop(unittest.TestCase):
             f.write("not ours\n")
         page = runs({"conclusion": "success", "head_sha": A, "id": 77})
         answers = world(C, page, **{
-            f"repos/o/r/compare/{A}...{C}?per_page=20": json.dumps(
+            f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                 {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
             f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "src/x.ml"}]})})
         rc, out, err, _ = base_run(answers, ["main", "--wait=900"], state=state,
@@ -2025,6 +2025,218 @@ class EndToEnd(unittest.TestCase):
                 self.assertTrue(any(f"repos/o/r/commits/{H}/check-runs" in " ".join(c) for c in self.gh.calls()),
                                 "the gate read the head's checks through the gh on PATH")
                 self.assertIn(f"(roll-forward rule): o/r#7 @{H[:8]}: green", done.stdout)
+
+
+class LongRangePathFilterCache(unittest.TestCase):
+    """ludics#1948: snapshot path-filter proof over long commit ranges, on-disk commit-files
+    cache, corrupt/non-regular entry handling, and named cap refusal."""
+
+    LEAN_YAML = (
+        "name: Lean proofs\n"
+        "on:\n"
+        "  push:\n"
+        "    branches: [main]\n"
+        "    paths:\n"
+        '      - "lean/**"\n'
+        '      - ".github/workflows/lean.yml"\n'
+        "jobs:\n"
+        "  proofs:\n"
+        "    runs-on: ubuntu-latest\n"
+    )
+
+    @staticmethod
+    def _chain(n: int, *, base_sha: str = A) -> list[str]:
+        return [f"{i + 1:040x}" for i in range(n)]
+
+    def _range_world(
+        self,
+        commits: Sequence[str],
+        *,
+        base_sha: str = A,
+        cap: int = 250,
+        total_commits: int | None = None,
+        file_overrides: dict[str, list[dict[str, str]]] | None = None,
+    ) -> dict[str, Answer]:
+        tip = commits[-1]
+        entries: list[dict[str, object]] = []
+        prev = base_sha
+        for sha in commits:
+            entries.append({"sha": sha, "parents": [{"sha": prev}]})
+            prev = sha
+        answers: dict[str, Answer] = {
+            "repos/o/r/commits/main": json.dumps({"sha": tip}),
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "Lean proofs", "state": "active"}]}
+            ),
+            "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10": runs(
+                {"workflow_id": 1, "name": "Lean proofs", "conclusion": "success", "head_sha": base_sha}
+            ),
+            "repos/o/r/actions/workflows/1": json.dumps({"path": ".github/workflows/lean.yml"}),
+            f"repos/o/r/contents/.github/workflows/lean.yml?ref={tip}": self.LEAN_YAML,
+            f"repos/o/r/compare/{base_sha}...{tip}?per_page={cap}": json.dumps(
+                {
+                    "total_commits": len(commits) if total_commits is None else total_commits,
+                    "behind_by": 0,
+                    "commits": entries[:cap],
+                }
+            ),
+        }
+        overrides = file_overrides or {}
+        for idx, sha in enumerate(commits):
+            files = overrides.get(sha, [{"filename": f"src/mod_{idx}.ml"}])
+            answers[f"repos/o/r/commits/{sha}?per_page=100"] = json.dumps({"files": files})
+        return answers
+
+    @staticmethod
+    def _commit_reads(asked: Sequence[str]) -> list[str]:
+        return [e for e in asked if e.startswith("repos/o/r/commits/") and e.endswith("?per_page=100")]
+
+    @staticmethod
+    def _cache_file(state: str, sha: str) -> str:
+        return os.path.join(state, "commit-files", sha[:2], f"{sha}.json")
+
+    def test_snapshot_admits_77_commit_range_outside_filter(self) -> None:
+        commits = self._chain(77)
+        answers = self._range_world(commits)
+        with tempfile.TemporaryDirectory() as state:
+            clock = FakeClock()
+            rc, out, err, gh = base_run(answers, ["main", "--snapshot"], clock=clock, state=state)
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("outside the paths filter of Lean\\ proofs", out)
+            self.assertEqual(clock.slept, [])
+            self.assertEqual(len(self._commit_reads(gh.asked)), 77)
+
+    def test_snapshot_refuses_77_commit_range_with_one_commit_inside_filter(self) -> None:
+        commits = self._chain(77)
+        answers = self._range_world(commits, file_overrides={commits[38]: [{"filename": "lean/Proof.lean"}]})
+        with tempfile.TemporaryDirectory() as state:
+            clock = FakeClock()
+            rc, out, err, _ = base_run(answers, ["main", "--snapshot"], clock=clock, state=state)
+            self.assertEqual(rc, 4, out + err)
+            self.assertIn("NO VERDICT for the tip", out)
+            self.assertNotIn("outside the paths filter", out)
+            self.assertEqual(clock.slept, [])
+
+    def test_second_read_uses_disk_cache_and_growing_range_fetches_only_new_commits(self) -> None:
+        commits = self._chain(77)
+        answers = self._range_world(commits)
+        with tempfile.TemporaryDirectory() as state:
+            rc1, out1, err1, gh1 = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc1, 0, out1 + err1)
+            self.assertEqual(len(self._commit_reads(gh1.asked)), 77)
+            # Second read in a fresh Base/Reads instance makes zero per-commit API calls.
+            rc2, out2, err2, gh2 = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc2, 0, out2 + err2)
+            self.assertEqual(self._commit_reads(gh2.asked), [])
+            # A growing range fetches only the one new commit.
+            grown = self._chain(78)
+            grown_answers = self._range_world(grown)
+            rc3, out3, err3, gh3 = base_run(grown_answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc3, 0, out3 + err3)
+            self.assertEqual(
+                self._commit_reads(gh3.asked),
+                [f"repos/o/r/commits/{grown[-1]}?per_page=100"],
+            )
+
+    def test_corrupt_and_nonregular_cache_entries_are_reread_not_trusted(self) -> None:
+        commits = self._chain(7)
+        answers = self._range_world(commits)
+        with tempfile.TemporaryDirectory() as state:
+            rc0, out0, err0, _ = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc0, 0, out0 + err0)
+            # 1) Truncated JSON regular file.
+            with open(self._cache_file(state, commits[1]), "w", encoding="utf-8") as f:
+                f.write('{"v":1,"sha":')
+            # 2) Duplicate-key JSON claiming an innocent second files list while API says lean/Proof.lean.
+            with open(self._cache_file(state, commits[2]), "w", encoding="utf-8") as f:
+                f.write(
+                    f'{{"v":1,"sha":"{commits[2]}","files":["lean/Proof.lean"],"files":["src/innocent.ml"]}}\n'
+                )
+            # 3) Deeply nested JSON triggering RecursionError must be treated as a cache miss.
+            with open(self._cache_file(state, commits[4]), "w", encoding="utf-8") as f:
+                f.write("[" * 5000 + "]" * 5000)
+            # 4) Wrong SHA in valid JSON must not be trusted.
+            with open(self._cache_file(state, commits[5]), "w", encoding="utf-8") as f:
+                json.dump({"v": 1, "sha": commits[0], "files": ["src/wrong.ml"]}, f)
+            # 5) Escaped lone surrogate in files triggers UnicodeEncodeError in digest: treat as miss.
+            with open(self._cache_file(state, commits[6]), "w", encoding="utf-8") as f:
+                f.write(
+                    f'{{"v":1,"sha":"{commits[6]}","files":["src/\\ud800.ml"],"sha256":"{"0" * 64}"}}\n'
+                )
+            # 6) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
+            decoy = os.path.join(state, "decoy.json")
+            with open(decoy, "w", encoding="utf-8") as f:
+                json.dump({"v": 1, "sha": commits[3], "files": ["src/decoy.ml"]}, f)
+            link_path = self._cache_file(state, commits[3])
+            os.unlink(link_path)
+            os.symlink(decoy, link_path)
+
+            bad_answers = self._range_world(commits, file_overrides={commits[2]: [{"filename": "lean/Proof.lean"}]})
+            rc1, out1, err1, gh1 = base_run(bad_answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc1, 4, out1 + err1)
+            self.assertEqual(
+                set(self._commit_reads(gh1.asked)),
+                {
+                    f"repos/o/r/commits/{commits[1]}?per_page=100",
+                    f"repos/o/r/commits/{commits[2]}?per_page=100",
+                    f"repos/o/r/commits/{commits[3]}?per_page=100",
+                    f"repos/o/r/commits/{commits[4]}?per_page=100",
+                    f"repos/o/r/commits/{commits[5]}?per_page=100",
+                    f"repos/o/r/commits/{commits[6]}?per_page=100",
+                },
+            )
+            self.assertTrue(os.path.islink(link_path), "a symlink destination must not be replaced")
+            # Now commits[1], [2], [4], [5], [6] were atomically healed; only the symlink re-reads.
+            rc2, out2, err2, gh2 = base_run(bad_answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc2, 4, out2 + err2)
+            self.assertEqual(
+                self._commit_reads(gh2.asked),
+                [f"repos/o/r/commits/{commits[3]}?per_page=100"],
+            )
+
+    def test_valid_json_filename_corruption_is_caught_by_checksum(self) -> None:
+        commits = self._chain(3)
+        answers = self._range_world(commits, file_overrides={commits[1]: [{"filename": "lean/Proof.lean"}]})
+        with tempfile.TemporaryDirectory() as state:
+            # First read populates the cache with the real matching path and refuses.
+            rc0, out0, err0, _ = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc0, 4, out0 + err0)
+            # Flip one character in the cached filename while preserving valid JSON syntax.
+            path = self._cache_file(state, commits[1])
+            with open(path, encoding="utf-8") as f:
+                original = f.read()
+            self.assertIn("lean/Proof.lean", original)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(original.replace("lean/Proof.lean", "mean/Proof.lean", 1))
+            # Must reject the corrupted entry, re-read commits[1] from the API, and still refuse.
+            rc1, out1, err1, gh1 = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc1, 4, out1 + err1)
+            self.assertEqual(
+                self._commit_reads(gh1.asked),
+                [f"repos/o/r/commits/{commits[1]}?per_page=100"],
+            )
+            # And the entry on disk was healed back to lean/Proof.lean.
+            with open(path, encoding="utf-8") as f:
+                self.assertIn("lean/Proof.lean", f.read())
+
+    def test_range_over_cap_prints_named_refusal(self) -> None:
+        commits = self._chain(251)
+        answers = self._range_world(commits, cap=250)
+        rc, out, err, gh = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn("path-filter proof for Lean\\ proofs not attempted: 251 commits > cap 250", out)
+        self.assertEqual(self._commit_reads(gh.asked), [])
+        # Custom cap via LUDICS_PR_IGNORE_MAX_COMMITS.
+        small = self._chain(11)
+        small_answers = self._range_world(small, cap=10)
+        rc2, out2, err2, gh2 = base_run(
+            small_answers,
+            ["main", "--snapshot"],
+            knobs={"LUDICS_PR_IGNORE_MAX_COMMITS": "10"},
+        )
+        self.assertEqual(rc2, 4, out2 + err2)
+        self.assertIn("path-filter proof for Lean\\ proofs not attempted: 11 commits > cap 10", out2)
+        self.assertEqual(self._commit_reads(gh2.asked), [])
 
 
 if __name__ == "__main__":

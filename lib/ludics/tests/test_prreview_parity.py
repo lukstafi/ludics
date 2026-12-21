@@ -274,7 +274,7 @@ KNOBS: Mapping[str, tuple[str, str]] = {
     "LUDICS_PR_ADVISORY_FROM_ENV": ("private", ""),
     "LUDICS_PR_ADVISORY_SETTLE": ("private", ""),
     "LUDICS_PR_CONTENTS_DIR_CAP": ("private", ""),
-    "LUDICS_PR_IGNORE_MAX_COMMITS": ("private", ""),
+    "LUDICS_PR_IGNORE_MAX_COMMITS": ("free", "LUDICS_PR_IGNORE_MAX_COMMITS"),
     "LUDICS_THREADS_PAGE_CAP": ("private", ""),
     "SHIP_PR_REVIEW_POLL_CAP": ("checked", "SHIP_PR_REVIEW_POLL_CAP"),
     "SHIP_PR_BUILD_POLL_CAP": ("checked", "SHIP_PR_BUILD_POLL_CAP"),

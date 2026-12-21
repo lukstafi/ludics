@@ -620,6 +620,14 @@ class _Round:
         return ", ".join(name for _, name in self.tipfly)
 
 
+@dataclass(frozen=True)
+class FilterResult:
+    """One workflow's push path-filter outcome for ``(wfid, vsha, tip)``."""
+
+    reason: str | None
+    cap_note: str = ""
+
+
 class Base:
     """The reads ``base`` makes, and what it remembers across the rounds of one ``--wait``: the
     red runs' job lines, the workflows' push triggers at a tip, and the paths-ignore answers."""
@@ -652,7 +660,7 @@ class Base:
         self._advisory_jobs: Matcher | None = None
         self._repo_gate: Gate | None = None
         self._trigger_cache: dict[str, Trigger] = {}
-        self._filter_cache: dict[str, str | None] = {}
+        self._filter_cache: dict[str, FilterResult] = {}
 
     # --- gh ---
 
@@ -920,45 +928,54 @@ class Base:
 
     # --- the push path filter settle ---
 
-    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str) -> str | None:
+    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str) -> FilterResult:
         trigger = self.push_trigger(wfid, tip)
         if trigger is None or not trigger.body:
-            return None
+            return FilterResult(None)
         body = trigger.body
         try:
             patterns = push_paths(body)
         except UnsupportedPaths as exc:
             warn(f"base: {shell_quote(name)} push filter refused ({exc})")
-            return None
+            return FilterResult(None)
+        ignore_pats = None if patterns is not None else workflow_filter(body, "push", "paths-ignore")
+        if patterns is None and not ignore_pats:
+            return FilterResult(None)
+        files = self.reads.range_files(vsha, tip)
+        if files is None:
+            if self.reads.range_cap_exceeded is not None:
+                n, cap = self.reads.range_cap_exceeded
+                return FilterResult(
+                    None,
+                    f"path-filter proof for {shell_quote(name)} not attempted: {n} commits > cap {cap}",
+                )
+            return FilterResult(None)
         if patterns is not None:
-            files = self.reads.range_files(vsha, tip)
             # The file reader returns @tsv fields. An escaped name cannot prove a non-match.
             if files and all("\\" not in f and not any(p.search(f) for p in patterns) for f in files):
-                return "outside the paths filter of"
-        else:
-            pats = workflow_filter(body, "push", "paths-ignore")
-            if pats:
-                files = self.reads.range_files(vsha, tip)
-                if files is not None and paths_ignore_covers(pats, files):
-                    return "within the paths-ignore of"
-        return None
+                return FilterResult("outside the paths filter of")
+        elif ignore_pats and paths_ignore_covers(ignore_pats, files):
+            return FilterResult("within the paths-ignore of")
+        return FilterResult(None)
 
-    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> str | None:
-        """Every workflow trailing the tip with no run at it needs its own proof."""
+    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> tuple[str | None, str]:
+        """Every workflow trailing the tip with no run at it needs its own proof. Returns
+        ``(reason, cap_note)``: when ``reason`` is None and a range exceeded the cap,
+        ``cap_note`` names the workflow, commit count and cap."""
         if not unrun:
-            return None
+            return None, ""
         why: dict[str, list[str]] = {}
         for wfid, name, vsha in unrun:
             if vsha in ("", "-"):
-                return None
+                return None, ""
             key = f"{wfid}/{vsha}/{tip}"
             if key not in self._filter_cache:
                 self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip)
-            reason = self._filter_cache[key]
-            if reason is None:
-                return None
-            why.setdefault(reason, []).append(shell_quote(name))
-        return " and ".join(f"{reason} {', '.join(names)}" for reason, names in why.items())
+            res = self._filter_cache[key]
+            if res.reason is None:
+                return None, res.cap_note
+            why.setdefault(res.reason, []).append(shell_quote(name))
+        return " and ".join(f"{reason} {', '.join(names)}" for reason, names in why.items()), ""
 
     # --- the named sources ---
 
@@ -1729,6 +1746,7 @@ class Wait:
         tip = ""
         while True:
             rnd = _Round()
+            cap_note = ""
             # A round that waits a quota hold out between its reads is two moments, not one: what it
             # read before the hold may have moved by its end. No verdict is taken from such a round;
             # it is read again whole (``held_over``), as the checks gate does.
@@ -1820,7 +1838,10 @@ class Wait:
             elif (rnd.uncovered > 0 and rnd.tip_unjudged == 0 and rnd.inflight == 0
                   and not rnd.src_pending):
                 settle_why = ""
-                why = b.tip_filtered(rnd.unrun, tip) if rnd.norun == 0 else None
+                if rnd.norun == 0:
+                    why, cap_note = b.tip_filtered(rnd.unrun, tip)
+                else:
+                    why = None
                 if why is not None:
                     settle_why = (
                         "(every commit on the first-parent path from the judged commit up to the tip"
@@ -1843,9 +1864,14 @@ class Wait:
                 no_tip_verdict = True
                 break
             if not now - started < wait_for:
-                waited_note = ("(snapshot: no admission proof for the tip; not polling)" if self.args.snapshot else
-                               f"(--wait ceiling of {wait_for // 60} min reached with a run still"
-                               " unfinished or the tip unjudged — NOT a verdict for the tip)")
+                if self.args.snapshot:
+                    detail = f"; {cap_note}" if cap_note else ""
+                    waited_note = f"(snapshot: no admission proof for the tip{detail}; not polling)"
+                else:
+                    if cap_note:
+                        rnd.out += f"           ({cap_note})\n"
+                    waited_note = (f"(--wait ceiling of {wait_for // 60} min reached with a run still"
+                                   " unfinished or the tip unjudged — NOT a verdict for the tip)")
                 no_tip_verdict = True
                 break
             if now - beat >= knobs.checks_heartbeat:

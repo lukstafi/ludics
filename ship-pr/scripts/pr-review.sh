@@ -728,9 +728,13 @@ ADVISORY_SETTLE=60
 # How many entries the Contents API serves for a directory before it truncates: a workflows
 # directory at the cap is one the paths-ignore recognition cannot read (prreview/workflows.py).
 CONTENTS_DIR_CAP=1000
-# How many commits the paths-ignore recognition reads one by one before it lets the grace answer
-# instead (prreview/workflows.py, head_within_paths_ignore).
-IGNORE_MAX_COMMITS=20
+# How many commits the paths-ignore / push-paths recognition reads before it refuses the proof
+# (prreview/workflows.py, range_files): GitHub's compare endpoint returns up to 250 commits in one
+# page. Honoured from LUDICS_PR_IGNORE_MAX_COMMITS when set to digits; anything else keeps 250.
+case "${LUDICS_PR_IGNORE_MAX_COMMITS:-}" in
+'' | *[!0-9]*) IGNORE_MAX_COMMITS=250 ;;
+*) IGNORE_MAX_COMMITS="$LUDICS_PR_IGNORE_MAX_COMMITS" ;;
+esac
 
 # How far behind its base the branch may fall before `merge` warns loudly (prreview/drift.py).
 STALE_BASE="${SHIP_PR_STALE_BASE:-20}"
