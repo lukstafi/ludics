@@ -39,9 +39,9 @@ class Decide(WaveDirCase):
             gh.route((When(prefix=("issue", "edit")), Answer(rc=label_rc, stderr="label not found" if label_rc else "")))
             yield gh
 
-    def decide(self, text: str, *args: str, tier: str = "mid-wave", call: str = "part 2 may add a bounded replay") -> tuple[int, str, str]:
-        with open(self.body, "w") as f:
-            f.write(text)
+    def decide(self, text: str | bytes, *args: str, tier: str = "mid-wave", call: str = "part 2 may add a bounded replay") -> tuple[int, str, str]:
+        with open(self.body, "wb") as f:
+            f.write(text.encode() if isinstance(text, str) else text)
         return captured(wavedecide.cmd_decide, self.cfg, [self.path, "2154", "--tier", tier, "--call", call, "--body-file", self.body,
                                                           "--by", "Claude Fable 5.2", *args])
 
@@ -71,6 +71,26 @@ class Decide(WaveDirCase):
             self.assertIn("already recorded", out)
             rc, out, _ = self.decide("## Recommendation\n\nx\n", tier="2")
             self.assertEqual((rc, self.shim_calls, len(self.records())), (0, [], 1), "the wave's call under its other tier is the same decision")
+
+    def test_every_tier_checks_the_body_before_locking_even_on_retry_and_recovery(self) -> None:
+        for tier in wavedecide.TIERS:
+            body = self.ANSWER if tier == "3" else "## Recommendation\n"
+            with self.world():
+                self.assertEqual(self.decide(body, tier=tier, call=tier)[0], 0)
+            self.shim_calls.clear()
+            before = self.records()
+            with self.world() as gh, mock.patch.object(wavedecide.fcntl, "flock") as lock:
+                for call, args in (("fresh", ()), (tier, ()), ("recover", ("--posted", self.URL + "1")),
+                                   ("replay", ("--posted", self.URL))):
+                    for data, why in ((body.encode() + b"\xff", "is not UTF-8 text"), (body.encode() + b"\0", "holds a NUL byte"),
+                                      (b"", "is empty"), (b" \t\n", "is empty")):
+                        with self.subTest(tier=tier, call=call, data=data):
+                            rc, out, err = self.decide(data, *args, tier=tier, call=call)
+                            self.assertEqual((rc, out), (2, ""))
+                            self.assertIn("wave decide: --body-file", err)
+                            self.assertIn(why, err)
+                lock.assert_not_called()
+                self.assertEqual((self.shim_calls, gh.calls(), self.records()), ([], [], before))
 
     def test_a_retry_that_overlaps_the_first_calls_post_waits_and_reads_its_record(self) -> None:
         """The check, the post and the record are one locked step: a second call made while the first is posting cannot read an
@@ -311,7 +331,9 @@ class Decide(WaveDirCase):
                           ([*good, "--task", "7x"], "--task '7x' does not match"),
                           ([*good, "--task", "t42", "--issue-wide"], "choose either --task or --issue-wide"),
                           ([*good, "--task", ""], "--task needs a value"),
-                          ([*good[:6], "--body-file", "/nonexistent/body.md", *good[8:]], "cannot be read"),
+                          ([*good[:6], "--body-file", "/nonexistent/body.md", *good[8:]], "does not exist"),
+                          ([*good[:6], "--body-file", self.dir, *good[8:]], "is not a regular file"),
+                          ([*good[:6], "--body-file", "-", *good[8:]], "stdin"),
                           ([*good, "--task"], "--task needs a value"), ([*good, "--force", "1"], "unknown option --force")):
             rc, _, err = captured(wavedecide.cmd_decide, self.cfg, args)
             self.assertEqual(rc, 2, args)
