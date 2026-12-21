@@ -192,17 +192,17 @@ a ``review``: the review checkpoint's protocol, wavereview.py) and ``after-merge
 first of: the wave directory's ``common/<part>``; the shipped part of the worker's own kind,
 ``issue-wave/templates/<native|cli>-<kind>/<part>``; the shipped ``issue-wave/templates/shared/<part>``.
 The repository ships a kind's ``OWN`` parts (who it is, how it runs tests, how it holds a long run,
-its context) for ``native-claude``, ``native-codex``, ``native-gemini``, ``cli-codex`` and ``cli-gemini``, and the ``SHARED`` parts
-once, so a rule both transports follow is stated in one file. A part found nowhere refuses, naming
-it: a kind with no shipped directory (``cli-claude``) takes its own parts from the wave directory.
+its context) for ``native-claude``, ``native-codex``, ``native-gemini``, ``cli-claude``, ``cli-codex`` and
+``cli-gemini``, and the ``SHARED`` parts once, so a rule both transports follow is stated in one file.
+A part found nowhere refuses, naming it.
 
 THE PARTS, where each other part is found (ludics#1072): the wave directory's part wins; for the
 two ``PLANNING`` parts (``planning-paired.md``, ``planning-paired+critique.md``) the shipped
 ``issue-wave/templates/shared/<part>`` stands in when the wave directory has none and the worker's
-kind is one of ``PAIRED`` (``native-claude``, ``native-gemini``, ``cli-codex``, ``cli-gemini``; a native Codex worker
-sends its plan mid-turn, and nothing is shipped for a Claude CLI worker, so a paired wave of
-either supplies its own); any other part is the wave directory's or refuses. The shipped parts are the reference brief, where
-a worker's rules live (issue-wave SKILL.md's *The brief* says what a task part adds to them), and
+kind is one of ``PAIRED`` (``native-claude``, ``native-gemini``, ``cli-claude``, ``cli-codex``, ``cli-gemini``; a
+native Codex worker sends its plan mid-turn, so a paired wave of it supplies its own); any other part
+is the wave directory's or refuses. The shipped parts are the reference brief, where a worker's
+rules live (issue-wave SKILL.md's *The brief* says what a task part adds to them), and
 are read by check-prompts (checkprompts/brieftemplate.py). They hold no project fact: the NAMEs they use are the built-ins
 above plus ``SHIPPED_VARS`` (COORDINATOR, the coordinator's session id, and MAIN, the main branch),
 which the wave file's ``vars`` supply, and PROJECT. The common parts and the planning parts speak of
@@ -329,7 +329,7 @@ COMMON = ("who.md", "where.md", "startup.md", "task.md", "tests.md", "requests.m
 OWN = ("who.md", "tests.md", "blocking.md", "context.md")
 SHARED = tuple(name for name in COMMON if name not in OWN)
 PLANNING = ("planning-paired.md", "planning-paired+critique.md")
-PAIRED = ("native-claude", "native-gemini", "cli-codex", "cli-gemini")  # the kinds the shipped PLANNING parts are for (THE PARTS)
+PAIRED = ("native-claude", "native-gemini", "cli-claude", "cli-codex", "cli-gemini")  # the kinds the shipped PLANNING parts are for (THE PARTS)
 SHIPPED_VARS = ("COORDINATOR", "MAIN")
 CONFIG_CHANGED = 3  # THE DRIVER'S CONFIG: prep's exit when the file differs from the driver's --driver-config
 CONFIG_CHANGED_LINE = "the wave file changed under the driver: "
