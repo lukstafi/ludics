@@ -12,7 +12,9 @@ every decision taken is surfaced: on the issue, by a label, and in a ledger the 
 
 WHAT ``decide`` DOES, in this order:
 
-1. THE TIER says whose decision it is, and the body's first line must agree, since a comment's
+1. Every call, including a retry or a ``--posted`` recovery, must supply a body that passes
+   ``read_body_file`` before the lock: a readable regular file of nonblank UTF-8 text without NUL.
+   THE TIER says whose decision it is, and the body's first line must agree, since a comment's
    heading is how the next wave's decision gate tells a wave's own post from a maintainer decision
    (issue-wave SKILL.md, *Decision gate*):
      2         the wave's recommendation before launch, veto-able
@@ -174,14 +176,7 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
         die(f"wave decide: --task {task!r} does not match {TASK.pattern}")
     if task and issue_wide:
         die("wave decide: choose either --task or --issue-wide")
-    if tier == "3":
-        body = read_body_file("wave decide", opts["--body-file"])
-    else:
-        try:
-            with open(opts["--body-file"], encoding="utf-8") as f:
-                body = f.read()
-        except OSError as exc:
-            die(f"wave decide: --body-file {opts['--body-file']!r} cannot be read ({exc.strerror})")
+    body = read_body_file("wave decide", opts["--body-file"])
     issue = f"{wave.issue_repository}#{args[1].lstrip('#')}"
     first = next((line.strip() for line in body.splitlines() if line.strip()), "")
     if tier == "3" and first != MAINTAINER_HEADING:
