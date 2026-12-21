@@ -16,9 +16,10 @@ COMMIT FILE-LIST CACHE (ludics#1948). A commit's changed file list is immutable,
 caches valid API answers (0 < count < 300) under the ship-pr state directory
 (``session.budget.dir`` when non-empty) at ``commit-files/<sha[:2]>/<sha>.json``, keyed by full
 40-char lowercase hex commit SHA, with no expiry. Only valid JSON objects
-``{"v": 1, "sha": "<sha>", "files": ["..."]}`` (0 < len < 600, each entry a non-empty string with
-no NUL/CR/LF/TAB) are trusted; any other content, truncation, or read error is treated as absent
-and re-read from GitHub. Cache failures never change a verdict.
+``{"v": 1, "sha": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 600, each entry a
+non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the SHA-256 of
+canonical ``[v, sha, files]``) are trusted; any other content, truncation, checksum mismatch, or
+read error is treated as absent and re-read from GitHub. Cache failures never change a verdict.
 
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
@@ -34,6 +35,7 @@ only the directory entry and never opens or follows the destination.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -65,6 +67,11 @@ COMMIT_CACHE_VERSION = 1
 MAX_COMMIT_CACHE_BYTES = 1_048_576
 MAX_CACHED_PATHS = 600
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _cache_digest(version: int, sha: str, files: list[str]) -> str:
+    canonical = json.dumps([version, sha, files], separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -181,12 +188,15 @@ class Reads:
         if not isinstance(loaded, dict):
             return None
         doc = cast(dict[object, object], loaded)
-        if set(doc.keys()) != {"v", "sha", "files"}:
+        if set(doc.keys()) != {"v", "sha", "files", "sha256"}:
             return None
         version = doc["v"]
         if type(version) is not int or version != COMMIT_CACHE_VERSION:
             return None
         if doc["sha"] != sha:
+            return None
+        digest = doc["sha256"]
+        if not isinstance(digest, str):
             return None
         files_obj = doc["files"]
         if not isinstance(files_obj, list):
@@ -199,6 +209,8 @@ class Reads:
             if not isinstance(item, str) or not item or any(c in item for c in ("\n", "\r", "\t", "\0")):
                 return None
             out.append(item)
+        if digest != _cache_digest(version, sha, out):
+            return None
         return out
 
     def _write_commit_cache(self, sha: str, files: list[str]) -> None:
@@ -219,7 +231,12 @@ class Reads:
                 return
         payload = (
             json.dumps(
-                {"v": COMMIT_CACHE_VERSION, "sha": sha, "files": files},
+                {
+                    "v": COMMIT_CACHE_VERSION,
+                    "sha": sha,
+                    "files": files,
+                    "sha256": _cache_digest(COMMIT_CACHE_VERSION, sha, files),
+                },
                 separators=(",", ":"),
                 ensure_ascii=False,
             )

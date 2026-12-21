@@ -2077,7 +2077,7 @@ class LongRangePathFilterCache(unittest.TestCase):
                 {
                     "total_commits": len(commits) if total_commits is None else total_commits,
                     "behind_by": 0,
-                    "commits": entries,
+                    "commits": entries[:cap],
                 }
             ),
         }
@@ -2187,6 +2187,31 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self._commit_reads(gh2.asked),
                 [f"repos/o/r/commits/{commits[3]}?per_page=100"],
             )
+
+    def test_valid_json_filename_corruption_is_caught_by_checksum(self) -> None:
+        commits = self._chain(3)
+        answers = self._range_world(commits, file_overrides={commits[1]: [{"filename": "lean/Proof.lean"}]})
+        with tempfile.TemporaryDirectory() as state:
+            # First read populates the cache with the real matching path and refuses.
+            rc0, out0, err0, _ = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc0, 4, out0 + err0)
+            # Flip one character in the cached filename while preserving valid JSON syntax.
+            path = self._cache_file(state, commits[1])
+            with open(path, encoding="utf-8") as f:
+                original = f.read()
+            self.assertIn("lean/Proof.lean", original)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(original.replace("lean/Proof.lean", "mean/Proof.lean", 1))
+            # Must reject the corrupted entry, re-read commits[1] from the API, and still refuse.
+            rc1, out1, err1, gh1 = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc1, 4, out1 + err1)
+            self.assertEqual(
+                self._commit_reads(gh1.asked),
+                [f"repos/o/r/commits/{commits[1]}?per_page=100"],
+            )
+            # And the entry on disk was healed back to lean/Proof.lean.
+            with open(path, encoding="utf-8") as f:
+                self.assertIn("lean/Proof.lean", f.read())
 
     def test_range_over_cap_prints_named_refusal(self) -> None:
         commits = self._chain(251)

@@ -938,29 +938,24 @@ class Base:
         except UnsupportedPaths as exc:
             warn(f"base: {shell_quote(name)} push filter refused ({exc})")
             return FilterResult(None)
-        if patterns is not None:
-            files = self.reads.range_files(vsha, tip)
-            if files is None and self.reads.range_cap_exceeded is not None:
+        ignore_pats = None if patterns is not None else workflow_filter(body, "push", "paths-ignore")
+        if patterns is None and not ignore_pats:
+            return FilterResult(None)
+        files = self.reads.range_files(vsha, tip)
+        if files is None:
+            if self.reads.range_cap_exceeded is not None:
                 n, cap = self.reads.range_cap_exceeded
                 return FilterResult(
                     None,
                     f"path-filter proof for {shell_quote(name)} not attempted: {n} commits > cap {cap}",
                 )
+            return FilterResult(None)
+        if patterns is not None:
             # The file reader returns @tsv fields. An escaped name cannot prove a non-match.
             if files and all("\\" not in f and not any(p.search(f) for p in patterns) for f in files):
                 return FilterResult("outside the paths filter of")
-        else:
-            pats = workflow_filter(body, "push", "paths-ignore")
-            if pats:
-                files = self.reads.range_files(vsha, tip)
-                if files is None and self.reads.range_cap_exceeded is not None:
-                    n, cap = self.reads.range_cap_exceeded
-                    return FilterResult(
-                        None,
-                        f"path-filter proof for {shell_quote(name)} not attempted: {n} commits > cap {cap}",
-                    )
-                if files is not None and paths_ignore_covers(pats, files):
-                    return FilterResult("within the paths-ignore of")
+        elif ignore_pats and paths_ignore_covers(ignore_pats, files):
+            return FilterResult("within the paths-ignore of")
         return FilterResult(None)
 
     def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> tuple[str | None, str]:
