@@ -299,10 +299,11 @@ turns (wave-20261111-ocannl closed 48 issues in 61 PRs in a night; the maintaine
 2026-11-13 is to keep that reach).
 
 Propose a wave to the user in one exchange: the issues, the box any of them names, the parallel groups,
-and what is deferred to a later wave and why. Take the plan's Parallelism and Dependencies
-sections as the starting truth, then adjust for churn surfaces the plan does not model: two
-issues editing the same file or golden serialize even if logically independent, and an issue
-that adds test stanzas sequences after one that reshapes the affected goldens or scanners. Size
+and what is deferred to a later wave and why. Start from the plan's Parallelism and Dependencies
+sections, then account for overlaps they miss. Serialize issues editing the same file or
+golden even if logically independent. During planning, order tasks that add directives to
+the same versioned grammar (`.github/fleet-leg` or `.github/ship-pr-merge-build`).
+Schedule test stanza additions after changes that reshape the affected goldens or scanners. Size
 golden work by grepping the goldens for the literal output text the change alters, not by the tests
 that run the code (ahrefs/ocannl#1369's brief expected many re-promotions; one golden pinned the
 text, lukstafi/ocannl-staging#1398). GPU

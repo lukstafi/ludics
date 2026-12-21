@@ -1,5 +1,6 @@
 - Repository: `@@REPO@@` (GitHub; PRs and branches), main branch `@@MAIN@@`. Issues live in
-  `@@ISSUE_REPO@@`. Pass `--repo` to every `gh` command.
+  `@@ISSUE_REPO@@`. Pass `--repo` to every `gh` command that accepts it. For `gh api`, use a
+  repository-qualified endpoint such as `repos/@@REPO@@/pulls/<pr>/comments`.
 - Your worktree (absolute, already created, yours alone to write): `@@WT@@`
 - Your branch: `@@BR@@`, created from base `@@BASE@@` (@@BASE_ORIGIN@@).
 - Never edit `@@CHECKOUT@@` (the project's main checkout: other sessions read it; it is read,
