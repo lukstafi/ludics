@@ -60,14 +60,27 @@ WAKE_LAB_LOCK_DIR="$LOCKS"; export WAKE_LAB_LOCK_DIR
 # ...and the execution registry `status` counts reservations from (ludics-lite#359) and every
 # destroyer reads before it acts (#445): a stub reader, so no case reads the real registry or asks
 # the anchor box over ssh. It prints FW_LISTING, by default an empty registry, with status FW_RC;
-# FW_LOCKCHECK=<box> logs to FW_LOG whether that box's lane lock was held when it was read.
+# FW_FIRST orders the two registry reads in the measured restart case. The first log entry
+# proves that worker has reached the registry, so waiting for its lane to be released cannot
+# mistake a not-yet-taken lock for a finished restart. The reader's probe cap bounds both waits.
 cat >"$TMP/fleet-worker.sh" <<'FW'
 #!/usr/bin/env bash
 [ "$*" = "execution list --active --compact" ] || exit 9
-if [ -n "${FW_LOCKCHECK:-}" ]; then
-  if perl -e 'use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or exit 0; exit(flock($f, LOCK_EX | LOCK_NB) ? 1 : 0)' \
-       "$WAKE_LAB_LOCK_DIR/$FW_LOCKCHECK.lock"; then st=held; else st=free; fi
-  printf 'registry read with lane=%s\n' "$st" >>"$FW_LOG"
+if [ -n "${FW_FIRST:-}" ]; then
+  case ${n:-} in rog|minix) ;; *) exit 9 ;; esac
+  if [ "$n" != "$FW_FIRST" ]; then
+    while [ ! -s "$FW_LOG" ]; do sleep 0.02; done
+    perl -e 'use Fcntl ":flock"; open(my $f, "<", $ARGV[0]) or die; flock($f, LOCK_SH) or die' \
+      "$WAKE_LAB_LOCK_DIR/$FW_FIRST.lock" || exit 9
+  fi
+  if [ "$n" = rog ]; then
+    perl -e 'use Fcntl ":flock"; open(my $f, "<", $ARGV[0]) or die;
+      my $held = !flock($f, LOCK_SH | LOCK_NB) && $!{EWOULDBLOCK};
+      print $held ? "rog lane=held\n" : "rog lane=free or unknown\n"' \
+      "$WAKE_LAB_LOCK_DIR/rog.lock" >>"$FW_LOG" || exit 9
+  else
+    printf '%s\n' minix >>"$FW_LOG"
+  fi
 fi
 printf '%s' "${FW_LISTING-[]}"; exit "${FW_RC:-0}"
 FW
@@ -654,26 +667,36 @@ out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WSL_WAIT_SECONDS=1 SSH_UP="rog
 # lab locks; `--as` spares the caller's own, `--force` skips the check, and an unreadable registry
 # refuses. The refusal is a phase of its own, and nothing reaches the measured box's Windows host.
 measured='[{"request_id":"m-445","request":{"execution_host":"rog-nv-wsl","kind":"measurement"},"state":"running"}]'
-FW_LOG="$TMP/fw.log"; export FW_LOG
-: > "$SSH_LOG"; : > "$FW_LOG"
-out=$(env FW_LISTING="$measured" FW_LOCKCHECK=rog WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WSL_WAIT_SECONDS=1 \
-  SSH_UP="rog-lan minix-lan rog-nv-wsl minix-amd-wsl" "$WL" restart-wsl rog minix 2>&1); rc=$?
-[ "$rc" -ne 0 ] && grep -q 'measurement: m-445 (running)' <<<"$out" \
-  && grep -q 'wsl restart REFUSED on rog: an exclusive measurement reservation names it' <<<"$out" \
-  && grep -q '^wsl restart REFUSED on: rog (an exclusive measurement holds the box' <<<"$out" \
-  && grep -q '^wsl up on: minix$' <<<"$out" \
-  && ok "restart-wsl refuses the measured box and restarts its unmeasured neighbour (rc=$rc)" \
-  || ko "restart-wsl took a measured box, or its neighbour with it (rc=$rc) -- $out"
-grep -q '^rog-' "$SSH_LOG" && ko "a command reached the measured box: $(grep '^rog-' "$SSH_LOG")" \
-  || ok "...and nothing reaches the measured box"
-grep -q '^minix-lan :: wsl.exe --shutdown$' "$SSH_LOG" && ok "...while its neighbour's VM is restarted" \
-  || ko "the neighbour was not restarted: $(cat "$SSH_LOG")"
-grep -qx 'registry read with lane=held' "$FW_LOG" && ! grep -q 'lane=free' "$FW_LOG" \
-  && ok "...having read the registry while it held the box's lane lock" \
-  || ko "the registry was read with rog's lane lock free: $(cat "$FW_LOG")"
-for f in rog.lock rog.hold.lock; do
-  perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <"$WAKE_LAB_LOCK_DIR/$f" \
-    && ok "...and the measured box's $f is free again" || ko "a refused restart kept rog's $f"
+# The registry command takes no box argument. With n exported, start_wsl's local n keeps
+# the export attribute and names the caller in the stub. A lost tag fails the ordered check.
+FW_LOG="$TMP/fw.log"
+for first in rog minix; do
+  : > "$SSH_LOG"; : > "$FW_LOG"
+  out=$(env FW_LISTING="$measured" n= FW_FIRST="$first" FW_LOG="$FW_LOG" \
+    WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WSL_WAIT_SECONDS=1 \
+    SSH_UP="rog-lan minix-lan rog-nv-wsl minix-amd-wsl" "$WL" restart-wsl rog minix 2>&1); rc=$?
+  [ "$rc" -ne 0 ] && grep -q 'measurement: m-445 (running)' <<<"$out" \
+    && grep -q 'wsl restart REFUSED on rog: an exclusive measurement reservation names it' <<<"$out" \
+    && grep -q '^wsl restart REFUSED on: rog (an exclusive measurement holds the box' <<<"$out" \
+    && grep -q '^wsl up on: minix$' <<<"$out" \
+    && ok "restart-wsl refuses the measured box and restarts its unmeasured neighbour (rc=$rc)" \
+    || ko "restart-wsl took a measured box, or its neighbour with it (rc=$rc) -- $out"
+  grep -q '^rog-' "$SSH_LOG" && ko "a command reached the measured box: $(grep '^rog-' "$SSH_LOG")" \
+    || ok "...and nothing reaches the measured box"
+  grep -q '^minix-lan :: wsl.exe --shutdown$' "$SSH_LOG" && ok "...while its neighbour's VM is restarted" \
+    || ko "the neighbour was not restarted: $(cat "$SSH_LOG")"
+  case $first in
+    rog)   expected=$'rog lane=held\nminix' ;;
+    minix) expected=$'minix\nrog lane=held' ;;
+  esac
+  reads=$(cat "$FW_LOG")
+  [ "$reads" = "$expected" ] \
+    && ok "...rog holds its lane during its own registry read ($first first)" \
+    || ko "unexpected registry reads ($first first), expected [$expected], got [$reads]"
+  for f in rog.lock rog.hold.lock; do
+    perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <"$WAKE_LAB_LOCK_DIR/$f" \
+      && ok "...and the measured box's $f is free again" || ko "a refused restart kept rog's $f"
+  done
 done
 : > "$SSH_LOG"
 out=$(env FW_LISTING="$measured" WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WAIT_SECONDS=1 WAKE_LAB_WSL_WAIT_SECONDS=1 \
