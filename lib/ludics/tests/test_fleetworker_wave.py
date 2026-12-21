@@ -402,7 +402,7 @@ class ShippedTemplate(unittest.TestCase):
     part, for an issue task in each planning mode and for a --source task: no placeholder left."""
 
     def test_each_shipped_kind_renders_whole_with_every_section_in_order(self) -> None:
-        """Native Claude and Codex briefs and a Codex CLI worker's: the kind's own parts and the shared
+        """Native Claude and Codex briefs and a Claude or Codex CLI worker's: the kind's own parts and the shared
         ones, an issue task and a --source task, with the review checkpoint and without."""
         root = os.path.dirname(os.path.dirname(waveprep.TEMPLATES))
         with tempfile.TemporaryDirectory() as d:
@@ -417,11 +417,12 @@ class ShippedTemplate(unittest.TestCase):
                 "worker_prefix": "wx", "agent_host": "mac-studio", "transport": "subagent", "kind": "claude",
                 "standing_purpose": "standing iteration for @@T@@", "vars": {"COORDINATOR": "local_c", "MAIN": "main"},
                 "profiles": {"sol": {"transport": "cli", "kind": "codex"},
+                             "opus": {"transport": "cli", "kind": "claude", "model": "opus"},
                              "native": {"transport": "subagent", "kind": "codex"}},
                 "hosts": {"rog": {"checkout": "/srv/ludics", "scratch": "/srv/scratch"}}}
             for review in (False, True):
                 w = wave.parse_wave(os.path.join(d, "wave.json"), {**data, **({"review": {"kind": "claude", "model": "opus"}} if review else {})})
-                for profile, host in (("", ""), ("sol", "rog"), ("native", "")):
+                for profile, host in (("", ""), ("sol", "rog"), ("opus", "rog"), ("native", "")):
                     for task, number, issue, source in (("t7", "7", "lukstafi/ludics#7", ""), ("p8", "9", "", "lukstafi/ludics#9")):
                         with self.subTest(review=review, profile=profile, task=task):
                             prep = waveprep.Prep(w, task, number, issue, source, A, "none", [], set(), "/state", profile, host)
@@ -461,6 +462,16 @@ class ShippedTemplate(unittest.TestCase):
                                 own = brief.split("## Running tests")[1].split("## Landing: ship-pr")[0]
                                 self.assertNotIn("bg-run.sh spawn", own)
                                 self.assertNotIn("Claude Code", own)
+                            elif profile == "opus":
+                                runs = f"/srv/scratch/wave-x-ludics/{task}/runs"
+                                self.assertIn("You are a Claude Code CLI worker of wave `wave-x-ludics`, task `" + task + "`", brief)
+                                self.assertIn("tmux session on `rog`", brief)
+                                self.assertIn("Never edit `/srv/ludics` (the project's main checkout", brief)
+                                self.assertIn(f'execution slot --bg "{runs}" --cpu', brief)
+                                self.assertIn(f'bg-run.sh spawn "{runs}" -- <cmd> [arg...]', brief)
+                                self.assertEqual(brief.count("bg-run.sh wait <dir> --within 540"), 2, "a CLI worker waits up to its 600 s limit")
+                                own = brief.split("## Startup")[0] + brief.split("## Running tests")[1].split("## Requests")[0]
+                                self.assertNotIn("subagent cap", own)
                             elif profile:
                                 self.assertIn("You are a Codex CLI worker of wave `wave-x-ludics`, task `" + task + "`", brief)
                                 self.assertIn("tmux session on `rog`", brief)
@@ -477,7 +488,7 @@ class ShippedTemplate(unittest.TestCase):
                                 self.assertNotIn("Codex", brief.split("## Landing: ship-pr")[0])
 
     def test_the_parts_are_split_as_the_code_says_and_no_kind_restates_a_shared_one(self) -> None:
-        listed = {name: sorted(os.listdir(os.path.join(waveprep.TEMPLATES, name))) for name in ("shared", "native-claude", "native-codex", "native-gemini", "cli-codex", "cli-gemini")}
+        listed = {name: sorted(os.listdir(os.path.join(waveprep.TEMPLATES, name))) for name in ("shared", "native-claude", "native-codex", "native-gemini", "cli-claude", "cli-codex", "cli-gemini")}
         self.assertEqual(listed.pop("shared"), sorted(waveprep.SHARED + waveprep.PLANNING))
         for kind, parts in listed.items():
             self.assertEqual(parts, sorted(waveprep.OWN), kind)

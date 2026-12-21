@@ -46,16 +46,14 @@ A wave copies no brief text forward. The repository ships the reference template
   ship-pr, the review checkpoint (only for a wave file that names a `review`), the steps after
   the merge, and the paired-planning additions, `planning-paired.md` and
   `planning-paired+critique.md` ([paired-planning.md](paired-planning.md));
-- `native-claude/`, `native-codex/`, `native-gemini/`, `cli-codex/` and `cli-gemini/`: what differs
-  by the worker's kind. That is who it is, how it runs tests, how it holds a long run, and how it
+- `native-claude/`, `native-codex/`, `native-gemini/`, `cli-claude/`, `cli-codex/` and `cli-gemini/`:
+  what differs by the worker's kind. That is who it is, how it runs tests, how it holds a long run, and how it
   keeps its context lean.
 
 `wave prep` puts the common sections in a fixed order and takes each from the wave directory's
 `common/<part>` when it has one, else from the worker's own kind, else from `shared/`
 (waveprep.py's header, *THE COMMON PARTS*). A wave directory's `common.md` replaces all of them.
-Nothing is shipped for a Claude CLI worker's own four parts, so such a wave writes them under
-`common/`. Native Codex uses managed foreground command sessions and messages its coordinator
-mid-turn. The shipped planning parts are not for it: under a Codex coordinator, pairing a Codex worker needs
+Native Codex uses managed foreground command sessions and messages its coordinator mid-turn. The shipped planning parts are not for it: under a Codex coordinator, pairing a Codex worker needs
 the user's tier-3 confirmation (issue-wave SKILL.md's pairing rule,
 [*Planning mode, per issue*](../SKILL.md#planning-mode-per-issue)); an approved paired wave
 supplies its own planning parts.
@@ -172,8 +170,9 @@ notes a worker that is off its issue's arm: [ab-testing.md](ab-testing.md#the-sp
 task. For a CLI task it makes nothing on the box and reserves nothing: `fleet-worker.sh launch`
 makes a CLI worker's worktree and takes its standing reservation in one fenced step. `wave launch
 <wave.json> <task>` runs that launch from what prep recorded, then reserves the task's legs and
-sets its row. A Codex CLI worker's brief is the shipped one (`cli-codex/` with `shared/`), and so is
-a Gemini one's (`cli-gemini/`; the agy slug carries the effort, so the profile names none). A
+sets its row. A Codex CLI worker's brief is the shipped one (`cli-codex/` with `shared/`), and so are
+a Claude one's (`cli-claude/`; `{"transport": "cli", "kind": "claude", "model": "opus"}` is the whole
+profile) and a Gemini one's (`cli-gemini/`; the agy slug carries the effort, so the profile names none). A
 Gemini worker's box needs agy signed
 in for SSH sessions, whose token agy keeps apart from the desktop's: `ssh -t <box> agy` once;
 `preflight <box> --gemini` probes a headless turn in a tmux session there and reports the SSH token

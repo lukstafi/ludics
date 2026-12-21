@@ -81,9 +81,10 @@ bounds how many may be outstanding on a box, never how many runs the box carries
   siblings. A [leg](#a-leg-on-another-box) or an `execution
   hold` is the same pair with `bg-run.sh spawn <parent> -- <the command>`: a leg's slot is the
   far box's and a hold takes none, and either's own run can outlast the cap.
-- **A main session and a CLI or app Claude worker: the foreground `execution slot -- <batch>`.**
+- **A main session and an app Claude worker: the foreground `execution slot -- <batch>`.**
   It has no subagent cap, only the tool's 600 s maximum, and takes `--bg <parent>` for a batch
-  that can outlast that, a window's wait included.
+  that can outlast that, a window's wait included. A CLI Claude worker's shipped brief takes
+  `--bg` for every batch, since one queued behind other workers' slots can outlast 600 s.
 - **A Codex worker, native or CLI: no `--bg` rule.** It has no subagent cap and keeps the
   foreground command in its turn ([what a returned turn
   means](native-codex.md#what-a-returned-turn-means)); a local native one with managed exec

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import unittest
 from collections.abc import Generator
 from typing import Any
@@ -848,16 +849,35 @@ class Prep(WaveDirCase):
         with open(os.path.join(waveprep.TEMPLATES, "shared", "planning-paired.md")) as f:
             self.assertIn("@@ISSUE_REPO@@#@@N@@", f.read(), "the fixture reads the shipped part, not a copy")
 
-    def test_the_shipped_planning_part_stands_in_for_no_native_codex_or_claude_cli_worker(self) -> None:
-        for more in ({"kind": "codex"}, {"kind": "claude", "transport": "cli"}):
-            with self.subTest(**more):
-                self.rewave(**more)
-                with self.world():
-                    rc, out, _ = self.prep("t42", "--base", "main", "--mode", "paired")
-                self.assertEqual(rc, 1, out)
-                self.assertIn(f"WAVE PREP REFUSED t42: the template part {self.wavedir}/planning-paired.md does not exist", out)
-                self.assertNotIn("nor the shipped", out)
-                self.assert_made_nothing(out)
+    def test_the_shipped_planning_part_stands_in_for_no_native_codex_worker(self) -> None:
+        self.rewave(kind="codex")
+        with self.world():
+            rc, out, _ = self.prep("t42", "--base", "main", "--mode", "paired")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"WAVE PREP REFUSED t42: the template part {self.wavedir}/planning-paired.md does not exist", out)
+        self.assertNotIn("nor the shipped", out)
+        self.assert_made_nothing(out)
+
+    def test_a_claude_cli_worker_preps_from_the_shipped_parts_alone(self) -> None:
+        # No common.md and no common/ in the wave directory: cli-claude/ and shared/ give the whole
+        # brief, the shipped planning part included.
+        os.unlink(os.path.join(self.wavedir, "common.md"))
+        self.assertFalse(os.path.exists(os.path.join(self.wavedir, "common")))
+        self.write("project.md", "## This project\nUse the project tests.\n")
+        self.rewave(kind="claude", transport="cli", vars={"COORDINATOR": "local_c", "MAIN": "main"})
+        with self.world():
+            rc, out, err = self.prep("t42", "--base", "main", "--mode", "paired")
+        self.assertEqual(rc, 0, out + err)
+        brief = self.brief()
+        self.assertNotIn("@@", brief)
+        self.assertTrue(brief.startswith("## Who you are and where you work\n\nYou are a Claude Code CLI worker of wave"), brief[:200])
+        self.assertIn("for the\ncoordinator session `local_c`", brief)
+        self.assertIn("## Paired planning (mode: paired)", brief)
+        self.assertIn("## This project", brief)
+        self.assertIn("execution slot --bg", brief)
+        self.assertIn("bg-run.sh wait <dir> --within 540", brief)
+        self.assertNotIn("subagent cap", brief)
+        self.assertNotIn("codex exec", brief)
 
     def test_native_codex_without_wave_common_parts_renders(self) -> None:
         os.unlink(os.path.join(self.wavedir, "common.md"))
@@ -1038,10 +1058,10 @@ class Prep(WaveDirCase):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("## The wave's own project part, t42\n", self.brief())
 
-    def test_a_kind_with_no_shipped_directory_takes_its_own_parts_from_the_wave(self) -> None:
+    def test_the_wave_directorys_common_parts_win_over_the_shipped_ones(self) -> None:
         os.unlink(os.path.join(self.wavedir, "common.md"))
-        # A kind with no shipped directory takes its own parts from the wave directory, one by one,
-        # and the shared ones from the repository; a wave directory's part wins over a shipped one.
+        # The wave directory's common parts win, one by one, over the kind's shipped parts and the
+        # shared ones; a part it lacks is still the shipped one.
         os.makedirs(os.path.join(self.wavedir, "common"))
         for name in waveprep.OWN:
             self.write(f"common/{name}", f"## The wave's own {name} for @@WORKER@@\n")
@@ -1062,12 +1082,16 @@ class Prep(WaveDirCase):
     def test_a_part_neither_the_wave_nor_the_repository_has_refuses(self) -> None:
         os.unlink(os.path.join(self.wavedir, "common.md"))
         self.rewave(kind="claude", transport="cli")
-        with self.world():
+        # Every kind ships its own parts, so a tree that ships only shared/ stands in for a kind without.
+        templates = os.path.join(self.dir, "templates")
+        shutil.copytree(os.path.join(waveprep.TEMPLATES, "shared"), os.path.join(templates, "shared"))
+        with self.world(), mock.patch.object(waveprep, "TEMPLATES", templates):
             rc, out, _ = self.prep("t42", "--base", "main")
+            shipped = waveprep.shipped_dir("claude", True)
         self.assertEqual(rc, 1)
         self.assertIn(f"WAVE PREP REFUSED t42: the common part who.md exists nowhere: not {self.wavedir}/common.md (the whole of"
-                      f" them), nor {self.wavedir}/common/who.md, nor {waveprep.shipped_dir('claude', True)}/who.md, nor"
-                      f" {waveprep.TEMPLATES}/shared/who.md", out)
+                      f" them), nor {self.wavedir}/common/who.md, nor {shipped}/who.md, nor"
+                      f" {templates}/shared/who.md", out)
         self.assert_made_nothing(out)
         self.write("common.md", "C\n")
         os.unlink(os.path.join(self.wavedir, "legs.md"))

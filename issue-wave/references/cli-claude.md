@@ -90,16 +90,17 @@ Claude or Codex, is the handoff driver, which reads and answers each turn a mark
 ([coordinator-kit.md](coordinator-kit.md#when-to-call-each-verb), step 9). The hand procedure in
 this file is for its attention lines and for a wave with no driver running.
 
-## A Codex CLI worker's brief
+## A CLI worker's brief
 
-SKILL.md's *The brief* holds for every transport, and `wave prep` renders a Codex CLI worker's
-from the shipped template: `issue-wave/templates/cli-codex/` for what differs from a native Claude
-worker's, and `issue-wave/templates/shared/` for the rest
+SKILL.md's *The brief* holds for every transport, and `wave prep` renders a CLI worker's from the
+shipped template: `issue-wave/templates/cli-claude/` or `issue-wave/templates/cli-codex/` for what
+differs from a native Claude worker's, and `issue-wave/templates/shared/` for the rest
 ([coordinator-kit.md](coordinator-kit.md#the-shipped-brief-template)). What differs is in those
 four parts, so read them there and restate none of it in a wave's own text (wave-20261107 rewrote
-half of a native brief by hand, ludics#539): batches, the watch and the merge wait run in the
-foreground of the turn; every handoff is the turn's final message; the scratch is the box's own;
-Codex refuses `rm -rf` and `rm -f`, so the worker leaves its build directory in place.
+half of a native brief by hand, ludics#539): every handoff is the turn's final message; the
+scratch is the box's own; batches, the watch and the merge wait run under `bg-run.sh` for a Claude
+worker and in the foreground for a Codex one (*Blocking in a headless turn*, below); Codex refuses
+`rm -rf` and `rm -f`, so its worker leaves its build directory in place.
 
 What that leaves to the coordinator:
 
@@ -127,12 +128,11 @@ is not in the stream, though, so a Claude worker whose turn ended on one reads a
 brief of every CLI worker tells it to block inside the turn on every watch, wait and suite until
 the command returns - bounded calls re-issued, never an `until`/`sleep` loop:
 
-- a Claude worker runs anything that can outlast the 600 s foreground cap under `bg-run.sh`, as
-  [native-claude.md, *Blocking on a run*](native-claude.md#blocking-on-a-run) says (its batches
-  stay in the foreground under that bound: the every-batch `--bg` rule there is the native
-  worker's ~180 s subagent cap, which a CLI worker does not have): `spawn`
+- a Claude worker runs anything that can outlast the 600 s foreground cap under `bg-run.sh`, every
+  slot-held batch included (one queued behind other workers' slots can), as
+  [native-claude.md, *Blocking on a run*](native-claude.md#blocking-on-a-run) says: `spawn`
   (`fleet-worker.sh execution slot --bg` for a slot-held batch) prints the run directory, then
-  foreground `wait` calls re-issued in the SAME turn until one prints `rc=`;
+  foreground `wait --within 540` calls re-issued in the SAME turn until one prints `rc=`;
 - a Codex worker keeps the command in the foreground of its turn, as
   [native-codex.md](native-codex.md#what-a-returned-turn-means) says.
 

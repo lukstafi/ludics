@@ -684,9 +684,8 @@ What no template can know is the coordinator's, written in the task's part (`tas
   colleagues.
 
 A wave directory may override a shipped part (`common/<part>`, `project.md`,
-`planning-<mode>.md`: the kit's *The wave directory*). Nothing is shipped for a native Codex or a
-Claude CLI worker's own four parts, so such a wave writes them, and they state what the shipped
-kinds' parts state in that transport's form: the slot-wrapped batch ([which
+`planning-<mode>.md`: the kit's *The wave directory*). A wave that overrides a kind's own part
+states what the shipped kinds' parts state in that transport's form: the slot-wrapped batch ([which
 form](references/executions.md#exclusivity-and-the-run-time-slots)), the commit gate read off the
 batch's own status, never a pipe, and blocking on every run before yielding
 ([native-codex.md](references/native-codex.md#local-managed-command-sessions), [Blocking in a
