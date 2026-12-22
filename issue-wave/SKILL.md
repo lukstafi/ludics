@@ -105,8 +105,8 @@ script; they are what the coordinator tells its workers.
 ## Inputs
 
 - **The plan**: `~/self-improve/plans/<core>.md`, one per project group, named after the
-  group's core project (`ocannl`, `ludics`, `invargent`, `lukstafi.github.io`, `ppx_minidebug`;
-  the repositories in each are listed in the `daily-issue-planning` routine), maintained daily by
+  group's core project (`ocannl`, `ludics`, `invargent`, `deep-schema`, `lukstafi.github.io`,
+  `ppx_minidebug`; the repositories in each are listed in the `daily-issue-planning` routine), maintained daily by
   the Daily Issue Planning task (an old date: no activity since). A wave is bound to one
   repository by its `wave.json`, so read the plan of the group holding that repository live at every
   invocation, never from a remembered copy. Asked for a wave with no project named, read them all

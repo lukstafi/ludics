@@ -27,13 +27,14 @@ Do not start editing until `git -C ~/self-improve pull --rebase` has actually su
 
 There is one plan per project group, at `~/self-improve/plans/<core>.md`, named after the group's core project. Each accounts for all currently open issues across the group's GitHub repositories:
 
-| Core | Plan | Repositories |
-| --- | --- | --- |
-| `ocannl` | `plans/ocannl.md` | ahrefs/ocannl (PRs at lukstafi/ocannl-staging), lukstafi/ocaml-cudajit, lukstafi/ocaml-metal, lukstafi/ocaml-dataprep, lukstafi/ocaml-hipjit |
-| `ludics` | `plans/ludics.md` | lukstafi/ludics, lukstafi/flotilla, lukstafi/self-improve |
-| `invargent` | `plans/invargent.md` | lukstafi/invargent |
-| `lukstafi.github.io` | `plans/lukstafi.github.io.md` | lukstafi/lukstafi.github.io, lukstafi/curious-ocaml |
-| `ppx_minidebug` | `plans/ppx_minidebug.md` | lukstafi/ppx_minidebug, and the user's open PRs to ocaml-community/notty-community (from the fork lukstafi/notty-community, whose issues are disabled): list each as a PR a worker would adopt, never as an issue, since a wave reads a wavefront number as an issue |
+| Core | Repositories |
+| --- | --- |
+| `ocannl` | ahrefs/ocannl (PRs at lukstafi/ocannl-staging), lukstafi/ocaml-cudajit, lukstafi/ocaml-metal, lukstafi/ocaml-dataprep, lukstafi/ocaml-hipjit |
+| `ludics` | lukstafi/ludics, lukstafi/flotilla, lukstafi/self-improve |
+| `invargent` | lukstafi/invargent |
+| `deep-schema` | lukstafi/deep-schema |
+| `lukstafi.github.io` | lukstafi/lukstafi.github.io, lukstafi/curious-ocaml |
+| `ppx_minidebug` | lukstafi/ppx_minidebug, and the user's open PRs to ocaml-community/notty-community (from the fork lukstafi/notty-community, whose issues are disabled): list each as a PR a worker would adopt, never as an issue, since a wave reads a wavefront number as an issue |
 
 Check yourself which groups moved; the others get no subagent, and their plans stay unread and unedited. First note this run's check time, `date -u +%Y-%m-%dT%H:%M:%SZ`. A group's `<since>` is the check time its plan was last built from, a trailer of the sync commit:
 
