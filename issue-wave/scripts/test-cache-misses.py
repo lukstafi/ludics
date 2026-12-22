@@ -18,7 +18,8 @@ def stamp(seconds):
     return f'2026-10-17T{12 + seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}.000Z'
 
 
-def reply(at, mid, read, written, tool=None, command='', stop=None, output=0, short=None):
+def reply(at, mid, read, written, tool=None, command='', stop=None, output=0, short=None,
+          model='claude-opus-5-5'):
     content = [{'type': 'text', 'text': 'ok'}]
     if tool:
         content.append({'type': 'tool_use', 'id': f'tu-{mid}', 'name': tool, 'input': {'command': command}})
@@ -26,7 +27,7 @@ def reply(at, mid, read, written, tool=None, command='', stop=None, output=0, sh
              'output_tokens': output}
     if short is not None:
         usage['cache_creation'] = {'ephemeral_5m_input_tokens': short, 'ephemeral_1h_input_tokens': written - short}
-    message = {'id': mid, 'model': 'claude-opus-5-5', 'content': content, 'usage': usage}
+    message = {'id': mid, 'model': model, 'content': content, 'usage': usage}
     if stop:
         message['stop_reason'] = stop
     return {'type': 'assistant', 'timestamp': stamp(at) if isinstance(at, int) else at, 'message': message}
@@ -163,8 +164,8 @@ class CacheMisses(unittest.TestCase):
         self.assertIn('  resume: 1 turns, 40200 tokens, gaps 2699-2699 s', out)
 
     def test_the_cost_line_weighs_each_kind_by_its_price(self):
-        # reads 1e6 x 0.1 = 100000; writes 20000 at 1h x 2 + 40000 at 5m x 1.25 = 90000;
-        # uncached 2 x 2 = 4; output 2000 x 5 = 10000: 200004 in all.
+        # reads 1e6 x 0.05 = 50000; writes 20000 at 1h x 2 + 40000 at 5m x 1.25 = 90000;
+        # uncached 2 x 2 = 4; output 2000 x 5 = 10000: 150004 in all.
         self.transcript('agent-g', [
             message(0, 'brief'),
             reply(1, 'm1', 500000, 40000, 'Bash', 'ls', output=1000, short=40000),
@@ -174,7 +175,32 @@ class CacheMisses(unittest.TestCase):
         ])
         rc, out = self.run_report()
         self.assertEqual(out.splitlines()[1], 'cost: reads 1000000, writes 60000, uncached 4, output 2000 tokens; '
-                                              'reads 50%, writes 45%, uncached 0%, output 5%')
+                                              'reads 33%, writes 60%, uncached 0%, output 7%')
+
+    def test_a_cache_read_is_weighed_by_its_messages_model(self):
+        # One message per case: 1e6 read x the model's rate, 25000 written at 1h x 2 = 50000, uncached 2.
+        for model, reads, writes in (('claude-opus-5-6', 50, 50), ('claude-opus-5-5', 50, 50),
+                                     ('claude-sonnet-5-6', 50, 50), ('claude-fable-5-2', 33, 67),
+                                     ('claude-opus-5', 67, 33), ('claude-haiku-5-5', 67, 33),
+                                     ('claude-haiku-4-5-20251001', 67, 33)):
+            with self.subTest(model=model):
+                self.transcript('agent-m', [message(0, 'brief'), reply(1, 'm1', 1000000, 25000, model=model)])
+                rc, out = self.run_report()
+                self.assertEqual(out.splitlines()[1],
+                                 'cost: reads 1000000, writes 25000, uncached 2, output 0 tokens; '
+                                 f'reads {reads}%, writes {writes}%, uncached 0%, output 0%')
+
+    def test_one_transcripts_models_are_each_weighed_at_their_own_rate(self):
+        # 1e6 x 0.05 + 1e6 x 0.025 + 1e6 x 0.1 = 175000 of reads; 87500 at 1h x 2 = 175000 of writes.
+        self.transcript('agent-n', [
+            message(0, 'brief'),
+            reply(1, 'm1', 1000000, 87500, 'Bash', 'ls', model='claude-opus-5-6'),
+            result(2), reply(3, 'm2', 1000000, 0, 'Bash', 'ls', model='claude-fable-5-2'),
+            result(4), reply(5, 'm3', 1000000, 0, model='claude-opus-5'),
+        ])
+        rc, out = self.run_report()
+        self.assertEqual(out.splitlines()[1], 'cost: reads 3000000, writes 87500, uncached 6, output 0 tokens; '
+                                              'reads 50%, writes 50%, uncached 0%, output 0%')
 
     def test_session_reads_only_that_sessions_workers(self):
         for session in ('mine', 'other'):

@@ -29,14 +29,16 @@ Output: one summary line, `cache-misses: <m> miss turns of <t> in <n> subagent t
 <tokens> tokens, gaps <min>-<max> s`, the gap being the time from the turn before to the result
 that started this one. A second line is what the transcripts' requests cost, by kind:
 `cost: reads <r>, writes <w>, uncached <u>, output <o> tokens; reads <x>%, writes <y>%, uncached
-<v>%, output <z>%`, each message's usage taken from its latest record, the shares weighted by the input price's multiples (cache read 0.1, cache
-write 2 at the 1-hour TTL and 1.25 at 5 minutes, uncached input 1, output 5); a write whose usage
-does not split it by TTL is weighed at 2. Reads are each request re-reading the whole context, so
-their share says how much context size times requests is costing (SKILL.md, *Wave mode*). A
-third line counts the transcripts' compactions, their `compact_boundary` entries: `compactions: <c>
-(<p> precomputed), <b> tokens before, <a> after`, a precomputed one being a summary the harness
-wrote in the background and swapped in at the next turn, as it does for a session idle near the end
-of its cache. The turn after a compaction writes the compacted context, so it is never a miss.
+<v>%, output <z>%`, each message's usage taken from its latest record, the shares weighted by the
+input price's multiples (cache read by the message's model, ``READ_KINDS``: 0.025, 0.05, or 0.1 for
+a model not named there; cache write 2 at the 1-hour TTL and 1.25 at 5 minutes, uncached input 1,
+output 5); a write whose usage does not split it by TTL is weighed at 2. Reads are each request
+re-reading the whole context, so their share says how much context size times requests is costing
+(SKILL.md, *Wave mode*). A third line counts the transcripts' compactions, their
+`compact_boundary` entries: `compactions: <c> (<p> precomputed), <b> tokens before, <a> after`, a
+precomputed one being a summary the harness wrote in the background and swapped in at the next
+turn, as it does for a session idle near the end of its cache. The turn after a compaction writes
+the compacted context, so it is never a miss.
 --list adds one line per miss, `<transcript> <timestamp> gap=<s> written=<tokens> <cause>`, and
 one per compaction, `<transcript> <timestamp> compaction trigger=<trigger> precomputed=<yes|no>
 before=<tokens> after=<tokens>`.
@@ -112,8 +114,21 @@ PROG = "cache-misses.py"
 DESCRIPTION = "Report the turns of a wave's workers that missed the prompt cache: Claude Code subagents, or agy's."
 
 MIN_WRITE = 2000
-# Multiples of the input price: a cache read, a cache write at each TTL, uncached input, output.
-WEIGHTS = {"reads": 0.1, "writes_1h": 2.0, "writes_5m": 1.25, "uncached": 1.0, "output": 5.0}
+# Multiples of the input price: a cache read at each rate, a cache write at each TTL, uncached input, output.
+READ_WEIGHTS = {"reads": 0.1, "reads_5pct": 0.05, "reads_2.5pct": 0.025}
+WEIGHTS = {**READ_WEIGHTS, "writes_1h": 2.0, "writes_5m": 1.25, "uncached": 1.0, "output": 5.0}
+# The models whose cache reads cost less than the standard 0.1, by model id prefix
+# (platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22).
+READ_KINDS = {
+    "claude-opus-5-6": "reads_5pct",
+    "claude-opus-5-5": "reads_5pct",
+    "claude-sonnet-5-6": "reads_5pct",
+    "claude-sonnet-5-5": "reads_5pct",
+    "claude-fable-5-2": "reads_2.5pct",
+    "claude-fable-5-1": "reads_2.5pct",
+    "claude-mythos-5-2": "reads_2.5pct",
+    "claude-mythos-5-1": "reads_2.5pct",
+}
 
 type Tool = tuple[str, str]
 # A Claude miss: (timestamp, gap, written, cause); a compaction: (timestamp, trigger, precomputed, before, after).
@@ -126,6 +141,11 @@ type AgyScan = tuple[dict[str, int], list[AgyMiss], list[tuple[int, int | None]]
 
 def when(stamp: str) -> float:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def read_kind(model: object) -> str:
+    """The READ_WEIGHTS key a cache read by ``model`` counts under."""
+    return next((kind for prefix, kind in READ_KINDS.items() if str(model).startswith(prefix)), "reads")
 
 
 def cause_of(tool: Tool) -> str:
@@ -166,7 +186,8 @@ def scan(path: Path) -> tuple[int, list[Miss], dict[str, int], list[Compaction]]
     turns = 0
     misses: list[Miss] = []
     compactions: list[Compaction] = []
-    usages: dict[Any, dict[str, Any]] = {}  # message id -> its latest usage: a streamed message's records repeat it
+    # message id -> its latest usage and its model: a streamed message's records repeat it
+    usages: dict[Any, tuple[dict[str, Any], object]] = {}
     compacted = False  # a compaction since the latest counted turn: the next one writes its context
     last_reply: float | None = None  # timestamp of the latest assistant entry
     last_other: float | None = None  # timestamp of the latest other entry, the result that starts a turn
@@ -202,7 +223,7 @@ def scan(path: Path) -> tuple[int, list[Miss], dict[str, int], list[Compaction]]
         usage = cast(dict[str, Any], found) if isinstance(found, dict) and found else {}
         real = bool(usage) and message.get("model") != "<synthetic>"
         if real:
-            usages[message.get("id")] = usage
+            usages[message.get("id")] = usage, message.get("model")
         if real and message.get("id") not in seen:
             seen.add(message.get("id"))
             written: int = usage.get("cache_creation_input_tokens") or 0
@@ -226,12 +247,12 @@ def scan(path: Path) -> tuple[int, list[Miss], dict[str, int], list[Compaction]]
         resumed = False
         ended = message.get("stop_reason") == "end_turn"
     cost = dict.fromkeys(WEIGHTS, 0)
-    for usage in usages.values():
+    for usage, model in usages.values():
         written = usage.get("cache_creation_input_tokens") or 0
         split = usage.get("cache_creation")
         five = cast(dict[str, Any], split).get("ephemeral_5m_input_tokens") if isinstance(split, dict) else None
         short = min(five or 0, written)
-        cost["reads"] += usage.get("cache_read_input_tokens") or 0
+        cost[read_kind(model)] += usage.get("cache_read_input_tokens") or 0
         cost["writes_5m"] += short
         cost["writes_1h"] += written - short
         cost["uncached"] += usage.get("input_tokens") or 0
@@ -241,14 +262,14 @@ def scan(path: Path) -> tuple[int, list[Miss], dict[str, int], list[Compaction]]
 
 def cost_line(cost: dict[str, int]) -> str:
     weighed = {
-        "reads": cost["reads"] * WEIGHTS["reads"],
+        "reads": sum(cost[k] * w for k, w in READ_WEIGHTS.items()),
         "writes": cost["writes_1h"] * WEIGHTS["writes_1h"] + cost["writes_5m"] * WEIGHTS["writes_5m"],
         "uncached": cost["uncached"] * WEIGHTS["uncached"],
         "output": cost["output"] * WEIGHTS["output"],
     }
     total = sum(weighed.values()) or 1
     shares = ", ".join(f"{k} {round(100 * v / total)}%" for k, v in weighed.items())
-    return (f"cost: reads {cost['reads']}, writes {cost['writes_1h'] + cost['writes_5m']}, "
+    return (f"cost: reads {sum(cost[k] for k in READ_WEIGHTS)}, writes {cost['writes_1h'] + cost['writes_5m']}, "
             f"uncached {cost['uncached']}, output {cost['output']} tokens; {shares}")
 
 

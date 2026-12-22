@@ -129,9 +129,10 @@ minutes from its last request (a main session's an hour) unless the coordinator'
 that returns past ~300 s makes the worker's next turn rewrite its whole context: over
 2026-10-09..17, 1147 worker turns wrote 299M tokens that way, 95% of them after a `bg-run.sh
 wait`, none after a gap under 300 s. With it that turn re-reads the cache at a tenth of the input
-price, and the price is a cache write at twice the input price instead of 1.25 times, which those
-misses dwarf. Under a 180 s subagent cap the default bound is 170 s, inside the 5 minutes, so the
-TTL decides only for the other gaps and once the cap is lifted (a 540 s bound).
+price or less (a twentieth on Opus 5.5+), and the price is a cache write at twice the input
+price instead of 1.25 times, which those misses dwarf. Under a 180 s subagent cap the default bound
+is 170 s, inside the 5 minutes, so the TTL decides only for the other gaps and once the cap is
+lifted (a 540 s bound).
 [`scripts/cache-misses.py`](../scripts/cache-misses.py) counts such turns (SKILL.md, *Close out*).
 
 ## Idle workers

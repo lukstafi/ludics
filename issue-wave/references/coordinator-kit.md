@@ -359,7 +359,7 @@ driver hands you as an attention line.
    cross-family `by_kind` entries by worker kind) has a second model read each worker's PR:
 
    ```json
-   "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.5",
+   "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.6",
               "project_part": ".github/review-checkpoint.md"}
    ```
 
