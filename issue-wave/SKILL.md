@@ -192,13 +192,13 @@ wave_mode=regular` (or `sprint`), name it in the decision gate's wave summary, a
 recovery and every post-wave, as the chip mode is kept.
 
 What the modes trade, from wave-20261023 (OCANNL, 30 native Claude workers, the host's 1-hour
-subagent cache TTL): the workers' 4,106 requests missed the cache twice, rewriting 943k tokens,
-about 1.4% of their token cost. Both misses were idle gaps of 2.0-2.3 h on the coordinator's side:
+subagent cache TTL): the workers' 4,671 requests missed the cache twice, rewriting 943k tokens,
+about 1.9% of their token cost. Both misses were idle gaps of 2.0-2.3 h on the coordinator's side:
 a concluded measurement whose worker was resumed two hours late, and a worker held idle on a
 deferred two-hour measurement. Claude Code 2.1.309 compacts such a worker instead of rewriting its
 context: it writes the summary once a session has sat idle about 55 minutes, before the 1-hour
 cache expires ([Idle workers](references/native-claude.md#idle-workers); seen on main sessions,
-for workers ludics#850). No wait inside a worker's turn missed. Cache reads were 74% of the
+for workers ludics#850). No wait inside a worker's turn missed. Cache reads were 60% of the
 cost: every request re-reads the worker's whole context (the median worker peaked at 330k tokens),
 so the bill grows with context size times requests, roughly with the square of a worker's length.
 `cache-misses.py` prints both (*Close out*).

@@ -7,7 +7,7 @@
       "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
                  "critic": {"model": "opus", "effort": "high"}}
     },
-    "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"},
+    "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.6"},
     "planning": {
       "planner": {"model": "fable", "effort": "high"},
       "critic": {"model": "gpt-6.3-astra", "effort": "high"}
