@@ -261,7 +261,7 @@ def reviewer_call(call: "Call", prompt: str) -> tuple[str, list[str], bytes]:
     if review.kind == "gemini":
         return "agy", agy.argv(review.model), agy.message(prompt)
     if review.kind == "codex":
-        return "codex", codex_argv(review.model, review.effort or "high", checkout, call.answer), \
+        return "codex", codex_argv(review.model, review.effort, checkout, call.answer), \
             prompt.encode("utf-8", "surrogateescape")
     raise AssertionError(f"no reviewer for kind {review.kind}")
 

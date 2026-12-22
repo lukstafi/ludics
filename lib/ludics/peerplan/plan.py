@@ -111,7 +111,7 @@ from typing import cast
 from ludics import agy, bgrun, claude as claude_cli, cli, fs, proc
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, WAVE, planner_target_ok, string_map, task_ok
 from ludics.fleetworker.takeover import row_of
-from ludics.fleetworker.wave import REVIEW_NAME, TASK, PlanningModel, Wave, parse_wave
+from ludics.fleetworker.wave import DEFAULT_EFFORT, REVIEW_NAME, TASK, PlanningModel, Wave, parse_wave
 from ludics.peerplan import transcript
 
 PROG = "peer-plan.sh"
@@ -119,7 +119,6 @@ ROOT = Path(__file__).resolve().parents[3]
 PY = ROOT / "scripts" / "py"
 BG_RUN = ROOT / "issue-wave" / "scripts" / "bg-run.sh"
 FLEET_WORKER = BG_RUN.with_name("fleet-worker.sh")
-DEFAULT_EFFORT = "high"
 CLAUDE_MODELS = ("fable", "opus")
 CLAUDE_TOOLS = "Read,Grep,Glob"
 

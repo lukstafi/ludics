@@ -109,10 +109,10 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     the review checkpoint's reviewer (wavereview.py): ``kind`` the CLI that runs
                     it (``claude``, ``codex``, or ``gemini`` for Antigravity's ``agy``), ``model``
                     its model (an agy model's slug carries its effort: ``gemini-4-neon-high``),
-                    ``effort`` reasoning effort for ``codex``/``claude``, ``label`` the name its
-                    posts carry (default: the model), ``project_part`` the project's own review
-                    part, a path as ``project_part`` above, ``timeout`` whole seconds (default
-                    1800). Optional ``by_kind`` maps worker kind (``claude``/``codex``/``gemini``)
+                    ``effort`` reasoning effort for ``codex``/``claude`` (default ``high``),
+                    ``label`` the name its posts carry (default: the model), ``project_part``
+                    the project's own review part, a path as ``project_part`` above,
+                    ``timeout`` whole seconds (default 1800). Optional ``by_kind`` maps worker kind (``claude``/``codex``/``gemini``)
                     to a reviewer object (inheriting top-level ``project_part`` and ``timeout``);
                     ``by_kind`` may be used alone for cross-family reviews without a top-level
                     default reviewer.
@@ -393,6 +393,9 @@ PLACE_REQUIRED, PLACE_OPTIONAL = ("needs",), ("checkout",)
 REVIEW_REQUIRED, REVIEW_OPTIONAL = ("kind", "model"), ("effort", "label", "project_part", "timeout")
 REVIEW_TOP_KEYS = (*REVIEW_REQUIRED, *REVIEW_OPTIONAL, "by_kind")
 REVIEW_KINDS = ("claude", "gemini", "codex")
+# What a planner, a critic or a reviewer with no effort of its own runs at: a headless CLI left to
+# itself takes its own default, which no wave file shows. A gemini slug carries its effort.
+DEFAULT_EFFORT = "high"
 PLANNING_KEYS = ("planner", "critic", "by_kind")
 PLANNING_MODEL_REQUIRED, PLANNING_MODEL_OPTIONAL = ("model",), ("effort",)
 # A reviewer's model and label: what a CLI flag and pr-review.sh comment's footer both take.
@@ -632,9 +635,10 @@ def _parse_review_item(entry: dict[str, Any], what: str, *, default_part: str = 
     if kind not in REVIEW_KINDS:
         raise ValueError(f"{what}.kind must be one of {', '.join(REVIEW_KINDS)}, not {json.dumps(kind)}")
     model = text(entry, "model", what, REVIEW_NAME)
-    effort = text(entry, "effort", what, REVIEW_NAME) if "effort" in entry else ""
-    if kind == "gemini" and effort:
+    if kind == "gemini" and "effort" in entry:
         raise ValueError(f"{what}.effort is not used with gemini (an agy model's slug carries its effort)")
+    default_effort = "" if kind == "gemini" else DEFAULT_EFFORT
+    effort = text(entry, "effort", what, REVIEW_NAME) if "effort" in entry else default_effort
     timeout: Any = entry.get("timeout", default_timeout)
     if not (isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0):
         raise ValueError(f"{what}.timeout must be a positive whole number of seconds")

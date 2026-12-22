@@ -255,8 +255,7 @@ def coordinator_preflight(cfg: Config, box: str, args: list[str]) -> int:
         roles.extend(critics)
     for role_name, rev in wave.all_reviews():
         rev_tool = "claude" if rev.kind == "claude" else "agy" if rev.kind == "gemini" else "codex"
-        rev_effort = "" if rev.kind == "gemini" else rev.effort or (plan.DEFAULT_EFFORT if rev.kind == "codex" else "")
-        roles.append((role_name, rev_tool, rev.model, rev_effort))
+        roles.append((role_name, rev_tool, rev.model, rev.effort))
     if not roles:
         return 0
 
