@@ -153,8 +153,9 @@ class Review(WaveDirCase):
                          "the PR is read before the reviewer runs and again before its review is posted, the issue's scope decisions"
                          " as the prompt is rendered")
         self.assertEqual(len(ran), 1)
-        self.assertEqual(ran[0][:9], ["-p", "--model", "opus", "--output-format", "json", "--no-session-persistence",
-                                      "--strict-mcp-config", "--settings", '{"disableAllHooks":true}'])
+        self.assertEqual(ran[0][:11], ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence",
+                                       "--strict-mcp-config", "--settings", '{"disableAllHooks":true}'],
+                         "a wave file that names no effort still runs the reviewer at the stated default")
         self.assertNotIn("--mcp-config", ran[0])
         allowed = ran[0][ran[0].index("--allowedTools") + 1:ran[0].index("--disallowedTools")]
         self.assertEqual(ran[0][ran[0].index("--disallowedTools") + 1:], ["Edit", "Write", "NotebookEdit"])
@@ -1395,6 +1396,13 @@ class Review(WaveDirCase):
         parsed = wave.parse_wave("/tmp/x/wave.json", good).review
         assert parsed is not None
         self.assertEqual((parsed.label, parsed.timeout, parsed.project_part), ("opus", 1800, ""))
+        for review, effort in (({"kind": "claude", "model": "opus"}, "high"), ({"kind": "codex", "model": "gpt-6.3-astra"}, "high"),
+                               ({"kind": "claude", "model": "opus", "effort": "medium"}, "medium"),
+                               ({"kind": "gemini", "model": "gemini-4-neon-high"}, "")):
+            with self.subTest(review=review):
+                read = wave.parse_wave("/tmp/x/wave.json", {**good, "review": review}).review
+                assert read is not None
+                self.assertEqual(read.effort, effort)
         for review, word in (({"kind": "gpt", "model": "x"}, "review.kind must be one of claude"), ({"kind": "claude"}, "review lacks model"),
                              ({"kind": "claude", "model": "opus", "extra": 1}, "unknown key"),
                              ({"kind": "claude", "model": "opus (best)"}, "does not match"),

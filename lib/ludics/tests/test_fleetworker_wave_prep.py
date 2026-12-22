@@ -36,7 +36,7 @@ class CoordinatorPreflight(WaveDirCase):
         with FakeTool("claude") as claude, FakeTool("codex") as codex:
             claude.route(
                 (When(prefix=("-p", "--model", "fable"), has=("high", "json")), self.ok),
-                (When(prefix=("-p", "--model", "opus"), has=("json",)), self.ok),
+                (When(prefix=("-p", "--model", "opus"), has=("high", "json")), self.ok),
             )
             codex.route((When(has=("gpt-6.3-astra", "read-only", "--ephemeral", "model_reasoning_effort=high")),
                          Answer(file_flag="-o", file_text="ok\n")))
@@ -55,7 +55,7 @@ class CoordinatorPreflight(WaveDirCase):
                     ["-p", "--model", "fable", "--effort", "high", "--output-format", "json",
                      "--no-session-persistence", "--strict-mcp-config",
                      "--settings", '{"disableAllHooks":true}', "--tools", ""],
-                    ["-p", "--model", "opus", "--output-format", "json",
+                    ["-p", "--model", "opus", "--effort", "high", "--output-format", "json",
                      "--no-session-persistence", "--strict-mcp-config",
                      "--settings", '{"disableAllHooks":true}', "--tools", ""],
                 ],

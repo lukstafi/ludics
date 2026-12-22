@@ -171,8 +171,8 @@ task. For a CLI task it makes nothing on the box and reserves nothing: `fleet-wo
 makes a CLI worker's worktree and takes its standing reservation in one fenced step. `wave launch
 <wave.json> <task>` runs that launch from what prep recorded, then reserves the task's legs and
 sets its row. A Codex CLI worker's brief is the shipped one (`cli-codex/` with `shared/`), and so are
-a Claude one's (`cli-claude/`; `{"transport": "cli", "kind": "claude", "model": "opus"}` is the whole
-profile) and a Gemini one's (`cli-gemini/`; the agy slug carries the effort, so the profile names none). A
+a Claude one's (`cli-claude/`; `{"transport": "cli", "kind": "claude", "model": "opus", "effort": "high"}` is
+the whole profile) and a Gemini one's (`cli-gemini/`; the agy slug carries the effort, so the profile names none). A
 Gemini worker's box needs agy signed
 in for SSH sessions, whose token agy keeps apart from the desktop's: `ssh -t <box> agy` once;
 `preflight <box> --gemini` probes a headless turn in a tmux session there and reports the SSH token
@@ -359,7 +359,7 @@ driver hands you as an attention line.
    cross-family `by_kind` entries by worker kind) has a second model read each worker's PR:
 
    ```json
-   "review": {"kind": "claude", "model": "opus", "label": "Claude Opus 5.6",
+   "review": {"kind": "claude", "model": "opus", "effort": "high", "label": "Claude Opus 5.6",
               "project_part": ".github/review-checkpoint.md"}
    ```
 
@@ -367,7 +367,7 @@ driver hands you as an attention line.
    `.github/review-checkpoint.md`; this repository has none), and a wave file without the key
    reviews with the shipped parts alone.
 
-   `"kind": "codex"` runs `codex exec -s read-only` (optional `"effort"`, default `"high"`), with no
+   `"effort"` is optional, `"high"` by default. `"kind": "codex"` runs `codex exec -s read-only`, with no
    network: `wave review` snapshots its GitHub reads (`wavereview.py`'s header).
 
    `"kind": "gemini"` runs Antigravity's `agy` instead, the model an agy slug that carries its
