@@ -365,7 +365,7 @@ class Prep(WaveDirCase):
         worker = {"transport": "cli", "kind": "codex", "model": "gpt-test"}
         self.rewave(profiles={"light": worker, "strong": worker})
         for i, (tier, expected, chosen) in enumerate((
-            ("D1", "light", "strong"), ("D1/D2", "light", "strong"), ("D2", "light", "strong"),
+            ("D1", "light", "strong"), ("D1/D2", "light", "strong"), ("D2", "strong", "light"),
             ("D2/D3", "strong", "light"), ("D3", "strong", ""),
         )):
             with self.subTest(tier=tier):
@@ -381,7 +381,7 @@ class Prep(WaveDirCase):
         worker = {"transport": "cli", "kind": "codex", "model": "gpt-test"}
         profiles = {"light": worker, "strong": worker, "strong-native": {**worker, "transport": "subagent"}}
         self.rewave(profiles=profiles)
-        self.assertEqual(self.prep_notes("t42", "--tier", "D2", "--profile", "light"), [])
+        self.assertEqual(self.prep_notes("t42", "--tier", "D1/D2", "--profile", "light"), [])
         self.assertEqual(self.prep_notes("t43", "--tier", "D3", "--profile", "strong-native"), [])
         self.assertEqual(self.prep_notes("t44"), [])
         self.rewave(profiles=profiles, split={"by": "issue-number", "odd": "light", "even": "strong"})
@@ -396,12 +396,12 @@ class Prep(WaveDirCase):
         worker = {"transport": "cli", "kind": "codex", "model": "gpt-worker", "effort": "high"}
         self.rewave(profiles={"light": worker, "strong": {**worker, "critic": {"model": "gpt-worker", "effort": "low"}}},
                     planning={"by_kind": {"codex": {"critic": {"model": "gpt-other"}}}})
-        args = ("--tier", "D2", "--profile", "strong", "--mode", "paired+critique")
+        args = ("--tier", "D1/D2", "--profile", "strong", "--mode", "paired+critique")
         collision = "the worker and its paired+critique critic both use model gpt-worker."
         self.assertEqual(self.prep_notes("t42", *args, "--reassignment-reason", "needs the larger model"),
                          [f"WAVE PREP NOTE t42: {collision}"])
         self.assertEqual(self.prep_notes("t43", *args), [
-            "WAVE PREP NOTE t43: tier D2 calls for profile light. Prep used profile strong.",
+            "WAVE PREP NOTE t43: tier D1/D2 calls for profile light. Prep used profile strong.",
             f"WAVE PREP NOTE t43: {collision}"])
 
     def test_prep_notes_follow_the_resolved_critic_only_in_critique_mode(self) -> None:

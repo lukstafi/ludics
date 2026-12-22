@@ -426,7 +426,7 @@ override applied: put it in `wave.json`, drop what the user's choices replace, a
 task's profile in the wave summary, where the user can veto it. Its keys:
 
 - **Profiles** (`profiles`, beside the wave's own `transport` and `kind`): the kinds of worker the
-  wave runs. The site's follow the tier: `light` up to D2, `strong` from D2/D3 (or its `-native`
+  wave runs. The site's follow the tier: `light` up to D1/D2, `strong` from D2 (or its `-native`
   alias). A CLI profile's worker runs on the box its task names, else where the driver places it
   (the sprint's *Native to the limit* rule says which Claude workers are CLI), and the handoff
   driver answers its routine turns
