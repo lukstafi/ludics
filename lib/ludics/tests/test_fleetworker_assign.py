@@ -1582,11 +1582,11 @@ class Placement(AssignHarness):
         plain = {k: v for k, v in owed("a").items() if k != "needs"}
         bench = block("w", host="tuf", kind="measurement", deadline=900)
         pending = StepResult(3, json.dumps({"pending": {"box": "tuf", "id": "w", "blockers": ["r1", "r2"], "expires": "x"}}))
-        near, far = ({"pending": False, "left": n, "facts": f"window m, {n}"} for n in (-40, 7000))
-        waits = {"pending": True, "left": WINDOW_START_WAIT + 900, "facts": "window w is pending behind r1, r2"}
+        near, far = ({"request": "a", "pending": False, "left": n, "facts": f"window m, {n}"} for n in (-40, 7000))
+        waits = {"request": "w", "pending": True, "left": WINDOW_START_WAIT + 900, "facts": "window w is pending behind r1, r2"}
         cases: list[tuple[str, list[dict[str, Any]], dict[str, StepResult], list[dict[str, Any]] | None]] = [
             ("a run", [plain], {"a": held(7000)}, [far]),
-            ("a window behind another", [bench], {"w": held(7000, 1)}, [far]),
+            ("a window behind another", [bench], {"w": held(7000, 1)}, [{**far, "request": "w"}]),
             ("a pending window", [bench], {"w": pending}, [waits]),
             ("a placed run: the box with the most time left", [owed("a")],
              {"a": held(-40), "a.on-rog": held(7000), "a.on-minix": full}, [far]),
@@ -1603,6 +1603,13 @@ class Placement(AssignHarness):
             with self.subTest(name):
                 rc, _, err = self.place(*blocks, answers=answers, extra=["--status", status])
                 self.assertEqual((rc, self.status(status).get("windows")), (1, windows), err)
+        # A replay after a driver died between a dispatch and its unstick: the worker still lacks that assignment.
+        dispatched = {"request_id": "b", "state": "running", "checkout": plain["checkout"],
+                      "request": {**BASE, **plain, "worker": WORKER, "request_id": "b"}}
+        rc, _, err = self.place(plain, {**plain, "request_id": "b"}, answers={"a": held(7000)}, records=[dispatched],
+                                extra=["--status", status])
+        self.assertIn("ASSIGN ALREADY b", err)
+        self.assertEqual((rc, self.status(status).get("windows")), (1, None), err)
 
     def test_a_skipped_alternate_is_neither_probed_nor_asked(self) -> None:
         """``--skip`` (ludics#1743): an alternate whose wake failed is not placed on though it answers; a block's own box is asked."""

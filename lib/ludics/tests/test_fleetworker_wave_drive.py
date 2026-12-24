@@ -508,7 +508,7 @@ class Drive(DriveCase):
     def held_back(self, left: int, pending: bool = False) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
         self.rc["execution assign"] = 1
-        self.assign_status = {"windows": [{"pending": pending, "left": left, "facts": "window m-1 of wave other"}]}
+        self.assign_status = {"windows": [{"request": "r-1", "pending": pending, "left": left, "facts": "window m-1 of wave other"}]}
 
     def test_an_open_window_is_waited_for_to_its_deadline_and_spends_no_try(self) -> None:
         """Done when (ludics#1962): past TRIES askings, then a full box starts at try 1; overdue, it is attention."""
@@ -553,11 +553,27 @@ class Drive(DriveCase):
             self.assertIn("a measurement still holds the turn's request back", self.once()[1])
         self.assertEqual(len(self.attention()), 1)
 
+    def test_each_pending_request_counts_from_its_own_first_answer(self) -> None:
+        self.held_back(3600, pending=True)
+        assert self.assign_status is not None
+        one, = self.assign_status["windows"]
+        bound = 3600 + wavedrive.WINDOW_MARGIN
+        with self.world():
+            self.assign_status = {"windows": [one, {**one, "request": "r-2", "pending": False}]}
+            self.once()
+            self.clock += bound - 1  # r-2, behind an open window until now, becomes pending as r-1's time runs out
+            self.assign_status = {"windows": [{**one, "pending": False}, {**one, "request": "r-2", "facts": "m-2"}]}
+            self.assertIn("no try spent", self.once()[1])
+            self.clock += bound
+            out = self.once()[1]
+            self.assertIn("a measurement still holds the turn's request back: m-2.", out)
+        self.assertEqual(len(self.attention()), 1)
+
     def test_a_malformed_window_refusal_spends_tries(self) -> None:
-        good = {"pending": False, "left": 9000, "facts": "m"}
+        good = {"request": "r-1", "pending": False, "left": 9000, "facts": "m"}
         with self.world():
             for turn, windows in enumerate(([{**good, "left": None}], [{**good, "left": True}], [{**good, "facts": "a\nb"}],
-                                            [{**good, "pending": 0}], [{"left": 9000}], "m", [good, 1])):
+                                            [{**good, "pending": 0}], [{"left": 9000}], [{**good, "request": 1}], "m", [good, 1])):
                 with self.subTest(windows=windows):
                     self.held_back(9000)
                     self.resumes, self.assign_status = turn, {"windows": windows}

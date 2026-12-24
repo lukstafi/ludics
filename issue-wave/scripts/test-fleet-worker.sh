@@ -5557,7 +5557,7 @@ as_run "$(as_base subagent)" "$mixed" --no-gap --request as-4 --status "$TMP/as-
 [ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q '^ASSIGN REFUSED as-4' <<<"$said" &&
   ok "a refused window alone prints no assignment, exit nonzero" || ko "a refused window (rc=$rc): $msg -- $said"
 # THE WINDOW REFUSAL (ludics#1962): 7200 is WINDOW_START_WAIT and the measurement's default deadline.
-[ "$(jq -c .windows "$TMP/as-status.json")" = '[{"pending":true,"left":7200,"facts":"window as-4 is pending behind as-2"}]' ] &&
+[ "$(jq -c .windows "$TMP/as-status.json")" = '[{"request":"as-4","pending":true,"left":7200,"facts":"window as-4 is pending behind as-2"}]' ] &&
   ok "...and its status names the pending window" || ko "status: $(cat "$TMP/as-status.json")"
 # A head-of request is assigned at the commit the branch names at assignment.
 export SHIM_GH_HEADS="$TMP/as-heads"
@@ -5676,7 +5676,7 @@ as_run "$(as_base subagent)" "$long" --allow-suspend as-long
 grep -q '^ASSIGN WARNING as-long: EXACT HEAD ONLY' <<<"$said" && grep -q '^warning: EXACT HEAD ONLY' <<<"$msg" &&
   ok "a measurement without inputs warns both coordinator and worker" || ko "missing carry warning: $msg -- $said"
 as_run "$(as_base subagent)" "$(as_msg behind "$(as_block as-behind other correctness "$asha" '{"command":"true"}')")" --status "$TMP/as-status.json"
-[ "$rc" -eq 1 ] && [ -z "$msg" ] && jq -e '.windows | length == 1 and (.[0] | .pending == false and .left > 18000 and .left <= 21600
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && jq -e '.windows | length == 1 and (.[0] | .request == "as-behind" and .pending == false and .left > 18000 and .left <= 21600
     and (.facts | startswith("measurement window as-long of wave w, task ")))' "$TMP/as-status.json" >/dev/null &&
   ok "a run refused behind an open window has its deadline in the status (ludics#1962)" || ko "behind a window (rc=$rc): $(cat "$TMP/as-status.json") -- $said"
 for id in as-long as-peer; do fixture_done "$id"; done
