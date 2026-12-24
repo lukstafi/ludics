@@ -53,9 +53,9 @@
 #   CONTRACT_SECTIONS        the sections to run, by name, separated by blanks (SECTIONS below lists
 #                            them; default, or empty: all). A section reads for itself what an
 #                            earlier one read in a whole run, so one alone makes the claims it makes
-#                            there; the verdict of such a run names what ran, and speaks for nothing
-#                            else. For the fixture suite's doctored cases (ludics#1639); the
-#                            workflow runs them all
+#                            there; the verdict of such a run names the selection and speaks for no
+#                            section that was not asked. For the fixture suite's doctored cases
+#                            (ludics#1639); the workflow runs them all
 #   REVIEWER                 the review app's login without its [bot] suffix (pr-review.sh's)
 #
 # Exit 0: every checkable belief holds. 1: at least one MOVED (listed, all of them — the script
@@ -1515,6 +1515,6 @@ done
 
 # --- the verdict --------------------------------------------------------------------------------------
 section "verdict"
-[ -z "${CONTRACT_SECTIONS:-}" ] || echo "PARTIAL: CONTRACT_SECTIONS selected${wanted_sections% }; no other section's beliefs were checked"
+[ -z "${CONTRACT_SECTIONS:-}" ] || echo "PARTIAL: CONTRACT_SECTIONS selected${wanted_sections% }; of the others, only what these read for themselves was checked"
 echo "$CLAIMS beliefs checked ($((CLAIMS - WRAPPER_CLAIMS)) + $WRAPPER_CLAIMS per-workflow wrapper claim(s), one per workflow the base-runs search asked), $MOVED moved, $SKIPPED unpinned here"
 [ "$MOVED" -eq 0 ] || { echo "pr-review-api-contract.sh: $MOVED belief(s) the fixtures encode no longer hold on $REPO — see MOVED above" >&2; exit 1; }

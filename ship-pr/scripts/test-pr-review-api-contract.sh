@@ -719,8 +719,8 @@ test_each_section_alone_says_what_it_says_in_a_whole_run() {
     own=${headers%%$'\n'*}
     assert_eq "$headers" "$own"$'\n== verdict' "section $sec alone should run no section but its own and the anchors"
     assert_eq "$(section_text "$CONTRACT_OUT" "$own")" "$(section_text "$whole" "$own")" "section $sec alone should say what it says in a whole run"
-    assert_contains "$CONTRACT_OUT" "PARTIAL: CONTRACT_SECTIONS selected $sec; no other section's beliefs were checked" \
-      "a partial run's verdict should name what ran"
+    assert_contains "$CONTRACT_OUT" "PARTIAL: CONTRACT_SECTIONS selected $sec; of the others, only what these read for themselves was checked" \
+      "a partial run's verdict should name the selection"
     assert_nothing_left "section $sec alone"
     seen="$seen$own"$'\n'
   done
