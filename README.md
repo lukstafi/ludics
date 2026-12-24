@@ -1232,7 +1232,8 @@ either end of the merge that the repository's list does not carry (that list is 
 default branch plus whatever has run, so it is no inventory of the merge context's files), a
 workflow-directory response at the Contents API's cap, a listed workflow the advisory NAME would
 once have skipped (those names have no ref, so they describe the default branch's copy and not the
-one that runs here), an unparseable workflow, an unreadable or truncated workflow list,
+one that runs here), an unparseable workflow, a `paths-ignore` item that YAML folds into the one
+above it (#1930), an unreadable or truncated workflow list,
 a PR whose base SHA or branch did not come back, a declared `push` trigger in any form, a base
 that moved under the recognition (a retarget moves the evidence without moving the head), an event outside the inert list
 (`pull_request_target`, the review events, `schedule` and `workflow_dispatch` among them), a base-side edit to the workflow (a

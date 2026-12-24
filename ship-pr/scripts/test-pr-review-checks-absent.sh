@@ -769,6 +769,34 @@ test_an_unreadable_workflow_file_keeps_the_head_waiting() {
   assert_contains "$GATE_OUTPUT" "creation grace" "and the grace answers as before"
 }
 
+# YAML folds a deeper dash into the item above it, so this filter ignores one path named
+# "release - notes.md" and a change to notes.md is a run that is coming (#1930).
+test_a_folded_paths_ignore_item_keeps_the_head_waiting() {
+  local indent want
+  for indent in '      ' '        '; do
+    reset_fixture
+    COMMIT_AGE=5
+    WORKFLOW_YAML="name: ci
+on:
+  pull_request:
+    paths-ignore:
+      - release
+${indent}- notes.md
+"
+    FILES_JSON='[{"filename":"notes.md"}]'
+    want=4
+    [ "$indent" = '      ' ] && want=0
+    run_gate
+    assert_eq "$GATE_RC" "$want" "a dash at ${#indent} spaces under an item at 6"
+    if [ "$want" = 0 ]; then
+      assert_contains "$GATE_OUTPUT" ": ABSENT" "aligned items are two patterns, and settle"
+    else
+      assert_contains "$GATE_OUTPUT" "creation grace" "a folded item leaves the grace to answer"
+      assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and no absence is claimed"
+    fi
+  done
+}
+
 test_an_unreadable_workflow_list_keeps_the_head_waiting() {
   reset_fixture
   COMMIT_AGE=5
@@ -2605,6 +2633,7 @@ tests=(
   test_any_push_trigger_keeps_the_head_waiting
   test_a_source_file_in_the_range_keeps_the_head_waiting
   test_an_unreadable_workflow_file_keeps_the_head_waiting
+  test_a_folded_paths_ignore_item_keeps_the_head_waiting
   test_an_unreadable_workflow_list_keeps_the_head_waiting
   test_a_head_without_a_base_sha_is_never_recognized
   test_an_event_outside_the_inert_list_keeps_the_head_waiting

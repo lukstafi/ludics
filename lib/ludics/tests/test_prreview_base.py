@@ -86,6 +86,10 @@ class Readers(unittest.TestCase):
             "an empty flow": "on:\n  push:\n    paths-ignore: []\n",
             "an empty item": "on:\n  push:\n    paths-ignore:\n      - \"\"\n",
             "a scalar on": "on: push\n",
+            "a dash folded into a plain item": "on:\n  push:\n    paths-ignore:\n      - release\n        - notes.md\n",
+            "a dash folded into a quoted item": "on:\n  push:\n    paths-ignore:\n    - 'docs/**\n      - notes.md'\n",
+            "a dash off the list, with a comment between":
+                "on:\n  push:\n    paths-ignore:\n    - release\n    # c\n      - notes.md\n",
         }
         for why, text in refused.items():
             with self.subTest(why):
@@ -365,6 +369,20 @@ class WaitLoop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("paths-ignore of ci", out)
         self.assertEqual(clock.slept, [])
+
+    def test_snapshot_refuses_a_folded_paths_ignore_item(self) -> None:
+        # The folded filter ignores the one path "release - notes.md", so notes.md is owed a run (#1930).
+        for indent, expected in (("      ", 0), ("        ", 4)):
+            with self.subTest(indent=indent):
+                answers = world(C, runs({"conclusion": "success", "head_sha": A}), **{
+                    f"repos/o/r/contents/.github/workflows/ci.yml?ref={C}":
+                        f"on:\n  push:\n    paths-ignore:\n      - release\n{indent}- notes.md\n",
+                    f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
+                        {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
+                    f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "notes.md"}]})})
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, expected, out + err)
+                self.assertEqual("within the paths-ignore of ci" in out, expected == 0, out)
 
     def test_snapshot_positive_paths(self) -> None:
         direct = "on:\n  push:\n    paths: "
