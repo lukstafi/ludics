@@ -511,7 +511,9 @@ with the queue, since its assign base was fixed at prep.
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
 other key, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
 whole number of at least 0 (A DRAINED BOX, below), a ``host`` that is no box name, a ``hosts`` that is no
-nonempty list of distinct box names or stands beside a ``host``, a box a CLI entry not yet launched
+nonempty list of distinct box names or stands beside a ``host``, a ``legs`` element that is no box name
+(ludics#1941: prep splits its ``--legs`` on commas, so ``"a,b"`` was two legs there and none to the
+placement, which could choose either as the worker's box), a box a CLI entry not yet launched
 may launch on with no ``capacity`` (the box a prepared one's pending row names, alone; else each box it
 may be placed on), an entry not yet prepared with no box at all (THE PLACEMENT AT LAUNCH,
 below), a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
@@ -993,9 +995,7 @@ class Queued:
         return [word for pattern in self.inputs for word in ("--input", pattern)]
 
     def drained_legs(self, capacity: dict[str, int]) -> set[str]:
-        """Prep reads --legs as comma-separated even within a queue list item."""
-        legs = ",".join(self.legs).split(",")
-        return {box for box in (*legs, *self.triage_boxes) if capacity.get(box) == 0}
+        return {box for box in (*self.legs, *self.triage_boxes) if capacity.get(box) == 0}
 
 
 def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
@@ -1069,6 +1069,9 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             return f"{what}: hosts is a nonempty list of distinct box names, in place of host"
         if "host" in item and not WORD.fullmatch(texts["host"]):
             return f"{what}: host is a box name; leave it out for the driver to place the task"
+        for leg in cast(list[str], lists["legs"]):
+            if not WORD.fullmatch(leg):
+                return f"{what}: legs is a list of box names, one to an element, not {leg!r}"
         if texts["issue"] and texts["source"]:
             return f"{what} names both an issue and a source"
         if "tier" in item and texts["tier"] not in TIERS:
