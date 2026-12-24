@@ -40,7 +40,9 @@ worker's live standing records is of the triage of a halt that still stands (``h
 at ``head-of:<the PR's branch>`` is the PR's own too. A repair or a run's own PR merged from anywhere
 else is not recognised: ``--over-run``.
 
-NOT COVERED: a semantic conflict (the merge build's, the integration loop's); web merges and direct
+NOT COVERED: a semantic conflict (the merge build's, the integration loop's); a squash or rebase
+merge forwarded after ``--``, tried as the merge commit all the same, so a run stacked on this PR's
+own commits, which those rewrite, reads clean; web merges and direct
 pushes; a run assigned between the last read and GitHub's write; a batch under a standing
 reservation. A leaked record holds conflicting merges until it is reconciled; its age is said.
 """
@@ -198,7 +200,7 @@ def _gate(session: GhSession, repo: str, num: str, head: str, records: list[dict
     notes: list[str] = []
     cfg = measurement.fleet_config(env)
     mine = [] if isinstance(cfg, measurement.NotRead) else standing_at(records, cfg.local_box, root)
-    if mine and branch and run_git(["symbolic-ref", "--quiet", "--short", "HEAD"], root).stdout.strip() == branch:
+    if mine and branch and run_git(["symbolic-ref", "--quiet", "HEAD"], root).stdout.strip() == f"refs/heads/{branch}":
         if any(r.get("halt_stands") is True for r in mine):
             return Checked(notes=(f"{repo}#{num} is the repair of the halt that stands, by its triage owner"
                                   f" {measurement.text(_owner(mine[0])[1])}: no assigned run holds it",))

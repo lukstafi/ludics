@@ -146,6 +146,8 @@ class Gate(unittest.TestCase):
         mine = record("s1", None, request={"standing": True, "execution_host": "box"}, checkout=self.repo.clone)
         self.assertEqual(self.held(run, mine), [])
         self.assertEqual(self.held({**run, "request": {**run["request"], "worker": "w3-1"}}, mine), ["r1"], "another worker's run")
+        self.repo.git(self.repo.clone, "tag", "topic")
+        self.assertEqual(self.held(run, mine), [], "a tag of the branch's name")
         elsewhere = {**mine, "request": {**mine["request"], "execution_host": "rog"}}
         self.assertEqual(self.held(run, elsewhere), ["r1"], "a checkout is a path on its own box")
         second = record("s2", None, worker="w4-1", request={"standing": True, "execution_host": "box"}, checkout=self.repo.clone)
