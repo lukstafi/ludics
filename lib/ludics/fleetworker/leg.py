@@ -333,15 +333,19 @@ THE SLOT PLAN (ludics#864). A correctness leg that declares neither ``--cpu`` no
 that may hold the GPU, though its runs may not: a CPU batch holding a GPU token. A project whose
 ``.github/fleet-leg`` names ``slot-plan <path>`` (relative, in the worktree; no ``..``) states how to
 tell: once the worktree is clean at the commit, the leg runs ``<path> <runner argv...>`` there, under an
-``execution slot --cpu`` of its own with the leg's slot flags and each run's bound, its stdout shown on
-stderr, and only an exit 0 whose last nonblank stdout line is ``cpu`` makes both runs ``--cpu``
+``execution slot --cpu --short`` of its own with the leg's slot flags, its stdout shown on stderr,
+and only an exit 0 whose last nonblank stdout line is ``cpu`` makes both runs ``--cpu``
 (``slot plan <path> ...: cpu``). ``gpu``, another line, a nonzero exit or a path that is no
 executable file leave the slot as given, the fail-closed default, said (a WARNING for anything but
 ``gpu``). A plan that moved HEAD or left the worktree not clean refuses the leg, since the runs would
-not be at the commit. The plan asks as an ordinary ``--cpu`` batch, so on a box whose GPU tokens bind it
-takes no token (slot.py, THE GPU TOKENS; ludics#1750), save under its THE SHARED TOKENS: it waits for a CPU
-slot though a token is free, and a plan refused its slot refuses the leg. A leg declared ``--gpu`` asks no plan and waits for a token
-alone. The plan is the project's: what it reads (OCANNL's runner has ``plan``, which names the slot its
+not be at the commit. The plan asks as a short ``--cpu`` batch (ludics#1989), so a long CPU batch does not
+keep the leg from learning its slot: it tries the short lane first (slot.py, THE SHORT LANE), then an
+ordinary ``--cpu`` batch's slots. ``--short`` bounds it at ``SHORT_BOUND``, or at the leg's
+``--deadline`` where that is smaller, and a plan ended at its bound exited nonzero: it names no kind. On
+a box whose GPU tokens bind it takes no token (slot.py, THE GPU TOKENS; ludics#1750), save under its THE
+SHARED TOKENS: with the lane and the CPU slots all busy it waits though a token is free, and a plan
+refused its slot refuses the leg. A leg declared ``--gpu`` asks no plan and waits for a token alone.
+The plan is the project's: what it reads (OCANNL's runner has ``plan``, which names the slot its
 ``run`` would take) is outside this verb. The boundary: it decides the leg's
 slot kind only; the backend pin is judged before it on the leg's own flags, so a leg the plan makes
 ``--cpu`` was still asked for its pin. A wrong ``cpu`` cannot put a GPU batch past the tokens: a
@@ -568,7 +572,7 @@ from typing import IO, Any, Literal, assert_never, cast
 
 from ludics import cli, grammar, proc
 from ludics.fleetworker import execution, graces, revision, slot
-from ludics.fleetworker.config import Config, fetch_timeout_s
+from ludics.fleetworker.config import SHORT_BOUND, Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok, standing_on_host
@@ -1487,7 +1491,7 @@ while True:
 # name; the --worktree as the caller gave it), the queue poll, retry eligibility, the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
+LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # A nested leg must never tag a runner with its enclosing leg's identity.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
@@ -1660,8 +1664,8 @@ observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $reques
 [ -z "$lfile" ] || say "--file shipped as $lfile, the runner's {file}"
 # THE SLOT PLAN (see the header): a correctness leg that names neither --cpu nor --gpu, in a project
 # whose .github/fleet-leg names a slot-plan, asks it whether the runs hold the GPU. The plan runs
-# here, in the worktree at the commit, under a slot of its own taken --cpu with the leg's slot flags
-# and each run's bound; only its exit 0 with `cpu` as its last stdout line makes the runs --cpu.
+# here, in the worktree at the commit, under a slot of its own taken --cpu --short with the leg's slot
+# flags; only its exit 0 with `cpu` as its last stdout line makes the runs --cpu.
 # Anything else leaves the leg's slot as given (it may hold the GPU: the fail-closed default), said.
 # THE GATE (see the header): each wrapper below runs GATE_SH before its command, so the registry is
 # read after the wrapper's own wait, even if its admission read allowed the leg.
@@ -1702,8 +1706,11 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
   if [ -f "$wt/$pin_plan" ] && [ -x "$wt/$pin_plan" ]; then
     # In this shell, not a subshell: the wrapper must be its child, which THE STOP ends.
     here=$PWD
+    # --short refuses a larger --deadline, and each run's default is a day.
+    plan_bound=${nest[1]}
+    [ "$plan_bound" -le "$short_bound" ] 2>/dev/null || plan_bound=$short_bound
     cd "$wt" || refuse "cannot enter $wt for the slot plan"
-    fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" --cpu "${nest[0]}" "${nest[1]}" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
+    fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" --cpu --short --deadline "$plan_bound" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
     cd "$here" || cd / || refuse "cannot leave $wt after the slot plan"
     # Only the plan's gate's go lets the leg go on: a plan's slot that refused before its gate (a
     # window at its admission, say) or a gate that left no verdict refuses the leg, whatever the

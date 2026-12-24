@@ -139,7 +139,7 @@ class FleetWorker(unittest.TestCase):
         # The leg's slot or hold (its nested slots inherit from it) and tip-run's slot --bg: the two
         # far sides that start a fleet-worker.sh (the shell suite drives the leg's over ssh).
         wrap = 'fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}"'
-        self.assertIn(wrap + ' --cpu "${nest[0]}" "${nest[1]}" -- "${gate[@]}" "" -- "./$pin_plan"', leg.LEG)
+        self.assertIn(wrap + ' --cpu --short --deadline "$plan_bound" -- "${gate[@]}" "" -- "./$pin_plan"', leg.LEG)
         self.assertIn(wrap + ' -- "${gate[@]}" "$gated.say" -- bash "$results.sh"', leg.LEG)
         self.assertIn('dir=$(fleet_worker "$fw" execution slot --bg', tiprun.FAR)
 
