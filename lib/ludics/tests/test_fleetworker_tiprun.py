@@ -23,7 +23,7 @@ from ludics.fleetworker import farside, lease, leg, tiprun
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.tiprun import (concluded_line, far_facts, loop_backend, next_id, parse, parse_wait, request_problem,
                                        started_run, yielding_to)
-from ludics.fleetworker.transport import Done
+from ludics.fleetworker.transport import Done, bg_run_source
 
 SHA = "a" * 40
 # The repository's own fleet-worker.sh, so --wait finds the bg-run.sh beside it.
@@ -660,10 +660,10 @@ class Starting(unittest.TestCase):
                     mock.patch.object(tiprun, "refresh_box", return_value=0), \
                     mock.patch.object(tiprun, "run_on", side_effect=on_box), \
                     mock.patch.object(tiprun.revision, "branch_head", return_value=SHA), \
-                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
                 rc = tiprun.cmd_tip_run(cfg, [payload, *(flags or []), "--checkout", "/co", "--",
                                               *(command or ["env", "OCANNL_BACKEND=hip", "true"])])
-        self.start_stderr = err.getvalue()
+        self.start_stdout, self.start_stderr = out.getvalue(), err.getvalue()
         return rc, calls, far_args
 
 
@@ -853,6 +853,16 @@ class Floor(Starting):
         self.assertIn("FLEET_LEG_MIN_FREE_GIB must be a whole number", str(raised.exception))
 
 
+class LostResult(Starting):
+    """THE LOST RESULT (ludics#1926) at the start: no slot answer, and what bg-run.sh's wait says of it."""
+
+    def test_an_unsettled_start_repeats_the_wait_s_line(self) -> None:
+        line = "STARTING after 0 s of --within 0 (the run directory is on a full volume (0 KiB available))"
+        rc, calls, _ = self.start(request(purpose="cc integration loop"), f"dir=/runs/one\nslot=unsettled\nsaid={line}\n")
+        self.assertEqual((rc, len(calls)), (4, 1))
+        self.assertIn(f"within {tiprun.SETTLE}s (bg-run.sh wait: {line}); read its log", self.start_stdout)
+
+
 class FetchBound(Starting):
     """THE FETCH BOUND: FLEET_FETCH_TIMEOUT reaches the far side as its argument, 300 by default, and a
     value that is no positive whole number of seconds is a usage refusal before GitHub or the anchor is
@@ -1006,6 +1016,19 @@ class FarBase(unittest.TestCase):
             hook.write_text(f"#!/bin/sh\necho '{line}'\n", encoding="utf-8")
             self.assertIsNone(query("true"), "a substitute hook cannot attest the tip")
 
+    def test_an_unanswered_start_carries_the_wait_s_line_on_an_unwritable_run_directory(self) -> None:
+        # THE LOST RESULT (ludics#1926): a slot whose log and pid could not be written answers nothing.
+        shutil.copy(os.path.join(os.path.dirname(SCRIPT), "bg-run.sh"), self.tmp / "bg-run.sh")
+        self.fw.write_text('#!/bin/sh\nd="$4/run-1"; mkdir -p "$d"; chmod 555 "$d"\nprintf \'%s\\n\' "$d"\n', encoding="utf-8")
+        run_dir = self.tmp / "runs" / "run-1"
+        done = self.far("main", "--base")
+        self.addCleanup(run_dir.chmod, 0o755)
+        if os.access(run_dir, os.W_OK):
+            self.skipTest("a mode-555 directory is still writable here (root)")
+        facts = tiprun.far_facts(done.stdout)
+        self.assertEqual((facts["dir"], facts["slot"]), (str(run_dir), "unsettled"), done.stderr)
+        self.assertRegex(facts["said"], r"^STARTING after 0 s of --within 0 \(the run directory is not writable, so")
+
     def test_a_stale_base_is_fetched_before_the_run_starts(self) -> None:
         self.assertNotEqual(self.stale, self.tip)
         done = self.far("main", "--tip")
@@ -1148,6 +1171,22 @@ class Wait(unittest.TestCase):
         self.assertEqual((rc, worker), (3, []))
         self.assertEqual(far, [["/s/tip-runs/run-3", str(tiprun.WITHIN)]])
         self.assertEqual(out, "TIP-RUN RUNNING w-gpu-rog-1 rog-nv-linux /s/tip-runs/run-3: RUNNING after 480 s of --within 480\n")
+
+    def test_the_far_side_reads_bg_run_from_the_script_with_no_here_document(self) -> None:
+        # THE LOST RESULT: bash may keep a here-document in a file, which a full disk denies.
+        self.assertNotIn("<<", tiprun.WAIT_HEAD)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "rc").write_text("7\n")
+            script = tiprun.WAIT_HEAD + bg_run_source(os.path.join(os.path.dirname(SCRIPT), "bg-run.sh"))
+            done = subprocess.run([FarBase.bash, "-s", "--", d, "0"], input=script, capture_output=True, text=True)
+        self.assertRegex(done.stdout, r"\Arc=7 \(finished earlier.*\)\n\Z")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_lost_result_is_passed_on_with_its_reason(self) -> None:
+        why = "DIED (the run directory is on a full volume (0 KiB available), so)"
+        rc, out, _, worker = self.wait([[running()]], Done(5, why + "\n"))
+        self.assertEqual((rc, worker), (4, []))
+        self.assertIn(why, out)
 
     def test_any_other_answer_concludes_nothing(self) -> None:
         # A line whose first word is no verdict, or not the exit's, is read by ludics.bgrun as none

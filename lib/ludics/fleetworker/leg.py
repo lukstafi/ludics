@@ -190,10 +190,15 @@ count distinct held leg locks only: an idle
 reservation and a slot reservation write nothing. Inspect only existing regular lock files with a
 nonblocking shared flock, never creating any. An unreadable lock is conservatively counted.
 This is a snapshot, not a disk reservation. A site floor is still checked before fetching.
+A merge build (ship-pr's) is not counted (ludics#1926): one OCANNL checkout peaked at 4.31 GiB
+(ludics#1833) where a full run writes about 31, no record or leg lock names it, and charging it W
+would refuse legs for several times what it writes, while charging its own size needs a second
+declared figure. What it does take is left to the floor's slack and to DISK FULL below.
 It reads ``shutil.disk_usage`` through ``scripts/py``, which the worktree's lock
 needs on the box anyway, rather than ``df``, so no output format and no coreutils are read (GNU,
 uutils and BSD alike), and directly rather than under ``bounded``, whose scratch files a full disk
-would deny, turning the refusal into a note. A read that fails is a NOTE and the leg goes on: the
+would deny, turning the refusal into a note. A read that fails is a NOTE and the leg goes on, naming
+the floor and any declared run-writes-gib left unchecked (``unread_floor``): the
 floor refuses a disk it has read, never one it could not. Its boundary: admission checks before the
 run. What a run then writes, and a filesystem neither path is on (``$STATE``, ``$TMPDIR``), is outside
 it; the files a leg copies to the box before its far shell starts are written first, and a refusal
@@ -1104,6 +1109,12 @@ FLOOR = f"FLOOR_PY={shlex.quote(FLOOR_PY)}\n" + r"""disk_room() {
   fi
   "$py" -c "$FLOOR_PY" "$min_free" "${pin_writes:-0}" "$others" "${#locks[@]}" "$where" ${locks[@]+"${locks[@]}"} "$@" </dev/null 2>/dev/null
 }
+# What a failed read leaves unchecked; the other runs' share is not named, since it may be unread too.
+unread_floor() {
+  if [ "${pin_writes:-0}" = 0 ]; then printf 'the floor of %s GiB (FLEET_LEG_MIN_FREE_GIB) is not checked' "$min_free"
+  else printf 'the floor of %s GiB (FLEET_LEG_MIN_FREE_GIB) and the run-writes-gib of %s GiB are not checked' "$min_free" "$pin_writes"
+  fi
+}
 """
 
 
@@ -1524,7 +1535,7 @@ check_floor() {
 if [ "$min_free" != 0 ] || [ "${pin_writes:-0}" != 0 ]; then
   room=$(disk_room "$SKILLS_REPO/scripts/py" "" "$co" "$wkey"); frc=$?
   [ "$frc" -ne 3 ] || refuse "${room}; nothing ran: free space there first (fleet-worker.sh farside-close <wave> removes a closed wave's far-side worktrees), or lower the knob for a run that fits"
-  [ "$frc" -eq 0 ] || say "NOTE: cannot read the free space of $co or $wt (exit $frc), so the floor of $min_free GiB (FLEET_LEG_MIN_FREE_GIB) is not checked; the leg goes on"
+  [ "$frc" -eq 0 ] || say "NOTE: cannot read the free space of $co or $wt (exit $frc), so $(unread_floor); the leg goes on"
 fi
 }
 [ -z "$min_free" ] || check_floor

@@ -54,6 +54,11 @@
 #     likewise), and while it blocks prints heartbeat lines on stderr only, none starting with a
 #     verdict word, none with BG_RUN_HEARTBEAT=0;
 #   - the finish-between-reads order: a dead pid beside an rc reads rc, not DIED;
+#   - THE LOST RESULT (ludics#1926): a run whose exit status could not be published reads DIED with
+#     that said, a killed one does not; a RUNNING, STARTING or DIED line names a run directory that
+#     is not writable, or on a volume with under 1 MiB available (a stand-in df; a volume really
+#     filled is test-fleet-worker.sh's, `execution slot` and `execution tip-run`), and the wait leaves
+#     the directory's mtime as it was;
 #   - the usage errors (relative directory, missing `--`, a --within that is not a number), and
 #     that a zero-padded number is read as decimal;
 #   - `spawn` returns while its command runs, with the pid already published, printing the
@@ -695,6 +700,42 @@ expect "a dead pid beside an rc reads rc=3, not DIED" 0 'rc=3' -- "$BG" wait "$d
 d="$TMP/dead-no-rc"; mkdir -p "$d"
 printf '99999999\n' > "$d/pid"
 expect "control: a dead pid with no rc reads DIED" 5 DIED -- "$BG" wait "$d" --within 0
+[ "$out" = DIED ] && ok "...and nothing more: no result was lost there" || ko "the DIED line reads /$out/"
+# THE LOST RESULT (ludics#1926). The command puts a directory where start writes the status it will
+# publish, so that write fails and the wrapper ends with no rc.
+lost=$("$BG" spawn "$TMP/lost" -- sh -c 'mkdir "$BG_RUN_DIR/.rc.tmp"')
+expect "a run whose exit status could not be published reads DIED, saying so" 5 \
+  'DIED (the command returned, but its exit status could not be published)' -- "$BG" wait "$lost" --within 20
+fresh unwritable; chmod 555 "$lost" "$d"
+if [ -w "$d" ]; then
+  echo "SKIP: a mode-555 directory is still writable here (root, or no POSIX modes); the unwritable run directory is not exercised"
+else
+  cannot='the run directory is not writable, so'
+  expect "a run directory that cannot be written in is named on the DIED line" 5 \
+    "DIED (the command returned, but its exit status could not be published; $cannot" -- "$BG" wait "$lost" --within 0
+  expect "...on the STARTING line" 4 "STARTING after 0 s of --within 0 ($cannot" -- "$BG" wait "$d" --within 0
+  chmod 755 "$d"; bg_start "$d" sleep 30; until_file "$d/cpid" 10; chmod 555 "$d"
+  expect "...and on the RUNNING line" 3 "RUNNING after 0 s of --within 0 ($cannot" -- "$BG" wait "$d" --within 0
+fi
+chmod 755 "$lost" "$d"
+d="$TMP/dead-no-rc"
+# A stand-in df: its device name holds a blank, and STAND_IN_ROOM is what is available.
+mkdir "$TMP/df-bin"
+printf '%s\n' '#!/bin/sh' 'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"' \
+  'echo "map disk 9999 5 $STAND_IN_ROOM 100% /a b"' > "$TMP/df-bin/df"
+chmod +x "$TMP/df-bin/df"
+for room in 0 1023 -8; do
+  expect "a volume with $room KiB available is named on the DIED line" 5 \
+    "DIED (the run directory is on a full volume ($([ "$room" = -8 ] && echo 0 || echo "$room") KiB available), so" -- \
+    env PATH="$TMP/df-bin:$PATH" STAND_IN_ROOM="$room" "$BG" wait "$d" --within 0
+done
+for room in 1024 123456 -; do
+  env PATH="$TMP/df-bin:$PATH" STAND_IN_ROOM="$room" "$BG" wait "$d" --within 0 > "$TMP/room.out" 2>&1
+  [ "$(cat "$TMP/room.out")" = DIED ] && ok "...and one with $room is not" || ko "with $room available the line reads /$(cat "$TMP/room.out")/"
+done
+touch -t 202001010000 "$d"; : > "$TMP/then"; touch -t 202001010001 "$TMP/then"
+"$BG" wait "$d" --within 0 > /dev/null 2>&1
+[ "$d" -nt "$TMP/then" ] && ko "a wait moved the run directory's mtime" || ok "a wait leaves the run directory's mtime as it was"
 # The stop marker (ludics-lite#638): the same dead pid reads STOPPED once a stop has marked it, and
 # an rc beside the marker still wins.
 : > "$d/stopped"

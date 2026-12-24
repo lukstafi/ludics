@@ -155,6 +155,11 @@ brief:
   ``<slot dir>/<box>/measurement.<id>.gpu.jsonl``, which the measurement's conclusion cites. A hold
   nested in a hold of the same measurement records its own pair too.
 
+THE LOST RESULT (ludics#1926): a batch run directly gives its status to its caller and writes no
+result. A ``--bg`` one's log and exit status are on its run directory's volume, and a batch that fills
+it leaves neither, this process's own lines included; the caller's ``bg-run.sh wait`` is what says so
+(its header, THE LOST RESULT), with no second marker on the same full disk.
+
 A wrapper must not change a batch's verdict: the command's status is this process's, a command
 killed by a signal kills this process with the same one, and the signal dispositions Python
 changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.

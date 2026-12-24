@@ -11,6 +11,8 @@ after it is for the reader, never the grammar:
     DIED      exit 5
     STOPPED   exit 7   ``STOPPED by bg-run.sh stop before the command returned``
 
+RUNNING, STARTING and DIED may end in a parenthesis about the run's result (bg-run.sh, THE LOST RESULT).
+
 ``parse`` reads a line into a ``Verdict``: the word, rc's status, and whether rc carries the
 finished-earlier marker. Given wait's exit status as well, a line whose word is not that status's is
 no verdict, so a line and an exit that disagree (an older or broken bg-run.sh, a line that is

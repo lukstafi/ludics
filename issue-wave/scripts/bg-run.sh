@@ -170,6 +170,16 @@
 #                 The run was ended on purpose, so it is NOT re-armed; the line is `STOPPED by
 #                 bg-run.sh stop before the command returned`. An rc written before the signal
 #                 landed still wins: the command returned, and rc=<n> says how.
+# THE LOST RESULT (ludics#1926). `log` and `rc` are on the run directory's volume, so a run that fills
+# it can end with no readable status, and `start`, detached, has no one to tell. The caller's `wait`
+# says so instead, on its own stdout: a RUNNING, STARTING or DIED line ends in a parenthesis when
+# <dir> is not writable or its volume has under 1 MiB available to this user (`df -Pk`) now, and a
+# DIED one when `start` left the `.rc.tmp` it could not publish, so the command had returned. The word
+# and the exit code are unchanged. No second marker is written: on the same full volume it would
+# guarantee nothing. Nor is a write tried: it would move <dir>'s mtime, which the wave driver reads as
+# the run's progress. The boundary: a quota or a lack of inodes is not seen, space freed before the
+# wait hides a run that could not create even `.rc.tmp`, and an rc that was published is reported as
+# it is, whatever `log` lost.
 # While it blocks, every 120 s of the wait (BG_RUN_HEARTBEAT, whole seconds; 0 for none) it says
 # so on stderr, `bg-run: still waiting after <e> s of --within <w> (<state>)`, so a long wait does
 # not read as a hang. A heartbeat line starts with `bg-run:`, never with a verdict word, and is
@@ -546,6 +556,28 @@ default_within() {
   esac
 }
 
+# result_note <dir>: sets NOTE to what V's line adds about a result lost or about to be (header,
+# THE LOST RESULT), empty for nothing. It only reads.
+result_note() {
+  NOTE=
+  [ -d "$1" ] || return 0
+  if [ "$V" = DIED ] && [ -e "$1/.rc.tmp" ]; then
+    NOTE='the command returned, but its exit status could not be published'
+  fi
+  why=
+  if [ ! -w "$1" ]; then why='the run directory is not writable'
+  else
+    # The available KiB: the field before the capacity's `<n>%`, since a device name may hold blanks.
+    room=$(LC_ALL=C df -Pk "$1" 2>/dev/null | awk 'NR > 1 { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { print $(i - 1); exit } }')
+    case $room in
+      -[0-9]*) why='the run directory is on a full volume (0 KiB available)' ;;
+      ''|*[!0-9]*|?????*) ;;
+      *) [ "$room" -ge 1024 ] || why="the run directory is on a full volume ($room KiB available)" ;;
+    esac
+  fi
+  [ -z "$why" ] || NOTE="${NOTE:+$NOTE; }$why, so the run's exit status and log may be lost; clear that before any re-run"
+}
+
 cmd_wait() {
   [ $# -ge 1 ] || usage
   dir=$1; shift
@@ -597,6 +629,7 @@ cmd_wait() {
     [ "$beat" -eq 0 ] || [ $((next_beat - elapsed)) -ge "$nap" ] || nap=$((next_beat - elapsed))
     sleep "$nap"
   done
+  case $V in RUNNING|STARTING|DIED) result_note "$dir" ;; *) NOTE= ;; esac
   case $V in
     rc)
       if [ -n "$earlier" ]; then
@@ -606,9 +639,9 @@ cmd_wait() {
         printf 'rc=%s\n' "$(cat "$dir/rc")"
       fi
       exit 0 ;;
-    RUNNING) printf 'RUNNING after %s s of --within %s\n' "$elapsed" "$within"; exit 3 ;;
-    STARTING) printf 'STARTING after %s s of --within %s\n' "$elapsed" "$within"; exit 4 ;;
-    DIED) echo DIED; exit 5 ;;
+    RUNNING) printf 'RUNNING after %s s of --within %s%s\n' "$elapsed" "$within" "${NOTE:+ ($NOTE)}"; exit 3 ;;
+    STARTING) printf 'STARTING after %s s of --within %s%s\n' "$elapsed" "$within" "${NOTE:+ ($NOTE)}"; exit 4 ;;
+    DIED) printf 'DIED%s\n' "${NOTE:+ ($NOTE)}"; exit 5 ;;
     STOPPED) printf '%s\n' 'STOPPED by bg-run.sh stop before the command returned'; exit 7 ;;
   esac
 }

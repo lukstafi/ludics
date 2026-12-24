@@ -292,8 +292,9 @@ def registry_command(source: str, payload: str) -> str:
 # that box's checkout lags or leads (ludics#826's one parser). The source travels inside the far-side
 # script, the far shell's stdin, as a here-document: a script opens it with ``<<'BG_RUN_TAG'``
 # (quoted, so nothing in it is expanded) and ``carried_bg_run`` is its body and closing line. Its
-# readers: ``conclude --from-bg-run`` and ``tip-run --wait`` (each `bash -s` of it once) and
-# ``board takeover`` (it writes it to a scratch file, once, for its loop over the runs).
+# readers: ``conclude --from-bg-run`` (one `bash -s` of it) and ``board takeover`` (it writes it to a
+# scratch file, once, for its loop over the runs). ``tip-run --wait`` takes the bare source
+# (``bg_run_source``): bash may keep a here-document in a temporary file, which a full disk denies.
 BG_RUN_TAG = "FLEET_BG_RUN_SH"
 
 
@@ -302,13 +303,17 @@ def bg_run_path(cfg: Config) -> str:
     return os.path.join(cfg.here, "bg-run.sh")
 
 
-def carried_bg_run(path: str) -> str:
-    """bg-run.sh at ``path`` (``bg_run_path``'s, but for a suite) as a here-document's body and
-    closing ``BG_RUN_TAG`` line. Raises OSError when it cannot be read; each caller says so in its
-    own words."""
+def bg_run_source(path: str) -> str:
+    """bg-run.sh at ``path`` (``bg_run_path``'s, but for a suite), newline-terminated. Raises OSError
+    when it cannot be read; each caller says so in its own words."""
     with open(path, encoding="utf-8", errors="surrogateescape") as f:
         source = f.read()
-    return source + ("" if source.endswith("\n") else "\n") + BG_RUN_TAG + "\n"
+    return source + ("" if source.endswith("\n") else "\n")
+
+
+def carried_bg_run(path: str) -> str:
+    """``bg_run_source`` as a here-document's body and closing ``BG_RUN_TAG`` line."""
+    return bg_run_source(path) + BG_RUN_TAG + "\n"
 
 
 def run(

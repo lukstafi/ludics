@@ -453,6 +453,9 @@ run_cleanup() {
     tmux -L "$s" kill-server 2>/dev/null
     rm -f "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/$s"
   done
+  for s in "$2"/*.dmg; do
+    [ ! -e "$s" ] || hdiutil detach -quiet -force "${s%.dmg}" 2>/dev/null
+  done
   rm -rf "${2:?}"
 }
 # watch_now <label>: tell the supervisor what runs from now on (a no-op in an unwatched run).
@@ -810,6 +813,32 @@ fixture_done() {
   jq -n --arg id "$1" '{request_id:$id, verdict:"not-launched", log:"/dev/null", evidence:"fixture: nothing ran"}' > "$TMP/done-$1.json"
   env FLEET_BOXES="testbox other" "$FW" execution conclude "$TMP/done-$1.json" >/dev/null || ko "could not conclude $1 (setup)"
 }
+# small_volume <dir>: make <dir> a parent for run directories that a batch can fill (ludics#1926): on
+# macOS the mount of a 4 MB disk image (run_cleanup detaches one a section leaves), elsewhere, where
+# a mount needs root, a plain directory, which FILL_RUN_DIR makes unwritable instead; LOST_WHY is what
+# the wait then says. FILL_RUN_DIR never fills the box's own volume: it writes only beside the marker
+# the image alone carries. Returns 2 where neither works (root, which no mode stops), said as a SKIP.
+# small_volume_gone <dir> takes it away.
+small_volume() {
+  mkdir -p "$1" || return 1
+  LOST_WHY="the run directory is not writable"
+  if [ "$(uname -s)" != Darwin ]; then
+    chmod 555 "$1"
+    [ ! -w "$1" ] || { echo "SKIP: a mode-555 directory is still writable here (root); the lost result is not exercised"; return 2; }
+    chmod 755 "$1"; return 0
+  fi
+  hdiutil create -quiet -size 4m -fs HFS+ -volname fleet-worker-test "$1.dmg" &&
+    hdiutil attach -quiet -nobrowse -mountpoint "$1" "$1.dmg" && : > "$1/.small-volume" || return 1
+  LOST_WHY="the run directory is on a full volume ([0-9]* KiB available)"
+}
+small_volume_gone() {
+  [ ! -e "$1.dmg" ] || hdiutil detach -quiet -force "$1" || return 1
+  rm -f "$1.dmg"; chmod -R u+w "$1"
+}
+# shellcheck disable=SC2016 # the batch's own sh expands these
+FILL_RUN_DIR='if [ -e "$BG_RUN_DIR/../.small-volume" ]; then
+  dd if=/dev/zero of="$BG_RUN_DIR/fill" bs=4k; dd if=/dev/zero of="$BG_RUN_DIR/fill2" bs=512
+else chmod 555 "$BG_RUN_DIR"; fi 2>/dev/null; exit 0'
 # setup_step <message> <cmd...>: run a fixture's setup step with its output held back. When the step
 # fails, ko the message with its status and the last lines of its output (the registry's refusal,
 # say), so a setup failure names its cause rather than reading like the cascade after it. The output
@@ -5226,6 +5255,28 @@ printf 'requires-grammar 3\nrun-writes-gib 999999999\n' > "$tsrc/.github/fleet-l
 tfproject=$(git -C "$tsrc" rev-parse HEAD)
 expect "the loop budgets its declared write size even with a smaller site floor" 1 "need 999999999 GiB (floor 1 GiB, run-writes-gib 999999999 GiB, 0 other runs" -- \
   env FLEET_LEG_MIN_FREE_GIB=1 "${FWT[@]}" execution tip-run "$(tipreq tip-budget "$tfproject")" --checkout "$tco" --cpu -- true
+# ludics#1926: the note names that figure too when the disk cannot be read.
+mv "$TMP/dispatcher/scripts/py" "$TMP/dispatcher/scripts/py.real"
+printf '#!/bin/sh\ncase "$2" in *disk_usage*) exit 7 ;; esac\nexec "$(dirname "$0")/py.real" "$@"\n' > "$TMP/dispatcher/scripts/py"
+chmod +x "$TMP/dispatcher/scripts/py"
+expect "a failed read with a declared write size starts the run" 0 "^TIP-RUN STARTED tip-unread testbox $tfproject /" -- \
+  env FLEET_LEG_MIN_FREE_GIB=1 "${FWT[@]}" execution tip-run "$(tipreq tip-unread "$tfproject")" --checkout "$tco" --cpu -- true
+grep -q "^TIP-RUN NOTE testbox: cannot read the free space of $tco (exit 7), so the floor of 1 GiB (FLEET_LEG_MIN_FREE_GIB) and the run-writes-gib of 999999999 GiB are not checked; the run goes on" <<<"$out" &&
+  ok "...its note naming that size" || ko "no run-writes-gib in the note: $out"
+expect "...to its end" 0 "^TIP-RUN CONCLUDED tip-unread pass " -- "${FWT[@]}" execution tip-run --wait tip-unread --within 60
+mv "$TMP/dispatcher/scripts/py.real" "$TMP/dispatcher/scripts/py"
+# THE LOST RESULT (ludics#1926): a run that fills the volume of its run directory, exiting 0, is
+# reported with the reason by --wait, and nothing is concluded from it.
+small_volume "$TMP/tip-full"; src=$?
+if [ "$src" -eq 0 ]; then
+  expect "a loop run whose run directory ends unwritable starts as any" 0 "^TIP-RUN STARTED tip-full testbox $tip $TMP/tip-full/run-1$" -- \
+    "${FWT[@]}" execution tip-run "$(tipreq tip-full)" --checkout "$tco" --runs "$TMP/tip-full" --cpu -- sh -c "$FILL_RUN_DIR"
+  expect "...and --wait says its result was lost, and why" 4 "^TIP-RUN UNKNOWN tip-full: .*DIED (.*$LOST_WHY, so .*nothing concluded, reconcile it" -- \
+    "${FWT[@]}" execution tip-run --wait tip-full --within 60
+  [ "$(state_of tip-full)" = "running -" ] && ok "...the record left for the coordinator" || ko "tip-full: $(state_of tip-full)"
+  fixture_done tip-full
+elif [ "$src" -ne 2 ]; then ko "could not make the small volume (setup)"; fi
+small_volume_gone "$TMP/tip-full" || ko "could not take the small volume away (setup)"
 # The request is the loop's shape, or a usage refusal before the anchor is asked.
 expect "an abbreviated revision is refused" 2 "requested_revision must be exactly one full 40-hex commit SHA" -- \
   "${FWT[@]}" execution tip-run "$(tipreq tip-h "${tip:0:12}")" --checkout "$tco" -- echo never
@@ -7510,6 +7561,13 @@ expect "a leg counts the other dispatch in addition to its own writes" 1 "need 1
   env FLEET_LEG_MIN_FREE_GIB=1 "${FWL[@]}" execution leg --request leg-fl --rev "$lfproject" --checkout "$lco" --worktree "$TMP/under" --cpu -- tools/check.sh
 [ ! -e "$TMP/under" ] && ok "...before creating the worktree" || ko "an under-budget leg created its worktree"
 fixture_done leg-writing
+# ludics#1926: the note names that figure too when the disk cannot be read.
+mv "$TMP/dispatcher/scripts/py" "$TMP/dispatcher/scripts/py.real"
+printf '#!/bin/sh\ncase "$2" in *disk_usage*) exit 7 ;; esac\nexec "$(dirname "$0")/py.real" "$@"\n' > "$TMP/dispatcher/scripts/py"
+chmod +x "$TMP/dispatcher/scripts/py"
+expect "a failed read with a declared write size is a note naming that size" 0 "^EXECUTION LEG testbox: NOTE: cannot read the free space of .* (exit 7), so the floor of 1 GiB (FLEET_LEG_MIN_FREE_GIB) and the run-writes-gib of 999999999 GiB are not checked; the leg goes on" -- \
+  env FLEET_LEG_MIN_FREE_GIB=1 "${FWL[@]}" execution leg --request leg-fl --rev "$lfproject" --checkout "$lco" --worktree "$fwt" --cpu -- tools/check.sh
+mv "$TMP/dispatcher/scripts/py.real" "$TMP/dispatcher/scripts/py"
 expect "a zero site knob disables the write budget too" 0 "execution-leg: exit: 0" -- \
   "${FWL[@]}" execution leg --request leg-fl --rev "$lfproject" --checkout "$lco" --worktree "$fwt" --cpu -- tools/check.sh
 
@@ -8743,6 +8801,18 @@ if held "$bgd/log" "inside slot 1 of 1, held by an enclosing batch"; then
   expect "...and then it is free" 0 "slot 1 of 1" -- "${FWS[@]}" execution slot --wait 0 -- echo after-nested-bg
 else ko "the nested --bg batch did not run inside the enclosing slot: $(cat "$bgd/log" 2>/dev/null)"; fi
 bgkill "$bgd"
+# THE LOST RESULT (ludics#1926): a batch that exits 0 having filled the volume of its run directory
+# leaves no exit status there, and the caller's wait says why.
+small_volume "$TMP/slot-full"; src=$?
+if [ "$src" -eq 0 ]; then
+  bgd=$("${FWS[@]}" execution slot --bg "$TMP/slot-full" -- sh -c "$FILL_RUN_DIR")
+  expect "a --bg batch that leaves its run directory unwritable reads DIED, with the reason" 5 \
+    "^DIED (.*$LOST_WHY, so the run's exit status and log may be lost" -- "$BGR" wait "$bgd" --within 60
+  [ ! -s "$bgd/rc" ] && grep -q "slot 1 of 1 held for: sh -c" "$bgd/log" && ok "...having run in its slot and published no rc" ||
+    ko "the filled run directory: $(ls -A "$bgd"); log: $(cat "$bgd/log")"
+  bgkill "$bgd"
+elif [ "$src" -ne 2 ]; then ko "could not make the small volume (setup)"; fi
+small_volume_gone "$TMP/slot-full" || ko "could not take the small volume away (setup)"
 # The detached batch starts with INT and HUP at their default dispositions (ludics-lite#524), so a
 # suite that signals its own children runs under --bg as in the foreground: a batch that signals
 # itself dies of it, through the slot's wrapper, where before the run inherited both ignored.
