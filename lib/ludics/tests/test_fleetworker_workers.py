@@ -1554,15 +1554,19 @@ class TmuxEnvironment(unittest.TestCase):
             tmux = home / "tmux"
             tmux.write_text(
                 '#!/bin/sh\n'
+                '[ "$1" != -L ] || shift 2\n'
                 'case "$1" in\n'
                 '  show-environment) exec /bin/cat "$HOME/server" ;;\n'
                 '  new-session) printf "PATH=%s\\n" "$PATH" > "$HOME/server" ;;\n'
+                '  display-message) if [ -e "$HOME/sock" ]; then cat "$HOME/sock"; else echo "/tmp/a b/sock"; fi; exit 0 ;;\n'
                 '  *) exit 0 ;;\n'
                 'esac\n'
                 'printf "%s\\n" "$PATH" "${ROCM_PATH-unset}" "${HIP_PATH-unset}" "${OPAM_SWITCH_PREFIX-unset}"\n'
             )
             tmux.chmod(0o755)
+            # The seed is a Mac's, so no case reads this host's /etc/environment.
             script = farside.HELPERS + """
+bounded() { "$2" Darwin -; }
 check() (
   BOX_IS_LOCAL=$1
   tmux_env_check || { printf '%s\\n' "$tmux_env_msg"; exit 1; }
@@ -1596,19 +1600,54 @@ check() (
         self.assertEqual(result.returncode, 1, result)
         self.assertEqual(result.stdout, "no tmux on PATH\n")
 
-    def test_a_nonliteral_pam_path_refuses(self) -> None:
-        result = self.client("true\n", """
-printf '%s\\n' 'PATH="$HOME/bin:$PATH"' > "$HOME/environment"
-bounded() { "$2" Linux "$HOME/environment"; }
-check 1
-""")
+    STALE = 'printf "PATH=/old\\nROCM_PATH=/usr\\n" > "$HOME/server"\ntype() { printf %s "$HOME/tmux"; }\n'
+
+    def test_the_remedy_names_the_inspected_servers_socket(self) -> None:
+        # The operator's shell can resolve a bare `tmux` or a `-L <name>` to another server.
+        for sock in ("", "wave"):
+            with self.subTest(sock=sock):
+                result = self.client("export PATH=/new\n", f"{self.STALE}TMUX_SOCKET={sock}\ncheck 1")
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn(r"run `tmux -S /tmp/a\ b/sock set-environment -g PATH /new && "
+                              r"tmux -S /tmp/a\ b/sock set-environment -gu ROCM_PATH`", result.stdout)
+
+    def test_no_command_is_printed_for_a_socket_that_is_no_plain_path(self) -> None:
+        # What tmux prints: nothing (the server exited), or the path and a newline. A path's own last
+        # newline must not be read as tmux's, which would name another server.
+        for printed in ("", "\\n", "wave\\n", "/tmp/wave\\n\\n", "/tmp/a\\nb\\n", "/tmp/a\\tb\\n"):
+            for action in ("check 1", "tmux_restart_advice iw-w1", "tmux_restart_advice notes"):
+                with self.subTest(printed=printed, action=action):
+                    result = self.client("export PATH=/new\n", f"printf '{printed}' > \"$HOME/sock\"\n{self.STALE}{action}")
+                    self.assertIn("no command is printed, since the server's socket could not be read as a plain absolute path", result.stdout)
+                    self.assertNotRegex(result.stdout, "set-environment|kill-server|`")
+
+    def linux_refusal(self, environment: str | None) -> str:
+        """check 1's refusal on a Linux box whose /etc/environment is the text given (None: absent)."""
+        write = "" if environment is None else f'printf %s {shlex.quote(environment)} > "$HOME/environment"\n'
+        result = self.client("true\n", write + 'bounded() { "$2" Linux "$HOME/environment"; }\ncheck 1')
         self.assertEqual(result.returncode, 1, result)
-        self.assertIn("cannot read the local tmux environment", result.stdout)
+        return result.stdout
+
+    def test_a_missing_pam_path_record_refuses_naming_it(self) -> None:
+        for text in (None, "", "OTHER=yes\n", "#PATH=/usr/bin\n", "MANPATH=/usr/share/man\n"):
+            with self.subTest(text=text):
+                result = self.linux_refusal(text)
+                self.assertIn("/environment has no PATH record", result)
+                self.assertIn("cannot read the local tmux environment", result)
+
+    def test_an_unrecognised_pam_path_record_refuses_naming_it(self) -> None:
+        for record in ('PATH="$HOME/bin:$PATH"', " PATH=/usr/bin", "\tPATH=/usr/bin", "export PATH=/usr/bin",
+                       "PATH = /usr/bin", "PATH='/usr/bin'", "PATH=/usr/bin ", "PATH=/usr/bin # sys", "PATH=", 'PATH=""'):
+            # PAM reads some of these and would take the last one: a literal record before or after
+            # does not say which value sshd ends up with.
+            for text in (record, f"PATH=/usr/bin\n{record}\n", f"{record}\nPATH=/usr/bin\n"):
+                with self.subTest(text=text):
+                    self.assertIn("/environment has a PATH record in a spelling this check does not read", self.linux_refusal(text))
 
     def test_local_and_ssh_can_each_use_the_others_server(self) -> None:
         mac = "/usr/bin:/bin:/usr/sbin:/sbin"
         ubuntu = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
-        for system, record, seed in (("Darwin", "PATH=/ignored", mac), ("Linux", "OTHER=yes", mac),
+        for system, record, seed in (("Darwin", "PATH=/ignored", mac), ("Darwin", "OTHER=yes", mac),
                                      ("Linux", f'PATH="{ubuntu}"', ubuntu), ("Linux", f"PATH={ubuntu}", ubuntu)):
             with self.subTest(system=system, record=record):
                 actions = f"""
