@@ -98,7 +98,9 @@ GEMINI CLONE RESIDUAL:
 
 CROSS-WAVE LEDGER, THRESHOLD, AND SPOT-CHECK:
   - Versioned JSON ledger (default ``<cfg.state>/critique-audit.json``, locked with ``fcntl.flock``
-    and written via ``wavebrief.write_atomically``). Entries key on ``(repository, wave, task,
+    and written via ``wavebrief.write_atomically``). A ``--table`` is under THE OUTPUT RULE
+    (outputs.py), read against the wave file, ``--direction`` and any place in ``--out``; its lock file
+    ``<table>.lock`` is only opened, never written to. Entries key on ``(repository, wave, task,
     merge_sha)``, reusing already-scored rows on rerun unless ``--force``. Retains each entry's
     critique and worker answers so the ledger travels cleanly across coordinator boxes.
   - Grouping is by underlying identified worker model (splitting ``model/effort`` into
@@ -146,6 +148,7 @@ from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive, waverev
 from ludics.fleetworker.briefparts import CRITIQUE_AUDIT_PART_NAMES as CRITIQUE_AUDIT_PART_NAMES
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.transport import err
 from ludics.fleetworker.wave import KINDS, REVIEW_NAME, USAGE as WAVE_USAGE, WORD, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
@@ -282,7 +285,9 @@ def parse_args(args: list[str]) -> Options:
                 die(f"wave audit-critiques: --table requires a file path; usage: {WAVE_USAGE}")
             if table_path is not None:
                 die("wave audit-critiques: --table may be given at most once")
-            table_path = os.path.abspath(args[i + 1])
+            table_path = args[i + 1]
+            if not table_path:
+                die(f"wave audit-critiques: --table requires a file path; usage: {WAVE_USAGE}")
             i += 2
         elif word == "--judge":
             if i + 1 >= len(args):
@@ -2020,8 +2025,10 @@ def format_report(
 def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
     opts = parse_args(args)
     wave = load_wave(opts.wave_path, "audit-critiques")
-    table_path = opts.table_path or os.path.join(cfg.path(cfg.state), "critique-audit.json")
     out_dir = opts.out_dir or os.path.join(wave.directory, "critique-audit")
+    [table_path] = resolve_outputs("wave audit-critiques", [("--table", opts.table_path or "")],
+                                   (wave.path, opts.direction_path or ""), trees=(out_dir,))
+    table_path = table_path or os.path.join(cfg.path(cfg.state), "critique-audit.json")
 
     # Fast path: record maintainer decision against an already-frozen spot-check packet.
     if opts.record_decision is not None:

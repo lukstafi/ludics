@@ -671,12 +671,19 @@ class MixedWave(WaveDirCase):
                     self.assertEqual(st["outcome"], want)
             # Only wave launch's own usage errors leave --status untouched.
             untouched = os.path.join(self.wavedir, "untouched.json")
+            link = os.path.join(self.wavedir, "link.json")
+            os.symlink(untouched, link)
             for bad, why in (
                 (["--launch-id", "bad id", "--status", untouched], "--launch-id must be"),
                 (["--status", "--launch-id"], "expected a value for --status"),
                 (["--status", self.path], "names a file of its own"),
                 (["--status", os.path.join(self.wavedir, "prep", "t42.json")], "names a file of its own"),
                 (["--status", os.path.join(self.wavedir, "prep", "t42.lock")], "names a file of its own"),
+                (["--status", os.path.join(self.wavedir, "briefs", "brief-t42.md")], "names a file of its own"),
+                (["--status", os.path.join(self.wavedir, "reserve", "t42.json")], "names a file of its own"),
+                (["--status", os.path.join(self.wavedir, "reserve", "t42-absent-leg.json")], "names a file of its own"),
+                (["--status", link], "wave launch: --status names a new file or a regular one"),
+                (["--status", os.path.join(self.wavedir, "no", "s.json")], "is written only into an existing directory"),
                 (["--status", untouched, "--status", untouched], "at most once"),
                 (["--launch-id", "wv-t42-1", "--launch-id", "wv-t42-2"], "at most once"),
             ):
@@ -684,9 +691,25 @@ class MixedWave(WaveDirCase):
                 self.assertEqual(rc, 2, bad)
                 self.assertIn(why, err)
             self.assertFalse(os.path.exists(untouched))
-            # Unwritable --status emits a NOTE and keeps exit 6.
+            # The wave file compared is the one opened: load_wave collapses link/.. where a stat traverses it.
+            elsewhere = os.path.join(self.wavedir, "elsewhere", "deep")
+            os.makedirs(elsewhere)
+            dirlink = os.path.join(self.wavedir, "dirlink")
+            os.symlink(elsewhere, dirlink)
+            spelled = os.path.join(dirlink, "..", os.path.basename(self.path))
+            rc, _, err = captured(wavelaunch.cmd_launch, self.cfg, [spelled, "t42", "--status", self.path])
+            self.assertEqual(rc, 2)
+            self.assertIn("names a file of its own", err)
+            # A --status unwritable by the time it is written (its directory gone) emits a NOTE and keeps exit 6.
             self.launch = Done(6, "LAUNCH REFUSED far/w1-42: coordinator lease held by other\n")
-            rc, _, err = self.start("t42", "--status", self.wavedir, "--launch-id", "wv-t42-3")
+            gone = os.path.join(self.wavedir, "gone")
+            os.mkdir(gone)
+
+            def removed(*_args: object) -> None:
+                os.rmdir(gone)
+
+            with mock.patch.object(wavelaunch, "ready_place", side_effect=removed):
+                rc, _, err = self.start("t42", "--status", os.path.join(gone, "s.json"), "--launch-id", "wv-t42-3")
             self.assertEqual(rc, 6)
             self.assertIn("WAVE LAUNCH STATUS NOTE t42:", err)
 

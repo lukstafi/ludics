@@ -376,7 +376,8 @@ never inferred from command text; this records a requested checkout, not proof a
 
 stdout is the message, the assignments only, and a closing line asking for one ``EXECUTION_RESULT``
 line per assignment; for a native worker it is what the coordinator sends with SendMessage.
-``--message <file>`` writes the same text to the file, and only when something was assigned, so a
+``--message`` and ``--status`` are under THE OUTPUT RULE (outputs.py), read against the base, the
+requests (redirected into ``-`` included) and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when something was assigned, so a
 retry that assigns nothing never overwrites the earlier message. ``--unstick <box> <name>`` (a CLI
 worker; it requires ``--message``) then runs ``fleet-worker.sh unstick <box> <name> --message <file>``
 once, only when something was assigned and the lease was not lost; a failed unstick leaves the
@@ -470,6 +471,7 @@ from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as OPEN  # THE HANDOFF GRAMMAR's request block
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
+from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, checkout_key,
                                          WINDOW_DEADLINE_MAX, WINDOW_START_WAIT, deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
 from ludics.fleetworker.tally import said_lines
@@ -612,10 +614,9 @@ def parse(args: list[str]) -> AssignArgs:
         die(USAGE)
     if unstick is not None and not message:
         die("execution assign: --unstick sends the --message file; name one, where the text is kept for a resend")
-    if status and os.path.realpath(status) in {os.path.realpath(p) for p in (message, *positional) if p and p != "-"}:
-        die("execution assign: --status names a file of its own, never the --message file, the base or the requests")
-    if wave and os.path.realpath(wave) in {os.path.realpath(p) for p in (message, status) if p}:
-        die("execution assign: --wave is read, never written: name another --message or --status file")
+    message, status = resolve_outputs("execution assign", [("--message", message), ("--status", status)],
+                                      # The wave file as load_wave opens it, the others as read_text does ("-", stdin).
+                                      (wave and os.path.abspath(wave), *(0 if p == "-" else p for p in positional)))
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
                       wave, skip, drift=list(dict.fromkeys(drift)), allow=list(dict.fromkeys(allow)),
                       owed=list(dict.fromkeys(owed)), queue=queue)

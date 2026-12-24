@@ -290,7 +290,7 @@ class StandingLaunch(unittest.TestCase):
                 self.assertIn("BASE TRIAGE OVERRIDE", said.getvalue(), "the real base read admitted the red on the override")
                 self.assertEqual(events, want_events)
 
-    def structured_launch(self, preparation: str, result_path: str) -> tuple[int, str, list[str]]:
+    def structured_launch(self, preparation: str, result_path: str, unwritable: bool = False) -> tuple[int, str, list[str]]:
         cfg = load_config(SCRIPT, {"FLEET_LOCAL_BOX": "box"}, host="box")
         events: list[str] = []
         result = json.dumps(dict(worker="w", host="box", session="sid", worktree="/checkout"))
@@ -300,6 +300,8 @@ class StandingLaunch(unittest.TestCase):
             self.assertTrue(kwargs.get("capture"))
             if farside.LAUNCH_STANDING_START in script:
                 events.append("start")
+                if unwritable:  # a directory in the way refuses the write, even root's
+                    os.mkdir(result_path)
                 return Done(0, result)
             events.append("prepare")
             return Done(0, preparation)
@@ -343,8 +345,7 @@ class StandingLaunch(unittest.TestCase):
 
     def test_unwritable_result_after_start_keeps_the_reservation_unknown(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            # A directory is deterministically unwritable as a file, even as root.
-            rc, output, events = self.structured_launch('{"worktree":"/checkout"}', directory)
+            rc, output, events = self.structured_launch('{"worktree":"/checkout"}', os.path.join(directory, "r"), unwritable=True)
             self.assertEqual(rc, 4)
             self.assertIn("cannot write structured result; inspect status before retrying", output)
             self.assertEqual(events, ["prepare", "stage", "run", "start"])
@@ -441,12 +442,25 @@ class StandingLaunch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             brief = os.path.join(d, "brief.md")
             open(brief, "w", encoding="utf-8").close()
+            hard, link, payload = (os.path.join(d, name) for name in ("hard.md", "link.json", "standing.json"))
+            os.link(brief, hard)
+            os.symlink(os.path.join(d, "target.json"), link)
+            with open(payload, "w", encoding="utf-8") as f:
+                json.dump({"standing": True, "kind": "correctness", "execution_host": "box", "repository": "o/r"}, f)
             for extra, why in (
                 (["--status"], "--status <local path> required"),
                 (["--status", "--no-cross"], "--status <local path> required"),
                 (["--status", os.path.join(d, "a"), "--status", os.path.join(d, "b")], "at most once"),
                 (["--status", brief], "names a file of its own"),
                 (["--result-file", os.path.join(d, "r"), "--status", os.path.join(d, "r")], "names a file of its own"),
+                # THE OUTPUT RULE (outputs.py) on a single launch, with either option alone.
+                (["--result-file", brief], "launch: --result-file names a file of its own"),
+                (["--result-file", hard], "launch: --result-file names a file of its own"),
+                (["--result-file", payload, "--standing", payload], "launch: --result-file names a file of its own"),
+                (["--result-file", link], "launch: --result-file names a new file or a regular one"),
+                (["--status", link], "launch: --status names a new file or a regular one"),
+                (["--status", d], "launch: --status names a new file or a regular one"),
+                (["--status", os.path.join(d, "no", "s.json")], "launch: --status is written only into an existing directory"),
             ):
                 stderr = io.StringIO()
                 with self.subTest(extra=extra), contextlib.redirect_stderr(stderr), self.assertRaises(cli.Exit) as caught:
@@ -454,13 +468,20 @@ class StandingLaunch(unittest.TestCase):
                                              "--cwd", "/checkout", "--brief", brief, *extra])
                 self.assertEqual(caught.exception.rc, 2)
                 self.assertIn(why, caught.exception.message)
-            # Unwritable status path (a directory) emits a NOTE and preserves the exit status.
+            # A status path unwritable by the time it is written (a directory made there) emits a NOTE
+            # and preserves the exit status.
             stderr = io.StringIO()
-            with (patch.object(workers, "anchor_gate", return_value=6),
+            status_file = os.path.join(d, "status.json")
+
+            def lost(*_args: object, **_kwargs: object) -> int:
+                os.mkdir(status_file)
+                return 6
+
+            with (patch.object(workers, "anchor_gate", side_effect=lost),
                   contextlib.redirect_stdout(io.StringIO()),
                   contextlib.redirect_stderr(stderr)):
                 rc = workers.cmd_launch(cfg, ["local", "w", "--target-repo", "o/r", "--kind", "codex",
-                                              "--cwd", "/checkout", "--brief", brief, "--status", d])
+                                              "--cwd", "/checkout", "--brief", brief, "--status", status_file])
             self.assertEqual(rc, 6)
             self.assertIn("LAUNCH STATUS NOTE box/w:", stderr.getvalue())
             # Fail-closed reader rejects wrong exit, host, worker, outcome, or extra keys.
@@ -641,17 +662,17 @@ class LaunchBatch(unittest.TestCase):
             (self.spec("w2", "--allow-red-base", "red"), "launches alone, never in a batch"),
             ([w for w in self.spec("w2") if w not in ("--target-repo", "o/r")], "--target-repo <owner/repo> required"),
             ([*self.spec("w2"), "--base-branch", "-x"], "invalid --base-branch"),
-            ([*self.spec("w2")[:-2], "--status", self.status("W1")], "its own --status and --result-file"),
-            ([*self.spec("w2"), "--result-file", self.link], "its own --status and --result-file"),
+            ([*self.spec("w2")[:-2], "--status", self.status("W1")], "names a file of its own"),
+            ([*self.spec("w2"), "--result-file", self.link], "names a file of its own"),
             # A missing directory a launch's own staging could create under another spelling, and a
             # final symbolic link the status writer would replace rather than follow.
-            ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "INCOMING", "w2.json")], "only into an existing directory"),
-            ([*self.spec("w2")[:-2], "--status", self.symlink], "no symbolic link"),
+            ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "INCOMING", "w2.json")], "written only into an existing directory"),
+            ([*self.spec("w2")[:-2], "--status", self.symlink], "never a symbolic link"),
             # A stale worktree link (latest -> <removed worktree>/../reports): realpath would skip the
             # missing component and land in reports; the supplied spelling does not stat.
-            ([*self.spec("w2")[:-2], "--status", os.path.join(self.stale, "w2.json")], "only into an existing directory"),
-            ([*self.spec("w2"), "--result-file", self.status("w1")], "its own --status and --result-file"),
-            ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "batch.json")], "the batch file"),
+            ([*self.spec("w2")[:-2], "--status", os.path.join(self.stale, "w2.json")], "written only into an existing directory"),
+            ([*self.spec("w2"), "--result-file", self.status("w1")], "names a file of its own"),
+            ([*self.spec("w2"), "--result-file", os.path.join(self.dir, "batch.json")], "names a file of its own"),
         )
         for second, words in cases:
             with self.subTest(words=words, second=second[-4:]), self.assertRaises(cli.Exit) as caught:
@@ -667,7 +688,7 @@ class LaunchBatch(unittest.TestCase):
                 self.launch(["--batch", self.batch(self.spec("w1", "--result-file", os.path.join(self.dir, first)),
                                                    self.spec("w2", "--result-file", os.path.join(self.dir, second)))], admit)
             self.assertEqual(caught.exception.rc, 2)
-            self.assertIn("names of [A-Za-z0-9._-] only", str(caught.exception))
+            self.assertIn("a file name of [A-Za-z0-9._-] only", str(caught.exception))
             self.assertEqual((self.events, self.contacts), ([], []))
         # No '..' in an output path: a writer collapsing it lexically and the filesystem traversing it
         # through a link (link -> b/c) would name two places.
@@ -675,7 +696,7 @@ class LaunchBatch(unittest.TestCase):
             self.launch(["--batch", self.batch(self.spec("w1"),
                                                self.spec("w2", "--result-file", os.path.join(self.dirlink, "..", "out.json")))],
                         admit)
-        self.assertIn("no '..' in a --status or --result-file path", str(caught.exception))
+        self.assertIn("launch: --batch: local/w2's --result-file takes no '..' in its path", str(caught.exception))
         self.assertEqual((self.events, self.contacts), ([], []))
         for content in ("", "{}", "[]", '[["local"], "w"]', "[[1]]", '[["local", "w\\u0000"]]'):
             Path(os.path.join(self.dir, "batch.json")).write_text(content, encoding="utf-8")

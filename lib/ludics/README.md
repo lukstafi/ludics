@@ -121,6 +121,7 @@ fleetworker/slotrecord.py  THE HOLDER RECORD: Holder, record_holder, read_holder
                            (slot.py's drain names a holder from it; holders.py's listing confirms it)
 fleetworker/stalltree.py   A STALL's tree and slot readings (`status --tree`, `--slots`; ludics#1745):
                            the busy step, the own hold, the slot subtrees (wavedrive.py reads them)
+fleetworker/outputs.py     THE OUTPUT RULE (ludics#1686): where a verb may write a file its caller names
 fleetworker/holdrecord.py  THE RUN RECORD: `execution hold --record <dir>`'s RunRecord, the files
                            `conclude --from-run` reads (execution.py's FROM_RUN), and its boundary
 ```
@@ -763,6 +764,15 @@ fleetworker/tiprun.py fleetworker/loopcredit.py
     issue-wave/scripts/test-fleet-worker.sh "launch /" tip-run
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+
+fleetworker/outputs.py
+    issue-wave/scripts/test-fleet-worker.sh "launch /" "execution assign" "wave kit"
+    lib/ludics/tests/test_fleetworker_outputs.py
+    lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_launch.py
+    lib/ludics/tests/test_fleetworker_wavecritiques.py
 
 fleetworker/inputs.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" "wave kit"

@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
 from typing import Any, assert_never, cast, get_args
+from pathlib import Path
 from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
@@ -27,7 +28,7 @@ from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement, revision
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
                                        leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
-                                       read_blocks, step as real_step)
+                                       read_blocks, step as real_step, write_status as real_write_status)
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, WINDOW_START_WAIT
 from ludics.fleetworker.transport import UNREACHABLE, Done
@@ -494,7 +495,7 @@ class AssignHarness(unittest.TestCase):
     real board store), the listing and the unstick."""
 
     def setUp(self) -> None:
-        self.dir = tempfile.mkdtemp()
+        self.dir = os.path.realpath(tempfile.mkdtemp())  # as assign names its outputs (outputs.py); macOS links /var
         self.addCleanup(lambda: [os.unlink(os.path.join(self.dir, f)) for f in os.listdir(self.dir)] and None)
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere"})
         self.base = self.write("base.json", json.dumps(BASE))
@@ -956,8 +957,16 @@ sys.exit(rc)
         rc, _, _ = self.assign([self.base, requests, "--message", msg, "--unstick", "box", "w", "--status", status],
                                {"a": StepResult(1, "")})
         self.assertEqual(self.status(status), {"exit": 1, "unstick": "nothing-assigned", "tally": [], "lease_lost": "", "asleep": []})
-        rc, _, _ = self.assign([self.base, requests, "--message", os.path.join(self.dir, "no", "msg.txt"), "--unstick", "box", "w",
-                                "--status", status], {"a": StepResult(0, "{}")})
+        gone = os.path.join(self.dir, "gone")
+        os.mkdir(gone)
+
+        def text(*_args: object) -> str:
+            os.rmdir(gone)  # after the command line's check, before the write
+            return "text"
+
+        with mock.patch.object(assign, "assignment_text", side_effect=text):
+            rc, _, _ = self.assign([self.base, requests, "--message", os.path.join(gone, "msg.txt"), "--unstick", "box", "w",
+                                    "--status", status], {"a": StepResult(0, "{}")})
         self.assertEqual((rc, self.status(status)["unstick"]), (4, "message-unwritten"))
         rc, _, _ = self.assign([self.base, requests, "--status", status], {"a": StepResult(0, "{}")})
         self.assertEqual(self.status(status), {"exit": 0, "unstick": "not-asked", "tally": [], "lease_lost": "", "asleep": []})
@@ -1301,8 +1310,16 @@ sys.exit(rc)
 
     def test_an_unwritable_status_is_a_note_above_the_action_required_summary(self) -> None:
         requests = self.write("r.txt", message(block("a")))
-        status = os.path.join(self.dir, "no", "status.json")
-        rc, _, err = self.assign([self.base, requests, "--status", status], {"a": StepResult(ASSIGN_ACTION_REQUIRED, "", "bad id")})
+        gone = os.path.join(self.dir, "gone")
+        os.mkdir(gone)
+        status = os.path.join(gone, "status.json")
+
+        def late(path: str, rc: int, said: assign.Status) -> None:
+            os.rmdir(gone)  # after the command line's check, before the write
+            real_write_status(path, rc, said)
+
+        with mock.patch.object(assign, "write_status", side_effect=late):
+            rc, _, err = self.assign([self.base, requests, "--status", status], {"a": StepResult(ASSIGN_ACTION_REQUIRED, "", "bad id")})
         self.assertEqual(rc, ASSIGN_ACTION_REQUIRED)
         self.assertIn("ASSIGN STATUS NOTE: the status could not be written to", err)
         self.assertTrue(err.rstrip("\n").rpartition("\n")[2].startswith("ASSIGN ACTION REQUIRED a: bad id"), err)
@@ -1857,12 +1874,50 @@ class Placement(AssignHarness):
         self.assertIn("ASSIGN ALREADY a", err)
         self.assertEqual(self.placements, [("w", WORKER, "rog", f"/srv/rog/r-worktrees/{WORKER}")])
 
+    def test_the_outputs_are_under_the_output_rule(self) -> None:
+        """ludics#1686: refused at the command line, before anything is reserved, for either option."""
+        requests = self.write("r.txt", message(owed("a")))
+        hard, link = os.path.join(self.dir, "hard.txt"), os.path.join(self.dir, "link.md")
+        os.link(requests, hard)
+        os.symlink(os.path.join(self.dir, "target.md"), link)
+        for flag in ("--status", "--message"):
+            for path, words in ((self.base, "names a file of its own"), (requests, "names a file of its own"),
+                                (hard, "names a file of its own"), (link, "names a new file or a regular one"),
+                                (os.path.join(self.dir, "no", "m.md"), "is written only into an existing directory")):
+                with self.subTest(flag=flag, path=path), self.assertRaises(cli.Exit) as caught:
+                    parse([self.base, requests, flag, path])
+                self.assertEqual(caught.exception.rc, 2)
+                self.assertIn(f"execution assign: {flag} {words}", caught.exception.message)
+
+    def test_requests_redirected_into_stdin_are_never_an_output(self) -> None:
+        requests = self.write("r.txt", message(owed("a")))
+        hard = os.path.join(self.dir, "hard.txt")
+        os.link(requests, hard)
+        with open(requests, encoding="utf-8") as source:
+            kept = os.dup(0)
+            self.addCleanup(os.close, kept)
+            self.addCleanup(os.dup2, kept, 0)
+            os.dup2(source.fileno(), 0)
+        for flag in ("--status", "--message"):
+            for path in (requests, hard):
+                with self.subTest(flag=flag, path=path), self.assertRaises(cli.Exit) as caught:
+                    self.assign([self.base, "-", flag, path], {})
+                self.assertIn(f"{flag} names a file of its own", caught.exception.message)
+        self.assertEqual((self.calls, Path(requests).read_text(encoding="utf-8")), ([], message(owed("a"))))
+
     def test_the_wave_is_never_an_output(self) -> None:
         requests = self.write("r.txt", message(owed("a")))
         for flag in ("--status", "--message"):
             with self.subTest(flag=flag), self.assertRaises(cli.Exit) as caught:
                 parse([self.base, requests, "--wave", self.wave, flag, self.wave])
-            self.assertIn("--wave is read, never written", caught.exception.message)
+            self.assertIn(f"{flag} names a file of its own", caught.exception.message)
+        far = tempfile.mkdtemp()  # dirlink/.. is far's parent to a stat, and self.dir to load_wave
+        self.addCleanup(os.rmdir, far)
+        os.symlink(far, os.path.join(self.dir, "dirlink"))
+        with self.assertRaises(cli.Exit) as caught:
+            parse([self.base, requests, "--wave", os.path.join(self.dir, "dirlink", "..", os.path.basename(self.wave)),
+                   "--status", self.wave])
+        self.assertIn("names a file of its own", caught.exception.message)
 
     def test_the_wave_must_be_the_bases(self) -> None:
         self.wave = self.write("wave.json", json.dumps(wave_file(PLACES, repository="o/other")))
