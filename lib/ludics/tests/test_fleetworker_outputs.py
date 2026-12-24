@@ -76,7 +76,7 @@ class OutputRule(unittest.TestCase):
         self.refused(own, self.path("link", "t.lock"), inputs=(self.path("b", "c", "t.lock"),))
         self.assertEqual(resolve_outputs("verb", [("--out", self.path("n"))], (self.path("absent", "n"),)), [self.path("n")])
 
-    def test_no_output_is_in_or_under_a_directory_the_call_owns(self) -> None:
+    def test_no_output_is_in_a_directory_the_call_owns(self) -> None:
         own, out = "names a file of its own", ("--out", self.path("b", "c", "n.json"))
         for tree in (self.path("b"), self.path("b", "c"), self.path("link"), self.dir):
             with self.subTest(tree=tree), self.assertRaises(cli.Exit) as caught:
@@ -84,23 +84,12 @@ class OutputRule(unittest.TestCase):
             self.assertIn(own, caught.exception.message)
         self.assertEqual(resolve_outputs("verb", [("--out", self.path("n"))], (), trees=(self.path("b"), self.path("absent"))),
                          [self.path("n")])
-        # A file under the directory, by a hard link outside it.
-        os.link(self.input, self.path("b", "c", "held.md"))
         # A directory not there yet, which making it would put where the output goes, or above it.
-        for path, tree in ((self.input, self.path("b")), (self.path("new"), self.path("new")), (self.path("new"), self.path("new", "sub")),
+        for path, tree in ((self.path("new"), self.path("new")), (self.path("new"), self.path("new", "sub")),
                            (self.input, os.path.join(self.input, "sub"))):
             with self.subTest(path=path, tree=tree), self.assertRaises(cli.Exit) as caught:
                 resolve_outputs("verb", [("--out", path)], (), trees=(tree,))
             self.assertIn(own, caught.exception.message)
-
-    @unittest.skipIf(os.geteuid() == 0, "root lists every directory")
-    def test_a_directory_that_cannot_be_listed_refuses(self) -> None:
-        os.chmod(self.path("b", "c"), 0o300)
-        self.addCleanup(os.chmod, self.path("b", "c"), 0o700)
-        with self.assertRaises(cli.Exit) as caught:
-            resolve_outputs("verb", [("--out", self.path("n"))], (), trees=(self.path("b"),))
-        self.assertEqual(caught.exception.rc, 2)
-        self.assertIn("cannot be examined for the files an output must not replace", caught.exception.message)
 
     @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "a directory is reached through a descriptor on Linux alone")
     def test_a_directory_reached_through_a_descriptor_is_resolved_and_a_removed_one_refuses(self) -> None:

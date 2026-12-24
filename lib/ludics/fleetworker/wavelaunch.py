@@ -86,7 +86,7 @@ Only this verb's own usage errors return 2 on the single-task path.
 Steps 1-3 write ``pre-start``; steps 5-7 (after worker startup) always write ``started``,
 including on a post-start lease loss (exit 6). A write failure prints a ``WAVE LAUNCH STATUS NOTE``
 on stderr and leaves the exit status unchanged. The file is under THE OUTPUT RULE (outputs.py), read
-against what this verb reads or keeps: the wave file, the task's manifest, lock and brief, and the whole of
+against what this verb reads or keeps: the wave file, the task's manifest, lock and brief, and any place in
 ``reserve/``, since only the manifest, read under the lock, names the legs' payloads there.
 
 THE BATCH (ludics#1690). Several tasks launch through ONE ``launch --batch`` (workers.py's THE

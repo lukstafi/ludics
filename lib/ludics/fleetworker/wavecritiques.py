@@ -99,7 +99,7 @@ GEMINI CLONE RESIDUAL:
 CROSS-WAVE LEDGER, THRESHOLD, AND SPOT-CHECK:
   - Versioned JSON ledger (default ``<cfg.state>/critique-audit.json``, locked with ``fcntl.flock``
     and written via ``wavebrief.write_atomically``). A ``--table`` is under THE OUTPUT RULE
-    (outputs.py), read against the wave file, ``--direction`` and the whole of ``--out``; its lock file
+    (outputs.py), read against the wave file, ``--direction`` and any place in ``--out``; its lock file
     ``<table>.lock`` is only opened, never written to. Entries key on ``(repository, wave, task,
     merge_sha)``, reusing already-scored rows on rerun unless ``--force``. Retains each entry's
     critique and worker answers so the ledger travels cleanly across coordinator boxes.

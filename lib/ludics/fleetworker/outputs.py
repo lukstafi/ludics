@@ -20,13 +20,16 @@ RECOGNISED FORMS (closed), a fail-closed allowlist:
     through a descriptor (``/proc/self/fd/<n>/out.json``) is resolved like any other link to one.
   - Within one call, no output is another output or a file the verb reads, writes or keeps, standard
     input included: an existing file compares by identity (dev, inode), which catches a hard link; one
-    not there yet by its directory's identity and its lowercased name. Nor does an output lie in a
-    directory the verb reads its files from or fills, or be any file already under one.
+    not there yet by its directory's identity and its lowercased name. Nor does an output lie, by its
+    resolved path, in a directory the verb reads its files from or fills.
 
 BOUNDARY: the rule is read once, at the call's start. It takes no lock, so it does not cover a path
 another process replaces afterwards; a write that then fails is each verb's own to report. It reads
 nothing of an existing regular file, which the verb replaces whatever it holds. It covers files, not
-the directories a caller names for a verb to fill.
+the directories a caller names for a verb to fill. It guards against a caller's mistake, not against
+every alias a filesystem can make: the files INSIDE a directory the verb reads from or fills are not
+compared, so a hard link to one of them, a file one of them links to, and a bind mount or other
+second name for a directory under it are not covered.
 
 A verb that names no output here says in its own header why it does not need the rule.
 """
@@ -68,23 +71,13 @@ def input_keys(path: str | int) -> set[Key]:
         return set()  # no such directory, where an output's always exists
 
 
-def tree_keys(verb: str, tree: str) -> set[Key]:
-    """What a directory the verb reads from or fills is compared by: the directory itself and every
-    file under it, or, when it is not there yet, the topmost path that making it would make."""
+def tree_keys(tree: str) -> set[Key]:
+    """What a directory the verb reads from or fills is compared by: the directory itself, or, when
+    it is not there yet, the topmost path that making it would make."""
     top = os.path.realpath(tree)
-    if not os.path.isdir(top):
-        while not os.path.isdir(os.path.dirname(top)):
-            top = os.path.dirname(top)
-        return input_keys(top)
-
-    def unread(exc: OSError) -> None:
-        die(f"{verb}: {shlex.quote(tree)} cannot be examined for the files an output must not replace ({exc.strerror})")
-
-    keys = input_keys(top)
-    for directory, _, names in os.walk(top, onerror=unread):
-        for name in names:
-            keys |= input_keys(os.path.join(directory, name))
-    return keys
+    while not os.path.isdir(top) and not os.path.isdir(os.path.dirname(top)):
+        top = os.path.dirname(top)
+    return input_keys(top)
 
 
 def ancestor_keys(destination: str) -> set[Key]:
@@ -142,7 +135,7 @@ def resolve_outputs(verb: str, outputs: Sequence[tuple[str, str]], inputs: Itera
         return [""] * len(outputs)
     taken = {key for path in inputs if path != "" for key in input_keys(path)}
     for tree in trees:
-        taken |= tree_keys(verb, tree)
+        taken |= tree_keys(tree)
     destinations: list[str] = []
     for option, path in outputs:
         if not path:
