@@ -1062,7 +1062,7 @@ conflict you must resolve. GitHub's `Pull Request has merge conflicts (mergePull
 same re-read: no merge happened, so it is never an ambiguous write.
 The merge-call allowlist reads the whole first stderr line. After any other failure (a 504)
 `merge` reads the PR back, never re-sending: 0 merged at the gated head; 1 merged at another, closed, or a
-close-out's auto-merge disabled; 3 open or unread (re-read first).
+close-out's auto-merge disabled; 3 open or unread (re-read first), or left armed (disable first).
 
 The build gate's own nonzero exits are the table under the gate above. Two of them come after
 `merge --wait` has already made its one recovery on a head run: 6 (a job that never got a runner)

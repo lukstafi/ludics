@@ -434,7 +434,9 @@
 #             write that failed ambiguously, `merge` has read the PR back: 0 merged at the gated
 #             head; 1 merged at another, closed unmerged, or a close-out's auto-merge taken back; 3
 #             still open, or unread. On a 3, confirm over REST (`gh api repos/<owner>/<repo>/pulls/<n>
-#             --jq .merged`) before retrying the write.
+#             --jq .merged`) before retrying the write. A 3 that says auto-merge could NOT be
+#             disabled leaves the PR armed: disable it by hand first, then act on any gate refusal
+#             it quotes.
 #             For `watch`, 3 includes a verdict WITHHELD because the
 #             final poll or the state re-read behind it did not answer. Under `checks`/`merge`
 #             --wait, a gate read that did not answer (the PR head, the check runs, the

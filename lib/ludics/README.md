@@ -1116,7 +1116,8 @@ base `90c84256`, the re-armed fixture runs the command twice, and a 504 on a PR 
 Agent notes (wave-20261220-ludics, t1830, #1830). After a gate blocks a retry or resend,
 `check_landing_after_refusal` passes the REST answer straight to `confirm` for a landing.
 An open PR keeps the gate's refusal and exit even when `--require-green` has to disable
-auto-merge. The merge fixture counts both REST projections so a second read fails the test.
+auto-merge; a disable that fails is exit 3, its message putting the disable before the refusal
+(#1925). The merge fixture counts both REST projections so a second read fails the test.
 
 Agent notes (wave-20261215-ludics, t1726; refs #1726). The run object does not say which merge commit
 a `pull_request` run tested: its `head_sha` is the PR's head, and a re-run replays the old merge. The

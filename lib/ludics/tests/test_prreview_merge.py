@@ -165,7 +165,6 @@ class RetryGates(unittest.TestCase):
         armed = GhOk("merged=false state=open\thead-sha\t-\ttrue")
         for disable, note in (
             (None, "auto-merge ARMED"), (GhOk(""), "auto-merge DISABLED again"),
-            (GhFailed(), "auto-merge could NOT be disabled"),
         ):
             refusal = cli.Exit(4, "the retry gate refused")
             self.merge.opts.require_green = disable is not None
@@ -184,6 +183,31 @@ class RetryGates(unittest.TestCase):
                     retry.assert_called_once_with("read", STATE_READ)
                 else:
                     retry.assert_called_with("write", ["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])
+
+    def test_a_failed_disable_after_a_gate_refusal_is_exit_3_with_the_disable_first(self) -> None:
+        """#1925: a PR left armed outranks the gate's exit, and one message orders the recovery."""
+        armed = GhOk("merged=false state=open\thead-sha\t-\ttrue")
+        self.merge.opts.require_green = True
+        for gate_rc, resend in ((1, True), (4, True), (5, False), (1, False), (4, False)):
+            refusal = cli.Exit(gate_rc, "the retry gate refused. Re-run merge.")
+            err = io.StringIO()
+            with (
+                self.subTest(gate_rc=gate_rc, resend=resend),
+                mock.patch.object(self.session, "retry", side_effect=[armed, GhFailed()]) as retry,
+                mock.patch.object(self.session, "err_line", return_value="HTTP 503"),
+                contextlib.redirect_stderr(err),
+            ):
+                with self.assertRaises(cli.Exit) as caught:
+                    self.merge.check_landing_after_refusal(refusal, resend=resend)
+                retry.assert_called_with("write", ["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])
+                self.assertEqual(caught.exception.rc, 3)
+                steps = ("auto-merge could NOT be disabled (HTTP 503)",
+                         "Disable it by hand (gh pr merge 7 --repo o/r --disable-auto) before anything else.",
+                         f"Only then act on the gate's refusal (exit {gate_rc}): {refusal.message}")
+                message = caught.exception.message
+                self.assertEqual([message.count(step) for step in steps], [1, 1, 1], message)
+                self.assertEqual(sorted(steps, key=message.index), list(steps), message)
+                self.assertEqual(err.getvalue(), "", "one diagnostic: nothing is warned beside it")
 
     def test_a_landing_that_finishes_after_the_ambiguous_answer_is_found(self) -> None:
         """#1723: a backend the gateway gave up on can finish a few seconds later."""
