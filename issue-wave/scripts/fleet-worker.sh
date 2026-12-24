@@ -541,8 +541,9 @@
 #     `preflight` prints the tokens beside the slots wherever they are fewer.
 #   FLEET_BOX_CPU_ON_TOKENS: box names, blank-separated, where a `--cpu` batch that finds the slots
 #     past the GPU tokens held takes a free token slot (ludics#1981; slot.py's THE SHARED TOKENS).
-#     "tuf-amd-linux" whenever the roster is the default one, so its five slots carry four long
-#     batches of any mix; there a CPU batch can keep a GPU batch waiting. Set, even to empty, it
+#     "rog-nv-linux tuf-amd-linux" whenever the roster is the default one, so rog-nv-linux
+#     (ludics#2018) carries three long batches and tuf-amd-linux four, in any mix with no more GPU
+#     ones than its tokens; there a CPU batch can keep a GPU batch waiting. Set, even to empty, it
 #     overrides that. `preflight` prints `cpu-on-tokens` beside such a box's tokens.
 #   FLEET_SKILLS_REPO: skills checkout on each box; ~/ludics.
 #   FLEET_SKILLS_REPOSITORY: the skills checkout's GitHub owner/repo, which `gate` and `launch` keep to

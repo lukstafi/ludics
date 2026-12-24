@@ -23,7 +23,7 @@ from unittest import mock
 
 from ludics import cli
 from ludics.fleetworker import holders, leg, slot, slotrecord
-from ludics.fleetworker.config import load_config
+from ludics.fleetworker.config import box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens, load_config
 from ludics.fleetworker.slot import (
     Covered,
     Holder,
@@ -2244,18 +2244,35 @@ class ShortLane(unittest.TestCase):
         return (int(got[1]) if got else 0), out + err
 
     def test_shared_tokens_carry_four_long_batches_of_any_mix_and_three_on_the_gpu(self) -> None:
-        for mix in itertools.product((True, False), repeat=4):
+        self.any_mix("tuf-amd-linux", 5, 3)
+
+    def test_shared_tokens_carry_three_long_batches_of_any_mix_and_two_on_the_gpu(self) -> None:
+        self.any_mix("rog-nv-linux", 4, 2)  # ludics#2018
+
+    def any_mix(self, box: str, cap: int, tokens: int) -> None:
+        """Every mix of ``cap - 1`` long batches on ``box`` under the site's defaults, and a short one beside them."""
+        site = load_config("/x/issue-wave/scripts/fleet-worker.sh", {}, host="h")
+        self.assertEqual((box_correctness_slots(site, box), box_gpu_tokens(site, box)), (cap, tokens))
+        shared = box_cpu_on_tokens(site, box)
+
+        def got(root: str, cpu: bool, short: bool = False) -> int:
+            with mock.patch.object(self, "dir", root):
+                _, _, err = self.take(cap, short=short, cpu=cpu, tokens=tokens, keep=True, shared=shared)
+            held = re.search(rf": slot (\d) of {cap}", err)
+            return int(held[1]) if held else 0
+
+        for mix in itertools.product((True, False), repeat=cap - 1):
             with self.subTest(cpu=mix):
                 root = tempfile.mkdtemp(dir=self.dir)
-                got = [self.shared_take(root, cpu)[0] for cpu in mix]
-                on_gpu = [index for index, cpu in zip(got, mix) if not cpu and index]
-                self.assertEqual(len(on_gpu), min(3, mix.count(False)), "a fourth GPU batch is refused, no other batch is")
-                self.assertTrue(set(on_gpu) <= {1, 2, 3})
-                self.assertEqual(len([index for index in got if index]), 4 if any(mix) else 3)
-                self.assertNotIn(4, got, "the lane is no long batch's")
-                self.assertEqual(self.shared_take(root, True, short=True)[0], 4, "a --short batch runs beside them")
+                took = [got(root, cpu) for cpu in mix]
+                on_gpu = [index for index, cpu in zip(took, mix) if not cpu and index]
+                self.assertEqual(len(on_gpu), min(tokens, mix.count(False)), "a GPU batch past the tokens is refused, no other batch is")
+                self.assertTrue(set(on_gpu) <= set(range(1, tokens + 1)))
+                self.assertEqual(len([index for index in took if index]), cap - 1 if any(mix) else tokens)
+                self.assertNotIn(cap - 1, took, "the lane is no long batch's")
+                self.assertEqual(got(root, True, short=True), cap - 1, "a --short batch runs beside them")
                 if any(mix):
-                    self.assertEqual(self.shared_take(root, False)[0], 0)
+                    self.assertEqual(got(root, False), 0)
 
     def test_shared_tokens_come_after_the_slots_past_them_and_the_refusal_counts_them(self) -> None:
         self.assertEqual([self.shared_take(self.dir, True)[0] for _ in range(4)], [5, 3, 2, 1])

@@ -221,13 +221,15 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # Until ludics#1750 a `--cpu` batch that found the higher slots held fell back into a token and kept
 # it until it ended: on rog-nv-linux, with THE SHORT LANE out of an ordinary batch's order, the
 # second ordinary CPU batch on the box took a token, and two of them starved every CUDA batch. The
-# cost of refusing it is that a token's slot stands empty while CPU batches wait: rog-nv-linux runs
-# one ordinary CPU batch and one short one at a time, however idle its GPU. A refusal says so. A
-# batch started by a fleet-worker older than that may still hold a token until it ends.
+# cost of refusing it is that a token's slot stands empty while CPU batches wait: a box of four slots
+# and two tokens runs one ordinary CPU batch and one short one at a time, however idle its GPU. A
+# refusal says so. A batch started by a fleet-worker older than that may still hold a token until it ends.
 # A GPU batch waiting on a token holds no slot meanwhile. Where a
 # box has as many tokens as slots nothing binds, and every batch takes the first free slot as
 # before, so every box but the ones the token spec narrows is unchanged. A box named in
-# FLEET_BOX_CPU_ON_TOKENS chose the other side of #1750's trade: THE SHARED TOKENS, above.
+# FLEET_BOX_CPU_ON_TOKENS chose the other side of #1750's trade: THE SHARED TOKENS, above. The site
+# default chose it for rog-nv-linux too (ludics#2018): four CPU batches had waited there beside a free
+# token, at a load of 9 on 24 cores.
 #
 # THE NESTED SLOT (ahrefs/ocannl#1004). A project runner may take the slot itself (OCANNL's
 # tools/test-run.sh does, declaring --cpu from the backend it resolves), so no brief has to name

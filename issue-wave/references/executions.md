@@ -25,7 +25,7 @@ and everything is refused while it is outstanding. Standing reservations are the
 A `correctness` reservation shares its host with other correctness reservations up to the box's
 slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
 `fleet-worker.sh preflight` prints both for every roster box, and the slot kept for `--short`
-batches: `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3)
+batches: `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3)
 tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3)` with the default roster, and one slot for a box it
 does not name.
 
@@ -43,9 +43,8 @@ cannot be read. A busy one names each recorded holder, its liveness, age and `--
 What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
-  OCANNL's cc, or no GPU work), which takes no GPU token (on tuf-amd-linux, a free one last):
-  rog-nv-linux runs one ordinary `--cpu` batch and one `--short` at a time. Forgetting it only waits
-  longer.
+  OCANNL's cc, or no GPU work), which takes a slot that is no GPU token, or, where
+  `preflight` prints `cpu-on-tokens`, a free token last. Forgetting it only waits longer.
 - **`--short` or not.** A batch of minutes (a type check, one alias, a formatter, a merge build)
   declares `--short`: it may take the box's short-batch lane, which no full-suite leg takes, and
   is ended at 1800 s (`slot.py`'s THE SHORT LANE).

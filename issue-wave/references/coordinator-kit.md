@@ -478,7 +478,7 @@ driver hands you as an attention line.
    not halted, the launch gate open. A task names a box (`host`, or `hosts` for several) only
    where it needs one; any other goes to the box with the most free places, its `capacity` less
    the wave's CLI workers there, so size a capacity to the workers the box's slots carry. A box
-   whose tokens bind its CPU batches (rog-nv-linux) takes only tasks that name it, and one that does
+   whose tokens refuse CPU batches (default: none) takes only tasks that name it, and one that does
    not answer is passed over and told. It reads the gate before preparing anything, with `gate
    --no-wait`, which holds no base observer; no verdict leaves the tasks for a later tick. Under a
    red base they wait unprepared (told once). Each is prepared at the main branch's tip as fetched then, so
