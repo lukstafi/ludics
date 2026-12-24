@@ -1,5 +1,5 @@
-"""``pr-review.sh [--repo owner/name] merge-build [--plan-only] --base <rev> --head <rev> [--config <file>]
-[-C <dir>] [--slot-wait <seconds>]``: the merge build alone, as a dry run (ludics-lite#751; mergebuild.py's THE DRY RUN).
+"""``pr-review.sh [--repo owner/name] merge-build [--plan-only | --recheck-only] --base <rev> --head <rev>
+[--config <file>] [-C <dir>] [--slot-wait <seconds>]``: the merge build alone, as a dry run (ludics-lite#751; mergebuild.py's THE DRY RUN).
 
 Why. A merge-build config is judged only by the default branch's copy (mergebuild.py's THE CONFIG
 NOTE), so a PR that adds or changes one cannot show it working through ``merge``; #738's worker
@@ -58,12 +58,26 @@ no-verdict list are mergebuild.py's THE PLAN. When a repo is named, logs use a s
 or a conflict, 2 for usage or prerequisites, and 3 when the read could not reach a verdict. An
 admitted plan leaves admission to the merge build.
 
+RECHECK ONLY (ludics#1963). Two branches can merge without a textual conflict and still not compile,
+and a merge finds that out only after the long runs the head owes have been spent.
+``--recheck-only`` builds the same candidate with the config's ``recheck`` command in place of
+``command``: in a slot, bounded by ``timeout``, and with the base alone built after a failure, as
+any dry run's. It always builds: the trigger and the ``comments`` lines choose when a merge is worth
+the full command, and ``same-input`` leaves out the very clash of a deleted function and its new
+caller in another file. It runs neither the plan, which would refuse the owed run this read comes
+before, nor the guard. Its logs go to a ``recheck-only`` directory. A config without a ``recheck``
+line answers ``no recheck``, and a repository without a config ``no build``, both exit 0. A pass
+says that ``recheck`` passed, and leaves admission to the merge build: its ``SHIP_PR_MERGE_REFRESH``
+is ``0``, and no receipt of it stands for a merge. To try two PRs together, give one's head as
+``--base``.
+
 ``--slot-wait <seconds>``, else ``SHIP_PR_MERGE_SLOT_WAIT``, sets the build's free-slot wait as on
 merge (mergebuild.py's THE SLOT WAIT); a dry run has no ``--wait``, so its default is ``SLOT_WAIT``.
 """
 
 import os
 import shlex
+from dataclasses import replace
 
 from ludics import cli
 from ludics.prreview.core import GhSession, die, fail
@@ -74,6 +88,7 @@ from ludics.prreview.mergebuild import (
     CONFIG_FILE,
     AboveGrammar,
     BuildConfig,
+    Steps,
     clone_of,
     comment_candidates,
     dry_build,
@@ -87,7 +102,7 @@ from ludics.prreview.mergebuild import (
     slot_override,
 )
 
-USAGE = "usage: merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>] [--slot-wait <seconds>]"
+USAGE = "usage: merge-build [--plan-only | --recheck-only] --base <rev> --head <rev> [--config <file>] [-C <dir>] [--slot-wait <seconds>]"
 
 
 def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
@@ -162,7 +177,7 @@ def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
 def run(session: GhSession, args: list[str]) -> int:
     base_arg = head_arg = config_file = checkout = None
     slot_wait: int | None = None
-    plan_only = False
+    plan_only = recheck_only = False
     rest = list(args)
     while rest:
         arg = rest[0]
@@ -178,6 +193,9 @@ def run(session: GhSession, args: list[str]) -> int:
             checkout, rest = _take(rest, arg)
         elif arg == "--plan-only":
             plan_only = True
+            rest = rest[1:]
+        elif arg == "--recheck-only":
+            recheck_only = True
             rest = rest[1:]
         elif arg == "--slot-wait":
             value, rest = _take(rest, arg)
@@ -200,6 +218,8 @@ def run(session: GhSession, args: list[str]) -> int:
             die(f"merge-build: unknown argument '{arg}'; {USAGE}")
     if base_arg is None or head_arg is None:
         die(f"merge-build: --base and --head are both required; {USAGE}")
+    if plan_only and recheck_only:
+        die(f"merge-build: --plan-only and --recheck-only are two separate runs; {USAGE}")
     override = slot_override(slot_wait, merge_slot_wait(os.environ))
     repo = session.config.repo
     if config_file is None and not repo:
@@ -269,7 +289,14 @@ def run(session: GhSession, args: list[str]) -> int:
     if plan_only and config.plan is None:
         cli.say(f"merge build {label}: no plan — no plan line in the merge-build config ({source})")
         return 0
-    steps, why = select_steps(drift, config, plan_only=plan_only)
+    if recheck_only:
+        if config.recheck is None:
+            cli.say(f"merge build {label}: no recheck — no recheck line in the merge-build config ({source})")
+            return 0
+        config = replace(config, command=config.recheck, plan=None, comments=())
+        steps, why = Steps(), "its recheck alone, whatever the trigger, so the merge build still decides"
+    else:
+        steps, why = select_steps(drift, config, plan_only=plan_only)
     if not (steps.command or steps.guard):
         cli.say(f"merge build {label}: no {activity} — {why} ({source})")
         return 0
@@ -277,7 +304,7 @@ def run(session: GhSession, args: list[str]) -> int:
         fail(2, f"merge-build: the merge {activity} runs on POSIX hosts only (the fleet's macOS and Linux boxes).")
     dry_build(
         repo, head, base_ref, base, config, f"{why} ({source})", root, comment_candidates(drift, config),
-        plan_only=plan_only, slot_wait=override, steps=steps,
+        plan_only=plan_only, slot_wait=override, steps=steps, recheck_only=recheck_only,
         unnamed="" if named else (
             f"no branch was named to the plan: --base {shlex.quote(base_arg)} is not one branch's name;"
             " pass the fetched refs/remotes/<remote>/<branch>"

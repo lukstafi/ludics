@@ -17,6 +17,20 @@ nothing after the last (do not start the run):
 Use the full commit SHA for a head whose branch has not been pushed. The commit itself must
 already be visible to GitHub. Use `head-of:@@BR@@` only once that branch exists on GitHub.
 
+Before you request a full suite, another long owed run or a measurement, and again before you rebind
+one to a rebased head, check that the head still compiles merged with the current base, which a merge
+without a textual conflict does not show. From your worktree, with the head committed, run
+`git fetch origin +refs/heads/@@MAIN@@:refs/remotes/origin/@@MAIN@@`, then as a long run (*Blocking
+rule*), which takes its own slot:
+
+    ~/.claude/skills/ship-pr/scripts/pr-review.sh --repo @@REPO@@ merge-build --recheck-only --base refs/remotes/origin/@@MAIN@@ --head HEAD
+
+It runs the project's `recheck` command on the merged tree. Only exit 0 lets you send the request or
+the rebind: `PASSED`, or a project without that command (`no recheck`, `no build`). Exit 1 is a clash:
+fix it and check again. Any other exit (the config unread, no free slot, a timeout) is no verdict:
+clear its cause and run it again. Where you cannot, or where the output says @@MAIN@@ alone fails the
+same way, end your turn with what it printed and no request: the coordinator decides.
+
 A measurement also declares its inputs: add `"inputs":["<path pattern>",...]`, the paths whose
 change on the base would make your numbers describe a tree that is no longer the base (`bench/programs/`, a
 directory and everything below it; `src/*.ml`, `*` crossing `/`; `tools/evaluate.py`, one file).
@@ -109,7 +123,8 @@ assigned id in `EXECUTION_RESULT` and `EXECUTION_REBIND`.
 You will be resumed with one of:
 
 - `EXECUTION_ASSIGNED <request_id>` with the exact command and revision: run only that, at that
-  revision (after a rebase, end your turn with `EXECUTION_REBIND <id> <new pushed sha>` first).
+  revision (after a rebase, first repeat the merged-tree check above on the new head, then end your
+  turn with `EXECUTION_REBIND <id> <new pushed sha>`).
   Every assigned command needs its own run record: use the *Blocking rule*'s `bg-run.sh` recipe
   (`new` / `start` or `spawn` / `wait`, as it says), wrapping the entire assigned command, including
   its slot, hold or leg wrapper; its `log` retains a direct shell leg's transcript. A bg-run

@@ -56,7 +56,7 @@ passes. A failure refuses (exit 1, no base comparison or override), a launch fai
 (60 seconds) refuses with exit 3. A guard alone still binds a verdict to the candidate. A refresh
 of a config with a guard checks the new local drift for newly due work, keeping previously due
 steps. A newly due command runs in full. The dry run does the same initial selection except that
---plan-only never runs a guard or lets one trigger a plan.
+--plan-only never runs a guard or lets one trigger a plan, and --recheck-only never runs one.
 
 BASE FRESHNESS (#1241). A passing build or one accepted over a failure shared with the base
 admits only the candidate it built. Before each merge attempt, one GraphQL response binds the
@@ -269,7 +269,8 @@ alone, for a base and a head revision in a local checkout, under a config file g
 branch's. It reads no PR and fetches nothing; its two sides are git's diff from their merge base
 (mergedry.py states how that stands in for the drift read), and the trigger, the scratch build and
 the verdicts are this module's. Its exit is the one merge's build step would make: 0 the merge
-would proceed (PASSED, or no build), 1 refused, 2, 3 and 4 as below.
+would proceed (PASSED, or no build), 1 refused, 2, 3 and 4 as below. ``--plan-only`` and
+``--recheck-only`` (mergedry.py) each run that one command of the config alone.
 
 THE COMMAND'S CONTRACT. The command runs with its cwd at the root of the merged tree, which is the
 work tree of a git repository whose ``HEAD`` is the merge commit, detached. Its FIRST parent is the
@@ -373,7 +374,7 @@ independent of ISSUE_WAVE_STATE, each candidate has a directory at
 subdirectories hold the latest published attempt of each command in a unique directory.
 Each attempt holds the corresponding ``<command>.log`` and ``<command>.status``. The latter is
 the command's raw exit status, including for the plan. The plan's verdict text is in ``plan.log``.
-Dry runs naming a repository use ``dry-run`` or ``plan-only`` in place of the PR. Config-only dry
+Dry runs naming a repository use ``dry-run``, ``plan-only`` or ``recheck-only`` in place of the PR. Config-only dry
 runs and fixtures explicitly disabling state have no durable directory, as with history.
 
 Before scratch cleanup, copy both files aside (a missing log or status becomes an empty file)
@@ -1564,6 +1565,7 @@ class _Subject:
     clone: str = ""  # the clone the build borrows from, once found (THE WINDOW WAIT's --own-checkout)
     slot_wait: SlotOverride | None = None  # THE SLOT WAIT's override
     unnamed: str = ""  # what a dry run's plan report ends by saying when its base names no branch
+    dry_logs: str = "dry-run"  # what stands for the PR in a dry run's log path (LOG RETENTION)
 
 
 def _build(
@@ -1577,6 +1579,7 @@ def _build(
     slot_wait: SlotOverride | None = None,
     merge_ref: MergeRef | None = None,
     unnamed: str = "",
+    dry_logs: str = "dry-run",
 ) -> BuildVerdict | None:
     """The build under the INTERRUPTS boundary (module docstring). ``dry``: THE DRY RUN's, in the
     clone ``checkout`` names as it is, with nothing fetched. Returns None when COMMENTS ONLY
@@ -1588,7 +1591,7 @@ def _build(
         stop = "plan not read" if plan_only else "NOT built"
         subject = _Subject(
             f"{what} (dry run)", f"merge-build {what}: {stop}", f"merge-build {what}: merge would REFUSE it", "", repo,
-            slot_wait=slot_wait, unnamed=unnamed,
+            slot_wait=slot_wait, unnamed=unnamed, dry_logs=dry_logs,
         )
     else:
         subject = _Subject(
@@ -2118,7 +2121,7 @@ _STAGING_NAMES = (".pending", ".retired")
 _LOG_LOCK = ".lock"
 _LOG_LAYOUT = (
     re.compile(r"[A-Za-z0-9._-]+--[A-Za-z0-9._-]+"),
-    re.compile(r"(?:[1-9][0-9]*|dry-run|plan-only)"),
+    re.compile(r"(?:[1-9][0-9]*|dry-run|plan-only|recheck-only)"),
     _SHA, _SHA,
     re.compile(r"(?:build|base|plan)"),
 )
@@ -2237,17 +2240,16 @@ def sweep_staging(env: Mapping[str, str]) -> None:
 
 @contextlib.contextmanager
 def _retain(
-    repo: str, pr: str, head: str, base: str, name: str, log: str, status: str, *, plan_only: bool = False,
+    repo: str, run: str, head: str, base: str, name: str, log: str, status: str,
 ) -> Generator[str | None]:
-    """Publish the pair, then let the caller report it before retiring earlier evidence."""
+    """Publish the pair, then let the caller report it before retiring earlier evidence. ``run`` is
+    the PR, or a dry run's ``dry_logs``: evidence is retired only within one ``run``."""
     import fcntl  # HOSTS AND CLONES: retention runs only on POSIX.
 
     root = buildhistory.state_dir(os.environ) if repo else None
     if root is None:
         yield None  # fixtures can explicitly disable state; config-only dry runs have no repo
         return
-    # A plan-only read leaves the full run's plan evidence intact even for the same candidate.
-    run = pr or ("plan-only" if plan_only else "dry-run")
     candidate = Path(os.path.abspath(os.path.join(root, "logs", repo.replace("/", "--"), run, head, base)))
     directory = candidate / name
     attempt = directory / uuid4().hex
@@ -2366,7 +2368,7 @@ def _run(
     # Retention itself can refuse before the receipt write on a full disk.
     recorded = False
     try:
-        with _retain(subject.repo, subject.pr, gated, tip, name, log, status) as log_dir:
+        with _retain(subject.repo, subject.pr or subject.dry_logs, gated, tip, name, log, status) as log_dir:
             if log_dir:
                 cli.say(f"merge build {subject.label}: retained log/status in {shlex.quote(log_dir)}")
             recorded = buildhistory.record(subject.repo, config.command, outcome, took if ran_for is None else ran_for,
@@ -2419,7 +2421,7 @@ def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, s
         except (ValueError, OSError) as exc:
             unstarted = str(exc)
     took = int(time.monotonic() - started)
-    with _retain(subject.repo, subject.pr, gated, tip, "plan", log, status, plan_only=plan_only) as log_dir:
+    with _retain(subject.repo, subject.pr or subject.dry_logs, gated, tip, "plan", log, status) as log_dir:
         if log_dir:
             cli.say(f"merge build {label}: retained the plan's log/status in {shlex.quote(log_dir)}")
     # Its checkout goes now, so the build's slot is not taken beside it.
@@ -2956,15 +2958,18 @@ def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], ga
 def dry_build(
     repo: str, head: str, base_ref: str, base: str, config: BuildConfig, why: str, checkout: str,
     candidates: Candidates | None = None, *, plan_only: bool = False, slot_wait: SlotOverride | None = None,
-    steps: Steps = Steps(), unnamed: str = "",
+    steps: Steps = Steps(), unnamed: str = "", recheck_only: bool = False,
 ) -> None:
     """THE DRY RUN's build (mergedry.py): ``head`` merged into ``base`` in ``checkout`` as it is,
     ``candidates`` read again as merge's are (COMMENTS ONLY). The plan-only read ends before the
     slot probe. ``slot_wait``: THE SLOT WAIT's override. ``unnamed``: what the plan's
-    report says of a base that names no branch (mergedry.py's THE BASE'S NAME)."""
+    report says of a base that names no branch (mergedry.py's THE BASE'S NAME). ``recheck_only``:
+    ``config`` names ``recheck`` as its command (mergedry.py's RECHECK ONLY). Each kind of dry run
+    keeps its own logs, so one leaves another's evidence for the same candidate intact."""
     _build(
         repo, "", head, base_ref, base, config, why, checkout=checkout, dry=True, candidates=candidates,
         plan_only=plan_only, slot_wait=slot_wait, steps=steps, unnamed=unnamed,
+        dry_logs="plan-only" if plan_only else "recheck-only" if recheck_only else "dry-run",
     )
 
 

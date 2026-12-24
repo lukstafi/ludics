@@ -306,8 +306,8 @@
 #                                          # gated one (gh makes no merge request for a
 #                                          # merged PR) is exit 1, "MERGED at an UNJUDGED
 #                                          # head" (ludics#823; see prreview/merge.py)
-#   pr-review.sh merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>]
-#                            [--slot-wait <seconds>]
+#   pr-review.sh merge-build [--plan-only | --recheck-only] --base <rev> --head <rev>
+#                            [--config <file>] [-C <dir>] [--slot-wait <seconds>]
 #                                          # the merge build alone, a DRY RUN in a local checkout
 #                                          # (no PR read, no fetch, no merge): a config's
 #                                          # negative control, the PR's own copy included
@@ -316,6 +316,9 @@
 #                                          # --plan-only stops before the slot probe and build:
 #                                          # 0 admitted, nothing owed or no plan; 1 unadmitted or
 #                                          # conflict; 2 usage/prerequisite; 3 no verdict or read failure.
+#                                          # --recheck-only builds with the config's `recheck` command
+#                                          # alone, before a long owed run (#1963): 0 also where the
+#                                          # config has none.
 #   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
 #                                          # read each box's lease support, anchor identity, and
 #                                          # recognizable in-flight ship-pr merge processes
@@ -1006,11 +1009,12 @@ main() {
   *) die "usage: pr-review.sh [--repo owner/name] {poll|watch|status|rounds|checks|merge|reply|resolve} <pr> ...
   pr-review.sh merge -C <worktree> <owner/name#N> --wait  # -C may stand anywhere on the line,
                                              # before merge too (merge, merge-build, local-review)
-  pr-review.sh [--repo owner/name] merge-build [--plan-only] --base <rev> --head <rev> [--config <file>] [-C <dir>]
-                                             # [--slot-wait <seconds>]
+  pr-review.sh [--repo owner/name] merge-build [--plan-only | --recheck-only] --base <rev> --head <rev>
+                                             # [--config <file>] [-C <dir>] [--slot-wait <seconds>]
                                              # merge's build of the would-be merge commit alone,
                                              # a dry run: no PR read, no fetch, no merge
                                              # --plan-only reports the plan before the build slot
+                                             # --recheck-only runs only the config's recheck command
   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
                                              # compare served readers, anchor directories, and in-flight merges
   pr-review.sh local-review <base> [--out <dir>] [-C <dir>]  # the local Codex review before the
