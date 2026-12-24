@@ -98,7 +98,7 @@ from ludics import cli
 from ludics.fleetworker import lease
 from ludics.fleetworker.board import store_command
 from ludics.fleetworker.boardstore import COUNTERS, PLANNER_KEYS, STAMP
-from ludics.fleetworker.config import SHORT_BOUND, Config, SpecError, box_correctness_slots, box_gpu_tokens, in_roster
+from ludics.fleetworker.config import SHORT_BOUND, Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens, in_roster
 from ludics.fleetworker.execution import listing, pending_windows, records_of
 from ludics.fleetworker.registry import holder_facts, pending_facts
 from ludics.fleetworker.slot import Reservation, lane_slot, measurement_records, slot_reservations, slots_text
@@ -314,12 +314,14 @@ def lane_line(cfg: Config, box: str, records: list[dict[str, Any]] | None) -> st
     try:
         cap = box_correctness_slots(cfg, box)
         tokens = box_gpu_tokens(cfg, box)
+        shared = box_cpu_on_tokens(cfg, box)
     except SpecError as exc:
         return f"STATUS {box}: the short-batch lane is unknown: {exc}"
     held = slot_reservations(records or [], box) if cap >= 2 else []  # one slot reserves nothing (THE RESERVED SLOT)
-    if records is None and lane_slot(cap, tokens, None) != lane_slot(cap, tokens, Reservation(cap, "", False)):
+    if records is None and (lane_slot(cap, tokens, None, shared)
+                            != lane_slot(cap, tokens, Reservation(cap, "", False), shared)):
         return f"STATUS {box}: the short-batch lane is unknown: a slot reservation would take it, and the registry was not read"
-    lane = lane_slot(cap, tokens, Reservation(cap, str(held[0].get("request_id")), False) if held else None)
+    lane = lane_slot(cap, tokens, Reservation(cap, str(held[0].get("request_id")), False) if held else None, shared)
     if lane is not None:
         return (f"STATUS {box}: short-batch lane slot {lane} of {cap} (only a batch declaring --short, bounded"
                 f" {SHORT_BOUND}s, takes it)")

@@ -26,7 +26,7 @@ A `correctness` reservation shares its host with other correctness reservations 
 slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
 `fleet-worker.sh preflight` prints both for every roster box, and the slot kept for `--short`
 batches: `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3)
-tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3)` with the default roster, and one slot for a box it
+tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3)` with the default roster, and one slot for a box it
 does not name.
 
 The slot count is a RUN-TIME count, and `execution slot` is the single run-time mechanism: every
@@ -43,8 +43,9 @@ cannot be read. A busy one names each recorded holder, its liveness, age and `--
 What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
-  OCANNL's cc, or no GPU work), which takes no GPU token: rog-nv-linux runs one ordinary `--cpu`
-  batch and one `--short` one at a time. Forgetting it only waits longer.
+  OCANNL's cc, or no GPU work), which takes no GPU token (on tuf-amd-linux, a free one last):
+  rog-nv-linux runs one ordinary `--cpu` batch and one `--short` at a time. Forgetting it only waits
+  longer.
 - **`--short` or not.** A batch of minutes (a type check, one alias, a formatter, a merge build)
   declares `--short`: it may take the box's short-batch lane, which no full-suite leg takes, and
   is ended at 1800 s (`slot.py`'s THE SHORT LANE).
@@ -748,7 +749,7 @@ fleet-worker.sh execution leg --request <wave>-<issue>-<box>-iterate --rev <sha>
 
 A standing record carries no per-batch revision, so the `<sha>` in the command is what binds a
 batch to the code it judged; the leg prints it as `observed_sha`, and the worker reports it with
-the run. A GPU batch passes no `-j` (above), so the box's GPU tokens (rog-nv-linux: 2) still
+the run. A GPU batch passes no `-j` (above), so the box's GPU tokens (rog-nv-linux: 2, tuf-amd-linux: 3) still
 bound it however many standing records the box holds. Whether the leg is detached under
 `bg-run.sh spawn` on the agent host is the caller's
 [form](#exclusivity-and-the-run-time-slots): a native Claude worker's every leg is.

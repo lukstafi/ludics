@@ -16,8 +16,8 @@ One line per held slot file, its fields:
   ``FLEET_SLOT_HELD``'s last word says it: ``gpu`` for a GPU token (and for every slot of a box
   whose tokens do not bind, where any slot may hold the GPU), ``cpu`` past the tokens. It is the
   slot's kind, not the batch's declaration: a ``--cpu`` batch holds a token slot only where the
-  tokens do not bind, or when a fleet-worker older than ludics#1750 started it, and is listed
-  ``gpu`` there, which is what it holds;
+  tokens do not bind, under slot.py's THE SHARED TOKENS, or when a fleet-worker older than
+  ludics#1750 started it, and is listed ``gpu`` there, which is what it holds;
 - ``pid``, ``user``, ``command``, ``cwd``: the lock's holder, its user and ``ps``'s ``args`` (cut to
   300 characters, as the co-tenant records cut them), and its working directory; ``null`` where not
   known, and then named in ``unknown``;

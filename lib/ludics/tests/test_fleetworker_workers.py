@@ -1175,7 +1175,7 @@ def report(env: dict[str, str]) -> tuple[str, str]:
 class SlotsReport(unittest.TestCase):
     def test_the_site_default_is_printed_with_its_tokens_and_no_warning(self) -> None:
         out, err = report({"FLEET_BOXES": ROSTER})
-        self.assertEqual(out, "PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=3(lane=2) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)\n")
+        self.assertEqual(out, "PREFLIGHT SLOTS mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3) tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3) elite-nv-wsl=1 (site default)\n")
         self.assertEqual(err, "")
 
     def test_an_empty_spec_under_the_default_roster_warns_box_by_box(self) -> None:
@@ -1198,6 +1198,16 @@ class SlotsReport(unittest.TestCase):
         self.assertEqual(out, "PREFLIGHT SLOTS three=3(lane=2) two=2(lane=2) one=1 tok=4(gpu=2,lane=3) duo=2(gpu=1)"
                               " (FLEET_BOX_CORRECTNESS_SLOTS; FLEET_BOX_GPU_TOKENS)\n")
         self.assertEqual(err, "")
+
+    def test_a_box_whose_cpu_batches_may_take_its_tokens_says_so_where_the_tokens_bind(self) -> None:
+        out, err = report({"FLEET_BOXES": "five all", "FLEET_BOX_CORRECTNESS_SLOTS": "five=5 all=3",
+                           "FLEET_BOX_GPU_TOKENS": "five=3", "FLEET_BOX_CPU_ON_TOKENS": "five all"})
+        self.assertEqual(out, "PREFLIGHT SLOTS five=5(gpu=3,cpu-on-tokens,lane=4) all=3(lane=2)"
+                              " (FLEET_BOX_CORRECTNESS_SLOTS; FLEET_BOX_GPU_TOKENS; FLEET_BOX_CPU_ON_TOKENS)\n")
+        self.assertEqual(err, "")
+        out, err = report({"FLEET_BOXES": "a b", "FLEET_BOX_CPU_ON_TOKENS": "stale"})
+        self.assertEqual((out, err), ("", "PREFLIGHT SLOTS WARNING: FLEET_BOX_CPU_ON_TOKENS names stale, which is not in"
+                                          " FLEET_BOXES; every `execution slot` refuses\n"))
 
     def test_a_malformed_spec_is_one_warning_and_no_slots_line(self) -> None:
         out, err = report({"FLEET_BOXES": "a b", "FLEET_BOX_GPU_TOKENS": "stale=1"})

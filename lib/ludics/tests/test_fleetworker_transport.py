@@ -43,6 +43,7 @@ BOX_ENV = {
     "FLEET_LAB_HOST": "nowhere",
     "FLEET_BOX_CORRECTNESS_SLOTS": "elsewhere=1",
     "FLEET_BOX_GPU_TOKENS": "elsewhere=1",
+    "FLEET_BOX_CPU_ON_TOKENS": "elsewhere",
     "FLEET_SKILLS_REPO": "/elsewhere/skills",
 }
 
@@ -70,9 +71,11 @@ class Forwarded(unittest.TestCase):
     def test_a_far_fleet_worker_resolves_every_fact_as_the_coordinator_does(self) -> None:
         cfg = coordinator(FLEET_BOXES="hub far", FLEET_ANCHOR="hub", FLEET_ANCHOR_STATE="/srv/registry",
                           FLEET_BOX_CORRECTNESS_SLOTS="far=2", FLEET_BOX_GPU_TOKENS="far=1", FLEET_LAB_HOST="far",
+                          FLEET_BOX_CPU_ON_TOKENS="far",
                           FLEET_HOSTNAME_MAP="far*=far", FLEET_SKILLS_REPO="/opt/skills")
         far = far_config(cfg, "far", BOX_ENV)
-        for name in ("boxes", "hostname_map", "anchor", "anchor_state", "lab_host", "slots", "gpu_tokens", "skills_repo"):
+        for name in ("boxes", "hostname_map", "anchor", "anchor_state", "lab_host", "slots", "gpu_tokens", "cpu_on_tokens",
+                     "skills_repo"):
             self.assertEqual(getattr(far, name), getattr(cfg, name), name)
         self.assertEqual(pin_refusal(far), "")
 
@@ -90,9 +93,9 @@ class Forwarded(unittest.TestCase):
         self.assertEqual(pin_refusal(far), "")
 
     def test_an_empty_spec_is_a_value_and_stays_one(self) -> None:
-        cfg = coordinator(FLEET_BOX_CORRECTNESS_SLOTS="", FLEET_BOX_GPU_TOKENS="")
+        cfg = coordinator(FLEET_BOX_CORRECTNESS_SLOTS="", FLEET_BOX_GPU_TOKENS="", FLEET_BOX_CPU_ON_TOKENS="")
         far = far_config(cfg, "far", BOX_ENV)
-        self.assertEqual((far.slots, far.gpu_tokens), ("", ""))
+        self.assertEqual((far.slots, far.gpu_tokens, far.cpu_on_tokens), ("", "", ""))
 
     def test_the_boxes_own_knobs_never_travel(self) -> None:
         cfg = coordinator(FLEET_SLOT_STATE="/hub/slots", ISSUE_WAVE_STATE="/hub/state", FLEET_SYSTEMD_INHIBIT="x",

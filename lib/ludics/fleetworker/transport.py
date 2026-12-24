@@ -154,6 +154,7 @@ FORWARDED = (
     "FLEET_LAB_HOST",
     "FLEET_BOX_CORRECTNESS_SLOTS",
     "FLEET_BOX_GPU_TOKENS",
+    "FLEET_BOX_CPU_ON_TOKENS",
     "FLEET_SKILLS_REPO",
     "FLEET_RUNNER_GRACE",
 )
@@ -201,6 +202,7 @@ def forwarded(cfg: Config, box: str) -> list[tuple[str, str]]:
         "FLEET_LAB_HOST": fleet_box_of(cfg, box, "FLEET_LAB_HOST", cfg.lab_host),
         "FLEET_BOX_CORRECTNESS_SLOTS": cfg.slots,
         "FLEET_BOX_GPU_TOKENS": cfg.gpu_tokens,
+        "FLEET_BOX_CPU_ON_TOKENS": cfg.cpu_on_tokens,
         "FLEET_SKILLS_REPO": cfg.skills_repo,
         "FLEET_RUNNER_GRACE": cfg.env.get("FLEET_RUNNER_GRACE", ""),
     }

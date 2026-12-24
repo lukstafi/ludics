@@ -805,6 +805,12 @@ class BoxWindow(Anchor):
                                       " and the registry was not read\n")
                 self.assertEqual(rc, 1)
 
+    def test_the_lane_stays_where_cpu_batches_take_the_tokens(self) -> None:
+        # slot.py's THE SHARED TOKENS: a reservation moves nothing, so an unread registry leaves the lane known.
+        self.cfg = load_config(SCRIPT, self.env | {"FLEET_BOX_CORRECTNESS_SLOTS": "local=5", "FLEET_BOX_GPU_TOKENS": "local=3",
+                                                   "FLEET_BOX_CPU_ON_TOKENS": "local"}, host="testbox")
+        self.assertIn("short-batch lane slot 4 of 5", status.lane_line(self.cfg, "local", None))
+
     def registry(self, action: str, payload: object) -> int:
         from ludics.tests.test_fleetworker_registry import registry_call
         rc, _, err = registry_call(self.root, action, payload, boxes="local", slots="local=4")

@@ -842,7 +842,7 @@ class Queue(DriveCase):
     def test_a_box_whose_gpu_tokens_bind_its_slots_takes_only_the_tasks_that_name_it(self) -> None:
         """Such a box runs one ordinary CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it is
         not placed there however empty it is."""
-        self.cfg = dataclasses.replace(self.cfg, boxes="mac far", slots="far=3", gpu_tokens="far=1")
+        self.cfg = dataclasses.replace(self.cfg, boxes="mac far", slots="far=3", gpu_tokens="far=1", cpu_on_tokens="")
         self.queue({"task": "t50", "profile": "sol"}, {"task": "t51", "profile": "sol"}, {"task": "t52", "profile": "sol", "hosts": ["far"]},
                    capacity={"far": 5, "mac": 1})
         with self.world():
@@ -853,6 +853,14 @@ class Queue(DriveCase):
             out = self.once()[1]
             self.assertIn("DRIVE QUEUE REFUSED wv: ", out)
             self.assertIn("a task that names no host cannot be placed: FLEET_BOX_GPU_TOKENS entry must be <box>=<positive n>: far=0", out)
+            self.cfg = dataclasses.replace(self.cfg, gpu_tokens="", cpu_on_tokens="stale")
+            self.assertIn("a task that names no host cannot be placed: FLEET_BOX_CPU_ON_TOKENS names stale, which is not in"
+                          " FLEET_BOXES", self.once()[1])
+            # Its CPU batches may take the tokens (slot.py's THE SHARED TOKENS): it is open to t51.
+            self.cfg = dataclasses.replace(self.cfg, gpu_tokens="far=1", cpu_on_tokens="far")
+            self.calls.clear()
+            self.once()
+            self.assertEqual(([c[3] for c in self.launched() if c[1] == "prep"], self.placed()), (["t51"], ["far"]))
 
     def launch_wakes(self) -> list[list[str]]:
         return [c[4:] for c in self.calls if c[:2] == ["bg-run.sh", "spawn"]]
@@ -1141,7 +1149,7 @@ class Queue(DriveCase):
     def test_a_task_prepared_on_a_box_no_placement_would_choose_still_launches_there(self) -> None:
         """A prepared task is placed no second time: its box is asked for a capacity, and for nothing a new placement asks.
         (PR #1861, round 1: with the one capacity box token-bound, the prepared task refused the whole queue.)"""
-        self.cfg = dataclasses.replace(self.cfg, boxes="mac far", slots="far=3", gpu_tokens="far=1")
+        self.cfg = dataclasses.replace(self.cfg, boxes="mac far", slots="far=3", gpu_tokens="far=1", cpu_on_tokens="")
         self.manifest("t50", "far", B)
         self.manifest("t52", "far", B)
         self.rows = [row("t50", state="pending"), row("t52", state="pending")]

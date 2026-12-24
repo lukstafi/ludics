@@ -4,6 +4,7 @@ the locks held NOW, never trusted (THE NESTED SLOT, THE MEASUREMENT'S OWN RUN)."
 import contextlib
 import fcntl
 import io
+import itertools
 import os
 import json
 import re
@@ -1958,11 +1959,12 @@ class ShortLane(unittest.TestCase):
         plant_waiter(self, self.dir, pid, order, queued)
 
     def take(self, cap: int, short: bool, cpu: bool = True, tokens: int = 0,
-             reservation: slot.Reservation | None = None, keep: bool = False) -> tuple[int, str, str]:
+             reservation: slot.Reservation | None = None, keep: bool = False,
+             shared: bool = False) -> tuple[int, str, str]:
         """One take; the slot it took stays held only with ``keep`` (its descriptor, which the command
         would have inherited, is otherwise closed)."""
         out, err = io.StringIO(), io.StringIO()
-        lane = slot.lane_slot(cap, tokens, reservation)
+        lane = slot.lane_slot(cap, tokens, reservation, shared)
         taken: list[int] = []  # the descriptor a take leaves open for its command: the one made inheritable
 
         def inheritable(descriptor: int, _: bool) -> None:
@@ -1972,7 +1974,7 @@ class ShortLane(unittest.TestCase):
                 mock.patch.object(os, "set_inheritable", inheritable), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(cli.Exit) as caught:
             slot.take_slot("testbox", self.dir, cap, tokens, cpu, 0, None, ["make"], 1800 if short else None,
-                           reservation=reservation, lane=lane, short=short)
+                           reservation=reservation, lane=lane, short=short, cpu_on_tokens=shared)
         for descriptor in taken:
             if keep:
                 self.addCleanup(os.close, descriptor)
@@ -2145,6 +2147,70 @@ class ShortLane(unittest.TestCase):
                       f" lane (slot 3) included{tokens}", out)
         rc, _, err = self.take(4, short=False, cpu=False, tokens=2)
         self.assertIn("slot 1 of 4, GPU token 1 of 2 held for", err)
+
+    # THE SHARED TOKENS (ludics#1981): tuf-amd-linux's shape, 5 slots and 3 tokens.
+    def shared_take(self, root: str, cpu: bool, short: bool = False) -> tuple[int, str]:
+        """One take on that shape under ``root``, kept: the slot it got (0 when refused) and what it said."""
+        with mock.patch.object(self, "dir", root):
+            rc, out, err = self.take(5, short=short, cpu=cpu, tokens=3, keep=True, shared=True)
+        got = re.search(r": slot (\d) of 5", err)
+        self.assertEqual(rc, 0 if got else 1)
+        return (int(got[1]) if got else 0), out + err
+
+    def test_shared_tokens_carry_four_long_batches_of_any_mix_and_three_on_the_gpu(self) -> None:
+        for mix in itertools.product((True, False), repeat=4):
+            with self.subTest(cpu=mix):
+                root = tempfile.mkdtemp(dir=self.dir)
+                got = [self.shared_take(root, cpu)[0] for cpu in mix]
+                on_gpu = [index for index, cpu in zip(got, mix) if not cpu and index]
+                self.assertEqual(len(on_gpu), min(3, mix.count(False)), "a fourth GPU batch is refused, no other batch is")
+                self.assertTrue(set(on_gpu) <= {1, 2, 3})
+                self.assertEqual(len([index for index in got if index]), 4 if any(mix) else 3)
+                self.assertNotIn(4, got, "the lane is no long batch's")
+                self.assertEqual(self.shared_take(root, True, short=True)[0], 4, "a --short batch runs beside them")
+                if any(mix):
+                    self.assertEqual(self.shared_take(root, False)[0], 0)
+
+    def test_shared_tokens_come_after_the_slots_past_them_and_the_refusal_counts_them(self) -> None:
+        self.assertEqual([self.shared_take(self.dir, True)[0] for _ in range(4)], [5, 3, 2, 1])
+        _, said = self.shared_take(self.dir, True)
+        self.assertIn("all 4 run-time correctness slots an ordinary --cpu batch may take (1, 2, 3, 5 of 5) busy after 0s;"
+                      f" slot 4 of 5 is the short-batch lane, which only a batch declaring --short (bounded {slot.SHORT_BOUND}s)"
+                      " takes; holders", said)
+        _, said = self.shared_take(self.dir, False)
+        self.assertIn("all 3 GPU tokens (slots 1-3 of 5) busy after 0s", said)
+
+    def test_shared_tokens_beside_the_loops_reservation_keep_the_lane(self) -> None:
+        loop = slot.Reservation(5, "w-cc-slot-testbox-1", False)
+        lane = slot.lane_slot(5, 3, loop, True)
+        self.assertEqual(lane, 4)
+        self.assertEqual(slot.slot_order(5, 3, True, loop, lane, False, True), [3, 2, 1])
+        self.assertEqual(slot.slot_order(5, 3, True, loop, lane, True, True), [4, 3, 2, 1])
+        self.assertEqual(slot.slot_order(5, 3, False, loop, lane, False, True), [1, 2, 3])
+        # The reserved slot the only one past the tokens: a --cpu batch still has the tokens.
+        self.assertEqual(slot.reserved_slot("testbox", 4, 3, True, [reservation_record()], "", True),
+                         slot.Reservation(4, "w-cc-slot-testbox-1", False))
+
+    def test_a_gpu_batch_nested_in_a_cpu_one_is_judged_by_the_slot_that_one_got(self) -> None:
+        # By the slot's index alone, on purpose: in slots 1-3 the enclosing batch already counts against
+        # the three, so the nested one adds none; past them it would, and is refused.
+        for before, index, kind in ((0, 5, "cpu"), (1, 3, "gpu"), (3, 1, "gpu")):
+            root = tempfile.mkdtemp(dir=self.dir)
+            with self.subTest(slot=index), mock.patch.dict(os.environ):
+                for _ in range(before):
+                    self.shared_take(root, True)
+                self.assertEqual(self.shared_take(root, True)[0], index)
+                marker = os.environ["FLEET_SLOT_HELD"]
+                self.assertEqual(marker, f"testbox {index} 5 {kind}")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    judged = slot.judge_nested("testbox", root, 5, 3, False, marker, ["hip"])
+                self.assertIsInstance(judged, slot.Refused if kind == "cpu" else slot.Inside)
+        root = tempfile.mkdtemp(dir=self.dir)
+        with mock.patch.dict(os.environ):
+            self.assertEqual(self.shared_take(root, True, short=True)[0], 4)
+            with contextlib.redirect_stderr(io.StringIO()):
+                judged = slot.judge_nested("testbox", root, 5, 3, False, os.environ["FLEET_SLOT_HELD"], ["hip"])
+            self.assertIsInstance(judged, slot.Refused)
 
     def test_beside_the_loops_reservation_the_lane_yields_to_cpu_batches_where_tokens_bind(self) -> None:
         loop = slot.Reservation(4, "w-cc-slot-testbox-1", False)

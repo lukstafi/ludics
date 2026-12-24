@@ -1394,7 +1394,10 @@ class RosterCodeCopiesTest(Case):
         rewrite(R, WORKER, pattern=r"\|\| echo mac-studio=6 ", repl="|| echo mac-studio=6 spare-box=1 ")
         self.expect("a slot pair config.py lacks is refused", 1, f"{WORKER}: fleet-worker.sh's SLOTS default has `spare-box=1`")
         copies_tree(R)
-        rewrite(R, ROSTER_SOURCE, pattern=r'^GPU_TOKENS_DEFAULT = "rog-nv-linux=2"', repl='GPU_TOKENS_DEFAULT = "rog-nv-linux=3"')
+        rewrite(R, WORKER, pattern=r"(\|\| echo mac-studio=6 .*)tuf-amd-linux=5", repl=r"\1tuf-amd-linux=3")
+        self.expect("a slot count left at its old value is refused", 1, f"{WORKER}: fleet-worker.sh's SLOTS default leaves out `tuf-amd-linux=5`")
+        copies_tree(R)
+        rewrite(R, ROSTER_SOURCE, pattern=r'^GPU_TOKENS_DEFAULT = "rog-nv-linux=2 ', repl='GPU_TOKENS_DEFAULT = "rog-nv-linux=3 ')
         self.expect("a token count moving in config.py alone is refused", 1, f"{WORKER}: fleet-worker.sh's GPU_TOKENS default leaves out `rog-nv-linux=3`")
 
     def test_shapes_not_read(self) -> None:
