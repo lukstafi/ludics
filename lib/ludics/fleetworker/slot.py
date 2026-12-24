@@ -14,11 +14,12 @@ brief:
   disk.
 - THE GPU TOKENS (ludics-lite#391): where a box has T tokens, fewer than its slots, the first T
   slot files are the tokens. Fail-closed: a batch is a GPU batch unless it declares ``--cpu``, and
-  a ``--cpu`` batch takes the highest free slot past the tokens, never a token (ludics#1750),
-  except under THE SHARED TOKENS.
-- THE SHARED TOKENS (ludics#1981): on a box FLEET_BOX_CPU_ON_TOKENS names, a ``--cpu`` batch that
-  finds the slots past the tokens held takes a free token slot, the highest first. A GPU batch still
-  takes only a token, so no more than T run at once in any mix; its cost is that a CPU batch can keep
+  a ``--cpu`` batch takes a slot past the tokens, an ordinary one the highest free one it may take,
+  never a token (ludics#1750), except under THE SHARED TOKENS.
+- THE SHARED TOKENS (ludics#1981): on a box FLEET_BOX_CPU_ON_TOKENS names, a ``--cpu`` batch may
+  take a free token slot too. An ordinary one does when the slots past the tokens that it may take are
+  held, the highest free token first; THE SHORT LANE says where a ``--short`` one goes first. A GPU
+  batch still takes only a token, so no more than T run at once in any mix; its cost is that a CPU batch can keep
   a GPU batch waiting. What it changes is a ``--cpu`` batch's order and what follows from it (the
   refusal's words, a lane that never yields to it, the loop's slot count, the wave driver's open
   boxes), and only where the tokens bind; every rule read off a slot's index stands, the
@@ -209,8 +210,8 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # three concurrent cuda batches ran out of device memory, while two ran clean beside two cc
 # batches. So where FLEET_BOX_GPU_TOKENS gives a box T tokens, fewer than its slots, the first T
 # slot files are its GPU tokens: a GPU batch may take only slot.1..slot.T, and a batch declared
-# `--cpu` only the slots past them, the highest free one first, and a token after those only under
-# THE SHARED TOKENS. Two properties follow, and both are why this is not a second lock pool beside the slots:
+# `--cpu` only the slots past them, except under THE SHARED TOKENS, above. Two properties follow, and
+# both are why this is not a second lock pool beside the slots:
 #   - fail-closed: a batch is a GPU batch unless it declares `--cpu` (`--gpu` says the default),
 #     so one whose caller forgot to declare it is still held to T, and a CPU batch that forgot
 #     only waits longer;

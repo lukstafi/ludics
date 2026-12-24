@@ -8713,8 +8713,8 @@ if held "$TMP/slot-r1.log" "slot 4 of 4 held"; then
 fi
 kill -9 "$r1" 2>/dev/null; wait "$r1" 2>/dev/null
 # FLEET_BOX_CPU_ON_TOKENS (ludics#1981) under the site's own defaults: it names both boxes whose
-# tokens bind, rog-nv-linux since ludics#2018, so with the one ordinary slot past the tokens held, a
-# --cpu batch takes a token on either, the highest free one first. A box left out of the setting
+# tokens bind, rog-nv-linux since ludics#2018, so with the one ordinary slot past the tokens held, an
+# ordinary --cpu batch takes a token on either, the highest free one first. A box left out of the setting
 # still refuses it, rog-nv-linux included: how the setting is switched off for one box.
 # Arrays, not a function: a background function's $! is a subshell, whose kill leaves the holder.
 SITE=(env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOX_GPU_TOKENS -u FLEET_BOX_CPU_ON_TOKENS -u FLEET_BOXES)

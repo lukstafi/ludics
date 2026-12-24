@@ -174,8 +174,7 @@
 #                          # other batch's, and is ended at 1800 s (ludics#1749, slot.py THE SHORT LANE)
 #                          # hold one of THIS box's run-time correctness slots around a suite or
 #                          # batch (no lease needed), a GPU token unless it declares --cpu, which
-#                          # takes one only on a box FLEET_BOX_CPU_ON_TOKENS names, when no other
-#                          # slot it may take is free;
+#                          # may take one only on a box FLEET_BOX_CPU_ON_TOKENS names;
 #                          # inside a slot already held (FLEET_SLOT_HELD) it runs under that one;
 #                          # --wait-window waits out a measurement on this box (bare: to the
 #                          # window's recorded deadline, else 3600 s, and refused at once, LONG WINDOW, when it
@@ -540,8 +539,8 @@
 #     still counted; a `--cpu` batch takes only the box's other slots, never a token (ludics#1750),
 #     except on a box FLEET_BOX_CPU_ON_TOKENS names.
 #     `preflight` prints the tokens beside the slots wherever they are fewer.
-#   FLEET_BOX_CPU_ON_TOKENS: box names, blank-separated, where a `--cpu` batch that finds the slots
-#     past the GPU tokens held takes a free token slot (ludics#1981; slot.py's THE SHARED TOKENS).
+#   FLEET_BOX_CPU_ON_TOKENS: box names, blank-separated, where a `--cpu` batch may take a free
+#     GPU token slot too (ludics#1981; slot.py's THE SHARED TOKENS, which has the order).
 #     "rog-nv-linux tuf-amd-linux" whenever the roster is the default one, so rog-nv-linux
 #     (ludics#2018) carries three long batches and tuf-amd-linux four, in any mix with no more GPU
 #     ones than its tokens; there a CPU batch can keep a GPU batch waiting. Set, even to empty, it
