@@ -770,7 +770,7 @@ a task only among the boxes its entry leaves it), reads
 no hand-back's proposals (the editorial pass is the
 coordinator's, at close-out, over ``handbacks/``), and decides nothing a marker does not state.
 The driver requests ``--lease-status`` for unstick, execution conclude, board close, gate and
-wave prep/unprep/launch/review. A review's completed command status comes from bg-run. Assign
+wave prep/unprep/launch/review, and ``--host-status`` for unprep. A review's completed command status comes from bg-run. Assign
 reports a lost lease itself.
 
 It stops on a stop file (``<wave dir>/drive.stop``, read before each tick) with exit 0, on a board
@@ -817,7 +817,7 @@ from ludics.fleetworker.waveprep import (
     CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
-from ludics.fleetworker.waveunprep import FENCE, HOST_UNREAD, KEEP_PREP, legacy_reassignment
+from ludics.fleetworker.waveunprep import FENCE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 
@@ -3139,7 +3139,7 @@ class Driver:
         """Both stale and displaced preparations pass through the same fenced removal."""
         bound = (["--reassignment-approval", json.dumps(approval)] if approval is not None else
                  ["--host-away", away] if away else [])
-        done = self.call("wave", "unprep", self.wave.path, slot.task, *bound, gated=True)
+        done = self.call("wave", "unprep", self.wave.path, slot.task, HOST_STATUS_ARG, *bound, gated=True)
         said = (substitution(done.out).splitlines() or [f"wave unprep exit {done.rc}"])[-1]
         if done.rc == 4:
             return  # a read that did not answer: the next tick's

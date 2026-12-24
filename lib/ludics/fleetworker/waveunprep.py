@@ -34,10 +34,12 @@ WHAT IT REFUSES, with nothing removed and nothing written (exit 1):
   - a path prep would write (a payload, a leg's payload, the assign base, the brief) that holds
     something other than a regular file, or a payload or assign base that does not name the
     manifest's standing id or worker (another task's file of the same name).
-A read that does not answer (the anchor, the registry, the board, origin) is exit 4, nothing
-removed. The task's host is read after all of those, so its own missing answer is exit 7
-(HOST_UNREAD), nothing removed: it says nothing against another task. No manifest at all is
-``nothing recorded to undo``, exit 0: a finished run's re-run.
+A read that does not answer (the anchor, the registry, the board, origin, the host) is exit 4,
+nothing removed. The host is read after all the others, so its silence says nothing against
+another task: with the driver's internal ``--host-status``, right after the task, it is exit 7
+(HOST_UNREAD) instead. It is asked for, as ``--lease-status`` is, because a running driver calls the
+served copy of this verb: one that predates the 7 would record it as a refusal, final. No manifest
+at all is ``nothing recorded to undo``, exit 0: a finished run's re-run.
 
 A MOVE (ludics#1862). The driver's internal --host-away <box> binds the move to this
 ready CLI prep's host, without a reassignment approval. Only an unreachable remote host may
@@ -84,7 +86,7 @@ approved board fields under the deletion lock. A conflict preserves the row, wit
 left in place if it was already written.
 
 Exit: 0 unprepared or nothing recorded; 1 refused or failed; 2 usage; 4 unknown; 5 keep the preparation (move only);
-7 unknown, the task's host alone.
+7 unknown, the task's host alone (under ``--host-status``; else 4).
 """
 
 import json
@@ -109,6 +111,7 @@ from ludics.fleetworker.waveprep import READY, TASK, Stop, parse_reassignment, r
 
 KEEP_PREP = 5  # a clean checkout the launch can reuse but a move must not abandon
 HOST_UNREAD = 7  # every shared read answered and the task's host did not (6 is lease.LEASE_LOST_STATUS)
+HOST_STATUS_ARG = "--host-status"  # the caller reads HOST_UNREAD; without it that is exit 4
 FENCE = "unprepare"  # this verb's own step: a manifest that ends with it is no prep's ready one
 EXACT = ("manifest", READY, FENCE)  # the CLI prep steps (waveprep.write) a step may be, whole
 PREFIXES = ("scratch ", "standing payload ", "brief ", "board row ")  # ...or by its first words
@@ -360,6 +363,9 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
 
 
 def cmd_unprep(cfg: Config, args: list[str]) -> int:
+    host_status = args[2:3] == [HOST_STATUS_ARG]
+    if host_status:
+        args = [*args[:2], *args[3:]]
     bound = len(args) == 4 and args[2] == "--reassignment-approval"
     moving = len(args) == 4 and args[2] == "--host-away"
     if (len(args) != 2 and not (bound or moving)) or args[0].startswith("--") or args[1].startswith("--"):
@@ -373,4 +379,4 @@ def cmd_unprep(cfg: Config, args: list[str]) -> int:
             return unprepared(cfg, wave, args[1], approval, away=args[3] if moving else None)
     except Stop as stop:
         cli.say(stop.line)
-        return stop.rc
+        return 4 if stop.rc == HOST_UNREAD and not host_status else stop.rc

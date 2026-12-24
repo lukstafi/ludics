@@ -12,7 +12,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
-from ludics.fleetworker import assign, wavedrive
+from ludics.fleetworker import assign, wavedrive, waveunprep
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
 from ludics.tests.fake import Answer, When
@@ -201,6 +201,9 @@ class DriveCase(WaveDirCase):
         if key == "attach":
             self.attach_waits.append(timeout)
             return self.rc.get(key, 0), self.out.get(key, "DONE far/w1-42 exit=0 turn.completed | x\n"), ""
+        host_status = key == "wave unprep" and waveunprep.HOST_STATUS_ARG in args
+        if host_status:
+            args.remove(waveunprep.HOST_STATUS_ARG)
         if key != "status":
             self.calls.append([tool, *args] if tooled else args)
         if key == "wave launch" and self.rc.get(key, 0) == 0 and self.after_launch is not None:
@@ -208,6 +211,8 @@ class DriveCase(WaveDirCase):
         rc = self.rc.get(key, 0)
         if rc == 6 and not gated and key != "execution assign":
             rc = 1  # A lease gate reserves exit 6 only when its caller requested it.
+        if key == "wave unprep" and rc == waveunprep.HOST_UNREAD and not host_status:
+            rc = 4  # as cmd_unprep answers a caller that did not ask for the box's own status
         if key == "status":
             self.status_reads += 1
             if self.statuses:
