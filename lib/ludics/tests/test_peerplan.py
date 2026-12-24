@@ -15,6 +15,7 @@ from unittest import mock
 
 from ludics import agy
 from ludics.peerplan import plan
+from ludics.prreview.comment import coordinator_footer
 from ludics.tests import peerplan_harness as harness
 from ludics.tests.fake import Answer
 from ludics.tests.peerplan_harness import ISSUE, git
@@ -38,6 +39,8 @@ class CutToBound(unittest.TestCase):
         comment(6, "maint", "## Reconciled plan (revised)\n" + "e" * 1000),
         comment(7, "maint", "## Landed (w, t1)\n" + "f" * 1000),
         comment(8, "stranger", "g" * 1000),
+        comment(9, "maint", f"## Evidence\n{'h' * 1000}\n\n{coordinator_footer('Claude Opus 5.6')}"),
+        comment(10, "maint", f"## Recommendation (w, tier 2)\n{'i' * 1000}\n\n{coordinator_footer('Claude Opus 5.6')}"),
     ]
 
     def cut(self, room: int, trusted: str = "`maint`, `o`") -> tuple[list[int], str]:
@@ -52,7 +55,7 @@ class CutToBound(unittest.TestCase):
                          [c for n, c in enumerate(self.COMMENTS, 1) if n not in cut])
         self.assertEqual(bool(cut), bool(note))
         if cut:
-            self.assertIn(f"{len(cut)} of the issue's 8 comments", note)
+            self.assertIn(f"{len(cut)} of the issue's {len(self.COMMENTS)} comments", note)
         return cut, text
 
     def test_the_order_and_what_is_never_cut(self) -> None:
@@ -63,9 +66,11 @@ class CutToBound(unittest.TestCase):
             cut = self.cut(room)[0]
             if cut not in seen:
                 seen.append(cut)
-        # The strangers' and the wave's own reports, then the decisions; never 5 (one line already)
-        # nor 6, the newest that may be a decision: its heading names no wave and task.
-        self.assertEqual(seen, [[2], [2, 3], [2, 3, 7], [2, 3, 7, 8], [1, 2, 3, 7, 8], [1, 2, 3, 4, 7, 8]])
+        # The strangers' and the wave's own reports, then the coordinator's posts, then what may be
+        # the maintainer's decision. Never 5 (one line already), nor the last two groups' newest: 10,
+        # and 6 (its heading names no wave and task), which the later posts 9 and 10 do not displace.
+        self.assertEqual(seen, [[2], [2, 3], [2, 3, 7], [2, 3, 7, 8], [2, 3, 7, 8, 9], [1, 2, 3, 7, 8, 9],
+                                [1, 2, 3, 4, 7, 8, 9]])
 
     def test_a_cut_comment_keeps_the_start_of_its_first_line(self) -> None:
         bodies = [c["body"] for c in json.loads(self.cut(1)[1].split("\n\0")[1])["comments"]]
@@ -73,7 +78,7 @@ class CutToBound(unittest.TestCase):
         self.assertEqual(bodies[7], "g" * plan.CUT_LINE)
 
     def test_no_recorded_binding_author_leaves_nothing_to_keep(self) -> None:
-        self.assertEqual(self.cut(1, "")[0], [1, 2, 3, 4, 6, 7, 8])
+        self.assertEqual(self.cut(1, "")[0], [1, 2, 3, 4, 6, 7, 8, 9, 10])
 
 
 class PeerPlan(harness.PeerPlanCase):
@@ -471,11 +476,14 @@ class PeerPlan(harness.PeerPlanCase):
     def test_a_long_issues_oldest_comments_are_cut_for_a_gemini_critic_only(self) -> None:
         comments = [
             comment(1, "maint", "## Decision: seal it\n" + "a" * 30_000),
-            comment(2, "maint", "## Reconciled plan (w, t1)\n" + "b" * 60_000),
-            comment(3, "maint", "## Decision: the latest\n" + "c" * 60_000),
-            comment(4, "maint", "## Landed (w, t1)\n" + "d" * 60_000),
+            comment(2, "maint", "## Reconciled plan (w, t1)\n" + "ż" * 30_000),
+            comment(3, "maint", "## Decision: the latest\n" + "ż" * 30_000),
+            comment(4, "maint", "## Landed (w, t1)\n" + "ż" * 30_000),
         ]
-        issue = json.dumps(ISSUE | {"comments": comments})
+        # Two bytes a letter: the whole brief fits in characters, and only its bytes pass the bound.
+        issue = json.dumps(ISSUE | {"comments": comments}, ensure_ascii=False)
+        self.assertLess(len(issue) + 10_000, agy.MESSAGE_BOUND)
+        self.assertGreater(agy.size(issue), agy.MESSAGE_BOUND)
         self.answer_gh(issue=Answer(stdout=issue))
         self.assertEqual(self.wait(self.start()), "rc=0")
         self.critique_ok("--model", "gemini-4-neon-high")

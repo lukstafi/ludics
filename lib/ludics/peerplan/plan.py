@@ -76,13 +76,16 @@ reconciled plan alone.
 THE CRITIC'S BOUND (ludics#1961). One agy message holds ``agy.MESSAGE_BOUND`` bytes; the other CLIs
 have no bound here and get the issue whole. A gemini critic's brief past it has the issue's comments
 cut one at a time until it fits, each to the start of its first line, its author, date and URL, and
-the brief says so and marks each one. First go, oldest first, the comments that record no decision:
-those whose author's comments do not bind, and those headed as a wave's own plan or landing report
-(``WAVE_REPORT``; the coordinator posts from the maintainer's account, so the author alone does not
-tell them apart). Then, oldest first, every other comment but the newest, which is never cut: any
-heading not in ``WAVE_REPORT`` may be a decision. The issue body, the plans and the assigned scope
-are never cut, ``<dir>/issue.json`` stays whole, and a brief still past the bound is refused by its
-run, before agy starts. A planner's brief is not cut.
+the brief says so and marks each one. They go in three groups, each oldest first. The coordinator
+posts from the maintainer's account, so the author alone does not tell the groups apart:
+  1. those that record no decision: the author's comments do not bind, or the first line is a wave's
+     own plan or landing report (``WAVE_REPORT``);
+  2. the coordinator's own posts, which end with its footer (``FOOTER_OPENING``): a call the wave made,
+     or evidence;
+  3. every other one: it may be the maintainer's decision.
+The newest of group 2 and the newest of group 3 are never cut, each whatever the other holds. Nor
+are the issue body, the plans and the assigned scope. ``<dir>/issue.json`` stays whole, and a brief
+still past the bound is refused by its run, before agy starts. A planner's brief is not cut.
 
 THE ASSIGNED SCOPE (ludics#1491). With ``--wave-file`` and ``--task``, ``start`` also reads the prep
 manifest's ``task_section`` (``<wave dir>/prep/<task>.json``: the task part of the worker's brief as
@@ -124,6 +127,7 @@ from ludics.fleetworker.boardstore import NO_BOARD_EXIT, WAVE, planner_target_ok
 from ludics.fleetworker.takeover import row_of
 from ludics.fleetworker.wave import DEFAULT_EFFORT, REVIEW_NAME, TASK, PlanningModel, Wave, parse_wave
 from ludics.peerplan import transcript
+from ludics.prreview.comment import FOOTER_OPENING
 
 PROG = "peer-plan.sh"
 ROOT = Path(__file__).resolve().parents[3]
@@ -459,14 +463,19 @@ def cut_to_bound(issue: str, trusted: str, render: Callable[[str, str], str]) ->
     comments = cast(list[dict[str, object]], listed) if isinstance(listed, list) else []
     binding = {login.casefold() for login in re.findall(r"`([^`]+)`", trusted)}
     reports: list[tuple[int, str]] = []
+    calls: list[tuple[int, str]] = []
     decisions: list[tuple[int, str]] = []
     for i, comment in enumerate(comments):
         author = cast(dict[str, object], comment.get("author") or {})
-        first = str(comment.get("body") or "").strip().split("\n", 1)[0].rstrip()
-        binds = str(author.get("login")).casefold() in binding and not WAVE_REPORT.fullmatch(first)
-        (decisions if binds else reports).append((i, first[:CUT_LINE]))
+        lines = str(comment.get("body") or "").strip().split("\n")
+        first = lines[0].rstrip()
+        if str(author.get("login")).casefold() not in binding or WAVE_REPORT.fullmatch(first):
+            group = reports
+        else:
+            group = calls if lines[-1].startswith(FOOTER_OPENING) else decisions
+        group.append((i, first[:CUT_LINE]))
     done = 0
-    for i, start in reports + decisions[:-1]:
+    for i, start in reports + calls[:-1] + decisions[:-1]:
         comment = comments[i]
         if start == str(comment.get("body") or "").strip():
             continue  # nothing would be lost, so nothing to mark
