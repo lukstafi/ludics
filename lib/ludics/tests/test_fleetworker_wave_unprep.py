@@ -218,6 +218,23 @@ class Unprep(launch.MixedWave):
             self.assertEqual(self.unprep()[0], 0)
             self.assertEqual(len(self.tombs()), 1)
 
+    def test_the_hosts_own_silence_has_its_own_exit_only_for_a_caller_that_asks(self) -> None:
+        """A running driver calls the served copy of this verb: one that predates the 7 must still read a 4."""
+        def asked(*flags: str) -> int:
+            return captured(waveunprep.cmd_unprep, self.cfg, [self.path, "t42", *flags])[0]
+
+        away = ("--host-away", "far")
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            files = self.files()
+            self.far_state = Done(UNREACHABLE, "")
+            self.assertEqual((asked(), asked(waveunprep.HOST_STATUS_ARG)), (4, waveunprep.HOST_UNREAD))
+            self.far_state = Done(0, "unreadable")
+            self.assertEqual((asked(*away), asked(waveunprep.HOST_STATUS_ARG, *away)), (4, waveunprep.HOST_UNREAD))
+            for self.listing_rc, self.board_rc in ((1, None), (0, 4)):
+                self.assertEqual(asked(waveunprep.HOST_STATUS_ARG), 4, "a shared read that fails too is the one answered")
+            self.assertEqual((self.files(), self.forget_calls), (files, []))
+
     def test_host_away_only_relaxes_an_unreachable_remote_read_for_a_move(self) -> None:
         def move(host: str = "far") -> tuple[int, str, str]:
             return captured(waveunprep.cmd_unprep, self.cfg, [self.path, "t42", "--host-away", host])

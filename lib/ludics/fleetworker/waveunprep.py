@@ -35,7 +35,11 @@ WHAT IT REFUSES, with nothing removed and nothing written (exit 1):
     something other than a regular file, or a payload or assign base that does not name the
     manifest's standing id or worker (another task's file of the same name).
 A read that does not answer (the anchor, the registry, the board, origin, the host) is exit 4,
-nothing removed. No manifest at all is ``nothing recorded to undo``, exit 0: a finished run's re-run.
+nothing removed. The host is read after all the others, so its silence says nothing against
+another task: with the driver's internal ``--host-status``, right after the task, it is exit 7
+(HOST_UNREAD) instead. It is asked for, as ``--lease-status`` is, because a running driver calls the
+served copy of this verb: one that predates the 7 would record it as a refusal, final. No manifest
+at all is ``nothing recorded to undo``, exit 0: a finished run's re-run.
 
 A MOVE (ludics#1862). The driver's internal --host-away <box> binds the move to this
 ready CLI prep's host, without a reassignment approval. Only an unreachable remote host may
@@ -81,7 +85,8 @@ lock itself. Its internal ``--reassignment-approval`` checks the saved manifest 
 approved board fields under the deletion lock. A conflict preserves the row, with the fence
 left in place if it was already written.
 
-Exit: 0 unprepared or nothing recorded; 1 refused or failed; 2 usage; 4 unknown; 5 keep the preparation (move only).
+Exit: 0 unprepared or nothing recorded; 1 refused or failed; 2 usage; 4 unknown; 5 keep the preparation (move only);
+7 unknown, the task's host alone (under ``--host-status``; else 4).
 """
 
 import json
@@ -105,6 +110,8 @@ from ludics.fleetworker.wavelaunch import STATE, WORKTREE_STATE, Record, record_
 from ludics.fleetworker.waveprep import READY, TASK, Stop, parse_reassignment, reassignment_of, reassignment_row, task_lock
 
 KEEP_PREP = 5  # a clean checkout the launch can reuse but a move must not abandon
+HOST_UNREAD = 7  # every shared read answered and the task's host did not (6 is lease.LEASE_LOST_STATUS)
+HOST_STATUS_ARG = "--host-status"  # the caller reads HOST_UNREAD; without it that is exit 4
 FENCE = "unprepare"  # this verb's own step: a manifest that ends with it is no prep's ready one
 EXACT = ("manifest", READY, FENCE)  # the CLI prep steps (waveprep.write) a step may be, whole
 PREFIXES = ("scratch ", "standing payload ", "brief ", "board row ")  # ...or by its first words
@@ -234,7 +241,7 @@ def check_worktree(cfg: Config, task: str, record: Record, *, moving: bool, read
         return f"{record.host} did not answer; inspect {shlex.quote(record.worktree)} there for a worktree left before reservation"
     state = STATE.fullmatch(said)
     if seen.unreachable or seen.rc != 0 or not (said == "worktree=absent" or state):
-        raise Stop(4, f"WAVE UNPREP UNKNOWN {task}: the worktree path {shlex.quote(record.worktree)} on {record.host} could not be"
+        raise Stop(HOST_UNREAD, f"WAVE UNPREP UNKNOWN {task}: the worktree path {shlex.quote(record.worktree)} on {record.host} could not be"
                       f" read (exit {seen.rc}); nothing removed")
     if said != "worktree=absent":
         if moving and ready and state and state.groups() == (record.base, "0"):
@@ -356,6 +363,9 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
 
 
 def cmd_unprep(cfg: Config, args: list[str]) -> int:
+    host_status = args[2:3] == [HOST_STATUS_ARG]
+    if host_status:
+        args = [*args[:2], *args[3:]]
     bound = len(args) == 4 and args[2] == "--reassignment-approval"
     moving = len(args) == 4 and args[2] == "--host-away"
     if (len(args) != 2 and not (bound or moving)) or args[0].startswith("--") or args[1].startswith("--"):
@@ -369,4 +379,4 @@ def cmd_unprep(cfg: Config, args: list[str]) -> int:
             return unprepared(cfg, wave, args[1], approval, away=args[3] if moving else None)
     except Stop as stop:
         cli.say(stop.line)
-        return stop.rc
+        return 4 if stop.rc == HOST_UNREAD and not host_status else stop.rc

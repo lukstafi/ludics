@@ -1847,6 +1847,76 @@ class Queue(DriveCase):
             self.assertEqual(self.ledger(), [(wavedrive.LAUNCH, "launch", "attention")])
             self.assertEqual((self.once()[1], self.launched()), ("", []), "final: said once, nothing called again")
 
+    def test_a_stale_task_on_a_silent_box_waits_there_while_the_pass_goes_on(self) -> None:
+        """THE FILL (ludics#1940): t51's box does not answer its un-prepare. t52, stale there too, and t53, new
+        there, wait with it unasked; t54 launches on a box that answers; the next tick asks for t51 again."""
+        self.queue(*({"task": f"t5{n}", "profile": "sol", "host": host} for n, host in ((1, "far"), (2, "far"), (3, "far"), (4, "mac"))),
+                   capacity={"far": 4, "mac": 1})
+        self.rows = [row("t51", state="pending"), row("t52", state="pending")]
+        self.manifest("t51", "far", A)
+        self.manifest("t52", "far", A)
+        self.rc["wave unprep"] = waveunprep.HOST_UNREAD
+        self.out["wave unprep"] = "WAVE UNPREP UNKNOWN t51: the worktree path /w on far could not be read (exit 4); nothing removed\n"
+        path = os.path.join(self.wavedir, "prep", "t51.json")
+        with open(path) as f:
+            before = f.read()
+        with self.world():
+            self.once()
+            self.assertEqual([c[1:4:2] for c in self.launched()], [["unprep", "t51"], ["prep", "t54"], ["launch", "t54"]])
+            with open(os.path.join(self.wavedir, "logs", "drive.jsonl")) as f:
+                self.assertEqual({json.loads(line)["task"] for line in f}, {"t54"}, "t51 has no line: nothing final, no retry clock")
+            with open(path) as f:
+                self.assertEqual(f.read(), before)
+            self.rows.append(row("t54", agent_host="mac"))
+            self.rc, self.out = {}, {}
+            self.state = "RUNNING"
+            self.once()
+            self.assertEqual(self.launched()[0], ["wave", "unprep", self.path, "t51"], "asked again on the host it names")
+
+    def test_a_shared_read_that_failed_in_an_un_prepare_still_ends_the_pass(self) -> None:
+        self.queue({"task": "t51", "profile": "sol", "host": "far"}, {"task": "t54", "profile": "sol", "host": "mac"},
+                   capacity={"far": 1, "mac": 1})
+        self.rows = [row("t51", state="pending")]
+        self.manifest("t51", "far", A)
+        self.rc["wave unprep"] = 4
+        with self.world():
+            self.once()
+            self.assertEqual(self.launched(), [["wave", "unprep", self.path, "t51"]])
+
+    def test_a_stale_task_on_a_silent_box_keeps_its_place_there(self) -> None:
+        """t52 may go to either box, and far has the one place t51 waits for: it takes mac's."""
+        self.queue({"task": "t51", "profile": "sol", "host": "far"}, {"task": "t52", "profile": "sol", "hosts": ["far", "mac"]},
+                   capacity={"far": 1, "mac": 1})
+        self.rows = [row("t51", state="pending")]
+        self.manifest("t51", "far", A)
+        self.rc["wave unprep"] = waveunprep.HOST_UNREAD
+        with self.world():
+            self.once()
+            self.assertEqual([c[1:4:2] for c in self.launched()], [["unprep", "t51"], ["prep", "t52"], ["launch", "t52"]])
+            self.assertNotIn("--host", self.launched()[1], "the agent host, mac")
+
+    def test_a_silent_agent_host_takes_no_open_entry_for_the_pass(self) -> None:
+        """The agent host is placed on unprobed, so the un-prepare's silence is all this pass knows of it."""
+        self.queue({"task": "t51", "profile": "sol", "host": "mac"}, {"task": "t52", "profile": "sol", "hosts": ["mac", "far"]},
+                   capacity={"far": 1, "mac": 3})
+        self.rows = [row("t51", state="pending", agent_host="mac")]
+        self.manifest("t51", "mac", A)
+        self.rc["wave unprep"] = waveunprep.HOST_UNREAD
+        with self.world():
+            self.once()
+            self.assertEqual([c[1:4:2] for c in self.launched()], [["unprep", "t51"], ["prep", "t52"], ["launch", "t52"]])
+            self.assertEqual(self.placed(), ["far"], "mac has more free places, and did not answer")
+
+    def test_a_silent_box_under_an_approved_re_prep_does_not_end_the_pass(self) -> None:
+        """The approval's checkpoint is a ledger line of this pass, and is no answer from the box."""
+        self.reassigned_prep()
+        self.queue({"task": "t50", "profile": "sol", "host": "far"}, {"task": "t54", "profile": "sol", "host": "mac"},
+                   capacity={"far": 1, "mac": 1})
+        self.rc["wave unprep"] = waveunprep.HOST_UNREAD
+        with self.world():
+            self.once()
+            self.assertEqual([c[1:4:2] for c in self.launched()], [["unprep", "t50"], ["prep", "t54"], ["launch", "t54"]])
+
     def test_an_unprep_that_stopped_past_the_row_is_finished_before_any_prep(self) -> None:
         """The row's removal landed and its acknowledgement was lost: no row, and a fenced manifest."""
         self.queue({"task": "t51", "profile": "sol", "host": "far"})
