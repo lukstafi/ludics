@@ -2425,6 +2425,12 @@ kill_real_server() {
   done
   ko "fixture: the tmux server on $1 still answers 10s after kill-server"
 }
+# prints_command <case> <tmux words>: the last output prints that command for the real server on
+# $envsock, matched as text: its socket path is this host's (TMUX_TMPDIR), quoted as printed.
+prints_command() {
+  local q; q=$(printf '%q' "$("$REAL_TMUX" -L "$envsock" display-message -p '#{socket_path}')")
+  case "$out" in *"\`tmux -S $q $2\`"*) ok "$1" ;; *) ko "$1: no \`tmux -S $q $2\` -- $out" ;; esac
+}
 printf 'PATH=%s\n-ROCM_PATH\nTERM=screen\n' "$PATH" > "$TMP/genv-match"
 printf 'PATH=%s\nROCM_PATH=/usr\n' "$PATH" > "$TMP/genv-rocm"
 printf 'PATH=/old/bin:%s\n' "$PATH" > "$TMP/genv-path"
@@ -2484,8 +2490,9 @@ kill_real_server "$envsock"
 tmux_startup "$HOME"
 real_server "$envsock" iw-real ROCM_PATH=/usr
 expect "a real server started with ROCM_PATH=/usr refuses a fresh shell without it" 1 \
-  "ROCM_PATH is /usr in the server but unset in a fresh shell): .*run \`tmux -S [^ ]*/$envsock set-environment -gu ROCM_PATH\`" -- \
+  "ROCM_PATH is /usr in the server but unset in a fresh shell)" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe
+prints_command "...with the command for that server" "set-environment -gu ROCM_PATH"
 # update-environment, on the real server: tmux copies ROCM_PATH from the launching client into
 # each new session, so the stale global value reaches no worker and the launch is safe.
 "$REAL_TMUX" -L "$envsock" set-option -ga update-environment ROCM_PATH
@@ -2495,8 +2502,9 @@ expect "a real server that refreshes ROCM_PATH from the client passes despite it
 # exit-empty off: the server outlives its last session and a new one would still inherit from it.
 "$REAL_TMUX" -L "$envsock" set-option -g exit-empty off
 "$REAL_TMUX" -L "$envsock" kill-session -t iw-real
-expect "a real server left with no session (exit-empty off) is still checked" 1 "ROCM_PATH is /usr in the server .*run \`tmux -S [^ ]*/$envsock set-environment -gu ROCM_PATH\`" -- \
+expect "a real server left with no session (exit-empty off) is still checked" 1 "ROCM_PATH is /usr in the server" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe
+prints_command "...and its command names it" "set-environment -gu ROCM_PATH"
 kill_real_server "$envsock"
 # The printed remedy, followed as printed with a live worker session on the server (#1922): one
 # variable moved, one (with a blank, and a last `;`, which tmux reads too) gained and two dropped
@@ -2542,8 +2550,9 @@ expect "...and passes once the server refreshes that variable from the client" 0
 kill_real_server "$envsock"
 real_server "$envsock" notes SHIM_GH_CRED=none
 expect "a real server whose git gets no credential refuses, and names kill-server" 1 \
-  "server on testbox gives a new session a GitHub credential that does not work (git credential fill: fatal: could not read Username .*no worker session is live on it, so restart it with \`tmux -S [^ ]*/$envsock kill-server\` (kill-server also ends its non-worker session(s): notes) and try again" -- \
+  "server on testbox gives a new session a GitHub credential that does not work (git credential fill: fatal: could not read Username .*no worker session is live on it, so restart it with .* (kill-server also ends its non-worker session(s): notes) and try again" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+prints_command "...for that server" kill-server
 kill_real_server "$envsock"
 # The server must answer as the account this session proved, not merely with a live token: here it
 # holds another account's, for gh and git alike.

@@ -1558,7 +1558,7 @@ class TmuxEnvironment(unittest.TestCase):
                 'case "$1" in\n'
                 '  show-environment) exec /bin/cat "$HOME/server" ;;\n'
                 '  new-session) printf "PATH=%s\\n" "$PATH" > "$HOME/server" ;;\n'
-                '  display-message) [ ! -e "$HOME/gone" ] || exit 1; echo "/tmp/a b/sock"; exit 0 ;;\n'
+                '  display-message) if [ -e "$HOME/sock" ]; then cat "$HOME/sock"; else echo "/tmp/a b/sock"; fi; exit 0 ;;\n'
                 '  *) exit 0 ;;\n'
                 'esac\n'
                 'printf "%s\\n" "$PATH" "${ROCM_PATH-unset}" "${HIP_PATH-unset}" "${OPAM_SWITCH_PREFIX-unset}"\n'
@@ -1611,13 +1611,14 @@ check() (
                 self.assertIn(r"run `tmux -S /tmp/a\ b/sock set-environment -g PATH /new && "
                               r"tmux -S /tmp/a\ b/sock set-environment -gu ROCM_PATH`", result.stdout)
 
-    def test_a_server_that_names_no_socket_gets_no_command(self) -> None:
-        for sock in ("", "wave"):
+    def test_no_command_is_printed_for_a_socket_that_is_no_plain_path(self) -> None:
+        # What tmux prints: nothing (the server exited), or the path and a newline. A path's own last
+        # newline must not be read as tmux's, which would name another server.
+        for printed in ("", "\\n", "wave\\n", "/tmp/wave\\n\\n", "/tmp/a\\nb\\n", "/tmp/a\\tb\\n"):
             for action in ("check 1", "tmux_restart_advice iw-w1", "tmux_restart_advice notes"):
-                with self.subTest(sock=sock, action=action):
-                    result = self.client("export PATH=/new\n", f': > "$HOME/gone"\n{self.STALE}TMUX_SOCKET={sock}\n{action}')
-                    self.assertIn("stopped answering during the check", result.stdout)
-                    self.assertIn("try again", result.stdout)
+                with self.subTest(printed=printed, action=action):
+                    result = self.client("export PATH=/new\n", f"printf '{printed}' > \"$HOME/sock\"\n{self.STALE}{action}")
+                    self.assertIn("no command is printed, since the server's socket could not be read as a plain absolute path", result.stdout)
                     self.assertNotRegex(result.stdout, "set-environment|kill-server|`")
 
     def linux_refusal(self, environment: str | None) -> str:

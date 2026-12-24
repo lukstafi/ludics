@@ -54,7 +54,6 @@ from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 # tmux invocation and portable helpers on macOS and Linux alike, and BOX = the name the coordinator
 # addressed the box by, so every line it prints is greppable by that name.
 HELPERS = r"""set -uo pipefail
-shopt -u xpg_echo   # else (BASHOPTS, BASH_ENV) every echo below unescapes the %q words of a printed command
 expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
 tmux_exe=""
 tm() {
@@ -669,7 +668,7 @@ tmux_env_compare() {
   done
   [ -n "$diff" ] || return 0
   if [ -z "$tmx" ]; then
-    printf '%s\n' "stale tmux server environment (${diff#, }), on a server that stopped answering during the check: try again"
+    printf '%s\n' "stale tmux server environment (${diff#, }): a CLI worker started now would inherit the server's values; $tmux_no_command"
     return 1
   fi
   # The remedy leaves every session alone, since a box in a running wave always has live workers
@@ -677,13 +676,19 @@ tmux_env_compare() {
   printf '%s\n' "stale tmux server environment (${diff#, }): a CLI worker started now would inherit the server's values; on $BOX, run \`${fix# && }\` and try again (new sessions take these values; running workers keep theirs)"
   return 1
 }
-# The tmux invocation a printed remedy starts with, or status 1 when the server names no socket (it
-# just exited, say): then no remedy is printed. By socket path, since the operator's shell may
-# resolve a bare `tmux` ($TMUX) or a `-L <name>` (TMUX_TMPDIR) to another server.
+# The tmux invocation a printed command starts with, so that the command acts on the server that was
+# checked: by socket path, since the operator's shell may resolve a bare `tmux` ($TMUX) or a
+# `-L <name>` (TMUX_TMPDIR) to another one. Only an absolute path with no control character is
+# printed. Any other answer, or none (the server just exited), is status 1, and the caller prints
+# tmux_no_command in place of a command. BOUNDARY: a different server started later on the same
+# socket path is not told apart.
 tmux_command() {
   local sock
-  sock=$(tm display-message -p '#{socket_path}' 2>/dev/null) && [ -n "$sock" ] && printf 'tmux -S %q' "$sock"
+  sock=$(tm display-message -p '#{socket_path}' 2>/dev/null && echo .) || return 1
+  sock=${sock%$'\n'.}   # the output's own newline alone, not one that ends the path
+  case "$sock" in *[[:cntrl:]]*) return 1 ;; /*) printf 'tmux -S %q' "$sock" ;; *) return 1 ;; esac
 }
+tmux_no_command="no command is printed, since the server's socket could not be read as a plain absolute path (it may have just exited): try again, and if it repeats look at FLEET_TMUX_SOCKET and TMUX_TMPDIR"
 # How to replace a server whose GitHub credential is bad (tmux_gh_check: no variable to set is known
 # there), given its session list: every live worker is an iw-<name> session on this socket (`ls`
 # reads RUNNING from the same sessions), and kill-server ends every session the server holds.
@@ -692,14 +697,14 @@ tmux_restart_advice() {
   while IFS= read -r line; do
     case "$line" in iw-*) workers="$workers $line" ;; ?*) others="$others $line" ;; esac
   done <<< "$1"
-  tmx=$(tmux_command) || { echo "the server stopped answering during the check, so try again"; return; }
+  tmx=$(tmux_command) || { printf '%s\n' "$tmux_no_command"; return; }
   # Whichever branch names kill-server also names what else it would end: on the default socket
   # those are the user's own sessions.
   others=${others:+ (kill-server also ends its non-worker session(s):$others)}
   if [ -n "$workers" ]; then
-    echo "wait for its live worker session(s) (${workers# }; \`fleet-worker.sh ls $BOX\`) to finish, then \`$tmx kill-server\` if it outlives them$others"
+    printf '%s\n' "wait for its live worker session(s) (${workers# }; \`fleet-worker.sh ls $BOX\`) to finish, then \`$tmx kill-server\` if it outlives them$others"
   else
-    echo "no worker session is live on it, so restart it with \`$tmx kill-server\`$others and try again"
+    printf '%s\n' "no worker session is live on it, so restart it with \`$tmx kill-server\`$others and try again"
   fi
 }
 """
@@ -1386,10 +1391,10 @@ if [ -n "$tmux_ok" ] && [ "$ghst" = ok ] && [ "$gitst" = ok ]; then
   [ -z "$tmux_gh_envmsg" ] || [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || tmux_tok="$tmux_gh_envmsg; ludics-lite#567"
 fi
 if [ -n "$refuse" ]; then
-  echo "PREFLIGHT REFUSED $BOX: ${refuse#; }${other:+ (changes outside the served tree, ignored: $other)}"
+  printf '%s\n' "PREFLIGHT REFUSED $BOX: ${refuse#; }${other:+ (changes outside the served tree, ignored: $other)}"
   exit 1
 fi
-echo "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${tokenv:+ (this session exports the fleet PAT as $tokenv, so every process it starts sees it: store it in gh and drop the export, ludics-lite#567)}${tmux_tok:+ ($tmux_tok)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}"
+printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${tokenv:+ (this session exports the fleet PAT as $tokenv, so every process it starts sees it: store it in gh and drop the export, ludics-lite#567)}${tmux_tok:+ ($tmux_tok)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}"
 """
 
 
@@ -1450,7 +1455,7 @@ d="$WORKERS/$name"; incoming="$STATE/incoming/$name-$stamp.md"
 # Until the lock is held nothing here is ours but the staged brief; `fresh` (this launch
 # creates the record, so a refusal removes it whole) is decided under the lock.
 fresh=0
-refuse() { rm -f "$incoming"; if [ "$fresh" = 1 ]; then rm -rf "$d"; fi; echo "LAUNCH REFUSED $BOX/$name: $*"; exit 1; }
+refuse() { rm -f "$incoming"; if [ "$fresh" = 1 ]; then rm -rf "$d"; fi; printf '%s\n' "LAUNCH REFUSED $BOX/$name: $*"; exit 1; }
 # One launch of a name at a time: the guards below and the record writes after them are one
 # critical section, held until the tmux session exists (or this launch has refused).
 mkdir -p "$STATE/locks"; wlock="$STATE/locks/$name"
@@ -1541,7 +1546,7 @@ if [ -f "$d/meta" ]; then
     archive=""; refuse "cannot archive the previous record to $STATE/replaced/ (unwritable, or a file in the way); nothing was changed"
   fi
   # From here the old record lives in $archive; any refusal puts it back whole.
-  refuse() { rm -f "$incoming"; rm -rf "$d"; mv "$archive" "$d" 2>/dev/null; echo "LAUNCH REFUSED $BOX/$name: $* (previous record restored)"; exit 1; }
+  refuse() { rm -f "$incoming"; rm -rf "$d"; mv "$archive" "$d" 2>/dev/null; printf '%s\n' "LAUNCH REFUSED $BOX/$name: $* (previous record restored)"; exit 1; }
   mkdir -p "$d" || refuse "cannot start a fresh record at $d"
 fi
 # Every record mutation is checked, and the brief is in place before any evidence is truncated.
@@ -2499,7 +2504,7 @@ fi
 turn_clear
 # A resume creates a session too, with no preflight in front of it.
 tmux_env_check || { printf '%s\n' "UNSTICK REFUSED $BOX/$name: $tmux_env_msg"; exit 1; }
-tmux_gh_check "" hold || { echo "UNSTICK REFUSED $BOX/$name: $tmux_gh_msg"; exit 1; }
+tmux_gh_check "" hold || { printf '%s\n' "UNSTICK REFUSED $BOX/$name: $tmux_gh_msg"; exit 1; }
 # A claude session resumes onto the stream-json channel whatever it ran before (a record from
 # before it has no input.jsonl): the new process reads input.jsonl from the first line the old one
 # never echoed -- a message still queued when it died -- or else from the message's own line.
