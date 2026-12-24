@@ -553,6 +553,28 @@ class Drive(DriveCase):
             self.assertIn("a measurement still holds the turn's request back", self.once()[1])
         self.assertEqual(len(self.attention()), 1)
 
+    def test_a_pending_clock_survives_a_failed_read_a_mixed_refusal_and_a_wake(self) -> None:
+        """The peer checkpoint's cases on ludics#1978: none of them says that the request stopped being pending."""
+        bound = 3600 + wavedrive.WINDOW_MARGIN
+        for between in ("a failed read or a mixed refusal", "a wake"):
+            with self.subTest(between), self.world():
+                self.resumes += 1
+                self.held_back(3600, pending=True)
+                assert self.assign_status is not None
+                self.assertIn("no try spent", self.once()[1])
+                self.clock += bound - wavedrive.RETRY
+                if between == "a wake":
+                    self.assign_status |= {"asleep": ["rog-nv-linux"], "alternates": True}
+                    self.assertIn("request waking: rog-nv-linux", self.once()[1])
+                    self.assertIn("woke rog-nv-linux", self.once()[1])
+                else:
+                    self.assign_status = {}  # assign names no window for either
+                    self.assertIn("(try 1 of 6)", self.once()[1])
+                self.clock += wavedrive.RETRY
+                self.held_back(3600, pending=True)
+                self.assertIn("a measurement still holds the turn's request back", self.once()[1])
+        self.assertEqual(len(self.attention()), 2)
+
     def test_each_pending_request_counts_from_its_own_first_answer(self) -> None:
         self.held_back(3600, pending=True)
         assert self.assign_status is not None

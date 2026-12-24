@@ -178,9 +178,9 @@ THE ANSWERS:
             they were, until ``WINDOW_MARGIN`` past the deadline that answer gives; then it is
             attention, naming the measurement. An open window's deadline is read afresh at each
             asking, so a raised one, or the next window's, is waited for in its turn. A pending
-            window's counts from its request's first pending answer, kept on the ledger's retry lines
-            (``pending_since``, by request) across restarts, and starts again after an answer of
-            another kind.
+            window's counts from its request's first pending answer, kept on the ledger (``pending_since``,
+            by request) across restarts, wakes and the retries of any other refusal, and starts again
+            only once an answer of this kind says that the request itself was no longer pending.
             The boundary: a measurement with no deadline recorded, and a turn any other cause also
             refused, spend tries; a turn partly assigned is attention, as above.
   result    each line needs ``request_id``, an absolute ``run`` and a 40-hex ``observed_sha``, and is
@@ -1995,7 +1995,9 @@ class Driver:
         """THE WINDOW'S WAIT (the header): asked again with no try spent, or attention once one is past its deadline."""
         at = now()
         retry = last if last is not None and last.get("status") == "retry" else {}
-        first = as_object(retry.get("pending_since")) or {}
+        # The turn's last window answer, whatever retries and wakes came since: each one writes the whole map.
+        told = [e["pending_since"] for e in self.turn_lines(worker, turn) if "pending_since" in e]
+        first: dict[str, Any] = (as_object(told[-1]) if told else None) or {}
         since = {w["request"]: float(first.get(w["request"], at)) for w in windows if w["pending"]}
         late = [w for w in windows if w["left"] + WINDOW_MARGIN <= at - since.get(w["request"], at)]
         if late:
@@ -2005,7 +2007,7 @@ class Driver:
                                   f" request by hand{idle}", message)
         self.note(worker, turn, "request", "retry", f"a measurement holds the request back: {'; '.join(w['facts'] for w in windows)};"
                   f" asked again every {RETRY} s, no try spent{idle}", tries=int(retry.get("tries", 0)), next=at + RETRY,
-                  **({"pending_since": since} if since else {}))
+                  pending_since=since)
 
     def wakes(self, worker: Worker, turn: int) -> Wakes | None:
         """THE WAKE HISTORY (the header) of the turn: every box its ``waking`` lines name, the intent included. None

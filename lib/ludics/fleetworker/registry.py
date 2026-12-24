@@ -1591,9 +1591,9 @@ def holder_facts(record: Record, now: datetime | None = None) -> str:
 
 
 def seconds_left(record: Record, now: datetime) -> int | None:
-    """THE HELD BOX's ``left``: unlike ``time_left``, negative once past, so a reader can allow a margin."""
+    """THE HELD BOX's ``left``."""
     at = record.get("hold_deadline_at") or record.get("deadline_at")
-    return None if at is None else math.ceil((datetime.fromisoformat(at) - now).total_seconds())
+    return None if at is None else signed_left(at, now)
 
 
 def suspended_refusal(record: Record, records: dict[str, Record]) -> str:
@@ -1995,10 +1995,15 @@ def unlock_snapshot() -> None:
         os.close(WAITER_LOCKS.pop())
 
 
+def signed_left(deadline_at: str, now: datetime) -> int:
+    """Whole seconds to `deadline_at` by this clock, rounded UP while any time is left, so a waiter never
+    gives up before the deadline; negative once past, so a reader can allow a margin."""
+    return math.ceil((datetime.fromisoformat(deadline_at) - now).total_seconds())
+
+
 def time_left(deadline_at: str, now: datetime) -> int:
-    """A listing's `deadline_left`: whole seconds to `deadline_at` by this clock, rounded UP while any
-    time is left, so a waiter never gives up before the deadline; 0 once it has passed."""
-    return max(0, math.ceil((datetime.fromisoformat(deadline_at) - now).total_seconds()))
+    """A listing's `deadline_left`: ``signed_left``, 0 once the deadline has passed."""
+    return max(0, signed_left(deadline_at, now))
 
 
 def main(argv: list[str]) -> None:

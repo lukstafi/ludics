@@ -384,7 +384,8 @@ refusal are none, and one block with any other outcome leaves the whole call an 
 does an ALREADY one, whose worker may never have been resumed with what an earlier call dispatched.
 The registry checks the box before the lane lock and the halt, so either of those is met, and refuses
 in the ordinary way, only once the measurement has ended. A block asked on several boxes (THE PLACEMENT) is one when a measurement holds any of them,
-the others merely full or skipped: that box will free, so the one with the most time left is named.
+the others merely full or skipped, and names the one due first: the box to wait for, and, once it is
+overdue, never hidden behind a later one.
 
 The boundary: the file says what assign observed of its own calls; it reads no step's output for
 the tally (a step's echoed ``BOARD TALLY WARNING`` is not the unstick's), and its lease answer is the
@@ -1042,12 +1043,12 @@ def window_refusal(request: str, answer: StepResult, deadline: int) -> dict[str,
     except ValueError:
         return None
     held = execution.record_list(cast(dict[str, Any], decoded).get("held")) if isinstance(decoded, dict) else None
-    return latest([{"request": request, "pending": False, "left": h["left"], "facts": one_line(h.get("facts"))}
-                   for h in held or [] if type(h.get("left")) is int])
+    return soonest([{"request": request, "pending": False, "left": h["left"], "facts": one_line(h.get("facts"))}
+                    for h in held or [] if type(h.get("left")) is int])
 
 
-def latest(refusals: list[dict[str, Any]]) -> dict[str, Any] | None:
-    return max(refusals, key=lambda refusal: refusal["left"], default=None)
+def soonest(refusals: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return min(refusals, key=lambda refusal: refusal["left"], default=None)
 
 
 def cross_timeout(cfg: Config) -> int:
@@ -1849,7 +1850,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 # A host that held the call would have held this block too, so ``asleep`` is alternates alone.
                 status.asleep += [box for box in dozing if box not in status.asleep]
                 status.alternates = bool(status.asleep)
-                if (held := latest(holders)) is not None:
+                if (held := soonest(holders)) is not None:
                     windows.append(held)
                 else:
                     refusal_status = refusal_status or 1
