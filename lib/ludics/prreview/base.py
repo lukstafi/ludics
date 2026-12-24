@@ -948,7 +948,8 @@ class Base:
 
     # --- the push path filter settle ---
 
-    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str, judged: frozenset[str]) -> FilterResult:
+    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str, judged: frozenset[str],
+                       branch: str) -> FilterResult:
         trigger = self.push_trigger(wfid, tip)
         if trigger is None or not trigger.body:
             return FilterResult(None)
@@ -962,7 +963,7 @@ class Base:
         if patterns is None and not ignore_pats:
             return FilterResult(None)
         unproven = f"path-filter proof for {shell_quote(name)} not attempted: "
-        files = self.reads.range_files(vsha, tip, trigger.path)
+        files = self.reads.range_files(vsha, tip, trigger.path, branch)
         if files is None:
             why = self.reads.range_refusal
             return FilterResult(None, unproven + why if why else "")
@@ -991,7 +992,7 @@ class Base:
         return next((f for f in changed if at_tip is None or f in at_tip), "")
 
     def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str,
-                     judged: frozenset[str]) -> tuple[str | None, str]:
+                     judged: frozenset[str], branch: str) -> tuple[str | None, str]:
         """Every workflow trailing the tip with no run at it needs its own proof. Returns
         ``(reason, refusal)``: when ``reason`` is None, ``refusal`` names the workflow whose range
         was refused and why, where the refusal has a reason to name."""
@@ -1003,7 +1004,7 @@ class Base:
                 return None, ""
             key = (wfid, vsha, tip, judged)
             if key not in self._filter_cache:
-                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip, judged)
+                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip, judged, branch)
             res = self._filter_cache[key]
             if res.reason is None:
                 return None, res.refusal
@@ -1872,7 +1873,7 @@ class Wait:
                   and not rnd.src_pending):
                 settle_why = ""
                 if rnd.norun == 0:
-                    why, refusal = b.tip_filtered(rnd.unrun, tip, frozenset(rnd.judged))
+                    why, refusal = b.tip_filtered(rnd.unrun, tip, frozenset(rnd.judged), branch)
                 else:
                     why = None
                 if why is not None:

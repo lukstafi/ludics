@@ -7,6 +7,7 @@ one input at a time, the wait loop on a fake clock (no real sleeping), and the s
 (gate.Gate) reading through the gh on PATH, which is how production runs it.
 """
 
+import hashlib
 import io
 import json
 import os
@@ -2090,8 +2091,34 @@ class LongRangePathFilterCache(unittest.TestCase):
         overrides = file_overrides or {}
         for idx, sha in enumerate(commits):
             files = overrides.get(sha, [{"filename": f"src/mod_{idx}.ml"}])
-            answers[f"repos/o/r/commits/{sha}?per_page=100"] = json.dumps({"files": files})
+            answers[f"repos/o/r/commits/{sha}?per_page=100"] = json.dumps(
+                {"parents": [{"sha": commits[idx - 1] if idx else base_sha}], "files": files})
         return answers
+
+    def _merges_world(self, total: int, merges: int, *, judged: str = A,
+                      file_overrides: dict[int, str] | None = None) -> tuple[list[str], dict[str, Answer]]:
+        """A range as a merge-commit repository grows it: ``merges`` merge commits on the first-parent
+        chain, the rest of its ``total`` commits on the merged branches. Only the merge commits have a
+        file-list answer, so a proof that asks for another fails. The compare serves one page of 250,
+        the oldest first. ``file_overrides`` gives merge ``i``'s one changed path."""
+        chain = self._chain(merges)
+        entries: list[dict[str, object]] = []
+        prev, side = A, total - merges
+        for i, sha in enumerate(chain):
+            branch = [f"{i:08x}{j:04x}{'d' * 28}" for j in range(side // merges + (i < side % merges))]
+            for below, commit in zip([prev, *branch], branch):
+                entries.append({"sha": commit, "parents": [{"sha": below}]})
+            entries.append({"sha": sha, "parents": [{"sha": p} for p in (prev, *branch[-1:])]})
+            prev = sha
+        self.assertEqual(len(entries), total)
+        overrides = {chain[i]: [{"filename": path}] for i, path in (file_overrides or {}).items()}
+        answers = self._range_world(chain, file_overrides=overrides)
+        del answers[f"repos/o/r/compare/{A}...{chain[-1]}?per_page=250"]
+        answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = runs(
+            {"workflow_id": 1, "name": "Lean proofs", "conclusion": "success", "head_sha": judged})
+        answers[f"repos/o/r/compare/{judged}...{chain[-1]}?per_page=250"] = json.dumps(
+            {"total_commits": total, "behind_by": 0, "commits": entries[:250]})
+        return chain, answers
 
     @staticmethod
     def _commit_reads(asked: Sequence[str]) -> list[str]:
@@ -2156,23 +2183,24 @@ class LongRangePathFilterCache(unittest.TestCase):
             # 2) Duplicate-key JSON claiming an innocent second files list while API says lean/Proof.lean.
             with open(self._cache_file(state, commits[2]), "w", encoding="utf-8") as f:
                 f.write(
-                    f'{{"v":1,"sha":"{commits[2]}","files":["lean/Proof.lean"],"files":["src/innocent.ml"]}}\n'
+                    f'{{"v":2,"sha":"{commits[2]}","files":["lean/Proof.lean"],"files":["src/innocent.ml"]}}\n'
                 )
             # 3) Deeply nested JSON triggering RecursionError must be treated as a cache miss.
             with open(self._cache_file(state, commits[4]), "w", encoding="utf-8") as f:
                 f.write("[" * 5000 + "]" * 5000)
             # 4) Wrong SHA in valid JSON must not be trusted.
             with open(self._cache_file(state, commits[5]), "w", encoding="utf-8") as f:
-                json.dump({"v": 1, "sha": commits[0], "files": ["src/wrong.ml"]}, f)
+                json.dump({"v": 2, "sha": commits[0], "files": ["src/wrong.ml"]}, f)
             # 5) Escaped lone surrogate in files triggers UnicodeEncodeError in digest: treat as miss.
             with open(self._cache_file(state, commits[6]), "w", encoding="utf-8") as f:
                 f.write(
-                    f'{{"v":1,"sha":"{commits[6]}","files":["src/\\ud800.ml"],"sha256":"{"0" * 64}"}}\n'
+                    f'{{"v":2,"sha":"{commits[6]}","parent":"{commits[5]}","files":["src/\\ud800.ml"],'
+                    f'"sha256":"{"0" * 64}"}}\n'
                 )
             # 6) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
             decoy = os.path.join(state, "decoy.json")
             with open(decoy, "w", encoding="utf-8") as f:
-                json.dump({"v": 1, "sha": commits[3], "files": ["src/decoy.ml"]}, f)
+                json.dump({"v": 2, "sha": commits[3], "files": ["src/decoy.ml"]}, f)
             link_path = self._cache_file(state, commits[3])
             os.unlink(link_path)
             os.symlink(decoy, link_path)
@@ -2225,24 +2253,105 @@ class LongRangePathFilterCache(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 self.assertIn("lean/Proof.lean", f.read())
 
-    def test_range_over_cap_prints_named_refusal(self) -> None:
-        commits = self._chain(251)
-        answers = self._range_world(commits, cap=250)
-        rc, out, err, gh = base_run(answers, ["main", "--snapshot"])
+    def test_an_entry_without_a_parent_and_a_changed_parent_are_reread(self) -> None:
+        commits = self._chain(3)
+        answers = self._range_world(commits)
+        with tempfile.TemporaryDirectory() as state:
+            base_run(answers, ["main", "--snapshot"], state=state)
+            files = ["src/mod_0.ml"]
+            digest = hashlib.sha256(json.dumps([1, commits[0], files], separators=(",", ":")).encode()).hexdigest()
+            with open(self._cache_file(state, commits[0]), "w", encoding="utf-8") as f:
+                json.dump({"v": 1, "sha": commits[0], "files": files, "sha256": digest}, f)
+            with open(self._cache_file(state, commits[1]), encoding="utf-8") as f:
+                entry = f.read()
+            self.assertIn(f'"parent":"{commits[0]}"', entry)
+            with open(self._cache_file(state, commits[1]), "w", encoding="utf-8") as f:
+                f.write(entry.replace(f'"parent":"{commits[0]}"', f'"parent":"{A}"'))
+            rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
+            self.assertEqual(rc, 0, out + err)
+            self.assertEqual(self._commit_reads(gh.asked),
+                             [f"repos/o/r/commits/{sha}?per_page=100" for sha in (commits[1], commits[0])])
+
+    # --- ranges past one compare page (ludics#1950) ---
+
+    def test_a_merge_commit_range_costs_its_first_parents(self) -> None:
+        # ocannl-staging's Lean proofs on 2026-12-24, one night short of 250; then past one page.
+        for total, merges in ((229, 66), (251, 70), (920, 200)):
+            with self.subTest(total=total), tempfile.TemporaryDirectory() as state:
+                chain, answers = self._merges_world(total, merges)
+                for expected in ([f"repos/o/r/commits/{sha}?per_page=100" for sha in reversed(chain)], []):
+                    rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn("outside the paths filter of Lean\\ proofs", out)
+                    self.assertEqual(self._commit_reads(gh.asked), expected)
+
+    def test_a_long_range_still_refuses_on_what_its_merges_changed(self) -> None:
+        # Merge 1 is in the compare's page, merge 198 is past it.
+        for at in (1, 198):
+            for path, named in (("lean/Proof.lean", False), (self.LEAN, True)):
+                with self.subTest(at=at, path=path):
+                    chain, answers = self._merges_world(920, 200, file_overrides={at: path})
+                    rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                    self.assertEqual(rc, 4, out + err)
+                    self.assertEqual(f"{self.LEAN} changed at {chain[at][:8]}" in out, named, out)
+
+    def test_a_long_range_reached_through_a_second_parent_refuses(self) -> None:
+        # The judged commit is one a merge brought in: no first-parent diff says what the branch
+        # gained over it, and the walk ends at a commit GitHub gives no parent.
+        _, answers = self._merges_world(920, 200, judged=f"{0:08x}{0:04x}{'d' * 28}")
+        answers[f"repos/o/r/commits/{A}?per_page=100"] = json.dumps({"files": [{"filename": "src/x.ml"}]})
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
-        self.assertIn("path-filter proof for Lean\\ proofs not attempted: 251 commits > cap 250", out)
-        self.assertEqual(self._commit_reads(gh.asked), [])
-        # Custom cap via LUDICS_PR_IGNORE_MAX_COMMITS.
-        small = self._chain(11)
-        small_answers = self._range_world(small, cap=10)
-        rc2, out2, err2, gh2 = base_run(
-            small_answers,
-            ["main", "--snapshot"],
-            knobs={"LUDICS_PR_IGNORE_MAX_COMMITS": "10"},
-        )
-        self.assertEqual(rc2, 4, out2 + err2)
-        self.assertIn("path-filter proof for Lean\\ proofs not attempted: 11 commits > cap 10", out2)
-        self.assertEqual(self._commit_reads(gh2.asked), [])
+        self.assertNotIn("outside the paths filter", out)
+
+    def test_the_read_cap_names_itself_and_the_next_command_resumes(self) -> None:
+        for merges, knobs, cap in ((251, {}, 250), (11, {"LUDICS_PR_IGNORE_MAX_COMMITS": "4"}, 4)):
+            with self.subTest(cap=cap), tempfile.TemporaryDirectory() as state:
+                commits = self._chain(merges)
+                answers = self._range_world(commits, cap=cap)
+                left = merges
+                while left > cap:
+                    rc, out, err, gh = base_run(answers, ["main", "--snapshot"], knobs=knobs, state=state)
+                    self.assertEqual(rc, 4, out + err)
+                    self.assertEqual(len(self._commit_reads(gh.asked)), cap)
+                    left -= cap
+                    self.assertIn(
+                        f"path-filter proof for Lean\\ proofs not attempted: the cap of {cap} commit reads"
+                        f" (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at {commits[left - 1][:8]}, in a range of"
+                        f" {merges} commits; the proven workflow's next push run clears this (a merge touching"
+                        " that workflow's own paths starts one), and the next command resumes from the commits"
+                        " cached so far", out)
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"], knobs=knobs, state=state)
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(len(self._commit_reads(gh.asked)), left)
+
+    def test_past_1000_commits_the_tips_own_push_must_be_one_github_filters(self) -> None:
+        chain, answers = self._merges_world(1001, 240)
+        tip, before = chain[-1], chain[-2]
+        activity = "repos/o/r/activity?ref=refs/heads/main&per_page=1"
+        size = f"repos/o/r/compare/{before}...{tip}?per_page=1"
+        pushed = json.dumps([{"before": before, "after": tip, "activity_type": "pr_merge"}])
+        refused = ", and GitHub filters no push of more than 1000"
+        unread = f"the push of {tip[:8]} brought a number of commits that could not be read{refused}"
+        for case, more, expected, note in (
+            ("a small push", {activity: pushed, size: '{"total_commits": 1000}'}, 0, "outside the paths filter of"),
+            ("a long push", {activity: pushed, size: '{"total_commits": 1001}'}, 4,
+             f"the push of {tip[:8]} brought 1001 commits{refused}"),
+            ("a newer push is listed", {activity: pushed.replace(tip, B), size: '{"total_commits": 4}'}, 4, unread),
+            ("no activity", {activity: "[]"}, 4, unread),
+            ("an unread activity", {}, 4, unread),
+            ("an unread size", {activity: pushed}, 4, unread),
+        ):
+            with self.subTest(case=case):
+                rc, out, err, gh = base_run({**answers, **more}, ["main", "--snapshot"])
+                self.assertEqual(rc, expected, out + err)
+                self.assertIn(note, out)
+                self.assertEqual(len(self._commit_reads(gh.asked)), 240 if expected == 0 else 0)
+        # A PR's commits are no branch's push: its whole range counts.
+        gh = Endpoints({**answers, activity: pushed, size: '{"total_commits": 4}'})
+        reads = Reads(GhSession(config(), run=gh, sleep=lambda _s: None), "o/r", RecognitionLimits(), lambda _name: False)
+        self.assertIsNone(reads.range_files(A, tip))
+        self.assertEqual(len(gh.asked), 1)
 
     # --- which workflow file moves the filter being proven (ludics#1951) ---
 

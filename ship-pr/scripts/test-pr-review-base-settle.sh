@@ -227,21 +227,30 @@ test_a_merge_reached_through_its_second_parent_is_not_recognized() {
   assert_not_contains "$BASE_OUTPUT" "within the paths-ignore of" "no recognition may be claimed"
 }
 
-# GitHub creates a run for a push of more than 1000 commits whatever the filter says, and a range
-# that long is not what this recognition is for besides: past the cap it goes to the grace rather
-# than to a read per commit. Every commit here is docs-only, so nothing but the length refuses it.
-test_a_range_longer_than_the_cap_is_not_recognized() {
+# The cap bounds the commit reads one walk spends, and a walk it stops says so and explains no
+# absence (#1950). Every commit here is docs-only, so nothing but the cap refuses it, and a cap that
+# holds the whole range recognizes it.
+test_a_walk_past_the_read_cap_is_not_recognized() {
+  local sha_1=1111111111111111111111111111111111111111
   reset_fixture
   RUNS_1=$(runs_json 1 "$(jq -cn --arg a "$SHA_A" '[{conclusion:"success", head_sha:$a, id:5081}]')")
-  COMPARE_COMMITS=$(jq -cn '[range(251) | "cccccccccccccccccccccccccccccccccccc" + (1000 + . | tostring)]')
+  COMPARE_COMMITS=$(jq -cn --arg o "$sha_1" --arg b "$SHA_B" --arg c "$SHA_C" '[$o, $b, $c]')
+  META_1=$(jq -cn --arg p "$SHA_A" '{parents: [{sha: $p}]}')
+  META_b=$(jq -cn --arg p "$sha_1" '{parents: [{sha: $p}]}')
+  META_c=$(jq -cn --arg p "$SHA_B" '{parents: [{sha: $p}]}')
   FILES_DEFAULT='[{"filename":"docs/notes.md"}]'
-  run_base --wait=2
-  assert_eq "$BASE_RC" 4 "a range past the cap explains no absence"
+  retune IGNORE_MAX_COMMITS=1
+  run_base --wait=0 --snapshot
+  assert_eq "$BASE_RC" 4 "a walk the cap stopped explains no absence"
   assert_not_contains "$BASE_OUTPUT" "within the paths-ignore of" "no recognition may be claimed"
-  assert_contains "$BASE_OUTPUT" "path-filter proof for ci not attempted: 251 commits > cap 250" \
-    "the refusal names the workflow, commit count and cap"
-  assert_eq "$(grep -c "commits/cccccccccccccccccccccccccccccccccccc1000" "$REQUEST_LOG")" 0 \
-    "and it spends no per-commit read on a range it has already refused"
+  assert_contains "$BASE_OUTPUT" \
+    "path-filter proof for ci not attempted: the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at ${SHA_B:0:8}, in a range of 3 commits; the proven workflow's next push run clears this" \
+    "the refusal names the workflow, the cap, the commit it stopped at and what clears it"
+  assert_eq "$(grep -c "commits/$SHA_B" "$REQUEST_LOG")" 0 "and it spends no read past the cap"
+  retune IGNORE_MAX_COMMITS=3
+  run_base --wait=0 --snapshot
+  assert_eq "$BASE_RC" 0 "the same range within the cap is recognized"
+  assert_contains "$BASE_OUTPUT" "within the paths-ignore of ci" "and says why no run is coming"
 }
 
 # A commit list the answer truncated is not evidence about the range either: the total says one
@@ -616,7 +625,7 @@ tests=(
   test_a_source_change_reverted_inside_the_range_is_not_recognized
   test_a_judged_commit_that_is_not_an_ancestor_is_not_recognized
   test_a_merge_reached_through_its_second_parent_is_not_recognized
-  test_a_range_longer_than_the_cap_is_not_recognized
+  test_a_walk_past_the_read_cap_is_not_recognized
   test_a_truncated_commit_list_is_not_recognized
   test_an_untranslatable_pattern_refuses_the_recognition
   test_a_workflow_file_without_a_filter_refuses_the_recognition
