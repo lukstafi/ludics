@@ -1593,7 +1593,9 @@ tmux_gh_check "" hold || refuse "$tmux_gh_msg"   # and so may its GitHub probe o
 if [ "$plan_only" = 1 ]; then
   # The last step before the worker: the probes above can take a minute, and a standing launch held
   # no lock between its preparation and this start, so an earlier read could name another commit.
-  startup_head=$(git -C "$cwd" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) && [ -n "$startup_head" ] ||
+  # Without git's repository-local variables: a local launch inherits its caller's, and GIT_DIR
+  # outranks -C, so another repository's commit would be recorded.
+  startup_head=$(unset $(git rev-parse --local-env-vars); git -C "$cwd" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) && [ -n "$startup_head" ] ||
     refuse "--plan-only records the commit the worker starts from, and $cwd has no readable HEAD"
   meta_set "$d" startup_head "$startup_head" || refuse "cannot record startup_head in $d/meta"
 fi

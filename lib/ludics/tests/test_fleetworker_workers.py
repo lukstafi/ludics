@@ -1933,7 +1933,8 @@ exec "$REAL_TMUX" -f /dev/null "$@"
     @unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "a launch over a git checkout, its thread ID read with jq")
     def test_a_plan_only_record_names_the_head_at_the_start(self) -> None:
         """PLAN ONLY's ``startup_head`` is read after the launch's last probe: here that probe itself
-        moves the checkout's HEAD, past both the pinned base and what the preparation saw."""
+        moves the checkout's HEAD, past both the pinned base and what the preparation saw. The
+        caller's GIT_DIR, another repository's, is not what is read."""
         root = Path(self.dir)
         env = self.cold_env()
         real = shutil.which("git") or "git"
@@ -1950,7 +1951,9 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         (root / "bin/git").write_text(
             f'#!/bin/sh\ncase " $* " in *" credential "*) echo password=fixture ;; *) exec {shlex.quote(real)} "$@" ;; esac\n')
         (root / "bin/gh").write_text(
-            f"#!/bin/sh\n{shlex.quote(real)} -C {shlex.quote(str(repo))} update-ref HEAD {later}\necho fixture\n")
+            f"#!/bin/sh\nunset GIT_DIR\n{shlex.quote(real)} -C {shlex.quote(str(repo))} update-ref HEAD {later}\necho fixture\n")
+        subprocess.run([real, "init", "-q", str(root / "other")], check=True)
+        env["GIT_DIR"] = str(root / "other/.git")
         (root / "incoming").mkdir()
         (root / "incoming/w-stamp.md").write_text("hello\n")
         args = ["w", "codex", str(repo), "", "", base, "", "coord", "0", "stamp", "5", "", "far", "o/r", "1"]
