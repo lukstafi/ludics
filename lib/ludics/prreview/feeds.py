@@ -13,7 +13,7 @@ ARMED, so a review's comments read after the drop are still cached for the rest 
 """
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import assert_never
 
 from ludics.prreview.core import (
@@ -28,7 +28,7 @@ from ludics.prreview.core import (
 )
 from ludics.prreview import knobs
 from ludics.prreview.clock import Clock, clock_from_env
-from ludics.prreview.shtext import tab_fields
+from ludics.prreview.shtext import placeholder, tab_fields
 from ludics.prreview.threads import OpenThreads
 from ludics.prreview.jqsem import (
     JqError,
@@ -46,14 +46,17 @@ from ludics.prreview.jqsem import (
 
 @dataclass(frozen=True)
 class Head:
-    """``pr_head_read``'s four variables: the head SHA ("" when the read failed), the
-    mergeability ("unread" when it failed, "-" when the PR carried none), the PR's creation ("" when
-    absent), and the error line of a failed read."""
+    """``pr_head_read``'s fields: the head SHA ("" when the read failed), the mergeability
+    ("unread" when it failed, "-" when the PR carried none), the PR's creation ("" when absent),
+    the error line of a failed read, and the head's branch and repository ("" when absent), which
+    name the update log its push is dated in (state._pushed_at)."""
 
     sha: str
     mstate: str
     created: str
     err: str
+    branch: str = ""
+    repo: str = ""
 
 
 @dataclass
@@ -70,9 +73,12 @@ class Snapshot:
     threads_pr: str = ""
     threads: OpenThreads | None = None
     # Head SHAs whose commit-date read failed during this poll round: kept only while the snapshot
-    # is armed so item classification in watch.round() and the state read right after it share one
-    # failed lookup and agree, while the next poll retries (ludics#1403).
+    # is armed, so the round's reads share one failed lookup while the next poll retries.
     failed_commits: set[str] = field(default_factory=lambda: set[str]())
+    # Head SHAs whose push did not read since the last ``clear``, kept outside a watch too, whose
+    # one command reads it once: item classification in watch.round() and the state read right after
+    # it must agree on the head's arrival (ludics#1403), and the next poll retries.
+    unread_pushes: set[str] = field(default_factory=lambda: set[str]())
 
     def clear(self) -> None:
         self.feeds_pr = ""
@@ -84,6 +90,7 @@ class Snapshot:
         self.threads_pr = ""
         self.threads = None
         self.failed_commits = set()
+        self.unread_pushes = set()
 
     def arm(self) -> None:
         """``snapshot_arm``: a new round, nothing observed before it readable as part of it."""
@@ -142,6 +149,9 @@ class Ctx:
     # Head commits' committer dates as they answered, by SHA: a commit's date never changes, so a
     # watch reads each head's once (state._commit_read).
     commit_dates: dict[str, str] = field(default_factory=lambda: dict[str, str]())
+    # When each head was pushed, by SHA, as state._pushed_at read it. Unlike a commit's date it
+    # changes when a head comes back after another, so the watch drops it on each arrival.
+    pushed: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     # Earliest clock observation of each head SHA across every head read of this watch (the opening
     # status_state read, every poll round, and write_gate), never overwritten on re-arrival or
     # after an unread head (caps comment_about_other_head's arrival floor, ludics#1403).
@@ -187,20 +197,26 @@ def state_reviews(ctx: Ctx, pr: str) -> list[Json]:
     return feed(ctx, f"pulls/{pr}/reviews?per_page=100")
 
 
-# pr_head_read's projection: the head, the mergeability and the PR's creation, one read.
-HEAD_JQ = '[(.head.sha // "-"), (.mergeable_state // "-"), (.created_at // "-")] | @tsv'
+# pr_head_read's projection: the head, the mergeability, the PR's creation, and the head's branch
+# and repository, one read.
+HEAD_JQ = (
+    '[(.head.sha // "-"), (.mergeable_state // "-"), (.created_at // "-"), (.head.ref // "-"),'
+    ' (.head.repo.full_name // "-")] | @tsv'
+)
 
 
 def pr_head_read(ctx: Ctx, pr: str) -> Head:
     result = ctx.session.retry("read", ["api", f"repos/{ctx.repo}/pulls/{pr}", "--jq", HEAD_JQ])
     match result:
         case GhOk(stdout=line):
-            sha, mstate, created = tab_fields(line, 3)
+            sha, mstate, created, branch, head_repo = tab_fields(line, 5)
             head = Head(
                 sha="" if sha == "-" else sha,
                 mstate=mstate or "-",
-                created="" if (created or "-") == "-" else created,
+                created=placeholder(created),
                 err="",
+                branch=placeholder(branch),
+                repo=placeholder(head_repo),
             )
             if head.sha:
                 ctx.earliest_seen.setdefault(head.sha, ctx.clock.now())
@@ -214,7 +230,7 @@ def pr_head_read(ctx: Ctx, pr: str) -> Head:
 def state_head_read(ctx: Ctx, pr: str) -> Head:
     if ctx.snap.has_head(pr) and ctx.snap.head is not None:
         h = ctx.snap.head
-        head = Head(h.sha, h.mstate or "-", h.created, h.err)
+        head = replace(h, mstate=h.mstate or "-")
     else:
         head = pr_head_read(ctx, pr)
     ctx.head_seen = head

@@ -99,6 +99,11 @@ WATCH_FLAG=""
 # underneath it; the clock cases set them where they need them.
 HEAD_AT=""
 PR_CREATED_AT=""
+# The head's push, as its repository's activity log dates it (ludics#1623): at HEAD_AT unless a case
+# dates it apart. PUSH_LOG says how the log answers instead: `down` (a 503), `empty` (no update of
+# the branch), `other` (its newest update left it at another commit).
+PUSHED_AT=""
+PUSH_LOG=""
 
 # --- the sequenced fixture ---------------------------------------------------------------------
 # Every feed answers per POLL ROUND: `schedule <feed> <round> <json>` says what it answers from
@@ -140,6 +145,8 @@ reset_fixture() {
   date +%s >"$SHIP_PR_TEST_CLOCK"
   HEAD_AT=$(clock_at -60)
   PR_CREATED_AT=$(clock_at -60)
+  PUSHED_AT=""
+  PUSH_LOG=""
   : >"$REQUEST_LOG"
 }
 
@@ -309,6 +316,23 @@ gh() {
     [ ! -e "$FEEDS/head.0" ] || head=$(feed_answer head)
     [ ! -e "$FEEDS/pushed" ] || head="$PUSH_AT_WRITE_GATE"
     response=$(jq -cn --arg s "${BRANCH_TIP:-$head}" '{object:{type:"commit", sha:$s}}')
+    ;;
+  "repos/$REPO/activity?ref=refs/heads/topic&per_page=1")
+    head="$HEAD_SHA"
+    [ ! -e "$FEEDS/head.0" ] || head=$(feed_answer head)
+    [ ! -e "$FEEDS/pushed" ] || head="$PUSH_AT_WRITE_GATE"
+    case "$PUSH_LOG" in
+    down)
+      echo "gh: 503 No server is currently available to service your request" >&2
+      return 1
+      ;;
+    empty) response='[]' ;;
+    *)
+      [ "$PUSH_LOG" != other ] || head=3333333ccccccccccccccccccccccccccccccccc
+      response=$(jq -cn --arg s "$head" --arg at "${PUSHED_AT:-$HEAD_AT}" \
+        '[{after:$s, timestamp:$at, activity_type:"push"}]')
+      ;;
+    esac
     ;;
   "repos/$REPO/commits/$H1" | "repos/$REPO/commits/$H2")
     response=$(jq -cn --arg d "$HEAD_AT" '{sha:"head-sha", commit:{committer:{date:$d}}}')
@@ -491,9 +515,9 @@ test_a_watermarkless_watch_waits_for_the_new_head_round() {
   assert_eq "$WATCH_RC" 0 "a commit-less receipt after H2's arrival still ends the wait"
   assert_contains "$WATCH_OUT" "--- summary id=704 commit=-" "rendered on stdout"
 
-  # Three-poll skewed-clock control with an intervening unread head: poll 1 observes H2 at T+0
-  # while HEAD_AT is T+120; poll 2 at T+90 fails to read the head (resetting pickup's first_seen);
-  # the receipt dated T+60 arrives by poll 3 at T+180 (once HEAD_AT is no longer in the future).
+  # Three-poll control with an intervening unread head, H2 pushed away and back meanwhile: poll 1
+  # observes H2 at T+0, and its newest push is T+120; poll 2 at T+90 fails to read the head (resetting pickup's first_seen);
+  # the receipt dated T+60 arrives by poll 3 at T+180.
   # Keeping the earliest observation (T+0) for receipt classification keeps the receipt actionable.
   reset_fixture
   PR_CREATED_AT=$(clock_at -300)
@@ -504,10 +528,10 @@ test_a_watermarkless_watch_waits_for_the_new_head_round() {
   schedule comments 3 "[$(summary_comment 706 "$new_t" "$receipt_body")]"
   WATCH_FLAG=--no-nudge
   run_watch "" 90 360
-  assert_eq "$WATCH_RC" 0 "a receipt arriving after the watch saw H2 ends the wait even after an unread head and forward-skewed HEAD_AT"
+  assert_eq "$WATCH_RC" 0 "a receipt arriving after the watch saw H2 ends the wait even after an unread head and a later push of it"
   [ "$(poll_rounds)" -eq 3 ] || bail "expected poll 3 to catch the receipt, got round $(poll_rounds)"
-  assert_contains "$WATCH_OUT" "--- summary id=706 commit=-" "skewed-clock receipt rendered on stdout"
-  assert_not_contains "$WATCH_ERR" "NOT about head" "skewed-clock receipt was not discarded"
+  assert_contains "$WATCH_OUT" "--- summary id=706 commit=-" "the receipt is rendered on stdout"
+  assert_not_contains "$WATCH_ERR" "NOT about head" "and was not discarded"
 
   reset_fixture
   PR_CREATED_AT=$(clock_at -300)
@@ -764,11 +788,11 @@ test_the_missing_environment_draws_the_nudge_in_the_window_that_sees_it() {
   NUDGE_ANSWER=""
   assert_eq "$(nudges_posted)" 1 "a failure arriving mid-window draws the request too"
   assert_contains "$WATCH_OUT" "--- review id=502 state=COMMENTED commit=${H2:0:7}" "and the round it asks for"
-  # Unattributed -- a head commit dated in the future attributes nothing, so the state is
+  # Unattributed -- a head whose push does not read attributes nothing, so the state is
   # `expected` -- the comment is no failure the watch answers: it ends the window as any comment
   # with no stamp does, and is not numbered as a round.
   reset_fixture
-  HEAD_AT=2099-01-01T00:00:00Z
+  PUSH_LOG=down
   schedule comments 1 "[$(summary_comment 100 "$now" "$ENV_FAILURE_BODY")]"
   run_watch 0,0,0
   assert_eq "$(nudges_posted)" 0 "nothing is posted over a failure the state does not read"
@@ -1410,8 +1434,9 @@ test_a_nudge_buys_exactly_one_window() {
   assert_contains "$WATCH_OUT" "no review materialized" "the overdue verdict remains available"
 }
 
-# The advice path's clock (`--no-nudge`): with the default, a quoted summon is a request the
-# connector answers, and its grace holds the automatic nudge (test_a_standing_request_holds_the_nudge).
+# The advice path's clock (`--no-nudge`), the automatic nudge's own (ludics#1623): a quoted summon is
+# a request the connector answers, so its grace holds the advice, inside the window the caller set;
+# one whose grace ran out gets the once-per-head remedy, never advice to post a second.
 test_an_ordinary_reply_or_old_nudge_does_not_reset_grace() {
   local body
   for body in 'Thanks, @codex review was requested earlier' '@codex review'; do
@@ -1424,8 +1449,16 @@ test_an_ordinary_reply_or_old_nudge_does_not_reset_grace() {
     [ "$body" != '@codex review' ] || at="$HEAD_AT"
     schedule comments 1 "$(jq -cn --arg at "$at" --arg body "$body"       '[{id:700,user:{login:"maintainer"},created_at:$at,body:$body}]')"
     run_watch 0,699,0 1 0
-    assert_eq "$WATCH_RC" 0 "an ordinary reply or expired nudge grants no grace"
-    assert_contains "$WATCH_OUT" "no review materialized" "the old PR clock still expires"
+    assert_not_contains "$WATCH_OUT" "consider nudging" "no second request is advised ($body)"
+    if [ "$body" = '@codex review' ]; then
+      assert_eq "$WATCH_RC" 0 "an expired nudge grants no grace"
+      assert_contains "$WATCH_OUT" "no review materialized" "the old PR clock still expires"
+      assert_contains "$WATCH_OUT" "drew no review in its grace, so no second one" "the remedy is a new head"
+    else
+      assert_eq "$WATCH_RC" 1 "a quoted summon holds the advice, and the window ends as it was set"
+      assert_eq "$(poll_rounds)" 2 "with no extension"
+      assert_contains "$WATCH_OUT" "--no-nudge: not nudged yet" "and says to re-arm"
+    fi
   done
 }
 
@@ -1691,6 +1724,57 @@ test_a_pre_push_request_above_the_watermark_does_not_bar_the_nudge() {
   assert_contains "$WATCH_OUT" "drew no review in its grace, so no second one" \
     "a request on the head that drew nothing gets the once-per-head remedy"
   assert_eq "$(nudges_posted)" 0 "and nothing is posted over it"
+}
+
+# ludics#1623: whose head a request was is read off the head's push, on GitHub's clock, never off
+# the commit's date. The committer's clock ran three minutes ahead: the request made after the push
+# but before the commit's recorded time is this head's, so a watch started later posts no second one,
+# with a watermark and without. The converse, the same commit pushed after the request, gets its one.
+test_a_request_after_the_push_stands_whatever_the_commit_s_date() {
+  local mark case
+  for mark in "" 0,0,500; do
+    for case in after before down empty other; do
+      reset_fixture
+      PR_CREATED_AT=2026-11-27T11:09:49Z
+      HEAD_AT=2026-11-27T11:15:53Z
+      PUSHED_AT=2026-11-27T11:10:30Z
+      case "$case" in
+      before) PUSHED_AT=2026-11-27T11:14:00Z ;;
+      down | empty | other) PUSH_LOG="$case" ;;
+      esac
+      schedule comments 0 '[{"id":7216797972,"user":{"login":"maintainer"},"created_at":"2026-11-27T11:12:04Z","body":"@codex review"}]'
+      NUDGE_ANSWER=502
+      run_watch "$mark" 60 900
+      if [ "$case" = before ]; then
+        assert_eq "$(nudges_posted)" 1 "mark '$mark': a request from before the push was not made on this head"
+      else
+        assert_eq "$(nudges_posted)" 0 "mark '$mark', $case: no second request on the same head"
+        assert_contains "$WATCH_OUT" "so no second one" "mark '$mark', $case: the once-per-head remedy"
+      fi
+    done
+  done
+}
+
+# The other direction of the same clock: a commit pushed long after it was made. A request in
+# between was the previous head's, and so was the reviewer's missing-environment answer.
+test_a_word_between_the_commit_and_its_push_is_the_previous_head_s() {
+  reset_fixture
+  PR_CREATED_AT=2026-11-27T11:00:00Z
+  HEAD_AT=2026-11-27T11:10:30Z
+  PUSHED_AT=2026-11-27T11:20:00Z
+  schedule comments 0 '[{"id":700,"user":{"login":"maintainer"},"created_at":"2026-11-27T11:12:04Z","body":"@codex review"}]'
+  NUDGE_ANSWER=502
+  run_watch 0,0,500 60 900
+  assert_eq "$(nudges_posted)" 1 "the request does not bar the new head's own nudge"
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -3000)
+  HEAD_AT=$(clock_at -900)
+  PUSHED_AT=$(clock_at -60)
+  schedule comments 0 "[$(summary_comment 700 "$(clock_at -600)" "$ENV_FAILURE_BODY")]"
+  run_watch 0,0,0 60 120
+  assert_contains "$WATCH_ERR" "1 item(s) NOT about head ${H2:0:7}" "the failure scrolls past as another head's"
+  assert_not_contains "$WATCH_ERR" "FAILED at initialization" "and the state does not claim it for this one"
+  assert_eq "$(nudges_posted)" 0 "so nothing is posted over it"
 }
 
 # The issue-comment field of a watermark.
@@ -2335,6 +2419,8 @@ test_an_approval_beside_a_final_poll_round_is_checked_too() {
 test_a_live_round_that_reads_ended_twice_ends_on_the_nudge_advice() {
   reset_fixture
   WATCH_FLAG=--no-nudge
+  # The pickup margin, at the grace here, holds the advice for the first three seconds.
+  retune GRACE=3 STALL=1800
   schedule reactions 1 "[$(reaction eyes "$(clock_at -5)")]"
   schedule reactions 2 '[]'
   run_watch 0,0,0 1 5
@@ -2344,7 +2430,7 @@ test_a_live_round_that_reads_ended_twice_ends_on_the_nudge_advice() {
     "the verdict names what happened and the move"
   assert_contains "$WATCH_OUT" "no reviewer activity about head ${H2:0:7}; status: review EXPECTED" \
     "beside the state it was read from"
-  assert_eq "$(poll_rounds)" 4 "two loop reads after the live one, then the final poll"
+  assert_eq "$(poll_rounds)" 5 "two loop reads after the live one, one more past the margin, then the final poll"
   assert_eq "$(nudges_posted)" 0 "and --no-nudge posts nothing"
 }
 
@@ -2645,6 +2731,100 @@ test_no_nudge_posts_nothing() {
   assert_eq "$(nudges_posted)" 0 "and nothing is posted"
 }
 
+# ludics#1623: the printed advice runs the automatic nudge's own reads. Each row is an overdue head
+# the automatic nudge would not post on, and there the advice names what stands and the move, with no
+# request to post anywhere in what the watch printed. The control is test_no_nudge_posts_nothing.
+test_no_nudge_advises_no_request_the_watch_would_not_post() {
+  local kind want rc
+  for kind in new-head in-grace spent draft dirty closed moved evidence nudged-evidence idle; do
+    reset_fixture
+    WATCH_FLAG=--no-nudge
+    HEAD_AT=2026-09-01T00:00:00Z
+    PR_CREATED_AT="$HEAD_AT"
+    want="--no-nudge: not nudged" rc=0
+    set -- 0,700,0 60 600
+    case "$kind" in
+    new-head) set -- 0,700,0 60 120 ;;
+    in-grace | spent)
+      local at=-100
+      [ "$kind" = in-grace ] || at=-3000
+      schedule comments 0 "$(jq -cn --arg at "$(clock_at "$at")" '[{id:700,user:{login:"me"},created_at:$at,body:"@codex review"}]')"
+      ;;
+    draft) DRAFT_AT_WRITE_GATE=1 want="--no-nudge: not nudged: the PR reads a draft, not open" ;;
+    dirty) MERGEABLE_STATE=dirty want="--no-nudge: not nudged: a review of this head cannot land it" ;;
+    closed) PR_STATE=closed want="--no-nudge: not nudged: the PR reads closed, not open" ;;
+    moved) PUSH_AT_WRITE_GATE="$H1" ;;
+    evidence | nudged-evidence)
+      # The summary's Completed row for the head, its 👀 gone, which the state reads as no approval.
+      schedule comments 0 "[$(summary_comment 690 "$(clock_at -100)" "<!-- codex-pull-request-review-summary -->
+| Review | Status | Commit | Review trigger |
+| 📝 **Code Review** | ✅ **Completed** <relative-time datetime=\"$(clock_at -100)\">x</relative-time> | \`${H2:0:7}\` | New commits |")]"
+      want="--no-nudge: not nudged ($REVIEWER's summary marks head ${H2:0:7}"
+      # The same under a request above the watermark: the row is what stands, not a spent request.
+      [ "$kind" = evidence ] || {
+        schedule comments 0 "$(jq -c --arg at "$(clock_at -3000)" '. + [{id:700,user:{login:"me"},created_at:$at,body:"@codex review"}]' "$FEEDS/comments.0")"
+        set -- 0,699,0 60 600
+      }
+      ;;
+    idle)
+      # The reviewer's findings already stand on the head; its 👀 went spent with nothing new.
+      schedule reviews 0 "[$(review 500 "$H2" "$(clock_at -300)")]"
+      schedule reactions 0 "[$(reaction eyes "$(clock_at -5)")]"
+      schedule reactions 2 '[]'
+      set -- 0,700,500 60 600
+      want="--no-nudge: not nudged ($REVIEWER left findings evidence"
+      ;;
+    esac
+    case "$kind" in
+    new-head | in-grace) want="--no-nudge: not nudged yet" rc=1 ;;
+    spent) want="so no second one" ;;
+    moved) want="--no-nudge: not nudged yet — head" rc=1 ;;
+    esac
+    run_watch "$@"
+    assert_eq "$WATCH_RC" "$rc" "$kind: the exit"
+    assert_contains "$WATCH_OUT" "$want" "$kind: what stands is named"
+    assert_not_contains "$WATCH_OUT$WATCH_ERR" "consider nudging" "$kind: no nudge is advised"
+    assert_not_contains "$WATCH_OUT$WATCH_ERR" "comment $REPO#7 '@codex review'" "$kind: nor its command printed"
+    assert_eq "$(nudges_posted)" 0 "$kind: and nothing is posted"
+  done
+}
+
+# The same over a first failure: the post is advised only once the gate the automatic request reads
+# has cleared the head, and neither the verdict nor the state line beside it advises one otherwise.
+test_no_nudge_failure_advice_reads_the_gate_first() {
+  local kind
+  for kind in clear thumb closed run-closed; do
+    reset_fixture
+    WATCH_FLAG=--no-nudge
+    schedule comments 0 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+    case "$kind" in
+    thumb) schedule reactions 0 "[$(reaction +1 "$(clock_at -120)")]" ;;
+    closed) PR_STATE=closed ;;
+    run-closed)
+      PR_STATE=closed
+      schedule comments 0 "[$(summary_comment 100 "$(clock_at -10)" "<!-- codex-pull-request-review-summary -->
+| Review | Status | Commit | Review trigger |
+| --- | --- | --- | --- |
+| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime=\"$(clock_at -10)\">x</relative-time> | \`${H2:0:7}\` | New commits |")]"
+      ;;
+    esac
+    run_watch 0,100,0 60 900
+    assert_eq "$WATCH_RC" 0 "$kind: the failure is the caller's to act on"
+    assert_eq "$(nudges_posted)" 0 "$kind: nothing is posted"
+    if [ "$kind" = clear ]; then
+      assert_contains "$WATCH_OUT" "post it yourself, once (pr-review.sh comment $REPO#7 '@codex review')" \
+        "control: with nothing standing the request is the caller's"
+      continue
+    fi
+    assert_not_contains "$WATCH_OUT$WATCH_ERR" "comment $REPO#7 '@codex review'" "$kind: no request is advised"
+    assert_not_contains "$WATCH_OUT$WATCH_ERR" "nudge it once" "$kind: nor by the state line"
+    case "$kind" in
+    thumb) assert_contains "$WATCH_OUT" "failure on head ${H2:0:7}: a 👍 from" "the 👍 is named" ;;
+    *) assert_contains "$WATCH_OUT" "on head ${H2:0:7}: the PR reads closed, not open. Deal with that first" "$kind: the move is" ;;
+    esac
+  done
+}
+
 # A head something already stands for is never nudged: an approval ends the wait as one, and a
 # verdict the state machine does not read as an approval still bars the request -- a no-findings
 # comment for the head with a later reviewer word under it, and the summary's Completed row for
@@ -2719,7 +2899,7 @@ test_a_head_is_nudged_once_across_re_armed_watches() {
   run_watch "$mark" 60 900
   assert_eq "$WATCH_RC" 0 "the re-armed watch reaches the same verdict"
   assert_eq "$(nudges_posted)" 1 "and posts no second nudge"
-  assert_contains "$WATCH_OUT" "already stands on head ${H2:0:7}, so the watch posts no second one" \
+  assert_contains "$WATCH_OUT" "already stands on head ${H2:0:7}, so no second one" \
     "naming the request that stands"
   # The feed lagging the post: the rounds after it still read the head as overdue and unasked.
   reset_fixture
@@ -2975,7 +3155,7 @@ test_a_standing_request_holds_the_nudge() {
   assert_contains "$WATCH_ERR" "extending watch" "the window is held for the request's grace"
   [ $((ended - started)) -ge $((GRACE - 10)) ] ||
     bail "the verdict came $((ended - started))s in, inside the standing request's grace"
-  assert_contains "$WATCH_OUT" "already stands on head ${H2:0:7}, so the watch posts no second one" \
+  assert_contains "$WATCH_OUT" "already stands on head ${H2:0:7}, so no second one" \
     "and only then names the request that drew nothing"
 }
 
@@ -3017,6 +3197,8 @@ tests=(
   test_a_standing_request_holds_the_nudge
   test_a_draft_or_conflicted_pr_is_not_nudged
   test_no_nudge_posts_nothing
+  test_no_nudge_advises_no_request_the_watch_would_not_post
+  test_no_nudge_failure_advice_reads_the_gate_first
   test_a_head_with_a_verdict_is_never_nudged
   test_a_head_is_nudged_once_across_re_armed_watches
   test_a_nudge_that_did_not_post_is_not_retried
@@ -3039,6 +3221,8 @@ tests=(
   test_a_pre_push_nudge_keeps_the_fresher_head_clock
   test_an_earlier_head_s_request_is_no_pending_nudge
   test_a_pre_push_request_above_the_watermark_does_not_bar_the_nudge
+  test_a_request_after_the_push_stands_whatever_the_commit_s_date
+  test_a_word_between_the_commit_and_its_push_is_the_previous_head_s
   test_old_unseen_findings_leave_the_new_request_pending
   test_initial_grace_cannot_renew_indefinitely_after_unknown_reads
   test_a_fresh_nudge_supersedes_old_same_head_results

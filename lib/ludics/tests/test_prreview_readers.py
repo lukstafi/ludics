@@ -42,6 +42,10 @@ def tsv(fields: Sequence[str]) -> str:
     )
 
 
+PUSH_LOG = "repos/o/r/activity?ref=refs/heads/topic&per_page=1"
+PUSH_JQ = state._PUSH_JQ  # pyright: ignore[reportPrivateUsage]
+
+
 class FakeGh:
     """gh as a table: endpoint -> JSON (or a callable of the args), applying the few --jq filters
     the readers send the way gh would."""
@@ -69,11 +73,15 @@ class FakeGh:
     def _filter(expr: str, value: Json) -> str:
         if expr == HEAD_JQ:
             fields = [jq.jstr(jq.alt(jq.path(value, *p), "-")) for p in (("head", "sha"),
-                      ("mergeable_state",), ("created_at",))]
+                      ("mergeable_state",), ("created_at",), ("head", "ref"),
+                      ("head", "repo", "full_name"))]
             return tsv(fields) + "\n"
         if expr == branchtip.PR_JQ:
             # Not open, so no refs read: the tip's own cases are the status suite's.
             return "closed\t-\t-\t-\n"
+        if expr == PUSH_JQ:
+            newest = value[0] if isinstance(value, list) and value else None
+            return tsv([jq.jstr(jq.alt(jq.path(newest, k), "-")) for k in ("after", "timestamp")]) + "\n"
         if expr == ".commit.committer.date":
             return jq.jstr(jq.path(value, "commit", "committer", "date")) + "\n"
         if expr == ".data.repository.pullRequest.reviewThreads":
@@ -104,14 +112,18 @@ def feeds(
     mstate: str = "clean",
     created: str = "2026-09-01T00:00:00Z",
     head_at: str = "2026-09-01T00:00:00Z",
+    pushed_at: str | None = None,
     threads: Sequence[Json] | None = None,
 ) -> FakeGh:
+    """``pushed_at`` dates the head's push in the activity log: at ``head_at`` unless given."""
     answers: dict[str, Json | Callable[[Sequence[str]], Json]] = {
         "repos/o/r/issues/7/reactions?per_page=100": list(reactions or []),
         "repos/o/r/issues/7/comments?per_page=100": list(comments or []),
         "repos/o/r/pulls/7/reviews?per_page=100": list(reviews or []),
         "repos/o/r/pulls/7/comments?per_page=100": list(inline or []),
-        "repos/o/r/pulls/7": {"head": {"sha": head}, "mergeable_state": mstate, "created_at": created},
+        "repos/o/r/pulls/7": {"head": {"sha": head, "ref": "topic", "repo": {"full_name": "o/r"}},
+                              "mergeable_state": mstate, "created_at": created},
+        PUSH_LOG: [{"after": head, "timestamp": head_at if pushed_at is None else pushed_at}],
         f"repos/o/r/commits/{head}": {"commit": {"committer": {"date": head_at}}},
         "graphql": {"data": {"repository": {"pullRequest": {"reviewThreads": {
             "totalCount": len(threads or []), "pageInfo": {"hasNextPage": False, "endCursor": "c"},
@@ -496,8 +508,8 @@ class StatusState(unittest.TestCase):
         self.assertEqual(read(early), "nudged", "control: a request after the head's commit is pending on it")
         self.assertEqual(read(feeds(comments=[asked], created="", head_at="")), "nudged",
                          "an arrival that does not read keeps the request pending")
-        # The local review of #1443: a commit dated ahead of the clock that the watch saw at
-        # 11:11:00Z cannot disown a request made on it at 11:12:04Z once its date reads.
+        # The local review of #1443: a head the watch saw at 11:11:00Z, pushed away and back since,
+        # cannot disown a request made on it at 11:12:04Z.
         self.assertEqual(read(gh, seen="2026-11-27T11:11:00Z"), "nudged",
                          "the floor is capped at when the head was first seen")
 
@@ -537,6 +549,38 @@ class StatusState(unittest.TestCase):
                 self.assertEqual(answered.tok, "expected", answered.line())
 
 
+    def test_a_failure_on_a_returning_head_counts_the_request_made_at_its_first_sight(self) -> None:
+        """ludics#1623's local review: a head pushed away and back is dated by its newest push, but
+        a request made on it since the watch first saw it is still its one, so a failure after it is
+        ``-again`` and the watch posts no second."""
+        env = ("To use Codex here, [create an environment for this repo]"
+               "(https://chatgpt.com/codex/cloud/settings/environments).")
+        head_row = ("<!-- codex-pull-request-review-summary -->\n| 📝 **Code Review** | {} "
+                    '<relative-time datetime="2026-09-01T01:00:00Z">x</relative-time> | {} | New commits |')
+        asked = comment(1, "2026-09-01T00:30:00Z", "@codex review", login="me")
+        for name, body in (
+            ("failed row", head_row.format("⚠️ **Failed**", f"`{HEAD[:7]}`")),
+            ("commitless row", head_row.format("✅ **Completed**", "—") + (
+                '\n<!-- codex-review-state:v1 {"code_review":{"commit_sha":null,"has_any_findings":null,'
+                '"has_unresolved_findings":null,"status":"completed"}} -->')),
+            ("environment", env),
+        ):
+            with self.subTest(name):
+                gh = feeds(comments=[asked, comment(2, "2026-09-01T01:00:00Z", body)],
+                           pushed_at="2026-09-01T00:45:00Z")
+                kinds: list[str] = []
+                for seen in (None, "2026-09-01T00:10:00Z"):
+                    c = ctx(gh)
+                    if seen:
+                        c.earliest_seen[HEAD] = jq.fromdateiso8601(seen)
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        st = state.status_state(c, "7")
+                    self.assertEqual(st.tok, "failed", st.line())
+                    kinds.append(st.detail.split("|")[1])
+                self.assertFalse(kinds[0].endswith("-again"), f"control: not seen before its push {kinds}")
+                self.assertTrue(kinds[1].endswith("-again"), kinds)
+
+
 def run_nudge(gh: FakeGh) -> state.NudgeRead:
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
@@ -574,14 +618,57 @@ class NudgeRead(unittest.TestCase):
         self.assertEqual(run_nudge(feeds(comments=[mine], head_at=iso(600))), state.NudgeClear(HEAD),
                          "the reviewer's own words are not a request")
 
+    def test_the_arrival_is_the_push_and_never_the_commit_s_date(self) -> None:
+        """ludics#1623: a request is the head's or an earlier one's by when the head was pushed, on
+        GitHub's clock. A push that does not read leaves the PR's creation, which can only count
+        more requests."""
+        asked = comment(9, iso(300), "@codex review", login="me")
+
+        def read(gh: FakeGh) -> state.NudgeRead:
+            return run_nudge(gh)
+
+        ahead = feeds(comments=[asked], head_at=iso(100), pushed_at=iso(400), created=iso(9000))
+        self.assertIsInstance(read(ahead), state.NudgeBarred, "pushed before the request, dated after it")
+        late = feeds(comments=[asked], head_at=iso(4000), pushed_at=iso(200), created=iso(9000))
+        self.assertEqual(read(late), state.NudgeClear(HEAD), "committed long before the request, pushed after it")
+        update: dict[str, Json] = {"after": HEAD, "timestamp": iso(200)}
+        log = PUSH_LOG
+        cases: list[tuple[str, list[Json], bool]] = [
+            ("control", [update], True),
+            ("fraction", [{**update, "timestamp": iso(200).replace("Z", ".25Z")}], True),
+            ("no update", [], False),
+            ("a newer update of the branch", [{**update, "after": "b" * 40}], False),
+            ("a deleted branch", [{**update, "after": "0" * 40}], False),
+            ("no timestamp", [{"after": HEAD}], False),
+            ("another shape", [{**update, "timestamp": "yesterday"}], False),
+        ]
+        for name, answer, clear in cases:
+            with self.subTest(name):
+                gh = feeds(comments=[asked], head_at=iso(100), created=iso(9000))
+                gh.answers[log] = answer
+                got = read(gh)
+                if clear:
+                    self.assertEqual(got, state.NudgeClear(HEAD))
+                else:
+                    assert isinstance(got, state.NudgeBarred), name
+                    self.assertIn("when the head was pushed does not read", got.why)
+        gone = feeds(comments=[asked], head_at=iso(100), created=iso(9000))
+        gone.answers["repos/o/r/pulls/7"] = {"head": {"sha": HEAD, "ref": "topic", "repo": None},
+                                             "mergeable_state": "clean", "created_at": iso(9000)}
+        self.assertIsInstance(read(gone), state.NudgeBarred, "a head whose repository is gone has no log")
+        fork = feeds(comments=[asked], head_at=iso(100), created=iso(9000))
+        fork.answers["repos/o/r/pulls/7"] = {"head": {"sha": HEAD, "ref": "a#b/c", "repo": {"full_name": "f/r"}},
+                                             "mergeable_state": "clean", "created_at": iso(9000)}
+        fork.answers["repos/f/r/activity?ref=refs/heads/a%23b/c&per_page=1"] = [update]
+        self.assertEqual(read(fork), state.NudgeClear(HEAD), "the head repository's log, its branch encoded")
+
     def test_the_record_s_floor_is_capped_at_the_head_s_first_sight(self) -> None:
-        """ludics#1539: ``watch`` nudges a ``nudged`` head when this read is CLEAR, so a commit
-        dated past when the watch first saw the head (a clock ahead of GitHub's, once its date
-        reads) cannot disown a request made on the head after that sight, as ``status_state``'s
-        floor cannot (ludics#1443)."""
+        """ludics#1539: ``watch`` nudges a ``nudged`` head when this read is CLEAR, so a head
+        pushed away and back, its newest push past when the watch first saw it, cannot disown a
+        request made on it after that sight, as ``status_state``'s floor cannot (ludics#1443)."""
         asked = comment(9, iso(30), "@codex review", login="me")
         gh = feeds(comments=[asked], head_at=iso(10), created=iso(9000))
-        self.assertEqual(run_nudge(gh), state.NudgeClear(HEAD), "uncapped: the commit's date is the floor")
+        self.assertEqual(run_nudge(gh), state.NudgeClear(HEAD), "uncapped: the push is the floor")
         c = ctx(gh)
         c.earliest_seen[HEAD] = int(time.time()) - 60
         with contextlib.redirect_stderr(io.StringIO()):
@@ -611,6 +698,19 @@ class NudgeRead(unittest.TestCase):
                 self.assertFalse(read.asked, read.why)
                 if name != "unread row":
                     self.assertIn("aaaaaaa", read.why)
+
+    def test_a_request_made_after_the_reviewer_s_word_is_what_stands(self) -> None:
+        for status in ("✅ **Completed**", "⚠️ **Failed**"):
+            word = comment(5, iso(300), (
+                "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+                f"| 📝 **Code Review** | {status} <relative-time datetime=\"{iso(300)}\">x</relative-time> | `{HEAD[:7]}` | New commits |"))
+            for asked_at, stands in ((400, "word"), (300, "word"), (200, "request")):
+                with self.subTest(status=status, asked_at=asked_at):
+                    asked = comment(9, iso(asked_at), "@codex review", login="me")
+                    read = run_nudge(feeds(comments=[word, asked], head_at=iso(600), created=iso(9000)))
+                    assert isinstance(read, state.NudgeBarred)
+                    self.assertEqual(bool(read.asked), stands == "request", read.why)
+                    self.assertIn("already stands" if stands == "request" else "summary marks", read.why)
 
     def test_a_read_that_did_not_answer_bars_it(self) -> None:
         for endpoint in ("repos/o/r/issues/7/comments?per_page=100", "repos/o/r/pulls/7/reviews?per_page=100",
@@ -1103,10 +1203,10 @@ class EyesBeforeTheHeadArrived(unittest.TestCase):
 
     def test_an_arrival_that_does_not_read_leaves_the_stall(self) -> None:
         gh = feeds(reactions=[self.old_eyes], head_at=iso(60))
-        gh.down.add(f"repos/o/r/commits/{HEAD}")
+        gh.down.add(PUSH_LOG)
         self.assertEqual(run_state(gh).tok, "stalled")
 
-    def test_the_head_commits_date_is_read_once_per_context(self) -> None:
+    def test_the_head_s_push_is_read_once_per_context(self) -> None:
         gh = feeds(reactions=[self.old_eyes], head_at=iso(60))
         c = ctx(gh)
         err = io.StringIO()
@@ -1114,14 +1214,17 @@ class EyesBeforeTheHeadArrived(unittest.TestCase):
             first = state.status_state(c, "7")
             second = state.status_state(c, "7")
         self.assertEqual((first.tok, second.tok), ("reviewing", "reviewing"))
-        self.assertEqual(gh.calls.count(f"repos/o/r/commits/{HEAD}"), 1)
+        self.assertEqual(gh.calls.count(PUSH_LOG), 1)
         gh = feeds(reactions=[self.old_eyes], head_at=iso(60))
-        gh.down.add(f"repos/o/r/commits/{HEAD}")
+        gh.down.add(PUSH_LOG)
         c = ctx(gh)
         with contextlib.redirect_stderr(err):
             state.status_state(c, "7")
             state.status_state(c, "7")
-        self.assertEqual(gh.calls.count(f"repos/o/r/commits/{HEAD}"), 2, "a failed read is not kept")
+            self.assertEqual(gh.calls.count(PUSH_LOG), 1, "one round's reads share a failed one")
+            c.snap.arm()
+            state.status_state(c, "7")
+        self.assertEqual(gh.calls.count(PUSH_LOG), 2, "and the next round asks again")
 
 
 def run_stall_nudge(gh: FakeGh) -> state.NudgeRead:

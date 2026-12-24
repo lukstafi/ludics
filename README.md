@@ -1483,7 +1483,7 @@ controls add a row older than the head's arrival, an arrival that does not read,
 names a commit or another status, and a newer row naming one. An initialization failure
 (ludics-lite#792), the git-ref shape or the missing environment, is split the same way: kind `git`
 or `env` draws the watch's one request, gated as the stall's is (any 👍, a verdict for the head,
-the request record, the write gate) and by `--no-nudge`, and a request on the head before it makes it `git-again`
+the request record, the write gate) and by `--no-nudge`, whose advice reads the same gate, and a request on the head before it makes it `git-again`
 or `env-again`, handed back with its move (a new head, the maintainer); a request after it is the
 round it asked for, due. The failure comment is not a round (ludics#824): a watch round whose
 only items about the head are that comment, over a first failure, prints it for the record and
@@ -1538,7 +1538,10 @@ the same gap is reported as the approval it is rather than answered with the nud
 clear it, a state that moved otherwise makes the window quiet, and a read that did not answer
 withholds the verdict for a transport exit instead of claiming the reviewer said nothing — including
 when that changes nothing, so the extra poll is not proved by the hit alone — and the round it
-finds beats the nudge it would have recommended. The `expected` clock is here too: it starts no
+finds beats the nudge it would have recommended. Under `--no-nudge` the advice runs the automatic
+nudge's own reads (ludics#1623): each thing that would bar the post is named with its move, and no
+request is advised over it. Whose head a request was is read off the head's push, with controls for
+a commit dated ahead of it, one pushed long after it was made, and a push that does not read. The `expected` clock is here too: it starts no
 earlier than the PR's own creation, still runs from the head's committer date on an older PR, and
 survives a committer date in the future. The connector's "About Codex in GitHub" block at the tail
 of a review or comment body renders as one line (ludics-lite#358), with the findings above it
