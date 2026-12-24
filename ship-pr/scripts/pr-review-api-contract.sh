@@ -631,10 +631,13 @@ section "actions/workflows?per_page=100 and actions/workflows/<id>/runs?branch=&
 read_feed "the workflow list" workflows "id:id name:string" "repos/$REPO/actions/workflows?per_page=100"
 wfs=$FEED_BODY
 wflist=$FEED
-if [ -z "$FEED_OK" ] || [ "$FEED_ROWS" -eq 0 ]; then
+# Claimed of an empty list too, which is the one place a count that went would show there.
+[ -z "$FEED_OK" ] || pin "total_count stands beside the workflow list, a number" '.total_count | type == "number"' "$wfs"
+if [ -z "$FEED_OK" ]; then
   skip "the row-level claims on the workflow list" "$UNUSABLE"
+elif [ "$FEED_ROWS" -eq 0 ]; then
+  skip "the row-level claims on the workflow list" "the repository lists no workflow"
 else
-  pin "total_count stands beside the workflow list, a number" '.total_count | type == "number"' "$wfs"
   # The projection is `[(.id | tostring), .name] | @tsv`: two columns, and a name carrying a TAB
   # would shift the second past the first through the fold's tab-IFS `read`. The id is what the
   # fold groups on — two workflow FILES can share a display name — and `is_advisory` matches on
