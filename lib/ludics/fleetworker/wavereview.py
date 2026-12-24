@@ -99,9 +99,9 @@ WHAT IT DOES, in this order:
    (``owed.md``). A new confirm reads the PR's comments, and for each finding at ``<sha>`` nobody
    answered runs the reviewer whatever the at-open verdict was, its comment quoted whole
    (``findings.md``); a verdict that does not block posts ``answered`` lines for exactly the findings
-   quoted. So a finding that lands meanwhile stays open, and so does one by an author outside
+   quoted, and a ``findings.md`` of the wave that does not quote them refuses. So a finding that lands meanwhile stays open, and so does one by an author outside
    ``TRUSTED``, which is never put in a prompt: the message says the coordinator answers it. A confirm
-   after a blocking one since the at-open always runs the reviewer. A posted confirm of
+   after a blocking one since the at-open, its post unresolved or not, always runs the reviewer. A posted confirm of
    this head is replayed, not reopened: a finding after it needs ``--again``, which the driver passes
    for a second request. Comments that do not read refuse the review (exit 4).
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
@@ -384,7 +384,7 @@ class Call:
     findings: tuple[evidence.Event, ...] = ()  # a confirm's unanswered findings, as quoted to its reviewer
     quoted: str = ""  # those findings' comments
     outside: tuple[str, ...] = ()  # the comments of unanswered findings by authors outside TRUSTED
-    blocked_by: str = ""  # the blocking confirm posted since a non-blocking at-open, by its URL
+    blocked_by: str = ""  # the blocking confirm since a non-blocking at-open: its URL, or its file when the post is unresolved
     clone: str = ""  # a gemini reviewer's clone, its working directory (step 7)
     fork: str = ""  # the merge base of the PR's baseRefOid and <sha>, named to a gemini or codex reviewer
     pr_file: str = ""  # a codex reviewer's snapshotted PR metadata JSON
@@ -572,13 +572,14 @@ def write_record(
     reviewed = {"reviewed_at_open": reviewed_at_open} if reviewed_at_open is not None else {}
     attempted = {"post_attempted": True} if (post_attempted and not comment) else {}
     owed = {"evidence": list(call.owed)} if call.kind == "at-open" and call.owed else {}
+    outside = {"outside": list(call.outside)} if call.outside else {}
     rnd = {"confirm_round": call.confirm_round} if call.confirm_round else {}
     model = {"model": call.model} if call.model else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **owed, **rnd, **model}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **owed, **outside, **rnd, **model}, indent=1) + "\n")
 
 
 def confirm_records(call: Call) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -651,9 +652,11 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
     # Any confirm whose live post() was attempted and left unresolved (post_attempted=True,
     # comment="" — e.g. exit 3 or mid-post crash) may already be on GitHub; never short-circuit past it.
     own_record = os.path.abspath(call.stem + ".json")
-    other_live_confirm = any(path != own_record and not rec.get("comment") and rec.get("post_attempted")
-                             for path, rec in confirm_records(call))
-    call.blocked_by = next((str(prior.get("comment") or "") for prior in since_at_open if verdict_of(prior).blocks), "")
+    unresolved = [(path, rec) for path, rec in confirm_records(call)
+                  if path != own_record and not rec.get("comment") and rec.get("post_attempted")]
+    blocking = [str(prior.get("comment")) for prior in since_at_open if verdict_of(prior).blocks]
+    blocking += [path[:-5] + ".md" for path, rec in unresolved if verdict_of(rec).blocks]
+    call.blocked_by = blocking[0] if blocking else ""
     return (
         not verdict_of(earlier).blocks
         and not call.blocked_by
@@ -664,7 +667,7 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
                 and earlier_acc == "measurement"
                 and not call.again
                 and not since_at_open
-                and not other_live_confirm
+                and not unresolved
             )
         )
     )
@@ -1171,6 +1174,10 @@ def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
     result = render(parts, values)
     if isinstance(result, list):
         raise call.refused("the prompt does not render: " + "; ".join(result))
+    if call.findings and call.quoted not in result:
+        # The part may be the wave's own: a verdict answers only findings its reviewer was shown.
+        raise call.refused("the prompt's findings.md does not quote the evidence findings (its EVIDENCE_FINDINGS placeholder);"
+                           " nothing reviewed")
     if gemini and agy.size(result) > agy.MESSAGE_BOUND:
         raise call.refused(f"the prompt is {agy.size(result)} bytes, past agy's one-message bound ({agy.MESSAGE_BOUND}):"
                            " agy would cut its end, the answer part; nothing reviewed", 4)
@@ -1379,6 +1386,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
     if record is not None:
         verdict = verdict_of(record)
         call.model = str(record.get("model") or "")
+        call.outside = tuple(record.get("outside") or ())
     else:
         check_head(cfg, call)
         fetch_head(call)

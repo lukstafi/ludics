@@ -497,8 +497,51 @@ class Review(WaveDirCase):
         self.comments = [self.finding(2, "rog:/b", "NONE")]
         with self.world():
             self.assertEqual((self.review(kind="confirm")[0], self.claude.calls()), (0, []))
-        self.assertIn("First ask the wave coordinator to answer the evidence finding at https://x/2",
-                      self.read(self.stem("confirm") + ".message.md"))
+        referral = "First ask the wave coordinator to answer the evidence finding at https://x/2"
+        self.assertIn(referral, self.read(self.stem("confirm") + ".message.md"))
+        # The record keeps it, so a message written again from the record carries it too.
+        for how in ("dry run, then live", "refused post, then again", "lost post, then --posted"):
+            with self.subTest(how), self.world():
+                for path in glob.glob(self.stem("confirm") + ".*"):
+                    os.remove(path)
+                if how.startswith("dry"):
+                    self.assertEqual(self.review("--dry-run", kind="confirm")[0], 0)
+                else:
+                    stop = wavereview.Stop(1 if how.startswith("refused") else 4, "x")
+                    with mock.patch.object(wavereview, "post", side_effect=stop):
+                        self.assertNotEqual(self.review(kind="confirm")[0], 0)
+                again = ("--posted", COMMENT) if how.startswith("lost") else ()
+                self.assertEqual(self.review(*again, kind="confirm")[0], 0)
+                self.assertIn(referral, self.read(self.stem("confirm") + ".message.md"))
+
+    def test_a_findings_part_that_quotes_nothing_answers_nothing(self) -> None:
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+        self.comments = [self.finding(1, "rog:/a")]
+        os.makedirs(os.path.join(self.wavedir, "review"), exist_ok=True)
+        with open(os.path.join(self.wavedir, "review", "findings.md"), "w", encoding="utf-8") as f:
+            f.write("## Evidence\n\nJudge the findings on the PR.\n")
+        with self.world(verdict="VERDICT: clean"):
+            rc, out, _ = self.review(kind="confirm")
+            self.assertEqual((rc, self.claude.calls()), (1, []), out)
+        self.assertIn("does not quote the evidence findings", out)
+        self.assertFalse(os.path.exists(self.stem("confirm") + ".md"))
+
+    def test_a_blocking_confirm_whose_post_was_lost_still_needs_a_reviewer_at_the_next_head(self) -> None:
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+        self.comments = [self.finding(1, "rog:/a")]
+        with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
+            with mock.patch.object(wavereview, "post", side_effect=wavereview.Stop(4, "x")):
+                self.assertEqual(self.review(kind="confirm")[0], 4)
+        repo = os.path.join(self.dir, "repo")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "fix")
+        fixed = git("-C", repo, "rev-parse", "HEAD")
+        with self.world(verdict="VERDICT: clean", head=fixed):
+            rc, out, _ = self.review(kind="confirm", sha=fixed)
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+        self.assertIn(f"but the confirm at {os.path.abspath(self.stem('confirm'))}.md was, and its blocking findings",
+                      self.read(os.path.join(self.wavedir, "reviews", f"7-confirm-{fixed[:12]}.prompt.md")))
 
     def test_an_unposted_at_open_made_before_the_evidence_was_owed_is_not_reused(self) -> None:
         with self.world(verdict="VERDICT: clean"):

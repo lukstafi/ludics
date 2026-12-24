@@ -314,8 +314,33 @@ class Statement_(Case):
         self.assertEqual(rc, 0, out)
         said = [line.split(" LOOP cc ", 1)[1] for line in out.split("\n") if " LOOP cc " in line]
         at = said.index(f"PASS wv-cc-2 at {self.sha['M1']}")
-        self.assertEqual(said[at + 1], f"SPAN wv-cc-2: covers 1 landing(s) since {self.sha['G']}, oldest first:")
-        self.assertTrue(said[at + 2].startswith(f"SPAN wv-cc-2: {self.sha['M1']} "), said)
+        self.assertEqual(said[at - 2], f"SPAN wv-cc-2: covers 1 landing(s) since {self.sha['G']}, oldest first:")
+        self.assertTrue(said[at - 1].startswith(f"SPAN wv-cc-2: {self.sha['M1']} "), said)
+
+    def test_a_judgment_the_driver_before_did_not_say_is_said_once_at_the_restart(self) -> None:
+        """#1966: the registry holds the conclusion, the log no line of it, and the tip is not run again."""
+        self.write_wave()
+        self.pass_at("G", 1)
+        self.assertEqual(self.drive()[0], 0)
+        self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-2 rog {self.sha['M1']} /runs/2\n"),
+                        Done(4, "TIP-RUN UNKNOWN wv-cc-2: concluded (above), but its record could not be read back\n")]
+        self.tip = self.sha["M1"]
+        self.assertEqual(self.drive()[0], 4)
+        self.records = [{**r, "state": "concluded", "verdict": "pass"} for r in self.records]
+        span = f"SPAN wv-cc-2: covers 1 landing(s) since {self.sha['G']}, oldest first:"
+        for word, credit in (("PASS", {}), ("CREDITED", {"credit": {"sha": self.sha["G"], "record": "wv-cc-1"}})):
+            with self.subTest(word):
+                self.records[-1].update(credit)
+                with mock.patch.object(waveloop.Driver, "eligible", return_value=True):
+                    said = [self.drive() for _ in range(2)]
+                self.assertEqual([rc for rc, _ in said], [0, 0], said)
+                self.assertEqual([(out.count(f"{word} wv-cc-2 at {self.sha['M1']} (recorded"), out.count(span)) for _, out in said],
+                                 [(1, 1), (0, 0)])
+                log = os.path.join(self.dir, "logs", "loop-cc.log")
+                with open(log, encoding="utf-8") as f:
+                    kept = [line for line in f if " wv-cc-2 at " not in line or "STARTED" in line]
+                with open(log, "w", encoding="utf-8") as f:
+                    f.writelines(kept)
 
     def test_a_pass_whose_span_does_not_read_says_so(self) -> None:
         self.write_wave()

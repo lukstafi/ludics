@@ -322,6 +322,11 @@ class OwnRows(unittest.TestCase):
         self.assertIn("1 of the PR's 2", self.rows(one, changed=2)[0])
         self.assertIsInstance(self.rows(one, head="2" * 40)[0], str)
 
+    def test_a_retarget_between_two_pages_refuses_though_the_count_holds(self) -> None:
+        session = Session({PULL: [ok(pr()), ok(pr(base_ref="release"))], FILES: [files({"filename": "docs/a"})]})
+        self.assertEqual(m.own_rows(session, "o/r", "7", HEAD),  # pyright: ignore[reportArgumentType]
+                         "the PR's head, base or file count moved while its files were read")
+
 
 class Wording(unittest.TestCase):
     def test_a_hold_names_the_record_its_owner_and_its_deadline(self) -> None:
