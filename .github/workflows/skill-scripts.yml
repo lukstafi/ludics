@@ -20,6 +20,15 @@ name: skill scripts
 # passed, which `--require-green` asks for). Adding a job that must always judge: leave its
 # `if:` out. Adding a job that is expensive: give it the `needs: changes` / `if:` pair below.
 #
+# WHAT A PULL REQUEST RUNS (the decision on ludics#938). Not everything: GitHub's limit on running
+# jobs, shared by every open PR, sets the pace, and most changes reach a few of the jobs. So a
+# pull request skips each conditioned job that no path it changes reaches by the suite map
+# (lib/ludics/README.md, *Which suites drive each module*), the map a worker's own runs follow.
+# A path the map and lib/ludics/cijobs.py cannot place, this file included, runs every job, and so
+# does a classification that fails. Pushes to main and v2 and dispatches run every job, which is
+# where a map line that is too short shows. A shard matrix runs whole or not at all: its rows check
+# their count, and `merge` reads the ten unit shards by name (.github/ship-pr-merge-build).
+#
 # THE MACOS QUEUE. macOS coverage is required (the fleet's bash is 3.2), but the hosted macOS
 # runners are scarce, and remote CI does not repeat what local runs already cover (the maintainer's
 # decision on ludics#974). So the macOS suites are not here: they run weekly and on dispatch in
@@ -287,59 +296,35 @@ jobs:
 
   changes:
     name: classify the diff
-    # Pull requests only: a push to main runs every suite regardless (the consumers' `if:`
-    # below treats any other event as "scripts changed"), so main's verdict is always the full
-    # one and the runtimes measured there are the whole workflow's. THE CAPS' floor: 3-15s over
-    # its 17 green runs on ubuntu-26.04 (ludics#955).
+    # Pull requests only: on any other event the `skip` output is empty and every job runs, so
+    # main's verdict is always the full one. lib/ludics/cijobs.py says which paths let which job
+    # skip, and everything it cannot place runs every job. THE CAPS' floor.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read # the PR's file list comes from the API; no checkout needed
     outputs:
-      scripts: ${{ steps.filter.outputs.scripts }}
+      skip: ${{ steps.classify.outputs.skip }}
     steps:
-      - uses: dorny/paths-filter@v3
-        id: filter
+      - uses: actions/checkout@v4
         with:
-          # "Script-related" is defined by its complement: a PR is prompt-only when every file it
-          # touches is Markdown that no suite conditioned on this job reads. THE MARKDOWN THAT
-          # COUNTS AS SCRIPT INPUT, each because such a suite reads the live file:
-          #   - README.md: the fleet launcher's suite extracts and executes its install loops;
-          #   - issue-wave/templates/**: the unit shards and the launcher's "wave kit" section
-          #     render the shipped brief and review parts and assert their wording (#1808 was
-          #     green here while `run-python-tests.py --all` failed at the same head);
-          #   - .github/wave-brief.md: test_fleetworker_wave.py renders briefs with it as their
-          #     project part.
-          # Left out: every other Markdown file (SKILL.md, references/, routines/,
-          # lib/ludics/README.md, docs/). The unit shards read those only through the two
-          # prompt-checker CLI modules, which the `prompts` job runs on every head. A new live read
-          # of another Markdown file adds its line here; choosing suites more finely is #938.
-          # Patterns are OR-ed (dorny's default `some` quantifier), so the lines read: any
-          # non-Markdown file, plus each one named. A rename needs no line of its own: on a pull
-          # request the action expands one into a delete of the previous path and an add of
-          # the new (src/main.ts, "Rename is replaced by delete of original filename and add
-          # of new filename"), so a script renamed to a Markdown path is classified by the
-          # script path it left.
-          filters: |
-            scripts:
-              - '!**/*.md'
-              - 'README.md'
-              - 'issue-wave/templates/**'
-              - '.github/wave-brief.md'
+          # The merge ref and its two parents: the first is the base, so the diff from it is what
+          # the pull request changes.
+          fetch-depth: 2
+      - name: Name the jobs this pull request can skip
+        id: classify
+        run: scripts/py -m ludics.cijobs --base HEAD^1 --output "$GITHUB_OUTPUT"
 
   # ---- the expensive script suites on Ubuntu, one job per concern -------------------------
-  # Each carries the same `needs`/`if` pair: run on any event but a pull request, and on a pull
-  # request only when the diff classification says the scripts are involved. `!cancelled()` is
-  # what lets the job evaluate its condition at all when `changes` was skipped (a push), while a
-  # `changes` job that FAILED leaves the output empty, so the suites are skipped and the red
-  # `changes` check is the head's verdict: fail closed.
+  # Each carries the same `needs`/`if` pair, with its own key in it: run unless the classification
+  # finished and named this job. `!cancelled()` is what lets the job evaluate its condition at all
+  # when `changes` was skipped (a push) or FAILED. Either leaves the output empty, so the job runs;
+  # after a failure the red `changes` check still holds the merge. cijobs.py refuses a job that
+  # spells the pair any other way.
 
   pr-review:
     name: pr-review fixtures, part 1 of 2 (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review ') }}
     runs-on: ubuntu-latest
     # The plain pass, in two jobs since ludics#974: one job of every suite reached p90 1140s on
     # ubuntu-26.04 (28 green runs, 41894599794 1153s), within a minute of THE CAPS' target. The
@@ -383,7 +368,7 @@ jobs:
   pr-review-2:
     name: pr-review fixtures, part 2 of 2 (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-2 ') }}
     runs-on: ubuntu-latest
     # Part 1's other half (ludics#974): these suites' p90s summed to 561s, x1.5. Above the floor
     # since ludics#975's PR: the job's p90 over its 19 latest green runs (2026-12-07) was 885s,
@@ -407,7 +392,7 @@ jobs:
   pr-review-hostile:
     name: pr-review fixtures, hostile runner, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-hostile ') }}
     runs-on: ubuntu-latest
     # The same pr-review suites again, under the environments that once turned them red, split
     # from the plain pass above (ludics-lite#474). Each pass runs whatever the one before did and
@@ -441,7 +426,7 @@ jobs:
   pr-review-crlf:
     name: pr-review fixtures, CRLF jq (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-crlf ') }}
     runs-on: ubuntu-latest
     # The hostile job's tail until ludics-lite#403 slowed both past its cap: 140-166s on v2
     # (runs 37390277847 attempt 2, 37404230827), x1.5, at the 5-minute floor. 8 since ludics#862:
@@ -468,7 +453,7 @@ jobs:
   cleanup:
     name: post-merge cleanup (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' cleanup ') }}
     runs-on: ubuntu-latest
     # One stalled case once held a job for the six-hour default (ludics-lite#14). The suite now
     # kills a case at SHIP_PR_TEST_CASE_TIMEOUT and reports it; this is the backstop, above THE
@@ -493,7 +478,7 @@ jobs:
   wake-lab:
     name: wake-lab (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' wake-lab ') }}
     runs-on: ubuntu-latest
     # 12, not 5: the suite grew from 211 assertions to 259 with ludics-lite#192, and a good part
     # of the new time is deliberate -- a teardown grace, capped probes that have to be allowed to
@@ -518,7 +503,7 @@ jobs:
   fleet-worker:
     name: fleet launcher, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' fleet-worker ') }}
     runs-on: ubuntu-latest
     # A matrix since ludics#974; seven contiguous ranges since #1649 (the last paragraph here).
     # ludics#1616 cut six, at `unstick`, `board`, `execution leg`, `prs (the supervision
@@ -589,7 +574,7 @@ jobs:
   fleet-helpers:
     name: fleet helpers (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' fleet-helpers ') }}
     runs-on: ubuntu-latest
     # The fleet launcher job's other suites, its own job since ludics#974 so that no matrix row of
     # the launcher repeats them. Whole-job p90 296s over the 16 green runs of 2026-12-07 (229-296s;
@@ -631,7 +616,7 @@ jobs:
     # never type-checked. Windows is not a step: the package is POSIX-only (fcntl.flock, os.fork,
     # os.killpg, SIGALRM), and `--pythonplatform Windows` reports those as errors throughout.
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' python ') }}
     runs-on: ubuntu-latest
     # The former combined job spent 38s in pyright in run 43549924107; the 5-minute floor.
     timeout-minutes: 5
@@ -648,7 +633,7 @@ jobs:
   python-unit:
     name: python unit tests, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' python-unit ') }}
     runs-on: ubuntu-latest
     # Ten contiguous module ranges, with the matrix size checked against the cut count in
     # scripts/python-test-cuts.txt: deleting a row refuses, and new test modules land in a range
@@ -677,7 +662,7 @@ jobs:
 
   windows-driver:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.scripts == 'true') }}
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' windows-driver ') }}
     name: bounded Windows driver (PowerShell 5.1 and 7)
     runs-on: windows-latest
     timeout-minutes: 5
