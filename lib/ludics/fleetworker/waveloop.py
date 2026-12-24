@@ -43,6 +43,12 @@ gives the full command. The caller supplies the narrowed command;
 its coverage and repeat semantics are the coordinator's judgment, not inspected here. Wait with
 ``execution tip-run --wait <id>``. No automatic retry or resume-launches: triage must finish first.
 
+THE LANDINGS (ludics#1966): a merge can rest on the loop's next run, so a pass or a credit of a loop
+that names a ``backend`` is followed, after its statement is written, by ``SPAN <id>:`` lines listing
+the first-parent landings it covers since the last judged commit, as a red's list those since the last
+green. With no judged commit before it, or a chain that does not read, the line says the landings are
+unknown. ``wave heartbeat`` prints every judgment and ``SPAN`` line once (wave.py's THE JUDGMENTS).
+
 THE CREDIT (ludics#1663): a pinned integration start may instead answer TIP-RUN CREDITED
 <id> <box> <tip> <executed sha> <citation> (tiprun.py). A credit is a successful placement
 and a judgment without a start. Recovery and publication require the same command, branch
@@ -424,8 +430,24 @@ class Driver:
             self.say(f"{head} last green {span.green} ({record}); {len(span.landings)} merge(s) since, oldest first:")
         else:
             self.say(f"{head} the span is incomplete: {span.why}; the {len(span.landings)} commit(s) read, oldest first:")
+        self.say_landings(head, span)
+
+    def say_landings(self, head: str, span: loopstatement.Span) -> None:
         for sha, subject in span.landings:
             self.say(f"{head} {sha} {shlex.quote(subject)}")  # the subject is the repository's text
+
+    def report_landings(self, rid: str, before: str) -> None:
+        """THE LANDINGS, said after the pass or credit that made ``self.last`` the judged commit."""
+        if not self.loop.backend or before == self.last:
+            return
+        head = f"SPAN {rid}:"
+        if not before:
+            self.say(f"{head} the landings it covers are unknown: this driver knows no commit judged before it")
+            return
+        span = loopstatement.red_span(self.wave.repository, self.last, {before}, gh_timeout(self.cfg))
+        self.say(f"{head} covers {len(span.landings)} landing(s) since {before}, oldest first:" if span.green else
+                 f"{head} the landings it covers are incomplete: {span.why}; the {len(span.landings)} commit(s) read, oldest first:")
+        self.say_landings(head, span)
 
     # --- the reserved slot ------------------------------------------------------------------------
 
@@ -603,9 +625,11 @@ class Driver:
             for line in lines:
                 credited = CREDITED.fullmatch(line)
                 if credited:
+                    before = self.last
                     rid, host, self.last, source, citation = credited.groups()
                     self.say(f"CREDITED {rid} on {host} at {self.last} from {citation} at {source}")
                     self.write("live")
+                    self.report_landings(rid, before)
                     return ""  # successful placement, no run to wait on
                 found = STARTED.fullmatch(line)
                 if found:
@@ -650,9 +674,10 @@ class Driver:
             verdict, sha = found.group(2), found.group(4)
             if verdict == "pass" and SHA40.fullmatch(sha):
                 if self.covering:
-                    self.last = sha
+                    before, self.last = self.last, sha
                     self.say(f"PASS {request_id} at {sha}")
                     self.write("live")
+                    self.report_landings(request_id, before)
                 else:  # a recovered run of an older command, branch or pin: the tip is run again
                     self.say(f"PASS {request_id} at {sha}, a run of the entry as it was: the tip is run again as it stands")
                 return True

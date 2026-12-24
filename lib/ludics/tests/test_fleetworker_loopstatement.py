@@ -302,6 +302,30 @@ class Statement_(Case):
         self.assertIn("the loop stopped", loopstatement.live(after, REPO, "master", "cc", T0 + 60, self.sha["G"]) or "")
         self.assertTrue(out.rstrip("\n").split("\n")[-1].endswith("LOOP cc STOPPED (stop file)"), "the terminal line stays last")
 
+    def test_a_pass_lists_the_landings_it_covers_since_the_last_judged_commit(self) -> None:
+        """#1966: a merge that rested on the loop's next run is named by the pass that covered it."""
+        self.write_wave()
+        self.pass_at("G", 1)
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("SPAN wv-cc-1: the landings it covers are unknown", out)
+        self.pass_at("M1", 2)
+        rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        said = [line.split(" LOOP cc ", 1)[1] for line in out.split("\n") if " LOOP cc " in line]
+        at = said.index(f"PASS wv-cc-2 at {self.sha['M1']}")
+        self.assertEqual(said[at + 1], f"SPAN wv-cc-2: covers 1 landing(s) since {self.sha['G']}, oldest first:")
+        self.assertTrue(said[at + 2].startswith(f"SPAN wv-cc-2: {self.sha['M1']} "), said)
+
+    def test_a_pass_whose_span_does_not_read_says_so(self) -> None:
+        self.write_wave()
+        self.records = [run_rec(1, "concluded", "pass", sha=self.sha["G"])]
+        self.pass_at("M1", 2)
+        with mock.patch.object(loopstatement, "red_span", return_value=loopstatement.Span("", [], "gh: HTTP 503", False)):
+            rc, out = self.drive()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("SPAN wv-cc-2: the landings it covers are incomplete: gh: HTTP 503; the 0 commit(s) read", out)
+
     def test_credit_publishes_the_execution_and_recovers_without_another_start(self) -> None:
         self.write_wave()
         self.records = [run_rec(1, "concluded", "pass", sha=self.sha["G"])]
