@@ -98,28 +98,40 @@ class Sweeps(Scratch):
         os.symlink(self.root, link)
         self.assertEqual(resolve_git_root(link), self.root)
 
+    def test_a_root_whose_name_ends_in_a_line_ending(self) -> None:
+        for name in ("lf\n", "cr\r", "crlf\r\n", "in\nside"):
+            root = os.path.join(self.tmp, name)
+            os.mkdir(root)
+            git(root, "init", "-q")
+            write(root, "f")
+            git(root, "add", "f")
+            with self.subTest(name=name):
+                self.assertEqual(resolve_git_root(root), root)
+                self.assertEqual(tracked_regular(root), [(os.path.join(root, "f"), "f")])
+
     def test_regular_tracked_files_reached_through_no_symlink(self) -> None:
         git(self.root, "init", "-q")
         with self.refused("no tracked files under"):
             tracked_regular(self.root)
-        for rel in ("keep", "d/e/deep", "gone", "to_link", "dir_link/a", "dir_file/b", "to_fifo"):
+        for rel in ("keep", "d/e/deep", "gone", "to_link", "dir_link/a", "dir_file/b", "dir_loop/c", "to_fifo"):
             write(self.root, rel)
         write(self.root, "untracked")
         os.symlink("untracked", os.path.join(self.root, "link"))
-        git(self.root, "add", "--", "keep", "d", "gone", "to_link", "dir_link", "dir_file", "to_fifo", "link")
-        everything = ["d/e/deep", "dir_file/b", "dir_link/a", "gone", "keep", "to_fifo", "to_link"]
+        git(self.root, "add", "--", "keep", "d", "gone", "to_link", "dir_link", "dir_file", "dir_loop", "to_fifo", "link")
+        everything = ["d/e/deep", "dir_file/b", "dir_link/a", "dir_loop/c", "gone", "keep", "to_fifo", "to_link"]
         self.assertEqual(self.swept(), everything)
 
         # Each tracked path the work tree then replaces is left out, the replacement never read.
-        for rel in ("gone", "to_link", "to_fifo", "dir_link/a", "dir_file/b"):
+        for rel in ("gone", "to_link", "to_fifo", "dir_link/a", "dir_file/b", "dir_loop/c"):
             os.unlink(os.path.join(self.root, *rel.split("/")))
-        for rel in ("dir_link", "dir_file"):
+        for rel in ("dir_link", "dir_file", "dir_loop"):
             os.rmdir(os.path.join(self.root, rel))
         os.symlink("keep", os.path.join(self.root, "to_link"))
         os.mkfifo(os.path.join(self.root, "to_fifo"))
         write(self.tmp, "outside/a")
         os.symlink(os.path.join(self.tmp, "outside"), os.path.join(self.root, "dir_link"))
         write(self.root, "dir_file")
+        os.symlink("dir_loop", os.path.join(self.root, "dir_loop"))
         self.assertEqual(self.swept(), ["d/e/deep", "keep"])
 
         os.unlink(os.path.join(self.root, "keep"))
@@ -163,8 +175,12 @@ class Sweeps(Scratch):
             git(root, "add", rel)
         caller = {"GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other,
                   "GIT_INDEX_FILE": os.path.join(other, ".git", "index")}
-        for names in (["GIT_DIR"], ["GIT_INDEX_FILE"], list(caller)):
-            with self.subTest(names=names), mock.patch.dict(os.environ, {n: caller[n] for n in names}):
+        # What `git -c core.worktree=...` hands its children, and the launcher's form of the same.
+        parameters = {"GIT_CONFIG_PARAMETERS": f"'core.worktree'='{other}'"}
+        counted = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.worktree", "GIT_CONFIG_VALUE_0": other}
+        for env in ({"GIT_DIR": caller["GIT_DIR"]}, {"GIT_INDEX_FILE": caller["GIT_INDEX_FILE"]}, caller,
+                    parameters, counted):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
                 self.assertEqual(resolve_git_root(self.root), self.root)
                 self.assertEqual(self.swept(), ["mine"])
 
@@ -188,8 +204,30 @@ class Named(Scratch):
                 explicit((path,), self.root)
 
     def test_a_diagnostic_spells_out_what_would_reorder_or_break_its_line(self) -> None:
-        with self.refused(r"no such file: '\\u202ea\\u000ab c'$"):
-            explicit((chr(0x202E) + "a\nb c",), self.root)
+        hostile, shown = chr(0x202E) + "a\nb c", r"'\\u202ea\\u000ab c'"
+        with self.refused(f"no such file: {shown}$"):
+            explicit((hostile,), self.root)
+        with self.refused(f"no such directory: {shown}$"):
+            resolve_git_root(hostile)
+        with self.refused(r"unknown option: '-\\u202ea\\u000ab c'$"):
+            parse(["-" + hostile], USAGE)
+        root = os.path.join(self.tmp, hostile)
+        os.mkdir(root)
+        shown = r"\\u202ea\\u000ab c'"
+        with self.refused(f"not the root of a git work tree: .*{shown} "):
+            resolve_git_root(root)
+        with self.refused(f"git ls-files failed under .*{shown}: "):
+            tracked_regular(root)
+        git(root, "init", "-q")
+        with self.refused(f"no tracked files under .*{shown}$"):
+            tracked_regular(root)
+        os.symlink("absent", os.path.join(root, "link"))
+        git(root, "add", "link")
+        with self.refused(f"no regular tracked files under .*{shown}$"):
+            tracked_regular(root)
+        os.mkdir(os.path.join(root, "sub"))
+        with self.refused(f"not the root of a git work tree: .*{shown[:-1]}/sub'$"):
+            resolve_git_root(os.path.join(root, "sub"))
 
 
 class Guards(Scratch):
@@ -201,14 +239,18 @@ class Guards(Scratch):
         empty = os.path.join(self.tmp, "empty")
         os.mkdir(empty)
         git(empty, "init", "-q")
-        # The one file each guard reads as shell; the two beside it are out of every sweep.
+        # The one file of every sweep is clean, and what each guard refuses is in the files beside it, so
+        # a named file read as a sweep, or a sweep that reaches past the rule, changes the verdict.
+        refused = f"# {chr(0x202E)}\nmkdir d\nps -A | head -1\n"
         write(self.root, "-ok.sh", "true\n")
-        write(self.root, "untracked.sh", "true\n")
+        write(self.root, "-bad.sh", refused)
+        write(self.root, "untracked.sh", refused)
         os.symlink("untracked.sh", os.path.join(self.root, "link.sh"))
         git(self.root, "add", "--", "-ok.sh", "link.sh")
         one = "clean (1 "
         for argv, rc, want in (
-            ([], 0, one), (["--root", self.root], 0, one), (["--", "-ok.sh"], 0, one), (["link.sh"], 0, one),
+            ([], 0, one), (["--root", self.root], 0, one), (["--", "-ok.sh"], 0, one),
+            (["--", "-bad.sh"], 1, "-bad.sh:"), (["link.sh"], 1, "untracked.sh:"),
             (["-ok.sh"], 2, "unknown option: -ok.sh"), (["--root"], 2, "--root needs a directory"),
             (["--root", self.root, "link.sh"], 2, "--root cannot be combined"),
             (["--root", self.tmp], 2, "not the root of a git work tree"),
@@ -219,7 +261,7 @@ class Guards(Scratch):
                 with self.subTest(argv=argv, guard=prog):
                     got, out, err = self.run_guard(prog, here_env, run, argv)
                     self.assertEqual(got, rc, out + err)
-                    self.assertIn(f"{prog}: {want}", out if rc == 0 else err)
+                    self.assertIn(f"{prog}: {want}", err if rc == 2 else out)
 
     def test_each_guard_keeps_its_own_usage(self) -> None:
         for prog, usage, here_env, run in self.GUARDS:

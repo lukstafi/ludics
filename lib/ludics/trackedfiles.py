@@ -8,11 +8,12 @@ included), this checkout is swept.
 
 WHICH FILES A GUARD IS HANDED:
 - A sweep takes what ``git ls-files`` lists at DIR, which must be the root of a git work tree,
-  whatever repository the caller's GIT_* variables name. Each path is judged as it is on disk, once,
-  when it is a regular file and every directory above it, up to the root, is a real one. A symlink
-  or Windows junction (the file, or a directory on the way), a submodule, a FIFO, a socket, a device
-  and a path absent from the disk are left out silently; untracked files are never listed. A sweep
-  left with no file is refused, since a guard that read nothing is not clean.
+  whatever repository the caller's repository-local variables (``git rev-parse --local-env-vars``)
+  name. Each path is judged as it is on disk, once, when it is a regular file and every directory
+  above it, up to the root, is a real one. A symlink or Windows junction (the file, or a directory
+  on the way, wherever it leads, a loop included), a submodule, a FIFO, a socket, a device and a
+  path absent from the disk are left out silently; untracked files are never listed. A sweep left
+  with no file is refused, since a guard that read nothing is not clean.
 - A named file is taken as given, tracked or not, and through symlinks; what it resolves to must be
   a regular file. It is shown relative to this checkout when it resolves to a path inside it.
 
@@ -73,7 +74,7 @@ def parse(argv: list[str], usage: str) -> Mode:
             i += 2
             continue
         if arg.startswith("-"):
-            raise cli.Exit(2, f"unknown option: {shlex.quote(arg)}")
+            raise cli.Exit(2, f"unknown option: {quote_path(arg)}")
         paths.append(arg)
         i += 1
     if root and paths:
@@ -106,37 +107,33 @@ def this_checkout(here_env: str) -> str:
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 
-GIT_STRIP_ENV: tuple[str, ...] = (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_SHALLOW_FILE",
-)
-
-
 def git_env() -> dict[str, str]:
-    """Strip repo-local git env vars so ``git -C <root>`` always judges ``<root>``."""
-    return {k: v for k, v in os.environ.items() if k not in GIT_STRIP_ENV}
+    """This process's environment without the variables Git calls repository-local, so that
+    ``git -C <root>`` always judges ``<root>``. Git's own list: it includes the two ways a caller's
+    ``-c`` settings (``core.worktree``) reach a child."""
+    done = proc.run_tool("git", ["rev-parse", "--local-env-vars"], stdin=subprocess.DEVNULL)
+    if done.rc != 0:
+        raise cli.Exit(2, f"git rev-parse --local-env-vars failed: {_git_said(done)}")
+    local = done.stdout.split()
+    return {k: v for k, v in os.environ.items() if k not in local}
+
+
+def _git_said(done: proc.Completed) -> str:
+    return spell_out(done.stderr.strip()) or f"git exited {done.rc}"
 
 
 def resolve_git_root(given: str) -> str:
     if not os.path.isdir(given):
-        raise cli.Exit(2, f"no such directory: {shlex.quote(given)}")
+        raise cli.Exit(2, f"no such directory: {quote_path(given)}")
     real = os.path.realpath(given)
     done = proc.run_tool(
         "git", ["-C", real, "rev-parse", "--show-toplevel"], env=git_env(), stdin=subprocess.DEVNULL
     )
     if done.rc != 0:
-        detail = done.stderr.strip() or f"git exited {done.rc}"
-        raise cli.Exit(2, f"not the root of a git work tree: {shlex.quote(given)} ({detail})")
-    toplevel = done.stdout.rstrip("\r\n")
+        raise cli.Exit(2, f"not the root of a git work tree: {quote_path(given)} ({_git_said(done)})")
+    toplevel = done.stdout.removesuffix("\n")  # git's one terminator: a directory's name may end in CR or LF
     if not toplevel or os.path.realpath(toplevel) != real:
-        raise cli.Exit(2, f"not the root of a git work tree: {shlex.quote(given)}")
+        raise cli.Exit(2, f"not the root of a git work tree: {quote_path(given)}")
     return real
 
 
@@ -144,12 +141,11 @@ def tracked_regular(root: str) -> list[Target]:
     """The tracked files of ``root`` a sweep judges (this module's header has the rule)."""
     done = proc.run_tool("git", ["-C", root, "ls-files", "-z"], env=git_env(), stdin=subprocess.DEVNULL)
     if done.rc != 0:
-        detail = done.stderr.strip() or f"git exited {done.rc}"
-        raise cli.Exit(2, f"git ls-files failed under {shlex.quote(root)}: {detail}")
+        raise cli.Exit(2, f"git ls-files failed under {quote_path(root)}: {_git_said(done)}")
     # An unmerged path is listed once per stage.
     tracked = [rel for rel in dict.fromkeys(done.stdout.split("\0")) if rel]
     if not tracked:
-        raise cli.Exit(2, f"no tracked files under {shlex.quote(root)}")
+        raise cli.Exit(2, f"no tracked files under {quote_path(root)}")
     real_dirs: dict[str, bool] = {}
     out: list[Target] = []
     for rel in tracked:
@@ -157,7 +153,7 @@ def tracked_regular(root: str) -> list[Target]:
         if full is not None:
             out.append((full, rel))
     if not out:
-        raise cli.Exit(2, f"no regular tracked files under {shlex.quote(root)}")
+        raise cli.Exit(2, f"no regular tracked files under {quote_path(root)}")
     return out
 
 
@@ -217,10 +213,14 @@ def read_bytes(disk_path: str, display: str) -> bytes:
         raise cli.Exit(2, f"cannot read {quote_path(display)}: {exc.strerror or exc}") from None
 
 
-def quote_path(path: str) -> str:
-    """Shell-quoted, on one line, with no character check-bidi-controls.sh refuses or warns on."""
-    cleaned = "".join(
+def spell_out(text: str) -> str:
+    """On one line, with no character check-bidi-controls.sh refuses or warns on."""
+    return "".join(
         f"\\u{ord(ch):04x}" if (ord(ch) in REFUSED or ord(ch) in WARNED or ch in "\r\n") else ch
-        for ch in path
+        for ch in text
     )
-    return shlex.quote(cleaned)
+
+
+def quote_path(path: str) -> str:
+    """``path``, or any other word of the caller's, as every refusal here shows it."""
+    return shlex.quote(spell_out(path))
