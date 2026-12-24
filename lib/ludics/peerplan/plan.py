@@ -71,6 +71,10 @@ critique waits for the planning run, not for its plan, and is given the peer pla
 worker was: when the run's verdict is ``rc=0`` with a plan. Otherwise (a failed or stopped run,
 whatever file it left) the brief says the second plan is unavailable, and the critic reads the
 reconciled plan alone.
+A file is a plan (or a critique) only when it holds more than whitespace (``plan_text``): a run whose
+CLI exited 0 and left a blank one fails, ``critique`` refuses a blank ``--plan``, and a blank
+``peer-plan.md`` beside an ``rc=0`` (a run before this rule) is no second plan. The wave driver's relay
+and ``wave audit-critiques`` read their files by the same function.
 ``<dir>/critic.json`` records its model and effort (empty for a gemini model, whose slug carries it).
 
 THE CRITIC'S BOUND (ludics#1961). One agy message holds ``agy.MESSAGE_BOUND`` bytes; the other CLIs
@@ -438,6 +442,16 @@ def nonempty(path: str) -> bool:
     return os.path.isfile(path) and os.path.getsize(path) > 0
 
 
+def plan_text(path: str) -> str:
+    """A plan's or critique's text, bytes and line endings kept for a relay, or "" when the file is
+    none: absent, or only whitespace. A file that does not read raises, so a caller can tell the two apart."""
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        text = f.read()
+    return text if text.strip() else ""
+
+
 def last_line(text: str) -> str:
     lines = [line for line in text.splitlines() if line.strip()]
     return lines[-1] if lines else "(no output)"
@@ -735,7 +749,7 @@ def save_plan(args: Sequence[str]) -> int:
     if os.path.lexists(os.path.join(d, "critique-brief.md")):
         raise cli.Exit(1, f"{d} already has a critique: the plans it read stay as they are")
     reconciled = "--reconciled" in values
-    if reconciled and not nonempty(os.path.join(d, "claude-plan.md")):
+    if reconciled and not plan_text(os.path.join(d, "claude-plan.md")):
         raise cli.Exit(1, f"{d} has no saved first plan: save the worker's first PLAN_READY block before its reconciled one")
     source = os.path.abspath(values["--from-transcript"] if has_transcript else values["--from-file"])
     try:
@@ -829,8 +843,8 @@ def critique(args: Sequence[str]) -> int:
         raise usage(str(err)) from None
     model, effort = selected.model, selected.effort
     plan = os.path.abspath(values["--plan"])
-    if not nonempty(plan):
-        raise cli.Exit(1, f"--plan {plan} is missing or empty")
+    if not plan_text(plan):
+        raise cli.Exit(1, f"--plan {plan} is missing or blank")
     if os.path.lexists(os.path.join(d, "critique-brief.md")):
         raise cli.Exit(1, f"{d} already has a critique: one per plan")
     # The critique waits for the planning run, not for its plan: the peer plan is read once the run
@@ -847,9 +861,9 @@ def critique(args: Sequence[str]) -> int:
         verdict = settled(read(marker).strip())
         if verdict is None:
             raise cli.Exit(1, f"the planning run in {d} is still live: wait for it, or bg-run.sh stop it first")
-        if not (verdict.word is bgrun.Word.RC and verdict.status == 0 and nonempty(peer)):
+        if not (verdict.word is bgrun.Word.RC and verdict.status == 0 and plan_text(peer)):
             unavailable = verdict.line.strip() if verdict.word is not bgrun.Word.RC or verdict.status else "rc=0 with no plan"
-    elif not nonempty(peer):
+    elif not plan_text(peer):
         raise cli.Exit(1, f"no planning run recorded in {d}: {PROG} start (or its _run plan) comes first")
     if not os.path.isdir(meta.worktree):
         raise cli.Exit(1, f"the planner's worktree {meta.worktree} is gone ({PROG} clean ran?)")
@@ -1028,8 +1042,8 @@ def run_planner(d: str, kind: str) -> int:
         return done.rc
     if failed:
         raise cli.Exit(1, f"{tool} exited 0 with an error result: {last_line(done.stdout)}")
-    if not nonempty(out):
-        raise cli.Exit(1, f"{tool} exited 0 and wrote nothing to {out}")
+    if not plan_text(out):
+        raise cli.Exit(1, f"{tool} exited 0 and left no text in {out}")
     return 0
 
 

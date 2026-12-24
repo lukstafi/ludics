@@ -19,7 +19,8 @@ WHAT IT READS (fail-closed allowlist):
   plan dir      ``meta.json`` (via ``peerplan.plan.load_meta``), ``critic.json`` (via
                 ``peerplan.plan.load_critic`` when present, else require ``meta.critic_model``),
                 ``critique.md``, pre-critique ``reconciled-plan.md``
-                (fallback ``claude-plan.md``), ``peer-plan.md`` (honoring ``plan-run`` verdict via
+                (``claude-plan.md`` when there is none; a blank one omits the task),
+                ``peer-plan.md`` (honoring ``plan-run`` verdict via
                 ``plan.settled`` when present so a failed planner's partial file is not treated as
                 delivered; fallback legacy ``astra-plan.md``), ``issue.json`` (pre-planning
                 snapshot), and ``task-section.md`` when present (THE ASSIGNED SCOPE,
@@ -773,39 +774,40 @@ def _peer_plan_delivered(plan_dir: str) -> tuple[bool, str]:
         except cli.Exit:
             # Cleaned or moved plan-run directory: fall back to rc file if present.
             rc_path = os.path.join(run_dir, "rc")
-            if _nonempty(rc_path) and _read_text(rc_path).strip() == "0" and _nonempty(peer):
+            if _nonempty(rc_path) and _read_text(rc_path).strip() == "0" and plan.plan_text(peer):
                 return True, _read_text(peer)
             return False, "(the second planner produced no plan)\n"
-        if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0 and _nonempty(peer):
+        if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0 and plan.plan_text(peer):
             return True, _read_text(peer)
         return False, "(the second planner produced no plan)\n"
-    if _nonempty(peer):
+    if plan.plan_text(peer):
         return True, _read_text(peer)
-    if _nonempty(legacy):
+    if plan.plan_text(legacy):
         return True, _read_text(legacy)
     return False, "(the second planner produced no plan)\n"
 
 
 def _critique_delivered(plan_dir: str) -> tuple[bool, str, str]:
     """Honor the paired-planning delivery rule: a critique is delivered only when ``critique.md``
-    is non-empty and any recorded ``critique-run`` settled with ``rc=0``."""
+    is not blank and any recorded ``critique-run`` settled with ``rc=0``."""
     critique_path = os.path.join(plan_dir, "critique.md")
-    if not _nonempty(critique_path):
-        return False, "", "critique.md missing or empty"
     marker = os.path.join(plan_dir, "critique-run")
+    # The run first: what a failed or live one left is never read.
     if _nonempty(marker):
         run_dir = _read_text(marker).strip()
         try:
             verdict = plan.settled(run_dir)
         except cli.Exit:
             rc_path = os.path.join(run_dir, "rc")
-            if _nonempty(rc_path) and _read_text(rc_path).strip() == "0":
-                return True, _read_text(critique_path), ""
-            return False, "", "critique-run verdict unreadable (not delivered)"
-        if verdict is None:
-            return False, "", "critique-run is still live (not delivered)"
-        if not (verdict.word is bgrun.Word.RC and verdict.status == 0):
-            return False, "", f"critique-run ended {verdict.line.strip()} (not delivered)"
+            if not (_nonempty(rc_path) and _read_text(rc_path).strip() == "0"):
+                return False, "", "critique-run verdict unreadable (not delivered)"
+        else:
+            if verdict is None:
+                return False, "", "critique-run is still live (not delivered)"
+            if not (verdict.word is bgrun.Word.RC and verdict.status == 0):
+                return False, "", f"critique-run ended {verdict.line.strip()} (not delivered)"
+    if not plan.plan_text(critique_path):
+        return False, "", "critique.md missing or blank"
     return True, _read_text(critique_path), ""
 
 
@@ -1156,16 +1158,15 @@ def gather_wave_critiques(
             errors.append(f"{task}: {critic_err}")
             continue
 
-        # Pre-critique plan handed to critic (reconciled-plan.md when present, else claude-plan.md).
-        reconciled_pre = os.path.join(plan_dir, "reconciled-plan.md")
-        first_plan = os.path.join(plan_dir, "claude-plan.md")
-        if _nonempty(reconciled_pre):
-            worker_plan_raw = _read_text(reconciled_pre)
-        elif _nonempty(first_plan):
-            worker_plan_raw = _read_text(first_plan)
-        else:
-            omissions.append(f"{task}: omitted (neither reconciled-plan.md nor claude-plan.md present)")
+        # Pre-critique plan handed to critic (reconciled-plan.md when present, else claude-plan.md). A blank
+        # reconciled-plan.md is what that critic read, so the first plan is no stand-in for it.
+        worker_plan = os.path.join(plan_dir, "reconciled-plan.md")
+        if not os.path.lexists(worker_plan):
+            worker_plan = os.path.join(plan_dir, "claude-plan.md")
+        if not plan.plan_text(worker_plan):
+            omissions.append(f"{task}: omitted (the worker's plan, {os.path.basename(worker_plan)}, is missing or blank)")
             continue
+        worker_plan_raw = _read_text(worker_plan)
 
         pr = fields.get("pr", "").strip()
         if not _PR_NUMBER_RE.fullmatch(pr):

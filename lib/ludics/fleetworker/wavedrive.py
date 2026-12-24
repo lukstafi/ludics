@@ -255,7 +255,7 @@ plans' text (relayed verbatim), a transcript (the turn's saved final message is 
             ``--expect-resumes`` and, for a Claude worker, ``--expect-results`` of the tick's
             reading (a replacement, or a turn begun since, refuses it: attention), after a non-final
             ``relaying`` line: a turn re-read on it is attention, never a second relay. At the last stage
-            (the plan in ``paired``, the critique in ``paired+critique``) ``peer-plan.sh clean``
+            (THE LAST STAGE, below) ``peer-plan.sh clean``
             runs first: nothing reads the worktree after the last run, and clean is idempotent, so
             no stop between the two loses it; a clean that refuses is told, and the relay goes on.
 The coordinator's, as attention, the worker left waiting: ``PLAN_ESCALATION`` (THE MARKERS); a
@@ -267,12 +267,16 @@ ready in ``msgs/`` and named. Only a live row in this round's board and a settle
 matching the recorded worker, session, counter and turn get a resume command, with the same guards
 as a relay. The guards check subsequent session and counter changes, not later board edits.
 An unavailable message or undeliverable output at the last stage comes with the step 6 clean
-even without a resume command. The recorded mode decides whether this is the last stage. For older
-runs use the board row for that plan directory, or ask the coordinator to check the mode if the
-row is gone. A ``paired+critique`` second plan after a first that went to
+even without a resume command. A ``paired+critique`` second plan after a first that went to
 attention (the coordinator answered it by hand) is critiqued all the same: ``critique`` reads the
 planning run's verdict itself. A Claude worker that begins a turn of its own while its relay
 waits is A REVIEW OUTRUN's: the planning and critiquing lines are open runs as a review is.
+THE LAST STAGE has one answer (``last_stage``), for the clean before a relay and for the clean a notice
+names: the critique is the last, and the first plan is in ``paired``, by the mode the run's ledger line
+recorded at its PLAN_READY, so a board edit of the mode after that changes neither. A line with no mode
+(written before the driver recorded it) takes the board row's, while the row names the same plan
+directory. Otherwise the answer is unknown: nothing is removed, and the coordinator is told to clean if
+this was ``paired``.
 THE PEER DEADLINE: the sweep reports, the turn only relays. Once a round, before any worker's
 turn (``wave turn``'s round: its task's runs alone), every peer run in the ledger whose turn's last
 ``plan`` line is ``planning`` or ``critiquing`` (any task, worker, session or turn, its worker
@@ -834,6 +838,7 @@ from ludics.fleetworker.waveprep import (
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
 from ludics.fleetworker.waveunprep import FENCE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
+from ludics.peerplan.plan import plan_text
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 
@@ -1174,17 +1179,25 @@ def unstick_argv(worker: Worker, message: str, guard: Sequence[str]) -> list[str
     return ["unstick", worker.box, worker.name, *guard, "--message", message]
 
 
-def peer_cleanup(worker: Worker, entry: dict[str, Any], *, resume: bool = False) -> str:
-    """Step 6 belongs to the recorded planning, even if a replacement has a different mode or directory."""
-    directory = str(entry.get("plan_dir", ""))
+def last_stage(worker: Worker, entry: dict[str, Any]) -> bool | None:
+    """Whether nothing of the planning follows the peer run on this ledger line (THE LAST STAGE, the
+    header); None when no record says. It belongs to the recorded planning, even if a replacement has a
+    different mode or directory."""
+    if entry.get("stage") == "reconciled":
+        return True
     mode = entry.get("planning")
-    if not mode and worker.fields.get("plan_dir") == directory:
+    if not mode and worker.fields.get("plan_dir") == str(entry.get("plan_dir", "")):
         mode = worker.fields.get("planning")  # older ledger lines predate the recorded mode
-    critic = entry.get("stage") == "reconciled"
-    if not critic and mode == "paired+critique":
+    return mode == "paired" if mode in PAIRED else None
+
+
+def peer_cleanup(worker: Worker, entry: dict[str, Any], *, resume: bool = False) -> str:
+    """What a notice says of step 6: nothing before the last stage, a condition when that is unknown."""
+    last = last_stage(worker, entry)
+    if last is False:
         return ""
-    command = f"`peer-plan.sh clean {shlex.quote(directory)}`, step 6"
-    if not critic and mode != "paired":
+    command = f"`peer-plan.sh clean {shlex.quote(str(entry.get('plan_dir', '')))}`, step 6"
+    if last is None:
         return f" If this was paired without critique, clean it once the directory is no longer needed ({command})."
     if resume:
         return f"; that ends its planning, so clean it after the resume ({command})"
@@ -2330,12 +2343,10 @@ class Driver:
         try:
             if not os.path.isfile(output):
                 return PeerOutcome(verdict.word, output, "", f"ended rc=0 with no {name}")
-            # Keep the bytes of this read for the relay, including the original line endings.
-            with open(output, encoding="utf-8", errors="surrogateescape", newline="") as f:
-                payload = f.read()
+            payload = plan_text(output)
         except OSError:
             return PeerOutcome(verdict.word, output, "", f"ended rc=0, and its {name} did not read")
-        if not payload.strip():
+        if not payload:
             return PeerOutcome(verdict.word, output, "", f"ended rc=0, but its {name} was blank")
         return PeerOutcome(verdict.word, output, payload, "")
 
@@ -2428,7 +2439,8 @@ class Driver:
             relay = self.turn_file(worker, turn, os.path.basename(output))
             write_atomically(relay, f"{word}\n\n{result.payload}")
             cleaned = ""
-            if critic or worker.fields.get("planning") == "paired":
+            ends = last_stage(worker, last)
+            if ends:
                 # Step 6 before the last resume: nothing reads the worktree after the last run, and clean is
                 # idempotent, so a driver that stops between the two loses no clean.
                 done, _, refused = self.peer_plan("clean", d)
@@ -2437,6 +2449,9 @@ class Driver:
                 else:
                     self.tell(worker, turn, f"peer-plan.sh clean {d} refused (exit {done}): {refused}; clean it by hand once no"
                                             " run there is live (paired-planning.md, step 6)")
+            elif ends is None:
+                self.tell(worker, turn, f"{word} is being relayed from {output}, and no record says whether that ends the"
+                                        f" planning, so its worktree stays.{peer_cleanup(worker, last)}")
             # The relay is on record before it is sent (as a re-prompt is): a driver stopped inside the
             # unstick leaves ``relaying``, which is attention, never a second relay or an open run.
             self.note(worker, turn, "plan", RELAYING, f"{word} from {output} being sent{cleaned}", stage=stage)

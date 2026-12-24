@@ -57,7 +57,7 @@ print(json.dumps({"type": "thread.started", "thread_id": "tid-1"}))
 if mode != "silent":
     out = argv[argv.index("-o") + 1]
     with open(out, "w", encoding="utf-8") as f:
-        f.write("critique" if "reviewing an implementation plan" in stdin else "plan")
+        f.write(" \\n\\t\\n" if mode == "blank" else "critique" if "reviewing an implementation plan" in stdin else "plan")
 """
 
 # The claude fake: one JSON result on stdout, as `claude -p --output-format json` prints it.
@@ -68,8 +68,9 @@ argv = sys.argv[1:]
 stdin = sys.stdin.read()
 with open(os.path.join(here, "calls.jsonl"), "a", encoding="utf-8") as log:
     log.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin}) + "\\n")
-error = os.environ.get("FAKE_CLAUDE_MODE") == "error"
-said = "critique" if "reviewing an implementation plan" in stdin else "plan"
+mode = os.environ.get("FAKE_CLAUDE_MODE")
+error = mode == "error"
+said = " \\n\\t\\n" if mode == "blank" else "critique" if "reviewing an implementation plan" in stdin else "plan"
 print(json.dumps({"type": "result", "is_error": error, "session_id": "sid-1",
                   "result": "Credit balance is too low" if error else said}))
 """

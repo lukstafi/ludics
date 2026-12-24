@@ -13,6 +13,7 @@ from unittest import mock
 from ludics.fleetworker import assign, execution, gate, tally, wave, wavedrive, wavereview
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
+from ludics.peerplan import plan
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.test_fleetworker_assign import check_real_steps_refused
 from ludics.tests.wave_harness import (
@@ -2139,7 +2140,7 @@ class DrivePaired(DriveCase):
                     raise OSError("read failed")
                 return original(path, *args, **kwargs)
 
-            with mock.patch.object(wavedrive, "open", unreadable, create=True):
+            with mock.patch.object(plan, "open", unreadable, create=True):
                 self.once()
         self.assertIn("peer-plan.md did not read", self.attention()[-1])
         self.assertEqual(self.sent(), [])
@@ -2353,6 +2354,46 @@ class DrivePaired(DriveCase):
                 self.assertEqual("If this was paired" in out, conditional)
                 self.assertNotIn("unstick", out)
 
+    def test_a_mode_edited_after_the_plan_changes_neither_the_clean_nor_the_notice(self) -> None:
+        for recorded, edited, ends in (("paired", "paired+critique", True), ("paired+critique", "paired", False)):
+            for ended in ("relayed", "rc=1"):
+                with self.subTest(recorded=recorded, ended=ended), self.world():
+                    self.session = f"0199-{recorded}-{ended}"
+                    for name in ("claude-plan.md", "claude-plan.from"):
+                        if os.path.exists(os.path.join(self.plans, name)):
+                            os.remove(os.path.join(self.plans, name))
+                    self.verdicts[self.plan_run] = "RUNNING"
+                    self.rows = [row("t42", planning=recorded, plan_dir=self.plans)]
+                    self.once()
+                    self.assertEqual(self.ledger()[-1], (0, "plan", "planning"))
+                    self.rows = [row("t42", planning=edited, plan_dir=self.plans)]
+                    if ended == "relayed":
+                        self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+                        self.once()
+                        self.assertEqual(self.sent(), ["PEER_PLAN\n\nPeer.\n"])
+                        self.assertEqual(["peer-plan.sh", "clean"] in self.peer(), ends)
+                    else:
+                        self.verdicts[self.plan_run] = ended
+                        self.once()
+                        self.assertEqual("so clean it after the resume" in self.attention()[-1], ends)
+                        self.assertEqual("peer-plan.sh clean" in self.attention()[-1], ends)
+
+    def test_an_older_runs_relay_cleans_by_the_rows_mode_only_for_its_own_directory(self) -> None:
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+        for mode, directory, clean, told in (("paired", self.plans, True, False),
+                                             ("paired+critique", self.plans, False, False),
+                                             ("paired", "/replacement", False, True)):
+            with self.subTest(mode=mode, directory=directory), self.world():
+                self.rows = [row("t42", planning=mode, plan_dir=directory)]
+                with open(os.path.join(self.wavedir, "logs", "drive.jsonl"), "w") as f:
+                    f.write(json.dumps({"task": "t42", "worker": "w1-42", "session": self.session, "turn": 0, "kind": "plan",
+                                        "status": "planning", "run": self.plan_run, "stage": "first", "plan_dir": self.plans}) + "\n")
+                _, out = self.once()
+                self.assertEqual(self.sent(), ["PEER_PLAN\n\nPeer.\n"])
+                self.assertEqual(["peer-plan.sh", "clean"] in self.peer(), clean)
+                self.assertEqual("If this was paired without critique" in out, told, "unknown: asked, never removed")
+
     def test_only_the_critique_ends_paired_with_critique_when_the_row_is_gone(self) -> None:
         self.rows = [row("t42", planning="paired+critique", plan_dir=self.plans)]
         with self.world():
@@ -2522,7 +2563,6 @@ class DrivePaired(DriveCase):
 
     def test_the_driver_calls_each_verb_with_flags_its_usage_names(self) -> None:
         """The fakes accept any argv: each flag the driver passes must be one peer-plan.sh's usage gives its verb."""
-        from ludics.peerplan import plan
         lines: dict[str, str] = {}
         verb = ""
         for line in plan.USAGE.replace("usage:", "").splitlines():
