@@ -142,7 +142,7 @@ test_a_commits_files_are_read_whole() {
 
 # The filter is read at the TIP, but a mid-range push was judged by the workflow file as it stood
 # then: a filter the tip widened would explain away a run the older file had already asked for
-# (ludics-lite#163 review, round 2). So no commit in the range may touch the workflow file — then
+# (ludics-lite#163 review, round 2). So no commit in the range may touch that workflow's file — then
 # the one filter read is the one that applied to every push in it.
 test_a_workflow_file_touched_inside_the_range_is_not_recognized() {
   reset_fixture
@@ -161,6 +161,14 @@ test_a_workflow_file_touched_inside_the_range_is_not_recognized() {
   run_base --wait=2
   assert_eq "$BASE_RC" 4 "a filter that moved mid-range is not one filter"
   assert_not_contains "$BASE_OUTPUT" "within the paths-ignore of" "no recognition may be claimed"
+  assert_contains "$BASE_OUTPUT" \
+    "path-filter proof for ci not attempted: .github/workflows/ci.yml changed at ${SHA_B:0:8}" \
+    "the refusal names the workflow, its file and the commit"
+  # Another workflow's file is a path like any other, and this filter covers it (#1951).
+  FILES_b='[{"filename":".github/workflows/other.yml"}]'
+  run_base --wait=2
+  assert_eq "$BASE_RC" 0 "another workflow's edit does not move this filter"
+  assert_contains "$BASE_OUTPUT" "within the paths-ignore of ci" "so the recognition stands"
 }
 
 # The counterexample that makes this a per-COMMIT question (ludics-lite#163 review, round 1): a

@@ -45,7 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
 
-from ludics.prreview.core import GhOk, GhSession, GhUnanswered
+from ludics.prreview.core import GhOk, GhSession, GhUnanswered, shell_quote
 from ludics.prreview.knobs import IGNORE_MAX_COMMITS
 from ludics.prreview.workflow_yaml import paths_ignore_covers, workflow_filter, workflow_keys
 from ludics.prreview.shtext import (
@@ -60,6 +60,7 @@ from ludics.prreview.shtext import (
 
 CONTENTS_DIR_CAP_DEFAULT = 1000
 IGNORE_MAX_COMMITS_DEFAULT = IGNORE_MAX_COMMITS
+WORKFLOW_DIR = ".github/workflows/"
 HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
 
 COMMIT_CACHE_DIR = "commit-files"
@@ -127,9 +128,10 @@ class Reads:
         # unread rather than an answer, which the gate past the run-creation grace tells apart. A
         # refusal (a 404 for a file one end lacks) is GitHub's answer, and is not recorded.
         self.unanswered: GhUnanswered | None = None
-        # Set to ``(total_commits, cap)`` when the most recent ``range_files`` call refused a
-        # range solely because ``total_commits > cap`` (ludics#1948); cleared on every call.
-        self.range_cap_exceeded: tuple[int, int] | None = None
+        # Why the most recent ``range_files`` call refused its range, when the reason is one a
+        # reader can act on: the commit cap (ludics#1948), or a workflow file the range changed
+        # (ludics#1951). "" otherwise; cleared on every call.
+        self.range_refusal = ""
 
     def _commit_cache_paths(self, sha: str) -> tuple[str, str, str] | None:
         budget = self.session.budget
@@ -340,8 +342,20 @@ class Reads:
         self._write_commit_cache(sha, files)
         return files
 
-    def range_files(self, vsha: str, tip: str) -> list[str] | None:
-        self.range_cap_exceeded = None
+    def range_files(self, vsha: str, tip: str, workflow: str = "") -> list[str] | None:
+        """Every path the first-parent commits after ``vsha`` up to ``tip`` changed, both names of
+        a rename, or None when the range cannot be read whole or its filters may have moved.
+
+        ``workflow`` is the path of the one workflow the caller's proof is about (ludics#1951): a
+        push is judged by the filter as that file stood then, so a commit touching the file
+        refuses. No other file can move that filter: another workflow, or a reusable workflow or
+        action this one calls, is a changed path like any other, for the caller to match. With no
+        ``workflow`` the question is about every workflow, one the range adds included, so any
+        path under ``.github/workflows/`` refuses.
+
+        Boundary: a workflow file that is a symlink is not followed, so an edit to its target is
+        only a changed path."""
+        self.range_refusal = ""
         cap = self.limits.ignore_max_commits
         cmp = self.read(
             [
@@ -364,7 +378,7 @@ class Reads:
             return None
         n = int(count)
         if n > cap:
-            self.range_cap_exceeded = (n, cap)
+            self.range_refusal = f"{n} commits > cap {cap}"
             return None
         if n <= 0:
             return None
@@ -388,8 +402,11 @@ class Reads:
             files = self.commit_files(sha)
             if files is None:
                 return None
-            if any(f.startswith(".github/workflows/") for f in files):
-                return None
+            for f in files:
+                # The list is @tsv's: an escaped name cannot be compared with ``workflow``.
+                if f == workflow or (f.startswith(WORKFLOW_DIR) and (not workflow or "\\" in f)):
+                    self.range_refusal = f"{shell_quote(f)} changed at {sha[:8]}"
+                    return None
             out.extend(files)
             sha = parent
         if steps == 0 or not out:

@@ -25,7 +25,7 @@ from ludics.prreview.checkruns import newest_first
 from ludics.prreview.shtext import encode_ref, tab_fields
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.budget import Budget
-from ludics.prreview.core import Config, GhRefusedOwn, GhSession
+from ludics.prreview.core import Config, GhRefusedOwn, GhSession, shell_quote
 from ludics.tests import fake
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -383,7 +383,8 @@ class WaitLoop(unittest.TestCase):
             (direct + "[src/**/*.ml]", "src/a.ml", 4, ""),
             (direct + "[src/**/*.ml]", "src/a/b.ml", 4, ""),
             (direct + "[src/**/*.ml]", "docs/a.ml", 0, "outside the paths filter of ci"),
-            (direct + "[src/**]", ".github/workflows/other.yml", 4, ""),
+            (direct + "[src/**]", ".github/workflows/other.yml", 0, "outside the paths filter of ci"),
+            (direct + "[.github/workflows/*.yml]", ".github/workflows/other.yml", 4, ""),
             (direct + "[src/**]", "docs/a\nb", 4, ""),
             (direct + "[src/**, '!src/tmp/**']", "docs/a", 4, "! negation"),
             (direct + "[src/**, 'test/?']", "docs/a", 4, "unsupported paths pattern"),
@@ -2237,6 +2238,79 @@ class LongRangePathFilterCache(unittest.TestCase):
         self.assertEqual(rc2, 4, out2 + err2)
         self.assertIn("path-filter proof for Lean\\ proofs not attempted: 11 commits > cap 10", out2)
         self.assertEqual(self._commit_reads(gh2.asked), [])
+
+    # --- which workflow file moves the filter being proven (ludics#1951) ---
+
+    LEAN = ".github/workflows/lean.yml"
+    CI = ".github/workflows/ci.yml"
+    # A filter that does not list the workflow's own file, so only the own-file rule can refuse.
+    BARE_YAML = 'on:\n  push:\n    paths: ["lean/**"]\n'
+
+    def _edited(self, files: dict[int, list[dict[str, str]]], text: str = LEAN_YAML,
+                ) -> tuple[list[str], dict[str, Answer]]:
+        """A 5-commit range whose commits at the given indexes change the given files."""
+        commits = self._chain(5)
+        answers = self._range_world(commits, file_overrides={commits[i]: f for i, f in files.items()})
+        answers[f"repos/o/r/contents/{self.LEAN}?ref={commits[-1]}"] = text
+        return commits, answers
+
+    def test_another_workflows_edit_keeps_the_proof(self) -> None:
+        ignoring = f'on:\n  push:\n    paths-ignore: ["src/**", "{self.CI}"]\n'
+        calling = self.BARE_YAML + f"jobs:\n  a:\n    uses: ./{self.CI}\n"
+        for text, path, reason in (
+            (self.LEAN_YAML, self.CI, "outside the paths filter of"),
+            (ignoring, self.CI, "within the paths-ignore of"),
+            # A called file is no part of the caller's trigger: only its paths can list it.
+            (calling, self.CI, "outside the paths filter of"),
+            (calling, ".github/actions/setup/action.yml", "outside the paths filter of"),
+        ):
+            with self.subTest(text=text, path=path):
+                _, answers = self._edited({2: [{"filename": path}]}, text)
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn(f"{reason} Lean\\ proofs", out)
+        listed = calling.replace('["lean/**"]', f'["lean/**", "{self.CI}"]')
+        _, answers = self._edited({2: [{"filename": self.CI}]}, listed)
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertNotIn("not attempted", out)
+
+    def test_the_workflows_own_edit_refuses_by_name(self) -> None:
+        moved = ".github/workflows/old.yml"
+        escaped = ".github/workflows/a\\b.yml"
+        for case, files, at, named in (
+            ("edited", {2: [{"filename": self.LEAN}]}, 2, self.LEAN),
+            ("edited, then reverted", {1: [{"filename": self.LEAN}], 3: [{"filename": self.LEAN}]}, 3, self.LEAN),
+            ("renamed here", {2: [{"filename": self.LEAN, "previous_filename": moved}]}, 2, self.LEAN),
+            ("renamed away", {2: [{"filename": moved, "previous_filename": self.LEAN}]}, 2, self.LEAN),
+            ("a name @tsv escaped", {2: [{"filename": escaped}]}, 2, escaped.replace("\\", "\\\\")),
+        ):
+            with self.subTest(case=case):
+                commits, answers = self._edited(files, self.BARE_YAML)
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("path-filter proof for Lean\\ proofs not attempted:"
+                              f" {shell_quote(named)} changed at {commits[at][:8]}", out)
+
+    def test_one_cached_range_answers_each_workflow_by_its_own_file(self) -> None:
+        # Lean proofs passes over the range first; lint, whose file it changed, is then named.
+        commits, answers = self._edited({2: [{"filename": ".github/workflows/lint.yml"}]}, self.BARE_YAML)
+        answers.update({
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "Lean proofs"}, {"id": 2, "name": "lint"}]}),
+            "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/lint.yml"}),
+            "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
+                {"workflow_id": 2, "name": "lint", "conclusion": "success", "head_sha": A}),
+            f"repos/o/r/contents/.github/workflows/lint.yml?ref={commits[-1]}": self.BARE_YAML,
+        })
+        with tempfile.TemporaryDirectory() as state:
+            for reads in (5, 0):
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("path-filter proof for lint not attempted: .github/workflows/lint.yml"
+                              f" changed at {commits[2][:8]}", out)
+                self.assertNotIn("proof for Lean", out)
+                self.assertEqual(len(self._commit_reads(gh.asked)), reads)
 
 
 if __name__ == "__main__":
