@@ -254,7 +254,9 @@ OWNED_SH = 'input=$1 output=$2; shift 2; exec "$@" <&"$input" >&"$output"'
 def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
     """``argv`` reading ``script`` on stdin, its stdout captured, as a process group this process
     owns (``group.run``): a signal ends the group and then this process, whose guardian ends the
-    group if it is killed outright. Its stderr stays live."""
+    group if it is killed outright. What outlives ``argv`` in the group is ended too: a registry
+    process left by a dead transport could still write its caller's heartbeat after the release.
+    Its stderr stays live."""
 
     def say(line: str) -> None:
         print(line, file=sys.stderr, flush=True)
@@ -266,7 +268,7 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
             for stream in (source, result):
                 os.set_inheritable(stream.fileno(), True)
             command = ["bash", "-c", OWNED_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
-            outcome = group.run(command, timeout, "registry read", say, grace=1)
+            outcome = group.run(command, timeout, "registry read", say, grace=1, reap=True)
             if isinstance(outcome, group.Interrupted):
                 group.die_of(outcome.signum)
             if not isinstance(outcome, group.Exited):

@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -129,6 +130,24 @@ class Conclusions(unittest.TestCase):
         self.assertEqual(ordinary.call_args.args[3], owned.call_args.args[2])
         self.assertEqual(owned.call_args.args[2][3], "wait")
         self.assertEqual([json.loads(c.args[1]) for c in built.call_args_list], [{"waiter": waiter}] * 2)
+
+    def test_an_owned_listing_ends_what_its_transport_left_running(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        with mock.patch.object(execution, "far_argv", return_value=["bash", "-c", "sleep 60 & echo $!; exit 9"]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            done = execution.listing(cfg, owned=True)
+        self.assertEqual(done.rc, 9)
+        pid = int(done.out)
+        try:
+            for _ in range(100):  # the orphan's new parent reaps it a moment after the kill
+                if subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                                  check=False).stdout.strip()[:1] in ("", "Z"):
+                    return
+                time.sleep(.05)
+            self.fail("the read's descendant outlived it")
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
     def test_an_owned_listing_that_cannot_start_is_unread(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
