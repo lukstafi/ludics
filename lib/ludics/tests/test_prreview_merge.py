@@ -665,7 +665,7 @@ class Production(unittest.TestCase):
                 done = self.run_cmd(entry, "merge", "o/r#7")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def _measuring(self, state: str = "running") -> dict[str, str]:
+    def _measuring(self, state: str = "running", **beside: object) -> dict[str, str]:
         """A local anchor holding one stored measurement record of o/r declaring ``bench/`` (written
         as a record, not admitted: the base's registry reads it too, the negative control's ground)."""
         anchor = os.path.join(self.dir, "anchor")
@@ -678,7 +678,7 @@ class Production(unittest.TestCase):
             "requested_revision": "a" * 40, "issue": "o/r#1"},
             "coordinator": "c1", "lease_token": "tok", "state": state, "created_at": at, "updated_at": at,
             "window": True, "history": [{"at": at, "coordinator": "c1", "action": "reserve", "data": {}}],
-            "inputs": ["bench/"], "owner_branch": "claude/w1-1"}
+            "inputs": ["bench/"], "owner_branch": "claude/w1-1", **beside}
         if state == "concluded":  # a pass's whole evidence: an invalid record would refuse the read (fail open)
             doc.update({"verdict": "pass", "log": "/l", "observed_sha": "a" * 40, "remote_checkout": "/wt", "handle": "h"})
         with open(os.path.join(anchor, "executions", f"{rid}.json"), "w", encoding="utf-8") as f:
@@ -722,6 +722,21 @@ class Production(unittest.TestCase):
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]],
                          [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
         self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")
+
+    def test_a_settings_only_measurement_releases_its_inputs_at_conclusion(self) -> None:
+        """ludics#1923: the owner's PR stays open throughout, and only the conclusion releases."""
+        entry = self.entries()[0]
+        owner = {"number": 8, "state": "open", "head": {"ref": "claude/w1-1", "repo": {"full_name": "o/r"}},
+                 "base": {"repo": {"full_name": "o/r"}}}
+        for state, rc in (("running", 1), ("concluded", 0)):
+            with self.subTest(state=state):
+                self.route([(["pulls?state=open&per_page=100"], 0, json.dumps([owner]), ""), self.BASE_RENAMES, *GREEN,
+                            *self._pr_routes("bench/a/run.py")])
+                done = self.run_cmd(entry, "merge", "o/r#7", **self._measuring(state, settings_only=True))
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertNotIn("MEASUREMENT INPUTS UNREAD", done.stderr)
+                self.assertEqual("--after-execution wv-t1-box-m1" in done.stderr, state == "running")
+                self.assertNotIn("--after-task", done.stderr)
 
     def test_a_pr_beside_an_open_measurement_merges_when_it_is_disjoint_or_its_own(self) -> None:
         entry = self.entries()[0]

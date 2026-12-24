@@ -16,7 +16,8 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     merge on every machine to ssh). Bounded by ``TIMEOUT`` seconds, read afresh on every call.
   - candidates are measurements of this repository (case insensitive) with nonempty top-level
     ``inputs``. Every unconcluded one counts, even overdue. After conclusion only a ``pass`` with
-    ``owner_branch`` can count, while a same-repository PR on that exact branch is open.
+    ``owner_branch`` can count, while a same-repository PR on that exact branch is open, and never one
+    marked ``settings_only`` (ludics#1923: a changed input leaves the setting it chose usable).
   - owner reads: all pages of open pulls once, then all states by head for each absent branch
     with a live worker (an unconcluded standing reservation of this repository, wave and worker).
     Read only state, number, closed_at, head ref and both repositories. A closure at or after
@@ -202,7 +203,8 @@ def candidates(records: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]
     """The records whose inputs a PR to ``repo`` must not change (WHAT IS READ)."""
     return [record for record in records if measures(record, repo) and isinstance(record.get("inputs"), list)
             and record["inputs"] and (record.get("state") != "concluded"
-                                     or (record.get("verdict") == "pass" and record.get("owner_branch")))]
+                                     or (record.get("verdict") == "pass" and record.get("owner_branch")
+                                         and record.get("settings_only") is not True))]
 
 
 def matches(name: str, pattern: str) -> bool:

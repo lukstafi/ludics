@@ -40,7 +40,10 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   the task's PR ships, as ``wave prep`` writes it. It is never a request field: it rides beside a
   measurement block's ``inputs`` as the record's ``owner_branch`` (registry.py's THE MEASUREMENT'S
   INPUTS), so the one PR ``pr-review.sh merge`` lets change them is the coordinator's word, never
-  the worker's. Before any assignment check, append the base's optional ``inputs`` to each measurement
+  the worker's. A block's ``settings_only`` (``true``: the measurement only chooses a setting, so its
+  inputs need no protection once it concludes, ludics#1923) rides beside them too, and covers the
+  combined declaration: it says what the result is for, which no pattern list changes.
+  Before any assignment check, append the base's optional ``inputs`` to each measurement
   block, skipping patterns already declared by the worker. Both lists and their union must pass
   ``inputs_problem``. No combined declaration means no owner. Correctness and the separate Windows
   witness never inherit these fields.
@@ -53,7 +56,8 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   ``runner`` (a string, or an array of strings, the box-relative runner command of a leg).
   Optional: ``checkout`` (absolute; kept beside the request as the record's, THE CHECKOUT),
   ``inputs`` on a measurement only (``registry.inputs_problem``'s list of path patterns, kept beside
-  the request: registry.py's THE MEASUREMENT'S INPUTS), ``deadline`` on a measurement only (a whole
+  the request: registry.py's THE MEASUREMENT'S INPUTS), ``settings_only`` on a measurement only (a
+  boolean, ``false`` as absent, and nothing without inputs to release), ``deadline`` on a measurement only (a whole
   number of seconds, at most a week: THE MEASUREMENT'S DEADLINE), ``log`` (a string, ``-`` when absent), ``needs`` (THE PLACEMENT, below: one plain word, on a
   correctness ``runner`` block only; with it ``execution_host`` may be left out, and then ``clone``
   and ``checkout`` must be too), and, with ``runner``,
@@ -315,6 +319,15 @@ deliver successful stderr. Neither warning alone holds. No inference of missing 
 no protection against main moving after the read. A window resolving a checked worker branch
 to another commit refuses before dispatch, even after a gap (execution.with_resolution).
 
+THE PRS IT HOLDS (ludics#1923). A broad declaration stops the wave's merges, and nothing said so
+before the window was taken. For each measurement this comparison lets through, ``ASSIGN INPUTS HOLD
+<id>: ...`` says on stderr, before any reservation or wake, how many of the wave's other open PRs
+change a declared input, their numbers, and until when their merges wait. The wave's PRs are the
+repository's open ones on a branch that a ``prep/*.json`` of the ``--wave`` file's directory names, less
+the base's own ``branch``; inputs.py's ``holding`` compares each. Not counted: a PR on any other branch
+(another wave's, one a worker adopted), and one opened or pushed later. A PR that could not be
+compared is named. The count holds nothing: one that cannot be made is an ``ASSIGN NOTE`` saying why.
+
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
 the unique row whose worker matches the base, as one of its structured placements (boardstore's THE
@@ -388,6 +401,7 @@ the refresh line, a refusal) goes to stderr.
 """
 
 import functools
+import glob
 import json
 import os
 import re
@@ -424,7 +438,7 @@ BASE_OWNER = ("branch", "inputs")  # THE MEASUREMENT'S OWNER (the header): besid
 BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
 BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs",
-                          "deadline"))
+                          "deadline", "settings_only"))
 MEASUREMENT_DEADLINE = 3600  # THE MEASUREMENT'S DEADLINE's default: the hour a bare --wait-window gives an unbounded one
 OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 HEAD_OF = "head-of:"
@@ -756,6 +770,11 @@ def block_problem(block: Any) -> str | None:
             return "inputs are a measurement's (the paths whose change would invalidate it): a correctness block declares none"
         if (problem := inputs_problem(fields["inputs"])) is not None:
             return problem
+    if "settings_only" in fields:
+        if fields["kind"] != "measurement":
+            return "settings_only is a measurement's (its inputs are released when it concludes): a correctness block holds none"
+        if not isinstance(fields["settings_only"], bool):
+            return "settings_only must be true or false"
     if "deadline" in fields:
         if fields["kind"] != "measurement":
             return "deadline is a measurement's, its window's budget: a correctness batch is bounded by its own --deadline"
@@ -837,10 +856,12 @@ def payload_of(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
 
 def measured_inputs(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
     """THE MEASUREMENT'S OWNER (see the header): a measurement's declared ``inputs``, and with them
-    the base's ``branch`` as the record's ``owner_branch``; nothing for a block declaring none."""
+    the base's ``branch`` as the record's ``owner_branch`` and the block's ``settings_only``; nothing for
+    a block declaring none."""
     if "inputs" not in block:
         return {}
-    return {"inputs": block["inputs"], **({"owner_branch": base["branch"]} if "branch" in base else {})}
+    return {"inputs": block["inputs"], **({"owner_branch": base["branch"]} if "branch" in base else {}),
+            **({"settings_only": True} if block.get("settings_only") else {})}
 
 
 def measurement_deadline(given: str, block: dict[str, Any]) -> int:
@@ -1215,6 +1236,7 @@ class Facts:
     window_attention: int  # THE LONG WINDOW's bound
     checkout: str
     main: str
+    directory: str  # the wave directory: THE PRS IT HOLDS reads its prep manifests
 
 
 def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
@@ -1231,7 +1253,7 @@ def load_facts(path: str, base: dict[str, Any], ordered: bool) -> Facts:
             shared.setdefault(box, []).append(entry.checkout)
     return Facts({box: place.needs for box, place in wave.places.items()},
                  {box: place.checkout for box, place in wave.places.items()}, order, within, shared, wave.window_attention,
-                 checkout=wave.checkout, main=wave.vars.get("MAIN", ""))
+                 checkout=wave.checkout, main=wave.vars.get("MAIN", ""), directory=wave.directory)
 
 
 def show_paths(paths: list[str]) -> str:
@@ -1258,6 +1280,42 @@ def input_check(block: dict[str, Any], facts: Facts | None,
     if isinstance(result, inputs.Uncompared):
         return inputs.Uncompared(f"measured {measured}, {execution.shown(facts.main)} {tip}: {result.why}")
     return result
+
+
+def wave_branches(directory: str) -> set[str] | str:
+    """THE PRS IT HOLDS: the branches the wave's prep manifests name, or why they were not read."""
+    branches: set[str] = set()
+    for path in glob.glob(os.path.join(glob.escape(directory), "prep", "*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                manifest: Any = json.load(f)
+        except (OSError, ValueError):
+            manifest = None
+        match manifest:
+            case {"branch": str(branch)}:
+                branches.add(branch)
+            case _:
+                return f"no branch could be read off {execution.shown(path)}"
+    return branches or f"{execution.shown(os.path.join(directory, 'prep'))} holds no prep manifest"
+
+
+def prs_held(base: dict[str, Any], block: dict[str, Any], facts: Facts,
+             opened: Callable[[], list[revisions.Pull] | str]) -> str:
+    """THE PRS IT HOLDS: the line said of one measurement about to be asked."""
+    pulls = opened()
+    found = pulls if isinstance(pulls, str) else inputs.holding(facts.checkout, pulls, block["inputs"])
+    shown_id = one_line(execution.shown(block["request_id"]))
+    if isinstance(found, str | inputs.Uncompared):
+        why = found if isinstance(found, str) else found.why
+        return (f"ASSIGN NOTE {shown_id}: the wave's open PRs were not counted against its declared inputs"
+                f" ({one_line(why)}); it is asked all the same")
+    stored = measured_inputs(base, block)
+    until = "until it concludes" + (
+        " and, after a pass, until its own PR merges or closes" if "owner_branch" in stored and "settings_only" not in stored else "")
+    numbers = " ".join(f"#{number}" for number in found.held)
+    unread = "".join(f"; #{number} was not compared ({one_line(why)})" for number, why in found.uncompared.items())
+    return (f"ASSIGN INPUTS HOLD {shown_id}: {len(found.held)} of the wave's {len(pulls)} other open PRs change its declared"
+            f" inputs{f' ({numbers})' if numbers else ''}; a PR that does waits {until}{unread}")
 
 
 def worktree_clone(path: str) -> str:
@@ -1495,6 +1553,16 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         def resolve(branch: str) -> str | tuple[str, int]:
             return revisions.branch_head(base_fields["repository"], branch, execution.gh_timeout(cfg))
 
+        @functools.cache
+        def opened() -> list[revisions.Pull] | str:
+            assert facts is not None
+            branches = wave_branches(facts.directory)
+            if isinstance(branches, str):
+                return branches
+            others = branches - {base_fields.get("branch")}
+            pulls = revisions.open_pulls(base_fields["repository"], execution.gh_timeout(cfg)) if others else []
+            return pulls if isinstance(pulls, str) else [pull for pull in pulls if pull.branch in others]
+
         refused: list[str] = []
         warnings.clear()
         checked_heads.clear()
@@ -1528,6 +1596,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     else:
                         why = (f"{report}; ask the worker to rebase and request again, or approve the historical"
                                f" run with --allow-drift {shown_id}")
+                    if not why:
+                        err(prs_held(base_fields, block, facts, opened))
             if request_id in warnings:
                 err(f"ASSIGN WARNING {shown_id}: {warnings[request_id]}")
             if why:
@@ -1690,7 +1760,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             if record is not None and record.get("state") != "reserved":
                 if not placement_write(block, record):
                     refusal_status = refusal_status or 1
-                stored = {key: record[key] for key in ("inputs", "owner_branch") if key in record}
+                stored = {key: record[key] for key in ("inputs", "owner_branch", "settings_only") if key in record}
                 if (asked := measured_inputs(base_fields, block)) != stored:
                     # A replay naming other inputs must not read as their protection (THE MEASUREMENT'S OWNER).
                     err(f"ASSIGN INPUTS DIFFER {shown_id}: the registry's record declares"

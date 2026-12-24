@@ -1451,7 +1451,7 @@ class Merge:
             waits: list[str] = []
             if ids:
                 waits.append(f"Recheck active measurements at conclusion (`wave deliver ... {ids}`).")
-            if any(h.record.get("owner_branch") for h in holds):
+            if any(h.record.get("owner_branch") and h.record.get("settings_only") is not True for h in holds):
                 waits.extend(["After a pass wait for the owner's PR to merge or close. If none opens, wait for hand-back.",
                               "Use `wave deliver ... --after-task <owner task>` for a same-wave merge, or --when-ready otherwise."])
             fail(

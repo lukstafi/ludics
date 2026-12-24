@@ -25,7 +25,8 @@ Rebase before requesting if main changed an input. Results carry only while inpu
 and every pattern names a measured file. An `EXACT HEAD ONLY` warning means they cannot carry.
 Repeat your list on retry. Assignment adds coordinator inputs. `pr-review.sh merge` holds other
 PRs changing either set during execution and after a pass until your @@BR@@ PR merges or closes
-(or hand-back if none opens).
+(or hand-back if none opens). For a measurement that only chooses a setting (a job count) and whose
+numbers are no PR's evidence, add `"settings_only":true`: both sets are released when it concludes.
 
 Always name a measurement's `"deadline":<seconds>`: its whole time from its hold's opening to its
 conclusion. 1800 or less (the default bound; a wave file may set another) is assigned without

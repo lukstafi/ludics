@@ -963,6 +963,21 @@ class MeasurementInputs(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("request_id already names another owner_branch (null)", err)
 
+    def test_settings_only_is_true_beside_inputs_fixed_and_listed(self) -> None:
+        """ludics#1923: the mark merge reads to release a measurement's inputs at its conclusion."""
+        rc, rec, err = self.window(inputs=["bench/"], settings_only=True)
+        self.assertEqual((rc, rec["settings_only"], "settings_only" in rec["request"]), (0, True, False), err)
+        rc, listed, _ = self.call("list", {"active": True, "inputs": True, "compact": True})
+        self.assertEqual((rc, listed[0]["settings_only"]), (0, True))
+        rc, _, err = self.window(inputs=["bench/"])
+        self.assertEqual(rc, 1)
+        self.assertIn("request_id already names another settings_only (true)", err)
+        for fields, said in (({"settings_only": True}, "it needs inputs"),
+                             ({"inputs": ["x"], "settings_only": False}, "must be true, or absent")):
+            rc, _, err = self.window("n", **fields)
+            self.assertEqual(rc, 1)
+            self.assertIn(said, err)
+
     def test_malformed_stored_inputs_refuse_the_ledger(self) -> None:
         self.assertEqual(self.window(inputs=["bench/"])[0], 0)
         path = os.path.join(self.root, "executions", "m.json")

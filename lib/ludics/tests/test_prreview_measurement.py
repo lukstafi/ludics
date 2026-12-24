@@ -89,6 +89,8 @@ class Candidates(unittest.TestCase):
         self.assertEqual(m.candidates([*records, passed], "O/R"), [keep, passed])
         for state in ("reserved", "launching", "running", "uncertain", "suspended"):
             self.assertEqual(len(m.candidates([record(state=state, inputs=["x"])], "o/r")), 1, state)
+            self.assertEqual(len(m.candidates([record(state=state, inputs=["x"], settings_only=True)], "o/r")), 1, state)
+        self.assertEqual(m.candidates([record(state="concluded", inputs=["x"], verdict="pass", settings_only=True)], "o/r"), [])
 
     def test_measures_reads_kind_and_repository_alone(self) -> None:
         self.assertTrue(m.measures(record(state="concluded"), "O/R"))

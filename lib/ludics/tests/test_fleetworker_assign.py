@@ -459,6 +459,12 @@ class Composition(unittest.TestCase):
         for bad in ([], "bench/", ["/abs"], ["a/../b"], ["a", "a"]):
             with self.subTest(bad=bad):
                 self.assertIsNotNone(block_problem(block("m", kind="measurement", inputs=bad)))
+        self.assertIsNone(block_problem(block("m", kind="measurement", inputs=["x"], settings_only=False)))
+        self.assertIn("true or false", block_problem(block("m", kind="measurement", inputs=["x"], settings_only="yes")) or "")
+        self.assertIn("settings_only is a measurement's", block_problem(block("c", settings_only=True)) or "")
+        self.assertEqual(payload_of(BASE, block("m", kind="measurement", command="x", settings_only=True)).get("settings_only"), None)
+        kept = payload_of(BASE, block("m", kind="measurement", command="x", inputs=["x"], settings_only=False))
+        self.assertNotIn("settings_only", kept)
         self.assertIn("owner_branch", block_problem(block("m", kind="measurement", owner_branch="x")) or "",
                       "a block names no owner: that is the coordinator's base")
 
@@ -1885,6 +1891,7 @@ class InputDrift(AssignHarness):
         self.measured = self.commit({"notes": "worker"}, self.fork)
         self.tip = self.fork
         self.head = self.enterContext(mock.patch.object(revision, "branch_head", side_effect=self.resolve))
+        self.opened = self.enterContext(mock.patch.object(revision, "open_pulls", return_value=[]))
 
     def resolve(self, repo: str, branch: str, timeout: float) -> str:
         self.assertEqual(repo, BASE["repository"])
@@ -2077,6 +2084,82 @@ class InputDrift(AssignHarness):
         with self.assertRaisesRegex(cli.Exit, "65 patterns"):
             self.ask(block("c", host="tuf"), self.request("run"))
         self.assertEqual(self.events, [])
+
+    def prepared(self, *branches: str) -> None:
+        prep = os.path.join(self.dir, "prep")
+        if not os.path.isdir(prep):
+            os.mkdir(prep)
+            self.addCleanup(shutil.rmtree, prep)
+        for n, branch in enumerate(branches):
+            self.write(f"prep/t{n}.json", json.dumps({"task": f"t{n}", "branch": branch}))
+
+    def hold_line(self, err: str) -> str:
+        [line] = [line for line in err.splitlines() if line.startswith("ASSIGN INPUTS HOLD m: ")]
+        return line
+
+    def test_the_waves_prs_the_inputs_would_hold_are_counted_before_the_window(self) -> None:
+        """ludics#1923: the wave's own open PRs only, never the measuring worker's."""
+        self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic"}))
+        self.prepared("topic", "w/2", "w/3", "w/4", "w/5")
+        # The fixture's index carries over, so each commit undoes the one before.
+        clear = self.commit({"docs": "d"}, self.fork)
+        touching = self.commit({"docs": None, "run": "faster"}, self.fork)
+        moved = self.commit({"run": "bench", "src/a": None, "lib/a": "a"}, self.fork)
+        self.opened.return_value = [revision.Pull(n, branch, head, self.fork) for n, branch, head in (
+            (1, "topic", touching), (2, "w/2", touching), (3, "w/3", clear), (4, "w/4", moved), (5, "other-wave", touching))]
+        # A step that fails: what was said before it is what the coordinator reads before the window.
+        requests = self.write("r.txt", message(self.request("run", "src/")))
+        rc, out, err = self.assign([self.base, requests, "--wave", self.wave], {"m": StepResult(1, "")})
+        self.assertEqual((rc, out, len(self.calls)), (1, "", 1), err)
+        self.assertEqual(self.hold_line(err), "ASSIGN INPUTS HOLD m: 2 of the wave's 3 other open PRs change its declared inputs"
+                         " (#2 #4); a PR that does waits until it concludes and, after a pass, until its own PR merges or closes")
+        self.assertLess(err.index("ASSIGN INPUTS HOLD"), err.index("ASSIGN REFUSED"))
+        rc, _, err = self.ask({**self.request("docs"), "settings_only": True})
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.hold_line(err).endswith("1 of the wave's 3 other open PRs change its declared inputs (#3);"
+                                                     " a PR that does waits until it concludes"), err)
+
+    def test_a_base_side_rename_counts_the_path_the_merge_would_change(self) -> None:
+        self.prepared("w/2")
+        base = self.commit({"run": None, "bench/run": "bench"}, self.fork)
+        head = self.commit({"bench/run": None, "run": "faster"}, self.fork)
+        self.opened.return_value = [revision.Pull(2, "w/2", head, base)]
+        rc, _, err = self.ask(self.request("bench/"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn(": 1 of the wave's 1 other open PRs", self.hold_line(err))
+
+    def test_an_uncounted_pr_is_said_and_never_holds_the_assignment(self) -> None:
+        note = "ASSIGN NOTE m: the wave's open PRs were not counted against its declared inputs"
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note in err, "holds no prep manifest" in err), (0, True, True), err)
+        self.prepared("w/2", "w/3")
+        unrelated = self.commit({"run": "x"})
+        self.opened.return_value = [revision.Pull(2, "w/2", unrelated, self.fork), revision.Pull(3, "w/3", self.measured, self.fork)]
+        rc, _, err = self.ask(self.request("notes"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("1 of the wave's 2 other open PRs change its declared inputs (#3)", self.hold_line(err))
+        self.assertIn("#2 was not compared (could not establish a unique merge base)", self.hold_line(err))
+        self.opened.return_value = [revision.Pull(2, "w/2", SHA, self.fork)]
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note + " (their commits could not be fetched" in err), (0, True), err)
+        self.opened.return_value = "HTTP 502"
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note + " (HTTP 502)" in err), (0, True), err)
+        self.write("prep/t1.json", "{")
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note + " (no branch could be read off" in err), (0, True), err)
+
+    def test_settings_only_covers_the_combined_declaration_and_is_fixed(self) -> None:
+        self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic", "inputs": ["src/"]}))
+        asked = {**self.request("run"), "settings_only": True}
+        rc, _, err = self.ask(asked)
+        self.assertEqual(rc, 0, err)
+        stored = {"inputs": ["run", "src/"], "owner_branch": "topic", "settings_only": True}
+        self.assertEqual({key: self.payloads[0].get(key) for key in stored}, stored)
+        record = {"request_id": "m", "state": "launching", **stored,
+                  "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        self.assertNotIn("ASSIGN INPUTS DIFFER", self.ask(asked, records=[record])[2])
+        self.assertIn("ASSIGN INPUTS DIFFER", self.ask(self.request("run"), records=[record])[2])
 
     def test_no_inputs_warns_and_assigns_without_reading_git(self) -> None:
         rc, out, err = self.ask(self.request(), wave=False)
