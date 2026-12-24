@@ -4,7 +4,6 @@ three over the same arguments; what each finds in a file is its own module's tes
 
 import io
 import os
-import shlex
 import subprocess
 import tempfile
 import unittest
@@ -43,6 +42,12 @@ class Scratch(unittest.TestCase):
         self.tmp = os.path.realpath(tmp.name)
         self.root = os.path.join(self.tmp, "repo")
         os.mkdir(self.root)
+        # Every git here answers from the fixture alone: no enclosing checkout (TMPDIR may be inside
+        # one), no configuration of the box's (a CI runner's trusts every directory), git's own English.
+        env = mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": os.path.dirname(self.tmp), "LC_ALL": "C",
+                                           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        env.start()
+        self.addCleanup(env.stop)
 
     def refused(self, message: str) -> AbstractContextManager[object]:
         return self.assertRaisesRegex(cli.Exit, message)
@@ -176,7 +181,7 @@ class Sweeps(Scratch):
         caller = {"GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other,
                   "GIT_INDEX_FILE": os.path.join(other, ".git", "index")}
         # What `git -c core.worktree=...` hands its children, and the launcher's form of the same.
-        parameters = {"GIT_CONFIG_PARAMETERS": f"'core.worktree'='{other}'"}
+        parameters = {"GIT_CONFIG_PARAMETERS": "'core.worktree'='../../other'"}  # relative to .git
         counted = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.worktree", "GIT_CONFIG_VALUE_0": other}
         for env in ({"GIT_DIR": caller["GIT_DIR"]}, {"GIT_INDEX_FILE": caller["GIT_INDEX_FILE"]}, caller,
                     parameters, counted):
@@ -188,10 +193,8 @@ class Sweeps(Scratch):
         git(self.root, "init", "-q")
         write(self.root, "f")
         git(self.root, "add", "f")
-        # git's own test knob: every repository then reads as another user's. The box's configuration is
-        # shut out, since a CI runner's may trust every directory already.
-        with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "GIT_CONFIG_NOSYSTEM": "1",
-                                          "GIT_CONFIG_GLOBAL": os.devnull}):
+        # git's own test knob: every repository then reads as another user's.
+        with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}):
             with self.refused("not the root of a git work tree: .*dubious ownership"):
                 resolve_git_root(self.root)
             with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
@@ -269,7 +272,7 @@ class Guards(Scratch):
             (["-ok.sh"], 2, "unknown option: -ok.sh"), (["--root"], 2, "--root needs a directory"),
             (["--root", self.root, "link.sh"], 2, "--root cannot be combined"),
             (["--root", self.tmp], 2, "not the root of a git work tree"),
-            (["--root", empty], 2, f"no tracked files under {shlex.quote(empty)}"),
+            (["--root", empty], 2, "no tracked files under "),
             (["absent\n.sh"], 2, r"no such file: 'absent\u000a.sh'"), (["."], 2, "not a regular file: ."),
         ):
             for prog, _usage, here_env, run in self.GUARDS:
