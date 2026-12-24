@@ -21,6 +21,7 @@ review round:
   EVERY attempt and gateway resend: the body again, the commit series, the open review threads,
   the merge queue, an ABSENT verdict's base (ludics-lite#523), the review checkpoint's hold on the
   gated head — including head-bound measurement checkpoints (#1412) — with ``--over-checkpoint``'s one post (checkpoint.py, #1242),
+  on the same read of the comments the evidence the PR owes at that head (evidence.py, #1966),
   the MEASUREMENT INPUTS of active measurements and passing results awaiting their owners, read afresh
   from the fleet's registry (measurement.py, #1695), with ``--over-measurement``'s one post, the assigned
   correctness runs of that same read the merge would conflict with (assignedrun.py, #1964), with ``--over-run``'s
@@ -94,7 +95,7 @@ before a gateway resend still refuses, as does movement of an ABSENT verdict's b
 The interval between the last read and GitHub's write remains the integration loop's to catch.
 
 Exit: 0 merged at the gated head; 1 refused (red, a moved head, a head that is not the branch's, a
-real conflict, an open thread, a review checkpoint that holds it, a measurement's declared inputs it
+real conflict, an open thread, a review checkpoint that holds it, evidence it owes, a measurement's declared inputs it
 changes, an assigned correctness run it would conflict with, a deferred merge) or merged at a head the gate did not judge;
 2 usage; 3 something that decides it could not be read (the branch tip at the last read before the
 call included) -- under ``--wait``, a read of the gate's
@@ -129,7 +130,7 @@ from functools import partial
 from typing import Any, Literal, NoReturn, assert_never
 
 from ludics import cli
-from ludics.prreview.checkpoint import hold_of, read_posts
+from ludics.prreview.checkpoint import hold_of, posts_of, read_comments
 from ludics.prreview.branchtip import FULL_SHA, Clear, Gone, Lags, Tip, Unread, classify_tip, read_tip, warning
 from ludics.prreview.checks import parse_wait
 from ludics.prreview.knobs import SLOT_WAIT_MAX, positive_seconds
@@ -154,11 +155,12 @@ from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
-    BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build, post_merge, read_config, refresh_build,
+    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build, owed_evidence, post_merge,
+    read_config, refresh_build,
     retained_build_logs, slot_override,
 )
 from ludics.prreview.mergelease import MergeLease
-from ludics.prreview import assignedrun, measurement
+from ludics.prreview import assignedrun, evidence, measurement
 from ludics.prreview.runners import (
     HeadRun,
     Idle,
@@ -898,6 +900,8 @@ class Merge:
         # run_gate's: the (run, commit) pairs --over-run's reason was last posted for, and the notes said.
         self.over_run_posted: frozenset[tuple[str, str]] | None = None
         self.run_notes: set[str] = set()
+        # evidence_gate's: what the project's list owes this head, once read (THE EVIDENCE LIST).
+        self.listed_evidence: dict[str, str] | None = None
 
     def drift(self) -> Drift:
         return read_base_drift(self.session, self.repo, self.num, self.config.stale_base)
@@ -1384,15 +1388,15 @@ class Merge:
             f"({build.base_sha} -> {tip}). Re-run merge.{retained_build_logs(build.log_paths)}",
         )
 
-    def checkpoint_gate(self) -> None:
+    def checkpoint_gate(self, comments: list[tuple[str, str]]) -> None:
         """The review checkpoint's hold on the gated head (checkpoint.py, #1242), read before every
         attempt, ahead of the merge build's last ref check, so the read after a rebuild is the one
         the call goes on and an override's post is behind that check too. A hold refuses, exit 1,
         unless --over-checkpoint, whose reason is posted once per hold it goes over (a hold first
         read on a retry, or another than the one posted, is posted then); an unread read is 3
-        (``read_posts``)."""
+        (``read_comments``)."""
         repo, pr, head, why = self.repo, self.num, self.gate.check_sha, self.opts.over_checkpoint
-        hold = hold_of(read_posts(self.session, repo, pr), head)
+        hold = hold_of(posts_of(comments), head)
         if hold is None:
             if why and not self.over_checkpoint_noted:
                 warn(f"--over-checkpoint: the review checkpoint does not hold {repo}#{pr} at {head[:8]}; nothing is posted")
@@ -1414,6 +1418,46 @@ class Merge:
         cli.say(f"OVER-CHECKPOINT: merging {repo}#{pr} over its review checkpoint — {why}")
         self.post_override("--over-checkpoint", "OVER-CHECKPOINT", body)
         self.over_checkpoint_posted = hold
+
+    def evidence_owed(self) -> dict[str, str]:
+        """What THE EVIDENCE LIST (mergebuild.py) owes the gated head, read once: the head is pinned."""
+        if self.listed_evidence is None:
+            repo, pr = self.repo, self.num
+            listed = self.build_config.evidence if self.build_config is not None else ()
+            if not listed:
+                warn(f"EVIDENCE: {repo} lists no run that changed paths owe (`evidence` lines in {CONFIG_FILE}),"
+                     " so only what the PR's comments declare is checked")
+            rows = measurement.own_rows(self.session, repo, pr, self.gate.check_sha) if listed else []
+            if isinstance(rows, str):
+                fail(3, f"NOT merging {repo}#{pr}: {CONFIG_FILE} lists evidence that changed paths owe, and the PR's",
+                     f"changed files could not be established: {rows}. Re-run merge.")
+            self.listed_evidence = owed_evidence(rows, listed)
+        return self.listed_evidence
+
+    def evidence_gate(self, comments: list[tuple[str, str]]) -> None:
+        """THE HOLD of evidence.py (#1966) on the comments checkpoint_gate had, after it: evidence the PR
+        owes with no result at the gated head, or a finding nobody answered, is refused, exit 1. No
+        option goes over it: the answer on the PR is what releases it."""
+        repo, pr, head, owed = self.repo, self.num, self.gate.check_sha, self.evidence_owed()
+        events, malformed = evidence.read(comments)
+        holds = evidence.holds_of(events, owed, head)
+        if not holds and not malformed:
+            return
+        steps: list[str] = []
+        if malformed:
+            steps.append("Edit each line named unreadable to one of evidence.py's four forms.")
+        if any(not h.findings for h in holds):
+            steps.append("Post each missing result as the first line of a comment (`pr-review.sh comment`): "
+                         + "; ".join(f"`{evidence.result_line(h.name, head)}`" for h in holds if not h.findings) + ".")
+        if any(h.findings for h in holds):
+            steps.append(f"A finding is the reviewer's or the coordinator's to answer: a wave worker ends its turn with"
+                         f" `CONFIRM_REQUEST {pr} {head}`, and a confirm that does not block answers it"
+                         f" (`fleet-worker.sh wave review <wave.json> <task> {pr} {head} --kind confirm`, with --again when"
+                         " this head has a confirm). A coordinator may answer with `pr-review.sh comment --coordinator`: "
+                         + "; ".join(f"`{evidence.answered_line(e.name, e.run)}`" for h in holds for e in h.findings) + ".")
+        said = [*(f"{m.url} has an unreadable line {shlex.quote(m.line[:200])}" for m in malformed),
+                *(evidence.said(h, owed, head) for h in holds)]
+        fail(1, f"REFUSING to merge {repo}#{pr} at {head[:8]}: evidence it owes holds it — {'; '.join(said)}.", *steps)
 
     def post_override(self, flag: str, label: str, body: str) -> None:
         """Post an override's reason on the PR before the merge goes over what it overrides: posted,
@@ -1554,7 +1598,9 @@ class Merge:
             self.refuse_merge_queue()
         if self.gate.verdict == "absent" and not self.absent_base_holds(resend=resend):
             return False, None
-        self.checkpoint_gate()
+        comments = read_comments(self.session, self.repo, self.num)
+        self.checkpoint_gate(comments)
+        self.evidence_gate(comments)
         records = measurement.read_records(os.environ)
         self.measurement_gate(records)
         self.run_gate(records)

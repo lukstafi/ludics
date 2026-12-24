@@ -400,17 +400,41 @@ def _read_base_renames(session: GhSession, repo: str, head: str, base_sha: str) 
     return moved
 
 
-def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict[str, Any]) -> list[tuple[str, ...]] | str:
-    """Every name the merge of ``repo#num`` at ``head`` changes, a row a file for ``hits`` (WHAT IS READ),
-    or why they could not be established. ``before`` is the PR as read first."""
-    pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
+def _file_count(pr: dict[str, Any], head: str) -> int | str:
+    """How many files the PR read ``pr`` says it changes at ``head``, or why its list cannot be whole."""
+    pr_head = cast(dict[str, Any], pr.get("head") or {}).get("sha")
     if pr_head != head:
         return f"the PR's head is {text(pr_head)}, not the gated {head}"
-    count = before.get("changed_files")
+    count = pr.get("changed_files")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return "the PR's read gives no changed_files count"
     if count > FILES_CAP:
         return f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}"
+    return count
+
+
+def own_rows(session: GhSession, repo: str, num: str, head: str) -> list[tuple[str, ...]] | str:
+    """The names the PR itself changes at ``head``, a row a file, or why they could not be established,
+    for THE EVIDENCE LIST (mergebuild.py). No compare with the base, whose own 300-file cap would refuse
+    a PR for what the base changed. The read after a push is not ruled out: ``merge`` pins ``head``."""
+    pr = read_pr(session, repo, num)
+    if isinstance(pr, str):
+        return pr
+    count = _file_count(pr, head)
+    if isinstance(count, str):
+        return count
+    rows = _read_rows(session, repo, num)
+    if not isinstance(rows, str) and len(rows) != count:
+        return f"GitHub listed {len(rows)} of the PR's {count} changed files"
+    return rows
+
+
+def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict[str, Any]) -> list[tuple[str, ...]] | str:
+    """Every name the merge of ``repo#num`` at ``head`` changes, a row a file for ``hits`` (WHAT IS READ),
+    or why they could not be established. ``before`` is the PR as read first."""
+    count = _file_count(before, head)
+    if isinstance(count, str):
+        return count
     rows = _read_rows(session, repo, num)
     if isinstance(rows, str):
         return rows

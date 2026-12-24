@@ -246,7 +246,10 @@
 #                                          # verdict blocks holds it (1) until a confirm
 #                                          # clears the head; --over-checkpoint posts its
 #                                          # reason on the PR and goes over the hold (#1242;
-#                                          # see prreview/checkpoint.py).
+#                                          # see prreview/checkpoint.py). Evidence the PR owes
+#                                          # holds it (1) until a result for the head is posted
+#                                          # and each finding answered (#1966;
+#                                          # prreview/evidence.py).
 #                                          # On a fleet box, changed measurement inputs hold (1)
 #                                          # through execution and, on a pass, while awaiting
 #                                          # the owner PR; --over-measurement posts its reason

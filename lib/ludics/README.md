@@ -84,6 +84,7 @@ prreview/poll.py           cmd_poll (poll, and every watch round)
 prreview/threads.py        the review-threads walk and the open-thread gate (resolve, status, merge)
 prreview/branchtip.py      whether a PR's head is its branch's tip (status, watch, merge; #960)
 prreview/checkpoint.py     the review checkpoint's posted form (wave review writes it) and its hold on merge (#1242)
+prreview/evidence.py       merge's EVIDENCE: a run the PR owes, by its task record or the project's list, holds it until a result for the head is posted and every finding answered (#1966)
 prreview/measurement.py    merge's MEASUREMENT INPUTS: active measurements and passing results awaiting their PR hold overlapping changes, a settings-only one until it concludes (#1695, #1741, #1923)
 prreview/assignedrun.py    merge's ASSIGNED RUNS: an assigned correctness run holds a merge that would conflict with its commit (#1964)
 prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
@@ -1047,6 +1048,15 @@ prreview/checkpoint.py
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_fleetworker_wave_*.py
 
+prreview/evidence.py
+    ship-pr/scripts/test-pr-review-merge.sh
+    lib/ludics/tests/test_prreview_evidence.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
+
 prreview/merge.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_merge.py
@@ -1204,6 +1214,12 @@ change to what the checkpoint posts changes what `merge` reads in the same file.
 fixture answers `issues/7/comments?per_page=100` (an empty list is "no checkpoint"); a fixture
 that does not is a bail or exit 3, never a pass. A heading names only a sha8, so a fixture whose
 head is not hex can never clear a hold.
+
+Agent notes (wave-20261224-ludics, t1966; refs #1966): `prreview/evidence.py` holds the evidence
+lines' grammar and the hold, and reads nothing. `Merge.pre_merge_reads` hands `checkpoint_gate` and
+`evidence_gate` ONE read of the comments an attempt, and `wave review`'s confirm reads them itself. An
+answer releases a run only when it follows that run's first `finding`, so a fixture that posts the
+answer first still holds. A project's list is the `evidence` lines of its `ship-pr-merge-build`.
 
 Agent notes (wave-20261129-ludics, t1412; refs #1412): measurement-accepted tasks (`--acceptance
 measurement` in `wave prep` / `queue.json`, persisted on the prep manifest and board row and
