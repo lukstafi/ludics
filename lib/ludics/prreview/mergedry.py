@@ -36,7 +36,9 @@ repository, or any remote when no repository is named. The branch is read off gi
 ``refs/remotes/<remote>/<branch>``; a fetch refspec that stores refs otherwise is not read. Every
 other ``--base`` goes as given: a local branch, one named ``origin/main`` included (a name that is
 both is ambiguous to git, and goes as given too), a tag, a SHA, an expression such as
-``origin/main~1``, and another repository's remote (``fork/main``).
+``origin/main~1``, another repository's remote (``fork/main``), and a ref two remotes' names fit
+(``team/a/main`` beside remotes ``team`` and ``team/a``), since the ref does not say which one
+fetched it.
 
 Exit: what merge's build step would make of the pair. 0 the merge would proceed (PASSED, or a ``no
 build`` line saying why); 1 refused (the build failed, or the two do not merge cleanly); 2 usage,
@@ -129,14 +131,14 @@ def target_name(root: str, repo: str, base_arg: str) -> str:
     """What the build calls the base ``base_arg``, a revision of ``root`` (THE BASE'S NAME)."""
     done = run_git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "--end-of-options", base_arg], root)
     ref = done.stdout.removesuffix("\n")  # not strip(): a ref name may end in Unicode whitespace
-    # A remote's name may hold a slash, so of two that fit the longer owns the ref.
-    owners = [entry for entry in remotes_of(root, repo) if ref.startswith(f"refs/remotes/{entry[0]}/")]
-    if not owners:
+    owners: dict[str, bool] = {}  # each remote the ref may be of, and whether it names the repository
+    for name, matches in remotes_of(root, repo):
+        if ref.startswith(f"refs/remotes/{name}/"):
+            owners[name] = owners.get(name, not repo) or matches
+    if len(owners) != 1:
         return base_arg
-    owner = max((name for name, _ in owners), key=len)
-    if repo and (owner, True) not in owners:
-        return base_arg
-    return ref.removeprefix(f"refs/remotes/{owner}/")
+    (owner, ours), = owners.items()
+    return ref.removeprefix(f"refs/remotes/{owner}/") if ours else base_arg
 
 
 def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:

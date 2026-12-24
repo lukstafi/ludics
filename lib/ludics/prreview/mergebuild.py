@@ -281,7 +281,8 @@ or ``SHIP_PR_MERGE_REFRESH`` means an older ship-pr):
     SHIP_PR_MERGE_BASE_SHA     the base's tip, as the drift read it (full SHA in this repository)
     SHIP_PR_MERGE_HEAD_SHA     the PR's gated head (full SHA in this repository)
     SHIP_PR_MERGE_BASE_REF     the PR's target branch name, bare as GitHub reports it (in a dry run, mergedry.py's
-                               THE BASE'S NAME: ``origin/main`` is ``main`` here too)
+                               THE BASE'S NAME: ``origin/main`` is ``main`` here too). Read it whole:
+                               one that starts ``origin/`` can be a branch of that name
     SHIP_PR_MERGE_REFRESH      ``0`` on a first build (and dry runs), ``1`` on a refresh (re-check of a moved base)
 
 So ``git merge-base "$SHIP_PR_MERGE_BASE_SHA" "$SHIP_PR_MERGE_HEAD_SHA"`` and a diff of either side
@@ -1019,10 +1020,10 @@ def _remote_matches(url: str, repo: str) -> bool:
 def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str, bool]]:
     """The remotes of the checkout ``root``, one entry per URL, and whether that URL names ``repo``."""
     quiet = ["-c", f"core.hooksPath={hooks}"] if hooks else []
-    listed = _git([*quiet, "config", "--get-regexp", r"^remote\..*\.url$"], root)
+    listed = _git([*quiet, "config", "--null", "--get-regexp", r"^remote\..*\.url$"], root)
     found: list[tuple[str, bool]] = []
-    for line in listed.stdout.splitlines():
-        key, _, url = line.partition(" ")
+    for record in listed.stdout.split("\0"):  # not splitlines(): a remote's name may hold U+2028
+        key, _, url = record.partition("\n")
         name = key[len("remote.") : -len(".url")]
         if name:
             found.append((name, _remote_matches(url, repo)))

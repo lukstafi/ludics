@@ -3984,12 +3984,15 @@ class DryRun(Repo):
         and a base that is not one of the repository's remote-tracking refs as given."""
         head, tip = self.sides("keep", "seam() { :; }")
         self.fetched()
-        for name in ("origin/release/1.3", "origin/main\u00a0", "fork/main", "team/a/main"):
+        for name in ("origin/release/1.3", "origin/main\u00a0", "origin/origin/main", "fork/main", "team/a/main",
+                     "peer/a/main", "twin/a/main", "up\u2028stream/main"):
             git(self.clone, "update-ref", f"refs/remotes/{name}", tip)
         git(self.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-        # `team` names the repository, but `team/a` owns refs/remotes/team/a/main.
-        for name, url in (("fork", "https://github.com/other/repo.git"), ("team", "https://github.com/owner/repo.git"),
-                          ("team/a", "https://github.com/other/repo.git")):
+        # Of `team` and `team/a`, either may have fetched refs/remotes/team/a/main, whichever of
+        # them names the repository (`team`, `peer/a`), or both (`twin`).
+        ours, other = "https://github.com/owner/repo.git", "https://github.com/other/repo.git"
+        for name, url in (("fork", other), ("team", ours), ("team/a", other), ("peer", other), ("peer/a", ours),
+                          ("twin", ours), ("twin/a", ours), ("up\u2028stream", ours)):
             git(self.clone, "config", f"remote.{name}.url", url)
         git(self.clone, "branch", "origin/local", tip)
         git(self.clone, "branch", "origin/both", tip)
@@ -4005,9 +4008,15 @@ class DryRun(Repo):
             ("origin/HEAD", "owner/repo", "main"),
             ("origin/release/1.3", "owner/repo", "release/1.3"),
             ("origin/main\u00a0", "owner/repo", "main\u00a0"),
+            ("origin/origin/main", "owner/repo", "origin/main"),
+            ("up\u2028stream/main", "owner/repo", "main"),
+            ("up\u2028stream/main", "", "main"),
             ("fork/main", "", "main"),
             ("fork/main", "owner/repo", "fork/main"),
             ("team/a/main", "owner/repo", "team/a/main"),
+            ("peer/a/main", "owner/repo", "peer/a/main"),
+            ("twin/a/main", "owner/repo", "twin/a/main"),
+            ("twin/a/main", "", "twin/a/main"),
             ("origin/local", "owner/repo", "origin/local"),
             ("origin/both", "owner/repo", "origin/both"),
             ("origin/main~0", "owner/repo", "origin/main~0"),
