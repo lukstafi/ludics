@@ -2285,6 +2285,18 @@ else
   ko "a sed batch over [[mutant]] files: rc=$rc -- $out"
 fi
 rm -f "$R/scripts/[[mutant]]" "$R/scripts/[[mutant]].ml"
+# GNU sed reads `ant]]` as an append of `nt]]`; BSD sed refuses it, so there is no such batch there.
+if sed -e 'ant]]' </dev/null >/dev/null 2>&1; then
+  printf 'a\n' >"$R/scripts/[[mut"
+  printf '%s\n' '[[mut ant]]' >"$BM"
+  run_rab test-toy.sh --mutants "$BM" --also '[[mut'
+  if [ "$rc" -eq 1 ] && grep -qF 'batch: [1] scripts/[[mut: ant]]: SURVIVED, exit 0' <<<"$out"; then
+    ok "...and so does one whose two fields spell the header"
+  else
+    ko "a sed batch whose fields spell [[mutant]]: rc=$rc -- $out"
+  fi
+  rm -f "$R/scripts/[[mut"
+fi
 worktrees_clean "after --mutants cases"
 
 # ---- --revert: the head with one committed change undone (ludics-lite#765) ---------------------

@@ -834,9 +834,11 @@ if [ -n "$MUTANTS_FILE" ]; then
     f=${line%%[[:blank:]]*}
     e=${line#"$f"}
     e=${e#"${e%%[![:blank:]]*}"}
-    # The header alone on its line: with an expression after it, it is a file of that name.
-    [ "$f$e" != '[[mutant]]' ] || die "it reads as a TOML spec's [[mutant]], and a TOML spec must be named *.toml"
-    [ -n "$e" ] || die "$(printf '%q' "$f") has no sed expression after it"
+    if [ -z "$e" ]; then
+      # Only the wording of this refusal: a check of its own would refuse some valid sed line.
+      [ "$f" != '[[mutant]]' ] || die "it reads as a TOML spec's [[mutant]], and a TOML spec must be named *.toml"
+      die "$(printf '%q' "$f") has no sed expression after it"
+    fi
     resolve "$f"
     sed -e "$e" </dev/null >/dev/null 2>&1 || die "sed refuses the expression $(printf '%q' "$e")"
     BM_ARG+=("$f")
