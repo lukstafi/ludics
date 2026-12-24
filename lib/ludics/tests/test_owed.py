@@ -2,6 +2,7 @@
 
 import contextlib
 import shlex
+import shutil
 import tempfile
 import unittest
 from collections.abc import Mapping
@@ -15,6 +16,19 @@ from ludics.checkprompts.tree import Report, Tree
 ROOT = Path(__file__).resolve().parents[3]
 FLEET = "issue-wave/scripts/test-fleet-worker.sh"
 BASH = "scripts/run-bash32.sh"
+LAUNCH = f'{BASH} {FLEET} --jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
+
+
+def git(cwd: str, *args: str) -> None:
+    done = proc.run_tool("git", args, cwd=cwd)
+    if done.rc:
+        raise AssertionError(done.stderr)
+
+
+def commit(cwd: str) -> None:
+    git(cwd, "add", "-A")
+    git(cwd, "-c", "user.name=fixture", "-c", "user.email=f@example.org",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
 
 
 class Selections(unittest.TestCase):
@@ -41,7 +55,7 @@ class Selections(unittest.TestCase):
         self.assertEqual(self.select("lib/ludics/README.md")[-2:], [
             "npx --yes pyright@1.1.414", "scripts/py scripts/run-python-tests.py --all"])
         lines = self.select("issue-wave/templates/shared/landing.md", "bad\nname")
-        self.assertIn(f"{BASH} {FLEET} 'wave kit'", lines)
+        self.assertIn(f"{LAUNCH} 'wave kit'", lines)
         for name in ("fleetworker_wave", "fleetworker_wavecritiques", "fleetworker_waveabjudge",
                      "fleetworker_board", "checkprompts_cli_checks"):
             self.assertIn("scripts/py -m unittest ludics.tests.test_" + name, lines)
@@ -49,7 +63,7 @@ class Selections(unittest.TestCase):
 
     def test_whole_beats_section_and_globs_expand(self) -> None:
         lines = self.select("lib/ludics/cli.py", "issue-wave/templates/foo")
-        self.assertEqual([line for line in lines if line.startswith(f"{BASH} {FLEET}")], [f"{BASH} {FLEET}"])
+        self.assertEqual([line for line in lines if line.startswith(f"{BASH} {FLEET}")], [LAUNCH])
         self.assertIn(f"{BASH} ship-pr/scripts/test-pr-review-lib.sh", lines)
         self.assertFalse(any("*" in line for line in lines))
 
@@ -103,12 +117,12 @@ class ReaderParts(unittest.TestCase):
                 self.assertCountEqual(self.select({config: (old, addition), **reader}), expected)
         for extra in ({}, {"fleetworker/lease.py": ("", "repo = cfg.other")},
                       {**reader, "fleetworker/slot.py": read}):
-            self.assertIn(f"{BASH} {FLEET}", self.select({config: (old, new), **extra}))
+            self.assertIn(LAUNCH, self.select({config: (old, new), **extra}))
         for mixed in ("import sys\n" + new, new.replace("x='x'", "x='y'"),
                       new.replace("_or_default", "validate"), old.replace("x: str", "x: int"),
                       new.replace("'org/repo'", "42"), new.replace("DEFAULT_SKILLS_REPOSITORY", "DEFAULT_OTHER")):
             with self.subTest(mixed=mixed):
-                self.assertIn(f"{BASH} {FLEET}", self.select({config: (old, mixed), **reader}))
+                self.assertIn(LAUNCH, self.select({config: (old, mixed), **reader}))
 
     def test_capacity_and_batch_wait(self) -> None:
         for module, before, after, sections in (
@@ -119,7 +133,7 @@ class ReaderParts(unittest.TestCase):
         ):
             with self.subTest(module=module):
                 lines = self.select({f"fleetworker/{module}.py": (before, after)})
-                self.assertIn(shlex.join([BASH, FLEET, *sorted(sections)]), lines)
+                self.assertIn(f"{LAUNCH} {shlex.join(sorted(sections))}", lines)
                 self.assertEqual(f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py" in lines,
                                  module == "registry")
 
@@ -137,27 +151,95 @@ class ReaderParts(unittest.TestCase):
                 self.assertIn("# included in --all: ludics.tests.test_prreview_parity", lines)
 
 
+class CommittedRange(unittest.TestCase):
+    """The command itself over commits on a copy of the live package, map and suites."""
+
+    tmp: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = cls.enterClassContext(tempfile.TemporaryDirectory())
+        tree = Tree(str(ROOT))
+        shutil.copytree(ROOT / suitemap.PACKAGE, Path(cls.tmp) / suitemap.PACKAGE,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        for name in {*suitemap.suites(tree), *suitemap.FILES}:
+            target = Path(cls.tmp) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                shutil.copy(ROOT / name, target)
+        git(cls.tmp, "init", "-q", "-b", "main")
+        commit(cls.tmp)
+
+    def select(self, path: str, old: str, new: str) -> list[str]:
+        """The command's lines for one edit, at a tip that is not the checked-out HEAD."""
+        git(self.tmp, "checkout", "-q", "-B", "edit", "main")
+        target = Path(self.tmp) / path
+        text = target.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        target.write_text(text.replace(old, new, 1), encoding="utf-8")
+        commit(self.tmp)
+        git(self.tmp, "checkout", "-q", "main")
+        result = proc.run_tool(str(ROOT / "scripts/py"),
+                               ["-m", "ludics.owed", "--base", "main", "--head", "edit"], cwd=self.tmp)
+        self.assertEqual(result.rc, 0, result.stderr + result.stdout)
+        return result.stdout.splitlines()
+
+    def test_new_option_starts_with_its_classification(self) -> None:
+        lines = self.select("lib/ludics/prreview/status.py", "import ",
+                            "def new(arg: str) -> bool:\n    return arg == '--new'\n\nimport ")
+        self.assertTrue(lines[0].startswith("# quick first check "), lines)
+        self.assertEqual(lines[1], "scripts/py -m unittest ludics.tests.test_prreview_pathargs")
+        self.assertIn("scripts/py scripts/run-python-tests.py --all", lines)
+        self.assertNotIn("test_prreview_pathargs", "\n".join(
+            self.select("lib/ludics/fleetworker/slot.py", "import ", "import sys\nimport ")))
+
+    def test_files_outside_the_package(self) -> None:
+        self.assertEqual(self.select("scripts/wake-lab.sh", "\n", "\n# edit\n"), [
+            f"{BASH} scripts/test-wake-lab-linux.sh",
+            "# scripts/test-wake-lab.sh requires bg-run.sh spawn and the wave's host-local lock (see wave brief)"])
+        self.assertEqual(self.select(".github/workflows/macos-weekly.yml", "\n", "\n# edit\n"), [
+            f"{LAUNCH} 'shard selection'",
+            "scripts/py -m unittest ludics.tests.test_prreview_base",
+            "# CI (ubuntu): scripts/test-workflow-reporters.py",
+            f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"])
+
+    def test_merge_build_without_its_neighbours(self) -> None:
+        shards = f"{BASH} python3 scripts/test-python-shards.py"
+        self.assertIn(shards, self.select("lib/ludics/prreview/mergebuild.py", "import ", "import sys\nimport "))
+        for name in ("commentonly", "mergedry", "buildhistory", "mergeref"):
+            with self.subTest(name=name):
+                self.assertNotIn(shards, self.select(f"lib/ludics/prreview/{name}.py", "import ", "import sys\nimport "))
+
+    def test_workflow_readers_through_the_gate(self) -> None:
+        lines = self.select("lib/ludics/prreview/workflows.py", "import ", "import sys\nimport ")
+        for name in ("budget", "retry", "status", "watch"):
+            self.assertIn(f"{BASH} ship-pr/scripts/test-pr-review-{name}.sh", lines)
+
+    def test_or_pattern_arm(self) -> None:
+        # The call changes with the pattern, so the arm's module is read from the blobs.
+        lines = self.select("lib/ludics/fleetworker/__main__.py",
+                            'case "log":\n            return workers.cmd_log(cfg, rest)',
+                            'case "log" | "logs":\n            return stream.cmd_stream(cfg, rest)')
+        self.assertIn("# included in --all: ludics.tests.test_fleetworker_stream", lines)
+        self.assertNotIn(LAUNCH, lines)
+
+    def test_one_part(self) -> None:
+        lines = self.select("lib/ludics/fleetworker/execution.py", 'BATCH_SLOT_WAIT = "1800"', 'BATCH_SLOT_WAIT = "2400"')
+        self.assertIn(f"{LAUNCH} 'execution assign' 'execution slot' 'wave kit'", lines)
+
+
 class Narrowing(unittest.TestCase):
     def test_git_range(self) -> None:
         from ludics import owed
 
         with tempfile.TemporaryDirectory() as tmp:
-            def git(*args: str) -> None:
-                done = proc.run_tool("git", args, cwd=tmp)
-                self.assertEqual(done.rc, 0, done.stderr)
-
-            def commit() -> None:
-                git("add", "-A")
-                git("-c", "user.name=fixture", "-c", "user.email=f@example.org",
-                    "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
-
-            git("init", "-q", "-b", "main")
+            git(tmp, "init", "-q", "-b", "main")
             path = Path(tmp) / "old\nname"
             path.write_text("before\n")
-            commit()
-            git("branch", "base")
+            commit(tmp)
+            git(tmp, "branch", "base")
             path.rename(Path(tmp) / "new name")
-            commit()
+            commit(tmp)
             with contextlib.chdir(tmp):
                 diff = owed.changes(["--base", "base"])
             self.assertCountEqual([item.path for item in diff], ["old\nname", "new name"])
@@ -197,6 +279,10 @@ class Narrowing(unittest.TestCase):
         self.assertEqual(keys("import os\n" + edit), [module, "fleetworker/workers.py"])
         guarded = old.replace('case "log":', 'case "log" if v: return preflight.cmd_log()\n        case "log":')
         self.assertEqual(keys(guarded), [owed.DISPATCH, "fleetworker/preflight.py"])
+        for pattern, called in (('"log" | "logs"', ["fleetworker/workers.py"]), ('"log" | _', [])):
+            old = old.replace('case "log"', f"case {pattern}")
+            self.assertEqual(keys(old.replace("cmd_log()", "cmd_log(1)")), [owed.DISPATCH, *called])
+            old = old.replace(f"case {pattern}", 'case "log"')
 
     def test_sections_and_shared_helpers(self) -> None:
         from ludics import owed

@@ -19,7 +19,8 @@ that block every line is one of:
   annotated assignment whose target is a plain name (``X = ...``, ``X = Y = ...``, ``X: T = ...``).
   A name bound any other way (a tuple target, an import, a
   ``for``, a name under an ``if``) is no part, and a module whose source does not parse has none.
-  The one directory word allowed alongside modules is exactly ``issue-wave/templates/``;
+  The one directory word allowed alongside modules is exactly ``issue-wave/templates/``, and the
+  one other kind of word is a file outside the package, exactly one of ``FILES`` below (#1920);
 - a SUITE line: exactly four spaces, then words as POSIX ``shlex`` splits
   them. The first is a suite's path from the checkout root, or a glob (``*``, ``?``, ``[``; read
   by ``fnmatch``, whose ``*`` also crosses a ``/``) matching at least one. A suite is a
@@ -33,7 +34,7 @@ that block every line is one of:
 A group is a paragraph: one or more module lines, then one or more suite lines, each suite line
 driving every module of its group. Anything else in the block is refused: a suite line with no
 module line above it in its group, a module line after a suite line, a group with no suite line, a
-module or part named twice, a module word naming no file, a part naming a module that is not
+word named twice, a module or ``FILES`` word naming no file, a part naming a module that is not
 there or a name the module does not bind at its top level, and a module with no line of its own
 (a part's line does not stand for its module's). The modules are every regular
 ``*.py`` file below lib/ludics but each ``__init__.py`` and everything under ``lib/ludics/tests/``
@@ -56,6 +57,7 @@ from ludics.checkprompts.tree import Report, Tree
 
 PACKAGE = "lib/ludics"
 TEMPLATES = "issue-wave/templates/"
+FILES = ("scripts/wake-lab.sh", ".github/workflows/macos-weekly.yml")
 type SuiteMap = dict[str, list[tuple[str, ...]]]
 README = "lib/ludics/README.md"
 HEADING = "## Which suites drive each module"
@@ -225,9 +227,11 @@ def read_suite_map(report: Report, tree: Tree) -> SuiteMap | None:
                         ko(n, f"names '{word}' again (first on line {first + named[word] + 1})")
                     else:
                         named[word] = n
-                elif word != TEMPLATES and MODULE.fullmatch(word) is None:
+                elif word in FILES and not tree.is_file(word):
+                    ko(n, f"names '{word}', which is no file of this checkout")
+                elif word != TEMPLATES and word not in FILES and MODULE.fullmatch(word) is None:
                     ko(n, f"'{word}' is not a module path relative to lib/ludics, nor a part of one (<module>.py:<name>)")
-                elif word != TEMPLATES and word not in known_modules:
+                elif word != TEMPLATES and word not in FILES and word not in known_modules:
                     ko(n, f"names '{word}', which is no module of lib/ludics")
                 elif word in named:
                     ko(n, f"names '{word}' again (first on line {first + named[word] + 1})")
