@@ -291,7 +291,11 @@ From the checkout root, `scripts/py -m ludics.owed --base origin/main` prints th
 the committed diff from the merge base to HEAD. Add `--head REF` to inspect another tip against
 the checkout's current map. Use `--paths PATH ...` instead for checkout-relative paths without
 hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
+The files outside the package that may have a line are `FILES` in `checkprompts/suitemap.py`.
 Output names uncovered paths for a person to assess. See `owed.py` for the exact boundaries.
+
+A new `pr-review` option must be classified in `test_prreview_pathargs`. `owed` prints that module
+first for any `prreview/` change, a check of seconds ahead of the full run, which stays required.
 
 A usage case matches the verb and its positional tail, not the option list between them (the rule
 `test-fleet-worker.sh`'s usage cases follow), so a PR that adds an option does not edit the cases
@@ -317,6 +321,16 @@ issue-wave/templates/
     lib/ludics/tests/test_fleetworker_waveabjudge.py
     lib/ludics/tests/test_fleetworker_board.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+
+scripts/wake-lab.sh
+    scripts/test-wake-lab-linux.sh
+    scripts/test-wake-lab.sh
+
+.github/workflows/macos-weekly.yml
+    issue-wave/scripts/test-fleet-worker.sh "shard selection"
+    scripts/test-workflow-reporters.py
+    ship-pr/scripts/test-pr-review-api-contract.sh
+    lib/ludics/tests/test_prreview_base.py
 
 owed.py
     lib/ludics/tests/test_owed.py
@@ -952,8 +966,21 @@ prreview/workflows.py prreview/workflow_yaml.py
     ship-pr/scripts/test-pr-review-base-*.sh
     ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-watch.sh
 
-prreview/mergebuild.py prreview/commentonly.py prreview/mergedry.py prreview/buildhistory.py prreview/mergeref.py
+prreview/mergebuild.py
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_buildhistory.py
+    lib/ludics/tests/test_prreview_commentonly.py
+    lib/ludics/tests/test_prreview_watch.py
+    scripts/test-python-shards.py
+
+prreview/commentonly.py prreview/mergedry.py prreview/buildhistory.py prreview/mergeref.py
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-watch.sh
     lib/ludics/tests/test_prreview_mergebuild.py

@@ -1,17 +1,20 @@
 """Print the commands selected by the checkout's suite map (#1825).
 
 Recognised forms (closed). Read only checkprompts.suitemap's validated fenced
-paragraphs: module paths, module.py:NAME and the literal issue-wave/templates/
-key over exact suite paths, section substrings or argument-free globs. No other
-Markdown or call graph is inferred. Also select edited suites themselves and
-both package guards for lib/. Report every otherwise uncovered path.
+paragraphs: module paths, module.py:NAME, the literal issue-wave/templates/ key
+and suitemap.FILES over exact suite paths, section substrings or argument-free
+globs. No other Markdown or call graph is inferred. Also select edited suites
+themselves and both package guards for lib/, and ahead of those the option
+classification for any prreview/ path, whether or not its options changed.
+Report every otherwise uncovered path.
 
 --base compares committed blobs from the merge base to --head (default HEAD),
 including both sides of renames. --paths takes literal checkout-relative names.
 Narrow only regular-file edits with both blobs. Python parts are unique, whole
 top-level AST statement lines, including decorators. The remaining bytes and
-part order must agree. For run_verb, also take the modules in changed literal
-match arms' direct module.function(...) calls, even on a whole-module edit.
+part order must agree. For run_verb, also take the modules in changed match
+arms' direct module.function(...) calls, even on a whole-module edit. An arm's
+pattern is one value or an or-pattern of values only.
 Config and load_config narrow only together: one new bare `name: str`, its
 Config keyword from _or_default/_unset_default(env, "KEY", default) or
 env.get("KEY", default), and optionally a new DEFAULT_NAME string assignment
@@ -44,6 +47,11 @@ DISPATCH = "fleetworker/__main__.py:run_verb"
 CONFIG = "fleetworker/config.py"
 CONFIG_PARTS = [CONFIG + ":Config", CONFIG + ":load_config"]
 UNITS = sm.PACKAGE + "/tests/"
+# Unquoted, so the pasting shell expands it: the count is the running box's.
+JOBS = '--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
+# Two lines: an interactive zsh reads a trailing comment as arguments.
+OPTIONS = ["# quick first check for a new pr-review option (--all stays required):",
+           "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] | --paths PATH ...)"
 
 
@@ -144,7 +152,8 @@ def arms(source: str) -> set[tuple[str, frozenset[str]]]:
                 continue
             for case in statement.cases:
                 pattern = case.pattern
-                if not isinstance(pattern, ast.MatchValue):
+                alternatives = pattern.patterns if isinstance(pattern, ast.MatchOr) else [pattern]
+                if not all(isinstance(p, ast.MatchValue) for p in alternatives):
                     continue
                 modules = {
                     f"fleetworker/{call.func.value.id}.py"
@@ -289,7 +298,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
     known = set(sm.suites(tree))
     runs: dict[str, set[str]] = {}
     notes: list[str] = []
-    package = False
+    package = options = False
 
     def add(path: str, *args: str) -> None:
         # An unqualified run subsumes every section selection for that suite.
@@ -301,6 +310,8 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
     for change in diff:
         path = change.path
         package |= path.startswith("lib/")
+        options |= path.startswith(sm.PACKAGE + "/prreview/")
+        key = sm.TEMPLATES if path.startswith(sm.TEMPLATES) else path
         if path == FLEET and path in known:
             selected = fleet_sections(change, tree)
             names = shlex.join([u(name) for name in selected]) if selected else "all sections"
@@ -308,17 +319,19 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
             add(path, *selected)
         elif path in known:
             add(path)
-        elif path.startswith(sm.TEMPLATES) and sm.TEMPLATES in mapping:
-            for run in mapping[sm.TEMPLATES]:
+        elif key in (sm.TEMPLATES, *sm.FILES) and key in mapping:
+            for run in mapping[key]:
                 add(*run)
         elif path.startswith(sm.PACKAGE + "/") and (module := path[len(sm.PACKAGE) + 1:]) in mapping:
-            for key in module_keys(change, module, mapping, diff):
-                for run in mapping[key]:
+            for part in module_keys(change, module, mapping, diff):
+                for run in mapping[part]:
                     add(*run)
         else:
             notes.append("# no suite mapping: " + shell_quote(u(path)))
 
     result = notes
+    if options:
+        result += OPTIONS
     if package:
         result += ["npx --yes pyright@1.1.414", "scripts/py scripts/run-python-tests.py --all"]
     for path, args in sorted(runs.items()):
@@ -341,7 +354,9 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
             prefix.append("python3")
         elif path == "ship-pr/scripts/test-post-merge-cleanup.sh":
             prefix = ["env", "SHIP_PR_TEST_JOBS=4", *prefix]
-        result.append(shlex.join([*prefix, u(path), *sorted(u(arg) for arg in args)]))
+        words = [shlex.join([*prefix, u(path)]), *([JOBS] if path == FLEET else []),
+                 *sorted(shlex.quote(u(arg)) for arg in args)]
+        result.append(" ".join(words))
     return result
 
 
