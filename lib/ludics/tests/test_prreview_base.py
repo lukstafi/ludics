@@ -20,6 +20,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from ludics import cli, proc
 from ludics.prreview import base
 from ludics.prreview.ere import Matcher
+from ludics.prreview.workflows import Reads, RecognitionLimits
 from ludics.prreview.workflow_yaml import glob_ere, paths_ignore_covers, workflow_filter, workflow_keys
 from ludics.prreview.checkruns import newest_first
 from ludics.prreview.shtext import encode_ref, tab_fields
@@ -391,6 +392,10 @@ class WaitLoop(unittest.TestCase):
         ):
             with self.subTest(text=text, path=path):
                 answers = world(C, runs({"conclusion": "success", "head_sha": A}), **{
+                    "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [
+                        {"id": 1, "name": "ci"},
+                        {"id": 2, "name": "other", "path": ".github/workflows/other.yml",
+                         "state": "disabled_manually"}]}),
                     f"repos/o/r/contents/.github/workflows/ci.yml?ref={C}": text,
                     f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                         {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
@@ -2047,7 +2052,7 @@ class LongRangePathFilterCache(unittest.TestCase):
 
     @staticmethod
     def _chain(n: int, *, base_sha: str = A) -> list[str]:
-        return [f"{i + 1:040x}" for i in range(n)]
+        return [f"{i + 1:08x}{0:032x}" for i in range(n)]
 
     def _range_world(
         self,
@@ -2248,10 +2253,16 @@ class LongRangePathFilterCache(unittest.TestCase):
 
     def _edited(self, files: dict[int, list[dict[str, str]]], text: str = LEAN_YAML,
                 ) -> tuple[list[str], dict[str, Answer]]:
-        """A 5-commit range whose commits at the given indexes change the given files."""
+        """A 5-commit range whose commits at the given indexes change the given files. ``ci`` ran
+        at the tip, so ``Lean proofs`` alone trails it."""
         commits = self._chain(5)
         answers = self._range_world(commits, file_overrides={commits[i]: f for i, f in files.items()})
         answers[f"repos/o/r/contents/{self.LEAN}?ref={commits[-1]}"] = text
+        answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+            {"id": 1, "name": "Lean proofs", "state": "active", "path": self.LEAN},
+            {"id": 2, "name": "ci", "state": "active", "path": self.CI}]})
+        answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+            {"workflow_id": 2, "name": "ci", "conclusion": "success", "head_sha": commits[-1]})
         return commits, answers
 
     def test_another_workflows_edit_keeps_the_proof(self) -> None:
@@ -2292,12 +2303,40 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self.assertIn("path-filter proof for Lean\\ proofs not attempted:"
                               f" {shell_quote(named)} changed at {commits[at][:8]}", out)
 
+    def test_a_changed_workflow_the_list_lacks_refuses_while_it_stands_at_the_tip(self) -> None:
+        new = ".github/workflows/new.yml"
+        commits, answers = self._edited({2: [{"filename": new}]})
+        directory = f"repos/o/r/contents/.github/workflows?ref={commits[-1]}"
+        for case, at_tip, expected in (
+            ("added", [self.LEAN, self.CI, new], 4),
+            ("deleted", [self.LEAN, self.CI], 0),
+            ("the directory did not read", None, 4),
+        ):
+            with self.subTest(case=case):
+                answers[directory] = (1, "gh: Server Error (HTTP 500)") if at_tip is None else json.dumps(
+                    [{"type": "file", "path": p} for p in at_tip])
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, expected, out + err)
+                refusal = (f"path-filter proof for Lean\\ proofs not attempted: {new} changed"
+                           " and is not in the repository's workflow list")
+                self.assertEqual(refusal in out, expected == 4, out)
+
+    def test_no_refusal_is_carried_into_the_next_call(self) -> None:
+        commits, answers = self._edited({2: [{"filename": self.LEAN}]})
+        reads = Reads(GhSession(config(), run=Endpoints(answers), sleep=lambda _s: None), "o/r",
+                      RecognitionLimits(), lambda _name: False)
+        self.assertIsNone(reads.range_files(A, commits[-1], self.LEAN))
+        self.assertEqual(reads.range_refusal, f"{self.LEAN} changed at {commits[2][:8]}")
+        self.assertIsNone(reads.range_files(A, B, self.LEAN))
+        self.assertEqual(reads.range_refusal, "")
+
     def test_one_cached_range_answers_each_workflow_by_its_own_file(self) -> None:
         # Lean proofs passes over the range first; lint, whose file it changed, is then named.
         commits, answers = self._edited({2: [{"filename": ".github/workflows/lint.yml"}]}, self.BARE_YAML)
         answers.update({
             "repos/o/r/actions/workflows?per_page=100": json.dumps(
-                {"workflows": [{"id": 1, "name": "Lean proofs"}, {"id": 2, "name": "lint"}]}),
+                {"workflows": [{"id": 1, "name": "Lean proofs", "path": self.LEAN},
+                               {"id": 2, "name": "lint", "path": ".github/workflows/lint.yml"}]}),
             "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/lint.yml"}),
             "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
                 {"workflow_id": 2, "name": "lint", "conclusion": "success", "head_sha": A}),

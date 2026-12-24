@@ -1609,8 +1609,9 @@ its first parent, so a merge reached through its second parent would hide, behin
 first-parent diff, everything the push carried — and after a force-push the judged commit is not an
 ancestor at all, which `behind_by` says. The one filter read has to be the one that applied, too —
 so no commit on the path may touch that workflow's own file (the refusal names the file and the
-commit; an edit to another workflow is a path like any other, #1951), and each commit's files are
-read across every page, since that endpoint serves 300 at a time by default. The cases pin both directions
+commit; an edit to another workflow is a path like any other, once the repository's workflow list
+carries that workflow, #1951), and each commit's files are read across every page, since that
+endpoint serves 300 at a time by default. The cases pin both directions
 — a source file in the range, a source change reverted inside it, a workflow file changed inside
 it, a judged commit that is not an ancestor, a merge reached through its second parent, a range
 past the commit cap or only partly in hand, a file list of 300 (one default page), a

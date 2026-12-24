@@ -149,7 +149,7 @@ from ludics.prreview import jqsem
 from ludics.prreview import knobs
 from ludics.prreview.ere import Matcher
 from ludics.prreview.gate import GateConfig, Gate, load_gate_config
-from ludics.prreview.workflows import Reads
+from ludics.prreview.workflows import WORKFLOW_DIR, Reads
 from ludics.prreview.checkruns import conclusion_class, newest_first
 from ludics.prreview.runners import tip_whole_run_advice
 from ludics.prreview.budget import pause, sleep_for_poll
@@ -662,6 +662,8 @@ class Base:
         self._repo_gate: Gate | None = None
         self._trigger_cache: dict[str, Trigger] = {}
         self._filter_cache: dict[str, FilterResult] = {}
+        # The files of the workflows ``workflow_list`` last read, whatever their state.
+        self._listed_paths: set[str] = set()
 
     # --- gh ---
 
@@ -720,6 +722,7 @@ class Base:
         items = _items(get(doc, "workflows"))
         if items is None:
             return None
+        self._listed_paths = {tsv(get(w, "path")) for w in items}
         return [(jq_raw(get(w, "id")), tsv(get(w, "name"))) for w in items
                 if not active_only or get(w, "state") in (None, "active")]
 
@@ -942,18 +945,34 @@ class Base:
         ignore_pats = None if patterns is not None else workflow_filter(body, "push", "paths-ignore")
         if patterns is None and not ignore_pats:
             return FilterResult(None)
+        unproven = f"path-filter proof for {shell_quote(name)} not attempted: "
         files = self.reads.range_files(vsha, tip, trigger.path)
         if files is None:
             why = self.reads.range_refusal
-            return FilterResult(
-                None, f"path-filter proof for {shell_quote(name)} not attempted: {why}" if why else "")
+            return FilterResult(None, unproven + why if why else "")
+        reason = None
         if patterns is not None:
             # The file reader returns @tsv fields. An escaped name cannot prove a non-match.
             if files and all("\\" not in f and not any(p.search(f) for p in patterns) for f in files):
-                return FilterResult("outside the paths filter of")
+                reason = "outside the paths filter of"
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
-            return FilterResult("within the paths-ignore of")
-        return FilterResult(None)
+            reason = "within the paths-ignore of"
+        if reason is not None and (unlisted := self.unlisted_workflow(files, tip)):
+            return FilterResult(
+                None, f"{unproven}{shell_quote(unlisted)} changed and is not in the repository's workflow list")
+        return FilterResult(reason)
+
+    def unlisted_workflow(self, files: Sequence[str], tip: str) -> str:
+        """A workflow file among the changed ``files`` that stands at the tip and that the
+        repository's workflow list does not carry, or "". The list lags a push, and off the default
+        branch it holds only what has run, so a workflow the range adds can have its first run
+        coming with no line here to say so (ludics#1951). A listed one has its own line; one the
+        range deleted creates no run."""
+        changed = [f for f in files if f.startswith(WORKFLOW_DIR) and f not in self._listed_paths]
+        if not changed:
+            return ""
+        at_tip = self.reads.workflow_files_at(tip)
+        return next((f for f in changed if at_tip is None or f in at_tip), "")
 
     def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> tuple[str | None, str]:
         """Every workflow trailing the tip with no run at it needs its own proof. Returns
