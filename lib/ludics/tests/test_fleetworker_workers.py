@@ -1554,16 +1554,19 @@ class TmuxEnvironment(unittest.TestCase):
             tmux = home / "tmux"
             tmux.write_text(
                 '#!/bin/sh\n'
+                '[ "$1" != -L ] || shift 2\n'
                 'case "$1" in\n'
                 '  show-environment) exec /bin/cat "$HOME/server" ;;\n'
                 '  new-session) printf "PATH=%s\\n" "$PATH" > "$HOME/server" ;;\n'
-                '  display-message) echo "/tmp/a b/default"; exit 0 ;;\n'
+                '  display-message) [ ! -e "$HOME/gone" ] || exit 1; echo "/tmp/a b/sock"; exit 0 ;;\n'
                 '  *) exit 0 ;;\n'
                 'esac\n'
                 'printf "%s\\n" "$PATH" "${ROCM_PATH-unset}" "${HIP_PATH-unset}" "${OPAM_SWITCH_PREFIX-unset}"\n'
             )
             tmux.chmod(0o755)
+            # The seed is a Mac's, so no case reads this host's /etc/environment.
             script = farside.HELPERS + """
+bounded() { "$2" Darwin -; }
 check() (
   BOX_IS_LOCAL=$1
   tmux_env_check || { printf '%s\\n' "$tmux_env_msg"; exit 1; }
@@ -1597,13 +1600,25 @@ check() (
         self.assertEqual(result.returncode, 1, result)
         self.assertEqual(result.stdout, "no tmux on PATH\n")
 
-    def test_the_remedy_names_the_default_servers_socket(self) -> None:
-        # The operator's shell may sit in a session of another server, where a bare `tmux` goes.
-        result = self.client("export PATH=/new\n", 'printf "PATH=/old\\nROCM_PATH=/usr\\n" > "$HOME/server"\n'
-                             'type() { printf %s "$HOME/tmux"; }\ncheck 1')
-        self.assertEqual(result.returncode, 1, result)
-        self.assertIn(r"run `tmux -S /tmp/a\ b/default set-environment -g PATH /new && "
-                      r"tmux -S /tmp/a\ b/default set-environment -gu ROCM_PATH`", result.stdout)
+    STALE = 'printf "PATH=/old\\nROCM_PATH=/usr\\n" > "$HOME/server"\ntype() { printf %s "$HOME/tmux"; }\n'
+
+    def test_the_remedy_names_the_inspected_servers_socket(self) -> None:
+        # The operator's shell can resolve a bare `tmux` or a `-L <name>` to another server.
+        for sock in ("", "wave"):
+            with self.subTest(sock=sock):
+                result = self.client("export PATH=/new\n", f"{self.STALE}TMUX_SOCKET={sock}\ncheck 1")
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn(r"run `tmux -S /tmp/a\ b/sock set-environment -g PATH /new && "
+                              r"tmux -S /tmp/a\ b/sock set-environment -gu ROCM_PATH`", result.stdout)
+
+    def test_a_server_that_names_no_socket_gets_no_command(self) -> None:
+        for sock in ("", "wave"):
+            for action in ("check 1", "tmux_restart_advice iw-w1", "tmux_restart_advice notes"):
+                with self.subTest(sock=sock, action=action):
+                    result = self.client("export PATH=/new\n", f': > "$HOME/gone"\n{self.STALE}TMUX_SOCKET={sock}\n{action}')
+                    self.assertIn("stopped answering during the check", result.stdout)
+                    self.assertIn("try again", result.stdout)
+                    self.assertNotRegex(result.stdout, "set-environment|kill-server|`")
 
     def linux_refusal(self, environment: str | None) -> str:
         """check 1's refusal on a Linux box whose /etc/environment is the text given (None: absent)."""

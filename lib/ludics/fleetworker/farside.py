@@ -54,6 +54,7 @@ from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 # tmux invocation and portable helpers on macOS and Linux alike, and BOX = the name the coordinator
 # addressed the box by, so every line it prints is greppable by that name.
 HELPERS = r"""set -uo pipefail
+shopt -u xpg_echo   # else (BASHOPTS, BASH_ENV) every echo below unescapes the %q words of a printed command
 expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
 tmux_exe=""
 tm() {
@@ -637,7 +638,7 @@ tmux_env_compare() {
   # `exit-empty off` keeps a server alive with no session at all, so the server is found by its
   # environment, never by its session list.
   genv=$(tm show-environment -g 2>/dev/null) || return 0   # no server running
-  tmx=$(tmux_command)
+  tmx=$(tmux_command) || tmx=""
   # A variable named in `update-environment` is copied from the launching client into every new
   # session (removed there when the client lacks it), so the worker gets the fresh shell's value
   # whatever the global one says: comparing it would refuse a safe launch.
@@ -667,18 +668,21 @@ tmux_env_compare() {
     diff="$diff, $v is $sval in the server but $fval in a fresh shell"
   done
   [ -n "$diff" ] || return 0
+  if [ -z "$tmx" ]; then
+    printf '%s\n' "stale tmux server environment (${diff#, }), on a server that stopped answering during the check: try again"
+    return 1
+  fi
   # The remedy leaves every session alone, since a box in a running wave always has live workers
   # (#1922). It is printed, not applied: the server is shared with whoever else uses the socket.
   printf '%s\n' "stale tmux server environment (${diff#, }): a CLI worker started now would inherit the server's values; on $BOX, run \`${fix# && }\` and try again (new sessions take these values; running workers keep theirs)"
   return 1
 }
-# The tmux invocation a printed remedy starts with. It names the server this shell reached: a bare
-# `tmux` typed inside a tmux session reaches that session's server instead.
+# The tmux invocation a printed remedy starts with, or status 1 when the server names no socket (it
+# just exited, say): then no remedy is printed. By socket path, since the operator's shell may
+# resolve a bare `tmux` ($TMUX) or a `-L <name>` (TMUX_TMPDIR) to another server.
 tmux_command() {
   local sock
-  if [ -n "$TMUX_SOCKET" ]; then printf 'tmux -L %q' "$TMUX_SOCKET"
-  elif sock=$(tm display-message -p '#{socket_path}' 2>/dev/null) && [ -n "$sock" ]; then printf 'tmux -S %q' "$sock"
-  else printf tmux; fi
+  sock=$(tm display-message -p '#{socket_path}' 2>/dev/null) && [ -n "$sock" ] && printf 'tmux -S %q' "$sock"
 }
 # How to replace a server whose GitHub credential is bad (tmux_gh_check: no variable to set is known
 # there), given its session list: every live worker is an iw-<name> session on this socket (`ls`
@@ -688,7 +692,7 @@ tmux_restart_advice() {
   while IFS= read -r line; do
     case "$line" in iw-*) workers="$workers $line" ;; ?*) others="$others $line" ;; esac
   done <<< "$1"
-  tmx=$(tmux_command)
+  tmx=$(tmux_command) || { echo "the server stopped answering during the check, so try again"; return; }
   # Whichever branch names kill-server also names what else it would end: on the default socket
   # those are the user's own sessions.
   others=${others:+ (kill-server also ends its non-worker session(s):$others)}
