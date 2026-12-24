@@ -524,25 +524,46 @@ state_of() {
 # just read the box's startup files. Local bash -s inherits the caller instead (#1670), so use
 # the account's non-interactive shell from HOME with no caller exports. Seed PATH as sshd
 # does on the Macs, or from Ubuntu's PAM environment, since fleet startup prepends to it.
-# Read only literal PATH= lines in /etc/environment (bare or double quoted, last wins).
-# Never source it. Custom sshd/PAM settings or startup conditional on SSH can still differ
-# across transports, in which case the exact comparison below still refuses.
+# Custom sshd/PAM settings or startup conditional on SSH can still differ across transports, in
+# which case the exact comparison below still refuses.
 # Bash needs its ssh startup file explicitly, zsh reads .zshenv itself. Only the four exports
 # cross back, one record per name in order (+value or -), like tmux's single-line values.
-# The final marker distinguishes completion from an early exit 0 in a startup file.
+# The final marker distinguishes completion from an early exit 0 in a startup file. With no PATH
+# to seed, the one record is !reason.
 TMUX_ENV_VARS="PATH ROCM_PATH HIP_PATH OPAM_SWITCH_PREFIX"
-tmux_local_env() {
-  local shell user line base=/usr/bin:/bin:/usr/sbin:/sbin
-  if [ "$1" = Linux ] && [ -f "$2" ]; then
+# tmux_path_seed <uname -s> <environment file>: the PATH sshd gives a session before its shell
+# starts, or the reason it is unknown and status 1. On Linux that is the file's last PATH record,
+# never sourced, in one of two spellings: PATH=<value> or PATH="<value>", from the line's first
+# column, the value nonempty with no blank, quote, `$`, backtick, backslash or `#`. PAM reads more
+# (indentation, `export`, single quotes, a trailing comment), so any other line that assigns PATH
+# is refused, wherever it stands. With no record (or no regular file) sshd's compiled-in default
+# applies, which differs between builds: refused too, since a guess would put a wrong value in
+# tmux_env_compare's remedy. Not modelled: a record a backslash continues from the line before.
+tmux_path_seed() {
+  local line record base=""
+  [ "$1" = Linux ] || { printf '%s' /usr/bin:/bin:/usr/sbin:/sbin; return 0; }
+  if [ -f "$2" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
+      record=${line#"${line%%[![:space:]]*}"}
+      case "$record" in export[[:space:]]*) record=${record#export}; record=${record#"${record%%[![:space:]]*}"} ;; esac
+      case "$record" in PATH=*|PATH[[:space:]]*=*) ;; *) continue ;; esac
+      base=""
       case "$line" in
         PATH=\"*\") base=${line#PATH=\"}; base=${base%\"} ;;
         PATH=*) base=${line#PATH=} ;;
-        *) continue ;;
       esac
-      case "$base" in ''|*[\"\'\$\`\\\#]*) return 1 ;; esac
-    done < "$2" || return 1
+      case "$base" in ''|*[[:space:]\"\'\$\`\\\#]*)
+        printf '%s has a PATH record in a spelling this check does not read (%q); write it as PATH="<dir>:<dir>..." with literal directories' "$2" "$line"
+        return 1 ;;
+      esac
+    done < "$2" || { printf 'cannot read %s' "$2"; return 1; }
   fi
+  [ -n "$base" ] || { printf '%s has no PATH record, so the PATH sshd gives a session is unknown; add PATH="<dir>:<dir>..." with the PATH an ssh session starts from' "$2"; return 1; }
+  printf '%s' "$base"
+}
+tmux_local_env() {
+  local shell user base
+  base=$(tmux_path_seed "$1" "$2") || { printf '!%s\n' "$base"; return 1; }
   shell=$(/usr/bin/perl -e 'print((getpwuid($<))[8])') || return 1
   user=$(/usr/bin/id -un) || return 1
   case "$shell" in */bash|*/zsh) ;; *) return 1 ;; esac
@@ -591,7 +612,10 @@ tmux_env_check() {
   local v fresh record
   if [ "$BOX_IS_LOCAL" = 1 ]; then
     tmux_env_msg="cannot read the local tmux environment from a fresh bash or zsh on $BOX"
-    fresh=$(bounded 10 tmux_local_env "$(/usr/bin/uname -s)" /etc/environment) || return 1
+    fresh=$(bounded 10 tmux_local_env "$(/usr/bin/uname -s)" /etc/environment) || {
+      case "$fresh" in '!'*) tmux_env_msg="$tmux_env_msg: ${fresh#!}" ;; esac
+      return 1
+    }
     tmux_exports=()
     {
       for v in $TMUX_ENV_VARS; do
@@ -609,11 +633,11 @@ tmux_env_check() {
   tmux_env_msg=$(tmux_run tmux_env_compare)
 }
 tmux_env_compare() {
-  local sessions genv refreshed v line skip sset sval fset fval diff=""
-  genv=$(tm show-environment -g 2>/dev/null) || return 0   # no server running
+  local genv refreshed v line skip sset sval fset fval diff="" fix="" tmx
   # `exit-empty off` keeps a server alive with no session at all, so the server is found by its
-  # environment, never by its session list; an unreadable list is an empty one.
-  sessions=$(tm list-sessions -F '#{session_name}' 2>/dev/null) || sessions=""
+  # environment, never by its session list.
+  genv=$(tm show-environment -g 2>/dev/null) || return 0   # no server running
+  tmx=$(tmux_command)
   # A variable named in `update-environment` is copied from the launching client into every new
   # session (removed there when the client lacks it), so the worker gets the fresh shell's value
   # whatever the global one says: comparing it would refuse a safe launch.
@@ -629,6 +653,8 @@ tmux_env_compare() {
     done <<< "$genv"
     fset=0; fval=""; if [ -n "${!v+x}" ]; then fset=1; fval=${!v}; fi
     [ "$sset" = "$fset" ] && [ "$sval" = "$fval" ] && continue
+    if [ "$fset" = 1 ]; then fix="$fix && $tmx set-environment -g $v $(printf '%q' "$fval")"
+    else fix="$fix && $tmx set-environment -gu $v"; fi
     if [ "$v" = PATH ] && [ "$sset$fset" = 11 ]; then
       diff="$diff, $(tmux_path_diff "$sval" "$fval")"
       continue
@@ -638,18 +664,22 @@ tmux_env_compare() {
     diff="$diff, $v is $sval in the server but $fval in a fresh shell"
   done
   [ -n "$diff" ] || return 0
-  printf '%s\n' "stale tmux server environment (${diff#, }): a CLI worker started now would inherit the server's values; $(tmux_restart_advice "$sessions")"
+  # The remedy leaves every session alone, since a box in a running wave always has live workers
+  # (#1922). It is printed, not applied: the server is shared with whoever else uses the socket.
+  printf '%s\n' "stale tmux server environment (${diff#, }): a CLI worker started now would inherit the server's values; on $BOX, run \`${fix# && }\` and try again (new sessions take these values; running workers keep theirs)"
   return 1
 }
-# How to get a server with a fresh environment, given its session list: every live worker is an
-# iw-<name> session on this socket (`ls` reads RUNNING from the same sessions), and kill-server
-# ends every session the server holds.
+# The tmux invocation a printed remedy starts with: this check's own server.
+tmux_command() { if [ -n "$TMUX_SOCKET" ]; then printf 'tmux -L %q' "$TMUX_SOCKET"; else printf tmux; fi; }
+# How to replace a server whose GitHub credential is bad (tmux_gh_check: no variable to set is known
+# there), given its session list: every live worker is an iw-<name> session on this socket (`ls`
+# reads RUNNING from the same sessions), and kill-server ends every session the server holds.
 tmux_restart_advice() {
   local line workers="" others="" tmx
   while IFS= read -r line; do
     case "$line" in iw-*) workers="$workers $line" ;; ?*) others="$others $line" ;; esac
   done <<< "$1"
-  if [ -n "$TMUX_SOCKET" ]; then tmx="tmux -L $(printf '%q' "$TMUX_SOCKET")"; else tmx=tmux; fi
+  tmx=$(tmux_command)
   # Whichever branch names kill-server also names what else it would end: on the default socket
   # those are the user's own sessions.
   others=${others:+ (kill-server also ends its non-worker session(s):$others)}

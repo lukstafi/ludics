@@ -2431,18 +2431,11 @@ expect "a tmux server whose environment matches a fresh shell passes" 0 "PREFLIG
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-match" SHIM_TMUX_SESSIONS="iw-live" "$FW" preflight testbox --no-probe
 expect "no tmux server running passes (the next launch starts a fresh one)" 0 "PREFLIGHT OK" -- \
   "${fresh[@]}" HIP_PATH=/usr SHIM_TMUX_GENV=none "$FW" preflight testbox --no-probe
-expect "a server still exporting a dropped ROCM_PATH refuses, naming it, and says to wait for its live worker" 1 \
-  "stale tmux server environment (ROCM_PATH is /usr in the server but unset in a fresh shell): .*wait for its live worker session(s) (iw-w7 iw-w8; \`fleet-worker.sh ls testbox\`) to finish" -- \
+expect "a server still exporting a dropped ROCM_PATH refuses, naming it and the command that repairs it" 1 \
+  "stale tmux server environment (ROCM_PATH is /usr in the server but unset in a fresh shell): .*; on testbox, run \`tmux -L $FLEET_TMUX_SOCKET set-environment -gu ROCM_PATH\` and try again (new sessions take these values; running workers keep theirs)" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_SESSIONS="iw-w7 iw-w8" "$FW" preflight testbox --no-probe
-grep -q 'restart it with' <<<"$out" && ko "kill-server offered as the fix while a worker session is live -- $out" \
-  || ok "no restart is offered while a worker session is live"
-expect "with no live worker session, the refusal names the socket's kill-server" 1 \
-  "ROCM_PATH is /usr in the server .*no worker session is live on it, so restart it with \`tmux -L $FLEET_TMUX_SOCKET kill-server\` and try again" -- \
-  "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" "$FW" preflight testbox --no-probe
-expect "...and warns which non-worker sessions a kill-server would end" 1 "kill-server also ends its non-worker session(s): notes)" -- \
-  "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_SESSIONS="notes" "$FW" preflight testbox --no-probe
-expect "...and warns of them too when the advice is to wait for live workers first" 1 "to finish, then .*kill-server.* if it outlives them (kill-server also ends its non-worker session(s): notes)" -- \
-  "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_SESSIONS="iw-w7 notes" "$FW" preflight testbox --no-probe
+grep -q 'kill-server\|wait for' <<<"$out" && ko "a stale variable's remedy ends or waits for live sessions -- $out" \
+  || ok "...with nothing to wait for or kill"
 expect "a variable tmux refreshes from the client (update-environment) is not compared" 0 "PREFLIGHT OK" -- \
   "${fresh[@]}" SHIM_TMUX_GENV="$TMP/genv-rocm" SHIM_TMUX_UPDATE_ENV="ROCM_PATH" "$FW" preflight testbox --no-probe
 expect "...while the variables it does not refresh still are" 1 "PATH entry 1 is /old/bin in the server" -- \
@@ -2490,7 +2483,7 @@ kill_real_server "$envsock"
 tmux_startup "$HOME"
 real_server "$envsock" iw-real ROCM_PATH=/usr
 expect "a real server started with ROCM_PATH=/usr refuses a fresh shell without it" 1 \
-  "ROCM_PATH is /usr in the server but unset in a fresh shell): .*wait for its live worker session(s) (iw-real;" -- \
+  "ROCM_PATH is /usr in the server but unset in a fresh shell): .*run \`tmux -L $envsock set-environment -gu ROCM_PATH\`" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe
 # update-environment, on the real server: tmux copies ROCM_PATH from the launching client into
 # each new session, so the stale global value reaches no worker and the launch is safe.
@@ -2501,9 +2494,24 @@ expect "a real server that refreshes ROCM_PATH from the client passes despite it
 # exit-empty off: the server outlives its last session and a new one would still inherit from it.
 "$REAL_TMUX" -L "$envsock" set-option -g exit-empty off
 "$REAL_TMUX" -L "$envsock" kill-session -t iw-real
-expect "a real server left with no session (exit-empty off) is still checked" 1 "ROCM_PATH is /usr in the server .*no worker session is live on it, so restart it with \`tmux -L $envsock kill-server\`" -- \
+expect "a real server left with no session (exit-empty off) is still checked" 1 "ROCM_PATH is /usr in the server .*run \`tmux -L $envsock set-environment -gu ROCM_PATH\`" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe
 kill_real_server "$envsock"
+# The printed remedy, followed as printed with a live worker session on the server (#1922): one
+# variable moved, one (with a blank) gained and two dropped since the server started.
+printf 'export HIP_PATH="/opt/a b"\n' >> "$HOME/.config/fleet/env.sh"
+real_server "$envsock" iw-real PATH="/old/bin:$PATH" ROCM_PATH=/usr OPAM_SWITCH_PREFIX=/o
+pane=$("$REAL_TMUX" -L "$envsock" list-panes -t =iw-real -F '#{pane_pid}')
+expect "a server stale in all four variables refuses while its worker is live" 1 "stale tmux server environment (PATH entry 1 is /old/bin in the server" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+remedy=$(sed -n 's/.*; on testbox, run `\(.*\)` and try again.*/\1/p' <<<"$out")
+[ -n "$remedy" ] && "${fresh[@]}" bash -c "$remedy" && ok "...printing commands that run" || ko "the printed remedy failed: $remedy -- $out"
+expect "...after which the preflight passes" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- \
+  "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
+[ -n "$pane" ] && kill -0 "$pane" 2>/dev/null && [ "$("$REAL_TMUX" -L "$envsock" list-panes -t =iw-real -F '#{pane_pid}')" = "$pane" ] &&
+  ok "...with the worker's session still running its process" || ko "the remedy cost the live session: pane $pane"
+kill_real_server "$envsock"
+tmux_startup "$HOME"
 real_server "$envsock" iw-real
 # The GitHub probe runs inside that server too (ludics-lite#374), as a throwaway session, and
 # remain-on-exit must not leave it behind.
@@ -2516,8 +2524,9 @@ kill_real_server "$envsock"
 # A server whose environment hands gh a dead credential (the shim reads SHIM_GH from the
 # environment it runs in, as gh reads GH_TOKEN): this session's probe passes, the server's refuses.
 real_server "$envsock" iw-real SHIM_GH=401
+"$REAL_TMUX" -L "$envsock" new-session -d -s notes 'sleep 60' || ko "fixture: no second session on $envsock"
 expect "a real server whose environment has a dead GitHub credential refuses a CLI launch" 1 \
-  "PREFLIGHT REFUSED testbox: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401)): a CLI worker started now would inherit it; wait for its live worker session(s) (iw-real; " -- \
+  "PREFLIGHT REFUSED testbox: the running tmux server on testbox gives a new session a GitHub credential that does not work (gh api user: gh: Bad credentials (HTTP 401)): a CLI worker started now would inherit it; wait for its live worker session(s) (iw-real; .*to finish, then .*kill-server.* if it outlives them (kill-server also ends its non-worker session(s): notes)" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe --no-cross
 expect "...but not a native one, which never runs under tmux" 0 "PREFLIGHT OK" -- \
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --native-claude --no-cross

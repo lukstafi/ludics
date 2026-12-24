@@ -1596,19 +1596,33 @@ check() (
         self.assertEqual(result.returncode, 1, result)
         self.assertEqual(result.stdout, "no tmux on PATH\n")
 
-    def test_a_nonliteral_pam_path_refuses(self) -> None:
-        result = self.client("true\n", """
-printf '%s\\n' 'PATH="$HOME/bin:$PATH"' > "$HOME/environment"
-bounded() { "$2" Linux "$HOME/environment"; }
-check 1
-""")
+    def linux_refusal(self, environment: str | None) -> str:
+        """check 1's refusal on a Linux box whose /etc/environment is the text given (None: absent)."""
+        write = "" if environment is None else f'printf %s {shlex.quote(environment)} > "$HOME/environment"\n'
+        result = self.client("true\n", write + 'bounded() { "$2" Linux "$HOME/environment"; }\ncheck 1')
         self.assertEqual(result.returncode, 1, result)
-        self.assertIn("cannot read the local tmux environment", result.stdout)
+        return result.stdout
+
+    def test_a_missing_pam_path_record_refuses_naming_it(self) -> None:
+        for text in (None, "", "OTHER=yes\n", "#PATH=/usr/bin\n", "MANPATH=/usr/share/man\n"):
+            with self.subTest(text=text):
+                result = self.linux_refusal(text)
+                self.assertIn("/environment has no PATH record", result)
+                self.assertIn("cannot read the local tmux environment", result)
+
+    def test_an_unrecognised_pam_path_record_refuses_naming_it(self) -> None:
+        for record in ('PATH="$HOME/bin:$PATH"', " PATH=/usr/bin", "\tPATH=/usr/bin", "export PATH=/usr/bin",
+                       "PATH = /usr/bin", "PATH='/usr/bin'", "PATH=/usr/bin ", "PATH=/usr/bin # sys", "PATH=", 'PATH=""'):
+            # PAM reads some of these and would take the last one: a literal record before or after
+            # does not say which value sshd ends up with.
+            for text in (record, f"PATH=/usr/bin\n{record}\n", f"{record}\nPATH=/usr/bin\n"):
+                with self.subTest(text=text):
+                    self.assertIn("/environment has a PATH record in a spelling this check does not read", self.linux_refusal(text))
 
     def test_local_and_ssh_can_each_use_the_others_server(self) -> None:
         mac = "/usr/bin:/bin:/usr/sbin:/sbin"
         ubuntu = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
-        for system, record, seed in (("Darwin", "PATH=/ignored", mac), ("Linux", "OTHER=yes", mac),
+        for system, record, seed in (("Darwin", "PATH=/ignored", mac), ("Darwin", "OTHER=yes", mac),
                                      ("Linux", f'PATH="{ubuntu}"', ubuntu), ("Linux", f"PATH={ubuntu}", ubuntu)):
             with self.subTest(system=system, record=record):
                 actions = f"""
