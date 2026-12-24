@@ -13,7 +13,8 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     on Git Bash before this gate could fail open. Only when the caller is a fleet box (its
     FLEET_LOCAL_BOX, or the hostname map's box, is in FLEET_BOXES) or names FLEET_ANCHOR itself:
     any other caller reads nothing, and merges as before (the default anchor would send every
-    merge on every machine to ssh). Bounded by ``TIMEOUT`` seconds, read afresh on every call.
+    merge on every machine to ssh). Bounded by ``TIMEOUT`` seconds, read afresh on every call. ``merge``
+    hands the one listing to assignedrun.py's gate too (ludics#1964).
   - candidates are measurements of this repository (case insensitive) with nonempty top-level
     ``inputs``. Every unconcluded one counts, even overdue. After conclusion only a ``pass`` with
     ``owner_branch`` can count, while a same-repository PR on that exact branch is open, and never one
@@ -69,7 +70,6 @@ a PR counted is a PR held, and one the gate would call ``Unknown`` is said to be
 
 import fnmatch
 import json
-import os
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -130,7 +130,7 @@ class Unknown:
 type Outcome = NotRead | Clear | Held | Unknown
 
 
-def _text(value: Any) -> str:
+def text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value)
 
 
@@ -337,7 +337,7 @@ def _identity(pr: dict[str, Any]) -> tuple[Any, ...]:
             pr.get("changed_files"))
 
 
-def _read_pr(session: GhSession, repo: str, num: str) -> dict[str, Any] | str:
+def read_pr(session: GhSession, repo: str, num: str) -> dict[str, Any] | str:
     result = session.retry("read", ["api", f"repos/{repo}/pulls/{num}"])
     match result:
         case GhOk(stdout=out):
@@ -405,7 +405,7 @@ def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict
     or why they could not be established. ``before`` is the PR as read first."""
     pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
     if pr_head != head:
-        return f"the PR's head is {_text(pr_head)}, not the gated {head}"
+        return f"the PR's head is {text(pr_head)}, not the gated {head}"
     count = before.get("changed_files")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return "the PR's read gives no changed_files count"
@@ -420,7 +420,7 @@ def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict
     moved = _read_base_renames(session, repo, head, base_sha)
     if isinstance(moved, str):
         return moved
-    after = _read_pr(session, repo, num)
+    after = read_pr(session, repo, num)
     if isinstance(after, str):
         return after
     if _identity(after) != _identity(before):
@@ -442,15 +442,15 @@ def open_rows(session: GhSession, repo: str, branches: set[str]) -> dict[int, li
         if pull["head"]["ref"] not in branches or not isinstance(origin, str) or origin.lower() != repo.lower():
             continue
         num = str(pull["number"])
-        before = _read_pr(session, repo, num)
+        before = read_pr(session, repo, num)
         found[pull["number"]] = before if isinstance(before, str) else _merge_rows(
-            session, repo, num, _text(cast(dict[str, Any], before.get("head") or {}).get("sha")), before)
+            session, repo, num, text(cast(dict[str, Any], before.get("head") or {}).get("sha")), before)
     return found
 
 
-def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, str] | None = None) -> Outcome:
-    """THE OUTCOMES (see the module docstring) for ``repo#num`` at the gated ``head``."""
-    records = read_records(os.environ if env is None else env)
+def gate(session: GhSession, repo: str, num: str, head: str, records: list[dict[str, Any]] | NotRead) -> Outcome:
+    """THE OUTCOMES (see the module docstring) for ``repo#num`` at the gated ``head``, from the listing
+    ``read_records`` answered, which merge reads once for this gate and assignedrun.py's."""
     if isinstance(records, NotRead):
         return records
     standing = candidates(records, repo)
@@ -459,7 +459,7 @@ def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, s
     standing = [r for r in standing if r.get("state") != "concluded" or describe_id(r) in pending]
     if not standing:
         return Clear(unread=unread)
-    before = _read_pr(session, repo, num)
+    before = read_pr(session, repo, num)
     if isinstance(before, str):
         return Unknown(before, unread)
     owned = tuple(describe_id(r) for r in standing if owns(r, before))
@@ -478,7 +478,7 @@ def describe(record: dict[str, Any], owner_pr: int | None = None) -> str:
     """One record as a refusal names it: what, whose, where, and when it is due."""
     request = cast(dict[str, Any], record.get("request") or {})
     what = "measurement window" if record.get("window") is True else "measurement"
-    for_what = _text(request.get("issue") or request.get("purpose") or "?")
+    for_what = text(request.get("issue") or request.get("purpose") or "?")
     due = record.get("deadline_at")
     left = record.get("deadline_left")
     end = ("no deadline recorded" if not isinstance(due, str) else
@@ -487,9 +487,9 @@ def describe(record: dict[str, Any], owner_pr: int | None = None) -> str:
         branch = shlex.quote(record["owner_branch"])
         end = (f"owner PR #{owner_pr} on {branch} is open" if owner_pr else
                f"awaiting the first PR on {branch} while the worker holds standing reservations")
-    return (f"{what} {_text(record.get('request_id'))} (wave {_text(request.get('wave'))}, worker"
-            f" {_text(request.get('worker'))} for {for_what}; on {_text(request.get('execution_host'))};"
-            f" {_text(record.get('state'))}; {end})")
+    return (f"{what} {text(record.get('request_id'))} (wave {text(request.get('wave'))}, worker"
+            f" {text(request.get('worker'))} for {for_what}; on {text(request.get('execution_host'))};"
+            f" {text(record.get('state'))}; {end})")
 
 
 def said(hold: Hold) -> str:
@@ -510,4 +510,4 @@ def unmentioned(text: str) -> str:
 
 
 def describe_id(record: dict[str, Any]) -> str:
-    return _text(record.get("request_id"))
+    return text(record.get("request_id"))

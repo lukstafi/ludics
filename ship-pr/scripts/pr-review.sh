@@ -230,7 +230,7 @@
 #   pr-review.sh merge <pr> [--override "<why this red is unrelated>"] [--wait]
 #                           [--rerun-failed-once] [--allow-no-verdict] [--require-green]
 #                           [--over-checkpoint "<why>"] [--over-measurement "<why>"] [-C <clone>]
-#                           [--slot-wait <seconds>]
+#                           [--over-run "<why>"] [--slot-wait <seconds>]
 #                                          # (the options may also stand before <pr>, as in
 #                                          # `merge -C <clone> <pr>`, and -C before merge
 #                                          # itself, `-C <clone> merge <pr>`: ludics#1759)
@@ -251,6 +251,10 @@
 #                                          # through execution and, on a pass, while awaiting
 #                                          # the owner PR; --over-measurement posts its reason
 #                                          # and goes over it (#1695; prreview/measurement.py).
+#                                          # So does an assigned correctness run (1) whose commit
+#                                          # this merge would conflict with, until its record
+#                                          # concludes; --over-run posts its reason and goes over
+#                                          # it (#1964; prreview/assignedrun.py).
 #                                          # --override waives exactly the reds of the gate's
 #                                          # FIRST read (by check suite and name), never a check
 #                                          # with no verdict yet: that one is waited for under
