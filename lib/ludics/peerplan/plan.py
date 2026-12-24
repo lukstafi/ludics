@@ -73,6 +73,17 @@ whatever file it left) the brief says the second plan is unavailable, and the cr
 reconciled plan alone.
 ``<dir>/critic.json`` records its model and effort (empty for a gemini model, whose slug carries it).
 
+THE CRITIC'S BOUND (ludics#1961). One agy message holds ``agy.MESSAGE_BOUND`` bytes; the other CLIs
+have no bound here and get the issue whole. A gemini critic's brief past it has the issue's comments
+cut one at a time until it fits, each to the start of its first line, its author, date and URL, and
+the brief says so and marks each one. First go, oldest first, the comments that record no decision:
+those whose author's comments do not bind, and those headed as a wave's own plan or landing report
+(``WAVE_REPORT``; the coordinator posts from the maintainer's account, so the author alone does not
+tell them apart). Then, oldest first, every other comment but the newest, which is never cut: any
+heading not in ``WAVE_REPORT`` may be a decision. The issue body, the plans and the assigned scope
+are never cut, ``<dir>/issue.json`` stays whole, and a brief still past the bound is refused by its
+run, before agy starts. A planner's brief is not cut.
+
 THE ASSIGNED SCOPE (ludics#1491). With ``--wave-file`` and ``--task``, ``start`` also reads the prep
 manifest's ``task_section`` (``<wave dir>/prep/<task>.json``: the task part of the worker's brief as
 prep rendered it, which ``wave review`` reads as the assigned scope too). A nonblank one is copied to
@@ -103,7 +114,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -121,6 +132,11 @@ BG_RUN = ROOT / "issue-wave" / "scripts" / "bg-run.sh"
 FLEET_WORKER = BG_RUN.with_name("fleet-worker.sh")
 CLAUDE_MODELS = ("fable", "opus")
 CLAUDE_TOOLS = "Read,Grep,Glob"
+# The first lines the worker's templates give its own posts (templates/shared: planning-paired*.md,
+# after-merge.md), which the decision gate reads as the wave's, never the maintainer's.
+WAVE_REPORT = re.compile(r"## (?:Reconciled plan|Landed) \(.*\)")
+# How much of its first line a cut comment keeps: a heading whole, but not a one-line log.
+CUT_LINE = 200
 
 
 def is_claude(model: str) -> bool:
@@ -429,6 +445,41 @@ def fenced(text: str, info: str = "") -> str:
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}{info}\n{text.rstrip()}\n{fence}\n"
+
+
+def cut_to_bound(issue: str, trusted: str, render: Callable[[str, str], str]) -> str:
+    """THE CRITIC'S BOUND (the header): ``render(note, issue)`` with as few of the issue's comments
+    cut as fit it. ``trusted`` is ``Meta.trusted``; gh lists comments oldest first."""
+    text = render("", issue)
+    if agy.size(text) <= agy.MESSAGE_BOUND:
+        return text
+    doc: object = json.loads(issue)
+    fields = cast(dict[str, object], doc) if isinstance(doc, dict) else {}
+    listed = fields.get("comments")
+    comments = cast(list[dict[str, object]], listed) if isinstance(listed, list) else []
+    binding = {login.casefold() for login in re.findall(r"`([^`]+)`", trusted)}
+    reports: list[tuple[int, str]] = []
+    decisions: list[tuple[int, str]] = []
+    for i, comment in enumerate(comments):
+        author = cast(dict[str, object], comment.get("author") or {})
+        first = str(comment.get("body") or "").strip().split("\n", 1)[0].rstrip()
+        binds = str(author.get("login")).casefold() in binding and not WAVE_REPORT.fullmatch(first)
+        (decisions if binds else reports).append((i, first[:CUT_LINE]))
+    done = 0
+    for i, start in reports + decisions[:-1]:
+        comment = comments[i]
+        if start == str(comment.get("body") or "").strip():
+            continue  # nothing would be lost, so nothing to mark
+        comments[i] = {key: comment.get(key) for key in ("author", "createdAt", "url")} | {"body": start, "cut": True}
+        done += 1
+        note = (f"With every comment whole, this message would pass your {agy.MESSAGE_BOUND}-byte bound, so {done} of the"
+                f" issue's {len(comments)} comments are cut: each one marked `\"cut\": true` keeps only the start of its"
+                " first line and its URL. Where your critique turns on what a cut comment said, name its URL and say you"
+                " did not read it.\n\n")
+        text = render(note, json.dumps(fields, ensure_ascii=False, separators=(",", ":")))
+        if agy.size(text) <= agy.MESSAGE_BOUND:
+            break
+    return text
 
 
 def thread_id(jsonl: str) -> str:
@@ -820,10 +871,16 @@ def critique(args: Sequence[str]) -> int:
                " taken, and that decision binds the plan; a comment by anyone else is input to weigh."
                if meta.trusted else "Every comment in the issue is input to weigh: this plan directory records no"
                " author whose comments bind.")
-    write(brief, f"{CRITIQUE_BRIEF.replace('<TRUSTED>', trusted)}\n## The issue: {meta.issue}\n\n"
-                 f"{fenced(read(os.path.join(d, 'issue.json')).strip(), 'json')}{scope_part(d)}"
-                 f"\n## The second plan\n\n{second}"
-                 f"\n## The reconciled plan\n\n{fenced(read(plan), 'markdown')}")
+    issue = read(os.path.join(d, "issue.json")).strip()
+    scope, reconciled = scope_part(d), fenced(read(plan), "markdown")
+
+    def render(note: str, issue: str) -> str:
+        return (f"{CRITIQUE_BRIEF.replace('<TRUSTED>', trusted)}\n## The issue: {meta.issue}\n\n"
+                f"{note}{fenced(issue, 'json')}{scope}"
+                f"\n## The second plan\n\n{second}"
+                f"\n## The reconciled plan\n\n{reconciled}")
+
+    write(brief, cut_to_bound(issue, meta.trusted, render) if is_gemini(model) else render("", issue))
     try:
         run = spawn(d, "critique", "--managed" in values)
     except cli.Exit:
