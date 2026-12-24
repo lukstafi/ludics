@@ -4,7 +4,7 @@ import contextlib
 import json
 import os
 import unittest
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import Any
 from unittest import mock
 
@@ -32,6 +32,15 @@ class Decide(WaveDirCase):
         self.shim_calls.append([os.path.basename(argv[0]), *argv[1:]])
         return self.comment
 
+    def posted(self, gh: Gh) -> Callable[..., Done]:
+        """The real ``pr-review.sh comment`` in the helper's place, over a fake gh, so a test reads the body GitHub gets."""
+        def post(argv: list[str], **_: Any) -> Done:
+            self.assertEqual(argv[1], "comment")
+            rc, out, err = captured(comment.run, session(gh), argv[2:])
+            self.assertEqual(rc, 0, err)
+            return Done(rc, out)
+        return post
+
     @contextlib.contextmanager
     def world(self, label_rc: int = 0, gate: int = 0) -> Generator[FakeTool]:
         with (FakeTool("gh") as gh, mock.patch.object(wavedecide, "anchor_gate", return_value=gate),
@@ -58,7 +67,8 @@ class Decide(WaveDirCase):
         with self.world() as gh:
             rc, out, err = self.decide("**Coordinator decision (wv)**: part 2 may add a bounded replay.\n", "--task", "t2154")
             self.assertEqual(rc, 0, out + err)
-            self.assertEqual(self.shim_calls, [["pr-review.sh", "comment", "o/up#2154", "--body-file", self.body, "--coordinator", "Claude Fable 5.2"]])
+            self.assertEqual([[*c[:4], *c[5:]] for c in self.shim_calls],
+                             [["pr-review.sh", "comment", "o/up#2154", "--body-file", "--coordinator", "Claude Fable 5.2"]])
             self.assertEqual(gh.calls(), [["issue", "edit", "2154", "--repo", "o/up", "--add-label", "design-joint"]])
             self.assertEqual(out, f"WAVE DECIDE o/up#2154: tier mid-wave recorded as unreviewed: part 2 may add a bounded replay ({self.URL})\n")
             got = self.records()[0]
@@ -91,6 +101,30 @@ class Decide(WaveDirCase):
                             self.assertIn(why, err)
                 lock.assert_not_called()
                 self.assertEqual((self.shim_calls, gh.calls(), self.records()), ([], [], before))
+
+    def test_a_body_replaced_while_the_call_waits_for_the_lock_is_not_what_is_posted(self) -> None:
+        """ludics#1947: the text that passed the heading checks is the text posted, at every tier, whatever the file holds later."""
+        scope, footer = wavedecide.scope_heading("wv", "t2154"), "\n\n" + comment.coordinator_footer("Claude Fable 5.2")
+        for tier, body, later, sent in (
+                ("2", "\n## Recommendation\r\n\r\nDefer it.\n", self.ANSWER, "\n## Recommendation\r\n\r\nDefer it." + footer),
+                ("mid-wave", f"{scope}\n\nItem 4 is out.\n", wavedecide.scope_heading("wv", "t9") + "\n\nAll of it is out.\n",
+                 f"{scope}\n\nItem 4 is out." + footer),
+                ("3", self.ANSWER, "## Recommendation\n",
+                 self.ANSWER.replace("\n\n", "\n\n**Task** `t2154`\n\n") + reply.MARKER)):
+            gh = Gh(lambda _: ok(self.URL + "\n"))
+
+            def replacing(*_: Any, later: str = later) -> None:
+                with open(self.body, "w") as f:
+                    f.write(later)
+
+            with (self.subTest(tier=tier), self.world(), mock.patch.object(wavedecide.fcntl, "flock", side_effect=replacing) as lock,
+                  mock.patch.object(wavedecide, "run", side_effect=self.posted(gh))):
+                rc, out, err = self.decide(body, "--task", "t2154", tier=tier, call=tier)
+                self.assertEqual(rc, 0, out + err)
+                lock.assert_called_once()
+                self.assertEqual([field(call, "body") for call in gh.calls], [sent])
+                with open(self.body) as f:
+                    self.assertEqual(f.read(), later, "the caller's file is never rewritten")
 
     def test_a_retry_that_overlaps_the_first_calls_post_waits_and_reads_its_record(self) -> None:
         """The check, the post and the record are one locked step: a second call made while the first is posting cannot read an
@@ -192,17 +226,10 @@ class Decide(WaveDirCase):
 
     def test_posted_answer_names_the_selected_task_and_leaves_its_sibling_outstanding(self) -> None:
         gh = Gh(lambda _: ok(self.URL + "\n"))
-
-        def post(argv: list[str], **_: Any) -> Done:
-            self.assertEqual(argv[1], "comment")
-            rc, out, err = captured(comment.run, session(gh), argv[2:])
-            self.assertEqual(rc, 0, err)
-            return Done(rc, out)
-
         with self.world():
             for task in ("t42", "t43"):
                 self.assertEqual(self.decide("## Recommendation\n", "--task", task, tier="2", call="defer")[0], 0)
-            with mock.patch.object(wavedecide, "run", side_effect=post):
+            with mock.patch.object(wavedecide, "run", side_effect=self.posted(gh)):
                 self.assertEqual(self.decide(self.ANSWER, "--task", "t42", tier="3", call="defer")[0], 0)
             self.assertEqual(field(gh.calls[0], "body"), "## Decision update (maintainer, via the wave coordinator)\n\n"
                              "**Task** `t42`\n\nThe GPU witness is required.\n" + reply.MARKER)

@@ -51,10 +51,12 @@ WHAT ``decide`` DOES, in this order:
 3. The lease (not the halt).
 4. The comment, on ``<issue_repository>#<N>`` through ``pr-review.sh comment``: with
    ``--coordinator <model>``, whose footer marks the wave's own post, for tiers 2 and mid-wave;
-   plain for tier 3, with the target inserted below the required heading in a fresh temporary
-   regular file. The input is never rewritten. An ambiguous post (exit 3) refuses with exit
-   4: read the issue, and re-run with the posted target and ``--posted <url>`` when the comment
-   is there. Recovery trusts the supplied URL and target, without reading the remote comment.
+   plain for tier 3, with the target inserted below the required heading. Every tier posts the
+   text step 1 checked, from a fresh temporary regular file in the wave directory: ``--body-file``
+   is read once and never rewritten, so replacing it during the wait for the lock changes nothing.
+   An ambiguous post (exit 3) refuses with exit 4: read the issue, and re-run with the posted
+   target and ``--posted <url>`` when the comment is there. Recovery trusts the supplied URL and
+   target, without reading the remote comment.
 5. The label ``design-joint`` on the issue (``gh issue edit --add-label``). A tracker without the
    label is a ``NOTE``, not a refusal: the record is what the ledger reads.
 6. The record, appended to ``decisions.jsonl``: when, the issue, the tier, the task, the call, who
@@ -191,8 +193,8 @@ def cmd_decide(cfg: Config, args: list[str]) -> int:
             return refused(issue, why)
     with open(os.path.join(wave.directory, "decisions.lock"), "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        return decided(cfg, wave, issue, tier, call, by, task if task or issue_wide else None, opts["--body-file"],
-                       body, opts["--posted"], scope)
+        return decided(cfg, wave, issue, tier, call, by, task if task or issue_wide else None, body,
+                       opts["--posted"], scope)
 
 
 def scope_refusal(wave: Wave, tier: str, task: str, first: str, body: str, number: str) -> str:
@@ -217,8 +219,8 @@ def scope_refusal(wave: Wave, tier: str, task: str, first: str, body: str, numbe
     return ""
 
 
-def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str | None, body_file: str,
-            body: str, url: str, scope: bool) -> int:
+def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, task: str | None, body: str,
+            url: str, scope: bool) -> int:
     """Steps 2 to 6, under the wave's decisions lock."""
     records = records_of(wave)
     if url and any(e.get("url") == url for e in records):
@@ -238,16 +240,17 @@ def decided(cfg: Config, wave: Wave, issue: str, tier: str, call: str, by: str, 
         return gated
     if not url:
         helper = os.path.join(cfg.checkout, "ship-pr", "scripts", "pr-review.sh")
-        command = [helper, "comment", issue, "--body-file"]
+        footer = ["--coordinator", by]
         if tier == "3":
+            footer = []
             target = f"**Task** `{task}`" if task else "**Issue-wide**"
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=wave.directory) as post:
-                answer = body.lstrip().removeprefix(MAINTAINER_HEADING).lstrip("\r\n")
-                post.write(f"{MAINTAINER_HEADING}\n\n{target}\n\n{answer}")
-                post.flush()
-                done = run([*command, post.name], capture=True)
-        else:
-            done = run([*command, body_file, "--coordinator", by], capture=True)
+            answer = body.lstrip().removeprefix(MAINTAINER_HEADING).lstrip("\r\n")
+            body = f"{MAINTAINER_HEADING}\n\n{target}\n\n{answer}"
+        # The helper reads a path, and the caller's file may no longer hold the text the heading checks passed.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=wave.directory) as post:
+            post.write(body)
+            post.flush()
+            done = run([helper, "comment", issue, "--body-file", post.name, *footer], capture=True)
         lines = substitution(done.out).splitlines()
         url = lines[-1].strip() if lines else ""
         if done.rc == 3:
