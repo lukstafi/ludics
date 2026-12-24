@@ -6771,7 +6771,7 @@ git -C "$lsrc" checkout -q -b planned pinned && printf 'slot-plan tools/plan.sh\
 printf 'plan argv:'; printf ' [%s]' "$@"; printf '\n'
 printf 'plan slot: %s\n' "${FLEET_SLOT_HELD:-none}"
 for a in "$@"; do last=$a; done
-case $last in dirty) : > plan-left ;; fail) printf 'cpu\n'; exit 3 ;; esac
+case $last in dirty) : > plan-left ;; fail) printf 'cpu\n'; exit 3 ;; slow) printf 'cpu\n'; sleep 40; last=cpu ;; esac
 printf '%s\n\n' "$last"
 PLAN
   chmod +x "$lsrc/tools/plan.sh" && git -C "$lsrc" add -A && git -C "$lsrc" commit -q -m planned && lplan=$(git -C "$lsrc" rev-parse HEAD) &&
@@ -6791,6 +6791,24 @@ grep -q "WARNING: slot plan tools/plan.sh (.github/fleet-leg at $lplan) named no
   ok "...naming its exit" || ko "no warning for the failed plan: $out"
 expect "...and one that names another word" 0 "named no kind (exit 0, last line: maybe;" -- \
   leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh maybe
+# The plan's bound (#1989): the leg's --deadline where it is under --short's own.
+expect "...and one ended at its bound, after printing cpu, the bound the leg's smaller --deadline" 0 "^runner slot: testbox 1 4 gpu$" -- \
+  leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" --deadline 8 -- env LEG_BACKEND=cc tools/check.sh slow
+grep -q "the batch declared --short, which bounds a batch at [0-9]*s (its --deadline 8s)" <<<"$out" &&
+  grep -q "WARNING: slot plan tools/plan.sh (.github/fleet-leg at $lplan) named no kind (exit 124, last line: cpu;" <<<"$out" &&
+  ok "...said" || ko "the plan past its bound was not said: $out"
+# Two of four slots GPU tokens, slot 3 the lane: an ordinary --cpu batch in slot 4 leaves the plan the lane.
+rm -f "$TMP/plan-long" "$TMP/plan-long-go"
+"${FWL_ENV[@]}" FLEET_BOX_GPU_TOKENS="testbox=2" "$FW" execution slot --cpu --wait 60 -- \
+  sh -c 'touch "$1"; while [ ! -e "$2" ]; do sleep 0.2; done' x "$TMP/plan-long" "$TMP/plan-long-go" > "$TMP/plan-long.out" 2>&1 &
+long=$!
+for _ in $(seq 100); do [ -e "$TMP/plan-long" ] && break; sleep 0.2; done
+grep -q "slot 4 of 4" "$TMP/plan-long.out" || ko "the long CPU batch does not hold slot 4 (setup): $(cat "$TMP/plan-long.out")"
+expect "a slot plan takes the short lane while a long CPU batch holds the one ordinary CPU slot" 0 "^plan slot: testbox 3 4 cpu$" -- \
+  "${FWL_ENV[@]}" FLEET_BOX_GPU_TOKENS="testbox=2" "$FW" execution leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" --wait 0 -- \
+  env LEG_BACKEND=cc tools/check.sh gpu
+grep -q "^runner slot: testbox [12] 4 gpu$" <<<"$out" && ok "...and its runs a free GPU token" || ko "the planned leg's runs took no GPU token: $out"
+touch "$TMP/plan-long-go"; wait "$long" || ko "the long CPU batch failed: $(cat "$TMP/plan-long.out")"
 n=$(marks)
 expect "a slot plan that leaves the worktree not clean refuses the leg" 1 "EXECUTION LEG REFUSED testbox: the slot plan tools/plan.sh left $lwt not clean at $lplan (?? plan-left;); nothing ran" -- \
   leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh dirty
