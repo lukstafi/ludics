@@ -736,6 +736,29 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
                         f.write(" \n\t\n")
                 self.assertEqual(delivered(pdir), (False, False))
 
+    def test_a_blank_worker_plan_omits_the_task(self) -> None:
+        """An older peer-plan.sh copied a blank ``--plan`` to reconciled-plan.md and ran the critic on it."""
+        for n, reconciled, first, named in ((33, " \n\t\n", "# First plan\n", "reconciled-plan.md"),
+                                            (34, None, "\n \n", "claude-plan.md")):
+            with self.subTest(named=named):
+                pdir = self._make_plan_dir(f"w1-{n}", n, plan_run_rc=0)
+                os.remove(os.path.join(pdir, "reconciled-plan.md"))
+                for name, text in (("reconciled-plan.md", reconciled), ("claude-plan.md", first)):
+                    if text is not None:
+                        with open(os.path.join(pdir, name), "w", encoding="utf-8") as f:
+                            f.write(text)
+                board = {"wave": "w1", "tasks": [{"task": f"t{n}", "fields": {
+                    "state": "merged", "planning": "paired+critique", "plan_dir": pdir, "kind": "codex",
+                    "model": "gpt-6.2-sol/high", "pr": str(n), "merge": self.merge_sha, "repository": "owner/repo"}}]}
+                out_dir = os.path.join(self.tmp, f"out-{n}")
+                with FakeTool("gh") as gh:
+                    _, stdout, stderr = self._run_cmd(
+                        [self.wave_path, "--out", out_dir, "--table", os.path.join(self.tmp, f"ledger-{n}.json")], board)
+                    self.assertEqual(gh.calls(), [])
+                self.assertIn(f"t{n}: omitted (the worker's plan, {named}, is missing or blank)", stdout + stderr)
+                self.assertIn("audited=0 reused=0 omitted=1 errors=0", stdout)
+                self.assertFalse(os.path.lexists(os.path.join(out_dir, f"t{n}", "in", "worker-plan.md")))
+
     def test_a_failed_critique_runs_output_is_not_read(self) -> None:
         pdir = self._make_plan_dir("w1-32", 32)
         run = os.path.join(pdir, "runs", "run-2")

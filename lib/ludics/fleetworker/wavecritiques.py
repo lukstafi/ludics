@@ -19,7 +19,8 @@ WHAT IT READS (fail-closed allowlist):
   plan dir      ``meta.json`` (via ``peerplan.plan.load_meta``), ``critic.json`` (via
                 ``peerplan.plan.load_critic`` when present, else require ``meta.critic_model``),
                 ``critique.md``, pre-critique ``reconciled-plan.md``
-                (fallback ``claude-plan.md``), ``peer-plan.md`` (honoring ``plan-run`` verdict via
+                (``claude-plan.md`` when there is none; a blank one omits the task),
+                ``peer-plan.md`` (honoring ``plan-run`` verdict via
                 ``plan.settled`` when present so a failed planner's partial file is not treated as
                 delivered; fallback legacy ``astra-plan.md``), ``issue.json`` (pre-planning
                 snapshot), and ``task-section.md`` when present (THE ASSIGNED SCOPE,
@@ -1157,16 +1158,15 @@ def gather_wave_critiques(
             errors.append(f"{task}: {critic_err}")
             continue
 
-        # Pre-critique plan handed to critic (reconciled-plan.md when present, else claude-plan.md).
-        reconciled_pre = os.path.join(plan_dir, "reconciled-plan.md")
-        first_plan = os.path.join(plan_dir, "claude-plan.md")
-        if _nonempty(reconciled_pre):
-            worker_plan_raw = _read_text(reconciled_pre)
-        elif _nonempty(first_plan):
-            worker_plan_raw = _read_text(first_plan)
-        else:
-            omissions.append(f"{task}: omitted (neither reconciled-plan.md nor claude-plan.md present)")
+        # Pre-critique plan handed to critic (reconciled-plan.md when present, else claude-plan.md). A blank
+        # reconciled-plan.md is what that critic read, so the first plan is no stand-in for it.
+        worker_plan = os.path.join(plan_dir, "reconciled-plan.md")
+        if not os.path.lexists(worker_plan):
+            worker_plan = os.path.join(plan_dir, "claude-plan.md")
+        if not plan.plan_text(worker_plan):
+            omissions.append(f"{task}: omitted (the worker's plan, {os.path.basename(worker_plan)}, is missing or blank)")
             continue
+        worker_plan_raw = _read_text(worker_plan)
 
         pr = fields.get("pr", "").strip()
         if not _PR_NUMBER_RE.fullmatch(pr):
