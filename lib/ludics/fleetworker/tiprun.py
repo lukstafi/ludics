@@ -171,6 +171,15 @@ floor refuses a disk it has read, never one it could not. Its boundary: the file
 of ``--checkout``, before the run. What the run then writes, and a filesystem the checkout is not on
 (``--runs``, ``$STATE``, a dune cache), is outside it.
 
+THE LOST RESULT (ludics#1926). A run that fills the volume of its run directory can publish no exit
+status there, so the warning is the caller's: ``bg-run.sh wait``'s line says that the
+directory is on a full volume (its header, THE LOST RESULT), and this verb repeats that line, on ``TIP-RUN RUNNING``, on the
+``TIP-RUN UNKNOWN`` a DIED run ends as, and on the start's ``no slot answer``. Nothing is concluded from
+it: the record stays ``running`` for the coordinator. The far side of ``--wait`` writes no scratch file
+and opens no here-document, either of which the same full disk could deny. The registry read before it
+does open one (transport.py, ``shipped_python``), so where that read fails, ``--wait`` names a full
+volume of the anchor's in its place (``full_volume``).
+
 THE BASE (ludics#1067): ``execution leg``'s (leg.py, THE BASE; one helper, ``refresh_base``). The
 checkout is reused, and a commit it already holds fetches nothing, so its ``origin/*`` refs stood
 where its last ``git fetch`` left them, and a command reading ``origin/<base>`` (a project's reach
@@ -291,9 +300,8 @@ from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import bound_commit, credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.transport import (
-    BG_RUN_TAG,
     bg_run_path,
-    carried_bg_run,
+    bg_run_source,
     err,
     is_local,
     prelude,
@@ -326,7 +334,8 @@ HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 # (FLEET_LEG_MIN_FREE_GIB, 0 for none), the base branch (empty: origin/HEAD's) and the flag it came
 # from, the fetch bound in seconds (FLEET_FETCH_TIMEOUT), the slot reservation (empty: none),
 # credit branch, tested sha and request (empty when inapplicable), then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
-# (and `said=` for ended), or one TIP-RUN REFUSED line, exit 1, when nothing was started.
+# (and `said=`: for ended the log's first line, for unsettled bg-run.sh wait's), or one
+# TIP-RUN REFUSED line, exit 1, when nothing was started.
 FAR = PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}" credit_branch="${13}" tested="${14}" tested_run="${15}"; shift 15
 refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 [ -n "$runs" ] || runs="$(expand_tilde "$STATE")/tip-runs"
@@ -343,7 +352,7 @@ check_floor() {
 if [ "$min_free" != 0 ] || [ "${pin_writes:-0}" != 0 ]; then
   room=$(disk_room "$(dirname "$fw")/../../scripts/py" " on $BOX" "$co"); frc=$?
   [ "$frc" -ne 3 ] || refuse "${room}; nothing ran: free space there first (fleet-worker.sh farside-close <wave> removes a closed wave's far-side worktrees), or lower the knob for a run that fits"
-  [ "$frc" -eq 0 ] || printf '%s\n' "TIP-RUN NOTE $BOX: cannot read the free space of $co (exit $frc), so the floor of $min_free GiB (FLEET_LEG_MIN_FREE_GIB) is not checked; the run goes on" >&2
+  [ "$frc" -eq 0 ] || printf '%s\n' "TIP-RUN NOTE $BOX: cannot read the free space of $co (exit $frc), so $(unread_floor); the run goes on" >&2
 fi
 }
 [ -z "$min_free" ] || check_floor
@@ -410,7 +419,9 @@ while :; do
     if holds; then printf 'dir=%s\nslot=held\n' "$dir"; exit 0; fi
     printf 'dir=%s\nslot=ended\nsaid=%s\n' "$dir" "$(head -n1 "$dir/log" 2>/dev/null)"; exit 0
   fi
-  [ "$waited" -lt "$settle" ] || { printf 'dir=%s\nslot=unsettled\n' "$dir"; exit 0; }
+  if [ "$waited" -ge "$settle" ]; then
+    printf 'dir=%s\nslot=unsettled\nsaid=%s\n' "$dir" "$("$(dirname "$fw")/bg-run.sh" wait "$dir" --within 0 </dev/null 2>/dev/null)"; exit 0
+  fi
   sleep 1; waited=$((waited + 1))
 done
 """
@@ -952,7 +963,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         why = f"the slot did not run the command ({facts.get('said') or 'no slot line in the log'})"
         return not_started(cfg, request_id, why, f"{box}:{run_dir}/log")
     if slot == "unsettled":
-        cli.say(f"TIP-RUN UNKNOWN {request_id}: no slot answer in {run_dir} on {box} within {SETTLE}s;"
+        waited = f" (bg-run.sh wait: {facts['said']})" if facts.get("said") else ""
+        cli.say(f"TIP-RUN UNKNOWN {request_id}: no slot answer in {run_dir} on {box} within {SETTLE}s{waited};"
                 " read its log, then record or conclude the reservation")
         return 4
     running = {"request_id": request_id, "state": "running",
@@ -975,13 +987,15 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     return 0
 
 
-# Far side of `--wait`, on the run's box: the coordinator's bg-run.sh, carried in the script, waits on
-# the directory. Args: the run directory, the bound. Prints wait's one line and exits with its code
+# Far side of `--wait`, on the run's box: the coordinator's bg-run.sh, the rest of this script, waits on
+# the directory. bash reads a script from a pipe no further than the line it runs, so the exec'd one
+# reads on from there (THE LOST RESULT: no here-document). Args: the run directory, the bound.
+# Prints wait's one line and exits with its code
 # (its heartbeats go to stderr, passed through), or one TIP-RUN REFUSED line, exit 1, for a
 # directory that is not there.
 WAIT_HEAD = r"""dir="$1" within="$2"
 [ -d "$dir" ] || { echo "TIP-RUN REFUSED: no run directory $dir on $BOX"; exit 1; }
-bash -s -- wait "$dir" --within "$within" <<'""" + BG_RUN_TAG + """'
+exec bash -s -- wait "$dir" --within "$within"
 """
 
 
@@ -1008,12 +1022,33 @@ def concluded_line(record: dict[str, Any]) -> str:
     return f"TIP-RUN CONCLUDED {record.get('request_id')} {' '.join(shown)}"
 
 
+# Far side of ``full_volume``: for the anchor's state and each directory bash may keep a here-document
+# in (3.2 on macOS takes /var/tmp whatever TMPDIR says), `dir=<path>` and df's line for it.
+VOLUMES = r"""for d in "$(expand_tilde "$ANCHOR_STATE")" "${TMPDIR:-/tmp}" /tmp /var/tmp; do
+  printf 'dir=%s\n' "$d"; LC_ALL=C df -Pk "$d" </dev/null 2>/dev/null | tail -n 1
+done
+"""
+VOLUME_ROOM = re.compile(r"^dir=(.*)\n.* (-?[0-9]+) +[0-9]+%", re.MULTILINE)
+
+
+def full_volume(cfg: Config) -> str:
+    """THE LOST RESULT where the registry was not read: a clause naming the first of VOLUMES with
+    under 1 MiB available (bg-run.sh's own bound), empty for none or none read. It states the room df
+    read, never that it is why the read failed."""
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + VOLUMES, [], capture=True)
+    for path, room in cast(list[tuple[str, str]], VOLUME_ROOM.findall(done.out)):
+        if int(room) < 1024:
+            return (f"; the volume of {shlex.quote(path)} on {cfg.anchor} is full ({max(int(room), 0)} KiB available),"
+                    " and a run whose directory is on it may have lost its result")
+    return ""
+
+
 def read_record(cfg: Config, request_id: str) -> dict[str, Any] | None | str:
     """The record of ``request_id``, None when the registry holds none, or why it could not be read."""
     listed = listing(cfg)
     records = records_of(listed.out) if listed.rc == 0 else None
     if records is None:
-        return f"the anchor's registry could not be read (exit {listed.rc})"
+        return f"the anchor's registry could not be read (exit {listed.rc})" + ("" if listed.unreachable else full_volume(cfg))
     return record_of(records, request_id)
 
 
@@ -1038,10 +1073,10 @@ def cmd_wait(cfg: Config, parsed: WaitArgs) -> int:
     box, run_dir, sha = run_facts
     bg_script = bg_run_path(cfg)
     try:
-        carried = carried_bg_run(bg_script)
+        source = bg_run_source(bg_script)
     except OSError as exc:
         die(f"execution tip-run --wait: cannot read {bg_script} ({exc.strerror})")
-    script = prelude(cfg, box) + WAIT_HEAD + carried
+    script = prelude(cfg, box) + WAIT_HEAD + source
     done = run_on(cfg, box, script, [run_dir, str(parsed.within)], capture=True)
     lines = done.out.rstrip("\n").split("\n")
     said = lines[-1] if lines else ""

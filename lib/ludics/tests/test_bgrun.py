@@ -33,6 +33,7 @@ READS: tuple[tuple[str, int, Word | None, int | None, bool], ...] = (
     ("RUNNING after 540 s of --within 540", 3, Word.RUNNING, None, False),
     ("STARTING after 0 s of --within 0", 4, Word.STARTING, None, False),
     ("DIED", 5, Word.DIED, None, False),
+    ("DIED (the run directory is on a full volume (0 KiB available), so)", 5, Word.DIED, None, False),
     ("STOPPED by bg-run.sh stop before the command returned", 7, Word.STOPPED, None, False),
     ("RUNNING", 3, Word.RUNNING, None, False),  # the word alone is the verdict
     # No verdict: the word is not the exit's...
