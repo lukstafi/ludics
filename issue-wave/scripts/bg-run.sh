@@ -162,7 +162,8 @@
 #                 itself failed, so start again in a NEW directory.
 #   DIED       5  a pid was published, it and the command are both gone, and no rc was
 #                 written: the task was killed before the command returned (the harness does this, ~40 min into a
-#                 backgrounded `merge --wait`). It says nothing about what the command saw:
+#                 backgrounded `merge --wait`), or its status could not be published (THE LOST
+#                 RESULT). It says nothing about what the command saw:
 #                 re-arm it in a new directory. A run `stop` ended reads STOPPED instead.
 #   STOPPED    7  `stop` ended the run (its marker `stopped` is there), and no process of it is
 #                 left: not the wrapper, not the command, no member of any process group of the
@@ -174,8 +175,8 @@
 # it can end with no readable status, and `start`, detached, has no one to tell. The caller's `wait`
 # says so instead, on its own stdout: a RUNNING, STARTING or DIED line ends in a parenthesis when
 # <dir> is not writable or its volume has under 1 MiB available to this user (`df -Pk`) now, and a
-# DIED one when `start` left the `.rc.tmp` it could not publish, so the command had returned. The word
-# and the exit code are unchanged. No second marker is written: on the same full volume it would
+# DIED one when `start` left the `.rc.tmp` it could not publish (which does not say the command ever
+# ran: the process that was to exec it ends with a status too). The word and the exit code are unchanged. No second marker is written: on the same full volume it would
 # guarantee nothing. Nor is a write tried: it would move <dir>'s mtime, which the wave driver reads as
 # the run's progress. The boundary: a quota or a lack of inodes is not seen, space freed before the
 # wait hides a run that could not create even `.rc.tmp`, and an rc that was published is reported as
@@ -247,7 +248,8 @@
 #
 # A directory written by a
 # bg-run.sh from before ludics-lite#425 may also hold `refused`, which nothing reads any more.
-# Dot-files (`new`'s token, in-flight temporaries) are never a reader's. `wait <dir> --within 0` gives the same
+# Dot-files (`new`'s token, in-flight temporaries) are never a reader's, but for the `.rc.tmp` this
+# script's own `wait` looks for once a run has DIED (THE LOST RESULT). `wait <dir> --within 0` gives the same
 # verdict in one call.
 #
 # Portable to bash 3.2 (macOS /bin/bash) and GNU bash; the Bash tool's zsh only passes argv.
@@ -562,7 +564,7 @@ result_note() {
   NOTE=
   [ -d "$1" ] || return 0
   if [ "$V" = DIED ] && [ -e "$1/.rc.tmp" ]; then
-    NOTE='the command returned, but its exit status could not be published'
+    NOTE='the exit status could not be published'
   fi
   why=
   if [ ! -w "$1" ]; then why='the run directory is not writable'

@@ -702,20 +702,21 @@ printf '99999999\n' > "$d/pid"
 expect "control: a dead pid with no rc reads DIED" 5 DIED -- "$BG" wait "$d" --within 0
 [ "$out" = DIED ] && ok "...and nothing more: no result was lost there" || ko "the DIED line reads /$out/"
 # THE LOST RESULT (ludics#1926). The command puts a directory where start writes the status it will
-# publish, so that write fails and the wrapper ends with no rc.
+# publish, so that write fails and the wrapper ends with no rc. Elapsed time is whole seconds, so the
+# --within 0 lines below may say 1 s (above, at the heartbeat's).
 lost=$("$BG" spawn "$TMP/lost" -- sh -c 'mkdir "$BG_RUN_DIR/.rc.tmp"')
 expect "a run whose exit status could not be published reads DIED, saying so" 5 \
-  'DIED (the command returned, but its exit status could not be published)' -- "$BG" wait "$lost" --within 20
+  'DIED (the exit status could not be published)' -- "$BG" wait "$lost" --within 20
 fresh unwritable; chmod 555 "$lost" "$d"
 if [ -w "$d" ]; then
   echo "SKIP: a mode-555 directory is still writable here (root, or no POSIX modes); the unwritable run directory is not exercised"
 else
   cannot='the run directory is not writable, so'
   expect "a run directory that cannot be written in is named on the DIED line" 5 \
-    "DIED (the command returned, but its exit status could not be published; $cannot" -- "$BG" wait "$lost" --within 0
-  expect "...on the STARTING line" 4 "STARTING after 0 s of --within 0 ($cannot" -- "$BG" wait "$d" --within 0
+    "DIED (the exit status could not be published; $cannot" -- "$BG" wait "$lost" --within 0
+  expect "...on the STARTING line" 4 " s of --within 0 ($cannot" -- "$BG" wait "$d" --within 0
   chmod 755 "$d"; bg_start "$d" sleep 30; until_file "$d/cpid" 10; chmod 555 "$d"
-  expect "...and on the RUNNING line" 3 "RUNNING after 0 s of --within 0 ($cannot" -- "$BG" wait "$d" --within 0
+  expect "...and on the RUNNING line" 3 " s of --within 0 ($cannot" -- "$BG" wait "$d" --within 0
 fi
 chmod 755 "$lost" "$d"
 d="$TMP/dead-no-rc"

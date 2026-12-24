@@ -5274,6 +5274,14 @@ if [ "$src" -eq 0 ]; then
   expect "...and --wait says its result was lost, and why" 4 "^TIP-RUN UNKNOWN tip-full: .*DIED (.*$LOST_WHY, so .*nothing concluded, reconcile it" -- \
     "${FWT[@]}" execution tip-run --wait tip-full --within 60
   [ "$(state_of tip-full)" = "running -" ] && ok "...the record left for the coordinator" || ko "tip-full: $(state_of tip-full)"
+  # The anchor's temporary directory on the same volume. macOS's bash keeps its here-documents in
+  # /var/tmp, never on the image, so a file-size limit under the registry program's size stands in
+  # for the write the full disk denies; the room is df's own reading of the image.
+  if [ -e "$TMP/tip-full.dmg" ]; then
+    expect "...and with the registry's read denied too, --wait names the anchor's full volume" 4 \
+      "^TIP-RUN UNKNOWN tip-full: the anchor's registry could not be read (exit .*); the volume of $TMP/tip-full on testbox is full ([0-9]* KiB available), .*; nothing waited on$" -- \
+      env TMPDIR="$TMP/tip-full" bash -c 'ulimit -f 100; exec "$@"' x "${FWT[@]}" execution tip-run --wait tip-full --within 60
+  fi
   fixture_done tip-full
 elif [ "$src" -ne 2 ]; then ko "could not make the small volume (setup)"; fi
 small_volume_gone "$TMP/tip-full" || ko "could not take the small volume away (setup)"

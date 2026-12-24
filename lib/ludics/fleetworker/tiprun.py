@@ -176,7 +176,9 @@ status there, so the warning is the caller's: ``bg-run.sh wait``'s line says tha
 directory is on a full volume (its header, THE LOST RESULT), and this verb repeats that line, on ``TIP-RUN RUNNING``, on the
 ``TIP-RUN UNKNOWN`` a DIED run ends as, and on the start's ``no slot answer``. Nothing is concluded from
 it: the record stays ``running`` for the coordinator. The far side of ``--wait`` writes no scratch file
-and opens no here-document, either of which the same full disk could deny.
+and opens no here-document, either of which the same full disk could deny. The registry read before it
+does open one (transport.py, ``shipped_python``), so where that read fails, ``--wait`` names a full
+volume of the anchor's in its place (``full_volume``).
 
 THE BASE (ludics#1067): ``execution leg``'s (leg.py, THE BASE; one helper, ``refresh_base``). The
 checkout is reused, and a commit it already holds fetches nothing, so its ``origin/*`` refs stood
@@ -1019,12 +1021,32 @@ def concluded_line(record: dict[str, Any]) -> str:
     return f"TIP-RUN CONCLUDED {record.get('request_id')} {' '.join(shown)}"
 
 
+# Far side of ``full_volume``: for the anchor's state and each directory bash may keep a here-document
+# in (3.2 on macOS takes /var/tmp whatever TMPDIR says), `dir=<path>` and df's line for it.
+VOLUMES = r"""for d in "$(expand_tilde "$ANCHOR_STATE")" "${TMPDIR:-/tmp}" /tmp /var/tmp; do
+  printf 'dir=%s\n' "$d"; LC_ALL=C df -Pk "$d" </dev/null 2>/dev/null | tail -n 1
+done
+"""
+VOLUME_ROOM = re.compile(r"^dir=(.*)\n.* (-?[0-9]+) +[0-9]+%", re.MULTILINE)
+
+
+def full_volume(cfg: Config) -> str:
+    """THE LOST RESULT where the registry was not read: a clause naming the first of VOLUMES with
+    under 1 MiB available (bg-run.sh's own bound), empty for none or none read."""
+    done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + VOLUMES, [], capture=True)
+    for path, room in cast(list[tuple[str, str]], VOLUME_ROOM.findall(done.out)):
+        if int(room) < 1024:
+            return (f"; the volume of {shlex.quote(path)} on {cfg.anchor} is full ({max(int(room), 0)} KiB available),"
+                    " which a registry read needs room on, and a run on it may have lost its result")
+    return ""
+
+
 def read_record(cfg: Config, request_id: str) -> dict[str, Any] | None | str:
     """The record of ``request_id``, None when the registry holds none, or why it could not be read."""
     listed = listing(cfg)
     records = records_of(listed.out) if listed.rc == 0 else None
     if records is None:
-        return f"the anchor's registry could not be read (exit {listed.rc})"
+        return f"the anchor's registry could not be read (exit {listed.rc})" + ("" if listed.unreachable else full_volume(cfg))
     return record_of(records, request_id)
 
 

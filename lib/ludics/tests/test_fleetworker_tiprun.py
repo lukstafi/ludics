@@ -1027,7 +1027,7 @@ class FarBase(unittest.TestCase):
             self.skipTest("a mode-555 directory is still writable here (root)")
         facts = tiprun.far_facts(done.stdout)
         self.assertEqual((facts["dir"], facts["slot"]), (str(run_dir), "unsettled"), done.stderr)
-        self.assertRegex(facts["said"], r"^STARTING after 0 s of --within 0 \(the run directory is not writable, so")
+        self.assertRegex(facts["said"], r"^STARTING after [01] s of --within 0 \(the run directory is not writable, so")
 
     def test_a_stale_base_is_fetched_before_the_run_starts(self) -> None:
         self.assertNotEqual(self.stale, self.tip)
@@ -1181,6 +1181,28 @@ class Wait(unittest.TestCase):
             done = subprocess.run([FarBase.bash, "-s", "--", d, "0"], input=script, capture_output=True, text=True)
         self.assertRegex(done.stdout, r"\Arc=7 \(finished earlier.*\)\n\Z")
         self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_an_unread_registry_names_the_anchor_s_full_volume(self) -> None:
+        # The far side itself, over a stand-in df: its device name holds a blank.
+        cfg = load_config(SCRIPT, {"FLEET_ANCHOR": "local"}, host="h")
+        with tempfile.TemporaryDirectory() as d:
+            df = Path(d, "df")
+            df.write_text('#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                          'case "$2" in /tmp) room=$ROOM ;; *) room=99999 ;; esac\necho "map disk 9 5 $room 100% /a b"\n')
+            df.chmod(0o755)
+            for room, want in (("0", "the volume of /tmp on local is full (0 KiB available)"), ("-8", "(0 KiB available)"),
+                               ("1023", "(1023 KiB available)"), ("1024", ""), ("-", "")):
+                with self.subTest(room=room), \
+                        mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ['PATH']}", "ROOM": room}), \
+                        mock.patch.object(tiprun, "listing", return_value=Done(1, "")), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(tiprun.cmd_tip_run(cfg, ["--wait", "w-gpu-rog-1"]), 4)
+                said = "TIP-RUN UNKNOWN w-gpu-rog-1: the anchor's registry could not be read (exit 1)"
+                self.assertTrue(out.getvalue().startswith(said), out.getvalue())
+                if want:
+                    self.assertIn(want, out.getvalue())
+                else:
+                    self.assertEqual(out.getvalue(), said + "; nothing waited on\n")
 
     def test_a_lost_result_is_passed_on_with_its_reason(self) -> None:
         why = "DIED (the run directory is on a full volume (0 KiB available), so)"
