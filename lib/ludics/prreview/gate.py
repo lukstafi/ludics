@@ -33,7 +33,9 @@ apart). Conflicting rows or shared suites cannot justify dropping a check. Push 
 keep their independent checks and in-flight holds. A matched ``--check`` still judges the
 selected checks alone without reading workflow runs. The event does not distinguish a reopen
 from a label change. A workflow that also runs on labels can therefore replace a failed build
-with skipped checks, which the ordinary fold counts as green.
+with skipped checks, which the ordinary fold counts as green. #1930 decided to leave this: the
+gated repositories had no such workflow, and a path-filtered build skips jobs legitimately, so
+skipped jobs alone cannot refuse a replacement. Reconsider when a gated workflow runs on labels.
 
 The shell's comments above each of those functions carry the incident history and every review
 round's reason; read them there before changing a rule here. What changed in the port is the

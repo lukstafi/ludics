@@ -16,7 +16,7 @@ Positive push filters (#1859), closed list for ``push_paths`` only:
 
 Two narrow state machines over a workflow file's text, and the path-filter translation:
 
-  workflow_filter  ``WORKFLOW_YAML_FILTER``: the items of ``on: <want>: <seq>``
+  workflow_filter  ``WORKFLOW_YAML_FILTER``: the aligned items of ``on: <want>: <seq>``
   workflow_keys    ``WORKFLOW_KEYS``: the keys at one level of the ``on:`` block
   glob_ere         ``glob_ere``: one GitHub path filter as an anchored regular expression
   paths_ignore_covers ``paths_ignore_covers``: every changed path matches some pattern
@@ -95,6 +95,13 @@ def _no_value(rest: str) -> bool:
     return rest == "" or rest.startswith("#")
 
 
+def _item_column(line: _Line, column: int) -> int | None:
+    """The column every item of one block list shares (``column`` is -1 before the first item),
+    or None for a line elsewhere: YAML folds a deeper dash into the plain or quoted item above
+    it, so reading it as an item of its own would invent a pattern the filter does not have."""
+    return line.ind if column in (-1, line.ind) else None
+
+
 def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
     """The items of ``on: <want>: <seq>`` in a workflow file, or None when they cannot be
     established (the file does not parse this narrowly, or the key is not there). ``want`` and
@@ -105,6 +112,7 @@ def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
     pats: list[str] = []
     state = 0
     on_ind = push_ind = seq_ind = 0
+    item_ind = -1
     ok = False
     bad = False
 
@@ -157,9 +165,11 @@ def workflow_filter(text: str, want: str, seq: str) -> list[str] | None:
             continue
         # state 3: the block sequence's items
         if ln.key == "-" or ln.key.startswith("- "):
-            if not emit(ln.key[1:]):
+            column = _item_column(ln, item_ind)
+            if column is None or not emit(ln.key[1:]):
                 bad = True
                 break
+            item_ind = column
             continue
         if ln.ind <= seq_ind:
             ok = True
@@ -335,11 +345,10 @@ def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
         if paths_ind >= 0:
             if line.ind <= paths_ind:
                 break
-            # A deeper dash can continue the preceding plain scalar.
-            if item_ind < 0:
-                item_ind = line.ind
-            if line.ind != item_ind or not line.key.startswith("- "):
+            column = _item_column(line, item_ind)
+            if column is None or not line.key.startswith("- "):
                 raise UnsupportedPaths("expected one path per list item")
+            item_ind = column
             items.append(re.sub(r" +#.*$", "", line.key[2:]).strip(" "))
         elif line.ind == event_ind:
             if active or (event != "push" and re.match(r"push *:", line.key)):
