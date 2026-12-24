@@ -69,6 +69,23 @@ launch (``--force``, ``--allow-red-base``: the one triage worker, its red base a
 launches alone. Exit, once admitted: 0 every launch started; 4 when any launch's recorded outcome
 is ``uncertain``; else the first launch's refusal. A ``LAUNCH BATCH`` line on stderr counts what
 started and names each launch that did not.
+
+PLAN ONLY (#872). ``launch ... --plan-only`` starts a plan-first worker, which edits nothing before
+its ``GO_IMPLEMENT <sha>`` (issue-wave/SKILL.md, *Wave mode*), so the base gate is read at GO (``gate``) and
+not here: a ``BASE GATE DEFERRED`` line on stderr names that command. BOUNDARY:
+  - only the base-gate read is skipped. The lease and halt fences, the preflight, the fetch and pin,
+    the ownership checks, the reservation and the start are every launch's; a halt still refuses.
+  - the record keeps ``startup_head``, the commit the checkout was at when the worker started, read
+    on the box as the last step before the start (farside.LAUNCH_START): a reused worktree or a
+    ``--cwd`` need not be at the fetched pin. A checkout with no readable HEAD starts nothing. The
+    LAUNCHED line and the ``--result-file`` object carry it too. It says nothing of uncommitted
+    edits, or of a process outside the fleet that moves HEAD afterwards; a resume leaves it as it is.
+  - refused with it, before anything is asked: ``--wait`` (no gate read to wait for) and ``--force``,
+    ``--allow-red-base``, ``--triage-halt`` (a triage owner acts now); and the ``--target-repo`` and
+    ``--base-branch`` the skipped read would refuse. A batch is all plan-only or none of it, and a
+    plan-only one may start from several commits, since no verdict judges one tip for it.
+  - that the gate passes before GO is the coordinator's to see to, as for a native worker: no verb
+    refuses a GO sent without it.
 """
 
 import json
@@ -83,7 +100,7 @@ from typing import Any, cast
 from ludics import cli
 from ludics.fleetworker import farside, tally, tiprun
 from ludics.fleetworker.config import Config, fetch_timeout_s, short_hostname
-from ludics.fleetworker.gate import Read, base_check, read_until, reread_pause, target_or_die
+from ludics.fleetworker.gate import Read, base_check, branch_or_die, read_until, reread_pause, target_or_die
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
@@ -237,6 +254,7 @@ class Spec:
     host: str
     fetch_timeout: str
     request: dict[str, Any] | None
+    plan_only: bool = False  # PLAN ONLY (the header)
     pinned: str = ""
     outcome: str = ""  # the LAUNCH_OUTCOMES word its finish recorded
 
@@ -251,9 +269,10 @@ class Spec:
         return self.force and not self.triage_halt
 
     @property
-    def gate_key(self) -> tuple[str, str]:
-        """What one base-gate verdict is read for (THE BATCH): the repository and the branch."""
-        return (self.target, self.base_branch)
+    def gate_key(self) -> tuple[str, str, bool]:
+        """What one base-gate verdict is read for (THE BATCH): the repository and the branch, and
+        whether it is read at all (PLAN ONLY)."""
+        return (self.target, self.base_branch, self.plan_only)
 
     def finish(self, rc: int, outcome: str) -> int:
         self.outcome = outcome
@@ -274,7 +293,7 @@ def parse_spec(cfg: Config, args: list[str], *, batch: bool = False) -> Spec:
     kind = brief = cwd = repo = branch = target = base_branch = reason = standing = result_file = status_file = ""
     triage_halt = ""
     base = cfg.env.get("FLEET_BASE_REF") or "origin/master"
-    force = replace = no_cross = False
+    force = replace = no_cross = plan_only = False
     wait = 0
     extra: list[str] = []
     rest = args[2:]
@@ -348,12 +367,17 @@ def parse_spec(cfg: Config, args: list[str], *, batch: bool = False) -> Spec:
                 replace = True
             case "--no-cross":
                 no_cross = True
+            case "--plan-only":
+                plan_only = True
             case "--":
                 extra = rest[i + 1 :]
                 break
             case _:
                 die(f"launch: unknown option {arg}")
         i += 1
+    if plan_only and (wait or force or reason or triage_halt):
+        die("launch: --plan-only reads no base gate and admits no triage: it takes no --wait, --force, --allow-red-base"
+            " or --triage-halt (wait at GO: gate --wait <seconds>)")
     if triage_halt and not (force and reason and standing):
         die("launch: --triage-halt is a triage owner's, with --force --allow-red-base <reason> and its --standing payload")
     if batch and (force or reason):
@@ -390,8 +414,11 @@ def parse_spec(cfg: Config, args: list[str], *, batch: bool = False) -> Spec:
         if not base.startswith("origin/"):
             die("launch: --base-branch required for a non-origin --base")
         base_branch = base[len("origin/") :]
+    if plan_only:  # the usage checks of the read it skips
+        target_or_die(target)
+        branch_or_die(base_branch)
     return Spec(box, name, kind, brief, cwd, repo, branch, target, base_branch, base, reason, standing, result_file,
-                status_file, triage_halt, force, replace, no_cross, wait, extra, host, fetch_timeout, request)
+                status_file, triage_halt, force, replace, no_cross, wait, extra, host, fetch_timeout, request, plan_only)
 
 
 def repo_is_a_path(cfg: Config, spec: Spec) -> int | None:
@@ -474,6 +501,12 @@ def read_base(cfg: Config, specs: list[Spec], label: str, reason: str) -> Read:
     )
 
 
+def gate_deferred(spec: Spec, label: str) -> None:
+    """PLAN ONLY's line: the gate this launch did not read, as the command to run before GO."""
+    branch = f" --base-branch {shlex.quote(spec.base_branch)}" if spec.base_branch else ""
+    err(f"BASE GATE DEFERRED {label}: --plan-only; before GO_IMPLEMENT run fleet-worker.sh gate --target-repo {spec.target}{branch}")
+
+
 def cmd_launch(cfg: Config, args: list[str]) -> int:
     if args[:1] == ["--batch"]:
         return cmd_launch_batch(cfg, args[1:])
@@ -491,6 +524,9 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         rc, spec.pinned = fetch_base(cfg, spec)
         if rc is not None:
             return spec.finish(rc, "pre-start")
+    if spec.plan_only:
+        gate_deferred(spec, spec.label)
+        return start(cfg, spec, False)
     reason = spec.reason
     if spec.triage_halt:  # the red base is admitted only while the owner's halt stands (waveprep.py's THE TRIAGE OWNER)
         reason = pinned_red_reason(cfg, "LAUNCH", spec.label, spec.triage_halt, reason)
@@ -522,7 +558,8 @@ def start(cfg: Config, spec: Spec, strict: bool) -> int:
     prefix = prelude(cfg, box) + farside.ghprobe(knob(cfg, "FLEET_GH_TIMEOUT", "30"))
     far_args = [
         name, kind, cwd, repo, branch, base, sid, short_hostname(), "1" if replace else "0", when,
-        fetch_timeout, bid, host, target.lower() if REPOSITORY.fullmatch(target) else "", *extra,
+        fetch_timeout, bid, host, target.lower() if REPOSITORY.fullmatch(target) else "",
+        "1" if spec.plan_only else "0", *extra,
     ]  # fmt: skip
     script = prefix + farside.LAUNCH
     request_id = ""
@@ -713,15 +750,16 @@ def cmd_launch_batch(cfg: Config, args: list[str]) -> int:
     for spec in specs:
         # The base read's own usage checks, made before anything is asked: one read stands for all.
         target_or_die(spec.target)
-        if spec.base_branch.startswith("-") or "\n" in spec.base_branch:
-            die("base gate: invalid --base-branch")
+        branch_or_die(spec.base_branch)
     # A worker's record directory is named by its name ([A-Za-z0-9._-], valid_name), which a
     # case-insensitive volume folds: compared ASCII-lowercased.
     if len({(spec.host, spec.name.lower()) for spec in specs}) != len(specs):
         die("launch: --batch names one worker twice (worker names compared without case)")
     if len({spec.gate_key for spec in specs}) != 1:
         die("launch: --batch reads one base gate for all its launches, so they share --target-repo, --base-branch"
-            " (or the branch --base names)")
+            " (or the branch --base names) and are all --plan-only or none")
+    if wait and specs[0].plan_only:
+        die("launch: --batch reads no base gate for --plan-only launches, so it takes no --wait (wait at GO: gate --wait <seconds>)")
     own: list[set[tuple[Any, ...]]] = []
     for spec in specs:
         # Each output resolved once; that destination is the one every writer of it is given.
@@ -774,16 +812,20 @@ def cmd_launch_batch(cfg: Config, args: list[str]) -> int:
             if rc is not None:
                 return refuse(rc)
         spec.pinned = fetched[key]
-    pins = sorted({spec.pinned for spec in specs if spec.pinned})
-    if len(pins) > 1:
-        cli.say(f"LAUNCH REFUSED {label}: its launches' bases resolve to different commits ({' '.join(pins)});"
-                " one base-gate verdict judges one tip: batch the launches of each base apart")
-        return refuse(1)
-    read = read_base(cfg, specs, label, "")
-    if read.rc != 0:
-        return refuse(read.rc)
+    if head.plan_only:
+        gate_deferred(head, label)
+    else:
+        pins = sorted({spec.pinned for spec in specs if spec.pinned})
+        if len(pins) > 1:
+            cli.say(f"LAUNCH REFUSED {label}: its launches' bases resolve to different commits ({' '.join(pins)});"
+                    " one base-gate verdict judges one tip: batch the launches of each base apart")
+            return refuse(1)
+        read = read_base(cfg, specs, label, "")
+        if read.rc != 0:
+            return refuse(read.rc)
     rcs = [start(cfg, spec, False) for spec in specs]
-    err(f"LAUNCH BATCH {label}: {rcs.count(0)} of {len(specs)} started on one base verdict"
+    on = "--plan-only, the base gate deferred to GO" if head.plan_only else "on one base verdict"
+    err(f"LAUNCH BATCH {label}: {rcs.count(0)} of {len(specs)} started {on}"
         + "".join(f"; {spec.label} exit {rc}" for spec, rc in zip(specs, rcs) if rc != 0))
     return batch_exit(rcs, [spec.outcome for spec in specs])
 

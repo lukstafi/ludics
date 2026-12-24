@@ -349,14 +349,19 @@ def target_or_die(target: str) -> None:
         die("base gate: --target-repo <owner/repo> required")
 
 
+def branch_or_die(branch: str) -> None:
+    """The base gate's usage error (2) for a ``--base-branch`` no branch can have."""
+    if branch.startswith("-") or "\n" in branch:
+        die("base gate: invalid --base-branch")
+
+
 def base_read(cfg: Config, target: str, branch: str, force: bool, reason: str, expected: str = "", *, no_wait: bool = False) -> Read:
     """``base_gate``'s read, with whether its refusal is one a later read may lift; a usage error
     dies (2)."""
     target_or_die(target)
     if reason and not force:
         die("base gate: --allow-red-base requires --force for a triage worker")
-    if branch.startswith("-") or "\n" in branch:
-        die("base gate: invalid --base-branch")
+    branch_or_die(branch)
     helper = os.path.join(cfg.checkout, "ship-pr", "scripts", "pr-review.sh")
     if not (os.path.exists(helper) and os.access(helper, os.X_OK)):
         return _refused(f"BASE REFUSED: coordinator base checker missing: {helper}")

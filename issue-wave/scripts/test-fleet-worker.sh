@@ -2730,6 +2730,50 @@ jq -e 'any(.[]; .request_id == "launch-standing-rs" and .state == "launching")' 
   [ -f "$ISSUE_WAVE_STATE/workers/w-standing-rs/meta" ] &&
   ok "...its reservation still outstanding and the worker record kept" || ko "run.sh-started record: $(jq -c '.' "$TMP/standing-rs-active.json")"
 fixture_done launch-standing-rs
+# --plan-only (#872, workers.py's PLAN ONLY): against a red base that refuses an ordinary launch, the
+# worker starts, and its record names the commit its checkout was at, however the checkout was made.
+startup_head() { sed -n 's/^startup_head=//p' "$ISSUE_WAVE_STATE/workers/$1/meta"; }
+plan_only() { # <worker> <launch option>... -> the launch, against a red base
+  local w="$1"; shift
+  env FLEET_BOXES=testbox SHIM_BASE_RC=1 "$FW" launch testbox "$w" --target-repo example/project --kind claude --brief "$brief" "$@"
+}
+expect "a red base refuses an ordinary launch" 1 "BASE REFUSED" -- plan_only w-plan --repo "$proj" --branch claude/w-plan
+expect "...and not a --plan-only one, which names the gate to run at GO" 0 \
+  "^BASE GATE DEFERRED testbox/w-plan: --plan-only; before GO_IMPLEMENT run fleet-worker.sh gate --target-repo example/project --base-branch master$" -- \
+  plan_only w-plan --repo "$proj" --branch claude/w-plan --plan-only --result-file "$TMP/w-plan.json"
+planbase=$(git -C "$proj" rev-parse origin/master)
+[ "$(startup_head w-plan)" = "$planbase" ] && grep -q "^LAUNCHED testbox/w-plan .* startup_head=$planbase cwd=" <<<"$out" &&
+  jq -e --arg h "$planbase" '.startup_head == $h and .worker == "w-plan"' "$TMP/w-plan.json" >/dev/null &&
+  ok "...its record, LAUNCHED line and result naming a fresh worktree's commit" || ko "fresh startup_head: $(startup_head w-plan) want $planbase; $(cat "$TMP/w-plan.json"); $out"
+settle w-plan
+git -C "$proj-worktrees/w-plan" commit -q --allow-empty -m "past the base"
+planhead=$(git -C "$proj-worktrees/w-plan" rev-parse HEAD)
+expect "--plan-only over a reused worktree past the fetched base" 0 "LAUNCHED testbox/w-plan .* startup_head=$planhead cwd=" -- \
+  plan_only w-plan --repo "$proj" --branch claude/w-plan --plan-only --replace
+[ "$planhead" != "$planbase" ] && [ "$(startup_head w-plan)" = "$planhead" ] &&
+  ok "...records the worktree's own commit, not the base" || ko "reused startup_head: $(startup_head w-plan) want $planhead"
+settle w-plan
+git -C "$proj-worktrees/w-plan" commit -q --allow-empty -m "after the start"
+printf 'go on\n' > "$TMP/plan-go.md"
+expect "a resume of a --plan-only worker" 0 "RESUMED testbox/w-plan" -- "$FW" unstick testbox w-plan --message "$TMP/plan-go.md"
+[ "$(startup_head w-plan)" = "$planhead" ] && ok "...keeps the commit it first started from" || ko "resumed startup_head: $(startup_head w-plan) want $planhead"
+settle w-plan
+git -C "$proj" worktree add -q --detach "$TMP/plan-cwd" "$planhead" || ko "no detached worktree (setup)"
+expect "--plan-only over a detached --cwd" 0 "LAUNCHED testbox/w-plan-cwd .* startup_head=$planhead cwd=" -- plan_only w-plan-cwd --cwd "$TMP/plan-cwd" --plan-only
+[ "$(startup_head w-plan-cwd)" = "$planhead" ] && ok "...records its commit" || ko "--cwd startup_head: $(startup_head w-plan-cwd) want $planhead"
+settle w-plan-cwd
+git init -q "$TMP/plan-unborn"
+expect "a --plan-only checkout with no commit concludes its reservation not-launched" 1 \
+  "^LAUNCH NOT STARTED launch-plan-unborn: testbox/w-plan-unborn: far-side startup refused before starting anything$" -- \
+  plan_only w-plan-unborn --cwd "$TMP/plan-unborn" --plan-only --standing "$(standing_req launch-plan-unborn w-plan-unborn)"
+grep -q "^LAUNCH REFUSED testbox/w-plan-unborn: --plan-only records the commit the worker starts from, and .* has no readable HEAD$" <<<"$out" &&
+  [ ! -e "$ISSUE_WAVE_STATE/workers/w-plan-unborn" ] && ! "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" has-session -t iw-w-plan-unborn 2>/dev/null &&
+  ok "...saying why, with no record or session" || ko "unborn HEAD refusal -- $out"
+cp "$ISSUE_WAVE_STATE/workers/w-plan-cwd/meta" "$TMP/plan-cwd-meta"
+expect "a --plan-only --replace refused for its HEAD" 1 "has no readable HEAD (previous record restored)" -- \
+  plan_only w-plan-cwd --cwd "$TMP/plan-unborn" --plan-only --replace
+cmp -s "$TMP/plan-cwd-meta" "$ISSUE_WAVE_STATE/workers/w-plan-cwd/meta" && ok "...puts the previous record back" || ko "a refused --replace changed the record"
+[ -z "$(startup_head w-standing)" ] && ok "an ordinary launch's record has no startup_head" || ko "an ordinary record names $(startup_head w-standing)"
 # --repo is a checkout path on the box; --target-repo is owner/repo. A missing --repo shaped like
 # owner/name is the two swapped, refused as usage; an existing relative path of that shape is
 # still a path (here a plain directory, so the launch goes on and fails at its fetch).

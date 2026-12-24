@@ -1446,11 +1446,13 @@ git -C "$repo" rev-parse --verify "$base^{commit}"
 
 
 # `launch`'s far side, after ghprobe. Args: name kind cwd repo branch base sid coord replace stamp
-# fetch_timeout bid fbox target, then the extra CLI args (target: the --target-repo, lowercased,
-# which the record keeps as `target_repo` for RECORD_TARGET). The brief was staged beside the record
+# fetch_timeout bid fbox target plan_only, then the extra CLI args (target: the --target-repo, lowercased,
+# which the record keeps as `target_repo` for RECORD_TARGET; plan_only: 1 for a `launch --plan-only`, whose
+# record keeps `startup_head`, workers.py's PLAN ONLY). The brief was staged beside the record
 # ($STATE/incoming/<name>-<stamp>.md) and is moved into place only after the guards pass, so a
 # refused launch leaves a finished worker's brief untouched.
-LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}"; shift 14
+LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}" plan_only="${15}"; shift 15
+startup_head=""
 d="$WORKERS/$name"; incoming="$STATE/incoming/$name-$stamp.md"
 # Until the lock is held nothing here is ours but the staged brief; `fresh` (this launch
 # creates the record, so a refusal removes it whole) is decided under the lock.
@@ -1588,6 +1590,13 @@ args_save "$d" "$@" || refuse "cannot write $d/cli-args"
 model_meta "$d" "$kind" "$@" || refuse "cannot record the model in $d/meta"
 tmux_env_check || refuse "$tmux_env_msg"   # the preflight's read may be minutes old
 tmux_gh_check "" hold || refuse "$tmux_gh_msg"   # and so may its GitHub probe of the server
+if [ "$plan_only" = 1 ]; then
+  # The last step before the worker: the probes above can take a minute, and a standing launch held
+  # no lock between its preparation and this start, so an earlier read could name another commit.
+  startup_head=$(git -C "$cwd" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) && [ -n "$startup_head" ] ||
+    refuse "--plan-only records the commit the worker starts from, and $cwd has no readable HEAD"
+  meta_set "$d" startup_head "$startup_head" || refuse "cannot record startup_head in $d/meta"
+fi
 tm_worker "$name" "$d"; trc=$?
 if [ "$trc" = 2 ]; then
   started=1   # run.sh ran: its record is the evidence of what it did, never rolled back
@@ -1609,14 +1618,15 @@ if [ "$kind" = codex ] || [ "$kind" = gemini ]; then
   done
   [ -n "$sid" ] && echo "session=$sid" >> "$d/meta"
 fi
-echo "LAUNCHED $BOX/$name kind=$kind session=${sid:-unknown} model=$(meta_get "$d" model) effort=$(meta_get "$d" effort) cwd=$cwd stream=$d/stream.jsonl${archive:+ replaced=$archive}"
+echo "LAUNCHED $BOX/$name kind=$kind session=${sid:-unknown} model=$(meta_get "$d" model) effort=$(meta_get "$d" effort)${startup_head:+ startup_head=$startup_head} cwd=$cwd stream=$d/stream.jsonl${archive:+ replaced=$archive}"
 """
 
 
 # Opt-in result channel: only JSON travels on stdout, including over ssh. Human output
 # keeps its bytes on stderr. Preparation also uses JSON so no path is split on a newline.
 LAUNCH_RESULT = r'''jq -cn --arg worker "$name" --arg host "$BOX" --arg session "${sid:-unknown}" --arg worktree "$cwd" \
-  '{worker:$worker,host:$host,session:$session,worktree:$worktree}'
+  --arg startup_head "$startup_head" \
+  '{worker:$worker,host:$host,session:$session,worktree:$worktree} + if $startup_head == "" then {} else {startup_head:$startup_head} end'
 '''
 
 
