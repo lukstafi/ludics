@@ -29,8 +29,11 @@
 #     Type or LockedHint counts too. The exceptions are:
 #       - a live local desktop with Remote=no, Type=wayland or x11 and LockedHint=yes. IdleHint
 #         plays no part. A `claude` (as defined in the closing-session rule below) anywhere in
-#         that user's slice outside the probe's own scope keeps the login counted, as does a
-#         failed slice or process read.
+#         that user's slice outside the probe's own scope keeps the login counted. The slice is
+#         read twice, list and processes both times, and a claude in either read counts. A list
+#         that fails or is empty keeps the login counted too, and so does a process that did not
+#         read, unless a later list no longer has it: the kernel drops one that has exited, a
+#         zombie included. A process that starts after the second list is taken is not looked at.
 #         Other light jobs left in a desktop terminal can be suspended if neither the load bound
 #         nor a sleep inhibitor catches them.
 #       - a remote session holding only idle plumbing of the Claude desktop app's ssh connection, at
@@ -231,14 +234,30 @@ scan() {
 }
 # GNOME can put a terminal under user@<uid>.service, outside the session scope. Prune the
 # probe's own scope: the find and cat reading the lists would be gone by the time we read /proc.
+slice_pids() {
+  pids=$(find "$1" -path "$1/session-$own.scope" -prune -o -name cgroup.procs -exec cat {} + 2>/dev/null) &&
+    [ -n "$pids" ]
+}
+# The second look reads every process again, not only the new ones: a shell seen in the first may
+# have become a claude under the same pid. What the first could not read is either gone from the
+# second's list or read again there, so only the second's failures need a list of their own. The
+# lists need not match, or a loop of short commands in a terminal would keep the box awake.
 slice_clear() {
   other='?'; claude=0
-  pids=$(find "$1" -path "$1/session-$own.scope" -prune -o -name cgroup.procs -exec cat {} + 2>/dev/null) &&
-    [ -n "$pids" ] || return 1
-  for p in $pids; do
-    read_process "$p" || return 1
-    [ "$claude" = 0 ] || { other=claude; return 1; }
+  for look in 1 2; do
+    slice_pids "$1" || return 1
+    missed=
+    for p in $pids; do
+      read_process "$p" || missed="$missed $p"
+      [ "$claude" = 0 ] || { other=claude; return 1; }
+    done
   done
+  if [ -n "$missed" ]; then
+    slice_pids "$1" || return 1
+    for p in $missed; do
+      case "$nl$pids$nl" in *"$nl$p$nl"*) return 1 ;; esac
+    done
+  fi
   other=-
 }
 ids=$(loginctl list-sessions --no-legend 2>/dev/null) || exit 1
