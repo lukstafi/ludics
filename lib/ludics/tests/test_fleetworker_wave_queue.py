@@ -898,6 +898,19 @@ class Queue(DriveCase):
             self.assertEqual([c[3] for c in self.launched() if c[1] == "prep"], ["t50", "t51"],
                              "t52 and t53 may go to mac alone, which is full: far's free places are not theirs")
 
+    def test_a_comma_joined_leg_is_refused_and_never_placed_on_its_own_leg(self) -> None:
+        for entry in ({"task": "t50", "profile": "sol"}, {"task": "t50", "profile": "sol", "hosts": ["far", "mac"]}):
+            with self.subTest(entry=entry), self.world():
+                self.calls.clear()
+                self.queue({**entry, "legs": ["far,gpu-box"]}, capacity={"far": 2, "mac": 1})
+                out = self.once()[1]
+                self.assertEqual(self.placed(), [], "far has the most free places, and is a leg")
+                self.assertIn("legs is a list of box names, one to an element, not 'far,gpu-box'", out)
+        self.queue({"task": "t50", "profile": "sol", "legs": ["far", "gpu-box"]}, capacity={"far": 2, "mac": 1})
+        with self.world():
+            self.once()
+            self.assertEqual(self.placed(), ["mac"], "the same legs, one to an element, leave the task mac")
+
     def test_a_box_whose_gpu_tokens_bind_its_slots_takes_only_the_tasks_that_name_it(self) -> None:
         """Such a box runs one ordinary CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it is
         not placed there however empty it is."""
@@ -1314,7 +1327,7 @@ class Queue(DriveCase):
         self.assertEqual([c[c.index("--legs") + 1] for c in self.launched() if c[1] == "prep"], ["gpu-box", "other"])
 
     def test_drained_legs_are_told_per_due_task_and_box_across_ticks(self) -> None:
-        tasks = [{"task": "t50", "profile": "sol", "host": "far", "legs": ["mac,gpu-box"]},
+        tasks = [{"task": "t50", "profile": "sol", "host": "far", "legs": ["mac", "gpu-box"]},
                  {"task": "t51", "profile": "sol", "host": "far", "legs": ["mac"], "after": ["t42"]}]
         self.queue(*tasks, capacity={"far": 2, "mac": 0, "gpu-box": 0})
         self.rc["halted"] = 1
@@ -2389,6 +2402,9 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol", "hosts": ["far", "far"]}], None, "hosts is a nonempty list"),
                                          ([{"task": "t50", "profile": "sol", "hosts": ["-x"]}], None, "hosts is a nonempty list"),
                                          ([{"task": "t50", "profile": "sol", "hosts": "far"}], None, "triage_boxes and hosts lists of text"),
+                                         ([{**good, "legs": ["mac,gpu-box"]}], None, "legs is a list of box names, one to an element, not"
+                                                                                     " 'mac,gpu-box'"),
+                                         ([{**good, "legs": ["gpu-box", " mac"]}], None, "one to an element, not ' mac'"),
                                          ([{**good, "host": ""}], None, "host is a box name; leave it out for the driver to place the task"),
                                          ([{"task": "t50", "profile": "sol", "hosts": ["far", "rog"]}], None, "host 'rog' has no capacity"),
                                          ([{"task": "t50", "profile": "sol", "hosts": ["far", "rog"]}], {"far": 1, "rog": 1},
