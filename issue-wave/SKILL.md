@@ -93,7 +93,7 @@ author's fleet (the header of `scripts/fleet-worker.sh` is the authoritative lis
 | State directory on the anchor for the leases and halts | `FLEET_ANCHOR_STATE`; every coordinator must resolve it to the same directory on the anchor |
 | Where a box keeps its run-time correctness slot locks (`execution slot`) | `FLEET_SLOT_STATE`; box-wide, deliberately not under the per-coordinator `ISSUE_WAVE_STATE`, and every agent on the box must resolve it to the same directory |
 | How many correctness executions may share a box AT RUN TIME (measurement is always exclusive) | `FLEET_BOX_CORRECTNESS_SLOTS` (`<box>=<n>` pairs; `mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=5 macbook-pro=4` with the default roster, whose unnamed `elite-nv-wsl` has one; one slot everywhere otherwise) |
-| How many of those may hold the box's GPU at once | `FLEET_BOX_GPU_TOKENS` (`<box>=<n>` pairs; `rog-nv-linux=2 tuf-amd-linux=3` with the default roster, one per slot otherwise; a batch declared `execution slot --cpu` takes none, except where `FLEET_BOX_CPU_ON_TOKENS` names the box: tuf-amd-linux) |
+| How many of those may hold the box's GPU at once | `FLEET_BOX_GPU_TOKENS` (`<box>=<n>` pairs; `rog-nv-linux=2 tuf-amd-linux=3` with the default roster, one per slot otherwise; a batch declared `execution slot --cpu` takes none unless `FLEET_BOX_CPU_ON_TOKENS` names the box: these two) |
 
 The rest is prose in this file and is edited in place: the **sequencing plan** path and the
 task that maintains it (Inputs, just below), the **fleet roster** with its hardware and the

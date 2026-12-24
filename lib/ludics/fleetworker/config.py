@@ -47,7 +47,7 @@ DEFAULT_HOSTNAME_MAP = (
 )
 DEFAULT_SLOTS = "mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=5 macbook-pro=4"
 GPU_TOKENS_DEFAULT = "rog-nv-linux=2 tuf-amd-linux=3"
-CPU_ON_TOKENS_DEFAULT = "tuf-amd-linux"  # slot.py's THE SHARED TOKENS; fleet-worker.sh's header says why
+CPU_ON_TOKENS_DEFAULT = "rog-nv-linux tuf-amd-linux"  # slot.py's THE SHARED TOKENS; fleet-worker.sh's header says why
 DEFAULT_SKILLS_REPOSITORY = "lukstafi/ludics"  # FLEET_SKILLS_REPOSITORY: lease.py's THE ONE-MACHINE RULE
 # THE SHORT LANE (slot.py, ludics#1749): the seconds an `execution slot --short` command may run. It
 # admits a merge build at its configured timeout (the default 1200, OCANNL's 1800; their histories ran

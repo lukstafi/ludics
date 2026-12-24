@@ -104,12 +104,16 @@ class Specs(unittest.TestCase):
         with self.assertRaises(SpecError):
             box_gpu_tokens(broken, "testbox")
 
-    def test_the_site_default_lets_cpu_batches_on_tufs_tokens_alone(self) -> None:
+    def test_the_site_default_lets_cpu_batches_on_the_tokens_of_rog_and_tuf(self) -> None:
         default = load_config(SCRIPT, {}, host="h")
-        self.assertEqual([b for b in default.boxes.split() if box_cpu_on_tokens(default, b)], ["tuf-amd-linux"])
+        self.assertEqual([b for b in default.boxes.split() if box_cpu_on_tokens(default, b)],
+                         ["rog-nv-linux", "tuf-amd-linux"])
+        self.assertEqual((box_correctness_slots(default, "rog-nv-linux"), box_gpu_tokens(default, "rog-nv-linux")), (4, 2))
         self.assertEqual((box_correctness_slots(default, "tuf-amd-linux"), box_gpu_tokens(default, "tuf-amd-linux")), (5, 3))
         emptied = load_config(SCRIPT, {"FLEET_BOX_CPU_ON_TOKENS": ""}, host="h")
         self.assertFalse(box_cpu_on_tokens(emptied, "tuf-amd-linux"))
+        narrowed = load_config(SCRIPT, {"FLEET_BOX_CPU_ON_TOKENS": "tuf-amd-linux"}, host="h")
+        self.assertEqual([b for b in narrowed.boxes.split() if box_cpu_on_tokens(narrowed, b)], ["tuf-amd-linux"])
         stale = load_config(SCRIPT, {"FLEET_BOXES": "testbox", "FLEET_BOX_CPU_ON_TOKENS": "testbox stale-box"}, host="h")
         with self.assertRaisesRegex(SpecError, "FLEET_BOX_CPU_ON_TOKENS names stale-box, which is not in FLEET_BOXES"):
             box_cpu_on_tokens(stale, "testbox")

@@ -14,11 +14,12 @@ brief:
   disk.
 - THE GPU TOKENS (ludics-lite#391): where a box has T tokens, fewer than its slots, the first T
   slot files are the tokens. Fail-closed: a batch is a GPU batch unless it declares ``--cpu``, and
-  a ``--cpu`` batch takes the highest free slot past the tokens, never a token (ludics#1750),
-  except under THE SHARED TOKENS.
-- THE SHARED TOKENS (ludics#1981): on a box FLEET_BOX_CPU_ON_TOKENS names, a ``--cpu`` batch that
-  finds the slots past the tokens held takes a free token slot, the highest first. A GPU batch still
-  takes only a token, so no more than T run at once in any mix; its cost is that a CPU batch can keep
+  a ``--cpu`` batch takes a slot past the tokens, an ordinary one the highest free one it may take,
+  never a token (ludics#1750), except under THE SHARED TOKENS.
+- THE SHARED TOKENS (ludics#1981): on a box FLEET_BOX_CPU_ON_TOKENS names, a ``--cpu`` batch may
+  take a free token slot too. An ordinary one does when the slots past the tokens that it may take are
+  held, the highest free token first; THE SHORT LANE says where a ``--short`` one goes first. A GPU
+  batch still takes only a token, so no more than T run at once in any mix; its cost is that a CPU batch can keep
   a GPU batch waiting. What it changes is a ``--cpu`` batch's order and what follows from it (the
   refusal's words, a lane that never yields to it, the loop's slot count, the wave driver's open
   boxes), and only where the tokens bind; every rule read off a slot's index stands, the
@@ -103,7 +104,8 @@ brief:
   box of two has its slot 2 as the lane while no slot reservation is outstanding there, and no lane
   while one is (its one other slot is the workers' pool); a box of one has none. Where tokens bind,
   a lane past them yields the same way when it would leave an ordinary ``--cpu`` batch no slot: on a
-  box of four with two tokens, while a slot reservation is outstanding (ludics#1750). The lane is a
+  box of four with two tokens, while a slot reservation is outstanding (ludics#1750), but not under THE
+  SHARED TOKENS, which leave that batch the tokens. The lane is a
   slot index, not a count of long holders, so the slot's own flock is the whole admission (no box-wide
   lock), THE QUEUE needs nothing new (an ordinary waiter's published ``order`` never names the lane,
   so no ordinary waiter ahead is allotted it), and no holder record is read to decide it. An
@@ -208,8 +210,8 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # three concurrent cuda batches ran out of device memory, while two ran clean beside two cc
 # batches. So where FLEET_BOX_GPU_TOKENS gives a box T tokens, fewer than its slots, the first T
 # slot files are its GPU tokens: a GPU batch may take only slot.1..slot.T, and a batch declared
-# `--cpu` only the slots past them, the highest free one first. Two properties follow, and both
-# are why this is not a second lock pool beside the slots:
+# `--cpu` only the slots past them, except under THE SHARED TOKENS, above. Two properties follow, and
+# both are why this is not a second lock pool beside the slots:
 #   - fail-closed: a batch is a GPU batch unless it declares `--cpu` (`--gpu` says the default),
 #     so one whose caller forgot to declare it is still held to T, and a CPU batch that forgot
 #     only waits longer;
@@ -221,13 +223,15 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # Until ludics#1750 a `--cpu` batch that found the higher slots held fell back into a token and kept
 # it until it ended: on rog-nv-linux, with THE SHORT LANE out of an ordinary batch's order, the
 # second ordinary CPU batch on the box took a token, and two of them starved every CUDA batch. The
-# cost of refusing it is that a token's slot stands empty while CPU batches wait: rog-nv-linux runs
-# one ordinary CPU batch and one short one at a time, however idle its GPU. A refusal says so. A
-# batch started by a fleet-worker older than that may still hold a token until it ends.
+# cost of refusing it is that a token's slot stands empty while CPU batches wait: a box of four slots
+# and two tokens runs one ordinary CPU batch and one short one at a time, however idle its GPU. A
+# refusal says so. A batch started by a fleet-worker older than that may still hold a token until it ends.
 # A GPU batch waiting on a token holds no slot meanwhile. Where a
 # box has as many tokens as slots nothing binds, and every batch takes the first free slot as
 # before, so every box but the ones the token spec narrows is unchanged. A box named in
-# FLEET_BOX_CPU_ON_TOKENS chose the other side of #1750's trade: THE SHARED TOKENS, above.
+# FLEET_BOX_CPU_ON_TOKENS chose the other side of #1750's trade: THE SHARED TOKENS, above. The site
+# default chose it for rog-nv-linux too (ludics#2018): four CPU batches had waited there beside a free
+# token, at a load of 9 on 24 cores.
 #
 # THE NESTED SLOT (ahrefs/ocannl#1004). A project runner may take the slot itself (OCANNL's
 # tools/test-run.sh does, declaring --cpu from the backend it resolves), so no brief has to name
@@ -244,7 +248,7 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # and a GPU batch is refused only inside a slot past the token count (one only a --cpu batch can
 # take): the enclosing declaration was wrong, and running would put a GPU batch past the tokens.
 # On a box with as many tokens as slots every slot is a token, and a --cpu enclosing batch admits a
-# GPU batch inside it.
+# GPU batch inside it, as one that got a token under THE SHARED TOKENS does.
 #
 # The measurement check is a point-in-time gate read from the anchor's registry, exactly as
 # `execution dispatch` is: it refuses to start a batch beside an outstanding measurement, and

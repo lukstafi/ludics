@@ -25,7 +25,7 @@ and everything is refused while it is outstanding. Standing reservations are the
 A `correctness` reservation shares its host with other correctness reservations up to the box's
 slots, and where the bound is the GPU and not the box, some of those slots are GPU tokens.
 `fleet-worker.sh preflight` prints both for every roster box, and the slot kept for `--short`
-batches: `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,lane=3) minix-amd-linux=4(lane=3)
+batches: `mac-studio=6(lane=5) rog-nv-linux=4(gpu=2,cpu-on-tokens,lane=3) minix-amd-linux=4(lane=3)
 tuf-amd-linux=5(gpu=3,cpu-on-tokens,lane=4) macbook-pro=4(lane=3)` with the default roster, and one slot for a box it
 does not name.
 
@@ -43,9 +43,8 @@ cannot be read. A busy one names each recorded holder, its liveness, age and `--
 What the caller decides:
 
 - **`--cpu` or not.** Every batch is a GPU batch unless it declares `--cpu` (a CPU backend such as
-  OCANNL's cc, or no GPU work), which takes no GPU token (on tuf-amd-linux, a free one last):
-  rog-nv-linux runs one ordinary `--cpu` batch and one `--short` at a time. Forgetting it only waits
-  longer.
+  OCANNL's cc, or no GPU work), which takes a slot that is no GPU token and, where
+  `preflight` prints `cpu-on-tokens`, may take a free token too. Forgetting it only waits longer.
 - **`--short` or not.** A batch of minutes (a type check, one alias, a formatter, a merge build)
   declares `--short`: it may take the box's short-batch lane, which no full-suite leg takes, and
   is ended at 1800 s (`slot.py`'s THE SHORT LANE).
@@ -95,8 +94,9 @@ bounds how many may be outstanding on a box, never how many runs the box carries
 **Nested slots.** A project runner may take the slot itself: OCANNL's `tools/test-run.sh` does,
 declaring `--cpu` when the backend it resolves is a CPU one. An `execution slot` inside a held
 slot runs its command under the enclosing one and takes no second, so a worker's wrapper around
-such a runner is harmless. A GPU batch inside a slot taken as `--cpu` is refused, so a wrapper
-around a runner that may hold the GPU must not declare `--cpu`. Two reads take nothing:
+such a runner is harmless. A GPU batch is refused inside a slot that is no GPU token, as a
+`--cpu` batch's may be, so a wrapper around a runner that may hold the GPU must not
+declare `--cpu`. Two reads take nothing:
 `execution slot --probe`, the box's slots and tokens, which a runner asks first; and `execution
 slot --holders`, who holds the box's slots now and which batches wait for them, one JSON line
 each (the fields are in `holders.py`'s header).
