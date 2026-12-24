@@ -2275,6 +2275,16 @@ spec_refusal "a batch whose tree fails with no mutant" 'the run with no mutant f
 cp "$TMP/m.toml" "$TMP/m.spec"
 run_rab test-toy.sh --mutants "$TMP/m.spec"
 spec_refusal "a TOML spec under another name" "--mutants line 1: it reads as a TOML spec's [[mutant]], and a TOML spec must be named *.toml"
+printf 'a\n' | tee "$R/scripts/[[mutant]]" >"$R/scripts/[[mutant]].ml"
+printf '%s\n' '[[mutant]] s/a/b/' '[[mutant]].ml s/a/b/' >"$BM"
+run_rab test-toy.sh --mutants "$BM" --also '[[mutant]]' --also '[[mutant]].ml'
+if [ "$rc" -eq 1 ] && grep -qF 'batch: [1] scripts/[[mutant]]: s/a/b/: SURVIVED, exit 0' <<<"$out" \
+  && grep -qF 'batch: [2] scripts/[[mutant]].ml: s/a/b/: SURVIVED, exit 0' <<<"$out"; then
+  ok "...and a sed line for a file whose name starts so still runs"
+else
+  ko "a sed batch over [[mutant]] files: rc=$rc -- $out"
+fi
+rm -f "$R/scripts/[[mutant]]" "$R/scripts/[[mutant]].ml"
 worktrees_clean "after --mutants cases"
 
 # ---- --revert: the head with one committed change undone (ludics-lite#765) ---------------------

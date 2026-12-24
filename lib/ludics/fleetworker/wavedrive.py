@@ -80,8 +80,8 @@ forms holds, or the turn goes to the re-prompt or attention path:
             never dropped beside a good one: the turn is attention, naming the expected JSON form)
   review    a line that is exactly ``REVIEW_REQUEST <pr> <40-hex sha>``, wherever it stands
             (ludics#1967: a worker that added a sentence after it waited for a review nobody started),
-            and after it only prose: no other line that starts with a handoff token. The same line again
-            is the same request; another PR, SHA or kind is a second marker
+            and after it only prose: no line that starts with a handoff token. The same line twice is
+            two markers
   confirm   likewise, ``CONFIRM_REQUEST <pr> <40-hex sha>``
   handback  the first line starts with the word ``HANDBACK``
 Two of them in one message (including a later ``HANDBACK`` line beside another marker) is attention. Unrecognised messages are named by the last
@@ -1300,9 +1300,11 @@ def classify(message: str) -> Turn:
         )
     if results:
         found.append(Turn("result", results=results))
-    asks = {n: m for n, line in enumerate(lines) if (m := ASK.fullmatch(line))}
-    for word, pr, sha in dict.fromkeys(m.groups() for m in asks.values()):
-        found.append(Turn("review" if word == "REVIEW" else "confirm", pr=pr, sha=sha))
+    asked = 0
+    for n, line in enumerate(lines):
+        if ask := ASK.fullmatch(line):
+            asked = n
+            found.append(Turn("review" if ask.group(1) == "REVIEW" else "confirm", pr=ask.group(2), sha=ask.group(3)))
     if handoff_token(positioned[0] or "") == "HANDBACK":
         pull = PULL.search("\n".join(lines))
         found.append(Turn("handback", pr=pull.group(1) if pull else ""))
@@ -1311,8 +1313,8 @@ def classify(message: str) -> Turn:
         found.append(Turn("handback"))
     if len(found) == 1:
         # What follows a review marker may be a handoff no form above reads (NEEDS_DESIGN, a cut marker).
-        after = [token for n, line in enumerate(lines) if asks and n > min(asks) and n not in asks and (token := handoff_token(line))]
-        if after:
+        after = [token for line in lines[asked + 1:] if (token := handoff_token(line))]
+        if found[0].kind in ("review", "confirm") and after:
             return Turn("other", f"a {found[0].kind} marker with a later {after[0]} line")
         return found[0]
     if found:

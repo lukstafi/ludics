@@ -604,7 +604,7 @@ class Markers(unittest.TestCase):
             ask = f"{word}_REQUEST 7 {A}"
             for message in (f"{ask}\nThanks!", f"PR open.\n\n{ask}\n\nCI is still running.\nI will wait.\n", f"{ask}\n> Postscript",
                             f"{ask}\n```\nREVIEW_REQUEST 8 {A}\nHANDBACK t42\n```\n", f"{ask}\n> CONFIRM_REQUEST 8 {A}\n",
-                            f"{ask}\nAgain:\n{ask}\n", f"NEEDS_DESIGN was settled.\n{ask}\nThanks!"):
+                            f"NEEDS_DESIGN was settled.\n{ask}\nThanks!"):
                 with self.subTest(message=message):
                     got = wavedrive.classify(message)
                     self.assertEqual((got.kind, got.pr, got.sha), (kind, "7", A), got.why)
@@ -616,8 +616,8 @@ class Markers(unittest.TestCase):
                              (f"REVIEW_REQUEST 7 {A}\nREVIEW_REQUEST 8 {A}", "more than one marker: review, review"),
                              (f"REVIEW_REQUEST 7 {A}\nEXECUTION_RESULT {{}}", "more than one marker: result, review"),
                              (f"REVIEW_REQUEST 7 {A}\nNEEDS_DESIGN 7 the solver", "a review marker with a later NEEDS_DESIGN line"),
-                             (f"REVIEW_REQUEST 7 {A}\nNEEDS_DESIGN 7 the solver\nREVIEW_REQUEST 7 {A}\nThanks!",
-                              "a review marker with a later NEEDS_DESIGN line"),
+                             (f"REVIEW_REQUEST 7 {A}\nAgain:\nREVIEW_REQUEST 7 {A}", "more than one marker: review, review"),
+                             (f"CONFIRM_REQUEST #7 {A}\nCONFIRM_REQUEST 7 {A}\nThanks!", "more than one marker: confirm, confirm"),
                              (f"CONFIRM_REQUEST 7 {A}\nCONFIRM_REQUEST 7 {A[:39]}\nThanks!", "a confirm marker with a later CONFIRM_REQUEST line"),
                              (f"> REVIEW_REQUEST 7 {A}\nThanks!", "the last line starts 'Thanks!'"),
                              (f"I will send REVIEW_REQUEST 7 {A} soon", "the last line starts 'I'"),
