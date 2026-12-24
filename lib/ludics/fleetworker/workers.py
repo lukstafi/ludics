@@ -20,6 +20,7 @@ last act on every non-usage exit (never on usage exit 2): ``{"exit", "host", "wo
     post-reservation lease loss or a failed ``not-launched`` conclusion);
   - ``started``: worker startup succeeded (and ``--result-file``, if requested, was written);
   - ``uncertain``: any other outcome whose reservation or startup state is not proven.
+Both files are under THE OUTPUT RULE (outputs.py), read against ``--brief`` and ``--standing``.
 A failure to write ``--status`` prints a ``LAUNCH STATUS NOTE`` on stderr and leaves the exit
 status unchanged. Callers read ``--status`` fail-closed and never infer pre-start from prose.
 
@@ -43,15 +44,10 @@ verdict: twelve sequential launches each paid the preflight and the gate read. T
 array of launches, each the argument list one ``launch`` takes (``["<box>", "<name>", <option>...,
 "--", <CLI arg>...]``), read fail-closed (``read_batch``), and every launch parsed (``parse_spec``)
 and checked before anything is asked of a box or the anchor: its box word, the base read's own
-usage checks (``--target-repo``, the base branch), and RECOGNISED FORMS (closed), a fail-closed
-allowlist: a worker name is ``[A-Za-z0-9._-]`` (``valid_name``) and no two are equal
-ASCII-lowercased; a ``--status`` or ``--result-file`` has no ``..``, is written into an existing
-directory, resolved once and given to its writers so resolved, its supplied basename
-``[A-Za-z0-9._-]`` and no symbolic link (anything else refuses), and no output equals another
-ASCII-lowercased within its directory's identity, or is the same existing file (dev, inode) as
-another output or as any input (the batch file, a brief, a payload) (``resolve_output``,
-``file_identity``). BOUNDARY, what is read once for the batch and
-what stays each launch's:
+usage checks (``--target-repo``, the base branch), its name (``[A-Za-z0-9._-]``, ``valid_name``,
+no two equal ASCII-lowercased), and THE OUTPUT RULE (outputs.py) over every launch's ``--status``
+and ``--result-file`` together, against the batch file and every brief and payload. BOUNDARY, what
+is read once for the batch and what stays each launch's:
   - once: the first lease-and-halt read; the preflight per box (by fleet name), probe mode, probe
     CLI args and ``--no-cross`` (``preflight_key``); the fetch per box, checkout and ``--base``;
     and the base gate, one read (re-read under ``--wait``, gate.py's THE WAIT) against the one
@@ -92,7 +88,6 @@ import json
 import os
 import re
 import shlex
-import stat
 import time
 from dataclasses import dataclass
 from typing import Any, cast
@@ -103,6 +98,7 @@ from ludics.fleetworker.config import Config, fetch_timeout_s, short_hostname
 from ludics.fleetworker.gate import Read, base_check, branch_or_die, read_until, reread_pause, target_or_die
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
+from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
 from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.transport import check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
@@ -393,8 +389,9 @@ def parse_spec(cfg: Config, args: list[str], *, batch: bool = False) -> Spec:
         die("launch: paths and refs must not contain newlines (the record is line-oriented)")
     if not brief or not os.access(brief, os.R_OK):
         die("launch: --brief <readable file>")
-    if status_file and os.path.realpath(status_file) in {os.path.realpath(p) for p in (result_file, brief, standing) if p}:
-        die("launch: --status names a file of its own, never --result-file, --brief or --standing")
+    if not batch:  # a batch resolves every launch's together
+        status_file, result_file = resolve_outputs("launch", [("--status", status_file), ("--result-file", result_file)],
+                                                   (brief, standing))
     if wait:
         reread_pause(cfg, "launch")
     fetch_timeout = fetch_timeout_s(cfg)
@@ -674,61 +671,6 @@ def read_batch(path: str) -> list[list[str]]:
     return launches
 
 
-OUTPUT_NAME = re.compile(r"[A-Za-z0-9._-]+")
-
-
-def file_identity(path: str) -> set[tuple[Any, ...]]:
-    """The file a path names, when it exists: ``{(dev, inode)}``, so a hard link or any other
-    alias of it is the same file; ``set()`` when nothing is there."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return set()
-    return {("file", st.st_dev, st.st_ino)}
-
-
-def resolve_output(path: str) -> tuple[str, set[tuple[Any, ...]]]:
-    """A batch's ``--status`` or ``--result-file`` resolved once, and what it names, compared
-    fail-closed (THE BATCH's RECOGNISED FORMS), every check before anything is asked of a box or the
-    anchor. Returns ``(destination, keys)``; the destination is what every writer of that file is
-    given, so the check and the write name one place.
-      - No ``..`` component in the path as supplied (a writer that collapses it lexically and a
-        filesystem that traverses it through a link would name two places).
-      - Its directory, as supplied, must stat as an existing directory (a launch's own staging could
-        otherwise create it under another spelling; a dangling link or a link loop refuses), and is
-        compared by that identity (dev, inode); only then is it resolved once (``realpath``).
-      - Its basename, as supplied, must be ``[A-Za-z0-9._-]+`` (not ``.``), compared
-        ASCII-lowercased (a fresh ``W.json`` and ``w.json`` are one file on a case-insensitive
-        volume; on a case-sensitive one the refusal is merely conservative).
-      - A destination that is a symbolic link refuses (the status writer replaces the link itself).
-      - An existing file adds its identity, so a hard link to another output or an input is the
-        same file."""
-    if ".." in path.split(os.sep):
-        die(f"launch: --batch takes no '..' in a --status or --result-file path: {shlex.quote(path)}")
-    parent, base = os.path.split(path)
-    if not OUTPUT_NAME.fullmatch(base) or base == ".":
-        die(f"launch: --batch takes --status and --result-file names of [A-Za-z0-9._-] only, not {shlex.quote(base)}")
-    # The supplied spelling is traversed first, as the kernel traverses it (a dangling link, a link
-    # loop refuse); only then is the destination resolved, once, for both writers.
-    try:
-        where = os.stat(parent or ".")
-    except OSError:
-        where = None
-    if where is None or not stat.S_ISDIR(where.st_mode):
-        die(f"launch: --batch writes --status and --result-file only into an existing directory, not {shlex.quote(parent or '.')}")
-    destination = os.path.join(os.path.realpath(parent or "."), base)
-    try:
-        st = os.lstat(destination)
-    except OSError:
-        st = None
-    if st is not None and stat.S_ISLNK(st.st_mode):
-        die(f"launch: --batch takes no symbolic link as --status or --result-file: {shlex.quote(path)}")
-    keys: set[tuple[Any, ...]] = {("name", ("dir", where.st_dev, where.st_ino), base.lower())}
-    if st is not None:
-        keys.add(("file", st.st_dev, st.st_ino))
-    return destination, keys
-
-
 def batch_exit(rcs: list[int], outcomes: list[str]) -> int:
     """THE BATCH's exit once its gate admitted it: 0 every launch started; 4 when any launch's
     outcome is unknown, by the outcome its status records, whatever its exit (its reconciliation
@@ -760,20 +702,11 @@ def cmd_launch_batch(cfg: Config, args: list[str]) -> int:
             " (or the branch --base names) and are all --plan-only or none")
     if wait and specs[0].plan_only:
         die("launch: --batch reads no base gate for --plan-only launches, so it takes no --wait (wait at GO: gate --wait <seconds>)")
-    own: list[set[tuple[Any, ...]]] = []
-    for spec in specs:
-        # Each output resolved once; that destination is the one every writer of it is given.
-        if spec.status_file:
-            spec.status_file, keys = resolve_output(spec.status_file)
-            own.append(keys)
-        if spec.result_file:
-            spec.result_file, keys = resolve_output(spec.result_file)
-            own.append(keys)
-    # The inputs exist (each was read), so an output naming one resolves to its identity.
-    read_only = file_identity(path).union(*(file_identity(p) for spec in specs for p in (spec.brief, spec.standing) if p))
-    if any(a & b for i, a in enumerate(own) for b in own[i + 1 :]) or any(keys & read_only for keys in own):
-        die("launch: --batch gives each launch its own --status and --result-file, never another's file, the batch file,"
-            " any brief or any --standing")
+    named = [(f"--batch: {spec.label}'s {option}", path) for spec in specs
+             for option, path in (("--status", spec.status_file), ("--result-file", spec.result_file))]
+    resolved = resolve_outputs("launch", named, (path, *(p for spec in specs for p in (spec.brief, spec.standing))))
+    for spec, status_file, result_file in zip(specs, resolved[::2], resolved[1::2]):
+        spec.status_file, spec.result_file = status_file, result_file
     for spec in specs:
         check_box(cfg, spec.box)  # every box word before any box or the anchor is asked
     if wait:

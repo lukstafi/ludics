@@ -74,7 +74,8 @@ registry is asked or any box is touched:
 - ``--transcript <path>``: a fresh local file, created exclusively, beside it ``<path>.reserve.json``
   (the ``execution run`` payload), ``<path>.stage.sh`` (the staging script sent, the worker's script
   inside it) and ``<path>.conclude.json``; any of the four existing refuses the call, so an earlier
-  attempt's evidence is never taken for this one's.
+  attempt's evidence is never taken for this one's. So it does not take THE OUTPUT RULE (outputs.py):
+  an exclusive creation follows no final link and replaces no file, whatever the path's spelling.
 
 THE STAGING, one ssh call to ``windows_host`` (``cmd.exe /d /s /c ""<bash>" --noprofile --norc
 -s"``, wake-lab's Git Bash form), the staging script on stdin, its values shell-quoted inside it, so

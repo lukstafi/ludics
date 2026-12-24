@@ -109,6 +109,8 @@ a ``.git`` entry (a work tree, a linked worktree, a submodule). BOUNDARY: that w
 of git -- a tree whose git dir lives elsewhere (``GIT_DIR``/``core.worktree``) is not seen; an
 unreadable file or directory is refused, never guessed at; and the instant between the second
 check and the write is not closed (the flag guards against a wrong path, not a racing writer).
+It does not take fleetworker/outputs.py's OUTPUT RULE: this allowlist also reads what the file
+holds, so an ``--integration-records`` or ``--greens`` file named here is refused by its lines.
 
 ``--last-green <red sha>`` is not a verdict but the integration loop's attribution lookup
 (ludics-lite#602): for each workflow whose push run at that SHA concluded red, the nearest commit

@@ -5,7 +5,8 @@
 The workflow's ``changes`` job runs this and appends ``skip= <job> <job> `` to $GITHUB_OUTPUT: job
 keys, each with a blank on both sides. A skippable job carries CONDITION with its own key. So a
 missing output (the step failed, ``changes`` did not run) RUNS the job, and only a finished
-classification that names the job skips it.
+classification that names the job skips it. ``--output`` is only ever appended to, as the runner's
+own file needs, so it does not take fleetworker/outputs.py's OUTPUT RULE: nothing is replaced.
 Nothing here applies to a push or a dispatch, where ``changes`` does not run and every job does.
 
 THE BOUNDARY (closed). A path is decided by the first line that fits, and a path that none fits is

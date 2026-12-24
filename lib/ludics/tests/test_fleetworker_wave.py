@@ -12,7 +12,7 @@ import unittest
 from collections.abc import Sequence
 from typing import Any
 
-from ludics import agy
+from ludics import agy, cli
 from ludics.fleetworker import (
     assign, briefparts, execution, farside, handoff, wave, waveabjudge, wavebrief, wavecritiques, wavedefaults, wavedrive, waveprep,
     wavereview,
@@ -56,6 +56,26 @@ class Render(unittest.TestCase):
             rc, _, err = captured(cmd_render, ["--set", "WHO=a", "--set", "WHO=b", part])
             self.assertEqual(rc, 1)
             self.assertIn("WHO is given twice", err)
+
+    def test_the_output_is_under_the_output_rule(self) -> None:
+        """ludics#1686: --out never replaces a part or a --set-file file, and is no link."""
+        with tempfile.TemporaryDirectory() as d:
+            part, value, hard, link = (os.path.join(d, name) for name in ("p.md", "v.txt", "hard.md", "link.md"))
+            for path in (part, value):
+                with open(path, "w") as f:
+                    f.write("kept\n")
+            os.link(part, hard)
+            os.symlink(os.path.join(d, "target.md"), link)
+            for out, words in ((part, "names a file of its own"), (value, "names a file of its own"), (hard, "names a file of its own"),
+                               (link, "names a new file or a regular one"),
+                               (os.path.join(d, "no", "o.md"), "is written only into an existing directory")):
+                with self.subTest(out=out), self.assertRaises(cli.Exit) as caught:
+                    cmd_render(["--set-file", f"V={value}", "--out", out, part])
+                self.assertEqual(caught.exception.rc, 2)
+                self.assertIn(f"wave render: --out {words}", caught.exception.message)
+            for path in (part, value):
+                with open(path) as f:
+                    self.assertEqual(f.read(), "kept\n")
 
 
 class WaveFile(unittest.TestCase):

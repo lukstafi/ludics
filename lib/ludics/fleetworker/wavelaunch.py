@@ -85,7 +85,9 @@ to 1 for ``pre-start`` or ``not-started``, otherwise 4 (a contradictory ``starte
 Only this verb's own usage errors return 2 on the single-task path.
 Steps 1-3 write ``pre-start``; steps 5-7 (after worker startup) always write ``started``,
 including on a post-start lease loss (exit 6). A write failure prints a ``WAVE LAUNCH STATUS NOTE``
-on stderr and leaves the exit status unchanged.
+on stderr and leaves the exit status unchanged. The file is under THE OUTPUT RULE (outputs.py), read
+against what this verb reads or keeps: the wave file, the task's manifest, lock, brief and payload.
+Nor is it any file in the wave's ``reserve/``: only the manifest, read under the lock, names the legs' payloads.
 
 THE BATCH (ludics#1690). Several tasks launch through ONE ``launch --batch`` (workers.py's THE
 BATCH): one base-gate read, one initial lease-and-halt read, and one preflight per distinct box and
@@ -128,6 +130,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -139,6 +142,7 @@ from ludics.fleetworker.boardstore import LAUNCH_ID
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
+from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.transport import prelude, run, run_on, substitution
 from ludics.fleetworker.wave import TASK, USAGE, Wave, load_wave
 from ludics.fleetworker.wavebrief import write_atomically
@@ -284,10 +288,11 @@ def launched(cfg: Config, path: str, task: str, *, status_file: str = "", launch
     wave = load_wave(path, "launch")
     manifest_path = os.path.join(wave.directory, "prep", f"{task}.json")
     lock_path = os.path.join(wave.directory, "prep", f"{task}.lock")
-    if status_file and os.path.realpath(status_file) in {
-        os.path.realpath(path), os.path.realpath(manifest_path), os.path.realpath(lock_path),
-    }:
-        die("wave launch: --status names a file of its own, never the wave file, prep manifest or task lock")
+    reserve = os.path.join(wave.directory, "reserve")
+    [status_file] = resolve_outputs("wave launch", [("--status", status_file)],
+                                    (wave.path, manifest_path, lock_path, brief_path(wave, task), os.path.join(reserve, f"{task}.json")))
+    if status_file and os.path.isdir(reserve) and os.path.samefile(os.path.dirname(status_file), reserve):
+        die(f"wave launch: --status names a file of its own, never one in the wave's payload directory {shlex.quote(reserve)}")
     status_host = [""]
 
     def finish(rc: int, outcome: str, host: str = "") -> int:
@@ -357,11 +362,15 @@ def ready_place(cfg: Config, task: Task) -> None:
                        f" cannot make {runs} on {record.host} (exit {made.rc}); nothing launched")
 
 
+def brief_path(wave: Wave, task: str) -> str:
+    return os.path.join(wave.directory, "briefs", f"brief-{task}.md")
+
+
 def launch_words(wave: Wave, task: Task, result_path: str, status_path: str) -> list[str]:
     """Step 4's ``launch`` arguments, ``<box> <name> <option>... -- <CLI args>`` (one batch entry as is)."""
     record = task.record
     return [record.host, record.worker, "--target-repo", record.repository, "--kind", record.kind,
-            "--brief", os.path.join(wave.directory, "briefs", f"brief-{task.name}.md"), "--repo", record.host_checkout,
+            "--brief", brief_path(wave, task.name), "--repo", record.host_checkout,
             "--branch", record.branch, "--base", record.base, "--base-branch", record.main,
             "--standing", os.path.join(wave.directory, "reserve", f"{task.name}.json"), "--result-file", result_path,
             "--status", status_path, *triage_args(record), "--", *cli_args(record)]

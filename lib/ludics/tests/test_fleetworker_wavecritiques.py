@@ -852,6 +852,17 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn("not neutral", stderr)
 
+        # THE OUTPUT RULE (ludics#1686): --table is no input, no <out>/audit.json, no link, in a directory that is there.
+        out_dir, link = os.path.join(self.tmp, "rule-out"), os.path.join(self.tmp, "ledger-link.json")
+        os.mkdir(out_dir)
+        os.symlink(table, link)
+        for bad, words in ((self.wave_path, "names a file of its own"), (os.path.join(out_dir, "audit.json"), "names a file of its own"),
+                           (link, "names a new file or a regular one"),
+                           (os.path.join(self.tmp, "no", "l.json"), "is written only into an existing directory")):
+            rc, _, stderr = self._run_cmd([self.wave_path, "--out", out_dir, "--table", bad], board)
+            self.assertEqual(rc, 2, bad)
+            self.assertIn(f"wave audit-critiques: --table {words}", stderr)
+
         # --record-decision refuses before a frozen spot-check packet exists.
         rc_no, _, err_no = self._run_cmd(
             [self.wave_path, "--table", table, "--record-decision", "disagree", "--reason", "too early"],

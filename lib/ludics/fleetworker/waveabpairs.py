@@ -49,7 +49,9 @@ WHAT IT WRITES, AND THE KEY-SEPARATION BOUNDARY:
                     filesystem identity (``samefile``) before publication — whenever ``--key`` lies
                     inside or equals ``--out`` (including through symlinks or case-insensitive
                     spellings). Refused (exit 1) if ``--key`` already exists or ``--out`` already
-                    exists as a file, symlink, or non-empty directory.
+                    exists as a file, symlink, or non-empty directory. It does not take THE OUTPUT
+                    RULE (outputs.py): a link that never replaces cannot overwrite an input, and the
+                    separation from ``--out`` is the check of its own above.
 
 AREA MATCHING (project-neutral, before reading any diff):
   - Each changed file is classified into ``src`` vs non-``src`` (``*.md``, ``docs/``,

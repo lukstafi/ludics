@@ -23,7 +23,8 @@ What refuses (exit 1, and nothing is written):
 
 The boundary: the renderer reads the parts' placeholders and nothing else of them. It does not
 read the prose, check that every given NAME is used, or know what any NAME means; the values are
-the caller's (``wave prep`` names its own in waveprep.py's header).
+the caller's (``wave prep`` names its own in waveprep.py's header). ``--out`` is under THE OUTPUT
+RULE (outputs.py), read against the parts and the ``--set-file`` files.
 
 The grammar and ``render`` themselves are in briefparts.py, which imports nothing of the package, so
 that check-prompts can render a part without loading the wave.
@@ -37,6 +38,7 @@ from collections.abc import Sequence
 from ludics import cli
 from ludics.fleetworker.briefparts import NAME as NAME, PLACEHOLDER as PLACEHOLDER, Part, render
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.outputs import resolve_outputs
 
 USAGE = "wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>..."
 
@@ -75,6 +77,7 @@ def cmd_render(args: list[str]) -> int:
     values: dict[str, str] = {}
     out = ""
     parts: list[str] = []
+    value_files: list[str] = []
     i = 0
     while i < len(args):
         word = args[i]
@@ -92,6 +95,7 @@ def cmd_render(args: list[str]) -> int:
             if name in values:
                 return refuse("WAVE RENDER", [f"{name} is given twice"])
             if word == "--set-file":
+                value_files.append(value)
                 value = read_part(value).text.rstrip("\n")
             values[name] = value
             continue
@@ -101,12 +105,13 @@ def cmd_render(args: list[str]) -> int:
         i += 1
     if not parts:
         die(f"wave render: name at least one part; usage: {USAGE}")
+    [destination] = resolve_outputs("wave render", [("--out", out)], (*parts, *value_files))
     result = render([read_part(p) for p in parts], values)
     if isinstance(result, list):
         return refuse("WAVE RENDER", result)
     if out:
         try:
-            write_atomically(out, result)
+            write_atomically(destination, result)
         except OSError as exc:
             die(f"wave render: cannot write {out} ({exc.strerror})")
         cli.say(f"WAVE RENDER {out}: {len(parts)} part(s), {len(values)} value(s)")
