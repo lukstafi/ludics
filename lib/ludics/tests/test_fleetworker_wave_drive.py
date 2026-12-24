@@ -517,7 +517,7 @@ class Drive(DriveCase):
             while left + wavedrive.WINDOW_MARGIN > 0:  # the last asking is inside the margin
                 self.held_back(left)
                 out = self.once()[1]
-                self.assertIn("request retry: a measurement holds the request back: window m-1 of wave other", out)
+                self.assertIn("request retry: a measurement holds the request back, no try spent: window m-1 of wave other", out)
                 self.assertEqual((self.once()[1], self.calls), ("", []), "not before its retry time")
                 left -= wavedrive.RETRY
                 self.clock += wavedrive.RETRY
@@ -575,6 +575,43 @@ class Drive(DriveCase):
                 self.assertIn("a measurement still holds the turn's request back", self.once()[1])
         self.assertEqual(len(self.attention()), 2)
 
+    def test_a_wake_hides_no_change_of_a_pending_clock(self) -> None:
+        """The confirm's cases on ludics#1978: the answer that sends the wake is the one that says the state changed."""
+        bound = 3600 + wavedrive.WINDOW_MARGIN
+
+        def answer(pending: bool, wake: bool = False) -> str:
+            self.held_back(3600, pending=pending)
+            assert self.assign_status is not None
+            if not wake:
+                return self.once()[1]
+            self.assign_status |= {"asleep": ["rog-nv-linux"], "alternates": True}
+            out = self.once()[1]
+            self.assertIn("request waking: rog-nv-linux", out)
+            self.assertIn("woke rog-nv-linux", self.once()[1])
+            return out
+
+        overdue = "a measurement still holds the turn's request back"
+        with self.subTest("pending, then held beside a wake: the clock starts again"), self.world():
+            answer(True)
+            self.clock += bound - wavedrive.RETRY
+            answer(False, wake=True)
+            self.clock += wavedrive.RETRY
+            self.assertNotIn(overdue, answer(True))
+            self.clock += bound - 1
+            self.assertNotIn(overdue, answer(True))
+            self.clock += wavedrive.RETRY
+            self.assertIn(overdue, answer(True))
+        with self.subTest("held, then pending beside a wake: the clock starts there"), self.world():
+            self.resumes += 1
+            answer(False)
+            self.clock += wavedrive.RETRY
+            answer(True, wake=True)
+            self.clock += bound - 1
+            self.assertNotIn(overdue, answer(True))
+            self.clock += wavedrive.RETRY
+            self.assertIn(overdue, answer(True))
+        self.assertEqual(len(self.attention()), 2)
+
     def test_each_pending_request_counts_from_its_own_first_answer(self) -> None:
         self.held_back(3600, pending=True)
         assert self.assign_status is not None
@@ -608,7 +645,7 @@ class Drive(DriveCase):
         with self.world():
             self.assertIn("request waking: rog-nv-linux", self.once()[1])
             self.assertIn("woke rog-nv-linux", self.once()[1])
-            self.assertIn("no try spent; eligible but asleep: rog-nv-linux", self.once()[1])
+            self.assertIn("window m-1 of wave other; eligible but asleep: rog-nv-linux", self.once()[1])
 
     def test_assignment_action_required_goes_to_attention_on_first_try(self) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"

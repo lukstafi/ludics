@@ -180,9 +180,12 @@ THE ANSWERS:
             asking, so a raised one, or the next window's, is waited for in its turn. A pending
             window's counts from its request's first pending answer, kept on the ledger (``pending_since``,
             by request) across restarts, wakes and the retries of any other refusal, and starts again
-            only once an answer of this kind says that the request itself was no longer pending.
+            only once an answer of this kind says that the request itself was no longer pending. Every
+            such answer writes the whole map, an empty one included, before anything else is decided
+            on it (``time_windows``), so no wake or attention hides a change.
             The boundary: a measurement with no deadline recorded, and a turn any other cause also
-            refused, spend tries; a turn partly assigned is attention, as above.
+            refused, spend tries; a turn partly assigned is attention, as above. The clock only
+            times a notice to the coordinator: it ends no wait of the registry's and cancels nothing.
   result    each line needs ``request_id``, an absolute ``run`` and a 40-hex ``observed_sha``, and is
             concluded off the run record: ``execution conclude --from-run``, and when that refuses,
             ``--from-bg-run`` (a refused conclusion concludes nothing, so trying both reads is
@@ -1927,6 +1930,13 @@ class Driver:
         if done.rc == LEASE_LOST_STATUS:
             where = status["lease_lost"] if status is not None and status["lease_lost"] else "one of its calls"
             raise LeaseLost(f"execution assign exit {done.rc}: the lease refused {where}")
+        # The alternates the turn gets nothing from, named on the retry and on its attention.
+        idle = f"; passed over this turn, no wake of it known to have succeeded: {', '.join(unready)}" if unready else ""
+        asleep: list[str] = status["asleep"] if status is not None else []
+        windows: list[dict[str, Any]] = status["windows"] if status is not None and done.rc == 1 else []
+        # THE WINDOW'S WAIT: before any return, so every window answer is on the ledger. Its sleepers are alternates.
+        overdue = self.time_windows(worker, turn, windows, last, (f"; eligible but asleep: {', '.join(asleep)}" if asleep else "")
+                                    + idle) if windows else ""
         earlier = ALREADY.findall(self.err)
         # Every answer carries the tally lines of the unstick assign ran (none when it ran none); a printed
         # message with no readable status says its count is unread rather than nothing.
@@ -1955,9 +1965,6 @@ class Driver:
             detail = report[len(ACTION_REQUIRED_LINE):] if report.startswith(ACTION_REQUIRED_LINE) else ""
             detail = detail or "read the assignment diagnostic before retrying"
             return self.attention(worker, turn, "request", f"execution assign needs action before retrying: {detail}", message)
-        asleep: list[str] = status["asleep"] if status is not None else []
-        # The alternates the turn gets nothing from, named on the retry and on its attention.
-        idle = f"; passed over this turn, no wake of it known to have succeeded: {', '.join(unready)}" if unready else ""
         if done.rc == 1 and asleep:
             # THE WAKE (the header): nothing was asked for the asleep blocks; each box is woken once a turn.
             spare = status is not None and status["alternates"]
@@ -1973,8 +1980,12 @@ class Driver:
             if box:
                 return self.wake(worker, turn, box, rows, carried, message, spare)
             idle = f"; eligible but asleep: {', '.join(asleep)}{idle}"
-        if done.rc == 1 and status is not None and status["windows"]:
-            return self.await_windows(worker, turn, status["windows"], last, message, idle)
+        if overdue:
+            return self.attention(worker, turn, "request", f"past its deadline and the {WINDOW_MARGIN // 60} min after it, a"
+                                  f" measurement still holds the turn's request back: {overdue}. Conclude what holds the box"
+                                  f" (fleet-worker.sh execution list --active), then assign the request by hand{idle}", message)
+        if windows:
+            return
         if done.rc == 1 and tries < TRIES:
             return self.note(worker, turn, "request", "retry", f"execution assign refused a block (try {tries} of {TRIES}){idle}",
                              tries=tries, next=now() + RETRY)
@@ -1990,24 +2001,17 @@ class Driver:
         self.attention(worker, turn, "request", f"execution assign exit {done.rc}" + (f" after {tries} tries" if done.rc == 1 else "")
                        + f": read its lines before anything else{resumed}; the request is in the turn's message{idle}{counted}", message)
 
-    def await_windows(self, worker: Worker, turn: int, windows: list[dict[str, Any]], last: dict[str, Any] | None,
-                      message: str, idle: str) -> None:
-        """THE WINDOW'S WAIT (the header): asked again with no try spent, or attention once one is past its deadline."""
+    def time_windows(self, worker: Worker, turn: int, windows: list[dict[str, Any]], last: dict[str, Any] | None, idle: str) -> str:
+        """THE WINDOW'S WAIT (the header): the answer's whole clock map on the ledger, in the retry line that a wake
+        or attention may follow. Returns the facts of the measurements past their deadline and margin."""
         at = now()
-        retry = last if last is not None and last.get("status") == "retry" else {}
-        # The turn's last window answer, whatever retries and wakes came since: each one writes the whole map.
         told = [e["pending_since"] for e in self.turn_lines(worker, turn) if "pending_since" in e]
         first: dict[str, Any] = (as_object(told[-1]) if told else None) or {}
         since = {w["request"]: float(first.get(w["request"], at)) for w in windows if w["pending"]}
-        late = [w for w in windows if w["left"] + WINDOW_MARGIN <= at - since.get(w["request"], at)]
-        if late:
-            return self.attention(worker, turn, "request", f"past its deadline and the {WINDOW_MARGIN // 60} min after it, a"
-                                  f" measurement still holds the turn's request back: {'; '.join(w['facts'] for w in late)}."
-                                  " Conclude what holds the box (fleet-worker.sh execution list --active), then assign the"
-                                  f" request by hand{idle}", message)
-        self.note(worker, turn, "request", "retry", f"a measurement holds the request back: {'; '.join(w['facts'] for w in windows)};"
-                  f" asked again every {RETRY} s, no try spent{idle}", tries=int(retry.get("tries", 0)), next=at + RETRY,
-                  pending_since=since)
+        self.note(worker, turn, "request", "retry", "a measurement holds the request back, no try spent:"
+                  f" {'; '.join(w['facts'] for w in windows)}{idle}", next=at + RETRY, pending_since=since,
+                  tries=int(last.get("tries", 0)) if last is not None and last.get("status") == "retry" else 0)
+        return "; ".join(w["facts"] for w in windows if w["left"] + WINDOW_MARGIN <= at - since.get(w["request"], at))
 
     def wakes(self, worker: Worker, turn: int) -> Wakes | None:
         """THE WAKE HISTORY (the header) of the turn: every box its ``waking`` lines name, the intent included. None
