@@ -153,7 +153,10 @@ def comment(cid: int, at: str, body: str, login: str = BOT) -> dict[str, Json]:
 def run_state(gh: FakeGh, nudge_after: int | None = None) -> state.State:
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        return state.status_state(ctx(gh, nudge_after), "7")
+        got = state.status_state(ctx(gh, nudge_after), "7")
+    # Every failure any case here reads names its head in full, and no other state names one.
+    assert got.head == (HEAD if got.tok == "failed" else ""), (got.head, got.line())
+    return got
 
 
 def gated(gh: FakeGh, st: state.State) -> state.State:

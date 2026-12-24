@@ -163,6 +163,9 @@ class State:
     age: int | None
     merge: str
     detail: str
+    # The full SHA of the head a `failed` state is about, "" on any other: the detail has only its
+    # seven digits, which name it to a reader and do not identify it.
+    head: str = ""
 
     def line(self) -> str:
         return f"{self.tok}|{age_text(self.age)}|{self.merge}|{self.detail}"
@@ -1027,12 +1030,14 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     f"{_short(head_sha)}|run-again|{rev}'s summary marks head {_short(head_sha)}'s"
                     f" Code Review {ended} at {done_at}, after the '@codex review' request at"
                     f" {req_before} on this head, with no review of it and no 👍",
+                    head_sha,
                 )
             return State(
                 "failed", age, mstate,
                 f"{_short(head_sha)}|run|{rev}'s summary marks head {_short(head_sha)}'s Code Review"
                 f" {ended} at {done_at}, with no review of it, no 👍, and no '@codex review' on it"
                 " since it arrived",
+                head_sha,
             )
 
     # A no-findings receipt naming no commit (ludics#815; ocannl-staging#1424, where the arm below
@@ -1097,10 +1102,12 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     "failed", age, mstate,
                     f"{_short(head_sha)}|run-again|{marks}, after the '@codex review' request at"
                     f" {req_before} on this head",
+                    head_sha,
                 )
             return State(
                 "failed", age, mstate,
                 f"{_short(head_sha)}|run|{marks}, and no '@codex review' on it since it arrived",
+                head_sha,
             )
 
     if eyes_at and eyes_at > last_spoke:
@@ -1170,6 +1177,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 return State(
                     "failed", age_of(fail_at, ctx.clock.time()), mstate,
                     f"{_short(head_sha)}|{fail_kind}{again}",
+                    head_sha,
                 )
 
     if verd_sha and not verd_at < last_spoke and head_sha.startswith(verd_sha):

@@ -22,6 +22,7 @@ import unittest
 
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 from ludics import proc
 from ludics.prreview.core import GhSession, Json, load_config
@@ -30,6 +31,7 @@ from ludics.prreview.watch import (
     WatchConfig,
     _cut_f12,  # pyright: ignore[reportPrivateUsage]
     item_about_head,
+    load_watch_config,
     tmp_sweep_stale,
 )
 from ludics.prreview.clock import FileClock, FuncClock, age_of, fmt_age, freshest_age
@@ -186,6 +188,21 @@ class Pieces(unittest.TestCase):
         self.assertTrue(item_about_head("-", "2222222bbbb"), "no stamp is no evidence")
         self.assertTrue(item_about_head("1111111", ""), "an unread head holds nothing back")
         self.assertFalse(item_about_head("1111111", "2222222bbbb"))
+
+    def test_the_write_gates_take_no_head_for_another_with_its_seven_digits(self) -> None:
+        from ludics.prreview import state
+
+        failed, twin = "2222222" + "b" * 33, "2222222" + "c" * 33
+        env = {"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1"}
+        ctx = Ctx(GhSession(load_config(env)), "o/r", "r", FuncClock(time=lambda: 0.0, sleep=lambda _s: None), 600)
+        watch = Watch(ctx, "7", "0,0,0", load_watch_config({}), round_gap=300, threshold="12")
+        for now_head, refused in ((failed, False), (twin, True)):
+            with mock.patch.object(watch, "write_gate", return_value=("open", now_head)):
+                self.assertIs(watch.write_refusal(failed) is not None, refused, now_head)
+                with mock.patch("ludics.prreview.watch.stall_nudge_read", return_value=state.NudgeClear(now_head)):
+                    self.assertIs(watch.init_failure_gate(failed) is not None, refused, now_head)
+        with mock.patch.object(watch, "write_gate", return_value=("open", "")):
+            self.assertIsNotNone(watch.write_refusal(""), "an unread head is never the failed one")
 
     def test_a_failure_is_answered_by_a_request_at_or_after_it(self) -> None:
         from ludics.prreview.state import failure_answered

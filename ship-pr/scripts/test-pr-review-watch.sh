@@ -57,6 +57,8 @@ FEEDS="$TEST_ROOT/feeds"
 # 40-hex, as GitHub serves them, so the seven-character stamp poll renders is a real truncation.
 H1=1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 H2=2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+# Another head, which shares the seven digits H2 is printed as.
+H2_TWIN=2222222ccccccccccccccccccccccccccccccccc
 HEAD_SHA="$H2"
 MERGEABLE_STATE=clean
 # The PR's own state (open, closed), which the automatic nudge reads last; and a push landing
@@ -228,7 +230,7 @@ compare_json() { # <behind> <ahead> <file>
 }
 
 gh() {
-  local response="" posted head
+  local response="" posted head pushed
   gh_fixture_parse "$@"
   case "$FIXTURE_ENDPOINT" in
   "repos/$REPO/pulls/7/comments?per_page=100")
@@ -333,12 +335,15 @@ gh() {
     empty) response='[]' ;;
     *)
       [ "$PUSH_LOG" != other ] || head=3333333ccccccccccccccccccccccccccccccccc
-      response=$(jq -cn --arg s "$head" --arg at "${PUSHED_AT:-$HEAD_AT}" \
+      # `schedule pushed_at <round> <time>` dates each round's head apart.
+      pushed="${PUSHED_AT:-$HEAD_AT}"
+      [ ! -e "$FEEDS/pushed_at.0" ] || pushed=$(feed_answer pushed_at)
+      response=$(jq -cn --arg s "$head" --arg at "$pushed" \
         '[{after:$s, timestamp:$at, activity_type:"push"}]')
       ;;
     esac
     ;;
-  "repos/$REPO/commits/$H1" | "repos/$REPO/commits/$H2")
+  "repos/$REPO/commits/$H1" | "repos/$REPO/commits/$H2" | "repos/$REPO/commits/$H2_TWIN")
     response=$(jq -cn --arg d "$HEAD_AT" '{sha:"head-sha", commit:{committer:{date:$d}}}')
     ;;
   "repos/$REPO/commits/main") response='{"sha":"base-sha"}' ;;
@@ -348,10 +353,10 @@ gh() {
     case "$*" in *reviewThreads*) ;; *) bail "unexpected graphql call: $*" ;; esac
     response=$(review_threads_answer "$(feed_answer threads)" "$@")
     ;;
-  "repos/$REPO/compare/base-sha...$H1?per_page=1" | "repos/$REPO/compare/base-sha...$H2?per_page=1")
+  "repos/$REPO/compare/base-sha...$H1?per_page=1" | "repos/$REPO/compare/base-sha...$H2?per_page=1" | "repos/$REPO/compare/base-sha...$H2_TWIN?per_page=1")
     response=$(compare_json 1 2 pr.txt)
     ;;
-  "repos/$REPO/compare/$H1...base-sha?per_page=1" | "repos/$REPO/compare/$H2...base-sha?per_page=1")
+  "repos/$REPO/compare/$H1...base-sha?per_page=1" | "repos/$REPO/compare/$H2...base-sha?per_page=1" | "repos/$REPO/compare/$H2_TWIN...base-sha?per_page=1")
     response=$(compare_json 2 1 base.txt)
     ;;
   *) bail "unexpected fixture endpoint: $FIXTURE_ENDPOINT" ;;
@@ -937,6 +942,40 @@ test_no_path_repeats_another_path_s_request() {
   assert_contains "$WATCH_ERR" "STALLED" "control: the round after the failure's request stalls"
   assert_eq "$(nudges_posted)" 1 "a stall after the failure's request draws no second"
   assert_contains "$WATCH_OUT" "drew no finished round, and a second is never posted automatically" "the remedy names the one"
+}
+
+# The record is of full SHAs (confirm of #2014): a push to a head that shares the seven digits of the
+# one asked on is a new head, with its own request over its failure and its own overdue verdict.
+test_a_head_sharing_seven_digits_has_its_own_request() {
+  local last
+  reset_fixture
+  schedule head 0 "$H2"
+  schedule pushed_at 0 "$HEAD_AT"
+  schedule comments 1 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  schedule head 2 "$H2_TWIN"
+  schedule pushed_at 2 "$(clock_at 30)"
+  schedule comments 2 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY"),$(summary_comment 9100 "$(clock_at 40)" "$ENV_FAILURE_BODY")]"
+  schedule reviews 4 "[$(review 502 "$H2_TWIN" "$(clock_at 200)")]"
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 2 "each head's first failure draws its one request"
+  assert_not_contains "$WATCH_OUT" "does not read in the comments feed yet" "the first head's is not taken for the second's"
+  assert_contains "$WATCH_OUT" "--- review id=502" "and the wait ends on the second head's round"
+
+  hung_round_fixture
+  FAIL_POST=1
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 1 "control: the stall's one attempt"
+  last=$(poll_rounds)
+  hung_round_fixture
+  FAIL_POST=1
+  schedule head 0 "$H2"
+  schedule head "$last" "$H2_TWIN"
+  schedule reactions "$last" '[]'
+  schedule comments "$last" '[]'
+  run_watch 0,0,0 60 3600
+  assert_eq "$(nudges_posted)" 2 "the overdue second head has its own attempt"
+  assert_contains "$WATCH_OUT" "the automatic '@codex review' nudge for head" "whose own failure is the remedy"
+  assert_not_contains "$WATCH_OUT" "over the stalled round" "not the first head's"
 }
 
 # ludics#1256: a watch re-armed with no watermark ended at once on the failure comment though the
@@ -3517,6 +3556,7 @@ tests=(
   test_a_first_failure_on_the_final_poll_is_answered_in_the_window
   test_a_failure_answered_by_a_request_ends_no_wait
   test_no_path_repeats_another_path_s_request
+  test_a_head_sharing_seven_digits_has_its_own_request
   test_the_connector_thread_reply_opens_no_round
   test_an_extension_holds_through_unknown_status
   test_a_nudge_buys_exactly_one_window

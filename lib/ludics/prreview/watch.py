@@ -402,7 +402,7 @@ class Watch:
         self.rounds_now = Rounds(None, "")
         self.rounds_before = Rounds(None, "")
         self.nudge = nudge
-        # The heads (seven digits, as the state names one) this process posted its request on, over a
+        # The heads (full SHAs; `State.head` is a failure's) this process posted its request on, over a
         # stall, a failure or an overdue round, and when: the in-process half of the once-per-head
         # record (the feed is the other, nudge_read), which also covers a comments feed that has not
         # caught up with the post yet.
@@ -565,8 +565,7 @@ class Watch:
         p = self.polled
         if p.init_n == 0 or p.init_n != p.on_n or state.tok != "failed":
             return False
-        fsha = _upto(state.detail, "|")
-        return _upto(_after(state.detail, "|"), "|") in _FIRST_FAILURES and not self.asked(fsha)
+        return _upto(_after(state.detail, "|"), "|") in _FIRST_FAILURES and not self.asked(state.head)
 
     def note_init_failure(self) -> None:
         p = self.polled
@@ -714,16 +713,16 @@ class Watch:
         kind = _upto(rest, "|")
         if state.tok != "failed" or kind not in _FIRST_FAILURES:
             return ""
-        if fsha in self.stall_failed:
-            return self.stall_failed[fsha]
-        if fsha in self.own_nudges:
+        if state.head in self.stall_failed:
+            return self.stall_failed[state.head]
+        if state.head in self.own_nudges:
             return (
                 f"this watch's own '@codex review' on head {fsha},"
-                f" {fmt_age(self.clock.now() - self.own_nudges[fsha])} ago, does not read in the comments"
+                f" {fmt_age(self.clock.now() - self.own_nudges[state.head])} ago, does not read in the comments"
                 " feed yet, so this failure may be its answer: re-arm the watch before any nudge"
             )
         if not self.nudge:
-            return self.failure_advice(fsha, kind)
+            return self.failure_advice(state.head, kind)
         what = "run" if kind == "run" else "initialization"
         return (
             f"the failed {what} on head {fsha} is not answered yet, since the wait ended with it:"
@@ -842,8 +841,7 @@ class Watch:
         elif remedy == "failed-run":
             # --no-nudge on a failed run: the remedy is the FINAL read's, since a request landing
             # in the final poll turns `run` into `run-again`, whose line names the move itself.
-            fsha, _, rest = state.detail.partition("|")
-            message = self.failure_advice(fsha, _upto(rest, "|"))
+            message = self.failure_advice(state.head, _upto(_after(state.detail, "|"), "|"))
         self.drift_note()
         if message:
             _say(message)
@@ -882,13 +880,13 @@ class Watch:
                     return "the head moved while the nudge was being read"
                 posted, post_err = self.post_request()
                 if not posted:
-                    self.stall_failed[head[:7]] = (
+                    self.stall_failed[head] = (
                         f"the automatic '@codex review' over the stalled round on head {head[:7]} did"
                         f" not go through ({post_err}): read the PR's comments before posting it by"
                         " hand, since a request that failed ambiguously may have landed"
                     )
-                    return self.stall_failed[head[:7]]
-                self.own_nudges[head[:7]] = self.clock.now()
+                    return self.stall_failed[head]
+                self.own_nudges[head] = self.clock.now()
                 warn(
                     f"PR {self.repo}#{self.pr}: posted '@codex review' on head {head[:7]} — the round"
                     " on it STALLED, with no 👍, no verdict and no request on the head; one automatic"
@@ -926,32 +924,32 @@ class Watch:
         )
 
     def write_refusal(self, head: str) -> Refused | None:
-        """What the write gate holds against a request for ``head`` (a full SHA or its prefix)."""
+        """What the write gate holds against a request for ``head`` (a full SHA)."""
         pr_state, now_head = self.write_gate()
         if pr_state != "open":
             return Refused(
                 f"the PR reads {pr_state or 'UNREAD'}, not open",
                 "Deal with that first, then re-arm the watch",
             )
-        if not head or not now_head.startswith(head):
+        if not head or now_head != head:
             return Refused("the head moved while the request was being read", "Re-arm the watch")
         return None
 
-    def failure_advice(self, fsha: str, kind: str) -> str:
+    def failure_advice(self, failed: str, kind: str) -> str:
         """``--no-nudge`` over a failure: the request to post by hand, once what may bar it has
         been read. "" for a kind whose status line names the move itself (``-again``)."""
         if kind not in _FIRST_FAILURES:
             return ""
         what = "the failed run" if kind == "run" else "the initialization failure"
-        refused = self.write_refusal(fsha) if kind == "run" else self.init_failure_gate(fsha)
-        said = f"--no-nudge: the watch did not re-request {what} on head {fsha}"
+        refused = self.write_refusal(failed) if kind == "run" else self.init_failure_gate(failed)
+        said = f"--no-nudge: the watch did not re-request {what} on head {failed[:7]}"
         if refused is not None:
             return f"{said}: {refused.why}. {refused.move}"
         return f"{said}; post it yourself, once ({self.post_command()}), and re-arm the watch"
 
     def stall_remedy(self) -> str:
         """What a stall still standing at the window's end says to do, from the final read."""
-        failed = self.stall_failed.get(self.polled.head[:7])
+        failed = self.stall_failed.get(self.polled.head)
         if failed is not None:
             return failed
         own = self.own_nudge()
@@ -990,13 +988,13 @@ class Watch:
 
     def own_nudge(self) -> int | None:
         """When this process nudged the head the last round read, if it did."""
-        return self.own_nudges.get(self.polled.head[:7])
+        return self.own_nudges.get(self.polled.head)
 
     def asked(self, head: str) -> bool:
-        """Has this process attempted its one request on this head, whichever of a stall, a failure
+        """Has this process attempted its one request on this head (a full SHA), whichever of a stall, a failure
         or an overdue round drew it? It attempts no second, though the feed may show none: the
         attempt may have landed all the same, or not read there yet."""
-        return head[:7] in self.own_nudges or head[:7] in self.stall_failed
+        return head in self.own_nudges or head in self.stall_failed
 
     def nudge_or_remedy(self, state: State, verdict: str) -> str | int | None:
         """The remedy a due head's verdict prints, or None when the watch posted the nudge itself
@@ -1007,7 +1005,7 @@ class Watch:
         ``--no-nudge`` goes the same way up to the post, and prints the command there."""
         where = f"PR {self.repo}#{self.pr}"
         unposted = "not nudged automatically" if self.nudge else "--no-nudge: not nudged"
-        failed = self.stall_failed.get(self.polled.head[:7])
+        failed = self.stall_failed.get(self.polled.head)
         if failed is not None:
             # This process already attempted the head's one request, over its stall.
             return f" — {failed}"
@@ -1072,7 +1070,7 @@ class Watch:
                         f" {head[:7]}, so post it once ({self.post_command()}) and re-arm the watch"
                     )
                 # Recorded before the post: it is sent once whatever its error (it may have landed).
-                self.own_nudges[head[:7]] = self.clock.now()
+                self.own_nudges[head] = self.clock.now()
                 posted, post_err = self.post_request()
                 if not posted:
                     return (
@@ -1089,13 +1087,13 @@ class Watch:
             case _:
                 assert_never(read)
 
-    def init_failure_gate(self, fsha: str) -> Refused | None:
+    def init_failure_gate(self, failed: str) -> Refused | None:
         """Why the one request over a first initialization failure (ludics-lite#792) is not
         posted (nor advised, under ``--no-nudge``), or None to post it. The state read said no
         request on the head before the failure; the stall's read (``stall_nudge_read``) re-reads the rest -- a 👍 on the PR
         whatever head it is for, a verdict for the head, the request record across processes --
         and the write gate, as the stall nudge's does, an open non-draft PR without conflicts
-        still on the head that read cleared, which must be the failed head ``fsha`` (review of
+        still on the head that read cleared, which must be the head that ``failed`` (review of
         #805, round 1: a push between the state read and this one is a head that has not failed)."""
         read = stall_nudge_read(self.ctx, self.pr)
         match read:
@@ -1105,7 +1103,7 @@ class Watch:
             case NudgeBarred(why=why):
                 return Refused(why, self.feed_advice())
             case NudgeClear(head=head):
-                if not fsha or not head.startswith(fsha):
+                if not failed or head != failed:
                     return Refused(
                         f"the head moved to {head[:7]} since the failure was read", "Re-arm the watch")
                 return self.write_refusal(head)
@@ -1304,12 +1302,13 @@ class Watch:
             # (a request posted meanwhile, a 👀) leaves the comment no more of a round.
             failure_only = self.only_init_failure(state)
             if tok == "failed":
+                failed = state.head
                 fkind = _cut_f12(state.detail)
-                if _after(fkind, "|") in _FIRST_FAILURES and not self.asked(_upto(fkind, "|")):
+                if _after(fkind, "|") in _FIRST_FAILURES and not self.asked(failed):
                     ctx.snap.drop()
                     state = gated_state(ctx, pr)
                     tok = state.tok
-                    if _cut_f12(state.detail) != fkind:
+                    if state.head != failed or _cut_f12(state.detail) != fkind:
                         what = "run" if _after(fkind, "|") == "run" else "initialization"
                         warn(
                             f"{where}: not re-requesting the failed {what} on {_upto(fkind, '|')} — a"
@@ -1376,21 +1375,22 @@ class Watch:
                             quiet = 0
                 case "failed":
                     detail = state.detail
-                    fsha = _upto(detail, "|")
+                    failed = state.head
+                    fsha = failed[:7]
                     fkind = _upto(_after(detail, "|"), "|")
                     first = fkind in _FIRST_FAILURES
-                    if first and fsha in self.stall_failed:
-                        rc = self.end(tok, self.stall_failed[fsha])
+                    if first and failed in self.stall_failed:
+                        rc = self.end(tok, self.stall_failed[failed])
                         if rc == _REOPENED:
                             continue
                         return rc
-                    if first and not self.asked(fsha) and not self.nudge:
+                    if first and not self.asked(failed) and not self.nudge:
                         rc = self.end(tok, "", remedy="failed-run")
                         if rc == _REOPENED:
                             continue
                         return rc
-                    if first and not self.asked(fsha) and fkind != "run":
-                        refused = self.init_failure_gate(fsha)
+                    if first and not self.asked(failed) and fkind != "run":
+                        refused = self.init_failure_gate(failed)
                         if refused is not None:
                             rc = self.end(
                                 tok,
@@ -1400,11 +1400,11 @@ class Watch:
                             if rc == _REOPENED:
                                 continue
                             return rc
-                    if first and not self.asked(fsha):
+                    if first and not self.asked(failed):
                         posted, post_err = self.post_request()
                         if posted:
-                            self.own_nudges[fsha] = self.clock.now()
-                            candidate_end = self.own_nudges[fsha] + cfg.grace
+                            self.own_nudges[failed] = self.clock.now()
+                            candidate_end = self.own_nudges[failed] + cfg.grace
                             candidate_kind = "nudged"
                             if extension_end is not None:
                                 extension_end = candidate_end
@@ -1430,7 +1430,7 @@ class Watch:
                         was = tok
                         quiet = 0
                     elif first:
-                        candidate_end = self.own_nudges[fsha] + cfg.grace
+                        candidate_end = self.own_nudges[failed] + cfg.grace
                         candidate_kind = "nudged"
                         was = tok
                         quiet = 0
