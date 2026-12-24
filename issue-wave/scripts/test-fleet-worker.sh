@@ -1113,7 +1113,7 @@ if [ -n "\${SHIM_TMUX_EXITING:-}" ] && [ "\$(cat "\$SHIM_TMUX_EXITING")" -gt 0 ]
       # The fence is the command's first argument as tm_worker quotes it (printf %q), and the
       # suite's state path holds a blank (ludics#953): cutting at the first blank waited on no
       # fence, so the kill raced the command's rmdir. Unquoted here; no fence path is a setup fault.
-      f=\${cmd#rmdir }; f=\${f%%" 2>/dev/null && exec bash "*}; eval "f=\$f"
+      f=\${cmd#rmdir }; f=\${f%%" 2>/dev/null && exec "*}; eval "f=\$f"
       [ -d "\${f%/*}" ] || { echo "shim: no start fence in: \$cmd" >&2; exit 1; }
       for _ in \$(seq 1 100); do [ -d "\$f" ] || break; sleep 0.1; done
       "$REAL_TMUX" "\${pre[@]}" kill-session -t "=\$s"

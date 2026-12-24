@@ -592,7 +592,8 @@ What stays yours:
   brief and checkout. A sprint's plan-first worker takes the gate at its GO, not at its
   spawn (*Wave mode*).
 - **The SHA.** A new CLI worktree is pinned to the SHA the verdict judged (`launch` refuses a tip
-  that moved meanwhile; the retry is explicit, after reconciling the branch). For an existing
+  that moved meanwhile; the retry is explicit, after reconciling the branch); a `--plan-only` one
+  to the fetched, unjudged SHA. For an existing
   worktree and for native dispatch the recorded startup SHA is yours. The gate is point-in-time,
   not atomic with the spawn or launch that follows, so an adoption reconciles pending dispatches
   before replacing anything.

@@ -120,7 +120,8 @@
 #                          # GO, and meta keeps startup_head=, the commit it started from (#872, workers.py PLAN ONLY)
 #   fleet-worker.sh launch --batch <file> [--wait <seconds>]   # several launches, one JSON array of
 #                          # launch argument lists, on one lease read, one preflight per box and
-#                          # one base-gate read, or all refused with one LAUNCH BATCH REFUSED line;
+#                          # one base-gate read (none for an all --plan-only batch, whose launches may
+#                          # start from different commits), or all refused with one LAUNCH BATCH REFUSED line;
 #                          # each launch keeps its own fence, start and --status (#872, workers.py THE BATCH)
 #   fleet-worker.sh attach <box> <name> [--interval <sec>]
 #   fleet-worker.sh status <box> <name> [--tree] [--slots]   # --tree: the worker's process tree, --slots: the box's
