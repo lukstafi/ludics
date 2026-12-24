@@ -254,7 +254,8 @@ test_a_walk_past_the_read_cap_is_not_recognized() {
 }
 
 # A commit list the answer truncated is not evidence about the range either: the total says one
-# thing and the rows another, and the recognition believes neither.
+# thing and the rows another. The recognition then goes by each commit's own first parent, and the
+# commits here name none.
 test_a_truncated_commit_list_is_not_recognized() {
   reset_fixture
   RUNS_1=$(runs_json 1 "$(jq -cn --arg a "$SHA_A" '[{conclusion:"success", head_sha:$a, id:5091}]')")

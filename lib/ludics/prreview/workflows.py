@@ -25,7 +25,7 @@ re-read from GitHub. Cache failures never change a verdict.
 
 LONG RANGES (ludics#1950). A merge-commit repository adds several commits per first-parent step, so
 the range's total says little about the proof's cost. ``range_files`` asks for one compare page: a
-range that fits it is walked on the page's rows, a longer one on each commit's own first parent.
+range it lists whole is walked on its rows, any other on each commit's own first parent.
 ``ignore_max_commits`` bounds the commit reads one walk sends to GitHub; a cached commit costs none,
 so a walk the cap stopped goes further the next time. Reaching the judged commit by first parents is
 what proves the range; the cap only stops the proof, and says so.
@@ -77,7 +77,8 @@ WORKFLOW_DIR = ".github/workflows/"
 # Ends each refusal over a changed workflow file: a run after the change starts a range without it.
 CLEARED_BY = "the proven workflow's next push run clears this"
 HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
-# The rows GitHub's compare serves by default, and what ``range_files`` asks for at most.
+# The rows ``range_files`` asks a compare for. GitHub serves them though it documents 100; a shorter
+# page costs the walk nothing but the commits' own parents.
 COMPARE_PAGE = 250
 # A push of more commits than this runs every push workflow, path filter or not.
 FILTERED_PUSH_MAX = 1000
@@ -415,15 +416,15 @@ class Reads:
         push (a PR's commits), for the length past which GitHub filters nothing.
 
         Boundary: a workflow file that is a symlink is not followed, so an edit to its target is
-        only a changed path."""
+        only a changed path. And every push is taken to have started on this first-parent chain: one
+        that fast-forwarded the branch from a merge's second parent is not told apart."""
         self.range_refusal = ""
         self.range_edits = {}
         cap = self.limits.ignore_max_commits
-        page = min(max(cap, 1), COMPARE_PAGE)
         cmp = self.read(
             [
                 "api",
-                f"repos/{self.repo}/compare/{vsha}...{tip}?per_page={page}",
+                f"repos/{self.repo}/compare/{vsha}...{tip}?per_page={COMPARE_PAGE}",
                 "--jq",
                 "(.total_commits // 0 | tostring), ((.behind_by // -1) | tostring),\n"
                 '          ((.commits // [])[] | [.sha, ((.parents // [])[0].sha // "-")] | @tsv)',
@@ -443,8 +444,6 @@ class Reads:
         if n <= 0:
             return None
         listed = [line.split("\t") for line in rows.split("\n") if re.match(r"[0-9a-f]{7,}\t", line)]
-        if len(listed) != min(n, page):
-            return None
         if n > FILTERED_PUSH_MAX:
             pushed = self.push_commits(branch, tip) if branch else n
             if pushed is None or pushed > FILTERED_PUSH_MAX:
@@ -452,7 +451,7 @@ class Reads:
                 self.range_refusal = (f"the push of {tip[:8]} brought {size}, and GitHub filters no push of"
                                       f" more than {FILTERED_PUSH_MAX}")
                 return None
-        parents = {cols[0]: cols[1] for cols in listed}
+        parents = {cols[0]: cols[1] for cols in listed} if len(listed) == n else None
         sha = tip
         steps = 0
         reads = 0
@@ -473,8 +472,7 @@ class Reads:
                 commit = self.commit_files(sha)
                 if commit is None:
                     return None
-            # The page holds the range's oldest commits: past one page it lacks the tip.
-            parent = parents.get(sha, "") if n <= page else commit.parent
+            parent = commit.parent if parents is None else parents.get(sha, "")
             if parent in ("", "-"):
                 return None
             files = commit.files

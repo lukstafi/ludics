@@ -2060,7 +2060,6 @@ class LongRangePathFilterCache(unittest.TestCase):
         commits: Sequence[str],
         *,
         base_sha: str = A,
-        cap: int = 250,
         total_commits: int | None = None,
         file_overrides: dict[str, list[dict[str, str]]] | None = None,
     ) -> dict[str, Answer]:
@@ -2080,11 +2079,11 @@ class LongRangePathFilterCache(unittest.TestCase):
             ),
             "repos/o/r/actions/workflows/1": json.dumps({"path": ".github/workflows/lean.yml"}),
             f"repos/o/r/contents/.github/workflows/lean.yml?ref={tip}": self.LEAN_YAML,
-            f"repos/o/r/compare/{base_sha}...{tip}?per_page={cap}": json.dumps(
+            f"repos/o/r/compare/{base_sha}...{tip}?per_page=250": json.dumps(
                 {
                     "total_commits": len(commits) if total_commits is None else total_commits,
                     "behind_by": 0,
-                    "commits": entries[:cap],
+                    "commits": entries[:250],
                 }
             ),
         }
@@ -2096,11 +2095,12 @@ class LongRangePathFilterCache(unittest.TestCase):
         return answers
 
     def _merges_world(self, total: int, merges: int, *, judged: str = A,
-                      file_overrides: dict[int, str] | None = None) -> tuple[list[str], dict[str, Answer]]:
+                      page: int = 250, file_overrides: dict[int, str] | None = None,
+                      ) -> tuple[list[str], dict[str, Answer]]:
         """A range as a merge-commit repository grows it: ``merges`` merge commits on the first-parent
         chain, the rest of its ``total`` commits on the merged branches. Only the merge commits have a
-        file-list answer, so a proof that asks for another fails. The compare serves one page of 250,
-        the oldest first. ``file_overrides`` gives merge ``i``'s one changed path."""
+        file-list answer, so a proof that asks for another fails. The compare serves its ``page``
+        oldest. ``file_overrides`` gives merge ``i``'s one changed path."""
         chain = self._chain(merges)
         entries: list[dict[str, object]] = []
         prev, side = A, total - merges
@@ -2113,11 +2113,10 @@ class LongRangePathFilterCache(unittest.TestCase):
         self.assertEqual(len(entries), total)
         overrides = {chain[i]: [{"filename": path}] for i, path in (file_overrides or {}).items()}
         answers = self._range_world(chain, file_overrides=overrides)
-        del answers[f"repos/o/r/compare/{A}...{chain[-1]}?per_page=250"]
         answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = runs(
             {"workflow_id": 1, "name": "Lean proofs", "conclusion": "success", "head_sha": judged})
         answers[f"repos/o/r/compare/{judged}...{chain[-1]}?per_page=250"] = json.dumps(
-            {"total_commits": total, "behind_by": 0, "commits": entries[:250]})
+            {"total_commits": total, "behind_by": 0, "commits": entries[:page]})
         return chain, answers
 
     @staticmethod
@@ -2276,9 +2275,10 @@ class LongRangePathFilterCache(unittest.TestCase):
 
     def test_a_merge_commit_range_costs_its_first_parents(self) -> None:
         # ocannl-staging's Lean proofs on 2026-12-24, one night short of 250; then past one page.
-        for total, merges in ((229, 66), (251, 70), (920, 200)):
-            with self.subTest(total=total), tempfile.TemporaryDirectory() as state:
-                chain, answers = self._merges_world(total, merges)
+        # GitHub documents a page of 100 and serves 250: neither may matter.
+        for total, merges, page in ((229, 66, 250), (229, 66, 100), (251, 70, 250), (920, 200, 250)):
+            with self.subTest(total=total, page=page), tempfile.TemporaryDirectory() as state:
+                chain, answers = self._merges_world(total, merges, page=page)
                 for expected in ([f"repos/o/r/commits/{sha}?per_page=100" for sha in reversed(chain)], []):
                     rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
                     self.assertEqual(rc, 0, out + err)
@@ -2308,7 +2308,7 @@ class LongRangePathFilterCache(unittest.TestCase):
         for merges, knobs, cap in ((251, {}, 250), (11, {"LUDICS_PR_IGNORE_MAX_COMMITS": "4"}, 4)):
             with self.subTest(cap=cap), tempfile.TemporaryDirectory() as state:
                 commits = self._chain(merges)
-                answers = self._range_world(commits, cap=cap)
+                answers = self._range_world(commits)
                 left = merges
                 while left > cap:
                     rc, out, err, gh = base_run(answers, ["main", "--snapshot"], knobs=knobs, state=state)
