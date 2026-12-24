@@ -17,7 +17,7 @@ WHAT IS READ -- the boundary:
   - the candidate is the would-be merge commit, the base branch's tip now plus the gated head, made
     in the clone ``merge`` runs in (``-C``, else the working directory) by ``git merge-tree
     --write-tree`` and ``commit-tree``. Missing commits are fetched as objects only. No ref, index,
-    worktree or FETCH_HEAD changes; the objects stay in the clone, unnamed.
+    worktree or FETCH_HEAD changes, a submodule's included; the objects stay in the clone, unnamed.
 
 THE OUTCOME, for each distinct commit of a candidate run:
   - it merges cleanly with the candidate: no hold.
@@ -53,14 +53,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
+from ludics import proc
 from ludics.prreview import measurement
 from ludics.prreview.branchtip import FULL_SHA, REF_JQ
 from ludics.prreview.core import GhOk, GhSession
-from ludics.prreview.mergebuild import clone_of, first_line, run_git
+from ludics.prreview.mergebuild import clone_of, fetch_objects, first_line, run_git
 from ludics.prreview.shtext import encode_ref
 
 ACTIVE = ("launching", "running", "uncertain")
 _SHOWN = 5
+# The clone's own ``refs/replace/*`` would answer for a commit the registry or GitHub named by its SHA.
+_AS_WRITTEN = ["--no-replace-objects"]
 _IDENTITY = ("-c", "user.name=ship-pr trial merge", "-c", "user.email=ship-pr@localhost")
 
 
@@ -115,18 +118,22 @@ def standing_at(records: list[dict[str, Any]], box: str, root: str) -> list[dict
     return [r for r in live if _owner(r) in here] if len(here) == 1 else []
 
 
+def _git(root: str, args: list[str]) -> proc.Completed:
+    return run_git([*_AS_WRITTEN, *args], root)
+
+
 def _fetched(root: str, remote: str, sha: str) -> bool:
     have = ["cat-file", "-e", f"{sha}^{{commit}}"]
-    if run_git(have, root).rc == 0:
+    if _git(root, have).rc == 0:
         return True
-    run_git(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", remote, sha], root)
-    return run_git(have, root).rc == 0
+    fetch_objects(_AS_WRITTEN, root, remote, sha)
+    return _git(root, have).rc == 0
 
 
 def trial(root: str, ours: str, theirs: str) -> tuple[str, tuple[str, ...]] | str | Untried:
     """Merge two commits: the merged tree when it is clean, ``(tree, conflicted paths)`` on a textual
     conflict, else why it was not established. Git's exit decides; the paths are only shown."""
-    done = run_git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs], root)
+    done = _git(root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs])
     tree, *paths = done.stdout.split("\0")
     if done.rc not in (0, 1) or not FULL_SHA.fullmatch(tree):
         return Untried(f"git merge-tree failed ({first_line(done)}; it needs git >= 2.38)")
@@ -140,7 +147,7 @@ def _candidate(root: str, tip: str, head: str) -> str | Untried:
         return merged
     if isinstance(merged, tuple):
         return Untried("the PR itself conflicts with its base")
-    made = run_git([*_IDENTITY, "commit-tree", merged, "-p", tip, "-p", head, "-m", "ship-pr trial merge"], root)
+    made = _git(root, [*_IDENTITY, "commit-tree", merged, "-p", tip, "-p", head, "-m", "ship-pr trial merge"])
     sha = made.stdout.strip()
     return sha if made.rc == 0 and FULL_SHA.fullmatch(sha) else Untried(f"git commit-tree failed ({first_line(made)})")
 
@@ -200,14 +207,14 @@ def _gate(session: GhSession, repo: str, num: str, head: str, records: list[dict
     notes: list[str] = []
     cfg = measurement.fleet_config(env)
     mine = [] if isinstance(cfg, measurement.NotRead) else standing_at(records, cfg.local_box, root)
-    if mine and branch and run_git(["symbolic-ref", "--quiet", "HEAD"], root).stdout.strip() == f"refs/heads/{branch}":
+    if mine and branch and _git(root, ["symbolic-ref", "--quiet", "HEAD"]).stdout.strip() == f"refs/heads/{branch}":
         if any(r.get("halt_stands") is True for r in mine):
             return Checked(notes=(f"{repo}#{num} is the repair of the halt that stands, by its triage owner"
                                   f" {measurement.text(_owner(mine[0])[1])}: no assigned run holds it",))
         runs = [r for r in runs if _owner(r) != _owner(mine[0])]
         if not runs:
             return Checked()
-    if run_git(["rev-parse", "--is-shallow-repository"], root).stdout.strip() != "false":
+    if _git(root, ["rev-parse", "--is-shallow-repository"]).stdout.strip() != "false":
         return Checked(notes=(_unchecked(runs, f"the clone {shlex.quote(root)} is shallow, or its depth could not be read"),))
     read = session.retry("read", ["api", f"repos/{repo}/git/ref/heads/{encode_ref(base)}", "--jq", REF_JQ])
     tip = read.stdout.strip() if isinstance(read, GhOk) else ""

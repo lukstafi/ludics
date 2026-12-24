@@ -2990,12 +2990,13 @@ def _against_base(
     )
 
 
-def _fetch_objects(quiet: list[str], root: str, remote: str, *wanted: str) -> proc.Completed:
+def fetch_objects(quiet: list[str], root: str, remote: str, *wanted: str) -> proc.Completed:
     """Fetch ``wanted`` into the clone as objects only: no destination, --refmap= (so no
-    remote-tracking ref of the caller's moves opportunistically) and no FETCH_HEAD, so nothing in
-    the clone names what was fetched."""
+    remote-tracking ref of the caller's moves opportunistically), no FETCH_HEAD, and no
+    recursion, which moves a submodule's refs. So nothing in the clone names what was fetched."""
     return _git(
-        [*quiet, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", remote, *wanted],
+        [*quiet, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=",
+         remote, *wanted],
         root,
         timeout=FETCH_TIMEOUT,
     )
@@ -3006,7 +3007,7 @@ def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], ga
     the gated head, or SUPERSEDED (5). A dry run makes none of it."""
     stop, pr = subject.stop, subject.pr
     # The two commits are named by the SHAs the gate and the drift read already hold.
-    fetched = _fetch_objects(quiet, root, remote, f"refs/pull/{pr}/head", f"refs/heads/{base_ref}")
+    fetched = fetch_objects(quiet, root, remote, f"refs/pull/{pr}/head", f"refs/heads/{base_ref}")
     if fetched.rc != 0:
         fail(
             3,
@@ -3076,7 +3077,7 @@ def _post_merge(repo: str, pr: str, head: str, landed: str, command: str, checko
         gap = _history_gap(quiet, root)
         if gap is not None:
             return f"did not run: the clone {shlex.quote(root)} is {gap.kind}, and it needs a full one"
-        fetched = _fetch_objects(quiet, root, remote, landed)
+        fetched = fetch_objects(quiet, root, remote, landed)
         if fetched.rc != 0:
             return f"did not run: fetching the merge commit {landed} from {remote} failed ({_first_line(fetched)})"
         _, objects = _object_store(quiet, root)

@@ -120,7 +120,12 @@ class Gate(unittest.TestCase):
 
     def test_the_trial_moves_nothing_in_the_clone(self) -> None:
         def state() -> list[str]:
-            return [self.repo.git(self.repo.clone, *args) for args in (("for-each-ref",), ("status", "--porcelain"), ("rev-parse", "HEAD"))]
+            return [self.repo.git(where, *args) for where in (self.repo.clone, os.path.join(self.repo.clone, "sub"))
+                    for args in (("for-each-ref",), ("status", "--porcelain"), ("rev-parse", "HEAD"))]
+        other = Repo(os.path.join(self.dir, "other"))
+        self.repo.git(self.repo.clone, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", other.remote, "sub")
+        self.repo.git(self.repo.clone, "config", "fetch.recurseSubmodules", "true")
+        other.branch("main", {"a": "advanced\n"})
         before = state()
         self.assertEqual(self.held(record(sha=self.run_at)), ["r1"])
         self.assertEqual(state(), before)
@@ -139,6 +144,22 @@ class Gate(unittest.TestCase):
         out = self.check(record(sha=self.run_at))
         self.assertEqual(out.holds, ())
         self.assertIn("already conflicts with the base", " ".join(out.notes))
+
+    def test_an_edit_the_base_made_too_is_no_conflict_of_the_prs(self) -> None:
+        """The bare PR head conflicts with this run, which revises the base's copy of the PR's edit; the
+        merge commit has that base behind it and does not."""
+        self.pr = self.repo.branch("topic", {"a": edited(5, "the same"), "b": "the PR's\n"})
+        self.tip = self.repo.branch("main", {"a": edited(5, "the same"), "b": TEXT})
+        run = self.repo.branch("claude/w2-1", {"a": edited(5, "revised")}, at=self.tip)
+        self.assertEqual(self.held(record(sha=run)), [])
+
+    def test_a_replacement_ref_in_the_clone_answers_for_no_commit(self) -> None:
+        clean = self.repo.branch("x", {"a": edited(20, "far away")})
+        self.repo.git(self.repo.clone, "fetch", "--quiet", "origin")
+        for sha, other, held in ((self.run_at, clean, ["r1"]), (clean, self.run_at, [])):
+            self.repo.git(self.repo.clone, "replace", sha, other)
+            self.assertEqual(self.held(record(sha=sha)), held)
+            self.repo.git(self.repo.clone, "replace", "-d", sha)
 
     def test_a_run_never_holds_its_owners_pr(self) -> None:
         self.repo.git(self.repo.clone, "checkout", "--quiet", "-b", "topic")
