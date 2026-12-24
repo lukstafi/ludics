@@ -30,9 +30,12 @@ range it lists whole is walked on its rows, any other on each commit's own first
 so a walk the cap stopped goes further the next time. Reaching the judged commit by first parents is
 what proves the range; the cap only stops the proof, and says so.
 
-GitHub runs a workflow for a push of more than 1000 commits whatever its path filter says. A longer
-range can still be many small pushes, and only the tip's own push can owe a run nobody has seen yet,
-so past that total the size of that one push is read (``push_commits``). Unread is refused.
+GitHub runs a workflow for a push of more than 1000 commits whatever its path filter says, and any
+push of the range may be one whose run is not listed yet. A longer range can still be many small
+pushes. No push spans a commit that was itself pushed as the branch's tip, which its own push run
+shows, so such commits must split the range into parts of 1000 or fewer (``pushes_filtered``); a part
+they do not split refuses. Boundary: a tip a force-push dropped and a later push brought back counts
+as splitting that later push.
 
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
@@ -82,6 +85,8 @@ HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
 COMPARE_PAGE = 250
 # A push of more commits than this runs every push workflow, path filter or not.
 FILTERED_PUSH_MAX = 1000
+# How many commits nearest a part's middle are asked for a push run before the part refuses.
+SPLIT_TRIES = 5
 
 COMMIT_CACHE_DIR = "commit-files"
 COMMIT_CACHE_VERSION = 2
@@ -158,9 +163,11 @@ class Reads:
         self.unanswered: GhUnanswered | None = None
         # Why the most recent ``range_files`` call refused its range, when the reason is one a
         # reader can act on: the read cap (ludics#1948), a workflow file the range changed
-        # (ludics#1951), or a tip push too long to be filtered (ludics#1950). "" otherwise; cleared
-        # on every call.
+        # (ludics#1951), or a push that may be too long to be filtered (ludics#1950). "" otherwise;
+        # cleared on every call. ``range_capped`` is whether it was the cap, which says nothing about
+        # the range and which reading again may get past.
         self.range_refusal = ""
+        self.range_capped = False
         # The workflow files the most recent ``range_files`` call saw changed, each with the
         # newest commit that changed it.
         self.range_edits: dict[str, str] = {}
@@ -379,26 +386,32 @@ class Reads:
         self._write_commit_cache(sha, commit)
         return commit
 
-    def push_commits(self, branch: str, tip: str) -> int | None:
-        """How many commits the push that made ``tip`` the branch's tip brought, or None when that
-        push is not the newest activity GitHub lists for the branch or a read failed."""
-        activity = self.read(
-            [
-                "api",
-                f"repos/{self.repo}/activity?ref=refs/heads/{encode_ref(branch)}&per_page=1",
-                "--jq",
-                '.[0] | [(.before // "-"), (.after // "-")] | @tsv',
-            ]
-        )
-        if activity is None:
-            return None
-        before, after = tab_fields(activity, 2)
-        if after != tip or _COMMIT_SHA.fullmatch(before) is None:
-            return None
-        count = self.read(
-            ["api", f"repos/{self.repo}/compare/{before}...{tip}?per_page=1", "--jq", ".total_commits // empty"]
-        )
-        return int(count) if count and is_digits(count) else None
+    def pushes_filtered(self, below: str, chain: list[str], size: int, branch: str) -> bool:
+        """Whether every push that brought ``chain`` (first parents, oldest first, above ``below``:
+        ``size`` commits with what they merged) to ``branch`` was short enough for GitHub to filter."""
+        if size <= FILTERED_PUSH_MAX:
+            return True
+        middle = len(chain) // 2
+        for i in sorted(range(1, len(chain)), key=lambda i: abs(i - middle))[:SPLIT_TRIES]:
+            tip = chain[i - 1]
+            pushed = self.read(
+                [
+                    "api",
+                    f"repos/{self.repo}/actions/runs?head_sha={tip}&event=push&branch={encode_ref(branch)}&per_page=1",
+                    "--jq",
+                    ".total_count // 0",
+                ]
+            )
+            if not pushed or not is_digits(pushed) or int(pushed) == 0:
+                continue
+            older = self.read(
+                ["api", f"repos/{self.repo}/compare/{below}...{tip}?per_page=1", "--jq", ".total_commits // empty"]
+            )
+            if not older or not is_digits(older):
+                return False
+            return (self.pushes_filtered(below, chain[:i], int(older), branch)
+                    and self.pushes_filtered(tip, chain[i:], size - int(older), branch))
+        return False
 
     def range_files(self, vsha: str, tip: str, workflow: str = "", branch: str = "") -> list[str] | None:
         """Every path the first-parent commits after ``vsha`` up to ``tip`` changed, both names of
@@ -419,7 +432,11 @@ class Reads:
         only a changed path. And every push is taken to have started on this first-parent chain: one
         that fast-forwarded the branch from a merge's second parent is not told apart."""
         self.range_refusal = ""
+        self.range_capped = False
         self.range_edits = {}
+        # Only a push has a proven workflow to wait for: a PR's range is cleared by nothing here.
+        cleared = f"; {CLEARED_BY}" if workflow else ""
+        started = " (a merge touching that workflow's own paths starts one)" if workflow else ""
         cap = self.limits.ignore_max_commits
         cmp = self.read(
             [
@@ -444,17 +461,16 @@ class Reads:
         if n <= 0:
             return None
         listed = [line.split("\t") for line in rows.split("\n") if re.match(r"[0-9a-f]{7,}\t", line)]
-        if n > FILTERED_PUSH_MAX:
-            pushed = self.push_commits(branch, tip) if branch else n
-            if pushed is None or pushed > FILTERED_PUSH_MAX:
-                size = "a number of commits that could not be read" if pushed is None else f"{pushed} commits"
-                self.range_refusal = (f"the push of {tip[:8]} brought {size}, and GitHub filters no push of"
-                                      f" more than {FILTERED_PUSH_MAX}")
-                return None
+        long_push = (f"not every push in its {n} commits is known to have brought at most {FILTERED_PUSH_MAX},"
+                     f" past which GitHub ignores path filters{cleared}{started}")
+        if n > FILTERED_PUSH_MAX and not branch:
+            self.range_refusal = long_push
+            return None
         parents = {cols[0]: cols[1] for cols in listed} if len(listed) == n else None
         sha = tip
         steps = 0
         reads = 0
+        chain: list[str] = []
         out: list[str] = []
         while sha != vsha:
             steps += 1
@@ -465,8 +481,8 @@ class Reads:
                 if reads >= cap:
                     self.range_refusal = (
                         f"the cap of {cap} commit reads ({ENV_IGNORE_MAX_COMMITS}) stopped it at {sha[:8]}, in a range"
-                        f" of {n} commits; {CLEARED_BY} (a merge touching that workflow's own paths starts one),"
-                        " and the next command resumes from the commits cached so far")
+                        f" of {n} commits; reading again resumes from the commits cached so far{cleared}{started}")
+                    self.range_capped = True
                     return None
                 reads += 1
                 commit = self.commit_files(sha)
@@ -479,13 +495,17 @@ class Reads:
             for f in files:
                 # The list is @tsv's: an escaped name cannot be compared with ``workflow``.
                 if f == workflow or (f.startswith(WORKFLOW_DIR) and (not workflow or "\\" in f)):
-                    self.range_refusal = f"{shell_quote(f)} changed at {sha[:8]}; {CLEARED_BY}"
+                    self.range_refusal = f"{shell_quote(f)} changed at {sha[:8]}{cleared}"
                     return None
                 if f.startswith(WORKFLOW_DIR):
                     self.range_edits.setdefault(f, sha)
             out.extend(files)
+            chain.append(sha)
             sha = parent
         if steps == 0 or not out:
+            return None
+        if n > FILTERED_PUSH_MAX and not self.pushes_filtered(vsha, chain[::-1], n, branch):
+            self.range_refusal = long_push
             return None
         return [f for f in out if f]
 

@@ -2176,20 +2176,25 @@ class LongRangePathFilterCache(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             rc0, out0, err0, _ = base_run(answers, ["main", "--snapshot"], state=state)
             self.assertEqual(rc0, 0, out0 + err0)
+            # Each defect is put into the entry the cache wrote, so that nothing else can refuse it.
+            whole: list[str] = []
+            for sha in commits:
+                with open(self._cache_file(state, sha), encoding="utf-8") as f:
+                    whole.append(f.read())
             # 1) Truncated JSON regular file.
             with open(self._cache_file(state, commits[1]), "w", encoding="utf-8") as f:
                 f.write('{"v":1,"sha":')
             # 2) Duplicate-key JSON claiming an innocent second files list while API says lean/Proof.lean.
             with open(self._cache_file(state, commits[2]), "w", encoding="utf-8") as f:
                 f.write(
-                    f'{{"v":2,"sha":"{commits[2]}","files":["lean/Proof.lean"],"files":["src/innocent.ml"]}}\n'
+                    whole[2].replace('"files":', '"files":["lean/Proof.lean"],"files":', 1)
                 )
             # 3) Deeply nested JSON triggering RecursionError must be treated as a cache miss.
             with open(self._cache_file(state, commits[4]), "w", encoding="utf-8") as f:
                 f.write("[" * 5000 + "]" * 5000)
             # 4) Wrong SHA in valid JSON must not be trusted.
             with open(self._cache_file(state, commits[5]), "w", encoding="utf-8") as f:
-                json.dump({"v": 2, "sha": commits[0], "files": ["src/wrong.ml"]}, f)
+                f.write(whole[5].replace(f'"sha":"{commits[5]}"', f'"sha":"{commits[0]}"', 1))
             # 5) Escaped lone surrogate in files triggers UnicodeEncodeError in digest: treat as miss.
             with open(self._cache_file(state, commits[6]), "w", encoding="utf-8") as f:
                 f.write(
@@ -2199,7 +2204,7 @@ class LongRangePathFilterCache(unittest.TestCase):
             # 6) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
             decoy = os.path.join(state, "decoy.json")
             with open(decoy, "w", encoding="utf-8") as f:
-                json.dump({"v": 2, "sha": commits[3], "files": ["src/decoy.ml"]}, f)
+                f.write(whole[3])
             link_path = self._cache_file(state, commits[3])
             os.unlink(link_path)
             os.symlink(decoy, link_path)
@@ -2318,40 +2323,66 @@ class LongRangePathFilterCache(unittest.TestCase):
                     self.assertIn(
                         f"path-filter proof for Lean\\ proofs not attempted: the cap of {cap} commit reads"
                         f" (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at {commits[left - 1][:8]}, in a range of"
-                        f" {merges} commits; the proven workflow's next push run clears this (a merge touching"
-                        " that workflow's own paths starts one), and the next command resumes from the commits"
-                        " cached so far", out)
+                        f" {merges} commits; reading again resumes from the commits cached so far; the proven"
+                        " workflow's next push run clears this (a merge touching that workflow's own paths"
+                        " starts one)", out)
                 rc, out, err, gh = base_run(answers, ["main", "--snapshot"], knobs=knobs, state=state)
                 self.assertEqual(rc, 0, out + err)
                 self.assertEqual(len(self._commit_reads(gh.asked)), left)
 
-    def test_past_1000_commits_the_tips_own_push_must_be_one_github_filters(self) -> None:
-        chain, answers = self._merges_world(1001, 240)
-        tip, before = chain[-1], chain[-2]
-        activity = "repos/o/r/activity?ref=refs/heads/main&per_page=1"
-        size = f"repos/o/r/compare/{before}...{tip}?per_page=1"
-        pushed = json.dumps([{"before": before, "after": tip, "activity_type": "pr_merge"}])
-        refused = ", and GitHub filters no push of more than 1000"
-        unread = f"the push of {tip[:8]} brought a number of commits that could not be read{refused}"
-        for case, more, expected, note in (
-            ("a small push", {activity: pushed, size: '{"total_commits": 1000}'}, 0, "outside the paths filter of"),
-            ("a long push", {activity: pushed, size: '{"total_commits": 1001}'}, 4,
-             f"the push of {tip[:8]} brought 1001 commits{refused}"),
-            ("a newer push is listed", {activity: pushed.replace(tip, B), size: '{"total_commits": 4}'}, 4, unread),
-            ("no activity", {activity: "[]"}, 4, unread),
-            ("an unread activity", {}, 4, unread),
-            ("an unread size", {activity: pushed}, 4, unread),
+    LONG_PUSH = ("not every push in its {} commits is known to have brought at most 1000, past which GitHub"
+                 " ignores path filters")
+
+    @staticmethod
+    def _pushed(tip: str, below: str, size: int) -> dict[str, Answer]:
+        """``tip`` was pushed to main, ``size`` commits above ``below``."""
+        return {f"repos/o/r/actions/runs?head_sha={tip}&event=push&branch=main&per_page=1": '{"total_count": 2}',
+                f"repos/o/r/compare/{below}...{tip}?per_page=1": json.dumps({"total_commits": size})}
+
+    def test_past_1000_commits_every_push_must_be_one_github_filters(self) -> None:
+        # GitHub runs a workflow for a push of more than 1000 commits whatever its filter says, and
+        # that run may not be listed yet: for the tip's own push, or for one just before it.
+        chain, answers = self._merges_world(2400, 240)
+        half, quarters = chain[119], (chain[59], chain[179])
+        split = {**self._pushed(half, A, 1200), **self._pushed(quarters[0], A, 600),
+                 **self._pushed(quarters[1], half, 600)}
+        beside = {k: v for k, v in split.items() if half not in k}
+        beside.update({**self._pushed(chain[118], A, 1190), **self._pushed(chain[58], A, 590),
+                       **self._pushed(chain[178], chain[118], 600)})
+        long_older = {**split, **self._pushed(quarters[0], A, 1100)}
+        for case, more, expected in (
+            ("small pushes", split, 0),
+            ("the middle commit was not a push's tip", beside, 0),
+            ("one part no push run splits", {k: v for k, v in split.items() if quarters[1] not in k}, 4),
+            ("a part that stays long however it is split", long_older, 4),
+            ("no push runs", {k: '{"total_count": 0}' if "/runs?" in k else v for k, v in split.items()}, 4),
+            ("unread push runs", {k: v for k, v in split.items() if "/runs?" not in k}, 4),
+            ("an unread size", {k: v for k, v in split.items() if "/compare/" not in k}, 4),
         ):
             with self.subTest(case=case):
-                rc, out, err, gh = base_run({**answers, **more}, ["main", "--snapshot"])
+                rc, out, err, _ = base_run({**answers, **more}, ["main", "--snapshot"])
                 self.assertEqual(rc, expected, out + err)
-                self.assertIn(note, out)
-                self.assertEqual(len(self._commit_reads(gh.asked)), 240 if expected == 0 else 0)
-        # A PR's commits are no branch's push: its whole range counts.
-        gh = Endpoints({**answers, activity: pushed, size: '{"total_commits": 4}'})
+                self.assertEqual(self.LONG_PUSH.format(2400) in out, expected == 4, out)
+        # The first of two pushes in a row brought 1001 commits by one docs-only merge: the second
+        # is the tip, and hides from the tip alone that a run of the first is on its way.
+        chain, answers = self._merges_world(1002, 2)
+        answers.update(self._pushed(chain[0], A, 1001))
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(self.LONG_PUSH.format(1002), out)
+        # A PR's commits are no branch's pushes: nothing is asked that could split its range.
+        gh = Endpoints(answers)
         reads = Reads(GhSession(config(), run=gh, sleep=lambda _s: None), "o/r", RecognitionLimits(), lambda _name: False)
-        self.assertIsNone(reads.range_files(A, tip))
+        self.assertIsNone(reads.range_files(A, chain[-1]))
+        self.assertEqual(reads.range_refusal, self.LONG_PUSH.format(1002))
         self.assertEqual(len(gh.asked), 1)
+
+    def test_a_wait_that_settles_on_the_grace_names_the_cap(self) -> None:
+        answers = self._range_world(self._chain(251))
+        rc, out, err, _ = base_run(answers, ["main", "--wait=900"], clock=FakeClock())
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("no run for the tip appeared", out)
+        self.assertEqual(out.count("the cap of 250 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at"), 1, out)
 
     # --- which workflow file moves the filter being proven (ludics#1951) ---
 

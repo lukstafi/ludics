@@ -609,6 +609,34 @@ test_a_stale_push_a_workflow_fires_on_is_no_verdict() {
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and never the absence"
 }
 
+# The read cap stopping the paths-ignore recognition is neither a filter nor an outage (#1950):
+# `checks` says it was the cap, on both sides of the grace, and that reading again goes further.
+test_a_recognition_the_read_cap_stopped_says_so() {
+  local age
+  for age in 5 1800; do
+    reset_fixture
+    COMMIT_AGE=$age
+    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+    COMPARE_COMMITS=$(jq -cn --arg h "$HEAD_SHA" '["2222222222222222222222222222222222222222", $h]')
+    retune IGNORE_MAX_COMMITS=1
+    run_gate
+    assert_eq "$GATE_RC" 4 "a recognition cut short clears nothing (age $age: $GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" \
+      "the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at 22222222, in a range of 2 commits; reading again resumes from the commits cached so far" \
+      "the cap is named (age $age)"
+    assert_not_contains "$GATE_OUTPUT" "Actions outage" "and no outage is guessed at (age $age)"
+    assert_not_contains "$GATE_OUTPUT" "push run" "nor a push run asked for, which clears no PR (age $age)"
+    run_merge
+    assert_eq "$MERGE_RC" 4 "merge refuses it too (age $age: $MERGE_OUTPUT)"
+    assert_contains "$MERGE_OUTPUT" "the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it" \
+      "naming the cap (age $age)"
+    assert_eq "$MERGE_CALLS" "" "with no merge call (age $age)"
+    retune IGNORE_MAX_COMMITS=2
+    run_gate
+    assert_eq "$GATE_RC" 0 "the same range within the cap is cleared (age $age: $GATE_OUTPUT)"
+  done
+}
+
 test_grace_of_zero_settles_at_once() {
   reset_fixture
   COMMIT_AGE=1
@@ -2567,6 +2595,7 @@ tests=(
   test_fresh_push_without_a_run_waits
   test_stale_push_without_a_run_is_absent
   test_a_stale_push_a_workflow_fires_on_is_no_verdict
+  test_a_recognition_the_read_cap_stopped_says_so
   test_grace_of_zero_settles_at_once
   test_finished_run_without_checks_is_absent
   test_advisory_run_does_not_hold_the_gate
