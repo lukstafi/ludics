@@ -512,15 +512,16 @@ test_row_def_kinds_hold_exactly_what_they_name() {
     'time^["2026-09-30T10:00:00Z", "2026-09-30T10:00:00Z\n", "2026-09-30", null]^[true,false,false,false]' \
     'status^["completed", "surprise", ["completed"], null]^[true,false,false,false]' \
     'conclusion^["success", "surprise", {"name":"success"}, null]^[true,false,false,false]' \
+    'file-status^["renamed", "surprise", null]^[true,false,false]' \
     'conclusion-or-null^["success", null, "surprise"]^[true,true,false]' \
     'id-if-any^[7, null, "7"]^[true,true,false]'; do
     IFS='^' read -r kind values want <<<"$row"
-    sourced 'jq -cn --arg k "$KIND" --argjson vs "$VALUES" --arg iso "$ISO" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" \
+    sourced 'jq -cn --arg k "$KIND" --argjson vs "$VALUES" --arg iso "$ISO" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" --argjson fv "$FILE_STATUS_VOCAB" \
       "$FEED_DEFS"'"' [\$vs[] | {a: {v: .}} | at(\"a.v\") | holds(\$k)]'" KIND="$kind" VALUES="$values"
     assert_eq "$SOURCED_RC" 0 "the $kind probe should run ($SOURCED_ERR)"
     assert_eq "$SOURCED_OUT" "$want" "the kind $kind on $values"
   done
-  sourced 'jq -cn --arg iso "$ISO" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" \
+  sourced 'jq -cn --arg iso "$ISO" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" --argjson fv "$FILE_STATUS_VOCAB" \
     "$FEED_DEFS"'"' [({}, {a: \"x\"}, {a: null}, {a: [1]}) | at(\"a.v\") | holds(\"id-or-null\", \"id-if-any\")]'"
   assert_eq "$SOURCED_OUT" "[false,true,false,true,false,true,false,true]" \
     "an absent field, and one behind a parent that is no object, should fail -or-null and pass -if-any ($SOURCED_ERR)"
@@ -658,10 +659,9 @@ ok    repos/<owner/name> carries default_branch (the drift anchor's ref when non
 ok    commits/<encode_ref branch> answers the branch tip's sha and committer date (the drift anchor and the push clock)
 ok    git/ref/heads/<encode_ref branch> answers one ref whose object is the branch tip's commit (branchtip.py's read of a head's branch)
 ok    the tip's runs feed is workflow_runs[]
-ok    every row of the tip's runs feed carries what this contract selects on (id: id, run_attempt: id, check_suite_id: id, workflow_id: id, name: string, status: string)
+ok    every row of the tip's runs feed carries what this contract selects on (id: id, run_attempt: id, check_suite_id: id, workflow_id: id, name: string, status: status)
 ok    every row carries the fields the fold indexes: numeric id and workflow_id, string event, name and status, created_at (created_at and id are the sort key it orders on)
 ok    every row's head_sha is the sha asked for (the filter filters)
-ok    status strings are in the known vocabulary
 ok    every row carries conclusion (present, null until completed) and it is in the vocabulary conclusion_class classifies
 ok    a row that is not completed has no conclusion yet
 ok    runs?head_sha= comes back newest-first (created_at non-increasing, on the tip's 2 rows)
@@ -670,11 +670,10 @@ ok    workflow_id resolves to a workflow FILE whose name is the run's name (the 
 ok    contents/<path> under the raw media type answers with the workflow file's own text, not the base64 JSON envelope
 ok    the workflow list is workflows[]
 ok    every row of the workflow list carries what this contract selects on (id: id, name: string)
-ok    total_count stands beside the workflow list, a number
+ok    this repository's workflows fit the single page cmd_base reads, by the total_count beside them (1 of a page of 100)
 ok    every workflow carries the two fields the row projection reads: a numeric id and a non-empty name with no tab in it
 ok    every workflow carries the path the paths-ignore read asks for, under .github/workflows/
 ok    every workflow carries a state drawn from the vocabulary the head recognition reads (active = can create a run)
-ok    this repository's workflows fit the single page cmd_base reads (1 of a page of 100)
 ok    workflow 11's branch-and-event feed is workflow_runs[]
 ok    every row of workflow 11's branch-and-event feed carries what this contract selects on (id: id)
 ok    every row carries the eight fields the fold projects: numeric workflow_id and id, string name and status, a 40-hex head_sha, an ISO created_at, and an html_url
@@ -685,7 +684,7 @@ ok    the event= filter filters: every row is a push run
 ok    the branch= filter filters: every row's head_branch is main
 ok    the page comes back newest-first (created_at non-increasing over its 2 rows), so per_page=10 is the newest ten
 ok    the repository-wide actions/runs?per_page=100 read is workflow_runs[]
-ok    every row of the repository-wide actions/runs?per_page=100 read carries what this contract selects on (id: id, check_suite_id: id, status: status, conclusion: conclusion-or-null, head_sha: sha)
+ok    every row of the repository-wide actions/runs?per_page=100 read carries what this contract selects on (id: id, check_suite_id: id, status: status, conclusion: conclusion-or-null, head_sha: sha, created_at: time)
 ok    the jobs feed of run 201 (the latest red run: failure) is jobs[]
 ok    every row of the jobs feed of run 201 (the latest red run: failure) carries what this contract selects on (name: string)
 ok    jobs[] rows carry a non-empty name (run_red_is_advisory_only skips a row with none) and conclusion (present, null while unfinished)
@@ -701,7 +700,7 @@ ok    GitHub Actions' own check runs carry app.slug == "github-actions" (provide
 ok    the tip's check-runs read under filter=all is check_runs[]
 ok    every row of the tip's check-runs read under filter=all carries what this contract selects on (id: id, name: string, check_suite.id: id)
 ok    the tip's runs feed, read again after its check runs, is workflow_runs[]
-ok    every row of the tip's runs feed, read again after its check runs, carries what this contract selects on (id: id, run_attempt: id, check_suite_id: id, workflow_id: id, name: string, status: string)
+ok    every row of the tip's runs feed, read again after its check runs, carries what this contract selects on (id: id, run_attempt: id, check_suite_id: id, workflow_id: id, name: string, status: status)
 ok    filter=latest is a subset of filter=all by id (it filters; it does not invent rows)
 ok    every check run filter=all has that filter=latest lacks (1, with 0 created between the two reads and 0 in a suite with an attempt in flight set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)
 ok    the jobs feed of each of the tip's newest 10 runs is jobs[]
@@ -719,11 +718,13 @@ ok    a merged PR's head.sha is the head it merged at: the merge commit's second
 ok    GitHub's merge commit is committed by noreply@github.com with a verified signature (tip_pr_head_verdict's clean-merge test)
 ok    commits/<merge sha>/pulls lists the PR it merged, with merged_at, that merge_commit_sha, its head.sha and base.ref (tip_pr_head_verdict's lookup)
 ok    `.base.sha` is a SNAPSHOT, not the base the merge was built on: on #7 it differs from the merge commit's first parent
+ok    the anchor compare's file list is files[]
+ok    every row of the anchor compare's file list carries what this contract selects on (filename: string, status: file-status, patch: string-if-any)
 ok    ... and the snapshot is BEHIND that parent (an ancestor, so 'behind' counts read off it undercount)
+ok    ... and merge_base_commit is the older side when it is an ancestor
 ok    compare/<a>...<b>?per_page=1 carries behind_by, ahead_by, merge_base_commit.sha and files[].filename (the drift fixture's shape)
 ok    compare files[] rows carry string filename and status, numeric additions, deletions and changes, and previous_filename absent, null or non-empty (valid_file's shape)
 ok    on every compare file that carries a patch, its +/- line counts equal additions/deletions (compare_hunks's consistency test)
-ok    ... and merge_base_commit is the older side when it is an ancestor
 ok    a renamed entry carries previous_filename
 ok    pulls?state=closed is a list
 ok    every row of pulls?state=closed carries what this contract selects on (number: id, merged_at: time-or-null)
@@ -779,7 +780,9 @@ ok    on a walk of #9 at 2 a page (2 pages), EVERY page states a numeric totalCo
 ok    ... and the pages add up: each states the verbatim read's totalCount (3), their rows reach it, and the last says hasNextPage false (threads_walk's whole-read test)
 skip  reviewThreads paged past 100 threads — no PR here has more than one page of 100 threads; the paging itself is pinned above on a smaller page of the same query
 ok    an unpaginated commits/<sha> read answers ONE default page: 300 of 3333333333333333333333333333333333333333's 301 files (a single read is a truncated diff, which is why commit_files pages, and a list of exactly 300 is what its refusal at 300 catches)
-ok    commits/<sha>?per_page=100 under --paginate is one commit object per page with files[], each page 100 rows but the last, which has 1 to 100 (the page size commit_files asks for is honoured)
+ok    the paginated commits/<sha>?per_page=100 read is files[]
+ok    every row of the paginated commits/<sha>?per_page=100 read carries what this contract selects on (filename: string, status: file-status)
+ok    commits/<sha>?per_page=100 under --paginate answers a page at a time, each of 100 files but the last, which has 1 to 100 (the page size commit_files asks for is honoured; read: the pages' lengths)
 ok    ... and the joined pages are the WHOLE first-parent diff, past 300: 301 rows with distinct, non-empty string filenames (the read commit_files takes as the commit's changed paths is not capped at the default page)
 ok    a renamed row carries a non-empty previous_filename (commit_files lists both names as changed paths)
 skip  compare's 300-file cap — no compare of that size exists in this repository
@@ -966,10 +969,11 @@ test_a_doctored_response_moves_its_pin_and_only_it() {
   local row sections endpoint filter belief R="repos/$REPO"
   for row in \
     "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[1] |= del(.created_at)^MOVED every row carries the fields the fold indexes" \
-    "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= (.status = \"surprise\" | .conclusion = null)^MOVED status strings are in the known vocabulary" \
+    "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= (.status = \"surprise\" | .conclusion = null)^MOVED every row of the tip's runs feed carries what this contract selects on" \
     "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= del(.conclusion)^MOVED every row carries conclusion (present, null until completed) and it is in the vocabulary" \
     "base-runs^$R/actions/workflows?per_page=100^.workflows[0].state = \"paused\"^MOVED every workflow carries a state drawn from the vocabulary" \
-    "base-runs^$R/actions/workflows?per_page=100^{workflows: []}^MOVED total_count stands beside the workflow list, a number" \
+    "base-runs^$R/actions/workflows?per_page=100^{workflows: []}^MOVED this repository's workflows fit the single page cmd_base reads" \
+    "base-runs^$R/actions/workflows?per_page=100^{total_count: 1, workflows: []}^MOVED this repository's workflows fit the single page cmd_base reads" \
     "run-jobs check-runs^$R/actions/runs/201/jobs?per_page=100^.jobs[0] |= del(.completed_at)^MOVED jobs[] rows carry an ISO created_at, and every finished job an ISO completed_at" \
     "check-runs^$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[0].conclusion = \"surprise\"^MOVED check-run conclusions are in the vocabulary" \
     "check-runs^$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[1].conclusion = null^MOVED every check run carries a status string, never \"completed\" while its conclusion is null" \
@@ -1022,6 +1026,7 @@ test_a_moved_row_is_its_feed_s_own_moved_before_any_use() {
   for row in \
     "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] = \"bad\"^the tip's runs feed^skip  the row-level claims on the tip's runs — $U" \
     "tip-runs check-runs^again $R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0].check_suite_id = null^the tip's runs feed, read again after its check runs,^$superseded" \
+    "tip-runs check-runs^again $R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[1].status = \"surprise\"^the tip's runs feed, read again after its check runs,^$superseded" \
     "base-runs^$R/actions/workflows?per_page=100^.workflows[0].id = \"eleven\"^the workflow list^skip  the row-level claims on the workflow list — $U" \
     "base-runs^$R/actions/workflows/11/runs?branch=main&event=push&per_page=10^.workflow_runs[0] = \"bad\"^workflow 11's branch-and-event feed^skip  the branch-and-event runs feed — $U" \
     "run-jobs^$R/actions/runs/201/jobs?per_page=100^.jobs[0].name = null^the jobs feed of run 201 (the latest red run: failure)^skip  the row-level claims on the red run's jobs — $U" \
@@ -1039,7 +1044,9 @@ test_a_moved_row_is_its_feed_s_own_moved_before_any_use() {
     "reviewer^$R/pulls/9/reviews?per_page=100^.[0].id = \"31\"^the reviews feed^skip  the claims on the app's reviews — $U" \
     "reviewer^$R/pulls/9/reviews/31/comments?per_page=100^.[0] = \"bad\"^the comments feed of review 31^skip  a review's own comments endpoint answers with the flat listing's rows for that review — $U" \
     "summary^$R/pulls/7/reviews?per_page=100^.[0] |= del(.submitted_at)^the reviews feed of each sampled merged PR^skip  the summary rows of recent merged PRs — $U" \
-    "summary^$R/issues/7/comments?per_page=100^.[0].user = \"bad\"^the issue-comments feed of each sampled merged PR^skip  the summary rows of recent merged PRs — $U"; do
+    "summary^$R/issues/7/comments?per_page=100^.[0].user = \"bad\"^the issue-comments feed of each sampled merged PR^skip  the summary rows of recent merged PRs — $U" \
+    "pulls^$R/compare/$B7...$P1?per_page=1^.files[1].status = \"surprise\"^the anchor compare's file list^skip  the compare's file rows — $U" \
+    "commit-files^repos/$WIDE_REPO/commits/$WIDE?per_page=100^if (.files | length) == 1 then .files[0] |= del(.status) else . end^the paginated commits/<sha>?per_page=100 read^skip  the claims on the wide commit's joined pages — $U"; do
     IFS='^' read -r sections endpoint filter feed then <<<"$row"
     world_healthy
     case "$endpoint" in
@@ -1056,26 +1063,58 @@ test_a_moved_row_is_its_feed_s_own_moved_before_any_use() {
   done
 }
 
-# This job's own head is read under Actions only: a run row, a feed whose row moved, and one whose
-# wrapper did, each judged on its own read.
+# This job's own head is read under Actions only. Its claims compare a null and an order, which a
+# dropped field would satisfy, so each of those fields is the feed's to hold, on the push-less head of a
+# pull request and on the several rows a scheduled run orders.
 test_this_job_s_own_head_is_read_as_a_feed() {
-  local own="repos/$REPO/actions/runs?head_sha=$HS&per_page=100" name="this job's own head's runs feed"
-  local world='{"total_count":1,"workflow_runs":['"$(run_row 204 11 404 pull_request in_progress null 2026-09-30T11:00:00Z "$HS")"']}'
+  local own="repos/$REPO/actions/runs?head_sha=$HS&per_page=100" name="this job's own head's runs feed" filter
+  local env=(CONTRACT_SECTIONS=tip-runs GITHUB_RUN_ID=204 CONTRACT_OWN_HEAD="$HS" GITHUB_EVENT_NAME=schedule)
+  local world='{"total_count":2,"workflow_runs":['"$(run_row 204 11 404 schedule in_progress null 2026-09-30T11:00:00Z "$HS"),$(run_row 203 11 403 push completed '"success"' 2026-09-30T10:00:10Z "$HS")"']}'
   world_healthy
   answer "$own" "$world"
-  run_contract CONTRACT_SECTIONS=tip-runs GITHUB_RUN_ID=204 CONTRACT_OWN_HEAD="$HS" GITHUB_EVENT_NAME=pull_request
+  run_contract "${env[@]}"
   assert_eq "$CONTRACT_RC" 0 "an unfinished own run on its head should move no belief ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "ok    this job's own run (id 204) is a row on its head, unfinished, with no conclusion" "the own run should be claimed"
-  doctor "$own" '.workflow_runs[0].id = "204"'
-  run_contract CONTRACT_SECTIONS=tip-runs GITHUB_RUN_ID=204 CONTRACT_OWN_HEAD="$HS" GITHUB_EVENT_NAME=pull_request
-  assert_eq "$CONTRACT_RC" 1 "a moved row on the own head should end the run 1 ($CONTRACT_ERR)"
-  assert_contains "$(verdicts)" "MOVED every row of $name carries what this contract selects on (id: id, status: string)" "the row claim should move"
-  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the moved row should be the one MOVED"
+  assert_contains "$(verdicts)" "ok    on a schedule run, runs?head_sha= for this job's own head (2 rows) is newest-first" "the order should be claimed"
+  for filter in '.workflow_runs[0].id = "204"' '.workflow_runs[0] |= del(.conclusion)' '.workflow_runs[0].status = "surprise"' '.workflow_runs[] |= del(.created_at)'; do
+    answer "$own" "$world"
+    doctor "$own" "$filter"
+    run_contract "${env[@]}"
+    assert_eq "$CONTRACT_RC" 1 "'$filter' on the own head should end the run 1 ($CONTRACT_ERR)"
+    assert_contains "$(verdicts)" "MOVED every row of $name carries what this contract selects on" "'$filter' should be the feed's own MOVED"
+    assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "'$filter' should be the one MOVED"
+  done
   answer "$own" '{"total_count":0}'
-  run_contract CONTRACT_SECTIONS=tip-runs GITHUB_RUN_ID=204 CONTRACT_OWN_HEAD="$HS" GITHUB_EVENT_NAME=pull_request
+  run_contract "${env[@]}"
   assert_eq "$CONTRACT_RC" 1 "a moved wrapper on the own head should end the run 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED $name is workflow_runs[]" "the wrapper claim should move"
   assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the moved wrapper should be the one MOVED"
+}
+
+# With one run on the tip the order is claimed on the repository-wide feed, whose times must be there.
+test_the_fallback_order_claim_needs_its_times() {
+  local R="repos/$REPO"
+  world_healthy
+  doctor "$R/actions/runs?head_sha=$TIP&per_page=100" '.workflow_runs |= .[0:1]'
+  run_contract CONTRACT_SECTIONS=tip-runs
+  assert_eq "$CONTRACT_RC" 0 "a one-run tip should move no belief ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "ok    actions/runs comes back newest-first" "the order should be claimed on the repository-wide feed"
+  doctor "$R/actions/runs?per_page=100" '.workflow_runs[] |= del(.created_at)'
+  run_contract CONTRACT_SECTIONS=tip-runs
+  assert_eq "$CONTRACT_RC" 1 "rows with no time should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED $RUNS_ROW_CLAIM" "the feed's row claim should move"
+  assert_contains "$(verdicts)" "skip  actions/runs comes back newest-first" "nothing should be ordered by absent times"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "that should be the one MOVED"
+}
+
+# No workflow at all, and a count that says so: a valid answer, with nothing to ask per workflow.
+test_a_repository_with_no_workflow_moves_nothing() {
+  world_healthy
+  doctor "repos/$REPO/actions/workflows?per_page=100" '{total_count: 0, workflows: []}'
+  run_contract CONTRACT_SECTIONS=base-runs
+  assert_eq "$CONTRACT_RC" 0 "an empty workflow list counted zero should move no belief ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "ok    this repository's workflows fit the single page cmd_base reads, by the total_count beside them (0 of a page of 100)" "the count should be claimed"
+  assert_contains "$(verdicts)" "skip  the row-level claims on the workflow list — the repository lists no workflow" "the row claims should say why they skip"
 }
 
 # The filter=latest belief while a job of the tip is re-run (ludics#1638, the shape of run 47777577521):
@@ -1486,6 +1525,8 @@ tests=(
   test_a_doctored_response_moves_its_pin_and_only_it
   test_a_moved_row_is_its_feed_s_own_moved_before_any_use
   test_this_job_s_own_head_is_read_as_a_feed
+  test_the_fallback_order_claim_needs_its_times
+  test_a_repository_with_no_workflow_moves_nothing
   test_a_suite_with_an_attempt_in_flight_is_set_aside
   test_a_settled_suite_s_lost_attempt_still_moves_the_belief
   test_a_suite_in_flight_leaves_the_others_judged

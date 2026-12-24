@@ -134,6 +134,7 @@ fi
 # absorbed silently, which is why membership is a belief and not a tautology.
 STATUS_VOCAB='["queued","in_progress","completed","waiting","requested","pending"]'
 CONCLUSION_VOCAB='["success","failure","cancelled","skipped","neutral","timed_out","action_required","stale","startup_failure"]'
+FILE_STATUS_VOCAB='["added","removed","modified","renamed","copied","changed","unchanged"]'
 MERGEABLE_STATE_VOCAB='["clean","dirty","unstable","blocked","behind","unknown","draft","has_hooks"]'
 REVIEW_STATE_VOCAB='["APPROVED","CHANGES_REQUESTED","COMMENTED","DISMISSED","PENDING"]'
 # How the projections select the reviewer's rows: by PREFIX — `(.user.login // "") |
@@ -161,6 +162,7 @@ def id_ok: type == "number" and . >= 0 and . == floor and (tostring | test("^[0-
 def is_kind($k): if $k == "id" then id_ok elif $k == "sha" then sha40 elif $k == "string" then type == "string"
   elif $k == "time" then type == "string" and length == 20 and test($iso)
   elif $k == "status" then word($st) elif $k == "conclusion" then word($cv)
+  elif $k == "file-status" then word($fv)
   else error("no such row-def kind: " + $k) end;
 def at($path): reduce ($path | split("."))[] as $k ({there: true, is: .};
   if (.is | type) == "object" and (.is | has($k)) then .is |= .[$k] else {there: false, is: null} end);
@@ -327,7 +329,10 @@ section() { printf '\n== %s\n' "$*"; }
 # claims on: its rows are selected from, joined to another read's, or a request is built on their
 # fields. Two claims are made on it, in this order and before any such use: every page of every read
 # is <wrapper>[] (`-`: a bare list), and every row carries the <row-defs>, `<field.path>:<kind>` words
-# naming the fields the contract itself selects, joins or builds requests by, in FEED_DEFS' kinds.
+# naming the fields the contract itself selects, joins or builds requests by, or compares in a claim an
+# absent field would satisfy (a null conclusion, an order over times), in FEED_DEFS' kinds. A word that is
+# compared with one of a known vocabulary is held to all of it: an unknown one would fall silently on the
+# other side of the comparison.
 # (What the GATE's projections read off a row stays with the claims that name those projections.) So
 # drift in a feed is a MOVED naming the read, the row and the field: never a skip that calls a moved
 # list an empty one, nor a jq that stops on the row with exit 5, which this script's exits call a
@@ -340,7 +345,8 @@ section() { printf '\n== %s\n' "$*"; }
 #   $SCRATCH/feed  one line per endpoint, its rows, in the order given: for a loop of reads (one per run,
 #              one per PR), which makes one pair of claims together rather than a pair each. With no
 #              endpoint there is nothing to claim, and FEED_OK is set
-# Not feeds, by that definition: an answer that is one object (a PR, a commit, a compare); a list that
+# A list inside an object is one too (a commit's files, a compare's), read by its wrapper, with the rest
+# of the object in FEED_BODY. Not feeds, by that definition: an object's own fields; a list that
 # goes whole into a single claim and nowhere else (a PR's commits, a merge commit's PRs, the activity
 # log), since a filter that fails inside `pin` is already that claim's MOVED; and the reviewThreads
 # connection, whose shape is the query's own, any field GraphQL no longer serves being api's exit 4.
@@ -372,7 +378,7 @@ read_feed() { # [--paginate] <name> <wrapper, or -> <row-defs> <endpoint>...
   # The row count, then what both claims judge: the reads that are no list, and the first few fields
   # that do not hold, each with where it stands and what it is.
   report=$(jq -rs --arg reads "$(printf '%s\n' "$@")" --arg defs "$defs" --arg iso "$ISO" \
-    --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" "$FEED_DEFS"'
+    --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" --argjson fv "$FILE_STATUS_VOCAB" "$FEED_DEFS"'
     ($reads | split("\n")) as $reads | ($defs | split(" ") | map(split(":"))) as $defs
     | ([.[] | arrays | length] | add // 0),
       ({not_a_list: [range(length) as $n | select(.[$n] | type != "array") | $reads[$n]],
@@ -409,7 +415,7 @@ read_all_runs() {
   [ -z "$ALL_RUNS_READ" ] || return 0
   ALL_RUNS_READ=1
   read_feed "the repository-wide actions/runs?per_page=100 read" workflow_runs \
-    "id:id check_suite_id:id status:status conclusion:conclusion-or-null head_sha:sha" "repos/$REPO/actions/runs?per_page=100"
+    "id:id check_suite_id:id status:status conclusion:conclusion-or-null head_sha:sha created_at:time" "repos/$REPO/actions/runs?per_page=100"
   all_runs=$FEED
   ALL_RUNS_OK=$FEED_OK
 }
@@ -417,8 +423,7 @@ read_all_runs() {
 # The tip's runs: run_signal's feed, and the state of the tip's suites ahead of the check-run reads.
 # The newest 100 rows, not the whole history: these are shape claims, a sample carries them, and
 # a tip that accumulates a scheduled run a day would otherwise grow every read without bound.
-# `status` is a string and no more here: that its words are the gate's is a claim of its own.
-TIP_RUN_DEFS="id:id run_attempt:id check_suite_id:id workflow_id:id name:string status:string"
+TIP_RUN_DEFS="id:id run_attempt:id check_suite_id:id workflow_id:id name:string status:status"
 TIP_RUNS_READ=""
 TIP_RUNS_OK=""
 read_tip_runs() {
@@ -520,8 +525,6 @@ pin "every row carries the fields the fold indexes: numeric id and workflow_id, 
              and (.name | type == "string") and (.status | type == "string") and (.created_at | test("'"$ISO"'")))' "$runs"
 pin "every row's head_sha is the sha asked for (the filter filters)" \
   'all(.[]; .head_sha == $head)' "$runs" --arg head "$HEAD"
-pin "status strings are in the known vocabulary" \
-  "all(.[]; .status as \$s | $STATUS_VOCAB | index(\$s))" "$runs"
 # A nullable field is asserted PRESENT and then null-or-valid: jq reads an absent key as null,
 # so `== null` alone would pass a feed that dropped the field — which the projections would read
 # as pending forever (`.conclusion // "pending"`), the silent direction.
@@ -564,7 +567,8 @@ fi
 
 if is_num "${GITHUB_RUN_ID:-}" && is_sha "${CONTRACT_OWN_HEAD:-}"; then
   # The own run is among the newest on its head.
-  read_feed "this job's own head's runs feed" workflow_runs "id:id status:string" "repos/$REPO/actions/runs?head_sha=$CONTRACT_OWN_HEAD&per_page=100"
+  read_feed "this job's own head's runs feed" workflow_runs "id:id status:status conclusion:conclusion-or-null created_at:time" \
+    "repos/$REPO/actions/runs?head_sha=$CONTRACT_OWN_HEAD&per_page=100"
   own=$FEED
   if [ -z "$FEED_OK" ]; then
     skip "this job's own run is a row on its head, and that head is newest-first" "$UNUSABLE"
@@ -631,8 +635,11 @@ section "actions/workflows?per_page=100 and actions/workflows/<id>/runs?branch=&
 read_feed "the workflow list" workflows "id:id name:string" "repos/$REPO/actions/workflows?per_page=100"
 wfs=$FEED_BODY
 wflist=$FEED
-# Claimed of an empty list too, which is the one place a count that went would show there.
-[ -z "$FEED_OK" ] || pin "total_count stands beside the workflow list, a number" '.total_count | type == "number"' "$wfs"
+# One page of 100 is all cmd_base asks for: past that a workflow simply vanishes from the
+# report, and its standing verdict with it. Worth knowing before it happens, not after. Claimed of an
+# empty list too, where a count that went, or that names workflows the page lacks, shows nowhere else.
+[ -z "$FEED_OK" ] || pin "this repository's workflows fit the single page cmd_base reads, by the total_count beside them ($FEED_ROWS of a page of 100)" \
+  '(.total_count | type == "number") and .total_count <= 100 and (.workflows | length) == .total_count' "$wfs"
 if [ -z "$FEED_OK" ]; then
   skip "the row-level claims on the workflow list" "$UNUSABLE"
 elif [ "$FEED_ROWS" -eq 0 ]; then
@@ -652,10 +659,6 @@ else
   # and the recognition would settle a head whose run is on its way.
   pin "every workflow carries a state drawn from the vocabulary the head recognition reads (active = can create a run)" \
     'all(.[]; .state as $s | ($s | type == "string") and (["active", "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually"] | index($s)))' "$wflist"
-  # One page of 100 is all cmd_base asks for: past that a workflow simply vanishes from the
-  # report, and its standing verdict with it. Worth knowing before it happens, not after.
-  pin "this repository's workflows fit the single page cmd_base reads ($(jq length <<<"$wflist") of a page of 100)" \
-    '(.total_count // 0) <= 100 and ((.workflows | length) == (.total_count // 0))' "$wfs"
 fi
 
 # The runs feed, asked per workflow rather than as one flat page: on an active branch a page of
@@ -1096,9 +1099,14 @@ if [ -n "$STALE_BASE_PR" ]; then
     skip "the anchor PR's merge commit and the base.sha snapshot" "$UNUSABLE"
   fi
   if is_sha "$parent1" && [ "$parent1" != "$base_sha" ]; then
-    cmp=$(api "repos/$REPO/compare/$base_sha...$parent1?per_page=1")
+    read_feed "the anchor compare's file list" files "filename:string status:file-status patch:string-if-any" "repos/$REPO/compare/$base_sha...$parent1?per_page=1"
+    cmp=$FEED_BODY
     pin "... and the snapshot is BEHIND that parent (an ancestor, so 'behind' counts read off it undercount)" \
       '.status == "ahead" and .behind_by == 0 and .ahead_by >= 1' "$cmp"
+    pin "... and merge_base_commit is the older side when it is an ancestor" '.merge_base_commit.sha == $base' "$cmp" --arg base "$base_sha"
+    if [ -z "$FEED_OK" ]; then
+      skip "the compare's file rows" "$UNUSABLE"
+    else
     pin "compare/<a>...<b>?per_page=1 carries behind_by, ahead_by, merge_base_commit.sha and files[].filename (the drift fixture's shape)" \
       '(.behind_by | type == "number") and (.ahead_by | type == "number") and (.merge_base_commit.sha | test($hex))
        and (.files | type == "array" and length >= 1 and all(.[]; .filename | type == "string"))' "$cmp" --arg hex "$HEX40"
@@ -1118,11 +1126,11 @@ if [ -n "$STALE_BASE_PR" ]; then
     else
       skip "a compare file's patch agrees with its additions/deletions" "no file of the anchor compare carries a patch (binary or oversized diffs); an anchor with a text change shows it"
     fi
-    pin "... and merge_base_commit is the older side when it is an ancestor" '.merge_base_commit.sha == $base' "$cmp" --arg base "$base_sha"
     if jq -e 'any(.files[]; .status == "renamed")' <<<"$cmp" >/dev/null; then
       pin "a renamed entry carries previous_filename" 'all(.files[] | select(.status == "renamed"); .previous_filename | type == "string")' "$cmp"
     else
       skip "a renamed compare entry carries previous_filename" "no rename in the anchor compare"
+    fi
     fi
   else
     skip "the compare between the base.sha snapshot and the merge's first parent" "$UNUSABLE"
@@ -1639,18 +1647,23 @@ else
     wone=$(api "repos/$wrepo/commits/$wsha" | jq -c "$PAGE_ROWS")
     pin "an unpaginated commits/<sha> read answers ONE default page: 300 of $wsha's $WIDE_COMMIT_FILES files (a single read is a truncated diff, which is why commit_files pages, and a list of exactly 300 is what its refusal at 300 catches)" \
       '.files | type == "array" and length == 300' "$wone"
-    wpages=$(api --paginate "repos/$wrepo/commits/$wsha?per_page=100" | jq -cs "map($PAGE_ROWS)")
-    pin "commits/<sha>?per_page=100 under --paginate is one commit object per page with files[], each page 100 rows but the last, which has 1 to 100 (the page size commit_files asks for is honoured)" \
-      'length >= 2 and all(.[]; .files | type == "array") and all(.[:-1][]; .files | length == 100)
-       and (.[-1].files | length >= 1 and length <= 100)' "$wpages"
+    read_feed --paginate "the paginated commits/<sha>?per_page=100 read" files "filename:string status:file-status" "repos/$wrepo/commits/$wsha?per_page=100"
+    if [ -z "$FEED_OK" ]; then
+      skip "the claims on the wide commit's joined pages" "$UNUSABLE"
+    else
+    wpages=$(jq -cs 'map(.files | length)' <<<"$FEED_BODY")
+    wfiles=$(jq -c 'map({filename, status, previous_filename})' <<<"$FEED")
+    pin "commits/<sha>?per_page=100 under --paginate answers a page at a time, each of 100 files but the last, which has 1 to 100 (the page size commit_files asks for is honoured; read: the pages' lengths)" \
+      'length >= 2 and all(.[:-1][]; . == 100) and .[-1] >= 1 and .[-1] <= 100' "$wpages"
     pin "... and the joined pages are the WHOLE first-parent diff, past 300: $WIDE_COMMIT_FILES rows with distinct, non-empty string filenames (the read commit_files takes as the commit's changed paths is not capped at the default page)" \
-      '[.[].files[]?] | length == $n and all(.[]; .filename | type == "string" and length > 0) and ([.[].filename] | unique | length) == $n' \
-      "$wpages" --argjson n "$WIDE_COMMIT_FILES"
-    if jq -e 'any(.[].files[]?; .status == "renamed")' <<<"$wpages" >/dev/null; then
+      'length == $n and all(.[]; .filename | type == "string" and length > 0) and ([.[].filename] | unique | length) == $n' \
+      "$wfiles" --argjson n "$WIDE_COMMIT_FILES"
+    if jq -e 'any(.[]; .status == "renamed")' <<<"$wfiles" >/dev/null; then
       pin "a renamed row carries a non-empty previous_filename (commit_files lists both names as changed paths)" \
-        'all(.[].files[]? | select(.status == "renamed"); .previous_filename | type == "string" and length > 0)' "$wpages"
+        'all(.[] | select(.status == "renamed"); .previous_filename | type == "string" and length > 0)' "$wfiles"
     else
       skip "a renamed commit-files row carries previous_filename" "no rename in the anchor commit"
+    fi
     fi
   fi
 fi
