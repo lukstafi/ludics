@@ -16,7 +16,7 @@ from ludics.fleetworker import (
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
 from ludics.tests.test_fleetworker_registry import registry_call, request
-from ludics.tests.test_prreview_base import base_run, gate_stub, pushless_world, runs, world
+from ludics.tests.test_prreview_base import ADVISORY, MAC, UBUNTU, base_run, gate_stub, job, pushless_world, runs, world
 from ludics.tests.wave_harness import A, B, C, DriveCase, MIXED, SCRIPT, WaveDirCase, captured, git, row, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -537,13 +537,28 @@ class Queue(DriveCase):
             "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/ci.yml"}),
             "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
                 *({**r, "workflow_id": 2} for r in (stop, active)))})
+        # The launch gate's --advisory-red releases one workflow's stop, with a run active under it;
+        # another's cancellation keeps the snapshot unjudged.
+        released = world(C, runs(stop, active), **{
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "ci"}, {"id": 2, "name": "lint"}]}),
+            "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/ci.yml"}),
+            "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
+                {**stop, "workflow_id": 2, "name": "lint", "id": 2000}),
+            "repos/o/r/actions/runs/1000/jobs?per_page=100": json.dumps(
+                {"jobs": [job(UBUNTU, "success"), job(MAC, "cancelled")]}),
+            "repos/o/r/actions/runs/2000/jobs?per_page=100": json.dumps({"jobs": [job(UBUNTU, "cancelled")]}),
+            "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY})
         for answers, header, idle in ((world(C, runs(stop)), "for the tip", True),
+                                      (released, "for the tip", False),
                                       (world(C, runs(stop, active)), "for the tip", False),
                                       (mixed, "for the tip", False),
                                       (settled, "(tip ", False)):
             with self.subTest(header=header, idle=idle), self.world():
-                rc, report, err, _ = base_run(answers, ["main", "--snapshot"])
+                rc, report, err, _ = base_run(answers, ["main", "--snapshot", "--advisory-red",
+                                                        os.path.join(self.wavedir, "advisory-red.json")])
                 self.assertEqual(rc, 4, report + err)
+                self.assertEqual("advisory-stopped" in report, answers is released, report)
                 self.assertIn(f"o/r main: NO VERDICT {header}", report)
                 self.assertEqual("is running now at" in report, not idle, report)
                 self.out["gate stderr"] = report

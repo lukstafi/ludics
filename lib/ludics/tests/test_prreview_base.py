@@ -1463,15 +1463,21 @@ class AdvisoryStopped(unittest.TestCase):
                     self.assertNotIn("running now", alone[1])
                     self.assertIn(lines, both[1])
                     self.assertEqual(both[1].replace(lines, ""), alone[1])
-        released = world(C, runs({"conclusion": "cancelled", "head_sha": C}, active), **{
+        with self.subTest("the older run is of another commit"):
+            _, out, _, _ = self._base(page("cancelled", {**active, "head_sha": B}), "--snapshot", advisory=False)
+            self.assertNotIn("older run", out)
+        # A released stop is the tip's green, and still says nothing of the run under it.
+        named = {"name": "ci (a); b"}
+        released = world(C, runs({"conclusion": "cancelled", "head_sha": C, **named}, {**active, **named}), **{
             "repos/o/r/actions/runs/1000/jobs?per_page=100":
                 json.dumps({"jobs": [job(UBUNTU, "success"), job(MAC, "cancelled")]}),
             "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY})
-        for name, answers, advisory in (
-                ("the older run is of another commit", page("cancelled", {**active, "head_sha": B}), False),
-                ("the stop is released", released, True)):
-            with self.subTest(name):
-                self.assertNotIn("older run", self._base(answers, "--snapshot", advisory=advisory)[1])
+        rc, out, _, _ = self._base(released, "--snapshot")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  advisory-stopped  ci (a); b — cancelled", out)
+        self.assertIn("           (older run 1001 of ci\\ \\(a\\)\\;\\ b, under the cancelled run 1000,"
+                      f" is running now at {C[:8]})\n", out)
+        self.assertNotIn("rerun tip", out)
 
 
 class NamedSources(unittest.TestCase):
