@@ -335,6 +335,37 @@ class Rerun(unittest.TestCase):
                 self.assertIn(why, err)
                 self.assertEqual(gh.sent(), [], "no write")
 
+    # #1934: ``repeat`` takes a successful run of a PR's head and no other, so only that refusal names it.
+    def test_only_a_successful_pr_runs_refusal_names_repeat(self) -> None:
+        def hint(rid: str) -> str:
+            return (f" To repeat one successful job of run {rid}: `pr-review.sh rerun o/r#7 repeat {rid} <job-id>`"
+                    f" (`pr-review.sh rerun o/r#7 jobs {rid}` lists the ids; a red repeat of a required job"
+                    " makes the head red).")
+
+        pr, tip = ("7",), ("tip", "o/r", "main")
+        for form, conclusions, hinted in (
+            (pr, ("success",), ("101",)),
+            (pr, ("success", "failure", "success"), ("101", "103")),
+            (pr, ("skipped",), ()),
+            (pr, ("neutral",), ()),
+            (tip, ("success",), ()),
+        ):
+            runs = [(str(rid), conclusion) for rid, conclusion in enumerate(conclusions, 101)]
+            whose, lister = ("head", "rerun o/r#7") if form == pr else ("tip", "rerun tip o/r main")
+            refused = "; ".join(f"run {rid} (ci): it concluded {conclusion}, so no job of it failed"
+                                for rid, conclusion in runs if conclusion != "failure")
+            for flags in ((), ("--all",)):
+                gh = Gh(runs="\n".join(row(rid, conclusion=conclusion) for rid, conclusion in runs))
+                rc, out, err = rerun_with(gh, *form, *(rid for rid, _ in runs), *flags)
+                with self.subTest(form=form, conclusions=conclusions, flags=flags):
+                    self.assertEqual(rc, 1, out + err)
+                    self.assertEqual(err, f"rerun: REFUSING, nothing was re-run: {refused}."
+                                          f" `pr-review.sh {lister}` lists the {whose}'s runs."
+                                          + "".join(hint(rid) for rid in hinted) + "\n")
+                    self.assertEqual(gh.sent(), [], "no write")
+        gh = Gh(runs=row("101", conclusion="success"))
+        self.assertNotIn("repeat", rerun_with(gh, "7", "cancel", "101")[2], "a cancel wants no repeat")
+
     # #1484: the whole-run rerun and the cancel, the two calls merge's exit 6 and 7 used to advise
     # as raw gh. The same head boundary, every id checked before any write.
     def test_all_reruns_every_job_of_a_red_or_cancelled_head_run(self) -> None:

@@ -93,6 +93,8 @@ rerun or a push. One call sends one ``gh run rerun --job``, never resent on a ga
 GitHub also repeats dependent jobs. Pick a leaf for an isolated repeat. After the new attempt
 appears and succeeds, read ``jobs`` for the next id. A red repeat of a required job makes
 the head red. This does not inspect workflow dependencies or change advisory policy.
+A re-run refused for a successful run of a PR's head names this form (#1934); a tip's, a
+skipped or a neutral run's does not, since ``repeat`` refuses those.
 
 THE TIP FORM (#1489), for a run that is no PR's: what ``base`` names when a branch's tip is left
 with only a cancelled run (two pushes raced into its concurrency group). The head is the branch's
@@ -237,6 +239,10 @@ class Run:
     def state(self) -> str:
         return f"{self.status}/{self.conclusion}" if self.status == "completed" else self.status
 
+    def repeatable(self) -> bool:
+        """Whether ``repeat`` takes this run: a completed success, so not a skipped or neutral one."""
+        return self.status == "completed" and self.conclusion == "success"
+
     def refusal(self) -> str:
         """Why this run is not re-run (the module docstring's boundary); "" when it is."""
         if self.status != "completed":
@@ -292,7 +298,7 @@ def _check_cancel_jobs(session: GhSession, repo: str, ids: Sequence[str], force:
 
 def _check_repeat(session: GhSession, repo: str, run: Run, jid: str) -> None:
     # gh --job takes a repository-wide id. Bind it to the head's run before sending it.
-    if run.status != "completed" or run.conclusion != "success":
+    if not run.repeatable():
         fail(1, f"rerun: REFUSING, run {run.rid} is {run.state()}. Repeat requires a completed successful run.")
     jobs = read_jobs_complete(session, repo, run.rid)
     if not jobs:
@@ -391,6 +397,7 @@ def run(session: GhSession, args: list[str]) -> int:
         cli.say(f"rerun: head={sha} sent=0")
         return 0
     refused: list[str] = []
+    repeats: list[str] = []
     for rid in ids:
         found = by_id.get(rid)
         if found is None:
@@ -401,12 +408,18 @@ def run(session: GhSession, args: list[str]) -> int:
             why = found.cancel_refusal() if action == "cancel" else found.refusal()
             if why:
                 refused.append(f"run {rid} ({found.name}): {why}")
+                # The tip form has no ``repeat``.
+                if action != "cancel" and not tip and found.repeatable():
+                    repeats.append(f"To repeat one successful job of run {rid}: `{lister} repeat {rid} <job-id>`"
+                                   f" (`{lister} jobs {rid}` lists the ids; a red repeat of a required job"
+                                   " makes the head red).")
     done = "cancelled" if action == "cancel" else "re-run"
     if refused:
         fail(
             1,
             f"rerun: REFUSING, nothing was {done}: {'; '.join(refused)}.",
             f"`{lister}` lists the {'tip' if tip else 'head'}'s runs.",
+            *repeats,
         )
     if action == "cancel":
         _check_cancel_jobs(session, repo, ids, force)
