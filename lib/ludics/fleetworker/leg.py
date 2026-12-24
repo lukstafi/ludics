@@ -143,7 +143,10 @@ fresh registration and validation, repeats setup (including copies and any slot 
 SHA and rejoins the queue. No main run or control is replayed. A retry cannot certify that no
 body was sent. The explicit allowance covers both caller waits including the retry listing,
 excluding time on the box. A caller inside a live slot on that host refuses a window wait,
-since the drain needs its slot. Keep the input files available for the whole invocation.
+since the drain needs its slot, and so does one inside a live measurement hold there, which it
+would wait for (``slot.enclosing_hold``). The leg owns every registry read it makes on the caller's
+side (``execution.listing``'s ``owned``): stopped, it leaves no reader behind on either attempt.
+Keep the input files available for the whole invocation.
 
 THE BASE (ludics#1042). A leg's worktree on macbook-pro computed its reach against a stale
 ``origin/master``: the project's ``affected`` counted 65 changed paths where the real diff had 4, and
@@ -2207,7 +2210,8 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
         return [execution.record_of(read, by) or {"request_id": by, "window": True}]
 
     waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True,
-                                     patience=int(slot_wait(slot_flags)), cutoff=cutoff, waiter_id_override=waiter_id)
+                                     patience=int(slot_wait(slot_flags)), cutoff=cutoff, waiter_id_override=waiter_id,
+                                     owned=True)
     if isinstance(waited, int):
         return waited
     again = execution.record_of(waited, request)
@@ -2400,11 +2404,7 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
         if waiter and attempt:
             waiter["id"] += "-retry"
         try:
-            if attempt:
-                assert waiter is not None
-                done = slot.retry_listing(cfg, waiter, remaining)
-            else:
-                done = execution.listing(cfg, waiter)
+            done = execution.listing(cfg, waiter, timeout=None if cutoff is None else cutoff - time.monotonic(), owned=True)
             if done.unreachable:
                 cli.say(f"EXECUTION LEG UNREACHABLE {cfg.anchor}: cannot read request {request}'s record; nothing ran")
                 return 4
@@ -2434,12 +2434,16 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
                 return refused(f"{request} changed before retry; nothing ran")
             if record.get("state") == "suspended" or (kind == "correctness" and record.get("state") in DISPATCHED
                                                       and slot.measurement_records(records, host)):
-                if bound is not None and slot.enclosing_slot(cfg, host):
-                    return refused(f"{request} cannot wait for a measurement inside a slot on {host}; nothing ran"
-                                   f"{slot.facts_of(slot.measurement_records(records, host))}")
+                if bound is not None:
+                    facts = slot.facts_of(slot.measurement_records(records, host))
+                    if (holding := slot.enclosing_hold(cfg, host, records, LEG_VOICE.prefix)) is not None:
+                        return refused(f"{request} cannot wait for a measurement inside the hold of {holding} on {host},"
+                                       f" which must end first; nothing ran{facts}")
+                    if slot.enclosing_slot(cfg, host):
+                        return refused(f"{request} cannot wait for a measurement inside a slot on {host}; nothing ran{facts}")
                 start = time.monotonic()
                 waited = await_window(cfg, request, record, records, slot_flags, runner, cutoff=cutoff,
-                                      waiter_id=waiter["id"] if waiter and attempt else None)
+                                      waiter_id=waiter["id"] if waiter else None)
                 if isinstance(waited, int):
                     return waited
                 record = waited

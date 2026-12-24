@@ -953,7 +953,7 @@ class WindowWait(unittest.TestCase):
 
     def test_a_read_that_returns_past_the_bound_does_not_admit_the_batch(self) -> None:
         # A slow transport: the read starts inside the bound and answers "closed" after it.
-        def slow(*_: object) -> list[dict[str, Any]]:
+        def slow(*_: object, **__: object) -> list[dict[str, Any]]:
             time.sleep(1.2)
             return []
 
@@ -1036,7 +1036,7 @@ class WindowWait(unittest.TestCase):
                         "anchor unreachable")
         answers: list[Any] = [unread]
 
-        def reads(*_: object) -> Any:
+        def reads(*_: object, **__: object) -> Any:
             if answers:
                 return answers.pop()
             time.sleep(1.2)  # answers, but past the bound
@@ -1055,7 +1055,7 @@ class WindowWait(unittest.TestCase):
         unread = Unread(4, ("EXECUTION SLOT UNREACHABLE anchor: registry unread, no slot taken",),
                         "anchor unreachable")
 
-        def reads(*_: object) -> Any:
+        def reads(*_: object, **__: object) -> Any:
             time.sleep(1.2)  # fails, past the bound
             return unread
 
@@ -1231,7 +1231,7 @@ class WindowDeadline(unittest.TestCase):
                     self.assertEqual(await_measurements(cfg, "testbox", [pending], slot.BY_DEADLINE, ["true"]), [])
                 self.assertGreater(reads[0], 1)
                 if not slow_read:
-                    self.assertEqual(reader.call_args_list[1].kwargs, {"timeout": slot.WINDOW_OPEN_CHECK})
+                    self.assertEqual(reader.call_args_list[1].kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": False})
 
     def test_the_final_pending_check_never_admits_a_late_free_box_and_is_not_retried(self) -> None:
         pending = {**measurement("win", due_in=10), "hold_opened_at": None}
@@ -1249,7 +1249,29 @@ class WindowDeadline(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(await_measurements(cfg, "testbox", [pending], slot.BY_DEADLINE, ["true"]), 1)
                 self.assertEqual(reader.call_count, 2)
-                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK})
+                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": False})
+
+    def test_the_waiters_id_and_the_readers_owner_are_told_apart_on_every_read(self) -> None:
+        # The poll and the final pending check both, through read_registry to the listing itself.
+        pending = {**measurement("win", due_in=10), "hold_opened_at": None}
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        for named in (None, "leg-7"):
+            for owned in (False, True):
+                with self.subTest(named=named, owned=owned):
+                    clock = [0.0]
+
+                    def nap(seconds: float) -> None:
+                        clock[0] += seconds
+
+                    with mock.patch.object(slot.time, "monotonic", side_effect=lambda: clock[0]), \
+                            mock.patch.object(slot.time, "sleep", side_effect=nap), \
+                            mock.patch.object(slot, "listing", return_value=Done(0, json.dumps([pending]))) as reader, \
+                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(await_measurements(cfg, "testbox", [pending], slot.BY_DEADLINE, ["true"],
+                                                            waiter_id_override=named, owned=owned), 1)
+                    self.assertEqual([c.kwargs for c in reader.call_args_list],
+                                     [{"timeout": None, "owned": owned}, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": owned}])
+                    self.assertEqual({c.args[1]["id"] for c in reader.call_args_list}, {named or slot.waiter_id(cfg)})
 
     def test_a_successful_final_pending_check_clears_an_earlier_failed_poll(self) -> None:
         pending = {**measurement("win", due_in=10), "hold_opened_at": None}
@@ -1281,7 +1303,7 @@ class WindowDeadline(unittest.TestCase):
                                                 voice, leg_holders if leg_ended else None)
 
                 self.assertEqual(reader.call_count, 2)
-                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK})
+                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": False})
                 self.assertEqual(result, 1, out.getvalue())
                 # THE HOLDER'S FACTS (registry.py, ludics#1698): only a measurement still holding the box has them.
                 facts = ("; measurement window win of wave wv, task w, due by \\S+ \\(in 1 min\\); its hold has not"
