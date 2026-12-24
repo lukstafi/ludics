@@ -134,6 +134,7 @@ fi
 # absorbed silently, which is why membership is a belief and not a tautology.
 STATUS_VOCAB='["queued","in_progress","completed","waiting","requested","pending"]'
 CONCLUSION_VOCAB='["success","failure","cancelled","skipped","neutral","timed_out","action_required","stale","startup_failure"]'
+FILE_STATUS_VOCAB='["added","removed","modified","renamed","copied","changed","unchanged"]'
 MERGEABLE_STATE_VOCAB='["clean","dirty","unstable","blocked","behind","unknown","draft","has_hooks"]'
 REVIEW_STATE_VOCAB='["APPROVED","CHANGES_REQUESTED","COMMENTED","DISMISSED","PENDING"]'
 # How the projections select the reviewer's rows: by PREFIX — `(.user.login // "") |
@@ -146,15 +147,28 @@ REVIEW_STATE_VOCAB='["APPROVED","CHANGES_REQUESTED","COMMENTED","DISMISSED","PEN
 APP='((.user.login // "") | startswith($rev))'
 ISO='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 HEX40='^[0-9a-f]{40}$'
-# The one set of predicates a sampled field passes (the job-URL and log-head section): a word is a
+# The one set of predicates a sampled field passes (read_feed's row-defs below): a word is a
 # scalar string equal to one entry of an exact vocabulary (never jq's `index`, which finds an array
-# as a subsequence), or null where the API sends null; a sha is a string of length 40 with no
-# character outside lowercase hex (never an anchored match: `$` matches before a trailing LF); an id is a whole, non-negative
-# number whose printed form is digits alone, what the shell's is_num accepts once jq prints it.
-SAMPLE_DEFS='def word($v): type == "string" and (. as $x | any($v[]; . == $x));
-def word_or_null($v): . == null or word($v);
+# as a subsequence); a sha is a string of length 40 with no character outside lowercase hex and a
+# time an ISO string of length 20 (never an anchored match alone: `$` matches before a trailing LF);
+# an id is a whole, non-negative number whose printed form is digits alone, what the shell's is_num
+# accepts once jq prints it. A row-def's kind is one of these, bare, or with `-or-null` where the API
+# sends null (the field must still be there) or `-if-any` where it may leave the field out; any other
+# kind is this file's own mistake and stops the run. `at` is total: a path through a value that is no
+# object is an absent field, never a jq error.
+FEED_DEFS='def word($v): type == "string" and (. as $x | any($v[]; . == $x));
 def sha40: type == "string" and length == 40 and (test("[^0-9a-f]") | not);
-def id_ok: type == "number" and . >= 0 and . == floor and (tostring | test("^[0-9]+$"));'
+def id_ok: type == "number" and . >= 0 and . == floor and (tostring | test("^[0-9]+$"));
+def is_kind($k): if $k == "id" then id_ok elif $k == "sha" then sha40 elif $k == "string" then type == "string"
+  elif $k == "time" then type == "string" and length == 20 and test($iso)
+  elif $k == "status" then word($st) elif $k == "conclusion" then word($cv)
+  elif $k == "file-status" then word($fv)
+  else error("no such row-def kind: " + $k) end;
+def at($path): reduce ($path | split("."))[] as $k ({there: true, is: .};
+  if (.is | type) == "object" and (.is | has($k)) then .is |= .[$k] else {there: false, is: null} end);
+def holds($kind): if ($kind | endswith("-if-any")) then .is == null or (.is | is_kind($kind | rtrimstr("-if-any")))
+  elif ($kind | endswith("-or-null")) then .there and (.is == null or (.is | is_kind($kind | rtrimstr("-or-null"))))
+  else .is | is_kind($kind) end;'
 
 CLAIMS=0
 MOVED=0
@@ -234,9 +248,11 @@ print("withheld" if gh_withheld_escapes(sys.argv[1]) else "-")' "${err%%$'\n'*}"
 
 # Paginated wrapper lists: gh emits one body per page, and the pages' <field> lists are joined
 # here — null when any page lacks the list, so the wrapper claim after the read records the
-# MOVED and the row-level claims skip on an unusable input.
-pages() { # <field>
-  jq -s --arg f "$1" 'if length > 0 and all(.[]; type == "object" and (.[$f] | type == "array")) then map(.[$f]) | add else null end'
+# MOVED and the row-level claims skip on an unusable input. `-` is a feed with no wrapper, each
+# page the list itself.
+pages() { # <field, or ->
+  jq -cs --arg f "$1" 'map(if $f == "-" then . elif type == "object" then .[$f] else null end)
+    | if length > 0 and all(.[]; type == "array") then add else null end'
 }
 
 # Scratch files, for the lists a claim compares against: the paginated feed of a long-reviewed
@@ -308,45 +324,132 @@ skip() { # <belief> <why>
 
 section() { printf '\n== %s\n' "$*"; }
 
-# The repository-wide runs feed, actions/runs?per_page=100: read ONCE, wherever it is first needed
-# (the order claim when the tip has fewer than two runs, else the red run's jobs), and validated
-# there, its wrapper and then every row through SAMPLE_DEFS, before anything is extracted from it or
-# requested on it. ALL_RUNS_OK is set only when both hold; every consumer reads it, and a feed that
-# moved is used by none of them (their claims skip behind its MOVED).
+# read_feed: how every feed is first read, and validated before anything is taken from it. A feed is a
+# REST list the contract takes a row, a field or a count from outside a claim, or makes several
+# claims on: its rows are selected from, joined to another read's, or a request is built on their
+# fields. Two claims are made on it, in this order and before any such use: every page of every read
+# is <wrapper>[] (`-`: a bare list), and every row carries the <row-defs>, `<field.path>:<kind>` words
+# naming the fields the contract itself selects, joins or builds requests by, or compares in a claim an
+# absent field would satisfy (a null conclusion, an order over times), in FEED_DEFS' kinds. A word that is
+# compared with one of a known vocabulary is held to all of it: an unknown one would fall silently on the
+# other side of the comparison.
+# (What the GATE's projections read off a row stays with the claims that name those projections.) So
+# drift in a feed is a MOVED naming the read, the row and the field: never a skip that calls a moved
+# list an empty one, nor a jq that stops on the row with exit 5, which this script's exits call a
+# refused read (ludics#1638).
+#   FEED_OK    set when both claims hold; empty, the feed is read no further and the claims on it skip
+#   FEED       the rows, when one endpoint was read and FEED_OK; else []
+#   FEED_ROWS  how many rows, over every endpoint; with none, the row claim is not made: the consumer
+#              says what an empty feed means
+#   FEED_BODY  the last read's answer, for a claim on what stands beside the wrapper
+#   $SCRATCH/feed  one line per endpoint, its rows, in the order given: for a loop of reads (one per run,
+#              one per PR), which makes one pair of claims together rather than a pair each. With no
+#              endpoint there is nothing to claim, and FEED_OK is set
+# A list inside an object is one too (a commit's files, a compare's), read by its wrapper, with the rest
+# of the object in FEED_BODY. Not feeds, by that definition: an object's own fields; a list that
+# goes whole into a single claim and nowhere else (a PR's commits, a merge commit's PRs, the activity
+# log), since a filter that fails inside `pin` is already that claim's MOVED; and the reviewThreads
+# connection, whose shape is the query's own, any field GraphQL no longer serves being api's exit 4.
+# Called plain, never in a condition or a substitution: errexit and the counts must hold in it.
+FEED="[]"
+FEED_OK=""
+FEED_ROWS=0
+FEED_BODY=""
+read_feed() { # [--paginate] <name> <wrapper, or -> <row-defs> <endpoint>...
+  local paginate="" name wrapper defs endpoint rows report before
+  if [ "$1" = --paginate ]; then
+    paginate="$1"
+    shift
+  fi
+  name="$1" wrapper="$2" defs="$3"
+  shift 3
+  FEED="[]" FEED_OK="" FEED_ROWS=0
+  : >"$SCRATCH/feed"
+  if [ "$#" -eq 0 ]; then
+    FEED_OK=1
+    return 0
+  fi
+  for endpoint in "$@"; do
+    FEED_BODY=$(api ${paginate:+"$paginate"} "$endpoint")
+    # An answer that is not JSON is a wrapper that is not there, not a jq to stop on.
+    rows=$(pages "$wrapper" <<<"$FEED_BODY" 2>/dev/null) || rows=null
+    printf '%s\n' "$rows" >>"$SCRATCH/feed"
+  done
+  # The row count, then what both claims judge: the reads that are no list, and the first few fields
+  # that do not hold, each with where it stands and what it is.
+  report=$(jq -rs --arg reads "$(printf '%s\n' "$@")" --arg defs "$defs" --arg iso "$ISO" \
+    --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" --argjson fv "$FILE_STATUS_VOCAB" "$FEED_DEFS"'
+    ($reads | split("\n")) as $reads | ($defs | split(" ") | map(split(":"))) as $defs
+    | ([.[] | arrays | length] | add // 0),
+      ({not_a_list: [range(length) as $n | select(.[$n] | type != "array") | $reads[$n]],
+        moved: [limit(5; range(length) as $n | .[$n] | arrays | range(length) as $i | .[$i]
+          | if type != "object" then {read: $reads[$n], row: $i, is: .}
+            else . as $row | $defs[] as [$path, $kind] | ($row | at($path)) | select(holds($kind) | not)
+              | {read: $reads[$n], row: $i, field: $path, want: $kind, is: (if .there then .is else "absent" end)} end)]} | tojson)' \
+    "$SCRATCH/feed") || {
+    printf 'pr-review-api-contract.sh: read_feed could not judge %q by its row-defs %q\n' "$name" "$defs" >&2
+    exit 2
+  }
+  FEED_ROWS=${report%%$'\n'*}
+  report=${report#*$'\n'}
+  before=$MOVED
+  if [ "$wrapper" = - ]; then rows="a list"; else rows="${wrapper}[]"; fi
+  pin "$name is $rows" '.not_a_list == []' "$report"
+  [ "$MOVED" -eq "$before" ] || return 0
+  if [ "$FEED_ROWS" -gt 0 ]; then
+    defs=${defs// /, }
+    pin "every row of $name carries what this contract selects on (${defs//:/: })" '.moved == []' "$report"
+    [ "$MOVED" -eq "$before" ] || return 0
+  fi
+  FEED_OK=1
+  [ "$#" -gt 1 ] || FEED=$(cat "$SCRATCH/feed")
+}
+
+# The feeds two sections draw on, each read ONCE, by whichever section needs it first; <NAME>_OK is
+# read_feed's FEED_OK, and every consumer reads it.
+# The repository-wide runs feed: the order claim when the tip has fewer than two runs, the red run's
+# jobs, the green job's sample.
 ALL_RUNS_READ=""
 ALL_RUNS_OK=""
 read_all_runs() {
-  local before
   [ -z "$ALL_RUNS_READ" ] || return 0
   ALL_RUNS_READ=1
-  all_runs=$(api "repos/$REPO/actions/runs?per_page=100" | pages workflow_runs)
-  pin "the repository-wide actions/runs?per_page=100 read is workflow_runs[]" 'type == "array"' "$all_runs"
-  is_list "$all_runs" || return 0
-  before=$MOVED
-  pin "every row of the repository-wide actions/runs read carries the fields its selectors read (the red run's jobs, the green job's sample): a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the guard accepts, and a 40-hex head_sha" \
-    "$SAMPLE_DEFS all(.[]; type == \"object\" and (.status | word(\$st)) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv))
-               and (.id | id_ok) and (.check_suite_id | id_ok) and (.head_sha | sha40))" \
-    "$all_runs" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB"
-  [ "$MOVED" -ne "$before" ] || ALL_RUNS_OK=1
+  read_feed "the repository-wide actions/runs?per_page=100 read" workflow_runs \
+    "id:id check_suite_id:id status:status conclusion:conclusion-or-null head_sha:sha created_at:time" "repos/$REPO/actions/runs?per_page=100"
+  all_runs=$FEED
+  ALL_RUNS_OK=$FEED_OK
 }
 
-# The closed-PR list, read ONCE like the runs feed: the merged-PR claims and the summary-row sample
-# both draw on it. Merged first, then the cut: closed-unmerged PRs would otherwise eat the sample,
-# silently — and merged_at is asserted present, since a dropped field would empty the sample the
-# same way.
+# The tip's runs: run_signal's feed, and the state of the tip's suites ahead of the check-run reads.
+# The newest 100 rows, not the whole history: these are shape claims, a sample carries them, and
+# a tip that accumulates a scheduled run a day would otherwise grow every read without bound.
+TIP_RUN_DEFS="id:id run_attempt:id check_suite_id:id workflow_id:id name:string status:status"
+TIP_RUNS_READ=""
+TIP_RUNS_OK=""
+read_tip_runs() {
+  [ -z "$TIP_RUNS_READ" ] || return 0
+  TIP_RUNS_READ=1
+  read_feed "the tip's runs feed" workflow_runs "$TIP_RUN_DEFS" "repos/$REPO/actions/runs?head_sha=$HEAD&per_page=100"
+  runs=$FEED
+  TIP_RUNS_OK=$FEED_OK
+}
+
+# The closed-PR list: the merged-PR claims and the summary-row sample. Merged first, then the cut:
+# closed-unmerged PRs would otherwise eat the sample, silently — and merged_at must be present, since
+# a dropped field would empty the sample the same way.
 CLOSED_READ=""
+CLOSED_OK=""
 read_closed() {
   [ -z "$CLOSED_READ" ] || return 0
   CLOSED_READ=1
-  closed=$(api "repos/$REPO/pulls?state=closed&sort=updated&direction=desc&per_page=100")
-  pin "pulls?state=closed is a list whose rows carry merged_at (present, null when closed unmerged)" \
-    'type == "array" and all(.[]; has("merged_at"))' "$closed"
-  is_list "$closed" || closed='[]'
+  read_feed "pulls?state=closed" - "number:id merged_at:time-or-null" "repos/$REPO/pulls?state=closed&sort=updated&direction=desc&per_page=100"
+  closed=$FEED
+  CLOSED_OK=$FEED_OK
 }
 
 # The sections, in the order a whole run makes them, each the function section_<name> (its dashes
 # underscores). What one section shares with a later one is a read made once, by whichever needs it
-# first (section_anchors, read_all_runs, read_closed), never a variable the earlier one left: that
+# first (section_anchors, read_all_runs, read_tip_runs, read_closed), never a variable the earlier one left: that
 # is what lets a section run alone (ludics#1639). They are called plain, so errexit holds in them.
 SECTIONS="anchors tip-runs base-runs run-jobs check-runs green-job pulls reviewer summary threads commit-files"
 
@@ -409,15 +512,11 @@ pin "git/ref/heads/<encode_ref branch> answers one ref whose object is the branc
 section_tip_runs() {
 section_anchors
 section "actions/runs?head_sha=<tip> — run_signal's feed"
-# The newest 100 rows, not the whole history: these are shape claims, a sample carries them, and
-# a tip that accumulates a scheduled run a day would otherwise grow every read without bound.
-runs=$(api "repos/$REPO/actions/runs?head_sha=$HEAD&per_page=100" | pages workflow_runs)
-pin "the feed is workflow_runs[]" 'type == "array"' "$runs"
+read_tip_runs
 # An empty list is a valid signal the gate handles (a paths-ignored push, a repository without
 # push workflows), not a moved shape: the row-level claims need a sample, and say so without one.
-if ! is_list "$runs"; then
+if [ -z "$TIP_RUNS_OK" ]; then
   skip "the row-level claims on the tip's runs" "$UNUSABLE"
-  runs='[]'
 elif [ "$(jq length <<<"$runs")" -eq 0 ]; then
   skip "the row-level claims on the tip's runs" "the tip has no Actions run (a paths-ignored push, or a repository without push workflows)"
 else
@@ -426,8 +525,6 @@ pin "every row carries the fields the fold indexes: numeric id and workflow_id, 
              and (.name | type == "string") and (.status | type == "string") and (.created_at | test("'"$ISO"'")))' "$runs"
 pin "every row's head_sha is the sha asked for (the filter filters)" \
   'all(.[]; .head_sha == $head)' "$runs" --arg head "$HEAD"
-pin "status strings are in the known vocabulary" \
-  "all(.[]; .status as \$s | $STATUS_VOCAB | index(\$s))" "$runs"
 # A nullable field is asserted PRESENT and then null-or-valid: jq reads an absent key as null,
 # so `== null` alone would pass a feed that dropped the field — which the projections would read
 # as pending forever (`.conclusion // "pending"`), the silent direction.
@@ -469,8 +566,13 @@ else
 fi
 
 if is_num "${GITHUB_RUN_ID:-}" && is_sha "${CONTRACT_OWN_HEAD:-}"; then
-  own=$(api "repos/$REPO/actions/runs?head_sha=$CONTRACT_OWN_HEAD&per_page=100" | pages workflow_runs) # the own run is among the newest on its head
-  is_list "$own" || own='[]' # the wrapper claim above has recorded the MOVED; these then move too, on an empty list
+  # The own run is among the newest on its head.
+  read_feed "this job's own head's runs feed" workflow_runs "id:id status:status conclusion:conclusion-or-null created_at:time" \
+    "repos/$REPO/actions/runs?head_sha=$CONTRACT_OWN_HEAD&per_page=100"
+  own=$FEED
+  if [ -z "$FEED_OK" ]; then
+    skip "this job's own run is a row on its head, and that head is newest-first" "$UNUSABLE"
+  else
   pin "this job's own run (id $GITHUB_RUN_ID) is a row on its head, unfinished, with no conclusion" \
     'any(.[]; .id == $run and .status != "completed" and .conclusion == null)' "$own" --argjson run "$GITHUB_RUN_ID"
   # On a scheduled or dispatched run the head is the base tip, whose push run came long before
@@ -489,6 +591,7 @@ if is_num "${GITHUB_RUN_ID:-}" && is_sha "${CONTRACT_OWN_HEAD:-}"; then
     ;;
   *) skip "newest-first on a multi-row head, live" "on a ${GITHUB_EVENT_NAME:-?} run the head's rows are created in the same second" ;;
   esac
+  fi
 else
   skip "this job's own run is a row on its head, and that head is newest-first" "not running under Actions (GITHUB_RUN_ID and CONTRACT_OWN_HEAD unset)"
 fi
@@ -529,13 +632,18 @@ fi
 section_base_runs() {
 section_anchors
 section "actions/workflows?per_page=100 and actions/workflows/<id>/runs?branch=&event=push — cmd_base's feeds"
-wfs=$(api "repos/$REPO/actions/workflows?per_page=100")
-pin "the workflow list is workflows[], with total_count beside it" \
-  '(.workflows | type == "array") and (.total_count | type == "number")' "$wfs"
-wflist=$(jq -c '.workflows // null' <<<"$wfs")
-if ! is_list "$wflist" || [ "$(jq length <<<"$wflist")" -eq 0 ]; then
+read_feed "the workflow list" workflows "id:id name:string" "repos/$REPO/actions/workflows?per_page=100"
+wfs=$FEED_BODY
+wflist=$FEED
+# One page of 100 is all cmd_base asks for: past that a workflow simply vanishes from the
+# report, and its standing verdict with it. Worth knowing before it happens, not after. Claimed of an
+# empty list too, where a count that went, or that names workflows the page lacks, shows nowhere else.
+[ -z "$FEED_OK" ] || pin "this repository's workflows fit the single page cmd_base reads, by the total_count beside them ($FEED_ROWS of a page of 100)" \
+  '(.total_count | type == "number") and .total_count <= 100 and (.workflows | length) == .total_count' "$wfs"
+if [ -z "$FEED_OK" ]; then
   skip "the row-level claims on the workflow list" "$UNUSABLE"
-  wflist='[]'
+elif [ "$FEED_ROWS" -eq 0 ]; then
+  skip "the row-level claims on the workflow list" "the repository lists no workflow"
 else
   # The projection is `[(.id | tostring), .name] | @tsv`: two columns, and a name carrying a TAB
   # would shift the second past the first through the fold's tab-IFS `read`. The id is what the
@@ -551,10 +659,6 @@ else
   # and the recognition would settle a head whose run is on its way.
   pin "every workflow carries a state drawn from the vocabulary the head recognition reads (active = can create a run)" \
     'all(.[]; .state as $s | ($s | type == "string") and (["active", "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually"] | index($s)))' "$wflist"
-  # One page of 100 is all cmd_base asks for: past that a workflow simply vanishes from the
-  # report, and its standing verdict with it. Worth knowing before it happens, not after.
-  pin "this repository's workflows fit the single page cmd_base reads ($(jq length <<<"$wflist") of a page of 100)" \
-    '(.total_count // 0) <= 100 and ((.workflows | length) == (.total_count // 0))' "$wfs"
 fi
 
 # The runs feed, asked per workflow rather than as one flat page: on an active branch a page of
@@ -562,27 +666,29 @@ fi
 # listed workflow that actually has push runs on the base — a workflow with none is the `norun`
 # shape the wait loop has its own grace for, a valid answer and not drift.
 bruns='[]'
+bruns_moved=""
 banchor=""
 bname=""
-for wf_id in $(jq -r '.[].id // empty' <<<"$wflist"); do
-  is_num "$wf_id" || continue
-  bruns=$(api "repos/$REPO/actions/workflows/$wf_id/runs?branch=$BASE_ENC&event=push&per_page=10" | pages workflow_runs)
+for wf_id in $(jq -r '.[].id' <<<"$wflist"); do
   # The wrapper is claimed for EVERY workflow this loop asks about, before the answer is used for
   # anything. A feed that dropped or renamed `workflow_runs` comes back null, and moving on to the
   # next workflow without recording that would walk the whole list and land on the "no push run"
   # skip below — the contract exiting 0 over exactly the drift this section exists to catch
   # (#169, round 1). An empty list is not that: a workflow with no push run on this branch is the
   # `norun` shape the wait loop has its own grace for, a valid answer and not drift.
-  pin "workflow $wf_id's branch-and-event feed is workflow_runs[]" 'type == "array"' "$bruns"
+  read_feed "workflow $wf_id's branch-and-event feed" workflow_runs "id:id" "repos/$REPO/actions/workflows/$wf_id/runs?branch=$BASE_ENC&event=push&per_page=10"
   WRAPPER_CLAIMS=$((WRAPPER_CLAIMS + 1))
-  is_list "$bruns" || { bruns='[]'; continue; }
-  if [ "$(jq length <<<"$bruns")" -gt 0 ]; then
+  [ -n "$FEED_OK" ] || { bruns_moved=1; continue; }
+  if [ "$FEED_ROWS" -gt 0 ]; then
+    bruns=$FEED
     banchor="$wf_id"
     bname=$(jq -r --argjson w "$wf_id" '[.[] | select(.id == $w)][0].name // empty' <<<"$wflist")
     break
   fi
 done
-if [ -z "$banchor" ]; then
+if [ -z "$banchor" ] && [ -n "$bruns_moved" ]; then
+  skip "the branch-and-event runs feed" "$UNUSABLE"
+elif [ -z "$banchor" ]; then
   skip "the branch-and-event runs feed" "no listed workflow has a push run on $BASE (every one of them is the norun shape)"
 else
   echo "      anchored on workflow $banchor (${bname:-?}) with $(jq length <<<"$bruns") push run(s) on $BASE"
@@ -634,9 +740,11 @@ if [ -n "$ALL_RUNS_OK" ]; then
 fi
 if is_num "$red_run"; then
   red_concl=$(jq -r --argjson id "$red_run" '.[] | select(.id == $id) | .conclusion' <<<"$all_runs")
-  jobs=$(api --paginate "repos/$REPO/actions/runs/$red_run/jobs?per_page=100" | pages jobs)
-  pin "the feed is jobs[] (run $red_run, the latest red run: $red_concl)" 'type == "array"' "$jobs"
-  is_list "$jobs" || jobs='[]'
+  read_feed --paginate "the jobs feed of run $red_run (the latest red run: $red_concl)" jobs "name:string" "repos/$REPO/actions/runs/$red_run/jobs?per_page=100"
+  jobs=$FEED
+  if [ -z "$FEED_OK" ]; then
+    skip "the row-level claims on the red run's jobs" "$UNUSABLE"
+  else
   # `.status` is deliberately NOT pinned here: run_jobs projects `.name`, `.conclusion`,
   # `.created_at` and `.completed_at` and nothing else, and a claim about a field no projection
   # reads would file a drift issue over a harmless change (ludics-lite#70, from #66's round 13).
@@ -658,6 +766,7 @@ if is_num "$red_run"; then
   # that projection, which is the direction the contract exists to show.
   pin "a red run's jobs carry the red: at least one job concluded failure, timed_out or startup_failure, or no jobs at all (the startup_failure shape)" \
     'length == 0 or any(.[]; .conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure")' "$jobs"
+  fi
 elif [ -n "$ALL_RUNS_OK" ]; then
   skip "a red run's jobs name the red job" "no failure, timed_out or startup_failure run among the latest $(jq length <<<"$all_runs")"
 else
@@ -668,12 +777,16 @@ fi
 # --- commits/<sha>/check-runs ---------------------------------------------------------------------
 section_check_runs() {
 section_anchors
+read_tip_runs # ahead of the header: in a whole run its claims stand in an earlier section
 section "commits/<tip>/check-runs?filter=latest — build_checks's feed"
-checks=$(api "repos/$REPO/commits/$HEAD/check-runs?filter=latest&per_page=100" | pages check_runs) # the first 100: a sample, like the runs
-pin "the feed is check_runs[]" 'type == "array"' "$checks"
-if ! is_list "$checks"; then
+# The first 100: a sample, like the runs. check_suite.id is build_checks's too, which reads by name
+# across every suite and provider.
+read_feed "the tip's check-runs read under filter=latest" check_runs "id:id name:string check_suite.id:id app.slug:string" \
+  "repos/$REPO/commits/$HEAD/check-runs?filter=latest&per_page=100"
+checks=$FEED
+if [ -z "$FEED_OK" ]; then
   skip "the row-level claims on the tip's check runs" "$UNUSABLE"
-elif [ "$(jq length <<<"$checks")" -eq 0 ]; then
+elif [ "$FEED_ROWS" -eq 0 ]; then
   skip "the row-level claims on the tip's check runs" "the tip has no check run (nothing ran on it, or nothing has created its checks yet)"
 else
 # The pending/finished distinction build_checks reads off the null conclusion, never off `.status`.
@@ -692,8 +805,6 @@ pin "every check run carries a status string, never \"completed\" while its conc
   'all(.[]; (.status | type == "string" and length > 0) and (.conclusion != null or .status != "completed"))' "$checks"
 pin "check-run conclusions are in the vocabulary conclusion_class classifies" \
   "all(.[]; .conclusion == null or (.conclusion as \$c | $CONCLUSION_VOCAB | index(\$c)))" "$checks"
-pin "every check run carries a check_suite.id (build_checks reads by name across every suite and provider)" \
-  'all(.[]; .check_suite.id | type == "number")' "$checks"
 # The literal providers_are_actions_only compares against. This repository's own checks are Actions'
 # alone, so at least one row must carry it; a slug that moved shows up here rather than as a
 # recognition that silently stopped firing.
@@ -705,10 +816,24 @@ pin "GitHub Actions' own check runs carry app.slug == \"github-actions\" (provid
 # latest is a subset of all by id, and every row all has that latest lacks is superseded by a
 # newer (higher-id) row of the same suite and name. The second half needs a re-run on the tip
 # to be non-vacuous, and says so when there is none.
-checks_all=$(api "repos/$REPO/commits/$HEAD/check-runs?filter=all&per_page=100" | pages check_runs)
-if ! is_list "$checks_all"; then
-  skip "filter=latest drops a re-run's superseded attempt" "the filter=all read is not a list — $UNUSABLE"
-elif [ "$(jq length <<<"$checks_all")" -ge 100 ]; then
+read_feed "the tip's check-runs read under filter=all" check_runs "id:id name:string check_suite.id:id" \
+  "repos/$REPO/commits/$HEAD/check-runs?filter=all&per_page=100"
+checks_all=$FEED
+checks_all_ok=$FEED_OK
+n_all=$FEED_ROWS
+# The tip's runs once more, AFTER the checks. The correlation below needs that order: a run exists
+# before any of its checks, so a snapshot taken after the check read cannot lack the run behind a
+# check — while the earlier snapshot could, for a workflow started on the tip in between.
+runs_after='[]'
+runs_after_ok=""
+if [ -n "$TIP_RUNS_OK" ]; then
+  read_feed "the tip's runs feed, read again after its check runs," workflow_runs "$TIP_RUN_DEFS" "repos/$REPO/actions/runs?head_sha=$HEAD&per_page=100"
+  runs_after=$FEED
+  runs_after_ok=$FEED_OK
+fi
+if [ -z "$checks_all_ok" ] || [ -z "$runs_after_ok" ]; then
+  skip "filter=latest drops a re-run's superseded attempt" "$UNUSABLE"
+elif [ "$n_all" -ge 100 ]; then
   skip "filter=latest drops a re-run's superseded attempt" "the tip has a page or more of check runs under filter=all; the sample cannot be compared whole"
 else
   jq -c '[.[].id]' <<<"$checks" >"$SCRATCH/latest_ids.json"
@@ -716,20 +841,35 @@ else
   pin "filter=latest is a subset of filter=all by id (it filters; it does not invent rows)" \
     '[.[].id] as $all | $latest[0] | all(.[]; . as $i | $all | index($i))' "$checks_all" --slurpfile latest "$SCRATCH/latest_ids.json"
   # Two snapshots, read latest-then-all: a row in the later `all` that the earlier `latest`
-  # lacks is either a superseded attempt or one CREATED BETWEEN the reads (a workflow starting on
-  # the tip meanwhile). Check-run ids increase globally, so a row created after the first read
-  # has an id above every id that read returned, while a superseded attempt never does — its
-  # newer twin sits in `latest` with the higher id. The rows above that watermark are excluded
-  # exactly, rather than by a re-read that only narrows the window; the claim counts them.
-  n_dropped=$(jq --slurpfile latest "$SCRATCH/latest_ids.json" '($latest[0] | max) as $mark | [.[] | select((.id as $i | $latest[0] | index($i) | not) and .id < $mark)] | length' <<<"$checks_all")
+  # lacks is a superseded attempt, or one of two states a moving tip passes through, each set aside
+  # exactly and counted, rather than by a re-read that only narrows the window:
+  #   - CREATED BETWEEN the reads (a workflow starting on the tip meanwhile). Check-run ids increase
+  #     globally, so such a row has an id above every id the first read returned, while a superseded
+  #     attempt never does — its newer twin sits in `latest` with the higher id;
+  #   - in a suite with an ATTEMPT IN FLIGHT. While a job is re-run, its previous attempt has left
+  #     `latest` and the new attempt's row may not be there yet (ludics#1638). A suite is settled,
+  #     and its rows judged, only when its run reads the same on both sides of the two check reads:
+  #     completed, at one run_attempt. A re-run that ended in between reads completed after them but
+  #     not before, and one that both began and ended there has raised run_attempt. A suite neither
+  #     runs read shows is judged: it is no Actions run's, so nothing says it is moving.
+  printf '%s\n' "$runs" >"$SCRATCH/runs_before.json"
+  jq -c --slurpfile before "$SCRATCH/runs_before.json" '. as $after
+    | def seen($runs; $s): [$runs[] | select(.check_suite_id == $s) | [.id, .run_attempt, .status]] | sort;
+      [($before[0] + $after)[].check_suite_id] | unique
+      | map(. as $s | seen($before[0]; $s) as $was | seen($after; $s) as $is
+            | select($was != $is or any($is[]; .[2] != "completed")))' <<<"$runs_after" >"$SCRATCH/in_flight.json"
+  latest_lacks='($latest[0] | max) as $mark | [.[] | select((.id as $i | $latest[0] | index($i) | not) and .id < $mark)]'
+  in_flight='(.check_suite.id as $s | $flight[0] | index($s) != null)'
+  n_dropped=$(jq --slurpfile latest "$SCRATCH/latest_ids.json" --slurpfile flight "$SCRATCH/in_flight.json" "$latest_lacks | map(select($in_flight | not)) | length" <<<"$checks_all")
+  n_flight=$(jq --slurpfile latest "$SCRATCH/latest_ids.json" --slurpfile flight "$SCRATCH/in_flight.json" "$latest_lacks | map(select($in_flight)) | length" <<<"$checks_all")
   n_after=$(jq --slurpfile latest "$SCRATCH/latest_ids.json" '($latest[0] | max) as $mark | [.[] | select(.id > $mark)] | length' <<<"$checks_all")
   if [ "$n_dropped" -ge 1 ]; then
-    pin "every check run filter=all has that filter=latest lacks ($n_dropped, with $n_after created between the two reads set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)" \
-      '($latest[0] | max) as $mark | [.[] | select((.id as $i | $latest[0] | index($i) | not) and .id < $mark)]
-       | all(.[]; .check_suite.id as $s | .name as $n | .id as $i | $lat[0] | any(.[]; .check_suite.id == $s and .name == $n and .id > $i))' \
-      "$checks_all" --slurpfile latest "$SCRATCH/latest_ids.json" --slurpfile lat "$SCRATCH/latest.json"
+    pin "every check run filter=all has that filter=latest lacks ($n_dropped, with $n_after created between the two reads and $n_flight in a suite with an attempt in flight set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)" \
+      "$latest_lacks | map(select($in_flight | not))
+       | all(.[]; .check_suite.id as \$s | .name as \$n | .id as \$i | \$lat[0] | any(.[]; .check_suite.id == \$s and .name == \$n and .id > \$i))" \
+      "$checks_all" --slurpfile latest "$SCRATCH/latest_ids.json" --slurpfile flight "$SCRATCH/in_flight.json" --slurpfile lat "$SCRATCH/latest.json"
   else
-    skip "filter=latest drops a re-run's superseded attempt" "no re-run on the tip: filter=all has no row below filter=latest's newest that filter=latest lacks ($(jq length <<<"$checks") rows, $n_after created between the reads)"
+    skip "filter=latest drops a re-run's superseded attempt" "no finished re-run on the tip: filter=all has no row below filter=latest's newest that filter=latest lacks ($(jq length <<<"$checks") rows, $n_after created between the reads and $n_flight in a suite with an attempt in flight set aside)"
   fi
 fi
 # A check run's suite is its run's — check_suite.id on the check joins check_suite_id on the run
@@ -737,39 +877,32 @@ fi
 # tip) and bounded: the newest CORRELATE runs, whatever their status, since a check run exists
 # only once its job does and a tip whose run is still queued has no completed run yet. One jobs
 # read per run in the sample, never per run in the history: a tip accumulating a scheduled run
-# a day would otherwise grow the loop without bound. Read AFTER the checks: a run exists before
-# any of its checks, so a snapshot taken after the check read cannot lack the run behind a check
-# — while the earlier snapshot could, for a workflow started on the tip in between. The names
-# accumulate in a file and reach the claim through --slurpfile, off the argument vector.
+# a day would otherwise grow the loop without bound. The names reach the claim through --slurpfile,
+# off the argument vector.
 CORRELATE=10
-runs_after=$(api "repos/$REPO/actions/runs?head_sha=$HEAD&per_page=$CORRELATE" | pages workflow_runs)
 correlation="every github-actions check run of the tip's newest $CORRELATE runs is named after a job of ITS run (the advisory deny-list matches JOB names)"
-if ! is_list "$runs_after"; then
+if [ -z "$runs_after_ok" ]; then
   skip "$correlation" "$UNUSABLE"
 else
-  pin "every run row carries a numeric check_suite_id (the join to a check run's check_suite.id)" \
-    'all(.[]; .check_suite_id | type == "number")' "$runs_after"
-  : >"$SCRATCH/suite_jobs"
-  jobs_unusable=""
-  for pair in $(jq -r '.[] | "\(.id // "-"):\(.check_suite_id // "-")"' <<<"$runs_after"); do
-    rid=${pair%%:*}
-    sid=${pair#*:}
-    if ! is_num "$rid" || ! is_num "$sid"; then
-      jobs_unusable=1
-      continue
-    fi
-    api --paginate "repos/$REPO/actions/runs/$rid/jobs?per_page=100" | jq -c --argjson sid "$sid" '{suite: ($sid | tostring), jobs: [.jobs[]?.name]}' >>"$SCRATCH/suite_jobs"
+  jq -c --argjson k "$CORRELATE" '.[:$k]' <<<"$runs_after" >"$SCRATCH/correlate.json"
+  job_reads=()
+  for rid in $(jq -r '.[].id' "$SCRATCH/correlate.json"); do
+    job_reads+=("repos/$REPO/actions/runs/$rid/jobs?per_page=100")
   done
-  jq -s 'group_by(.suite) | map({key: .[0].suite, value: (map(.jobs) | add | unique)}) | from_entries' "$SCRATCH/suite_jobs" >"$SCRATCH/suite_jobs.json"
-  in_sample=$(jq --slurpfile m "$SCRATCH/suite_jobs.json" '[.[] | select(.app.slug == "github-actions") | select((.check_suite.id | tostring) as $s | $m[0] | has($s))] | length' <<<"$checks")
-  if [ -n "$jobs_unusable" ]; then
-    skip "$correlation" "a run row has no usable id or check_suite_id — see the MOVED above"
-  elif [ "$in_sample" -eq 0 ]; then
-    skip "$correlation" "none of the tip's check runs belongs to its newest $CORRELATE runs' suites (their jobs have not started yet)"
+  read_feed --paginate "the jobs feed of each of the tip's newest $CORRELATE runs" jobs "name:string" ${job_reads[@]+"${job_reads[@]}"}
+  if [ -z "$FEED_OK" ]; then
+    skip "$correlation" "$UNUSABLE"
   else
-    pin "$correlation, on $in_sample check runs" \
-      '[.[] | select(.app.slug == "github-actions") | select((.check_suite.id | tostring) as $s | $m[0] | has($s))]
-       | all(.[]; (.check_suite.id | tostring) as $s | .name as $n | $m[0][$s] | index($n))' "$checks" --slurpfile m "$SCRATCH/suite_jobs.json"
+    jq -cs --slurpfile runs "$SCRATCH/correlate.json" '[range(length) as $n | {suite: ($runs[0][$n].check_suite_id | tostring), jobs: [.[$n][].name]}]
+      | group_by(.suite) | map({key: .[0].suite, value: (map(.jobs) | add | unique)}) | from_entries' "$SCRATCH/feed" >"$SCRATCH/suite_jobs.json"
+    in_sample=$(jq --slurpfile m "$SCRATCH/suite_jobs.json" '[.[] | select(.app.slug == "github-actions") | select((.check_suite.id | tostring) as $s | $m[0] | has($s))] | length' <<<"$checks")
+    if [ "$in_sample" -eq 0 ]; then
+      skip "$correlation" "none of the tip's check runs belongs to its newest $CORRELATE runs' suites (their jobs have not started yet)"
+    else
+      pin "$correlation, on $in_sample check runs" \
+        '[.[] | select(.app.slug == "github-actions") | select((.check_suite.id | tostring) as $s | $m[0] | has($s))]
+         | all(.[]; (.check_suite.id | tostring) as $s | .name as $n | $m[0][$s] | index($n))' "$checks" --slurpfile m "$SCRATCH/suite_jobs.json"
+    fi
   fi
 fi
 fi
@@ -793,13 +926,8 @@ section "a green job's check-run URL and its log head — images.py's NEW IMAGE 
 #     check runs under filter=latest, build_checks's feed; of those, the lowest-id github-actions
 #     row concluded `success` in that run's own suite (check_suite.id is the run's check_suite_id).
 #     Both reads carry claims on the fields that selection reads, so a field that moved there is a
-#     MOVED, not a skip. Sampled fields are scalar strings checked against exact vocabularies, through
-#     SAMPLE_DEFS alone: a run's status a word of STATUS_VOCAB, a run's and a check run's
-#     conclusion null or a word of CONCLUSION_VOCAB, a head_sha a 40-character lowercase-hex
-#     string, ids whole non-negative numbers, app.slug a string; any other value is a MOVED. Each
-#     feed is validated once, at its first read and before any use (the repository-wide runs feed
-#     in read_all_runs, which the red run's jobs read too): its rows are pinned before any field
-#     is extracted, any selector runs or any request is built on them, and a feed whose
+#     MOVED, not a skip: each feed is first read, and its rows validated, by read_feed (the
+#     repository-wide runs feed in read_all_runs, which the red run's jobs read too), and one whose
 #     rows moved is read no further. A well-formed feed with no eligible row is the one skip;
 #   - that row's html_url, parsed by job_of_url, whose run must be the sampled run;
 #   - that job's log, one read under `Range: bytes=0-<LOG_BYTES - 1>` as images.py sends it,
@@ -831,16 +959,10 @@ else
   g_id=$(jq -r '.id | tostring' <<<"$green_run")
   g_sha=$(jq -r '.head_sha' <<<"$green_run")
   g_suite=$(jq -r '.check_suite_id | tostring' <<<"$green_run")
-  g_checks=$(api "repos/$REPO/commits/$g_sha/check-runs?filter=latest&per_page=100" | pages check_runs)
-  pin "the green run's head's check-runs read is check_runs[] too" 'type == "array"' "$g_checks"
-  moved_before=$MOVED
-  if is_list "$g_checks"; then
-    pin "every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)" \
-      "$SAMPLE_DEFS all(.[]; type == \"object\" and (.id | id_ok) and (.check_suite | type == \"object\" and (.id | id_ok))
-               and (.app | type == \"object\" and (.slug | type == \"string\")) and has(\"conclusion\") and (.conclusion | word_or_null(\$cv)))" \
-      "$g_checks" --argjson cv "$CONCLUSION_VOCAB"
-  fi
-  if ! is_list "$g_checks" || [ "$MOVED" -ne "$moved_before" ]; then
+  read_feed "the green run's head's check-runs read" check_runs "id:id check_suite.id:id app.slug:string conclusion:conclusion-or-null" \
+    "repos/$REPO/commits/$g_sha/check-runs?filter=latest&per_page=100"
+  g_checks=$FEED
+  if [ -z "$FEED_OK" ]; then
     skip "$green_claims" "$UNUSABLE"
   else
   g_check=$(jq -c --argjson s "$g_suite" \
@@ -977,9 +1099,14 @@ if [ -n "$STALE_BASE_PR" ]; then
     skip "the anchor PR's merge commit and the base.sha snapshot" "$UNUSABLE"
   fi
   if is_sha "$parent1" && [ "$parent1" != "$base_sha" ]; then
-    cmp=$(api "repos/$REPO/compare/$base_sha...$parent1?per_page=1")
+    read_feed "the anchor compare's file list" files "filename:string status:file-status patch:string-if-any" "repos/$REPO/compare/$base_sha...$parent1?per_page=1"
+    cmp=$FEED_BODY
     pin "... and the snapshot is BEHIND that parent (an ancestor, so 'behind' counts read off it undercount)" \
       '.status == "ahead" and .behind_by == 0 and .ahead_by >= 1' "$cmp"
+    pin "... and merge_base_commit is the older side when it is an ancestor" '.merge_base_commit.sha == $base' "$cmp" --arg base "$base_sha"
+    if [ -z "$FEED_OK" ]; then
+      skip "the compare's file rows" "$UNUSABLE"
+    else
     pin "compare/<a>...<b>?per_page=1 carries behind_by, ahead_by, merge_base_commit.sha and files[].filename (the drift fixture's shape)" \
       '(.behind_by | type == "number") and (.ahead_by | type == "number") and (.merge_base_commit.sha | test($hex))
        and (.files | type == "array" and length >= 1 and all(.[]; .filename | type == "string"))' "$cmp" --arg hex "$HEX40"
@@ -999,11 +1126,11 @@ if [ -n "$STALE_BASE_PR" ]; then
     else
       skip "a compare file's patch agrees with its additions/deletions" "no file of the anchor compare carries a patch (binary or oversized diffs); an anchor with a text change shows it"
     fi
-    pin "... and merge_base_commit is the older side when it is an ancestor" '.merge_base_commit.sha == $base' "$cmp" --arg base "$base_sha"
     if jq -e 'any(.files[]; .status == "renamed")' <<<"$cmp" >/dev/null; then
       pin "a renamed entry carries previous_filename" 'all(.files[] | select(.status == "renamed"); .previous_filename | type == "string")' "$cmp"
     else
       skip "a renamed compare entry carries previous_filename" "no rename in the anchor compare"
+    fi
     fi
   else
     skip "the compare between the base.sha snapshot and the merge's first parent" "$UNUSABLE"
@@ -1015,14 +1142,11 @@ fi
 read_closed
 recent=$(jq -c '[.[] | select(.merged_at != null)] | .[0:10]' <<<"$closed")
 n_recent=$(jq length <<<"$recent")
-if [ "$n_recent" -ge 1 ]; then
+if [ -z "$CLOSED_OK" ]; then
+  skip "base.sha stays on the base line across recently merged PRs" "$UNUSABLE"
+elif [ "$n_recent" -ge 1 ]; then
   ok_all=true
-  for n in $(jq -r '.[].number // "-"' <<<"$recent"); do
-    if ! is_num "$n"; then
-      ok_all=false
-      echo "      a merged row of the closed-PR list has no numeric number ($n)"
-      continue
-    fi
+  for n in $(jq -r '.[].number' <<<"$recent"); do
     p=$(api "repos/$REPO/pulls/$n")
     bs=$(jq -r '.base.sha // "-"' <<<"$p")
     ms=$(jq -r '.merge_commit_sha // "-"' <<<"$p")
@@ -1050,21 +1174,17 @@ fi
 # mergeable_state — which is why pr_head_read reads pulls/<n> per PR. So does this, on every PR of
 # the list's first page and on the open-PR anchor (CONTRACT_OPEN_PR) whether the page holds it or
 # not: the anchor is what keeps these claims from skipping on a day when nothing else is open.
-open_list=$(api "repos/$REPO/pulls?state=open&per_page=10")
-pin "pulls?state=open is a list" 'type == "array"' "$open_list"
-is_list "$open_list" || open_list='[]'
+read_feed "pulls?state=open" - "number:id" "repos/$REPO/pulls?state=open&per_page=10"
+open_list=$FEED
+open_list_ok=$FEED_OK
 if [ -n "$OPEN_PR" ]; then
   is_num "$OPEN_PR" || { echo "pr-review-api-contract.sh: CONTRACT_OPEN_PR must be a PR number, got '$OPEN_PR'" >&2; exit 2; }
-fi
-if [ "$(jq length <<<"$open_list")" -ge 1 ]; then
-  pin "every row of the open-PR list carries a numeric number" 'all(.[]; .number | type == "number")' "$open_list"
 fi
 # One projected row per PR, accumulated in a file: mergeable is nullable, so an absent key is
 # projected as "absent" rather than read as null, and fails the {true,false,null} claim. The
 # anchor's own state and draft ride along, for the anchor claim; no reader of the gate's needs them.
 : >"$SCRATCH/open_prs"
-for n in $(jq -r --arg a "$OPEN_PR" '[.[].number // "-"] + (if $a == "" then [] else [$a | tonumber] end) | map(tostring) | unique | .[]' <<<"$open_list"); do
-  is_num "$n" || continue # recorded MOVED just above; no request is built from it
+for n in $(jq -r --arg a "$OPEN_PR" '[.[].number] + (if $a == "" then [] else [$a | tonumber] end) | map(tostring) | unique | .[]' <<<"$open_list"); do
   api "repos/$REPO/pulls/$n" | jq -c '{number, state, draft, head_sha: .head.sha, head_ref: .head.ref,
     head_repo: .head.repo.full_name, base_ref: .base.ref, updated_at,
     created_at, mergeable: (if has("mergeable") then .mergeable else "absent" end), mergeable_state}' >>"$SCRATCH/open_prs"
@@ -1114,6 +1234,8 @@ if [ "$(jq length <<<"$open_prs")" -ge 1 ]; then
   fi
 elif [ -n "$anchor_gone" ]; then
   skip "open PRs' mergeability and clock fields" "no open PR right now, and the anchor #$OPEN_PR is not open — see the MOVED above"
+elif [ -z "$open_list_ok" ]; then
+  skip "open PRs' mergeability and clock fields" "$UNUSABLE"
 else
   skip "open PRs' mergeability and clock fields" "no open PR right now"
 fi
@@ -1131,30 +1253,35 @@ skip "a push moves the PR's updated_at (the push clock)" "the PR carries no push
 section_reviewer() {
 section "reactions, reviews and comments on a reviewed PR — status_state's and review_rounds's feeds"
 if [ -n "$REVIEWED_PR" ]; then
-  reactions=$(api --paginate "repos/$REPO/issues/$REVIEWED_PR/reactions?per_page=100" | jq -s 'add')
-  pin "the reactions feed is a list" 'type == "array"' "$reactions"
-  is_list "$reactions" || reactions='[]'
+  read_feed --paginate "the reactions feed" - "user.login:string" "repos/$REPO/issues/$REVIEWED_PR/reactions?per_page=100"
+  reactions=$FEED
+  if [ -z "$FEED_OK" ]; then
+    skip "the claims on the app's reactions" "$UNUSABLE"
+  else
   pin "reactions carry content, user.login and created_at" \
     "all(.[]; (.content | type == \"string\") and (.user.login | type == \"string\") and (.created_at | test(\"$ISO\")))" "$reactions"
   pin "the app's login carries the [bot] suffix: '$BOT' reacted, and nothing is logged in as bare '$REVIEWER'" \
     'any(.[]; .user.login == $bot) and all(.[]; .user.login != $rev)' "$reactions" --arg bot "$BOT" --arg rev "$REVIEWER"
   pin "the approval is a '+1' reaction from the app (the merge gate's 👍)" \
     "any(.[]; .content == \"+1\" and $APP)" "$reactions" --arg rev "$REVIEWER"
-  comments=$(api --paginate "repos/$REPO/issues/$REVIEWED_PR/comments?per_page=100" | jq -s 'add')
-  pin "the issue-comments feed is a list" 'type == "array"' "$comments"
-  is_list "$comments" || comments='[]'
+  fi
+  read_feed --paginate "the issue-comments feed" - "user.login:string" "repos/$REPO/issues/$REVIEWED_PR/comments?per_page=100"
+  comments=$FEED
+  if [ -z "$FEED_OK" ]; then
+    skip "the claims on the app's summary comment" "$UNUSABLE"
+  else
   pin "issue comments carry numeric id, created_at, updated_at, body and user.login" \
     "all(.[]; (.id | type == \"number\") and (.created_at | test(\"$ISO\")) and (.updated_at | test(\"$ISO\")) and (.body | type == \"string\") and (.user.login | type == \"string\"))" "$comments"
   pin "the app's summary comment carries the codex-pull-request-review-summary machine tag" \
     "any(.[]; $APP and (.body | test(\"codex-pull-request-review-summary\")))" "$comments" --arg rev "$REVIEWER"
-  inline_all=$(api --paginate "repos/$REPO/pulls/$REVIEWED_PR/comments?per_page=100" | jq -s 'add')
-  inline_page=$(api "repos/$REPO/pulls/$REVIEWED_PR/comments")
-  # Two claims, each fed on stdin: the paginated feed of a long-reviewed PR is over Linux's
-  # per-argument limit (the rounds suite's known trap), so it never travels as an argument.
-  pin "the paginated inline-comments feed is a list" 'type == "array"' "$inline_all"
-  pin "the unpaginated inline-comments read is a list" 'type == "array"' "$inline_page"
-  is_list "$inline_all" || inline_all='[]'
-  is_list "$inline_page" || inline_page='[]'
+  fi
+  read_feed --paginate "the paginated inline-comments feed" - "id:id user.login:string pull_request_review_id:id in_reply_to_id:id-if-any" \
+    "repos/$REPO/pulls/$REVIEWED_PR/comments?per_page=100"
+  inline_all=$FEED
+  inline_all_ok=$FEED_OK
+  read_feed "the unpaginated inline-comments read" - "id:id" "repos/$REPO/pulls/$REVIEWED_PR/comments"
+  inline_page=$FEED
+  inline_page_ok=$FEED_OK
   # The row shape poll renders, asserted on BOTH feeds: while the flat listing lags a fresh
   # round, the per-review feed is the only source of these fields.
   # `original_commit_id` is in this row because TWO behaviours rest on it and neither would say so
@@ -1164,7 +1291,7 @@ if [ -n "$REVIEWED_PR" ]; then
   # silently and wrongly, so its absence has to be a reported MOVED rather than a fallback nobody
   # notices.
   INLINE_ROW="all(.[]; (.id | type == \"number\") and (.pull_request_review_id | type == \"number\") and (.commit_id | test(\"$HEX40\")) and (.original_commit_id | test(\"$HEX40\")) and (.user.login | type == \"string\") and (.path | type == \"string\" and length > 0) and (.body | type == \"string\") and has(\"line\") and has(\"original_line\"))"
-  pin "inline comments carry numeric id, pull_request_review_id, commit_id, the original_commit_id poll stamps and folds by, user.login, a non-empty path, body, and the line/original_line pair poll renders" \
+  [ -z "$inline_all_ok" ] || pin "inline comments carry numeric id, pull_request_review_id, commit_id, the original_commit_id poll stamps and folds by, user.login, a non-empty path, body, and the line/original_line pair poll renders" \
     "$INLINE_ROW" "$inline_all"
   # The reviews feed is read AFTER the inline feed, the way the check-run correlation orders its
   # reads and for the same reason: the reply belief below correlates a reply found in the INLINE
@@ -1173,34 +1300,44 @@ if [ -n "$REVIEWED_PR" ]; then
   # no review in the earlier reviews snapshot, and the belief reports MOVED over a race
   # (ludics-lite#70, from #66's round 13). The default anchor #39 is closed and can never show
   # that; a CONTRACT_REVIEWED_PR still being replied to would.
-  reviews=$(api --paginate "repos/$REPO/pulls/$REVIEWED_PR/reviews?per_page=100" | jq -s 'add')
-  pin "the reviews feed is a list" 'type == "array"' "$reviews"
-  is_list "$reviews" || reviews='[]'
+  read_feed --paginate "the reviews feed" - "id:id user.login:string" "repos/$REPO/pulls/$REVIEWED_PR/reviews?per_page=100"
+  reviews=$FEED
+  reviews_ok=$FEED_OK
+  if [ -z "$reviews_ok" ]; then
+    skip "the claims on the app's reviews" "$UNUSABLE"
+  else
   pin "reviews carry numeric id, state, commit_id, submitted_at (present, null while pending), user.login and a body (poll renders it)" \
     "all(.[]; (.id | type == \"number\") and (.state | type == \"string\") and (.commit_id | test(\"$HEX40\")) and has(\"submitted_at\") and (.submitted_at == null or (.submitted_at | test(\"$ISO\"))) and (.user.login | type == \"string\") and has(\"body\"))" "$reviews"
   pin "the app's review states are in the vocabulary (the projections filter to the app before classifying; other participants' states are not read)" \
     "all(.[] | select($APP); .state as \$s | $REVIEW_STATE_VOCAB | index(\$s))" "$reviews" --arg rev "$REVIEWER"
   pin "a round with findings is COMMENTED reviews from the app, and the approval is NOT an APPROVED review (it is the reaction above)" \
     "any(.[]; $APP and .state == \"COMMENTED\") and all(.[] | select($APP); .state != \"APPROVED\")" "$reviews" --arg rev "$REVIEWER"
+  fi
+  # What the inline comments join to the reviews: each skips behind a feed that moved.
+  if [ -z "$inline_all_ok" ]; then
+    skip "the claims on which review an inline comment belongs to" "$UNUSABLE"
+  else
   # The belief behind id-based watermarks: a reply to an inline comment creates a COMMENTED
   # review by the replier, in the same feed as the app's rounds. Detected from a reply (a comment
   # the projections would NOT read as the app's — the same prefix predicate, negated — carrying
   # an in_reply_to_id) rather than required of the anchor, which need not carry one; skips when
   # it does not.
-  reply_review=$(jq -r --arg rev "$REVIEWER" "[.[]? | select(($APP | not) and (.in_reply_to_id | type == \"number\"))][0] | if . == null then empty else \"\(.pull_request_review_id // \"-\")\t\(.user.login)\" end" <<<"$inline_all")
+  reply_review=$(jq -r --arg rev "$REVIEWER" "[.[] | select(($APP | not) and .in_reply_to_id != null)][0] | if . == null then empty else \"\(.pull_request_review_id)\t\(.user.login)\" end" <<<"$inline_all")
   if [ -n "$reply_review" ]; then
     IFS=$'\t' read -r rr_id rr_user <<<"$reply_review"
-    if is_num "$rr_id"; then
+    if [ -n "$reviews_ok" ]; then
       pin "a reply to an inline comment is a COMMENTED review by the replier in the same feed as the app's rounds (so 'new' must be id > watermark, not a count; review $rr_id by $rr_user)" \
         'any(.[]; .id == $r and .state == "COMMENTED" and .user.login == $u)' "$reviews" --argjson r "$rr_id" --arg u "$rr_user"
     else
-      skip "a reply to an inline comment is a COMMENTED review by the replier" "the reply's pull_request_review_id is not a number — see the MOVED above"
+      skip "a reply to an inline comment is a COMMENTED review by the replier" "$UNUSABLE"
     fi
   else
     skip "a reply to an inline comment is a COMMENTED review by the replier" "#$REVIEWED_PR carries no non-app reply to an inline comment; an anchor with one shows it"
   fi
   n_inline=$(jq length <<<"$inline_all")
-  if [ "$n_inline" -gt 30 ]; then
+  if [ -z "$inline_page_ok" ]; then
+    skip "the flat listing paginates at 30 by default" "$UNUSABLE"
+  elif [ "$n_inline" -gt 30 ]; then
     pin "the flat listing paginates at 30 by default: an unpaginated read of #$REVIEWED_PR's $n_inline inline comments returns 30" \
       'length == 30' "$inline_page"
   else
@@ -1210,13 +1347,16 @@ if [ -n "$REVIEWED_PR" ]; then
   # it carries), the way the merge-by-id read is made — not the app's first COMMENTED review,
   # which may be a summary with no inline comment — so the claim is exact: the per-review feed
   # is the flat listing's rows for that review, as a set of ids.
-  named_review=$(jq -r '[.[]?.pull_request_review_id | select(type == "number")][0] // empty' <<<"$inline_all")
-  if is_num "$named_review"; then
-    per_review=$(api --paginate "repos/$REPO/pulls/$REVIEWED_PR/reviews/$named_review/comments?per_page=100" | jq -s 'add')
-    jq -c --argjson r "$named_review" '[.[]? | select(.pull_request_review_id == $r) | .id] | sort' <<<"$inline_all" >"$SCRATCH/named_ids.json"
+  named_review=$(jq -r '.[0].pull_request_review_id // empty' <<<"$inline_all")
+  if [ -n "$named_review" ]; then
+    read_feed --paginate "the comments feed of review $named_review" - "id:id" "repos/$REPO/pulls/$REVIEWED_PR/reviews/$named_review/comments?per_page=100"
+    per_review=$FEED
+    if [ -z "$FEED_OK" ]; then
+      skip "a review's own comments endpoint answers with the flat listing's rows for that review" "$UNUSABLE"
+    else
+    jq -c --argjson r "$named_review" '[.[] | select(.pull_request_review_id == $r) | .id] | sort' <<<"$inline_all" >"$SCRATCH/named_ids.json"
     pin "a review's own comments endpoint answers with exactly the flat listing's rows for that review, by id (the merge-by-id read; review $named_review)" \
-      'type == "array" and ([.[].id] | sort) == $ids[0]' "$per_review" --slurpfile ids "$SCRATCH/named_ids.json"
-    is_list "$per_review" || per_review='[]'
+      '([.[].id] | sort) == $ids[0]' "$per_review" --slurpfile ids "$SCRATCH/named_ids.json"
     # The per-review feed is NOT the flat listing's shape: live, it carries position and
     # original_position but no line/original_line (nor side, start_line, subject_type) — which
     # is why the merge-by-id read lets the flat feed's copy win, and why poll renders a row it has
@@ -1234,8 +1374,10 @@ if [ -n "$REVIEWED_PR" ]; then
     pin "the per-review rows carry what poll renders and folds from this feed alone while the flat listing lags: numeric id and pull_request_review_id, commit_id, the original_commit_id the head stamp needs, the position pair the fold keys on, user.login, a non-empty path, body" \
       "all(.[]; (.id | type == \"number\") and (.pull_request_review_id | type == \"number\") and (.commit_id | test(\"$HEX40\")) and (.original_commit_id | test(\"$HEX40\")) and has(\"position\") and has(\"original_position\") and (.user.login | type == \"string\") and (.path | type == \"string\" and length > 0) and (.body | type == \"string\"))" "$per_review"
     echo "      per-review rows carrying line/original_line: $(jq '[.[] | select(has("line") and has("original_line"))] | length' <<<"$per_review") of $(jq length <<<"$per_review") (the flat listing's copy wins on a merge because it carries them)"
+    fi
   else
-    skip "a review's own comments endpoint" "the flat listing names no review — $UNUSABLE"
+    skip "a review's own comments endpoint" "#$REVIEWED_PR carries no inline comment, so the flat listing names no review"
+  fi
   fi
 else
   skip "the reviewer feeds' shapes" "set CONTRACT_REVIEWED_PR to a PR the review app reviewed and approved"
@@ -1287,19 +1429,36 @@ SUMMARY_ROW_STAMP_RE=$(gate_py 'from ludics.prreview.state import SUMMARY_ROW_ST
 SUMMARY_COMMITLESS_ROW_RE=$(gate_py 'from ludics.prreview.state import SUMMARY_COMMITLESS_ROW_RE as r; print(r)')
 SUMMARY_TRIGGER_CELL_RE=$(gate_py 'from ludics.prreview.state import SUMMARY_TRIGGER_CELL_RE as r; print(r)')
 REVIEW_TRIGGERS=$(gate_py 'import json; from ludics.prreview.state import REVIEW_TRIGGERS as t; print(json.dumps(list(t)))')
-: >"$SCRATCH/summary_rows.jsonl"
-for n in $(jq -r --argjson k "$SUMMARY_SAMPLE" '[.[] | select(.merged_at != null) | .number | select(type == "number")] | .[:$k] | .[]' <<<"$closed"); do
-  # Through files, not the argument vector: a long-reviewed PR's feed is over Linux's
-  # per-argument limit (the rounds suite's known trap).
-  api --paginate "repos/$REPO/issues/$n/comments?per_page=100" | jq -s 'add // []' >"$SCRATCH/s_comments.json"
-  api --paginate "repos/$REPO/pulls/$n/reviews?per_page=100" | jq -s 'add // []' >"$SCRATCH/s_reviews.json"
-  # One line per PR: every Code Review row of its summaries classified, and the newest row of the
-  # newest summary — none when a row there is one the stamp cannot date, as status_state reads
-  # it — beside the app's last submitted review. The Running test is the 👍 path's.
-  jq -cn --argjson pr "$n" --arg rev "$REVIEWER" --arg done "$SUMMARY_COMPLETED_ROW_RE" \
+if [ -z "$CLOSED_OK" ]; then
+  skip "the summary rows of recent merged PRs" "$UNUSABLE"
+  return 0
+fi
+sampled=$(jq -c --argjson k "$SUMMARY_SAMPLE" '[.[] | select(.merged_at != null) | .number] | .[:$k]' <<<"$closed")
+review_reads=()
+comment_reads=()
+for n in $(jq -r '.[]' <<<"$sampled"); do
+  review_reads+=("repos/$REPO/pulls/$n/reviews?per_page=100")
+  comment_reads+=("repos/$REPO/issues/$n/comments?per_page=100")
+done
+# The reviews first, then the comments: the order claim below says a review is not after its row, and
+# a round that lands between the reads then shows its row without its review, which cannot break it.
+# The rows stay in files, off the argument vector: a long-reviewed PR's feed is over Linux's
+# per-argument limit (the rounds suite's known trap).
+read_feed --paginate "the reviews feed of each sampled merged PR" - "user.login:string submitted_at:time-or-null commit_id:sha-or-null" ${review_reads[@]+"${review_reads[@]}"}
+mv "$SCRATCH/feed" "$SCRATCH/s_reviews"
+reviews_ok=$FEED_OK
+read_feed --paginate "the issue-comments feed of each sampled merged PR" - "user.login:string body:string created_at:time updated_at:time" ${comment_reads[@]+"${comment_reads[@]}"}
+if [ -z "$reviews_ok" ] || [ -z "$FEED_OK" ]; then
+  skip "the summary rows of recent merged PRs" "$UNUSABLE"
+  return 0
+fi
+# One object per PR: every Code Review row of its summaries classified, and the newest row of the
+# newest summary — none when a row there is one the stamp cannot date, as status_state reads
+# it — beside the app's last submitted review. The Running test is the 👍 path's.
+summary_rows=$(jq -cn --argjson prs "$sampled" --arg rev "$REVIEWER" --arg done "$SUMMARY_COMPLETED_ROW_RE" \
     --arg failed "$SUMMARY_FAILED_ROW_RE" --arg stamp "$SUMMARY_ROW_STAMP_RE" \
     --arg bare "$SUMMARY_COMMITLESS_ROW_RE" --arg trig "$SUMMARY_TRIGGER_CELL_RE" \
-    --slurpfile comments "$SCRATCH/s_comments.json" --slurpfile reviews "$SCRATCH/s_reviews.json" "
+    --slurpfile comments "$SCRATCH/feed" --slurpfile reviews "$SCRATCH/s_reviews" "
     def app: $APP; $SUMMARY_ROW_INSTANT_DEF"'
     def kind: if test($done) then "completed" elif test($failed) then "failed"
               elif test($bare) then "commitless"
@@ -1312,7 +1471,7 @@ for n in $(jq -r --argjson k "$SUMMARY_SAMPLE" '[.[] | select(.merged_at != null
           and ((try (.at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $t
                | $t != null and $t <= now)
         end;
-    [$comments[0][] | select(app) | select((.body // "") | contains("codex-pull-request-review-summary"))] as $sums
+    [range($prs | length) as $n | [$comments[$n][] | select(app) | select((.body // "") | contains("codex-pull-request-review-summary"))] as $sums
     | ($sums | max_by(.updated_at // .created_at)
        | if . == null then null
          else [rows | . as $row | [capture($stamp)] | first
@@ -1320,12 +1479,9 @@ for n in $(jq -r --argjson k "$SUMMARY_SAMPLE" '[.[] | select(.merged_at != null
                  else {at: (.at | sub("\\.[0-9]+Z$"; "Z")), key: (.at | instant), sha, kind: ($row | kind)} end]
            | if length == 0 or any(.[]; . == null) then null else max_by(.key) end
          end) as $newest
-    | ([$reviews[0][] | select(app) | select(.submitted_at != null)] | max_by(.submitted_at)) as $last
-    | {pr: $pr, rows: [$sums[] | rows | {kind: kind, dated: dated, trigger: trigger, row: .}], newest: $newest,
-       review: (if $last == null then null else {at: $last.submitted_at, sha: ($last.commit_id // "")} end)}' \
-    >>"$SCRATCH/summary_rows.jsonl"
-done
-summary_rows=$(jq -s . "$SCRATCH/summary_rows.jsonl")
+    | ([$reviews[$n][] | select(app) | select(.submitted_at != null)] | max_by(.submitted_at)) as $last
+    | {pr: $prs[$n], rows: [$sums[] | rows | {kind: kind, dated: dated, trigger: trigger, row: .}], newest: $newest,
+       review: (if $last == null then null else {at: $last.submitted_at, sha: ($last.commit_id // "")} end)}]')
 n_rows=$(jq '[.[].rows[]] | length' <<<"$summary_rows")
 if [ "$n_rows" -eq 0 ]; then
   skip "every Code Review row is a shape status_state reads" "the $(jq length <<<"$summary_rows") sampled merged PRs carry no Code Review row"
@@ -1491,18 +1647,23 @@ else
     wone=$(api "repos/$wrepo/commits/$wsha" | jq -c "$PAGE_ROWS")
     pin "an unpaginated commits/<sha> read answers ONE default page: 300 of $wsha's $WIDE_COMMIT_FILES files (a single read is a truncated diff, which is why commit_files pages, and a list of exactly 300 is what its refusal at 300 catches)" \
       '.files | type == "array" and length == 300' "$wone"
-    wpages=$(api --paginate "repos/$wrepo/commits/$wsha?per_page=100" | jq -cs "map($PAGE_ROWS)")
-    pin "commits/<sha>?per_page=100 under --paginate is one commit object per page with files[], each page 100 rows but the last, which has 1 to 100 (the page size commit_files asks for is honoured)" \
-      'length >= 2 and all(.[]; .files | type == "array") and all(.[:-1][]; .files | length == 100)
-       and (.[-1].files | length >= 1 and length <= 100)' "$wpages"
+    read_feed --paginate "the paginated commits/<sha>?per_page=100 read" files "filename:string status:file-status" "repos/$wrepo/commits/$wsha?per_page=100"
+    if [ -z "$FEED_OK" ]; then
+      skip "the claims on the wide commit's joined pages" "$UNUSABLE"
+    else
+    wpages=$(jq -cs 'map(.files | length)' <<<"$FEED_BODY")
+    wfiles=$(jq -c 'map({filename, status, previous_filename})' <<<"$FEED")
+    pin "commits/<sha>?per_page=100 under --paginate answers a page at a time, each of 100 files but the last, which has 1 to 100 (the page size commit_files asks for is honoured; read: the pages' lengths)" \
+      'length >= 2 and all(.[:-1][]; . == 100) and .[-1] >= 1 and .[-1] <= 100' "$wpages"
     pin "... and the joined pages are the WHOLE first-parent diff, past 300: $WIDE_COMMIT_FILES rows with distinct, non-empty string filenames (the read commit_files takes as the commit's changed paths is not capped at the default page)" \
-      '[.[].files[]?] | length == $n and all(.[]; .filename | type == "string" and length > 0) and ([.[].filename] | unique | length) == $n' \
-      "$wpages" --argjson n "$WIDE_COMMIT_FILES"
-    if jq -e 'any(.[].files[]?; .status == "renamed")' <<<"$wpages" >/dev/null; then
+      'length == $n and all(.[]; .filename | type == "string" and length > 0) and ([.[].filename] | unique | length) == $n' \
+      "$wfiles" --argjson n "$WIDE_COMMIT_FILES"
+    if jq -e 'any(.[]; .status == "renamed")' <<<"$wfiles" >/dev/null; then
       pin "a renamed row carries a non-empty previous_filename (commit_files lists both names as changed paths)" \
-        'all(.[].files[]? | select(.status == "renamed"); .previous_filename | type == "string" and length > 0)' "$wpages"
+        'all(.[] | select(.status == "renamed"); .previous_filename | type == "string" and length > 0)' "$wfiles"
     else
       skip "a renamed commit-files row carries previous_filename" "no rename in the anchor commit"
+    fi
     fi
   fi
 fi

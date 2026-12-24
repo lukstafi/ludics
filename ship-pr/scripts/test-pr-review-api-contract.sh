@@ -92,7 +92,8 @@ fixture_key() { printf '%s' "$1" | tr '/?&=' ',@+~'; }
 cat >"$BIN/gh" <<'EOF'
 #!/usr/bin/env bash
 # The contract suite's fixture gh: `gh api [--paginate] [-H <the raw media type>] <endpoint>`
-# answered from $CONTRACT_FIXTURE_WORLD, one file per endpoint, `gh api -H <the gate's log Range>
+# answered from $CONTRACT_FIXTURE_WORLD, one file per endpoint (and, for a feed that moves between two
+# reads, its `.again` file from the second read on), `gh api -H <the gate's log Range>
 # <endpoint>` answered with that range of the endpoint's `.log` file (the whole file under
 # CONTRACT_FIXTURE_RANGE_IGNORED=1), and withheld as gh 2.101 withholds it when the bytes served
 # hold an escape, and `gh api graphql` with the reviewThreads query's fields, answered from the
@@ -161,6 +162,7 @@ case "$endpoint" in
 esac
 file="$CONTRACT_FIXTURE_WORLD/$(printf '%s' "$endpoint" | tr '/?&=' ',@+~')$raw"
 [ -f "$file" ] || refuse "Not Found (HTTP 404): the fixture world has no answer for $endpoint$raw"
+if [ -f "$file.again" ] && grep -qxF -- "$endpoint$raw" "$CONTRACT_FIXTURE_ASKED"; then file="$file.again"; fi
 # One body per page, as gh --paginate prints them: a read that is not paginated gets one page.
 if [ -z "$paginate" ] && [ -z "$raw" ] && [ "$(jq -s length <"$file" | tr -d '\r')" != 1 ]; then
   refuse "a multi-page answer to an unpaginated read (HTTP 400): $endpoint"
@@ -197,18 +199,21 @@ answer_raw() { printf '%s' "$2" >"$WORLD/$(fixture_key "$1").raw"; }
 answer_log() { printf '%s' "$2" >"$WORLD/$(fixture_key "$1").log"; }
 unanswer() { rm -f "$WORLD/$(fixture_key "$1")"; }
 # doctor <endpoint> <jq filter>: rewrites a one-page answer, the response a case needs moved.
-doctor() {
+# doctor_again: the same, for the endpoint's second read on; the first still gets the answer as it is.
+doctor() { doctor_as "" "$@"; }
+doctor_again() { doctor_as .again "$@"; }
+doctor_as() { # <suffix> <endpoint> <jq filter>
   local f
-  f="$WORLD/$(fixture_key "$1")"
-  [ -f "$f" ] || bail "doctor: the world has no answer for $1"
-  jq -c "$2" "$f" >"$f.new" || bail "doctor: the filter did not apply to $1: $2"
-  mv "$f.new" "$f"
+  f="$WORLD/$(fixture_key "$2")"
+  [ -f "$f" ] || bail "doctor: the world has no answer for $2"
+  jq -c "$3" "$f" >"$f.new" || bail "doctor: the filter did not apply to $2: $3"
+  mv "$f.new" "$f$1"
 }
 
 run_row() { # <id> <workflow id> <check suite id> <event> <status> <conclusion|null> <created_at> <head>
   jq -cn --argjson id "$1" --argjson w "$2" --argjson s "$3" --arg e "$4" --arg st "$5" \
     --argjson c "$6" --arg at "$7" --arg h "$8" \
-    '{id:$id, workflow_id:$w, check_suite_id:$s, event:$e, name:"CI", status:$st, conclusion:$c,
+    '{id:$id, run_attempt:1, workflow_id:$w, check_suite_id:$s, event:$e, name:"CI", status:$st, conclusion:$c,
       created_at:$at, head_sha:$h, head_branch:"main", html_url:"https://example/runs/\($id)"}'
 }
 wide_files() { # <from> <count>: one page of the wide commit's files, the 301st a rename
@@ -257,7 +262,6 @@ build_healthy_world() {
   answer "$R/git/ref/heads/main" "{\"ref\":\"refs/heads/main\",\"object\":{\"type\":\"commit\",\"sha\":\"$TIP\"}}"
   tip_runs="[$(run_row 202 11 402 push completed '"success"' 2026-09-30T10:00:05Z "$TIP"),$(run_row 201 11 401 pull_request completed '"failure"' 2026-09-30T10:00:00Z "$TIP")]"
   answer "$R/actions/runs?head_sha=$TIP&per_page=100" "{\"total_count\":2,\"workflow_runs\":$tip_runs}"
-  answer "$R/actions/runs?head_sha=$TIP&per_page=10" "{\"total_count\":2,\"workflow_runs\":$tip_runs}"
   answer "$R/actions/runs?per_page=100" "{\"total_count\":4,\"workflow_runs\":$(jq -c --argjson older \
     "$(run_row 150 11 350 push completed '"success"' 2026-09-29T10:00:00Z "$P1")" --argjson newer \
     "$(run_row 203 11 403 push completed '"success"' 2026-09-30T10:00:10Z "$HS")" '[$newer] + . + [$older]' <<<"$tip_runs")}"
@@ -496,6 +500,88 @@ test_is_list_and_the_read_guards() {
     "UNUSABLE is the reason a row-level skip gives"
 }
 
+# The closed table of row-def kinds, each on values that hold and values that do not: the right
+# type with a wrong value, the array and trailing-newline shapes a loose match passes, and, for the two
+# suffixes, a null and an absent field, which differ only there.
+test_row_def_kinds_hold_exactly_what_they_name() {
+  local row kind values want
+  for row in \
+    'id^[7, 0, -1, 1.5, "7", null]^[true,true,false,false,false,false]' \
+    'sha^["'"$TIP"'", "'"${TIP:0:39}"'\n", "'"${TIP}"'\n", "'"$(sha40 A)"'", 7]^[true,false,false,false,false]' \
+    'string^["", "x", 7, null, ["x"]]^[true,true,false,false,false]' \
+    'time^["2026-09-30T10:00:00Z", "2026-09-30T10:00:00Z\n", "2026-09-30", null]^[true,false,false,false]' \
+    'status^["completed", "surprise", ["completed"], null]^[true,false,false,false]' \
+    'conclusion^["success", "surprise", {"name":"success"}, null]^[true,false,false,false]' \
+    'file-status^["renamed", "surprise", null]^[true,false,false]' \
+    'conclusion-or-null^["success", null, "surprise"]^[true,true,false]' \
+    'id-if-any^[7, null, "7"]^[true,true,false]'; do
+    IFS='^' read -r kind values want <<<"$row"
+    sourced 'jq -cn --arg k "$KIND" --argjson vs "$VALUES" --arg iso "$ISO" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" --argjson fv "$FILE_STATUS_VOCAB" \
+      "$FEED_DEFS"'"' [\$vs[] | {a: {v: .}} | at(\"a.v\") | holds(\$k)]'" KIND="$kind" VALUES="$values"
+    assert_eq "$SOURCED_RC" 0 "the $kind probe should run ($SOURCED_ERR)"
+    assert_eq "$SOURCED_OUT" "$want" "the kind $kind on $values"
+  done
+  sourced 'jq -cn --arg iso "$ISO" --argjson st "$STATUS_VOCAB" --argjson cv "$CONCLUSION_VOCAB" --argjson fv "$FILE_STATUS_VOCAB" \
+    "$FEED_DEFS"'"' [({}, {a: \"x\"}, {a: null}, {a: [1]}) | at(\"a.v\") | holds(\"id-or-null\", \"id-if-any\")]'"
+  assert_eq "$SOURCED_OUT" "[false,true,false,true,false,true,false,true]" \
+    "an absent field, and one behind a parent that is no object, should fail -or-null and pass -if-any ($SOURCED_ERR)"
+}
+
+# read_feed on its own: several reads make one pair of claims, a read that moved names itself, an
+# answer that is not JSON is a moved wrapper, an empty feed holds with no row claim, no read makes no
+# claim, and a row-def of no known kind stops the run as this script's own mistake.
+test_read_feed_claims_once_and_names_the_read_that_moved() {
+  world_healthy
+  answer "feed/a" '{"rows":[{"id":1}]}' '{"rows":[{"id":2}]}'
+  answer "feed/b" '{"rows":[{"id":3}]}'
+  answer "feed/none" '{"rows":[]}'
+  answer "feed/moved" '{"rows":[{"id":4},{"id":"5"}]}'
+  answer "feed/bare" '[{"id":6}]'
+  sourced '
+    say() { echo "ok=[$FEED_OK] rows=$FEED_ROWS feed=$FEED"; }
+    read_feed --paginate "A" rows "id:id" feed/a; say
+    read_feed --paginate "A and B" rows "id:id" feed/a feed/b; say; tr "\n" " " <"$SCRATCH/feed"; echo
+    read_feed "none" rows "id:id" feed/none; say
+    read_feed "bare" - "id:id" feed/bare; say
+    read_feed "no read" rows "id:id"; say
+    echo "claims=$CLAIMS moved=$MOVED"
+    read_feed "B and moved" rows "id:id" feed/b feed/moved; say
+    read_feed "bare taken for wrapped" rows "id:id" feed/bare; say
+    echo "claims=$CLAIMS moved=$MOVED"'
+  assert_eq "$SOURCED_RC" 0 "the read_feed probes should run ($SOURCED_ERR)"
+  assert_eq "$(tr -d '\r' <<<"$SOURCED_OUT")" 'ok    A is rows[]
+ok    every row of A carries what this contract selects on (id: id)
+ok=[1] rows=2 feed=[{"id":1},{"id":2}]
+ok    A and B is rows[]
+ok    every row of A and B carries what this contract selects on (id: id)
+ok=[1] rows=3 feed=[]
+[{"id":1},{"id":2}] [{"id":3}] 
+ok    none is rows[]
+ok=[1] rows=0 feed=[]
+ok    bare is a list
+ok    every row of bare carries what this contract selects on (id: id)
+ok=[1] rows=1 feed=[{"id":6}]
+ok=[1] rows=0 feed=[]
+claims=7 moved=0
+ok    B and moved is rows[]
+MOVED every row of B and moved carries what this contract selects on (id: id)
+      filter: .moved == []
+      read:   {"not_a_list":[],"moved":[{"read":"feed/moved","row":1,"field":"id","want":"id","is":"5"}]}
+ok=[] rows=3 feed=[]
+MOVED bare taken for wrapped is rows[]
+      filter: .not_a_list == []
+      read:   {"not_a_list":["feed/bare"],"moved":[]}
+ok=[] rows=0 feed=[]
+claims=10 moved=2' "what read_feed says and leaves, read by read"
+  sourced 'api() { printf "not json\n"; }; read_feed "text" - "id:id" feed/text; echo "ok=[$FEED_OK]"'
+  assert_eq "$SOURCED_RC" 0 "an answer that is not JSON should not stop the run ($SOURCED_ERR)"
+  assert_contains "$SOURCED_OUT" "MOVED text is a list" "an answer that is not JSON should be a moved wrapper"
+  sourced 'read_feed "typo" - "id:idd" feed/bare; echo reached'
+  assert_eq "$SOURCED_RC" 2 "a row-def of no known kind should stop the run"
+  assert_contains "$SOURCED_ERR" "read_feed could not judge typo by its row-defs id:idd" "the refusal should name the feed and the row-defs"
+  assert_not_contains "$SOURCED_OUT" "reached" "nothing should be claimed past it"
+}
+
 # How api sorts a failed read: the exit, how many attempts it made, and the backoff it took.
 test_api_sorts_a_failed_read_by_its_status() {
   local row fail want_rc want_calls want_sleeps
@@ -572,22 +658,24 @@ IFS= read -r -d '' HEALTHY_VERDICTS <<'EOF' || :
 ok    repos/<owner/name> carries default_branch (the drift anchor's ref when none is given)
 ok    commits/<encode_ref branch> answers the branch tip's sha and committer date (the drift anchor and the push clock)
 ok    git/ref/heads/<encode_ref branch> answers one ref whose object is the branch tip's commit (branchtip.py's read of a head's branch)
-ok    the feed is workflow_runs[]
+ok    the tip's runs feed is workflow_runs[]
+ok    every row of the tip's runs feed carries what this contract selects on (id: id, run_attempt: id, check_suite_id: id, workflow_id: id, name: string, status: status)
 ok    every row carries the fields the fold indexes: numeric id and workflow_id, string event, name and status, created_at (created_at and id are the sort key it orders on)
 ok    every row's head_sha is the sha asked for (the filter filters)
-ok    status strings are in the known vocabulary
 ok    every row carries conclusion (present, null until completed) and it is in the vocabulary conclusion_class classifies
 ok    a row that is not completed has no conclusion yet
 ok    runs?head_sha= comes back newest-first (created_at non-increasing, on the tip's 2 rows)
 skip  this job's own run is a row on its head, and that head is newest-first — not running under Actions (GITHUB_RUN_ID and CONTRACT_OWN_HEAD unset)
 ok    workflow_id resolves to a workflow FILE whose name is the run's name (the fold keys on the file, not the display name)
 ok    contents/<path> under the raw media type answers with the workflow file's own text, not the base64 JSON envelope
-ok    the workflow list is workflows[], with total_count beside it
+ok    the workflow list is workflows[]
+ok    every row of the workflow list carries what this contract selects on (id: id, name: string)
+ok    this repository's workflows fit the single page cmd_base reads, by the total_count beside them (1 of a page of 100)
 ok    every workflow carries the two fields the row projection reads: a numeric id and a non-empty name with no tab in it
 ok    every workflow carries the path the paths-ignore read asks for, under .github/workflows/
 ok    every workflow carries a state drawn from the vocabulary the head recognition reads (active = can create a run)
-ok    this repository's workflows fit the single page cmd_base reads (1 of a page of 100)
 ok    workflow 11's branch-and-event feed is workflow_runs[]
+ok    every row of workflow 11's branch-and-event feed carries what this contract selects on (id: id)
 ok    every row carries the eight fields the fold projects: numeric workflow_id and id, string name and status, a 40-hex head_sha, an ISO created_at, and an html_url
 ok    every row carries conclusion (present, null until completed), in the vocabulary conclusion_class classifies
 ok    status strings are in the known vocabulary
@@ -596,24 +684,30 @@ ok    the event= filter filters: every row is a push run
 ok    the branch= filter filters: every row's head_branch is main
 ok    the page comes back newest-first (created_at non-increasing over its 2 rows), so per_page=10 is the newest ten
 ok    the repository-wide actions/runs?per_page=100 read is workflow_runs[]
-ok    every row of the repository-wide actions/runs read carries the fields its selectors read (the red run's jobs, the green job's sample): a status in the known vocabulary, conclusion (present, null or in the vocabulary), an id and check_suite_id the guard accepts, and a 40-hex head_sha
-ok    the feed is jobs[] (run 201, the latest red run: failure)
+ok    every row of the repository-wide actions/runs?per_page=100 read carries what this contract selects on (id: id, check_suite_id: id, status: status, conclusion: conclusion-or-null, head_sha: sha, created_at: time)
+ok    the jobs feed of run 201 (the latest red run: failure) is jobs[]
+ok    every row of the jobs feed of run 201 (the latest red run: failure) carries what this contract selects on (name: string)
 ok    jobs[] rows carry a non-empty name (run_red_is_advisory_only skips a row with none) and conclusion (present, null while unfinished)
 ok    job conclusions are in the same vocabulary as run conclusions
 ok    jobs[] rows carry an ISO created_at, and every finished job an ISO completed_at (run_inflight_is_advisory_only's settle)
 ok    a red run's jobs carry the red: at least one job concluded failure, timed_out or startup_failure, or no jobs at all (the startup_failure shape)
-ok    the feed is check_runs[]
+ok    the tip's check-runs read under filter=latest is check_runs[]
+ok    every row of the tip's check-runs read under filter=latest carries what this contract selects on (id: id, name: string, check_suite.id: id, app.slug: string)
 ok    every check run carries a non-empty name (build_checks skips a row with none), conclusion (present, null while unfinished), html_url and app.slug
 ok    every check run carries a status string, never "completed" while its conclusion is null (the build wait's pause reads "in_progress" as running)
 ok    check-run conclusions are in the vocabulary conclusion_class classifies
-ok    every check run carries a check_suite.id (build_checks reads by name across every suite and provider)
 ok    GitHub Actions' own check runs carry app.slug == "github-actions" (providers_are_actions_only's literal)
+ok    the tip's check-runs read under filter=all is check_runs[]
+ok    every row of the tip's check-runs read under filter=all carries what this contract selects on (id: id, name: string, check_suite.id: id)
+ok    the tip's runs feed, read again after its check runs, is workflow_runs[]
+ok    every row of the tip's runs feed, read again after its check runs, carries what this contract selects on (id: id, run_attempt: id, check_suite_id: id, workflow_id: id, name: string, status: status)
 ok    filter=latest is a subset of filter=all by id (it filters; it does not invent rows)
-ok    every check run filter=all has that filter=latest lacks (1, with 0 created between the two reads set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)
-ok    every run row carries a numeric check_suite_id (the join to a check run's check_suite.id)
+ok    every check run filter=all has that filter=latest lacks (1, with 0 created between the two reads and 0 in a suite with an attempt in flight set aside) is a superseded attempt: a newer row of the same suite and name is in filter=latest (no stale twin, and no uniqueness asked of same-named jobs)
+ok    the jobs feed of each of the tip's newest 10 runs is jobs[]
+ok    every row of the jobs feed of each of the tip's newest 10 runs carries what this contract selects on (name: string)
 ok    every github-actions check run of the tip's newest 10 runs is named after a job of ITS run (the advisory deny-list matches JOB names), on 2 check runs
-ok    the green run's head's check-runs read is check_runs[] too
-ok    every check run on that head carries the fields the sample is selected on: an id and check_suite.id the guard accepts, a string app.slug, and conclusion (present, null or in the vocabulary)
+ok    the green run's head's check-runs read is check_runs[]
+ok    every row of the green run's head's check-runs read carries what this contract selects on (id: id, check_suite.id: id, app.slug: string, conclusion: conclusion-or-null)
 ok    a green Actions job's check-run html_url is https://github.com/<owner/name>/actions/runs/<run>/job/<job>, its run the one the check belongs to (images.job_of_url; jobsteps.py and the cancellation notice read the same ids off it) (check run 503, run 203)
 ok    the job-log read under Range: bytes=0-4095 answers at most 4096 bytes (images.py reads the head only: a whole log can be megabytes, and gh withholds one whose colour it reaches)
 ok    the log head's ##[group]Runner Image group, in its first 4096 bytes, holds an Image: line the gate parses (images.image_of_log, the NEW IMAGE line's read) (job 503: ubuntu-26.04)
@@ -624,16 +718,19 @@ ok    a merged PR's head.sha is the head it merged at: the merge commit's second
 ok    GitHub's merge commit is committed by noreply@github.com with a verified signature (tip_pr_head_verdict's clean-merge test)
 ok    commits/<merge sha>/pulls lists the PR it merged, with merged_at, that merge_commit_sha, its head.sha and base.ref (tip_pr_head_verdict's lookup)
 ok    `.base.sha` is a SNAPSHOT, not the base the merge was built on: on #7 it differs from the merge commit's first parent
+ok    the anchor compare's file list is files[]
+ok    every row of the anchor compare's file list carries what this contract selects on (filename: string, status: file-status, patch: string-if-any)
 ok    ... and the snapshot is BEHIND that parent (an ancestor, so 'behind' counts read off it undercount)
+ok    ... and merge_base_commit is the older side when it is an ancestor
 ok    compare/<a>...<b>?per_page=1 carries behind_by, ahead_by, merge_base_commit.sha and files[].filename (the drift fixture's shape)
 ok    compare files[] rows carry string filename and status, numeric additions, deletions and changes, and previous_filename absent, null or non-empty (valid_file's shape)
 ok    on every compare file that carries a patch, its +/- line counts equal additions/deletions (compare_hunks's consistency test)
-ok    ... and merge_base_commit is the older side when it is an ancestor
 ok    a renamed entry carries previous_filename
-ok    pulls?state=closed is a list whose rows carry merged_at (present, null when closed unmerged)
+ok    pulls?state=closed is a list
+ok    every row of pulls?state=closed carries what this contract selects on (number: id, merged_at: time-or-null)
 ok    on the 1 most recently merged PRs (of the latest 100 closed), base.sha is the merge's first parent or an ancestor of it — never off the base line
 ok    pulls?state=open is a list
-ok    every row of the open-PR list carries a numeric number
+ok    every row of pulls?state=open carries what this contract selects on (number: id)
 ok    the open-PR anchor #12 is open and a draft (reopen it, or make a new one as the header says and point CONTRACT_OPEN_PR at it)
 ok    an open PR's pulls/<n> read carries head.sha, base.ref, updated_at, and mergeable (present) in {true,false,null}
 ok    ... and head.ref and head.repo.full_name, the branch and the repository branchtip.py reads its tip on
@@ -643,23 +740,34 @@ ok    ... and a mergeable_state in the vocabulary status_state renders (dirty is
 skip  a push made while mergeable_state=dirty gets no pull_request run — needs a dirty PR pushed to under observation; not manufactured here
 skip  a push moves the PR's updated_at (the push clock) — the PR carries no push time; measured live on ludics-lite#38, not re-checkable without a push
 ok    the reactions feed is a list
+ok    every row of the reactions feed carries what this contract selects on (user.login: string)
 ok    reactions carry content, user.login and created_at
 ok    the app's login carries the [bot] suffix: 'chatgpt-codex-connector[bot]' reacted, and nothing is logged in as bare 'chatgpt-codex-connector'
 ok    the approval is a '+1' reaction from the app (the merge gate's 👍)
 ok    the issue-comments feed is a list
+ok    every row of the issue-comments feed carries what this contract selects on (user.login: string)
 ok    issue comments carry numeric id, created_at, updated_at, body and user.login
 ok    the app's summary comment carries the codex-pull-request-review-summary machine tag
 ok    the paginated inline-comments feed is a list
+ok    every row of the paginated inline-comments feed carries what this contract selects on (id: id, user.login: string, pull_request_review_id: id, in_reply_to_id: id-if-any)
 ok    the unpaginated inline-comments read is a list
+ok    every row of the unpaginated inline-comments read carries what this contract selects on (id: id)
 ok    inline comments carry numeric id, pull_request_review_id, commit_id, the original_commit_id poll stamps and folds by, user.login, a non-empty path, body, and the line/original_line pair poll renders
 ok    the reviews feed is a list
+ok    every row of the reviews feed carries what this contract selects on (id: id, user.login: string)
 ok    reviews carry numeric id, state, commit_id, submitted_at (present, null while pending), user.login and a body (poll renders it)
 ok    the app's review states are in the vocabulary (the projections filter to the app before classifying; other participants' states are not read)
 ok    a round with findings is COMMENTED reviews from the app, and the approval is NOT an APPROVED review (it is the reaction above)
 ok    a reply to an inline comment is a COMMENTED review by the replier in the same feed as the app's rounds (so 'new' must be id > watermark, not a count; review 32 by lukstafi)
 skip  the flat listing paginates at 30 by default — #9 has 3 inline comments, not more than a page; a larger anchor shows it
+ok    the comments feed of review 31 is a list
+ok    every row of the comments feed of review 31 carries what this contract selects on (id: id)
 ok    a review's own comments endpoint answers with exactly the flat listing's rows for that review, by id (the merge-by-id read; review 31)
 ok    the per-review rows carry what poll renders and folds from this feed alone while the flat listing lags: numeric id and pull_request_review_id, commit_id, the original_commit_id the head stamp needs, the position pair the fold keys on, user.login, a non-empty path, body
+ok    the reviews feed of each sampled merged PR is a list
+ok    every row of the reviews feed of each sampled merged PR carries what this contract selects on (user.login: string, submitted_at: time-or-null, commit_id: sha-or-null)
+ok    the issue-comments feed of each sampled merged PR is a list
+ok    every row of the issue-comments feed of each sampled merged PR carries what this contract selects on (user.login: string, body: string, created_at: time, updated_at: time)
 ok    every Code Review row of the sampled PRs' summaries is Completed or Failed in the allowlisted shape, Completed naming no commit, or Running, dated by an ISO 8601 UTC datetime not in the future (2 rows on 1 PRs; 0 Failed)
 ok    every Code Review row's Review trigger cell is a word the gate knows, Manual request, PR opened, New commits, Draft marked ready (_receipt_binding approves a commit-less receipt only on the first two; 2 rows, 1 of them Completed naming no commit)
 ok    a findings review is submitted before its row flips to Completed: the app's last review naming the newest Completed row's commit is not after that row, on 1 sampled PRs (status_state's 'nothing since the 👀' rests on it, #453)
@@ -672,7 +780,9 @@ ok    on a walk of #9 at 2 a page (2 pages), EVERY page states a numeric totalCo
 ok    ... and the pages add up: each states the verbatim read's totalCount (3), their rows reach it, and the last says hasNextPage false (threads_walk's whole-read test)
 skip  reviewThreads paged past 100 threads — no PR here has more than one page of 100 threads; the paging itself is pinned above on a smaller page of the same query
 ok    an unpaginated commits/<sha> read answers ONE default page: 300 of 3333333333333333333333333333333333333333's 301 files (a single read is a truncated diff, which is why commit_files pages, and a list of exactly 300 is what its refusal at 300 catches)
-ok    commits/<sha>?per_page=100 under --paginate is one commit object per page with files[], each page 100 rows but the last, which has 1 to 100 (the page size commit_files asks for is honoured)
+ok    the paginated commits/<sha>?per_page=100 read is files[]
+ok    every row of the paginated commits/<sha>?per_page=100 read carries what this contract selects on (filename: string, status: file-status)
+ok    commits/<sha>?per_page=100 under --paginate answers a page at a time, each of 100 files but the last, which has 1 to 100 (the page size commit_files asks for is honoured; read: the pages' lengths)
 ok    ... and the joined pages are the WHOLE first-parent diff, past 300: 301 rows with distinct, non-empty string filenames (the read commit_files takes as the commit's changed paths is not capped at the default page)
 ok    a renamed row carries a non-empty previous_filename (commit_files lists both names as changed paths)
 skip  compare's 300-file cap — no compare of that size exists in this repository
@@ -858,10 +968,12 @@ from ludics.prreview.state import REVIEW_TRIGGERS; print(", ".join(REVIEW_TRIGGE
 test_a_doctored_response_moves_its_pin_and_only_it() {
   local row sections endpoint filter belief R="repos/$REPO"
   for row in \
-    "tip-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[1] |= del(.created_at)^MOVED every row carries the fields the fold indexes" \
-    "tip-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= (.status = \"surprise\" | .conclusion = null)^MOVED status strings are in the known vocabulary" \
-    "tip-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= del(.conclusion)^MOVED every row carries conclusion (present, null until completed) and it is in the vocabulary" \
+    "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[1] |= del(.created_at)^MOVED every row carries the fields the fold indexes" \
+    "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= (.status = \"surprise\" | .conclusion = null)^MOVED every row of the tip's runs feed carries what this contract selects on" \
+    "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= del(.conclusion)^MOVED every row carries conclusion (present, null until completed) and it is in the vocabulary" \
     "base-runs^$R/actions/workflows?per_page=100^.workflows[0].state = \"paused\"^MOVED every workflow carries a state drawn from the vocabulary" \
+    "base-runs^$R/actions/workflows?per_page=100^{workflows: []}^MOVED this repository's workflows fit the single page cmd_base reads" \
+    "base-runs^$R/actions/workflows?per_page=100^{total_count: 1, workflows: []}^MOVED this repository's workflows fit the single page cmd_base reads" \
     "run-jobs check-runs^$R/actions/runs/201/jobs?per_page=100^.jobs[0] |= del(.completed_at)^MOVED jobs[] rows carry an ISO created_at, and every finished job an ISO completed_at" \
     "check-runs^$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[0].conclusion = \"surprise\"^MOVED check-run conclusions are in the vocabulary" \
     "check-runs^$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[1].conclusion = null^MOVED every check run carries a status string, never \"completed\" while its conclusion is null" \
@@ -900,6 +1012,157 @@ test_a_doctored_response_moves_its_pin_and_only_it() {
   done
 }
 
+# One doctored case per feed read_feed reads (ludics#1638): a row that moved, in a field the contract
+# selects, joins or builds a request on, is that feed's own MOVED, made before the use -- never a skip
+# that calls the feed empty, another claim's MOVED, or a jq that stops on the row with exit 5, which
+# the contract's exits call a refused read. `again` ahead of the endpoint doctors its second read
+# alone, the feed that moves while the contract runs. <then> is a line that shows what the moved feed
+# keeps from being claimed. The three feeds not here have cases of their own: the
+# repository-wide runs and the green run's check runs below, and this job's own head, read under
+# Actions only, next.
+test_a_moved_row_is_its_feed_s_own_moved_before_any_use() {
+  local row sections endpoint filter feed then R="repos/$REPO" U="its input is not usable — see the MOVED above"
+  local superseded="skip  filter=latest drops a re-run's superseded attempt — $U"
+  for row in \
+    "tip-runs check-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] = \"bad\"^the tip's runs feed^skip  the row-level claims on the tip's runs — $U" \
+    "tip-runs check-runs^again $R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0].check_suite_id = null^the tip's runs feed, read again after its check runs,^$superseded" \
+    "tip-runs check-runs^again $R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[1].status = \"surprise\"^the tip's runs feed, read again after its check runs,^$superseded" \
+    "base-runs^$R/actions/workflows?per_page=100^.workflows[0].id = \"eleven\"^the workflow list^skip  the row-level claims on the workflow list — $U" \
+    "base-runs^$R/actions/workflows/11/runs?branch=main&event=push&per_page=10^.workflow_runs[0] = \"bad\"^workflow 11's branch-and-event feed^skip  the branch-and-event runs feed — $U" \
+    "run-jobs^$R/actions/runs/201/jobs?per_page=100^.jobs[0].name = null^the jobs feed of run 201 (the latest red run: failure)^skip  the row-level claims on the red run's jobs — $U" \
+    "check-runs^$R/actions/runs/202/jobs?per_page=100^.jobs[0] = \"bad\"^the jobs feed of each of the tip's newest 10 runs^skip  every github-actions check run of the tip's newest 10 runs is named after a job of ITS run (the advisory deny-list matches JOB names) — $U" \
+    "check-runs^$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[0].check_suite = \"402\"^the tip's check-runs read under filter=latest^skip  the row-level claims on the tip's check runs — $U" \
+    "check-runs^$R/commits/$TIP/check-runs?filter=all&per_page=100^.check_runs[2] = \"bad\"^the tip's check-runs read under filter=all^$superseded" \
+    "pulls summary^$R/pulls?state=closed&sort=updated&direction=desc&per_page=100^.[0].number = \"7\"^pulls?state=closed^skip  the summary rows of recent merged PRs — $U" \
+    "pulls summary^$R/pulls?state=closed&sort=updated&direction=desc&per_page=100^.[1] |= del(.merged_at)^pulls?state=closed^skip  base.sha stays on the base line across recently merged PRs — $U" \
+    "pulls^$R/pulls?state=open&per_page=10^.[0].number = \"12\"^pulls?state=open^ok    the open-PR anchor #12 is open and a draft" \
+    "reviewer^$R/issues/9/reactions?per_page=100^.[0].user = \"bad\"^the reactions feed^skip  the claims on the app's reactions — $U" \
+    "reviewer^$R/issues/9/comments?per_page=100^.[0].user = \"bad\"^the issue-comments feed^skip  the claims on the app's summary comment — $U" \
+    "reviewer^$R/pulls/9/comments?per_page=100^.[2].user = \"bad\"^the paginated inline-comments feed^skip  the claims on which review an inline comment belongs to — $U" \
+    "reviewer^$R/pulls/9/comments?per_page=100^.[2].in_reply_to_id = \"900\"^the paginated inline-comments feed^skip  the claims on which review an inline comment belongs to — $U" \
+    "reviewer^$R/pulls/9/comments^.[0].id = null^the unpaginated inline-comments read^skip  the flat listing paginates at 30 by default — $U" \
+    "reviewer^$R/pulls/9/reviews?per_page=100^.[0].id = \"31\"^the reviews feed^skip  the claims on the app's reviews — $U" \
+    "reviewer^$R/pulls/9/reviews/31/comments?per_page=100^.[0] = \"bad\"^the comments feed of review 31^skip  a review's own comments endpoint answers with the flat listing's rows for that review — $U" \
+    "summary^$R/pulls/7/reviews?per_page=100^.[0] |= del(.submitted_at)^the reviews feed of each sampled merged PR^skip  the summary rows of recent merged PRs — $U" \
+    "summary^$R/issues/7/comments?per_page=100^.[0].user = \"bad\"^the issue-comments feed of each sampled merged PR^skip  the summary rows of recent merged PRs — $U" \
+    "pulls^$R/compare/$B7...$P1?per_page=1^.files[1].status = \"surprise\"^the anchor compare's file list^skip  the compare's file rows — $U" \
+    "commit-files^repos/$WIDE_REPO/commits/$WIDE?per_page=100^if (.files | length) == 1 then .files[0] |= del(.status) else . end^the paginated commits/<sha>?per_page=100 read^skip  the claims on the wide commit's joined pages — $U"; do
+    IFS='^' read -r sections endpoint filter feed then <<<"$row"
+    world_healthy
+    case "$endpoint" in
+    "again "*) endpoint=${endpoint#again }; doctor_again "$endpoint" "$filter" ;;
+    *) doctor "$endpoint" "$filter" ;;
+    esac
+    run_contract CONTRACT_SECTIONS="$sections"
+    assert_eq "$CONTRACT_RC" 1 "doctoring $endpoint with '$filter' should end the run 1 ($CONTRACT_ERR)"
+    assert_contains "$(verdicts)" "MOVED every row of $feed carries what this contract selects on" "doctoring $endpoint with '$filter' should be the feed's own MOVED"
+    assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "doctoring $endpoint with '$filter' should move nothing else"
+    assert_contains "$CONTRACT_OUT" "{\"read\":\"$endpoint\",\"row\":" "the MOVED should name the read and the row"
+    assert_contains "$(verdicts)" "$then" "the claims behind the moved feed should say so"
+    assert_nothing_left "a run whose feed moved"
+  done
+}
+
+# This job's own head is read under Actions only. Its claims compare a null and an order, which a
+# dropped field would satisfy, so each of those fields is the feed's to hold, on the push-less head of a
+# pull request and on the several rows a scheduled run orders.
+test_this_job_s_own_head_is_read_as_a_feed() {
+  local own="repos/$REPO/actions/runs?head_sha=$HS&per_page=100" name="this job's own head's runs feed" filter
+  local env=(CONTRACT_SECTIONS=tip-runs GITHUB_RUN_ID=204 CONTRACT_OWN_HEAD="$HS" GITHUB_EVENT_NAME=schedule)
+  local world='{"total_count":2,"workflow_runs":['"$(run_row 204 11 404 schedule in_progress null 2026-09-30T11:00:00Z "$HS"),$(run_row 203 11 403 push completed '"success"' 2026-09-30T10:00:10Z "$HS")"']}'
+  world_healthy
+  answer "$own" "$world"
+  run_contract "${env[@]}"
+  assert_eq "$CONTRACT_RC" 0 "an unfinished own run on its head should move no belief ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "ok    this job's own run (id 204) is a row on its head, unfinished, with no conclusion" "the own run should be claimed"
+  assert_contains "$(verdicts)" "ok    on a schedule run, runs?head_sha= for this job's own head (2 rows) is newest-first" "the order should be claimed"
+  for filter in '.workflow_runs[0].id = "204"' '.workflow_runs[0] |= del(.conclusion)' '.workflow_runs[0].status = "surprise"' '.workflow_runs[] |= del(.created_at)'; do
+    answer "$own" "$world"
+    doctor "$own" "$filter"
+    run_contract "${env[@]}"
+    assert_eq "$CONTRACT_RC" 1 "'$filter' on the own head should end the run 1 ($CONTRACT_ERR)"
+    assert_contains "$(verdicts)" "MOVED every row of $name carries what this contract selects on" "'$filter' should be the feed's own MOVED"
+    assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "'$filter' should be the one MOVED"
+  done
+  answer "$own" '{"total_count":0}'
+  run_contract "${env[@]}"
+  assert_eq "$CONTRACT_RC" 1 "a moved wrapper on the own head should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED $name is workflow_runs[]" "the wrapper claim should move"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the moved wrapper should be the one MOVED"
+}
+
+# With one run on the tip the order is claimed on the repository-wide feed, whose times must be there.
+test_the_fallback_order_claim_needs_its_times() {
+  local R="repos/$REPO"
+  world_healthy
+  doctor "$R/actions/runs?head_sha=$TIP&per_page=100" '.workflow_runs |= .[0:1]'
+  run_contract CONTRACT_SECTIONS=tip-runs
+  assert_eq "$CONTRACT_RC" 0 "a one-run tip should move no belief ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "ok    actions/runs comes back newest-first" "the order should be claimed on the repository-wide feed"
+  doctor "$R/actions/runs?per_page=100" '.workflow_runs[] |= del(.created_at)'
+  run_contract CONTRACT_SECTIONS=tip-runs
+  assert_eq "$CONTRACT_RC" 1 "rows with no time should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED $RUNS_ROW_CLAIM" "the feed's row claim should move"
+  assert_contains "$(verdicts)" "skip  actions/runs comes back newest-first" "nothing should be ordered by absent times"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "that should be the one MOVED"
+}
+
+# No workflow at all, and a count that says so: a valid answer, with nothing to ask per workflow.
+test_a_repository_with_no_workflow_moves_nothing() {
+  world_healthy
+  doctor "repos/$REPO/actions/workflows?per_page=100" '{total_count: 0, workflows: []}'
+  run_contract CONTRACT_SECTIONS=base-runs
+  assert_eq "$CONTRACT_RC" 0 "an empty workflow list counted zero should move no belief ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "ok    this repository's workflows fit the single page cmd_base reads, by the total_count beside them (0 of a page of 100)" "the count should be claimed"
+  assert_contains "$(verdicts)" "skip  the row-level claims on the workflow list — the repository lists no workflow" "the row claims should say why they skip"
+}
+
+# The filter=latest belief while a job of the tip is re-run (ludics#1638, the shape of run 47777577521):
+# run 201's previous attempt, check run 501, has left filter=latest and its new attempt has no row there
+# yet. In flight on either side of the check reads, or at a raised run_attempt after them, the suite is
+# set aside; the same rows of a suite that stood still are the MOVED the belief exists for.
+rerun_world() { # <run 201's state before the check reads, as a jq update> <the same, after them>
+  local runs="repos/$REPO/actions/runs?head_sha=$TIP&per_page=100"
+  world_healthy
+  doctor "repos/$REPO/commits/$TIP/check-runs?filter=latest&per_page=100" 'del(.check_runs[1])'
+  doctor_again "$runs" ".workflow_runs[1] |= ($2)"
+  doctor "$runs" ".workflow_runs[1] |= ($1)"
+}
+test_a_suite_with_an_attempt_in_flight_is_set_aside() {
+  local row before after flying='.status = "in_progress" | .conclusion = null | .run_attempt = 2' ended='.run_attempt = 2'
+  for row in "$flying^$flying" "$flying^$ended" ".^$flying" ".^$ended"; do
+    IFS='^' read -r before after <<<"$row"
+    rerun_world "$before" "$after"
+    run_contract CONTRACT_SECTIONS="tip-runs check-runs"
+    assert_eq "$CONTRACT_RC" 0 "a re-run going from '$before' to '$after' should move no belief ($CONTRACT_ERR)"
+    assert_contains "$(verdicts)" "skip  filter=latest drops a re-run's superseded attempt — no finished re-run on the tip" "with every such row set aside there is nothing to judge"
+    assert_contains "$(verdicts)" "and 2 in a suite with an attempt in flight set aside)" "the rows set aside should be counted"
+    assert_nothing_left "a run beside a re-run"
+  done
+}
+test_a_settled_suite_s_lost_attempt_still_moves_the_belief() {
+  rerun_world . .
+  run_contract CONTRACT_SECTIONS="tip-runs check-runs"
+  assert_eq "$CONTRACT_RC" 1 "an attempt filter=latest lost with nothing in flight should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED every check run filter=all has that filter=latest lacks (2, with 0 created between the two reads and 0 in a suite with an attempt in flight set aside)" \
+    "the belief should still be able to fail"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "that belief should be the one MOVED"
+}
+# Setting a suite aside is that suite's alone: another's superseded attempt is judged beside it.
+test_a_suite_in_flight_leaves_the_others_judged() {
+  local flying='.status = "in_progress" | .conclusion = null | .run_attempt = 2' all="repos/$REPO/commits/$TIP/check-runs?filter=all&per_page=100"
+  rerun_world "$flying" "$flying"
+  doctor "$all" ".check_runs += [$(check_run 499 test 402 failure 202)]"
+  run_contract CONTRACT_SECTIONS="tip-runs check-runs"
+  assert_eq "$CONTRACT_RC" 0 "a superseded attempt beside a re-run should hold ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "ok    every check run filter=all has that filter=latest lacks (1, with 0 created between the two reads and 2 in a suite with an attempt in flight set aside)" \
+    "the settled suite's attempt should be judged"
+  doctor "$all" '.check_runs[-1].name = "gone"'
+  run_contract CONTRACT_SECTIONS="tip-runs check-runs"
+  assert_eq "$CONTRACT_RC" 1 "a settled suite's lost attempt beside a re-run should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED every check run filter=all has that filter=latest lacks (1, " "the suite in flight should not hide it"
+}
+
 # gh's withheld-answer refusal is exit 6 only as the gate recognizes it, core.gh_withheld_escapes on
 # stderr's whole first line, and at once (re-sending is withheld again); the same words anywhere
 # else -- inside gh's own error, or quoted by a page printed before a 502 -- are not it.
@@ -936,8 +1199,9 @@ URL_CLAIM="a green Actions job's check-run html_url"
 IMAGE_CLAIM="the log head's ##[group]Runner Image group"
 RANGE_CLAIM="the job-log read under Range"
 SAMPLE_CLAIMS="a green job's check-run URL and its log head's Runner Image"
+SAMPLE_ROW_CLAIM="every row of the green run's head's check-runs read carries what this contract selects on"
 RUNS_WRAPPER_CLAIM="the repository-wide actions/runs?per_page=100 read is workflow_runs[]"
-RUNS_ROW_CLAIM="every row of the repository-wide actions/runs read carries the fields its selectors read"
+RUNS_ROW_CLAIM="every row of the repository-wide actions/runs?per_page=100 read carries what this contract selects on"
 sample_url() { # <the sample check run's html_url, as a jq string body>
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" ".check_runs[0].html_url = \"$1\""
@@ -1045,19 +1309,19 @@ test_a_sample_run_without_its_suite_id_moves_the_runs_row_claim() {
 test_a_sample_head_s_check_runs_without_their_wrapper_move_its_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" 'del(.check_runs)'
-  moves_alone "the green run's head's check-runs read is check_runs[] too" \
+  moves_alone "the green run's head's check-runs read is check_runs[]" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_check_run_without_its_suite_id_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0] |= del(.check_suite)'
-  moves_alone "every check run on that head carries the fields the sample is selected on" \
+  moves_alone "$SAMPLE_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 test_a_sample_check_run_without_its_app_slug_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0] |= del(.app)'
-  moves_alone "every check run on that head carries the fields the sample is selected on" \
+  moves_alone "$SAMPLE_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 # A value of the right type that the selection or its guard cannot use is a MOVED too: the sample
@@ -1110,7 +1374,7 @@ test_a_sample_run_whose_head_sha_ends_in_a_newline_moves_the_runs_row_claim() {
 test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].conclusion = ["success"]'
-  moves_alone "every check run on that head carries the fields the sample is selected on" \
+  moves_alone "$SAMPLE_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 # A row that moved stops the section at its pin: no selector reads it (a string `app` would stop
@@ -1118,7 +1382,7 @@ test_a_sample_check_run_with_an_array_conclusion_moves_the_check_row_claim() {
 test_a_sample_check_run_with_a_string_app_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].app = "github-actions"'
-  moves_alone "every check run on that head carries the fields the sample is selected on" \
+  moves_alone "$SAMPLE_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 # The repository-wide runs feed is validated once, at its first read, before either selector reads
@@ -1143,7 +1407,7 @@ test_a_red_run_with_a_string_id_moves_the_runs_row_claim_before_its_jobs_are_rea
 test_a_sample_check_run_with_an_object_conclusion_moves_the_check_row_claim() {
   world_healthy
   doctor "repos/$REPO/commits/$HS/check-runs?filter=latest&per_page=100" '.check_runs[0].conclusion = {name: "success"}'
-  moves_alone "every check run on that head carries the fields the sample is selected on" \
+  moves_alone "$SAMPLE_ROW_CLAIM" \
     "skip  $SAMPLE_CLAIMS — its input is not usable"
 }
 
@@ -1156,7 +1420,7 @@ test_a_moved_wrapper_is_one_moved_and_its_rows_skip() {
   doctor "$R/actions/runs?head_sha=$TIP&per_page=100" 'del(.workflow_runs)'
   run_contract CONTRACT_SECTIONS=tip-runs
   assert_eq "$CONTRACT_RC" 1 "a moved runs wrapper should end the run 1 ($CONTRACT_ERR)"
-  assert_contains "$(verdicts)" "MOVED the feed is workflow_runs[]" "the wrapper claim should record the move"
+  assert_contains "$(verdicts)" "MOVED the tip's runs feed is workflow_runs[]" "the wrapper claim should record the move"
   assert_contains "$(verdicts)" "skip  the row-level claims on the tip's runs — its input is not usable — see the MOVED above" \
     "the row-level claims should skip on the unusable list"
   assert_contains "$(verdicts)" "skip  workflow_id resolves to a workflow file — its input is not usable" \
@@ -1169,10 +1433,12 @@ test_a_moved_wrapper_is_one_moved_and_its_rows_skip() {
     '{"total_count":2,"jobs":[{"name":"test","status":"completed","conclusion":"failure"}]}' '{"total_count":2}'
   run_contract CONTRACT_SECTIONS="run-jobs check-runs" # both read run 201's jobs
   assert_eq "$CONTRACT_RC" 1 "a jobs page without its wrapper should end the run 1 ($CONTRACT_ERR)"
-  assert_contains "$(verdicts)" "MOVED the feed is jobs[] (run 201, the latest red run: failure)" \
+  assert_contains "$(verdicts)" "MOVED the jobs feed of run 201 (the latest red run: failure) is jobs[]" \
     "a wrapper missing from the second page should move the feed claim"
-  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the jobs page without its wrapper should be the one MOVED"
-  assert_contains "$CONTRACT_OUT" ", 1 moved," "both readers should reach the verdict"
+  assert_contains "$(verdicts)" "MOVED the jobs feed of each of the tip's newest 10 runs is jobs[]" \
+    "the correlation reads that page too, and should not take the first page's names for the run's"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 2 "the jobs page without its wrapper should move each reader's claim and nothing else"
+  assert_contains "$CONTRACT_OUT" ", 2 moved," "both readers should reach the verdict"
 }
 
 # Exit 3 is transport, not drift, and it ends the run at once — after the retries, with the
@@ -1244,6 +1510,8 @@ tests=(
   test_pin_and_skip_count_and_report
   test_pin_annotates_a_moved_belief_on_a_runner
   test_is_list_and_the_read_guards
+  test_row_def_kinds_hold_exactly_what_they_name
+  test_read_feed_claims_once_and_names_the_read_that_moved
   test_api_sorts_a_failed_read_by_its_status
   test_the_instant_def_answers_as_the_gate_s_instant
   test_the_exit_trap_cleans_up_and_names_an_unchosen_exit
@@ -1255,6 +1523,13 @@ tests=(
   test_the_open_pr_anchor_keeps_the_open_pr_claims_made
   test_the_review_trigger_claim_is_the_gate_s_vocabulary
   test_a_doctored_response_moves_its_pin_and_only_it
+  test_a_moved_row_is_its_feed_s_own_moved_before_any_use
+  test_this_job_s_own_head_is_read_as_a_feed
+  test_the_fallback_order_claim_needs_its_times
+  test_a_repository_with_no_workflow_moves_nothing
+  test_a_suite_with_an_attempt_in_flight_is_set_aside
+  test_a_settled_suite_s_lost_attempt_still_moves_the_belief
+  test_a_suite_in_flight_leaves_the_others_judged
   test_api_takes_gh_s_withheld_refusal_alone_as_exit_6
   test_api_does_not_take_the_refusal_inside_another_error_as_exit_6
   test_api_does_not_take_a_page_quoting_the_refusal_as_exit_6
