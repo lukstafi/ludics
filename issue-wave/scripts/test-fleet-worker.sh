@@ -1630,6 +1630,13 @@ echoed() { streamed "$1" "\"uuid\":\"$(tail -n 1 "$ISSUE_WAVE_STATE/workers/$1/i
 # outlives its turns (ludics-lite#259) and an IDLE one still owns its worktree, so a case that
 # needs it finished closes it; for a worker that already ended, close prints its verdict.
 settle() { within "$1" "$FW" attach testbox "$1" --interval 1 >/dev/null 2>&1; "$FW" close testbox "$1" >/dev/null 2>&1; }
+# orphan_cli <worker> <seconds>: stand in for a CLI that outlived its tmux session, a process whose
+# command line carries the worker's record. Call it with `&`. A TERM ends its sleep with it: a plain
+# `bash -c 'sleep N; :'` dies alone and leaves the sleep in the run's process group (ludics#924).
+orphan_cli() {
+  # shellcheck disable=SC2016 # the stand-in's own shell expands these
+  exec bash -c 'trap "kill \$! 2>/dev/null; exit 0" TERM; sleep '"$2"' & wait' claude "$ISSUE_WAVE_STATE/workers/$1/" >/dev/null 2>&1
+}
 # halt_id: the standing halt's generation, as `halted` prints its marker (registry.py's halt_generation).
 halt_id() { "$FW" halted | sed -n 's/^HALTED.* id=\([^ ]*\) .*$/\1/p'; }
 # need_worker <name>: a finished worker and its worktree, as the launch section leaves behind for
@@ -2887,7 +2894,7 @@ rm -rf "$foreign"
 expect "a reused worktree on the requested branch is accepted" 0 "reusing existing worktree .* (on claude/w1)" -- \
   "$FW" launch testbox w1 --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w1 --replace
 settle w1
-bash -c 'sleep 30; :' claude "$ISSUE_WAVE_STATE/workers/w1/" >/dev/null 2>&1 & orphan=$!
+orphan_cli w1 30 & orphan=$!
 expect "--replace refuses while a process still carries the old worker's path" 1 "a CLI from the previous launch is still running" -- \
   "$FW" launch testbox w1 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj-worktrees/w1" --replace
 kill "$orphan" 2>/dev/null; wait "$orphan" 2>/dev/null
@@ -2920,7 +2927,7 @@ expect "close of an ended worker still prints its verdict" 1 "FAILED testbox/wf 
 sleep 0.5; kill -0 "$stale" 2>/dev/null && { ko "...but left a feeder that outlived its CLI running"; kill "$stale"; } || ok "...after ending a feeder that outlived its CLI"
 wait "$stale" 2>/dev/null
 # A CLI that outlived its session and finished its turn idles on its input forever: attach says so.
-bash -c 'sleep 6; :' claude "$ISSUE_WAVE_STATE/workers/wf/" >/dev/null 2>&1 & orphan=$!; t0=$(date +%s)
+orphan_cli wf 6 & orphan=$!; t0=$(date +%s)
 expect "attach reports an orphaned CLI whose turn ended, rather than waiting on it" 1 "ORPHANED testbox/wf: its turn ended but the CLI outlived its tmux session" -- within wf "$FW" attach testbox wf --interval 1
 [ $(( $(date +%s) - t0 )) -lt 5 ] && ok "...at once" || ko "attach waited out the orphan"
 kill "$orphan" 2>/dev/null; wait "$orphan" 2>/dev/null
@@ -2961,7 +2968,7 @@ sleep 1; tmux -L "$FLEET_TMUX_SOCKET" kill-session -t iw-wv
 expect "a killed session with no exit record is VANISHED, exit 3" 3 "VANISHED testbox/wv" -- within wv "$FW" attach testbox wv --interval 1
 expect "relaunching a vanished name refuses without --replace" 1 "left no exit record" -- "$FW" launch testbox wv --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 # An orphan: tmux gone, a process still carrying the worker's state dir. Supervision must see it.
-bash -c 'trap "kill \$! 2>/dev/null; exit 0" TERM; sleep 60 & wait' claude "$ISSUE_WAVE_STATE/workers/wv/" >/dev/null 2>&1 & orphan=$!; sleep 0.5
+orphan_cli wv 60 & orphan=$!; sleep 0.5
 expect "status reports an orphaned CLI as ORPHANED" 0 "ORPHANED testbox/wv" -- "$FW" status testbox wv
 # ludics#1745: `status --tree` lists the CLI's descendants for wave drive's A STALL, the status line
 # last; a process outside the CLI's tree is not listed, and plain `status` stays one line.
@@ -3254,7 +3261,7 @@ expect "no uuidgen: a fallback still yields a session id" 0 "LAUNCHED testbox/nu
 settle nu
 
 "$FW" launch testbox wo --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" >/dev/null; settle wo
-bash -c 'sleep 30; :' claude "$ISSUE_WAVE_STATE/workers/wo/" >/dev/null 2>&1 & orphan=$!; disown; sleep 0.5
+orphan_cli wo 30 & orphan=$!; disown; sleep 0.5
 expect "an orphaned CLI (tmux gone) refuses a plain unstick" 1 "tmux is gone but a CLI still runs" -- "$FW" unstick testbox wo --message "$TMP/msg.md"
 kill -0 "$orphan" 2>/dev/null && ok "the orphan was not killed by the refused unstick" || ko "plain unstick killed the orphan"
 expect "unstick --kill terminates the orphan and resumes" 0 "RESUMED testbox/wo" -- "$FW" unstick testbox wo --message "$TMP/msg.md" --kill
