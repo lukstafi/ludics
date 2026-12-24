@@ -364,10 +364,11 @@ driver hands you as an attention line.
    ```
 
    `project_part` is optional: it names a project's own review part in its checkout (OCANNL has
-   `.github/review-checkpoint.md`; this repository has none), and a wave file without the key
-   reviews with the shipped parts alone.
+   `.github/review-checkpoint.md`; this repository has none); without it the shipped parts review
+   alone.
 
-   `"effort"` is optional, `"high"` by default. `"kind": "codex"` runs `codex exec -s read-only`, with no
+   `label` signs the posts, unless a `claude` run reports its model id, which then signs.
+   `"effort"` defaults to `"high"`. `"kind": "codex"` runs `codex exec -s read-only`, with no
    network: `wave review` snapshots its GitHub reads (`wavereview.py`'s header).
 
    `"kind": "gemini"` runs Antigravity's `agy` instead, the model an agy slug that carries its
