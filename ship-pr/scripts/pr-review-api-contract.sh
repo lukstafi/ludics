@@ -387,7 +387,7 @@ read_feed() { # [--paginate] <name> <wrapper, or -> <row-defs> <endpoint>...
   FEED_ROWS=${report%%$'\n'*}
   report=${report#*$'\n'}
   before=$MOVED
-  if [ "$wrapper" = - ]; then rows="a list"; else rows="$wrapper[]"; fi
+  if [ "$wrapper" = - ]; then rows="a list"; else rows="${wrapper}[]"; fi
   pin "$name is $rows" '.not_a_list == []' "$report"
   [ "$MOVED" -eq "$before" ] || return 0
   if [ "$FEED_ROWS" -gt 0 ]; then
