@@ -27,7 +27,7 @@ from ludics.fleetworker.assign import (StepResult, assigned_revision, base_probl
                                        leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks, step as real_step)
 from ludics.fleetworker.config import Config, load_config
-from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY
+from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, WINDOW_START_WAIT
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
 SHA = "b" * 40
@@ -1572,6 +1572,37 @@ class Placement(AssignHarness):
                 rc, _, _ = self.place(owed("d"), owed("e", host=None), answers={}, extra=["--status", status])
             self.assertEqual((rc, self.status(status)["asleep"]), (1, ["tuf"]))
             self.assertNotIn("alternates", self.status(status))
+
+    def test_a_block_a_measurement_holds_back_is_a_window_refusal(self) -> None:
+        """THE WINDOW REFUSAL (ludics#1962): each block's holder and time left, and nothing when any other cause refused."""
+        def held(left: int | None, rc: int = ASSIGN_CAPACITY) -> StepResult:
+            return StepResult(rc, json.dumps({"held": [{"id": "m", "left": left, "facts": f"window m, {left}"}]}))
+
+        full, status = StepResult(ASSIGN_CAPACITY, ""), os.path.join(self.dir, "status.json")
+        plain = {k: v for k, v in owed("a").items() if k != "needs"}
+        bench = block("w", host="tuf", kind="measurement", deadline=900)
+        pending = StepResult(3, json.dumps({"pending": {"box": "tuf", "id": "w", "blockers": ["r1", "r2"], "expires": "x"}}))
+        near, far = ({"pending": False, "left": n, "facts": f"window m, {n}"} for n in (-40, 7000))
+        waits = {"pending": True, "left": WINDOW_START_WAIT + 900, "facts": "window w is pending behind r1, r2"}
+        cases: list[tuple[str, list[dict[str, Any]], dict[str, StepResult], list[dict[str, Any]] | None]] = [
+            ("a run", [plain], {"a": held(7000)}, [far]),
+            ("a window behind another", [bench], {"w": held(7000, 1)}, [far]),
+            ("a pending window", [bench], {"w": pending}, [waits]),
+            ("a placed run: the box with the most time left", [owed("a")],
+             {"a": held(-40), "a.on-rog": held(7000), "a.on-minix": full}, [far]),
+            ("two blocks", [plain, bench], {"a": held(-40), "w": pending}, [near, waits]),
+            ("no deadline recorded", [plain], {"a": held(None)}, None),
+            ("a full box", [plain], {"a": full}, None),
+            ("a failed read", [plain], {"a": StepResult(1, "")}, None),
+            ("a gap answer", [bench], {"w": StepResult(3, json.dumps({"gap": {"box": "tuf", "wait": 5}}))}, None),
+            ("beside a full box", [plain, {**plain, "request_id": "b"}], {"a": held(7000), "b": full}, None),
+            ("a failed read after a held box", [owed("a")], {"a": held(7000), "a.on-rog": StepResult(1, "")}, None),
+            ("beside an assignment", [plain, {**plain, "request_id": "b"}], {"a": held(7000), "b": StepResult(0, "{}")}, None),
+        ]
+        for name, blocks, answers, windows in cases:
+            with self.subTest(name):
+                rc, _, err = self.place(*blocks, answers=answers, extra=["--status", status])
+                self.assertEqual((rc, self.status(status).get("windows")), (1, windows), err)
 
     def test_a_skipped_alternate_is_neither_probed_nor_asked(self) -> None:
         """``--skip`` (ludics#1743): an alternate whose wake failed is not placed on though it answers; a block's own box is asked."""

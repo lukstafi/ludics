@@ -127,10 +127,11 @@ THE ANSWERS:
             message and such a block beside it has resumed the worker with part of its
             assignments, which is attention at once. Exit 1 with no message whose status names
             ``asleep`` boxes (assign's ``ASSIGN ASLEEP``: nothing asked for them; or the sleeping
-            alternates of a block no box took) is THE WAKE's, below, and a wake spends no try. Any
+            alternates of a block no box took) is THE WAKE's, below, and a wake spends no try. One
+            whose status names ``windows`` is THE WINDOW'S WAIT, below, and spends none either. Any
             other exit 1 with no message is tried again each
-            ``RETRY`` seconds, ``TRIES`` times, then attention (for example, a full box, a pending
-            window or a failed endpoint map read). The closed list of incurable refusals is
+            ``RETRY`` seconds, ``TRIES`` times, then attention (for example, a full box or a
+            failed endpoint map read). The closed list of incurable refusals is
             assign usage (exit 2), and the following cases reported by assign as exit 5:
             - run/window usage
             - rejected revision checks (invalid revision or repository, an absent commit, a
@@ -171,6 +172,16 @@ THE ANSWERS:
             for these, never assign's stderr, so a step's echoed ``BOARD TALLY WARNING`` adds
             nothing; an answer whose assign printed a message and left no readable status says
             that instead, since its count is then unread.
+            THE WINDOW'S WAIT (ludics#1962): when a measurement is all that refused the turn
+            (assign.py's THE WINDOW REFUSAL), the turn is asked again each ``RETRY`` seconds, so an
+            early conclusion is used and a pending window's mark is renewed, with its tries kept as
+            they were, until ``WINDOW_MARGIN`` past the deadline that answer gives; then it is
+            attention, naming the measurement. An open window's deadline is read afresh at each
+            asking, so a raised one, or the next window's, is waited for in its turn. A pending
+            window's counts from the turn's first pending answer, kept on the ledger's retry lines
+            (``pending_since``) across restarts, and starts again after an answer of another kind.
+            The boundary: a measurement with no deadline recorded, and a turn any other cause also
+            refused, spend tries; a turn partly assigned is attention, as above.
   result    each line needs ``request_id``, an absolute ``run`` and a 40-hex ``observed_sha``, and is
             concluded off the run record: ``execution conclude --from-run``, and when that refuses,
             ``--from-bg-run`` (a refused conclusion concludes nothing, so trying both reads is
@@ -854,6 +865,7 @@ OPEN_RUNS = (*OPEN_REVIEW, *OPEN_PLAN)  # a turn whose answer a background run s
 PAIRED = ("paired", "paired+critique")  # the board's ``planning`` values that pair a task
 RELAYING = "relaying"  # PAIRED PLANNING: a relay on record before its unstick, so never sent twice
 LEG_RESULT_WAIT = 600  # A LEG THAT ENDED: allow time for the worker to report EXECUTION_RESULT
+WINDOW_MARGIN = LEG_RESULT_WAIT  # THE WINDOW'S WAIT: a run that used its whole budget is still reported and concluded
 PLAN_WAIT = 1800.0  # PAIRED PLANNING: a peer run still going this long after its PLAN_READY is stopped
 PEER_STATUS_WAIT = 15.0  # a terminal run's receiver check must leave the sweep free to expire other runs
 PEER_PLAN_WAIT = 300.0  # a peer-plan.sh verb's own bound: gh, the board, a worktree and a spawn
@@ -1097,10 +1109,11 @@ UNSTICK_OUTCOMES = ("landed", "failed", "not-asked", "nothing-assigned", "messag
 
 def assign_status(path: str, rc: int) -> dict[str, Any] | None:
     """``execution assign``'s status file (assign.py, THE STATUS), read fail-closed: None unless it is
-    one object of its four fields and, optionally, ``asleep`` (absent: none) and ``alternates`` (absent:
-    false), its ``exit`` this call's status, its ``unstick`` a known outcome, its ``tally`` single lines,
-    its ``lease_lost`` a single line, its ``asleep`` distinct single-line box names and its
-    ``alternates`` a boolean."""
+    one object of its four fields and, optionally, ``asleep`` (absent: none), ``alternates`` (absent:
+    false) and ``windows`` (absent: none), its ``exit`` this call's status, its ``unstick`` a known outcome, its ``tally`` single lines,
+    its ``lease_lost`` a single line, its ``asleep`` distinct single-line box names, its
+    ``alternates`` a boolean and its ``windows`` each a ``pending`` boolean, whole ``left`` seconds and
+    single-line ``facts``."""
     try:
         with open(path, encoding="utf-8") as f:
             data: Any = json.load(f)
@@ -1119,7 +1132,11 @@ def assign_status(path: str, rc: int) -> dict[str, Any] | None:
         return None
     if type(status.setdefault("alternates", False)) is not bool:
         return None
-    if (set(status) != {"exit", "unstick", "tally", "lease_lost", "asleep", "alternates"} or type(status["exit"]) is not int or status["exit"] != rc
+    windows = record_list(status.setdefault("windows", []))
+    if windows is None or not all(set(w) == {"pending", "left", "facts"} and type(w["pending"]) is bool and type(w["left"]) is int
+                                  and isinstance(w["facts"], str) and "\n" not in w["facts"] for w in windows):
+        return None
+    if (set(status) != {"exit", "unstick", "tally", "lease_lost", "asleep", "alternates", "windows"} or type(status["exit"]) is not int or status["exit"] != rc
             or status["unstick"] not in UNSTICK_OUTCOMES or lines is None
             or not all(isinstance(line, str) and line and "\n" not in line for line in lines)
             or not isinstance(lost, str) or "\n" in lost):
@@ -1954,6 +1971,8 @@ class Driver:
             if box:
                 return self.wake(worker, turn, box, rows, carried, message, spare)
             idle = f"; eligible but asleep: {', '.join(asleep)}{idle}"
+        if done.rc == 1 and status is not None and status["windows"]:
+            return self.await_windows(worker, turn, status["windows"], last, message, idle)
         if done.rc == 1 and tries < TRIES:
             return self.note(worker, turn, "request", "retry", f"execution assign refused a block (try {tries} of {TRIES}){idle}",
                              tries=tries, next=now() + RETRY)
@@ -1968,6 +1987,22 @@ class Driver:
                        f"; no unstick of assign's ran ({outcome}): the worker was not sent its assignments")
         self.attention(worker, turn, "request", f"execution assign exit {done.rc}" + (f" after {tries} tries" if done.rc == 1 else "")
                        + f": read its lines before anything else{resumed}; the request is in the turn's message{idle}{counted}", message)
+
+    def await_windows(self, worker: Worker, turn: int, windows: list[dict[str, Any]], last: dict[str, Any] | None,
+                      message: str, idle: str) -> None:
+        """THE WINDOW'S WAIT (the header): asked again with no try spent, or attention once one is past its deadline."""
+        at = now()
+        retry = last if last is not None and last.get("status") == "retry" else {}
+        since = float(retry.get("pending_since", at))
+        late = [w for w in windows if w["left"] + WINDOW_MARGIN <= (at - since if w["pending"] else 0)]
+        if late:
+            return self.attention(worker, turn, "request", f"past its deadline and the {WINDOW_MARGIN // 60} min after it, a"
+                                  f" measurement still holds the turn's request back: {'; '.join(w['facts'] for w in late)}."
+                                  " Conclude what holds the box (fleet-worker.sh execution list --active), then assign the"
+                                  f" request by hand{idle}", message)
+        self.note(worker, turn, "request", "retry", f"a measurement holds the request back: {'; '.join(w['facts'] for w in windows)};"
+                  f" asked again every {RETRY} s, no try spent{idle}", tries=int(retry.get("tries", 0)), next=at + RETRY,
+                  **({"pending_since": since} if any(w["pending"] for w in windows) else {}))
 
     def wakes(self, worker: Worker, turn: int) -> Wakes | None:
         """THE WAKE HISTORY (the header) of the turn: every box its ``waking`` lines name, the intent included. None
