@@ -239,6 +239,10 @@ class Run:
     def state(self) -> str:
         return f"{self.status}/{self.conclusion}" if self.status == "completed" else self.status
 
+    def repeatable(self) -> bool:
+        """Whether ``repeat`` takes this run: a completed success, so not a skipped or neutral one."""
+        return self.status == "completed" and self.conclusion == "success"
+
     def refusal(self) -> str:
         """Why this run is not re-run (the module docstring's boundary); "" when it is."""
         if self.status != "completed":
@@ -294,7 +298,7 @@ def _check_cancel_jobs(session: GhSession, repo: str, ids: Sequence[str], force:
 
 def _check_repeat(session: GhSession, repo: str, run: Run, jid: str) -> None:
     # gh --job takes a repository-wide id. Bind it to the head's run before sending it.
-    if run.status != "completed" or run.conclusion != "success":
+    if not run.repeatable():
         fail(1, f"rerun: REFUSING, run {run.rid} is {run.state()}. Repeat requires a completed successful run.")
     jobs = read_jobs_complete(session, repo, run.rid)
     if not jobs:
@@ -404,8 +408,8 @@ def run(session: GhSession, args: list[str]) -> int:
             why = found.cancel_refusal() if action == "cancel" else found.refusal()
             if why:
                 refused.append(f"run {rid} ({found.name}): {why}")
-                # Only what ``_check_repeat`` takes: a completed success, and never the tip form.
-                if action != "cancel" and not tip and found.state() == "completed/success":
+                # The tip form has no ``repeat``.
+                if action != "cancel" and not tip and found.repeatable():
                     repeats.append(f"To repeat one successful job of run {rid}: `{lister} repeat {rid} <job-id>`"
                                    f" (`{lister} jobs {rid}` lists the ids; a red repeat of a required job"
                                    " makes the head red).")
