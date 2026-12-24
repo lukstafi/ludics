@@ -1805,6 +1805,7 @@ version of the script holds a read-only token. A belief that needs a state this 
 have, or a fact the API does not carry — a dirty PR pushed to under observation, a 300-file
 compare, the push time behind `updated_at` — prints as `skip`, so the unpinned set is visible in
 every run. Run it locally with `gh` auth: `ship-pr/scripts/pr-review-api-contract.sh lukstafi/ludics`.
+`CONTRACT_SECTIONS='<name> ...'` runs only the named sections, as its fixture suite's doctored cases do.
 
 `.github/workflows/base-watch.yml` gives main's own CI verdict an owner (ludics-lite#73). Every
 worker's session starts by branching off main, and nothing read main's verdict between waves: main

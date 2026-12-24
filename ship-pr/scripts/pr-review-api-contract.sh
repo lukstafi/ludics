@@ -50,6 +50,12 @@
 #                            commit-files paging commit_files rests on (ludics-lite#177). Another
 #                            repository's commit, by default: this one has none that wide, and
 #                            the endpoint's paging is GitHub's, not a repository's
+#   CONTRACT_SECTIONS        the sections to run, by name, separated by blanks (SECTIONS below lists
+#                            them; default, or empty: all). A section reads for itself what an
+#                            earlier one read in a whole run, so one alone makes the claims it makes
+#                            there; the verdict of such a run names what ran, and speaks for nothing
+#                            else. For the fixture suite's doctored cases (ludics#1639); the
+#                            workflow runs them all
 #   REVIEWER                 the review app's login without its [bot] suffix (pr-review.sh's)
 #
 # Exit 0: every checkable belief holds. 1: at least one MOVED (listed, all of them — the script
@@ -324,6 +330,26 @@ read_all_runs() {
   [ "$MOVED" -ne "$before" ] || ALL_RUNS_OK=1
 }
 
+# The closed-PR list, read ONCE like the runs feed: the merged-PR claims and the summary-row sample
+# both draw on it. Merged first, then the cut: closed-unmerged PRs would otherwise eat the sample,
+# silently — and merged_at is asserted present, since a dropped field would empty the sample the
+# same way.
+CLOSED_READ=""
+read_closed() {
+  [ -z "$CLOSED_READ" ] || return 0
+  CLOSED_READ=1
+  closed=$(api "repos/$REPO/pulls?state=closed&sort=updated&direction=desc&per_page=100")
+  pin "pulls?state=closed is a list whose rows carry merged_at (present, null when closed unmerged)" \
+    'type == "array" and all(.[]; has("merged_at"))' "$closed"
+  is_list "$closed" || closed='[]'
+}
+
+# The sections, in the order a whole run makes them, each the function section_<name> (its dashes
+# underscores). What one section shares with a later one is a read made once, by whichever needs it
+# first (section_anchors, read_all_runs, read_closed), never a variable the earlier one left: that
+# is what lets a section run alone (ludics#1639). They are called plain, so errexit holds in them.
+SECTIONS="anchors tip-runs base-runs run-jobs check-runs green-job pulls reviewer summary threads commit-files"
+
 # The fixture suite (test-pr-review-api-contract.sh) loads everything above — the helpers, the
 # scratch directory and the EXIT trap that removes it — without the reads below: sourced with
 # CONTRACT_TEST_SOURCE_ONLY=1, this file ends here (ludics-lite#91). pr-review.sh's own
@@ -332,7 +358,25 @@ if [ "${CONTRACT_TEST_SOURCE_ONLY:-}" = 1 ]; then
   return 0 2>/dev/null || { echo "pr-review-api-contract.sh: CONTRACT_TEST_SOURCE_ONLY=1 is for sourcing this file, not running it" >&2; exit 2; }
 fi
 
+wanted_sections=" $SECTIONS "
+if [ -n "${CONTRACT_SECTIONS:-}" ]; then
+  read -r -d '' -a wanted <<<"$CONTRACT_SECTIONS" || true
+  [ "${#wanted[@]}" -gt 0 ] || { echo "pr-review-api-contract.sh: CONTRACT_SECTIONS names no section; the sections: $SECTIONS" >&2; exit 2; }
+  for sec in "${wanted[@]}"; do
+    case " $SECTIONS " in
+    *" $sec "*) ;;
+    *) printf 'pr-review-api-contract.sh: CONTRACT_SECTIONS names a section there is not, %q; the sections: %s\n' "$sec" "$SECTIONS" >&2; exit 2 ;;
+    esac
+  done
+  wanted_sections=" ${wanted[*]} "
+fi
+
 # --- the anchors ------------------------------------------------------------------------------
+# Run ahead of every section that is about the base branch or its tip, selected or not.
+ANCHORS_READ=""
+section_anchors() {
+[ -z "$ANCHORS_READ" ] || return 0
+ANCHORS_READ=1
 section "anchors on $REPO"
 if [ -n "${CONTRACT_BASE:-}" ]; then
   BASE="$CONTRACT_BASE"
@@ -359,8 +403,11 @@ echo "      base $BASE tip $HEAD"
 ref=$(api "repos/$REPO/git/ref/heads/$BASE_ENC")
 pin "git/ref/heads/<encode_ref branch> answers one ref whose object is the branch tip's commit (branchtip.py's read of a head's branch)" \
   'type == "object" and .object.type == "commit" and .object.sha == $tip' "$ref" --arg tip "$HEAD"
+}
 
 # --- actions/runs?head_sha= -------------------------------------------------------------------
+section_tip_runs() {
+section_anchors
 section "actions/runs?head_sha=<tip> — run_signal's feed"
 # The newest 100 rows, not the whole history: these are shape claims, a sample carries them, and
 # a tip that accumulates a scheduled run a day would otherwise grow every read without bound.
@@ -471,6 +518,7 @@ if is_num "$wid"; then
 else
   skip "workflow_id resolves to a workflow file" "$UNUSABLE"
 fi
+}
 
 # --- actions/workflows, and actions/workflows/<id>/runs?branch=&event=push -----------------------
 # The two endpoints `cmd_base` reads, and neither was addressed here until ludics-lite#90: the
@@ -478,6 +526,8 @@ fi
 # #41's class exactly. `base` is what every worker reads at session start, what the coordinator
 # reads after a merge, and what base-watch files issues from, so a field that moved here is a
 # false green or a false red with no fixture able to notice.
+section_base_runs() {
+section_anchors
 section "actions/workflows?per_page=100 and actions/workflows/<id>/runs?branch=&event=push — cmd_base's feeds"
 wfs=$(api "repos/$REPO/actions/workflows?per_page=100")
 pin "the workflow list is workflows[], with total_count beside it" \
@@ -570,8 +620,10 @@ else
     skip "the page comes back newest-first" "one push run on $BASE for this workflow: a single row shows no order"
   fi
 fi
+}
 
 # --- actions/runs/<id>/jobs ---------------------------------------------------------------------
+section_run_jobs() {
 section "actions/runs/<id>/jobs — run_jobs' feed (run_red_is_advisory_only, run_inflight_is_advisory_only)"
 read_all_runs
 # The sample is the latest run of ANY conclusion conclusion_class calls red, since the advisory
@@ -611,8 +663,11 @@ elif [ -n "$ALL_RUNS_OK" ]; then
 else
   skip "a red run's jobs name the red job" "$UNUSABLE"
 fi
+}
 
 # --- commits/<sha>/check-runs ---------------------------------------------------------------------
+section_check_runs() {
+section_anchors
 section "commits/<tip>/check-runs?filter=latest — build_checks's feed"
 checks=$(api "repos/$REPO/commits/$HEAD/check-runs?filter=latest&per_page=100" | pages check_runs) # the first 100: a sample, like the runs
 pin "the feed is check_runs[]" 'type == "array"' "$checks"
@@ -718,8 +773,11 @@ else
   fi
 fi
 fi
+}
 
 # --- a green job's check-run URL and its log head ------------------------------------------------
+section_green_job() {
+read_all_runs # ahead of the header: in a whole run its claims stand in an earlier section
 section "a green job's check-run URL and its log head — images.py's NEW IMAGE read, and the job ids jobsteps.py and the cancellation notice take off the URL"
 # Diagnostics that go quiet by design when a shape is not theirs (ludics#975): images.py prints a
 # red job's NEW IMAGE line only when the check run's html_url is exactly
@@ -763,7 +821,6 @@ url_claim="a green Actions job's check-run html_url is https://github.com/<owner
 # at its first read (read_all_runs), the sampled head's check runs below. A field that moved there
 # is a MOVED and the claims below skip behind it; a well-formed feed with nothing eligible in it
 # is the one plain skip.
-read_all_runs
 if [ -z "$ALL_RUNS_OK" ]; then
   skip "$green_claims" "$UNUSABLE"
 else
@@ -843,8 +900,10 @@ print(image_of_log(sys.stdin.buffer.read().decode("utf-8", "replace")) or "")' <
   fi
 fi
 fi
+}
 
 # --- pulls/<n> -----------------------------------------------------------------------------------
+section_pulls() {
 section "pulls/<n> — pr_head_read, the review and build clocks, warn_base_drift and await_mergeable"
 if [ -n "$STALE_BASE_PR" ]; then
   pr=$(api "repos/$REPO/pulls/$STALE_BASE_PR")
@@ -953,12 +1012,7 @@ else
   skip "base.sha is a stale snapshot on a merged PR" "set CONTRACT_STALE_BASE_PR to a merged PR whose base moved before it merged"
 fi
 
-# Merged first, then the cut: closed-unmerged PRs would otherwise eat the sample, silently — and
-# merged_at is asserted present, since a dropped field would empty the sample the same way.
-closed=$(api "repos/$REPO/pulls?state=closed&sort=updated&direction=desc&per_page=100")
-pin "pulls?state=closed is a list whose rows carry merged_at (present, null when closed unmerged)" \
-  'type == "array" and all(.[]; has("merged_at"))' "$closed"
-is_list "$closed" || closed='[]'
+read_closed
 recent=$(jq -c '[.[] | select(.merged_at != null)] | .[0:10]' <<<"$closed")
 n_recent=$(jq length <<<"$recent")
 if [ "$n_recent" -ge 1 ]; then
@@ -1071,8 +1125,10 @@ skip "a push made while mergeable_state=dirty gets no pull_request run" "needs a
 # ludics-lite#38 (09:12:31Z before a push, 09:17:29Z five seconds after) and is not re-checkable
 # without pushing; the field's shape on the single-PR read is pinned above.
 skip "a push moves the PR's updated_at (the push clock)" "the PR carries no push time; measured live on ludics-lite#38, not re-checkable without a push"
+}
 
 # --- the reviewer's feeds ----------------------------------------------------------------------------
+section_reviewer() {
 section "reactions, reviews and comments on a reviewed PR — status_state's and review_rounds's feeds"
 if [ -n "$REVIEWED_PR" ]; then
   reactions=$(api --paginate "repos/$REPO/issues/$REVIEWED_PR/reactions?per_page=100" | jq -s 'add')
@@ -1184,6 +1240,7 @@ if [ -n "$REVIEWED_PR" ]; then
 else
   skip "the reviewer feeds' shapes" "set CONTRACT_REVIEWED_PR to a PR the review app reviewed and approved"
 fi
+}
 
 # --- the summary row on recent merged PRs ---------------------------------------------------------
 # status_state reads the summary comment's newest Code Review row as a verdict: Completed on the
@@ -1213,11 +1270,13 @@ fi
 #     datetime (fractional seconds dropped, as status_state drops them). If the app ever reverses
 #     the order, this goes red before a findings round is read as approved.
 # The sample is the newest merged PRs (CONTRACT_SUMMARY_SAMPLE, default 60) of the closed-PR list
-# the pulls section read (the 100 most recently updated), since the summary comment is edited in
+# read_closed reads (the 100 most recently updated), since the summary comment is edited in
 # place and a merged PR's is the last state it reached — so only a PR merged on a findings round
 # (its last review naming the head its Completed row names) carries the order at all: 8 of the 60
 # on this repository when the belief was written (2026-09-29), every one holding by 2-4 s. A
 # sample with no such PR says so as a skip.
+section_summary() {
+read_closed # ahead of the header, as in section_green_job
 section "the Codex summary row on recent merged PRs — status_state's Completed and Failed readings"
 SUMMARY_SAMPLE="${CONTRACT_SUMMARY_SAMPLE:-60}"
 is_num "$SUMMARY_SAMPLE" || { echo "pr-review-api-contract.sh: CONTRACT_SUMMARY_SAMPLE must be a number, got '$SUMMARY_SAMPLE'" >&2; exit 2; }
@@ -1294,6 +1353,7 @@ else
   pin "a findings review is submitted before its row flips to Completed: the app's last review naming the newest Completed row's commit is not after that row, on $(jq length <<<"$ordered") sampled PRs (status_state's 'nothing since the 👀' rests on it, #453)" \
     'all(.[]; .review_at <= .row_at)' "$ordered"
 fi
+}
 
 # --- reviewThreads (GraphQL) ------------------------------------------------------------------------
 # The one GraphQL read: the open-thread gate (unresolved_threads) and `resolve` (find_thread) both
@@ -1317,6 +1377,7 @@ fi
 #     current-head finding to "earlier heads", and the fixtures make both up.
 # Reads: one verbatim page of 100, then the same query on a page small enough to make the anchor
 # span several pages, since one page shows nothing about "every page".
+section_threads() {
 section "reviewThreads on #${THREADS_PR:-?} (GraphQL) — the open-thread gate's and resolve's read"
 if [ -z "$THREADS_PR" ]; then
   skip "the reviewThreads connection's shape" "set CONTRACT_THREADS_PR to a PR with review threads whose first comments' ids run past 2^31"
@@ -1392,6 +1453,7 @@ else
   fi
 fi
 skip "reviewThreads paged past 100 threads" "no PR here has more than one page of 100 threads; the paging itself is pinned above on a smaller page of the same query"
+}
 
 # --- commits/<sha> files ------------------------------------------------------------------------------
 # What commit_files reads for the paths-ignore recognition (ludics-lite#163, #177): one commit's
@@ -1404,6 +1466,7 @@ skip "reviewThreads paged past 100 threads" "no PR here has more than one page o
 # joins to the whole diff (GitHub documents 3000 as the most it serves). So commit_files' refusal
 # at 300 is conservative rather than a cap it must respect, and it is the backstop that refuses an
 # unpaginated read, whose wide answer is exactly one default page of 300.
+section_commit_files() {
 section "commits/<sha> files on ${WIDE_COMMIT:-?} — commit_files's feed (the paths-ignore walk)"
 if [ -z "$WIDE_COMMIT" ] || [ -z "$WIDE_COMMIT_FILES" ]; then
   skip "the commit-files paging commit_files rests on" "set CONTRACT_WIDE_COMMIT (<owner/name>@<sha>, wider than 300 files) and CONTRACT_WIDE_COMMIT_FILES (its file count)"
@@ -1444,8 +1507,14 @@ else
   fi
 fi
 skip "compare's 300-file cap" "no compare of that size exists in this repository"
+}
+
+for sec in $SECTIONS; do
+  case "$wanted_sections" in *" $sec "*) "section_${sec//-/_}" ;; esac
+done
 
 # --- the verdict --------------------------------------------------------------------------------------
 section "verdict"
+[ -z "${CONTRACT_SECTIONS:-}" ] || echo "PARTIAL: CONTRACT_SECTIONS selected${wanted_sections% }; no other section's beliefs were checked"
 echo "$CLAIMS beliefs checked ($((CLAIMS - WRAPPER_CLAIMS)) + $WRAPPER_CLAIMS per-workflow wrapper claim(s), one per workflow the base-runs search asked), $MOVED moved, $SKIPPED unpinned here"
 [ "$MOVED" -eq 0 ] || { echo "pr-review-api-contract.sh: $MOVED belief(s) the fixtures encode no longer hold on $REPO — see MOVED above" >&2; exit 1; }
