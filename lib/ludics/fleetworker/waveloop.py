@@ -199,7 +199,8 @@ def workers_slots(cfg: Config, box: str) -> str:
         count += f" with --cpu, {len(order(False, False))} {'of them ' if shared else ''}with a GPU"
     if lane is None:
         return f"{count}; no short-batch lane"
-    kind = "" if not tokens else "--cpu " if lane in order(True, True) else "GPU "
+    takers = [name for name, cpu in (("--cpu ", True), ("GPU ", False)) if lane in order(cpu, True)]
+    kind = takers[0] if len(takers) == 1 else ""
     return f"{count}; slot {lane} is the short-batch lane ({kind}--short)"
 
 

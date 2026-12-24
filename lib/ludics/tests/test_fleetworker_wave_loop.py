@@ -361,10 +361,14 @@ class ReservedLoop(unittest.TestCase):
 
     def test_the_reserved_line_where_cpu_batches_take_the_tokens(self) -> None:
         # slot.py's THE SHARED TOKENS: the lane never yields, and the two classes' slots are the same ones.
-        cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": "tuf", "FLEET_BOX_CORRECTNESS_SLOTS": "tuf=5",
-                                   "FLEET_BOX_GPU_TOKENS": "tuf=3", "FLEET_BOX_CPU_ON_TOKENS": "tuf"})
-        self.assertEqual(waveloop.workers_slots(cfg, "tuf"),
-                         "3 of 5 slots with --cpu, 3 of them with a GPU; slot 4 is the short-batch lane (--cpu --short)")
+        for slots, want in (
+                (5, "3 of 5 slots with --cpu, 3 of them with a GPU; slot 4 is the short-batch lane (--cpu --short)"),
+                # The lane a token: either class's --short batch takes it.
+                (4, "2 of 4 slots with --cpu, 2 of them with a GPU; slot 3 is the short-batch lane (--short)")):
+            with self.subTest(slots=slots):
+                cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": "tuf", "FLEET_BOX_CORRECTNESS_SLOTS": f"tuf={slots}",
+                                           "FLEET_BOX_GPU_TOKENS": "tuf=3", "FLEET_BOX_CPU_ON_TOKENS": "tuf"})
+                self.assertEqual(waveloop.workers_slots(cfg, "tuf"), want)
 
     def test_the_loops_refusal_line_carries_the_windows_facts(self) -> None:
         # THE HOLDER'S FACTS (registry.py, ludics#1698): tip-run's own yield, whole on the loop's line.

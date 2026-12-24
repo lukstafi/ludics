@@ -8496,22 +8496,21 @@ kill -9 "$r1" 2>/dev/null; wait "$r1" 2>/dev/null
 # FLEET_BOX_CPU_ON_TOKENS (ludics#1981) under the site's own defaults: it names tuf-amd-linux alone,
 # so with the one ordinary slot past the tokens held, a --cpu batch takes a token there and still
 # none on rog-nv-linux.
-site_slot() { # <box> <slot argument>...
-  local box="$1"; shift
-  env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOX_GPU_TOKENS -u FLEET_BOX_CPU_ON_TOKENS -u FLEET_BOXES \
-    FLEET_LOCAL_BOX="$box" FLEET_ANCHOR="$box" "$FW" execution slot "$@"
-}
-site_slot rog-nv-linux --cpu -- sleep 60 > "$TMP/slot-s1.log" 2>&1 &
+# Arrays, not a function: a background function's $! is a subshell, whose kill leaves the holder.
+SITE=(env -u FLEET_BOX_CORRECTNESS_SLOTS -u FLEET_BOX_GPU_TOKENS -u FLEET_BOX_CPU_ON_TOKENS -u FLEET_BOXES)
+SITE_ROG=("${SITE[@]}" FLEET_LOCAL_BOX=rog-nv-linux FLEET_ANCHOR=rog-nv-linux "$FW" execution slot)
+SITE_TUF=("${SITE[@]}" FLEET_LOCAL_BOX=tuf-amd-linux FLEET_ANCHOR=tuf-amd-linux "$FW" execution slot)
+"${SITE_ROG[@]}" --cpu -- sleep 60 > "$TMP/slot-s1.log" 2>&1 &
 s1=$!
-site_slot tuf-amd-linux --cpu -- sleep 60 > "$TMP/slot-s2.log" 2>&1 &
+"${SITE_TUF[@]}" --cpu -- sleep 60 > "$TMP/slot-s2.log" 2>&1 &
 s2=$!
 if held "$TMP/slot-s1.log" "slot 4 of 4 held" && held "$TMP/slot-s2.log" "slot 5 of 5 held"; then
   expect "the site default keeps rog-nv-linux's tokens from a --cpu batch" 1 "(4 of 4) busy after 0s; .*; slots 1-2 are GPU tokens, which no --cpu batch takes" -- \
-    site_slot rog-nv-linux --wait 0 --cpu -- echo site-rog
+    "${SITE_ROG[@]}" --wait 0 --cpu -- echo site-rog
   expect "...and gives tuf-amd-linux's second --cpu batch a free one" 0 "slot 3 of 5, GPU token 3 of 3 held for: echo site-tuf" -- \
-    site_slot tuf-amd-linux --wait 0 --cpu -- echo site-tuf
+    "${SITE_TUF[@]}" --wait 0 --cpu -- echo site-tuf
   expect "...beside the lane for a short one" 0 "slot 4 of 5, the short-batch lane, held for: echo site-short" -- \
-    site_slot tuf-amd-linux --wait 0 --cpu --short -- echo site-short
+    "${SITE_TUF[@]}" --wait 0 --cpu --short -- echo site-short
 fi
 kill -9 "$s1" "$s2" 2>/dev/null; wait "$s1" "$s2" 2>/dev/null
 expect "an entry of FLEET_BOX_CPU_ON_TOKENS outside the roster is refused" 1 "FLEET_BOX_CPU_ON_TOKENS names stale-box, which is not in FLEET_BOXES" -- \
