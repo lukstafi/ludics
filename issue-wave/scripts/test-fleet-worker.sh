@@ -2498,8 +2498,9 @@ expect "a real server left with no session (exit-empty off) is still checked" 1 
   "${fresh[@]}" FLEET_TMUX_SOCKET="$envsock" "$FW" preflight testbox --no-probe
 kill_real_server "$envsock"
 # The printed remedy, followed as printed with a live worker session on the server (#1922): one
-# variable moved, one (with a blank) gained and two dropped since the server started.
-printf 'export HIP_PATH="/opt/a b"\n' >> "$HOME/.config/fleet/env.sh"
+# variable moved, one (with a blank, and a last `;`, which tmux reads too) gained and two dropped
+# since the server started.
+printf 'export HIP_PATH="/opt/a b;"\n' >> "$HOME/.config/fleet/env.sh"
 real_server "$envsock" iw-real PATH="/old/bin:$PATH" ROCM_PATH=/usr OPAM_SWITCH_PREFIX=/o
 pane=$("$REAL_TMUX" -L "$envsock" list-panes -t =iw-real -F '#{pane_pid}')
 expect "a server stale in all four variables refuses while its worker is live" 1 "stale tmux server environment (PATH entry 1 is /old/bin in the server" -- \

@@ -1557,6 +1557,7 @@ class TmuxEnvironment(unittest.TestCase):
                 'case "$1" in\n'
                 '  show-environment) exec /bin/cat "$HOME/server" ;;\n'
                 '  new-session) printf "PATH=%s\\n" "$PATH" > "$HOME/server" ;;\n'
+                '  display-message) echo "/tmp/a b/default"; exit 0 ;;\n'
                 '  *) exit 0 ;;\n'
                 'esac\n'
                 'printf "%s\\n" "$PATH" "${ROCM_PATH-unset}" "${HIP_PATH-unset}" "${OPAM_SWITCH_PREFIX-unset}"\n'
@@ -1595,6 +1596,14 @@ check() (
         result = self.client("true\n", "type() { return 1; }\ncheck 1")
         self.assertEqual(result.returncode, 1, result)
         self.assertEqual(result.stdout, "no tmux on PATH\n")
+
+    def test_the_remedy_names_the_default_servers_socket(self) -> None:
+        # The operator's shell may sit in a session of another server, where a bare `tmux` goes.
+        result = self.client("export PATH=/new\n", 'printf "PATH=/old\\nROCM_PATH=/usr\\n" > "$HOME/server"\n'
+                             'type() { printf %s "$HOME/tmux"; }\ncheck 1')
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn(r"run `tmux -S /tmp/a\ b/default set-environment -g PATH /new && "
+                      r"tmux -S /tmp/a\ b/default set-environment -gu ROCM_PATH`", result.stdout)
 
     def linux_refusal(self, environment: str | None) -> str:
         """check 1's refusal on a Linux box whose /etc/environment is the text given (None: absent)."""
