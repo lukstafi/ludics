@@ -612,6 +612,15 @@ class Review(WaveDirCase):
         self.assertIn("`EXACT HEAD ONLY`, or no line: only a run at exactly `" + head + "` counts", prompt)
         self.assertNotIn("no declared input changed", prompt)
 
+    def test_a_settings_only_measurement_keeps_the_exact_head_rule(self) -> None:
+        """ludics#1923: its inputs are released at conclusion, so unchanged ones carry it nowhere."""
+        measured = self.measured()
+        head = self.commit({"bench/results/t.csv": "new\n"})
+        marked = {**self.execution_record(measured, inputs=["src/"]), "settings_only": True}
+        prompt = self.prompt_at(head, marked)
+        self.assertIn(f"measured at `{measured}`: EXACT HEAD ONLY: its request said settings_only", prompt)
+        self.assertNotIn("no declared input changed", prompt)
+
     def test_a_measurement_at_the_head_needs_no_inputs(self) -> None:
         head = self.measured()
         prompt = self.prompt_at(head, self.execution_record(head, "bare"), self.execution_record(head, "dead", inputs=["nothing"]))

@@ -327,6 +327,7 @@ repository's open ones on a branch that a ``prep/*.json`` of the ``--wave`` file
 the base's own ``branch``; inputs.py's ``holding`` compares each. Not counted: a PR on any other branch
 (another wave's, one a worker adopted), and one opened or pushed later. A PR that could not be
 compared is named. The count holds nothing: one that cannot be made is an ``ASSIGN NOTE`` saying why.
+Wave drive asks for no approval on it, and relays it with the rest of this verb's stderr, on return.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into

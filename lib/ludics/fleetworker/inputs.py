@@ -11,8 +11,10 @@ Like merge-build, merge-tree needs Git >= 2.38 and may add objects to the object
 
 ``holding`` (ludics#1923) asks the same comparison of each open PR: what merging its head into the
 base commit GitHub lists for it would change. That is the question merge's MEASUREMENT INPUTS gate
-asks (prreview/measurement.py), read here from Git, a rename on either side included. It is a
-count for a reader, never a gate: a PR that cannot be compared is named, not guessed.
+asks (prreview/measurement.py), read here from Git, a rename on either side included. The one known
+difference: a PR whose edit the base already carries under a renamed path changes nothing in the
+merge, so it is not counted here, while the gate holds it by its name. It is a count for a reader,
+never a gate: a PR that cannot be compared is named, not guessed.
 """
 
 import subprocess
