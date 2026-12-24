@@ -85,7 +85,7 @@ prreview/checkpoint.py     the review checkpoint's posted form (wave review writ
 prreview/measurement.py    merge's MEASUREMENT INPUTS: active measurements and passing results awaiting their PR hold overlapping changes (#1695, #1741)
 prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
 prreview/commentonly.py    whether a change is to comments only (the merge build's comments lines, #861)
-prreview/mergebuild.py     merge's build of the would-be merge commit (.github/ship-pr-merge-build, #611) and its plan (#1218)
+prreview/mergebuild.py     merge's build of the would-be merge commit (.github/ship-pr-merge-build, #611), its plan (#1218) and its post-merge command (#1864)
 prreview/mergeref.py       which merge commit the PR's own CI jobs tested, for leaving their part of that build out (#1726)
 prreview/scratchspace.py   whether the merge build's scratch can be written, and what fills its volume or quota (#1751)
 prreview/mergedry.py       merge-build, that build alone as a dry run for two revisions (#751)

@@ -279,6 +279,9 @@
 #                                          # the free-slot wait; a slot refusal (3) names
 #                                          # it. A PR that changes that config
 #                                          # gets a NOTE: the default branch's copy judged it.
+#                                          # Once the PR is merged, that config's post-merge
+#                                          # command runs, if it names one (#1864): a failure is
+#                                          # a WARNING and never changes the exit.
 #                                          # A build job that never got a runner (NO RUNNER,
 #                                          # NEVER STARTED, which `checks` names too) gets ONE
 #                                          # rerun per head run under --wait; then, or without

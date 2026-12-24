@@ -250,6 +250,21 @@ class Grammar(unittest.TestCase):
             assert isinstance(refusal, AboveGrammar), err
             self.assertIn("requires ship-pr-merge-build grammar 4", mergebuild.floor_refusal(refusal, "config"))
 
+    def test_a_post_merge_command_requires_grammar_five(self) -> None:
+        base = "command make\ninput *.c\n"
+        line = 'post-merge tools/prune.sh "$SHIP_PR_MERGE_HEAD_SHA" \n'
+        config, err = parsed("requires-grammar 5\n" + base + line)
+        self.assertEqual(config, BuildConfig("make", ("*.c",), post_merge='tools/prune.sh "$SHIP_PR_MERGE_HEAD_SHA"'), err)
+        for text, named in (
+            ("requires-grammar 4\n" + base + line, "open it with `requires-grammar 5`"),
+            ("requires-grammar 5\n" + base + line + line, "a second post-merge line"),
+            ("requires-grammar 5\n" + base + "post-merge\n", "blank line: post-merge"),
+        ):
+            with self.subTest(text=text):
+                config, err = parsed(text)
+                self.assertIsNone(config)
+                self.assertIn(named, err)
+
     def test_a_fleet_lease_requires_every_merge_to_build(self) -> None:
         config, err = parsed("command make\ntrigger always\nlease fleet\n")
         self.assertEqual(config, BuildConfig("make", (), trigger="always", fleet_lease=True))
@@ -1147,7 +1162,8 @@ class Build(Repo):
             contextlib.redirect_stderr(out),
         ):
             initial = mergebuild.merge_build(
-                session, "owner/repo", "7", head, drift.Drift(0, "release/1.3", head, base1), 100
+                session, "owner/repo", "7", head, drift.Drift(0, "release/1.3", head, base1),
+                mergebuild.read_config(session, "owner/repo", 100),
             )
             assert initial is not None
             self.assertEqual(initial.base_ref, "release/1.3")
@@ -1753,8 +1769,8 @@ class Scratch(Repo):
 
         with self.subTest(step="the plan's"), mock.patch("builtins.open", second_fails):
             scratch = tempfile.mkdtemp(prefix="pr-review-build.", dir=self.temp)
-            wrong = mergebuild._plan_checkout(  # pyright: ignore[reportPrivateUsage]
-                [], os.path.join(scratch, "plan"), scratch, os.path.join(scratch, "tree"), "/none", head)
+            wrong = mergebuild._separate_checkout(  # pyright: ignore[reportPrivateUsage]
+                [], os.path.join(scratch, "plan"), scratch, "/none", head, os.path.join(scratch, "tree"))
             self.assertIn(f"its checkout could not be made: {self.temp} is full (EDQUOT: ", wrong)
 
     def test_a_checkout_that_fails_on_a_full_quota_names_it(self) -> None:
@@ -2908,10 +2924,8 @@ class Refresh(Repo):
         first = git(self.work, "rev-parse", "HEAD")
         git(self.clone, "fetch", "-q", self.work, first)
         sides = drift.Drift(0, "main", head, first, [], {}, ["api.sh"], ["other.sh"])
-        with mock.patch.object(mergebuild, "read_config", return_value=config), mock.patch.object(
-            mergebuild, "_slot_runner", side_effect=AssertionError("guard took a slot")
-        ):
-            verdict = mergebuild.merge_build(GhSession(load_config({})), "owner/repo", "7", head, sides, 10, checkout=self.clone)
+        with mock.patch.object(mergebuild, "_slot_runner", side_effect=AssertionError("guard took a slot")):
+            verdict = mergebuild.merge_build(GhSession(load_config({})), "owner/repo", "7", head, sides, config, checkout=self.clone)
         assert verdict is not None
         self.assertEqual(verdict.base_sha, first)
         rc, out, refreshed = self.refresh(verdict, tip)
@@ -2925,10 +2939,8 @@ class Refresh(Repo):
         base = git(self.work, "rev-parse", "HEAD~1")
         config = BuildConfig("false", ("*.py",), guard="exit 18", guard_inputs=("*.sh",))
         sides = drift.Drift(0, "main", head, base, [], {}, ["api.sh"], [])
-        with mock.patch.object(mergebuild, "read_config", return_value=config), mock.patch.object(
-            mergebuild, "_build", side_effect=AssertionError("one-sided change started a build")
-        ):
-            verdict = mergebuild.merge_build(GhSession(load_config({})), "owner/repo", "7", head, sides, 10, checkout=self.clone)
+        with mock.patch.object(mergebuild, "_build", side_effect=AssertionError("one-sided change started a build")):
+            verdict = mergebuild.merge_build(GhSession(load_config({})), "owner/repo", "7", head, sides, config, checkout=self.clone)
         assert verdict is not None
         self.assertEqual(verdict.base_sha, base)
         rc, out, _ = self.refresh(verdict, tip)
@@ -3190,7 +3202,8 @@ class MergeRef(Repo):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
                 verdict = mergebuild.merge_build(
-                    session, repo, "7", self.head, drift.Drift(0, "main", self.head, self.tip), 100,
+                    session, repo, "7", self.head, drift.Drift(0, "main", self.head, self.tip),
+                    mergebuild.read_config(session, repo, 100),
                     override=override, clock=FuncClock(time=lambda: self.NOW),
                 )
             except cli.Exit as exc:
@@ -3721,6 +3734,108 @@ printf '%s\n' "$*" >>"$(dirname "$0")/gh-calls"
 echo "gh: no network in this test" >&2
 exit 1
 """
+
+
+class PostMerge(Repo):
+    """AFTER THE LANDING (#1864): the config's command runs at the merge commit, in a scratch
+    repository, and whatever stops it is a warning -- only a signal to merge raises."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.head, _ = self.sides("keep", "seam() { :; }")
+        self.land(self.head)
+        self.temp = os.path.join(self.dir, "scratch")
+        os.makedirs(self.temp)
+        self.seen = os.path.join(self.dir, "seen")
+
+    def land(self, head: str) -> None:
+        """GitHub's merge of ``head``, on the remote's main and not in the clone."""
+        tree = git(self.work, "merge-tree", "--write-tree", self.tip, head)
+        self.landed = git(self.work, "commit-tree", tree, "-p", self.tip, "-p", head, "-m", "Merge pull request #7")
+        git(self.work, "push", "-q", self.remote, f"{self.landed}:refs/heads/main")
+
+    def after(self, command: str, *, landed: str | None = None, checkout: str | None = None, cwd: str = "", **env: str) -> str:
+        """``post_merge``'s output, its command's included; the clone and the scratch directory are as
+        they were."""
+        refs = self.refs()
+        os.chdir(cwd or self.clone)
+        text = io.StringIO()
+        with (
+            tempfile.TemporaryFile("w+") as said, mock.patch.dict(os.environ, {"TMPDIR": self.temp, **env}),
+            mock.patch.object(mergebuild, "_slot_runner", side_effect=AssertionError("a slot was probed")),
+            contextlib.redirect_stdout(text), contextlib.redirect_stderr(text),
+        ):
+            kept = os.dup(2)  # the command writes to the descriptor, not to sys.stderr
+            os.dup2(said.fileno(), 2)
+            try:
+                mergebuild.post_merge("owner/repo", "7", self.head, self.landed if landed is None else landed, command, checkout)
+            finally:
+                os.dup2(kept, 2)
+                os.close(kept)
+            said.seek(0)
+            text.write(said.read())
+        self.assert_untouched(refs)
+        self.assertEqual(os.listdir(self.temp), [], "the scratch is gone")
+        return text.getvalue()
+
+    def test_it_runs_at_the_merge_commit_with_the_merged_pr_named(self) -> None:
+        command = (
+            f'{{ git rev-parse HEAD; git status --porcelain; echo "$SHIP_PR_MERGE_HEAD_SHA $SHIP_PR_MERGE_PR'
+            f' ${{SHIP_PR_MERGE_BASE_SHA-unset}} ${{SHIP_PR_MERGE_BASE_REF-unset}} ${{SHIP_PR_MERGE_REFRESH-unset}}";'
+            f' git merge-base --is-ancestor "$SHIP_PR_MERGE_HEAD_SHA" HEAD && echo merged; cat; }} >{shlex.quote(self.seen)};'
+            " git update-ref refs/heads/mine HEAD; echo dirty >>api.sh; echo pruned"
+        )
+        out = self.after(command, **{v: "inherited" for v in (
+            mergebuild.BASE_SHA_VAR, mergebuild.BASE_REF_VAR, mergebuild.REFRESH_VAR, mergebuild.PR_VAR, mergebuild.HEAD_SHA_VAR)})
+        self.assertEqual(Path(self.seen).read_text().splitlines(),
+                         [self.landed, f"{self.head} 7 unset unset unset", "merged"], out)
+        self.assertIn("pruned", out, "the command's output is shown")
+        self.assertIn("after the merge, owner/repo#7's post-merge command finished", out)
+        self.assertNotIn("WARNING", out)
+
+    def test_a_named_clone_serves_from_elsewhere(self) -> None:
+        out = self.after(f"git rev-parse HEAD >{shlex.quote(self.seen)}", checkout=self.clone, cwd=self.dir)
+        self.assertEqual(Path(self.seen).read_text().strip(), self.landed, out)
+
+    def test_whatever_stops_it_is_one_warning(self) -> None:
+        shallow = os.path.join(self.dir, "shallow")
+        git(self.dir, "clone", "-q", "--depth", "1", f"file://{self.remote}", shallow)
+        partial = os.path.join(self.dir, "partial")
+        git(self.dir, "clone", "-q", self.remote, partial)
+        git(partial, "config", "remote.origin.promisor", "true")
+        mark = f"echo ran >{shlex.quote(self.seen)}"
+        absent = "0" * 39 + "1"
+        for case, out, named, ran in (
+            ("exit", self.after(f"{mark}; echo no ref >&2; exit 3"), "FAILED (exit 3), its output above", True),
+            ("no commit", self.after(mark, landed="-"), "did not run: GitHub's answer named no merge commit", False),
+            ("absent", self.after(mark, landed=absent), f"did not run: fetching the merge commit {absent} from origin failed (", False),
+            ("no clone", self.after(mark, cwd=self.dir), "is in no clone of owner/repo (name one with -C <clone>)", False),
+            ("shallow", self.after(mark, checkout=shallow), f"the clone {shallow} is shallow, and it needs a full one", False),
+            ("partial", self.after(mark, checkout=partial), f"the clone {partial} is partial, and it needs a full one", False),
+            ("unusable", self.after("\0"), "could not run (", False),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(out.count("WARNING: after the merge, owner/repo#7's post-merge command "), 1, out)
+                self.assertIn(named, out)
+                self.assertIn("The PR stays merged and this exit is the merge's; run it by hand: ", out)
+                self.assertNotIn("command finished", out)
+                if ran:
+                    self.assertIn("no ref", out)
+        self.assertEqual(Path(self.seen).read_text(), "ran\n")
+        os.unlink(self.seen)
+        with mock.patch.object(mergebuild, "POST_MERGE_TIMEOUT", 1):
+            out = self.after(f"(sleep 3; {mark}) & sleep 30")
+        self.assertIn("post-merge command did not finish within 1s", out)
+        time.sleep(3)
+        self.assertFalse(os.path.exists(self.seen), "what it left running was ended with it")
+
+    def test_a_signal_to_merge_says_the_pr_is_merged(self) -> None:
+        with self.assertRaises(cli.Exit) as caught:
+            self.after(f"kill -TERM {os.getpid()}; sleep 30")
+        self.assertEqual(caught.exception.rc, 128 + signal.SIGTERM)
+        self.assertIn("post-merge command was interrupted by signal 15; it was stopped and its scratch removed,"
+                      " and owner/repo#7 stays MERGED", caught.exception.message)
+        self.assertEqual(os.listdir(self.temp), [], "the scratch is gone")
 
 
 class DryRun(Repo):

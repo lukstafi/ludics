@@ -46,6 +46,7 @@ WORKFLOW_COUNT=0                       # the repository's listed workflows (no .
 MERGE_STATE="merged=true state=MERGED" # what REST says after the merge call
 AUTO_MERGE_ARMED=""                    # nonempty = that read finds auto-merge armed
 MERGED_HEAD=""                         # nonempty = the head that read answers (`-` = none); empty = CURRENT_HEAD
+MERGED_COMMIT=merge-commit-sha         # and the merge commit it answers
 # nonempty = the PR has landed before the next eligible merge call, or before its post-refusal
 # REST probe. A configured first-call failure still takes precedence in the merge stub.
 ALREADY_MERGED=""
@@ -373,9 +374,9 @@ gh() {
       reads=${state#merged=}
       gh_fixture_parse "$@"
       gh_fixture_answer "$(jq -cn --argjson merged "${reads%% *}" --arg state "${state##*state=}" \
-        --arg head "${MERGED_HEAD:-$CURRENT_HEAD}" --arg armed "$AUTO_MERGE_ARMED" \
+        --arg head "${MERGED_HEAD:-$CURRENT_HEAD}" --arg armed "$AUTO_MERGE_ARMED" --arg landed "$MERGED_COMMIT" \
         '{merged: $merged, state: $state, head: {sha: (if $head == "-" then null else $head end)},
-          merge_commit_sha: "merge-commit-sha", auto_merge: (if $armed == "" then null else {merge_method: "merge"} end)}')"
+          merge_commit_sha: $landed, auto_merge: (if $armed == "" then null else {merge_method: "merge"} end)}')"
       ;;
     *'.commits|tostring'*)
       printf 'CALL commits-count\n' >>"$CALLS_FILE"
@@ -861,6 +862,7 @@ reset() {
   WORKFLOW_COUNT=0
   MERGE_STATE="merged=true state=MERGED"
   MERGED_HEAD=""
+  MERGED_COMMIT=merge-commit-sha
   AUTO_MERGE_ARMED=""
   ALREADY_MERGED=""
   MERGE_QUEUE=""
@@ -5582,6 +5584,38 @@ test_a_code_change_on_both_sides_still_builds() {
   assert_clone_untouched
 }
 
+# The config's post-merge command (#1864) runs once the PR is merged, at the commit GitHub reports,
+# here after a merge that needed no build. Its failure is a warning beside the merge's exit 0.
+test_a_landing_runs_the_configs_post_merge_command() {
+  local work tree
+  reset
+  build_fixture notes
+  work=$TEST_ROOT/build-notes/work
+  tree=$(build_git "$work" merge-tree --write-tree "$BUILD_TIP" "$BUILD_HEAD")
+  MERGED_COMMIT=$(build_git "$work" commit-tree "$tree" -p "$BUILD_TIP" -p "$BUILD_HEAD" -m landed)
+  build_git "$work" push -q "$(git -C "$BUILD_CLONE" remote get-url origin)" "$MERGED_COMMIT:refs/heads/main"
+  export POST_MERGE_LOG="$TEST_ROOT/post-merge"
+  : >"$POST_MERGE_LOG"
+  MERGE_BUILD_CONFIG=$'requires-grammar 5\ncommand sh ./api.sh\ninput *.sh\npost-merge printf "%s %s %s\\n" "$(git rev-parse HEAD)" "$SHIP_PR_MERGE_HEAD_SHA" "$SHIP_PR_MERGE_PR" >>"$POST_MERGE_LOG"; exit 3'
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  assert_eq "$MERGE_RC" 0 "a failed post-merge command leaves the merge's exit ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "merge build $REPO#7: no build" "no build was needed"
+  assert_contains "$MERGE_STDOUT" "$REPO#7 merged=true state=MERGED" "the landing was confirmed"
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_contains "$MERGE_STDERR" "post-merge command did not run: it needs a POSIX host" "Windows says it did not run"
+  else
+    assert_eq "$(cat "$POST_MERGE_LOG")" "$MERGED_COMMIT $BUILD_HEAD 7" "it ran once, at the merge commit, told the PR"
+    assert_contains "$MERGE_STDERR" "WARNING: after the merge, $REPO#7's post-merge command FAILED (exit 3)" "and its failure is said"
+  fi
+  assert_clone_untouched
+  # A merge the gate refuses runs nothing.
+  : >"$POST_MERGE_LOG"
+  FAIL_GRAPHQL=1
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  assert_eq "$MERGE_RC" 3 "unread threads refuse ($MERGE_OUTPUT)"
+  assert_eq "$(cat "$POST_MERGE_LOG")" "" "nothing ran for a merge that was not made"
+}
+
 # A repository without the config keeps today's behaviour: the clash above merges unbuilt.
 test_a_repository_without_the_config_builds_nothing() {
   reset
@@ -5966,6 +6000,7 @@ tests=(
   test_a_failed_build_refresh_after_write_confirms_a_concurrent_landing
   test_a_refused_gateway_resend_with_an_unanswered_probe_is_unknown
   test_no_build_input_on_both_sides_builds_nothing
+  test_a_landing_runs_the_configs_post_merge_command
   test_a_repository_without_the_config_builds_nothing
   test_an_unusable_merge_build_never_merges
   test_any_input_catches_a_single_side_clash

@@ -23,6 +23,7 @@ naming it:
     command <shell command>    exactly one: run by `sh -c` at the root of the merged tree
     guard <shell command>      at most one (grammar 4): THE GUARD, independent of command
     guard-input <glob>         one or more with guard, none without (grammar 4)
+    post-merge <shell command> at most one (grammar 5): AFTER THE LANDING, run once the PR is merged
     recheck <shell command>    at most one: replaces `command` only on a refresh (BASE FRESHNESS)
     lease fleet                at most one, requires `trigger always`: merge.py's MERGE LEASE
     input <glob>               one or more: the BUILD INPUTS (below); under `trigger always`
@@ -57,6 +58,29 @@ passes. A failure refuses (exit 1, no base comparison or override), a launch fai
 of a config with a guard checks the new local drift for newly due work, keeping previously due
 steps. A newly due command runs in full. The dry run does the same initial selection except that
 --plan-only never runs a guard or lets one trigger a plan, and --recheck-only never runs one.
+
+AFTER THE LANDING (#1864). For a project's own upkeep of a merged PR, such as pruning the refs that
+held its evidence. ``merge`` runs the ``post-merge`` command last: after it read the PR back as merged
+at the gated head, whoever's call landed it, and after the merge lease is released. It never runs for
+a refusal, a deferred auto-merge, a PR merged at another head (exit 1), a landing that could not be
+confirmed (exit 3), or a dry run. The config is the copy that judged the merge, so a PR that adds the
+line is not the first to run it; no trigger applies, and a merge that built nothing runs it too.
+
+It runs by ``sh -c`` in a full checkout of the merge commit GitHub reports, detached, in a scratch
+repository made as the build's is (HOW IT BUILDS, THE SCRATCH) and removed afterwards, so the clone's
+files and refs are never its. That needs the build's host and a full clone (HOSTS AND CLONES), named by
+``-C`` or the working directory. It takes no slot, so it is for a cheap command, and is ended after
+``POST_MERGE_TIMEOUT`` (300 s). Its stdin is ``/dev/null`` and its output goes to merge's stderr. It has
+merge's environment without the variables of THE COMMAND'S CONTRACT, which describe a candidate, but for
+
+    SHIP_PR_MERGE_HEAD_SHA     the PR's merged head, full SHA: the gated one
+    SHIP_PR_MERGE_PR           the PR's number, digits only
+
+(the merge commit is ``HEAD``). Two callers can each confirm one landing, so the command must bear
+running twice. Whatever stops it -- no usable clone, a failed fetch, a nonzero exit, its bound -- is one
+WARNING saying so, never retried, and merge's exit stays 0: the landing stands, and what was missed is
+the project's to run by hand. A signal to merge itself is no such failure: it ends the command
+(INTERRUPTS) and merge exits 128+n, saying that the PR is merged.
 
 BASE FRESHNESS (#1241). A passing build or one accepted over a failure shared with the base
 admits only the candidate it built. Before each merge attempt, one GraphQL response binds the
@@ -352,7 +376,8 @@ INTERRUPTS -- the recovery boundary. From before the scratch is made to the mome
 SIGTERM and SIGHUP to merge (and SIGINT while it has Python's default handler, so not when merge was
 started with it ignored) end whatever child is running -- a setup git call, the slot probe, or the
 build -- by its process group (SIGTERM, then SIGKILL five seconds later), then remove the scratch,
-and end merge with 128+n (SIGINT: a KeyboardInterrupt), nothing merged. Every child runs in a
+and end merge with 128+n (SIGINT: a KeyboardInterrupt), nothing merged (AFTER THE LANDING, the PR
+stays merged). Every child runs in a
 session of its own, so this is the only way a signal reaches it. A signal that lands while a child
 is being spawned or its group ended, or while the scratch is being made or removed, is held until
 that step ends and acted on at the next spawn or at the end, so neither a child nor a scratch
@@ -584,6 +609,7 @@ CONFIG_FILE = f".github/{CONFIG_LEAF}"
 DEFAULT_TIMEOUT = 1200
 GUARD_TIMEOUT = 60
 PLAN_TIMEOUT = 300  # THE PLAN's default bound
+POST_MERGE_TIMEOUT = 300  # AFTER THE LANDING's bound
 MAX_TIMEOUT = 86400  # a day: a larger `timeout` is a config error, refused before anything is built
 # The least a free slot (THE SLOT WAIT) and a measurement holding the box (WINDOW WAIT) are waited for. Equal to,
 # but not defined from, fleetworker/execution.py's BATCH_SLOT_WAIT: that is a worker batch's whole slot wait,
@@ -612,6 +638,7 @@ BASE_SHA_VAR = "SHIP_PR_MERGE_BASE_SHA"  # THE COMMAND'S CONTRACT: the merge com
 HEAD_SHA_VAR = "SHIP_PR_MERGE_HEAD_SHA"  # and its second
 BASE_REF_VAR = "SHIP_PR_MERGE_BASE_REF"  # the PR's target branch name, bare as GitHub reports it
 REFRESH_VAR = "SHIP_PR_MERGE_REFRESH"  # "0" on a first build, "1" on a refresh (re-check of a moved base)
+PR_VAR = "SHIP_PR_MERGE_PR"  # AFTER THE LANDING: the merged PR's number
 
 _LINE = re.compile(r"([a-z]+(?:-[a-z]+)*)(?:[ \t]+(.*))?")
 _FLOOR = re.compile(r"[1-9][0-9]{0,%d}" % (grammar.MAX_DIGITS - 1))  # THE GRAMMAR FLOOR's N
@@ -656,6 +683,7 @@ class BuildConfig:
     merge_ref_rest: str | None = None  # None beside jobs: they leave nothing
     guard: str | None = None
     guard_inputs: tuple[str, ...] = ()
+    post_merge: str | None = None  # AFTER THE LANDING's command
 
 
 @dataclass(frozen=True)
@@ -700,6 +728,7 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
     merge_ref_rest: str | None = None
     guard: str | None = None
     guard_inputs: list[str] = []
+    post_merge: str | None = None
     need: int | None = None
     first = True
     for n, raw in enumerate(text.split("\n"), 1):
@@ -742,6 +771,11 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
             guard = value
         elif key == "guard-input" and value:
             guard_inputs.append(value)
+        elif key == "post-merge" and value:
+            if post_merge is not None:
+                warn(f"{where} names a second post-merge line: {line}")
+                return None
+            post_merge = value
         elif key == "recheck" and value:
             if recheck is not None:
                 warn(f"{where} names a second recheck line: {line}")
@@ -803,7 +837,7 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
                 f"{where} holds a line that is none of `command <shell command>`, `recheck <shell command>`, `input <glob>`,",
                 f"`comments <glob>`, `timeout <seconds>`, `trigger same-input|any-input|always`, `plan <shell command>`,",
                 f"`plan-timeout <seconds>`, `merge-ref-job <workflow file> <job name>`, `merge-ref-rest <shell command>|nothing`,",
-                f"`guard <shell command>`, `guard-input <glob>`, `lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
+                f"`guard <shell command>`, `guard-input <glob>`, `post-merge <shell command>`, `lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
                 f"grammar {grammar.VERSION}), a # comment or a blank line: {line}",
             )
             return None
@@ -838,7 +872,7 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
         command, tuple(inputs), DEFAULT_TIMEOUT if timeout is None else timeout, trigger or "same-input", tuple(comments),
         plan, PLAN_TIMEOUT if plan_timeout is None else plan_timeout, recheck, fleet_lease,
         tuple(merge_ref_jobs), None if merge_ref_rest == NOTHING else merge_ref_rest,
-        guard, tuple(guard_inputs),
+        guard, tuple(guard_inputs), post_merge,
     )
 
 
@@ -1191,12 +1225,12 @@ class _Interrupts:
     def __init__(self) -> None:
         self.holding = False
         self.pending: int | None = None
+        self.what, self.outcome = "", ""
 
-    @staticmethod
-    def _raise(signum: int) -> None:
+    def _raise(self, signum: int) -> None:
         if signum == signal.SIGINT:
             raise KeyboardInterrupt
-        raise cli.Exit(128 + signum, f"the merge build was interrupted by signal {signum}; it was stopped and its scratch removed, nothing merged")
+        raise cli.Exit(128 + signum, f"{self.what} was interrupted by signal {signum}; it was stopped and its scratch removed, {self.outcome}")
 
     def _handler(self, signum: int, _frame: FrameType | None) -> None:
         if self.holding:
@@ -1222,8 +1256,10 @@ class _Interrupts:
             self.holding = was
 
     @contextlib.contextmanager
-    def installed(self) -> Generator[None]:
+    def installed(self, what: str = "the merge build", outcome: str = "nothing merged") -> Generator[None]:
+        """``what`` a signal stops, and the ``outcome`` for the PR its message states."""
         self.pending = None
+        self.what, self.outcome = what, outcome
         sigs = [signal.SIGTERM, signal.SIGHUP]
         if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
             sigs.append(signal.SIGINT)
@@ -1429,12 +1465,12 @@ def retained_build_logs(paths: tuple[str, ...]) -> str:
 
 
 def merge_build(
-    session: GhSession, repo: str, pr: str, gated: str, drift: Drift, cap: int, *,
+    session: GhSession, repo: str, pr: str, gated: str, drift: Drift, config: BuildConfig | None, *,
     checkout: str | None = None, ceiling: Ceiling | None = None, override: str = "",
     slot_wait: SlotOverride | None = None, clock: Clock | None = None,
 ) -> BuildVerdict | None:
-    """Build the would-be merge commit when the config and the drift read ask for it (the module
-    docstring); return to merge, or end the command with its refusal. ``checkout`` is ``merge
+    """Build the would-be merge commit when ``config`` (``read_config``'s: read on every merge, since
+    its trigger may be ``always``) and the drift read ask for it (the module docstring); return to merge, or end the command with its refusal. ``checkout`` is ``merge
     -C``'s clone (None: the working directory); ``override`` is ``--override``'s reason;
     ``slot_wait`` THE SLOT WAIT's override; ``clock`` dates THE MERGE REF's jobs (None: the
     environment's). A skip carries a verdict only for a PR touching a guard input."""
@@ -1449,8 +1485,6 @@ def merge_build(
                 f" --config <the PR's copy of {CONFIG_FILE}>"
             )
 
-    # The config first, on every merge: its trigger may be `always` (THE FORCED BUILD).
-    config = read_config(session, repo, cap)
     if config is None:
         note("absent there: nothing is built")
         return None
@@ -1614,16 +1648,13 @@ def _build_in_scratch(
 ) -> BuildVerdict | None:
     stop, pr = subject.stop, subject.pr
     # Keep creation and removal under the signal hold. Only SIGKILL should need watch's sweep.
-    override_dir = os.environ.get("TMPDIR")
-    parent = override_dir or buildhistory.state_dir(os.environ)
+    parent = _scratch_parent()
     scratch: str | None = None
     log_paths = previous_logs
     try:
         try:
             with _INTERRUPTS.held():
-                if parent and not override_dir:
-                    os.makedirs(parent, exist_ok=True)
-                scratch = os.path.realpath(tempfile.mkdtemp(prefix=f"pr-review-build.{proc.own_pid()}.", dir=parent))
+                scratch = _make_scratch(parent)
             _INTERRUPTS.check()
             unwritable = scratchspace.probe(scratch)
             if unwritable is not None:
@@ -1643,16 +1674,15 @@ def _build_in_scratch(
                 fail(2, f"{stop}: {where} is not inside a git checkout.")
             remote = ""
         subject = replace(subject, clone=root)
-        shallow = _git([*quiet, "rev-parse", "--is-shallow-repository"], root)
-        if shallow.stdout.strip() != "false":
+        gap = _history_gap(quiet, root)
+        if gap is not None and gap.kind == "shallow":
             fail(
                 2,
                 f"{stop}: {why}, and the clone this merge runs in ({root}) is shallow",
-                f"(or its depth could not be read: {_first_line(shallow)}): the merge build needs the merge base.",
+                f"(or its depth could not be read: {gap.answer}): the merge build needs the merge base.",
                 "Run merge from a full clone, or `git fetch --unshallow` this one first.",
             )
-        partial = _git([*quiet, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], root)
-        if partial.stdout.strip():
+        if gap is not None:
             fail(
                 2,
                 f"{stop}: {why}, and the clone this merge runs in ({root}) is a partial clone",
@@ -1668,9 +1698,8 @@ def _build_in_scratch(
                     f"{stop}: {what}, {sha[:8]}, is not in {root} after the fetch",
                     "(a force-push may have moved it); re-run merge to read it again.",
                 )
-        common = _git([*quiet, "rev-parse", "--path-format=absolute", "--git-common-dir"], root).stdout.strip()
-        objects = os.path.join(common, "objects")
-        if not common or not os.path.isdir(objects):
+        common, objects = _object_store(quiet, root)
+        if not objects:
             fail(3, f"{stop}: the object store of {root} could not be found ({common or 'no answer'}).")
         made = _new_repo(scratch, tree, objects)
         if made:
@@ -1735,7 +1764,7 @@ def _build_in_scratch(
             checkout = tree
             if steps.command:
                 checkout = os.path.join(scratch, "guard")
-                problem = _plan_checkout(quiet, checkout, scratch, tree, objects, merge_sha)
+                problem = _separate_checkout(quiet, checkout, scratch, objects, merge_sha, tree)
                 if problem:
                     fail(3, f"{stop}: guard: {problem}")
             _guard(subject, config.guard, checkout, _command_env(base_ref, tip, gated, refresh))
@@ -1912,6 +1941,42 @@ def _if_full(scratch: str) -> str:
     volume, or ""."""
     exc = scratchspace.probe(scratch)
     return " " + _wrong(exc, scratch) if exc is not None and scratchspace.is_full(exc) else ""
+
+
+def _scratch_parent() -> str | None:
+    """THE SCRATCH's directory: TMPDIR's, else the state's; None leaves the choice to tempfile."""
+    return os.environ.get("TMPDIR") or buildhistory.state_dir(os.environ)
+
+
+def _make_scratch(parent: str | None) -> str:
+    """A private directory in ``parent``, by the name ``watch`` sweeps. The caller holds signals until
+    the path is in its hand."""
+    if parent and not os.environ.get("TMPDIR"):
+        os.makedirs(parent, exist_ok=True)
+    return os.path.realpath(tempfile.mkdtemp(prefix=f"pr-review-build.{proc.own_pid()}.", dir=parent))
+
+
+@dataclass(frozen=True)
+class _Gap:
+    kind: Literal["shallow", "partial"]
+    answer: str  # what git said of the depth
+
+
+def _history_gap(quiet: list[str], root: str) -> _Gap | None:
+    """Why the clone ``root`` cannot lend its objects (HOSTS AND CLONES): shallow (or of unread
+    depth), or partial; None for a full clone."""
+    shallow = _git([*quiet, "rev-parse", "--is-shallow-repository"], root)
+    if shallow.stdout.strip() != "false":
+        return _Gap("shallow", _first_line(shallow))
+    partial = _git([*quiet, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], root)
+    return _Gap("partial", "") if partial.stdout.strip() else None
+
+
+def _object_store(quiet: list[str], root: str) -> tuple[str, str]:
+    """The clone's common git directory and the object store in it, each "" when not found."""
+    common = _git([*quiet, "rev-parse", "--path-format=absolute", "--git-common-dir"], root).stdout.strip()
+    objects = os.path.join(common, "objects")
+    return common, objects if common and os.path.isdir(objects) else ""
 
 
 def _new_repo(scratch: str, tree: str, objects: str) -> str:
@@ -2412,7 +2477,7 @@ def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, s
     cli.say(f"merge build {label}: its plan first, bare and before any slot, bound {config.plan_timeout}s: {config.plan}")
     started = time.monotonic()
     done: _Supervised | None = None
-    unstarted = _plan_checkout(quiet, checkout, scratch, tree, objects, merge_sha)
+    unstarted = _separate_checkout(quiet, checkout, scratch, objects, merge_sha, tree)
     if not unstarted:
         wrapped = ["sh", "-c", _PLAN_WRAPPER, _PLAN_WRAPPER_NAME, config.plan, log, status]
         env = _command_env(base_ref, tip, gated, refresh)
@@ -2474,21 +2539,23 @@ def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, s
     return verdict
 
 
-def _plan_checkout(quiet: list[str], checkout: str, scratch: str, tree: str, objects: str, merge_sha: str) -> str:
-    """A separate checkout for the plan or guard. It borrows the clone's objects and the build
-    repository's (where the merge commit was written), so writes stay out of the build's tree.
+def _separate_checkout(quiet: list[str], checkout: str, scratch: str, objects: str, sha: str, tree: str | None = None) -> str:
+    """``sha`` in a repository of its own, for the plan, the guard or the post-merge command. It
+    borrows the clone's objects and, for the first two, those of the build's repository ``tree``
+    (where the merge commit was written), so writes stay out of the build's tree.
     Returns what went wrong, or ""."""
     with _INTERRUPTS.held():
         made = _new_repo(scratch, checkout, objects)
     _INTERRUPTS.check()
     if made:
         return f"its checkout could not be made: {made}"
-    try:
-        with open(os.path.join(checkout, ".git", "objects", "info", "alternates"), "a", encoding="utf-8") as handle:
-            handle.write(os.path.join(tree, ".git", "objects") + "\n")
-    except OSError as exc:
-        return f"its checkout could not be made: {_wrong(exc, scratch)}"
-    out = _git([*quiet, "-c", "core.sparseCheckout=false", "checkout", "--quiet", "--detach", merge_sha], checkout)
+    if tree is not None:
+        try:
+            with open(os.path.join(checkout, ".git", "objects", "info", "alternates"), "a", encoding="utf-8") as handle:
+                handle.write(os.path.join(tree, ".git", "objects") + "\n")
+        except OSError as exc:
+            return f"its checkout could not be made: {_wrong(exc, scratch)}"
+    out = _git([*quiet, "-c", "core.sparseCheckout=false", "checkout", "--quiet", "--detach", sha], checkout)
     if out.rc != 0:
         return f"its checkout could not be made: {_first_line(out)}" + _if_full(scratch)
     return ""
@@ -2918,19 +2985,23 @@ def _against_base(
     )
 
 
+def _fetch_objects(quiet: list[str], root: str, remote: str, *wanted: str) -> proc.Completed:
+    """Fetch ``wanted`` into the clone as objects only: no destination, --refmap= (so no
+    remote-tracking ref of the caller's moves opportunistically) and no FETCH_HEAD, so nothing in
+    the clone names what was fetched."""
+    return _git(
+        [*quiet, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", remote, *wanted],
+        root,
+        timeout=FETCH_TIMEOUT,
+    )
+
+
 def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], gated: str, base_ref: str, why: str) -> None:
     """Merge's fetch of the PR's head and its base, objects only, and the remote's head read back:
     the gated head, or SUPERSEDED (5). A dry run makes none of it."""
     stop, pr = subject.stop, subject.pr
-    # Objects only: no destination, --refmap= (so no remote-tracking ref of the caller's moves
-    # opportunistically) and no FETCH_HEAD. Nothing in the clone names what was fetched; the
-    # two commits are named by the SHAs the gate and the drift read already hold.
-    fetched = _git(
-        [*quiet, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", remote,
-         f"refs/pull/{pr}/head", f"refs/heads/{base_ref}"],
-        root,
-        timeout=FETCH_TIMEOUT,
-    )
+    # The two commits are named by the SHAs the gate and the drift read already hold.
+    fetched = _fetch_objects(quiet, root, remote, f"refs/pull/{pr}/head", f"refs/heads/{base_ref}")
     if fetched.rc != 0:
         fail(
             3,
@@ -2953,6 +3024,73 @@ def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], ga
             f"{stop}: its head on {remote} is {now[:8]}, not {gated[:8]}, the commit the",
             "build signal was read for: SUPERSEDED. Re-run merge to judge the new head.",
         )
+
+
+def post_merge(repo: str, pr: str, head: str, landed: str, command: str, checkout: str | None) -> None:
+    """AFTER THE LANDING (module docstring): ``command`` for the PR merged at ``head`` as the commit
+    ``landed`` (``-`` or "" when GitHub named none), in the clone ``checkout`` names (None: the
+    working directory's). Only a signal to merge raises out of it."""
+    label = f"after the merge, {repo}#{pr}'s post-merge command"
+    with _INTERRUPTS.installed(label, f"and {repo}#{pr} stays MERGED"):
+        try:
+            missed = _post_merge(repo, pr, head, landed, command, checkout, label)
+        except (OSError, ValueError) as exc:
+            missed = f"could not run ({exc})"
+    if missed:
+        warn(f"WARNING: {label} {missed}. The PR stays merged and this exit is the merge's; run it by hand: {command}")
+    else:
+        cli.say(f"{label} finished")
+
+
+def _post_merge(repo: str, pr: str, head: str, landed: str, command: str, checkout: str | None, label: str) -> str:
+    """``post_merge``'s run: what stopped it, or ""."""
+    if os.name == "nt":
+        return "did not run: it needs a POSIX host"
+    if not FULL_SHA.fullmatch(landed):
+        return "did not run: GitHub's answer named no merge commit"
+    where = checkout or os.getcwd()
+    scratch: str | None = None
+    try:
+        with _INTERRUPTS.held():
+            scratch = _make_scratch(_scratch_parent())
+        _INTERRUPTS.check()
+        hooks = os.path.join(scratch, "no-hooks")
+        os.mkdir(hooks)
+        quiet = ["-c", f"core.hooksPath={hooks}"]
+        root, remote = clone_of(repo, where, hooks)
+        if root is None or remote is None:
+            return f"did not run: {shlex.quote(where)} is in no clone of {repo} (name one with -C <clone>)"
+        gap = _history_gap(quiet, root)
+        if gap is not None:
+            return f"did not run: the clone {shlex.quote(root)} is {gap.kind}, and it needs a full one"
+        fetched = _fetch_objects(quiet, root, remote, landed)
+        if fetched.rc != 0:
+            return f"did not run: fetching the merge commit {landed} from {remote} failed ({_first_line(fetched)})"
+        _, objects = _object_store(quiet, root)
+        if not objects:
+            return f"did not run: the object store of {shlex.quote(root)} could not be found"
+        tree = os.path.join(scratch, "tree")
+        problem = _separate_checkout(quiet, tree, scratch, objects, landed)
+        if problem:
+            return f"did not run: {problem}"
+        env = _clean_env()
+        for name in (BASE_SHA_VAR, BASE_REF_VAR, REFRESH_VAR):
+            env.pop(name, None)
+        env |= {HEAD_SHA_VAR: head, PR_VAR: pr.lstrip("0")}
+        cli.say(f"{label}, at {landed[:8]}, bound {POST_MERGE_TIMEOUT}s: {command}")
+        done = _supervised(["sh", "-c", command], tree, POST_MERGE_TIMEOUT, env, forward=True, end_group=True)
+        if done.timed_out:
+            return f"did not finish within {POST_MERGE_TIMEOUT}s"
+        return f"FAILED (exit {done.rc}), its output above" if done.rc != 0 else ""
+    finally:
+        # Inline and held from the first instruction, as _build_in_scratch's.
+        was, _INTERRUPTS.holding = _INTERRUPTS.holding, True
+        try:
+            if scratch is not None:
+                shutil.rmtree(scratch, ignore_errors=True)
+        finally:
+            _INTERRUPTS.holding = was
+        _INTERRUPTS.check()
 
 
 def dry_build(
