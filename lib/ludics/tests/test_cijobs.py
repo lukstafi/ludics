@@ -7,8 +7,9 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from ludics import cijobs, owed, proc
+from ludics import cijobs, cli, owed, proc
 from ludics.checkprompts import suitemap
 from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Report, Tree
@@ -40,10 +41,10 @@ class Live(unittest.TestCase):
             ("lib/ludics/postmergecleanup/cleanup.py", {"cleanup"} | UNITS),
             ("ship-pr/scripts/test-post-merge-cleanup.sh", {"cleanup"} | UNITS),
             ("lib/ludics/prreview/gate.py", PR_REVIEW | UNITS),
-            ("lib/ludics/prreview/mergebuild.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
+            ("lib/ludics/prreview/mergedry.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
             ("lib/ludics/fleetworker/board.py", {"fleet-worker"} | UNITS),
             ("lib/ludics/proc.py", EVERY - {"wake-lab", "windows-driver"}),
-            ("lib/ludics/fs.py", PR_REVIEW - {"pr-review-crlf"} | UNITS),
+            ("lib/ludics/fs.py", PR_REVIEW | UNITS),
             ("lib/ludics/owed.py", UNITS),
             ("lib/ludics/tests/wave_harness.py", UNITS),
             ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | UNITS),
@@ -51,13 +52,42 @@ class Live(unittest.TestCase):
             ("README.md", {"fleet-worker"} | UNITS),
             (".github/wave-brief.md", UNITS),
             ("ship-pr/SKILL.md", set[str]()),
-            ("lib/ludics/README.md", set[str]()),
+            # The map itself, which this module and test_owed.py judge.
+            ("lib/ludics/README.md", UNITS),
         ):
             with self.subTest(path):
                 self.assertEqual(self.runs(path), want)
         self.assertEqual(self.runs("lib/ludics/fleetworker/board.py", "ship-pr/SKILL.md",
                                    "ship-pr/scripts/test-post-merge-cleanup.sh"),
                          {"fleet-worker", "cleanup"} | UNITS)
+
+    def test_the_jobs_a_module_reaches_across_the_package(self) -> None:
+        """Modules a job runs though it is not their own command's: a trace of every suite job
+        found each of these pairs, and each was once missing from the map."""
+        merge = {"pr-review-2", "pr-review-hostile"}
+        for module, jobs in (
+            ("fleetworker/config.py", PR_REVIEW),  # merge's lease and measurement gates load it
+            ("fleetworker/transport.py", PR_REVIEW),
+            ("fleetworker/farside.py", merge),
+            ("fleetworker/leg.py", {"fleet-helpers"}),
+            ("fleetworker/wave.py", {"fleet-helpers"}),
+            ("fleetworker/workers.py", {"fleet-helpers"}),  # cache-misses runs the stream verb
+            ("fs.py", {"pr-review-crlf"}),
+            ("postmergecleanup/shellquote.py", {"fleet-worker"}),
+            ("prreview/advisoryreds.py", {"fleet-worker"}),  # the review kit's TRUSTED
+            ("prreview/buildhistory.py", {"pr-review"}),
+            ("prreview/checkpoint.py", PR_REVIEW),
+            ("prreview/drift.py", {"pr-review-crlf"}),
+            ("prreview/jqsem.py", {"fleet-helpers"}),
+            ("prreview/measurement.py", PR_REVIEW),
+            ("prreview/mergebuild.py", PR_REVIEW | {"fleet-worker"}),  # prs reads a build's lock
+            ("prreview/reply.py", {"pr-review-crlf"}),
+            ("prreview/rerun.py", {"pr-review-crlf"}),
+            ("prreview/threads.py", {"pr-review-crlf"}),
+        ):
+            with self.subTest(module):
+                self.assertLessEqual(jobs, self.runs("lib/ludics/" + module))
+        self.assertLessEqual(merge | FLEET, self.runs("issue-wave/scripts/fleet-worker.sh"))
 
     def test_a_suite_others_source_runs_their_jobs(self) -> None:
         # Its own line in the workflow is in part 1 alone; every pr-review suite sources it.
@@ -154,6 +184,16 @@ class Refusals(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.refuse(own, new, "job cleanup must read the classification as exactly")
+
+    def test_a_suite_that_cannot_be_read(self) -> None:
+        # Read as empty it would source nothing: the library's edit would skip the job repeating it.
+        read = Tree.read
+        def unread(tree: Tree, rel: str) -> str | None:
+            return None if rel == "ship-pr/scripts/test-pr-review-base-red.sh" else read(tree, rel)
+        with patch.object(Tree, "read", unread), self.assertRaises(cli.Exit) as end:
+            cijobs.read_jobs(Tree(str(ROOT)))
+        self.assertEqual((end.exception.rc, end.exception.message),
+                         (2, "cannot read ship-pr/scripts/test-pr-review-base-red.sh"))
 
     def test_a_skippable_job_that_names_no_suite(self) -> None:
         self.refuse("run: ship-pr/scripts/test-post-merge-cleanup.sh", "run: make cleanup",

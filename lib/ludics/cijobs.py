@@ -26,7 +26,7 @@ What a job runs is read from the workflow's own text, not from a table here: the
 job's lines that are not comments, and for HOSTILE_RUNNER every suite it repeats. PACKAGE_JOBS
 run for every decided path that is not such a Markdown file. Refused (exit 2): a job that reads the
 classification in any other form, a skippable job that names no suite and is no package job, and an
-unreadable map or workflow. The step then fails and writes no output, so every job runs, and the
+unreadable map, workflow or suite. The step then fails and writes no output, so every job runs, and the
 red ``changes`` check says why.
 """
 
@@ -51,11 +51,15 @@ HOSTILE_RUNNER = "ship-pr/scripts/run-pr-review-hostile.sh"
 READ_BY: Mapping[str, tuple[str, ...]] = {
     # The launcher's suite extracts and executes its install loops.
     "README.md": (owed.FLEET,),
+    # test_cijobs.py and test_owed.py judge the map in it.
+    "lib/ludics/README.md": (),
     # test_fleetworker_wave.py renders briefs with it as their project part.
     ".github/wave-brief.md": (),
-    # The other suites that name these two shims plant a stand-in under the same name.
+    # The merge suite's builds ask its real `execution slot --probe`. The other suites that name
+    # these two shims plant a stand-in under the same name.
     "issue-wave/scripts/fleet-worker.sh": (
-        owed.FLEET, "issue-wave/scripts/test-fleet-execution.py", "issue-wave/scripts/test-cache-misses.py"),
+        owed.FLEET, "issue-wave/scripts/test-fleet-execution.py", "issue-wave/scripts/test-cache-misses.py",
+        "ship-pr/scripts/test-pr-review-merge.sh"),
     "ship-pr/scripts/pr-review.sh": (PR_REVIEW,),
     "scripts/wake-lab-idle.sh": ("scripts/test-wake-lab-idle.sh",),
     # Read by check-prompts and by the unit shards' runner.
@@ -121,7 +125,13 @@ def read_jobs(tree: Tree) -> Jobs:
         suites[job] = frozenset(own)
     if not suites or not PACKAGE_JOBS <= suites.keys():
         cli.exit_with(2, f"no skippable jobs, or no {' and '.join(sorted(PACKAGE_JOBS))}, in", SKILL_SCRIPTS)
-    return Jobs(suites, {suite: code(tree.read(suite) or "") for own in suites.values() for suite in own})
+    texts: dict[str, str] = {}
+    for suite in sorted({suite for own in suites.values() for suite in own}):
+        # Read as empty, it would seem to source nothing, and its job could be skipped.
+        if (source := tree.read(suite)) is None:
+            cli.exit_with(2, "cannot read", suite)
+        texts[suite] = code(source)
+    return Jobs(suites, texts)
 
 
 def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: sm.SuiteMap,
