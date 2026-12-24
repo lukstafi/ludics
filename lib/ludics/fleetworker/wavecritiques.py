@@ -165,13 +165,6 @@ DEFAULT_JUDGE_MODELS: dict[str, tuple[str, str]] = {
     "codex": ("gpt-6.2-sol", "high"),
 }
 
-# Shipped templates under issue-wave/templates/critique-audit/ (checked by checkprompts/brieftemplate.py).
-CRITIQUE_AUDIT_PART_NAMES: dict[str, frozenset[str]] = {
-    "prompt.md": frozenset({"REPO", "CHECKOUT", "DIR", "DIRECTION", "ID"}),
-    "direction.md": frozenset(),
-    "scope.md": frozenset(),
-}
-
 VALID_REAL = frozenset({"yes", "partly", "no"})
 VALID_KIND = frozenset({"design", "test", "evidence", "process", "other"})
 VALID_OUTCOME = frozenset({"improved", "no-effect", "rebutted-correctly", "wrongly-adopted", "wrongly-rejected"})

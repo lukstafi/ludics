@@ -10,27 +10,27 @@ it with the project part this repository renders into it, ``.github/wave-brief.m
 WHAT IT READS, a fail-closed allowlist. The obligation exists when
 ``lib/ludics/fleetworker/waveprep.py``, the code that looks the template up, is a file (a tree
 without it has no template to keep, as the suites' trees of copied prompts do not).
-- THE FILES. ``issue-wave/templates/`` holds ``shared`` (waveprep's ``SHARED`` and ``PLANNING``
-  parts, exactly: the sections every transport's brief states once), directories ``native-<kind>``
-  and ``cli-<kind>`` for a kind wave.json takes (claude, codex, gemini), optionally ``review`` (the
+- THE FILES, by the part names in fleetworker/briefparts.py. ``issue-wave/templates/`` holds
+  ``shared`` (the ``SHARED`` and ``PLANNING`` parts, exactly: the sections every transport's brief
+  states once), directories ``native-<kind>`` and ``cli-<kind>`` for a kind wave.json takes (claude, codex, gemini), optionally ``review`` (the
   review checkpoint's prompt, wavereview.py), ``ab`` (the blind A/B judge prompt, waveabjudge.py),
   and ``critique-audit`` (the critique-audit prompt and direction brief, wavecritiques.py), and
   nothing else. A kind's directory holds exactly
-  waveprep's ``OWN`` parts: half a brief is not shipped, and no kind restates a planning part.
-  ``native-claude`` and ``shared`` are required. ``review`` holds exactly wavereview's parts,
-  ``ab`` holds exactly waveabjudge's parts, and ``critique-audit`` holds exactly wavecritiques's
-  parts. All
+  the ``OWN`` parts: half a brief is not shipped, and no kind restates a planning part.
+  ``native-claude`` and ``shared`` are required. ``review`` holds exactly ``REVIEW_PART_NAMES``'
+  parts, ``ab`` exactly ``AB_PART_NAMES``', and ``critique-audit`` exactly
+  ``CRITIQUE_AUDIT_PART_NAMES``'. All
   are regular files; anything missing or extra fails.
-- THE NAMES. Each shipped part, and the project part, renders through wavebrief's own ``render``
-  with one value for each NAME it may use: a common part the built-ins every task is given (no
-  ISSUE, no SOURCE, no leg NAME; BASE_ORIGIN describes the resolved base), waveprep's
+- THE NAMES. Each shipped part, and the project part, renders through briefparts' ``render``, the
+  wave verbs' own, with one value for each NAME it may use: a common part the built-ins every task is given (no
+  ISSUE, no SOURCE, no leg NAME; BASE_ORIGIN describes the resolved base),
   ``SHIPPED_VARS`` and PROJECT; a planning part the same (no ISSUE either: a paired --source task
   renders it, ludics#1491); the project part those of a common
-  part but PROJECT; a ``review`` part the NAMEs wavereview's ``PART_NAMES`` gives it, an ``ab``
-  part the NAMEs waveabjudge's ``AB_PART_NAMES`` gives it, a ``critique-audit`` part the NAMEs
-  wavecritiques's ``CRITIQUE_AUDIT_PART_NAMES`` gives it, and this
-  repository's own review part, ``.github/review-checkpoint.md`` when it has one, wavereview's
-  ``COMMON_NAMES``. A placeholder outside its set fails, named by its part and line, as prep
+  part but PROJECT; a ``review`` part the NAMEs ``REVIEW_PART_NAMES`` gives it, an ``ab``
+  part the NAMEs ``AB_PART_NAMES`` gives it, a ``critique-audit`` part the NAMEs
+  ``CRITIQUE_AUDIT_PART_NAMES`` gives it, and this
+  repository's own review part, ``.github/review-checkpoint.md`` when it has one,
+  ``REVIEW_NAMES``. A placeholder outside its set fails, named by its part and line, as prep
   (or ``wave review`` / ``wave render``) would refuse it.
 - THE REFERENCES. In a backticked span, each blank-separated word that begins ``~/.claude/skills/``
   or ``~/ludics/`` (both read as this tree's root) or with a top-level entry of the tree and a
@@ -66,12 +66,10 @@ in any other form; wave directories, which are not in the repository.
 import re
 
 from ludics.checkprompts.tree import Report, Tree
-from ludics.fleetworker.wave import BUILTIN
-from ludics.fleetworker.waveabjudge import AB_PART_NAMES
-from ludics.fleetworker.wavecritiques import CRITIQUE_AUDIT_PART_NAMES
-from ludics.fleetworker.waveprep import OWN, PLANNING, SHARED, SHIPPED_VARS
-from ludics.fleetworker.wavebrief import Part, render
-from ludics.fleetworker.wavereview import COMMON_NAMES as REVIEW_NAMES, PART_NAMES as REVIEW_PART_NAMES
+from ludics.fleetworker.briefparts import (
+    AB_PART_NAMES, BUILTIN, CRITIQUE_AUDIT_PART_NAMES, OWN, PLANNING, REVIEW_NAMES, REVIEW_PART_NAMES, SHARED, SHIPPED_VARS,
+    Part, render,
+)
 
 TEMPLATES = "issue-wave/templates"
 KINDS = ("claude", "codex", "gemini")

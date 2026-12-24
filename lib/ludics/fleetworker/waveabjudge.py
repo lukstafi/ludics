@@ -20,7 +20,7 @@ WHAT IT READS, a fail-closed allowlist:
                      ``A.diff``, ``B-task.md`` and ``B.diff`` are files. Their text is the judge's
                      to read, never this verb's. A manifest of another shape is refused whole.
   the template       ``issue-wave/templates/ab/judge.md``, rendered through ``wavebrief.render``
-                     with ``AB_PART_NAMES`` (REPO the pair's repository, CHECKOUT and DIR what the
+                     with briefparts.py's ``AB_PART_NAMES`` (REPO the pair's repository, CHECKOUT and DIR what the
                      judge reads, PAIR its ID).
   ``--checkout``     the local checkout both PRs are merged in; only a gemini judge's clone reads
                      its HEAD.
@@ -115,10 +115,6 @@ from ludics.fleetworker.wavebrief import Part, render
 from ludics.fleetworker.waveprep import TEMPLATES
 from ludics.fleetworker.wavereview import codex_argv, final_message
 
-# Shipped prompt template under issue-wave/templates/ab/ (checked by checkprompts/brieftemplate.py).
-AB_PART_NAMES: dict[str, frozenset[str]] = {
-    "judge.md": frozenset({"REPO", "CHECKOUT", "DIR", "PAIR"}),
-}
 USAGE = ("wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir> --model <model>"
          " [--effort <effort>] [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>]")
 FAMILIES = REVIEW_KINDS

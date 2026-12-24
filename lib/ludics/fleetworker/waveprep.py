@@ -204,7 +204,7 @@ native Codex worker sends its plan mid-turn, so a paired wave of it supplies its
 is the wave directory's or refuses. The shipped parts are the reference brief, where a worker's
 rules live (issue-wave SKILL.md's *The brief* says what a task part adds to them), and
 are read by check-prompts (checkprompts/brieftemplate.py). They hold no project fact: the NAMEs they use are the built-ins
-above plus ``SHIPPED_VARS`` (COORDINATOR, the coordinator's session id, and MAIN, the main branch),
+above plus briefparts.py's ``SHIPPED_VARS`` (COORDINATOR, the coordinator's session id, and MAIN, the main branch),
 which the wave file's ``vars`` supply, and PROJECT. The common parts and the planning parts speak of
 no ISSUE and no SOURCE (a plan comment goes on ``@@ISSUE_REPO@@#@@N@@``, the source issue for a
 --source task), so they render for a --source task, paired or not (ludics#1491).
@@ -298,6 +298,7 @@ from typing import Any, cast
 from ludics import cli, proc
 from ludics.fleetworker.board import place_key, placements_field, row_placements
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside
+from ludics.fleetworker.briefparts import COMMON, OWN as OWN, PLANNING, SHARED as SHARED
 from ludics.fleetworker.config import SHORT_BOUND, Config, in_roster
 from ludics.fleetworker.execution import BATCH_SLOT_WAIT, gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
@@ -323,14 +324,7 @@ PR_PAGE = 100
 # THE PARTS: the shipped reference template, four directories above this module (lib/ludics/fleetworker/).
 TEMPLATES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
                          "issue-wave", "templates")
-# THE COMMON PARTS, in the brief's order; OWN are a kind's own, the rest are shipped once, shared.
-COMMON = ("who.md", "where.md", "startup.md", "task.md", "tests.md", "requests.md", "blocking.md", "context.md",
-          "landing.md", "checkpoint.md", "after-merge.md")
-OWN = ("who.md", "tests.md", "blocking.md", "context.md")
-SHARED = tuple(name for name in COMMON if name not in OWN)
-PLANNING = ("planning-paired.md", "planning-paired+critique.md")
 PAIRED = ("native-claude", "native-gemini", "cli-claude", "cli-codex", "cli-gemini")  # the kinds the shipped PLANNING parts are for (THE PARTS)
-SHIPPED_VARS = ("COORDINATOR", "MAIN")
 CONFIG_CHANGED = 3  # THE DRIVER'S CONFIG: prep's exit when the file differs from the driver's --driver-config
 CONFIG_CHANGED_LINE = "the wave file changed under the driver: "
 READY = "ready"  # the manifest's last step: every write of prep landed (wave launch starts nothing without it)

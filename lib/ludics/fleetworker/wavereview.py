@@ -224,20 +224,6 @@ from ludics.prreview.measurement import hits, measures, unmatched
 KINDS = ("at-open", "confirm")
 SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "confirm.md",
            "measurement.md", "verdict.md")
-# The NAMEs each shipped part may use (checkprompts/brieftemplate.py renders each with exactly these).
-COMMON_NAMES = frozenset({"WAVE", "KIND", "REPO", "PR", "SHA", "SHA8", "CHECKOUT", "MAIN"})
-PART_NAMES: dict[str, frozenset[str]] = {
-    "checkpoint.md": COMMON_NAMES | {"BRIEF"},
-    "ceilings.md": COMMON_NAMES | {"FORK", "CEILING_RAISES"},
-    "clone.md": COMMON_NAMES | {"FORK"},
-    "codex.md": COMMON_NAMES | {"FORK", "PR_FILE", "CONTEXT_FILES"},
-    "issue.md": COMMON_NAMES | {"ISSUE", "ISSUE_N", "ISSUE_REPO"},
-    "source.md": COMMON_NAMES | {"SOURCE", "BRIEF"},
-    "scope.md": COMMON_NAMES | {"SCOPE_HEADING", "SCOPE_ISSUE", "SCOPE_DECISIONS"},
-    "confirm.md": COMMON_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS", "CONFIRM_SUMMARY", "CONFIRM_ROUND"},
-    "measurement.md": COMMON_NAMES | {"MEASURED_INPUTS_DIFF"},
-    "verdict.md": COMMON_NAMES | {"HEADING"},
-}
 # The confirm round from which a blocking confirm's message steers a recurring invariant to a simpler enforcement,
 # a stuck parser to accepting less (ludics#1447).
 STEER_ROUND = 3

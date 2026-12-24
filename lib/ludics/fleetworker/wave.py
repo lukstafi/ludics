@@ -323,6 +323,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from ludics import cli
+from ludics.fleetworker.briefparts import BUILTIN
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, ref_name_ok
@@ -358,11 +359,6 @@ USAGE = (
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TASK = re.compile(r"[A-Za-z][A-Za-z0-9-]*")  # a task id wave prep takes: its manifest, brief and scratch are named by it
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
-# The NAMEs wave prep gives every part (waveprep.py's header says what each is); a wave's own vars
-# may not shadow one.
-BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", "CHECKOUT", "WAVE_DIR", "WT", "BR",
-                     "BASE", "BASE_ORIGIN", "SCR", "SCR_PARENT", "WORKER", "HOST", "MODE", "ACCEPTANCE", "PROJECT",
-                     "SLOT_WAIT", "SHORT_BOUND", "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 TOP_REQUIRED = ("wave", "repository", "checkout", "worker_prefix", "agent_host", "transport", "kind", "standing_purpose")
 TOP_OPTIONAL = ("issue_repository", "vars", "legs", "loops", "project_part", "review", "planning", "profiles", "hosts", "split",
                 "cli_stall_seconds", "cli_cpu_stall_seconds", "places", "window_attention_seconds")
