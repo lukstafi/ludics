@@ -362,7 +362,7 @@ never inferred from command text; this records a requested checkout, not proof a
 stdout is the message, the assignments only, and a closing line asking for one ``EXECUTION_RESULT``
 line per assignment; for a native worker it is what the coordinator sends with SendMessage.
 ``--message`` and ``--status`` are under THE OUTPUT RULE (outputs.py), read against the base, the
-requests and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when something was assigned, so a
+requests (redirected into ``-`` included) and the ``--wave`` file. ``--message <file>`` writes the same text to the file, and only when something was assigned, so a
 retry that assigns nothing never overwrites the earlier message. ``--unstick <box> <name>`` (a CLI
 worker; it requires ``--message``) then runs ``fleet-worker.sh unstick <box> <name> --message <file>``
 once, only when something was assigned and the lease was not lost; a failed unstick leaves the
@@ -593,8 +593,8 @@ def parse(args: list[str]) -> AssignArgs:
     if unstick is not None and not message:
         die("execution assign: --unstick sends the --message file; name one, where the text is kept for a resend")
     message, status = resolve_outputs("execution assign", [("--message", message), ("--status", status)],
-                                      # The wave file as load_wave opens it, the others as read_text does.
-                                      (wave and os.path.abspath(wave), *(p for p in positional if p != "-")))
+                                      # The wave file as load_wave opens it, the others as read_text does ("-", stdin).
+                                      (wave and os.path.abspath(wave), *(0 if p == "-" else p for p in positional)))
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
                       wave, skip, drift=list(dict.fromkeys(drift)), allow=list(dict.fromkeys(allow)),
                       owed=list(dict.fromkeys(owed)))

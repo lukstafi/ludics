@@ -87,6 +87,8 @@ def cmd_render(args: list[str]) -> int:
             given = args[i + 1]
             i += 2
             if word == "--out":
+                if not given:
+                    die(f"wave render: --out needs a path (leave it out for stdout); usage: {USAGE}")
                 out = given
                 continue
             name, sep, value = given.partition("=")

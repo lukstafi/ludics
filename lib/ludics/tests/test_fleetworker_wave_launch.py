@@ -672,6 +672,11 @@ class MixedWave(WaveDirCase):
             # Only wave launch's own usage errors leave --status untouched.
             untouched = os.path.join(self.wavedir, "untouched.json")
             link = os.path.join(self.wavedir, "link.json")
+            leg_link = os.path.join(self.wavedir, "leg-link.json")  # a leg's payload, by a hard link outside reserve/
+            leg = os.path.join(self.wavedir, "reserve", "t42-gpu.json")
+            with open(leg, "w", encoding="utf-8") as f:
+                f.write("{}\n")
+            os.link(leg, leg_link)
             os.symlink(untouched, link)
             for bad, why in (
                 (["--launch-id", "bad id", "--status", untouched], "--launch-id must be"),
@@ -681,7 +686,8 @@ class MixedWave(WaveDirCase):
                 (["--status", os.path.join(self.wavedir, "prep", "t42.lock")], "names a file of its own"),
                 (["--status", os.path.join(self.wavedir, "briefs", "brief-t42.md")], "names a file of its own"),
                 (["--status", os.path.join(self.wavedir, "reserve", "t42.json")], "names a file of its own"),
-                (["--status", os.path.join(self.wavedir, "reserve", "t42-absent-leg.json")], "never one in the wave's payload directory"),
+                (["--status", os.path.join(self.wavedir, "reserve", "t42-absent-leg.json")], "names a file of its own"),
+                (["--status", leg_link], "names a file of its own"),
                 (["--status", link], "wave launch: --status names a new file or a regular one"),
                 (["--status", os.path.join(self.wavedir, "no", "s.json")], "is written only into an existing directory"),
                 (["--status", untouched, "--status", untouched], "at most once"),

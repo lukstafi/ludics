@@ -76,6 +76,10 @@ class Render(unittest.TestCase):
             for path in (part, value):
                 with open(path) as f:
                     self.assertEqual(f.read(), "kept\n")
+            rc, said, err = captured(cmd_render, ["--out", "", part])  # an empty shell variable, quoted
+            self.assertEqual((rc, said), (2, ""))
+            self.assertIn("wave render: --out needs a path", err)
+            self.assertEqual(captured(cmd_render, [part])[:2], (0, "kept\n"), "no --out is stdout")
 
 
 class WaveFile(unittest.TestCase):

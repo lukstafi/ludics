@@ -854,14 +854,30 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
 
         # THE OUTPUT RULE (ludics#1686): --table is no input, no <out>/audit.json, no link, in a directory that is there.
         out_dir, link = os.path.join(self.tmp, "rule-out"), os.path.join(self.tmp, "ledger-link.json")
-        os.mkdir(out_dir)
+        staged, judged = os.path.join(out_dir, "t30", "in", "final.diff"), os.path.join(out_dir, "t30", "codex.json")
+        os.makedirs(os.path.dirname(staged))
         os.symlink(table, link)
+        # A populated ledger where the audit stages or records, or hard-linked from there, is refused and kept.
+        held = os.path.join(self.tmp, "ledger-held.json")
+        for path in (staged, judged):
+            wavecritiques.save_ledger(path, wavecritiques.empty_ledger())
+        os.link(staged, held)
+        with open(held, encoding="utf-8") as f:
+            ledger_text = f.read()
+        fresh = os.path.join(self.tmp, "fresh")
+        rc, _, stderr = self._run_cmd([self.wave_path, "--out", fresh, "--table", fresh], board)
+        self.assertEqual((rc, os.path.lexists(fresh)), (2, False))
+        self.assertIn("names a file of its own", stderr)
         for bad, words in ((self.wave_path, "names a file of its own"), (os.path.join(out_dir, "audit.json"), "names a file of its own"),
+                           *((path, "names a file of its own") for path in (staged, judged, held)),
                            (link, "names a new file or a regular one"),
                            (os.path.join(self.tmp, "no", "l.json"), "is written only into an existing directory")):
             rc, _, stderr = self._run_cmd([self.wave_path, "--out", out_dir, "--table", bad], board)
             self.assertEqual(rc, 2, bad)
             self.assertIn(f"wave audit-critiques: --table {words}", stderr)
+        for path in (staged, judged, held):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), ledger_text)
 
         # --record-decision refuses before a frozen spot-check packet exists.
         rc_no, _, err_no = self._run_cmd(

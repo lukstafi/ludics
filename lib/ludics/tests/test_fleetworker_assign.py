@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
 from typing import Any, assert_never, cast, get_args
+from pathlib import Path
 from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
@@ -1846,6 +1847,22 @@ class Placement(AssignHarness):
                     parse([self.base, requests, flag, path])
                 self.assertEqual(caught.exception.rc, 2)
                 self.assertIn(f"execution assign: {flag} {words}", caught.exception.message)
+
+    def test_requests_redirected_into_stdin_are_never_an_output(self) -> None:
+        requests = self.write("r.txt", message(owed("a")))
+        hard = os.path.join(self.dir, "hard.txt")
+        os.link(requests, hard)
+        with open(requests, encoding="utf-8") as source:
+            kept = os.dup(0)
+            self.addCleanup(os.close, kept)
+            self.addCleanup(os.dup2, kept, 0)
+            os.dup2(source.fileno(), 0)
+        for flag in ("--status", "--message"):
+            for path in (requests, hard):
+                with self.subTest(flag=flag, path=path), self.assertRaises(cli.Exit) as caught:
+                    self.assign([self.base, "-", flag, path], {})
+                self.assertIn(f"{flag} names a file of its own", caught.exception.message)
+        self.assertEqual((self.calls, Path(requests).read_text(encoding="utf-8")), ([], message(owed("a"))))
 
     def test_the_wave_is_never_an_output(self) -> None:
         requests = self.write("r.txt", message(owed("a")))

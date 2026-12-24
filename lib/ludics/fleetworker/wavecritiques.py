@@ -99,7 +99,7 @@ GEMINI CLONE RESIDUAL:
 CROSS-WAVE LEDGER, THRESHOLD, AND SPOT-CHECK:
   - Versioned JSON ledger (default ``<cfg.state>/critique-audit.json``, locked with ``fcntl.flock``
     and written via ``wavebrief.write_atomically``). A ``--table`` is under THE OUTPUT RULE
-    (outputs.py), read against the wave file, ``--direction`` and ``<out>/audit.json``; its lock file
+    (outputs.py), read against the wave file, ``--direction`` and the whole of ``--out``; its lock file
     ``<table>.lock`` is only opened, never written to. Entries key on ``(repository, wave, task,
     merge_sha)``, reusing already-scored rows on rerun unless ``--force``. Retains each entry's
     critique and worker answers so the ledger travels cleanly across coordinator boxes.
@@ -158,7 +158,6 @@ from ludics.prreview import core as prcore
 
 VERSION = 1
 RUBRIC_VERSION = 1
-AUDIT_RECORD = "audit.json"  # the wave's own summary under ``--out``
 MIN_CRITIQUES_PER_MODEL = 6
 DEFAULT_TIMEOUT = 1800
 
@@ -2028,7 +2027,7 @@ def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
     wave = load_wave(opts.wave_path, "audit-critiques")
     out_dir = opts.out_dir or os.path.join(wave.directory, "critique-audit")
     [table_path] = resolve_outputs("wave audit-critiques", [("--table", opts.table_path or "")],
-                                   (wave.path, opts.direction_path or "", os.path.join(out_dir, AUDIT_RECORD)))
+                                   (wave.path, opts.direction_path or ""), trees=(out_dir,))
     table_path = table_path or os.path.join(cfg.path(cfg.state), "critique-audit.json")
 
     # Fast path: record maintainer decision against an already-frozen spot-check packet.
@@ -2172,7 +2171,7 @@ def cmd_audit_critiques(cfg: Config, args: list[str]) -> int:
         "errors": errors,
         "summary": summary,
     }
-    write_atomically(os.path.join(out_dir, AUDIT_RECORD), json.dumps(wave_record, indent=2, ensure_ascii=False) + "\n")
+    write_atomically(os.path.join(out_dir, "audit.json"), json.dumps(wave_record, indent=2, ensure_ascii=False) + "\n")
 
     if opts.as_json:
         cli.say(json.dumps(wave_record, indent=2, ensure_ascii=False))

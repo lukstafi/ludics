@@ -1,5 +1,7 @@
 # Bounded Windows foreground verifier, extracted from ahrefs/ocannl#671 evidence.
 # Dot-source to use/test the functions without starting a process.
+# -LogPath and -ErrorPath do not take fleetworker/outputs.py's OUTPUT RULE: each is created
+# exclusively (CreateNew), so no file is ever replaced, whatever the path's spelling.
 [CmdletBinding()]
 param(
     [string] $ScriptPath,
