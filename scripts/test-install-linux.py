@@ -23,7 +23,8 @@ for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True
 
 
 class CallRecorder:
-    """The commands a test fakes, and the argv of every call to one, in order.
+    """The calls a test records, in order: every sudo call and every call of a `fake`, each with its
+    whole argv, and the events a hand-written fake chooses to `record`.
 
     SHELL runs before every run_shell body, so no body reaches a real sudo. as_root always goes
     through the fake sudo: the installer's own runs the command itself at UID 0. A call is logged
@@ -75,10 +76,11 @@ class BootstrapSafety(unittest.TestCase):
     PREDICATES = ('admitted() { if "$@"; then :; else echo "not admitted: $*" >&2; return 1; fi; }; '
                   'refused() { local rc=0; "$@" || rc=$?; [ "$rc" = 1 ] || { echo "not refused (status $rc): $*" >&2; return 1; }; }; ')
 
-    # Boundary: `!` standing as a shell word of its own is refused wherever it is in a body, the
-    # last command, a condition and quoted text included. Not read: the other places errexit is off
-    # (left of && or ||, a condition) and the files a body runs.
-    NEGATION = re.compile(r'(?:^|[\s;&|()`])!(?=[\s(])')
+    # Boundary: a fail-closed allowlist over the body's text. A `!` is taken only in `!=`, `$!` and
+    # `#!`, none of which can negate a command; any other is refused, the last command, a condition,
+    # `${!name}` and quoted text included. Not read: a `!` the text does not show (built at run time),
+    # the other places errexit is off (left of && or ||, a condition) and the files a body runs.
+    NEGATION = re.compile(r'(?<![$#])!(?!=)')
 
     def run_shell(self, body, success=True):
         if self.NEGATION.search(body):
@@ -87,6 +89,8 @@ class BootstrapSafety(unittest.TestCase):
             ['bash', '-c', 'source "$1"; cd "$2"; ' + CallRecorder.SHELL + self.PREDICATES + body,
              'test', str(SCRIPT), str(self.root)],
             text=True, capture_output=True, stdin=subprocess.DEVNULL)
+        if success is False:  # a refusal, not a misspelt command
+            self.assertNotEqual(result.returncode, 127, result.stdout + result.stderr)
         if success is not None:
             self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
@@ -97,15 +101,18 @@ class BootstrapSafety(unittest.TestCase):
 
     def test_run_shell_refuses_a_negated_command(self):
         for body in ('! false; :', ':; ! false; :', ':;! false', ':\n! false', '(! false)', 'x=$(! false)',
-                     ': && ! false', 'if ! false; then :; fi', '!(false)'):
+                     ': && ! false', 'if ! false; then :; fi', '!(false)', '!>/dev/null true; :', '!</dev/null true; :',
+                     "eval '! true; :'", 'eval "! true; :"', '`! true`; :', '!\\\n true; :'):
             with self.assertRaisesRegex(ValueError, 'use `refused fn args`', msg=body):
                 self.run_shell(body)
-        self.run_shell('[ a != b ]; : & wait $!')
+        self.run_shell('[ a != b ]; : & wait $!; printf "#!/bin/sh\\n"')
 
     def test_admitted_and_refused_assert_mid_body(self):
         self.run_shell('admitted true; refused false; :')
         for body in ('admitted false; :', 'refused true; :', 'refused no_such_function; :'):
             self.run_shell(body, False)
+        with self.assertRaises(AssertionError):
+            self.run_shell('no_such_function', False)
 
     def test_recorder_keeps_every_argument_apart_and_as_root_off_the_box(self):
         self.run_shell('as_root touch "$PWD/made"; sudo install "a b" "" $\'c\\r\\nd\'; ' + CallRecorder.fake('curl') + 'curl')
@@ -422,12 +429,12 @@ class BootstrapSafety(unittest.TestCase):
         names = ('cuda-toolkit-12-8\ncuda-toolkit-13-1\ncuda-toolkit-13-3\ncuda-toolkit-13\n'
                  'cuda-toolkit-13-1-config-common\ncuda-toolkit-config-common\ncuda-toolkit-13-10\n')
         (self.root / 'names').write_text(names)
-        self.assertEqual(self.run_shell('cuda_toolkit_pick 13.2 < names').stdout, 'cuda-toolkit-13-1\n')
-        self.assertEqual(self.run_shell('cuda_toolkit_pick 13.3 < names').stdout, 'cuda-toolkit-13-3\n')
-        self.assertEqual(self.run_shell('cuda_toolkit_pick 13.10 < names').stdout, 'cuda-toolkit-13-10\n')
-        self.assertEqual(self.run_shell('cuda_toolkit_pick 14.0 < names').stdout, 'cuda-toolkit-13-10\n')
+        self.assertEqual(self.run_shell('admitted cuda_toolkit_pick 13.2 < names').stdout, 'cuda-toolkit-13-1\n')
+        self.assertEqual(self.run_shell('admitted cuda_toolkit_pick 13.3 < names').stdout, 'cuda-toolkit-13-3\n')
+        self.assertEqual(self.run_shell('admitted cuda_toolkit_pick 13.10 < names').stdout, 'cuda-toolkit-13-10\n')
+        self.assertEqual(self.run_shell('admitted cuda_toolkit_pick 14.0 < names').stdout, 'cuda-toolkit-13-10\n')
         for ceiling in ['12.6', '13', '13.2; true', '']:
-            self.run_shell('cuda_toolkit_pick %s < names' % shlex.quote(ceiling), False)
+            self.run_shell('refused cuda_toolkit_pick %s < names' % shlex.quote(ceiling))
 
     @property
     def FAKE_SMI(self):
@@ -466,9 +473,9 @@ class BootstrapSafety(unittest.TestCase):
         self.assertEqual(self.run_shell(german + 'LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8 apt_toolkits').stdout, 'cuda-toolkit-13-1\n')
 
     def test_wsl_cuda_ceiling_reads_the_windows_drivers_nvidia_smi(self):
-        self.assertEqual(self.run_shell(self.FAKE_SMI + 'wsl_cuda_ceiling').stdout, '13.2\n')
-        self.run_shell(self.FAKE_SMI + 'export FAKE_CEILING=N/A; wsl_cuda_ceiling', False)
-        self.run_shell('WSL_LIB=$PWD/none wsl_cuda_ceiling', False)
+        self.assertEqual(self.run_shell(self.FAKE_SMI + 'admitted wsl_cuda_ceiling').stdout, '13.2\n')
+        self.run_shell(self.FAKE_SMI + 'export FAKE_CEILING=N/A; refused wsl_cuda_ceiling')
+        self.run_shell('WSL_LIB=$PWD/none refused wsl_cuda_ceiling')
 
     def test_wsl_cuda_installs_the_toolkit_under_the_ceiling_and_no_driver(self):
         # /usr/local/cuda still points at a newer toolkit (a driver rollback): it is moved back.
@@ -608,8 +615,8 @@ class BootstrapSafety(unittest.TestCase):
         self.assertNotIn('HandleLidSwitch=', conf)
 
     def test_has_lid_follows_the_acpi_button(self):
-        self.run_shell('mkdir -p lid/LID0; FLEET_LID_GLOB="$PWD/lid/*" has_lid')
-        self.run_shell('FLEET_LID_GLOB="$PWD/nolid/*" has_lid', False)
+        self.run_shell('mkdir -p lid/LID0; FLEET_LID_GLOB="$PWD/lid/*" admitted has_lid')
+        self.run_shell('FLEET_LID_GLOB="$PWD/nolid/*" refused has_lid')
 
     def test_lid_dropin_installs_on_difference_and_reloads_every_run(self):
         files = [str(self.root / 'lid.conf'), '/etc/systemd/logind.conf.d/50-fleet-lid.conf']
@@ -654,7 +661,7 @@ class BootstrapSafety(unittest.TestCase):
 
     def test_wake_timer_default_precedes_the_sweep(self):
         self.assertEqual(self.run_shell('echo "$DEFAULT_WAKE_TIME"').stdout, '06:55\n')
-        self.run_shell('valid_wake_time "$DEFAULT_WAKE_TIME"')
+        self.run_shell('admitted valid_wake_time "$DEFAULT_WAKE_TIME"')
 
     def test_wake_timer_only_installs_the_default_or_a_given_time(self):
         stub = 'uname() { echo Linux; }; '
@@ -786,7 +793,9 @@ class BootstrapSafety(unittest.TestCase):
     # <venv>/installed (what its freeze prints) and passes the smoke unless FAKE_SMOKE_FAIL is set or
     # <venv>/smoke-fails exists. python3 makes those venvs and answers the version and include
     # questions; anything else reaches the real python3 (the stub fixture_digest.py, os.replace).
-    # ssh and scp read a fake anchor directory, and every external call is recorded.
+    # ssh and scp read a fake anchor directory, and calls of sudo, flock, ssh and scp are
+    # recorded whole. Of the interpreters only events are: `venv <dir>`, `pip install <args>` and
+    # `smoke <venv> <gpu>`; their other probes, lspci, rocminfo and timeout leave no record.
     FAKE_VENV_PYTHON = "#!/bin/sh\n" + CallRecorder.RECORD + r"""
 d=$(cd "$(dirname "$0")/.." && pwd -P)
 case "$1" in
