@@ -129,6 +129,13 @@ WHAT IT DOES, in this order:
    the review is posted on the PR (``pr-review.sh comment --coordinator``, whose footer marks it as
    the wave's own post), the message for the worker is written, the record is written, and the row
    gets ``review=<word>@<sha8>`` (``confirm=...`` for a confirm).
+   WHO SIGNS (ludics#1956): a ``claude`` reviewer's ``model`` may be an alias, which can run two
+   models on one box, so the footer names the id its answer reports (``ran_model``), kept in the
+   record as ``model`` for a re-run that only posts. A confirm no reviewer ran for signs as the
+   at-open review it stands on. The boundary: ``modelUsage`` is read as naming the reviewer only when
+   it holds exactly one entry whose key the footer takes (``REVIEW_NAME``); several are not ranked.
+   Anything else signs with ``review.label``, said in a NOTE when the reviewer answers. The ``codex`` and ``gemini`` reviewers
+   are named an exact model, so their posts carry the label.
 
 THE VERDICT (and the posted form a merge reads: prreview/checkpoint.py, which owns the grammar and
 the heading), a fail-closed grammar. The review's last non-blank line, trailing blanks dropped, is
@@ -201,7 +208,7 @@ from ludics.fleetworker.inputs import DIFF, FETCH_TIMEOUT, FILES
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.takeover import gh_json
 from ludics.fleetworker.transport import run, substitution
-from ludics.fleetworker.wave import USAGE, Review, Wave, load_wave, utc_now
+from ludics.fleetworker.wave import REVIEW_NAME, USAGE, Review, Wave, load_wave, utc_now
 from ludics.fleetworker.wavebrief import Part, render, write_atomically
 from ludics.fleetworker.wavedecide import scope_heading
 from ludics.fleetworker.wavelaunch import Record, record_of
@@ -322,6 +329,20 @@ def final_message(kind: str, stdout: str, answer_file: str = "") -> tuple[str, s
     return text, ""
 
 
+def ran_model(stdout: str) -> tuple[str, str]:
+    """The model id a ``claude`` reviewer's answer reports (WHO SIGNS, the header), or "" and why there is none.
+    ``stdout`` is one ``final_message`` read a review from: a JSON object."""
+    usage: Any = json.loads(stdout).get("modelUsage")
+    ids = list(cast(dict[str, Any], usage)) if isinstance(usage, dict) else []
+    if not ids:
+        return "", "its answer reports no modelUsage"
+    if len(ids) > 1:
+        return "", f"its modelUsage names {len(ids)} models ({', '.join(map(shell_quote, ids))})"
+    if not REVIEW_NAME.fullmatch(ids[0]):
+        return "", f"its modelUsage names {shell_quote(ids[0])}, which a footer does not take"
+    return ids[0], ""
+
+
 def decision_of(kind: str, verdict: Verdict) -> str:
     """THE DECISION (the header)."""
     if verdict.word == "unreadable":
@@ -363,6 +384,7 @@ class Call:
     issue_file: str = ""  # a codex reviewer's snapshotted issue JSON (when issue_ref)
     comments_file: str = ""  # a codex reviewer's snapshotted PR inline comments JSON (for confirm)
     answer_file: str = ""  # fresh per-invocation codex -o path (set by run_reviewer)
+    model: str = ""  # the id the post is signed with, "" for the label (WHO SIGNS)
     confirm_round: int = 0  # a confirm's round on this PR (``confirm_round``, set by reviewed, ludics#1447)
 
     def path(self, *parts: str) -> str:
@@ -540,11 +562,12 @@ def write_record(
     reviewed = {"reviewed_at_open": reviewed_at_open} if reviewed_at_open is not None else {}
     attempted = {"post_attempted": True} if (post_attempted and not comment) else {}
     rnd = {"confirm_round": call.confirm_round} if call.confirm_round else {}
+    model = {"model": call.model} if call.model else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **rnd}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **rnd, **model}, indent=1) + "\n")
 
 
 def confirm_records(call: Call) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -1127,6 +1150,11 @@ def run_reviewer(call: Call, prompt: str) -> str:
         result, why = final_message(call.review.kind, done.stdout, call.answer)
         if not result:
             raise call.refused(f"the reviewer ({tool}) gave no review: {why}; its output is {call.stem}.run.json", 4)
+        if call.review.kind == "claude":
+            call.model, unnamed = ran_model(done.stdout)
+            if unnamed:
+                cli.say(f"WAVE REVIEW NOTE {call.task}: the review is signed with the label {shlex.quote(call.review.label)},"
+                        f" not the model that ran: {unnamed}; its output is {call.stem}.run.json")
         return result.strip() + "\n"
     finally:
         if tmp_answer:
@@ -1183,7 +1211,7 @@ def post(cfg: Config, call: Call) -> str:
     """
     helper = os.path.join(cfg.checkout, "ship-pr", "scripts", "pr-review.sh")
     done = run([helper, "comment", f"{call.wave.repository}#{call.pr}", "--body-file", call.stem + ".md",
-                "--coordinator", f"{call.review.label}{LABEL_SUFFIX}"], capture=True)
+                "--coordinator", f"{call.model or call.review.label}{LABEL_SUFFIX}"], capture=True)
     lines = substitution(done.out).splitlines()
     url = lines[-1].strip() if lines else ""
     if done.rc == 0 and url.startswith("https://"):
@@ -1292,6 +1320,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         call.confirm_round = confirm_round(call, record)
     if record is not None:
         verdict = verdict_of(record)
+        call.model = str(record.get("model") or "")
     else:
         check_head(cfg, call)
         fetch_head(call)
@@ -1303,6 +1332,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         if confirm_short_circuits(call, earlier):
             assert earlier is not None
             synthetic = True
+            call.model = str(earlier.get("model") or "")
             review = (f"{heading('confirm', call.sha, call.acceptance)}\n\nThe at-open review, at"
                       f" {str(earlier['sha'])[:8]}, was not blocking, so there is nothing to confirm.\n\nVERDICT: clean\n")
         else:

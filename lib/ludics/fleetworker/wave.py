@@ -110,7 +110,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     it (``claude``, ``codex``, or ``gemini`` for Antigravity's ``agy``), ``model``
                     its model (an agy model's slug carries its effort: ``gemini-4-neon-high``),
                     ``effort`` reasoning effort for ``codex``/``claude`` (default ``high``),
-                    ``label`` the name its posts carry (default: the model), ``project_part``
+                    ``label`` the name its posts carry (default: the model) unless a ``claude``
+                    reviewer's answer reports the model that ran, ``project_part``
                     the project's own review part, a path as ``project_part`` above,
                     ``timeout`` whole seconds (default 1800). Optional ``by_kind`` maps worker kind (``claude``/``codex``/``gemini``)
                     to a reviewer object (inheriting top-level ``project_part`` and ``timeout``);

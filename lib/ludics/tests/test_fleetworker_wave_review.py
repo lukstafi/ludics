@@ -21,6 +21,8 @@ from unittest import mock
 from ludics import proc
 from ludics.fleetworker import wave, wavedrive, waveprep, wavereview
 from ludics.fleetworker.transport import Done
+from ludics.prreview.checkpoint import LABEL_SUFFIX, post_of
+from ludics.prreview.comment import coordinator_footer
 from ludics.prreview.state import PR_FEED_FILTER
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics.tests.wave_harness import (
@@ -92,7 +94,7 @@ class Review(WaveDirCase):
 
     @contextlib.contextmanager
     def world(self, verdict: str = "VERDICT: blocking (1 blocking, 2 suggestions)", head: str = "", state: str = "OPEN",
-              reviewer: Answer | None = None, gate: int = 0) -> Generator[tuple[FakeTool, mock.Mock]]:
+              reviewer: Answer | None = None, gate: int = 0, usage: object = {"claude-opus-5-6": {}}) -> Generator[tuple[FakeTool, mock.Mock]]:
         said = REVIEW_TEXT.format(sha8=self.base[:8], verdict=verdict)
         with (FakeTool("gh") as gh, FakeTool("claude") as claude,
               mock.patch.object(wavereview, "anchor_gate", return_value=gate) as gated,
@@ -100,7 +102,8 @@ class Review(WaveDirCase):
               mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
             gh.route((When(prefix=("issue", "view"), has=("comments",)), self.scope),
                      (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": state, "headRefOid": head or self.base}))))
-            claude.script(reviewer or Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said})))
+            claude.script(reviewer or Answer(stdout=json.dumps(
+                {"type": "result", "is_error": False, "result": said, **({} if usage is None else {"modelUsage": usage})})))
             self.claude = claude
             yield gh, gated
 
@@ -189,7 +192,7 @@ class Review(WaveDirCase):
         self.assertNotIn("Past its third", prompt)
         self.assertNotIn("@@", prompt)
         self.assertEqual(self.shim_calls, [
-            ["pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md", "--coordinator", "Claude Opus 5.5 review checkpoint"],
+            ["pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md", "--coordinator", "claude-opus-5-6 review checkpoint"],
             ["fleet-worker.sh", "board", "set", "wv", "t42", f"review=blocking@{self.base[:8]}"]])
         self.assertTrue(self.read(self.stem() + ".md").endswith("VERDICT: blocking (1 blocking, 2 suggestions)\n"))
         message = self.read(self.stem() + ".message.md")
@@ -199,6 +202,48 @@ class Review(WaveDirCase):
         record = json.loads(self.read(self.stem() + ".json"))
         self.assertEqual((record["decision"], record["comment"], record["dry_run"], record["verdict"]["blocking"]),
                          ("confirm", COMMENT, False, 1))
+
+    def signed(self) -> list[str]:
+        """The name each post of ``shim_calls`` was signed with, read back as a merge reads the comment."""
+        names: list[str] = []
+        for call in self.shim_calls:
+            if call[1] == "comment":
+                signature = call[call.index("--coordinator") + 1]
+                post = post_of("u", self.read(call[call.index("--body-file") + 1]) + "\n" + coordinator_footer(signature))
+                self.assertIsNotNone(post, signature)
+                names.append(signature.removesuffix(LABEL_SUFFIX))
+        return names
+
+    def test_a_post_is_signed_with_the_model_that_ran_however_late_it_posts(self) -> None:
+        """#1956: the wave file's label says Opus 5.5, and the ``opus`` alias ran claude-opus-5-6."""
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--dry-run")[0], 0)
+            self.assertEqual(json.loads(self.read(self.stem() + ".json"))["model"], "claude-opus-5-6")
+            self.assertEqual(self.review()[0], 0)
+            self.assertEqual(json.loads(self.read(self.stem() + ".json"))["model"], "claude-opus-5-6", "posting keeps it")
+            self.assertEqual(self.review(kind="confirm")[0], 0)
+            self.assertEqual(len(self.claude.calls()), 1, "the post and the confirm ran no reviewer of their own")
+        self.assertEqual(self.signed(), ["claude-opus-5-6"] * 2, "a confirm without a reviewer signs as the at-open it stands on")
+        self.shim_calls.clear()
+        with self.world(usage={"claude-opus-5-5": {}}):
+            self.assertEqual(self.review("--again")[0], 0)
+        self.assertEqual(self.signed(), ["claude-opus-5-5"], "a new round signs with its own run's model")
+
+    def test_an_answer_that_names_no_one_model_is_signed_with_the_label_and_a_note(self) -> None:
+        cases: tuple[tuple[object, str], ...] = (
+            (None, "reports no modelUsage"), ({}, "reports no modelUsage"), (["claude-opus-5-6"], "reports no modelUsage"),
+            ({"claude-opus-5-6": {}, "claude-haiku-5-5": {}}, "names 2 models (claude-opus-5-6, claude-haiku-5-5)"),
+            ({"claude-opus-5-6[1m]": {}}, r"names claude-opus-5-6\[1m\], which a footer does not take"))
+        for usage, why in cases:
+            with self.subTest(usage=usage):
+                shutil.rmtree(os.path.join(self.wavedir, "reviews"), ignore_errors=True)
+                self.shim_calls.clear()
+                with self.world(usage=usage):
+                    rc, out, _ = self.review()
+                self.assertEqual((rc, self.signed()), (0, ["Claude Opus 5.5"]), out)
+                self.assertIn("WAVE REVIEW NOTE t42: the review is signed with the label 'Claude Opus 5.5', not the model that ran: its ", out)
+                self.assertIn(why, out)
+                self.assertNotIn("model", json.loads(self.read(self.stem() + ".json")))
 
     def test_a_verdict_that_does_not_block_says_merge_and_an_unreadable_one_never_does(self) -> None:
         for verdict, word, decision, said in (
@@ -499,7 +544,7 @@ class Review(WaveDirCase):
         self.assertTrue(posted.startswith(f"### Review checkpoint (at-open, measurement): head {self.base}\n"), posted)
         self.assertEqual(self.shim_calls[0], [
             "pr-review.sh", "comment", "o/staging#7", "--body-file", self.stem() + ".md",
-            "--coordinator", "Claude Opus 5.5 review checkpoint",
+            "--coordinator", "claude-opus-5-6 review checkpoint",
         ])
         rec = json.loads(self.read(self.stem() + ".json"))
         self.assertEqual(rec.get("acceptance"), "measurement")
@@ -524,7 +569,7 @@ class Review(WaveDirCase):
         self.assertIn(f"### Review checkpoint (confirm, measurement): head {moved}", confirm_prompt)
         confirm_md = self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.md"))
         self.assertTrue(confirm_md.startswith(f"### Review checkpoint (confirm, measurement): head {moved}\n"), confirm_md)
-        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
+        self.assertEqual(self.shim_calls[0][-1], "claude-opus-5-6 review checkpoint")
         self.assertIn("MERGE NOT CLEARED 7 " + moved, self.read(self.path_of(f"reviews/7-confirm-{moved[:12]}.message.md")))
         # A subsequent --again confirm at moved with clean verdict clears it.
         with self.world(head=moved, verdict="VERDICT: clean"):
@@ -758,7 +803,7 @@ class Review(WaveDirCase):
             self.shim_calls.clear()
             rc, out, err = self.review()
             self.assertEqual((rc, len(self.claude.calls())), (0, 0), out + err)
-            self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
+            self.assertEqual(self.shim_calls[0][-1], "claude-opus-5-6 review checkpoint")
             self.assertEqual(json.loads(self.read(self.stem() + ".json")).get("acceptance"), "measurement")
 
     def test_cached_synthetic_confirm_is_invalidated_by_newer_blocking_at_open_and_confirm_carries_measurement(self) -> None:
@@ -822,7 +867,7 @@ class Review(WaveDirCase):
             rc, out, err = self.review(kind="confirm", sha=h2)
             called = len(self.claude.calls())
         self.assertEqual((rc, called), (0, 1), out + err)
-        self.assertEqual(self.shim_calls[0][-1], "Claude Opus 5.5 review checkpoint")
+        self.assertEqual(self.shim_calls[0][-1], "claude-opus-5-6 review checkpoint")
         self.assertEqual(json.loads(self.read(self.path_of(f"reviews/7-confirm-{h2[:12]}.json"))).get("acceptance"), "measurement")
 
         # Astra confirm round 5 #1: a Codex retry after a newer blocking at-open must use a fresh
@@ -1339,6 +1384,10 @@ class Review(WaveDirCase):
         self.assertIn("The reader only.", prompt)
         self.assertIn("never\nahead of a maintainer's decision on o/up#1910", prompt)
         self.assertNotIn("SOURCE-BODY", prompt)
+        self.assertNotIn("WAVE REVIEW NOTE", out)
+        with self.world():
+            self.assertEqual(self.review("--source", "1910", task="p8")[0], 0)
+        self.assertEqual(self.signed(), ["GPT-6.3 Astra"], "#1956: a codex reviewer's model is exact, so its label signs")
 
     def test_confirm_offers_only_the_current_prs_inline_comment_read(self) -> None:
         with self.world():
