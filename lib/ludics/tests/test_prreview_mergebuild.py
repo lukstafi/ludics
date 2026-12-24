@@ -4039,7 +4039,8 @@ class DryRun(Repo):
         git(self.clone, "update-ref", "refs/remotes/origin/both", tip)
         git(self.clone, "update-ref", "refs/remotes/fork/main", tip)
         git(self.clone, "config", "remote.fork.url", "https://github.com/other/repo.git")
-        git(self.clone, "checkout", "-q", "local")
+        # HEAD's branch ends in the word typed for it, and is still not named by it.
+        git(self.clone, "checkout", "-q", "-b", "topic/HEAD", tip)
         said = "no branch was named to the plan"
 
         def config(line: str) -> str:
@@ -4054,8 +4055,8 @@ class DryRun(Repo):
         cfg = config(" nothing-owed")
         for base, names_one in (
             (tip, False), (tip[:12], False), ("v1", False), ("origin/main~0", False), ("HEAD", False),
-            ("origin/both", False), ("origin/main", True), ("local", True), ("refs/heads/local", True),
-            ("fork/main", True),
+            ("origin/both", False), ("origin/main", True), ("local", True), ("heads/local", True),
+            ("refs/heads/local", True), ("topic/HEAD", True), ("fork/main", True),
         ):
             with self.subTest(base=base):
                 done = self.dry("--plan-only", "--base", base, "--head", head, "--config", cfg, repo="owner/repo")
@@ -4079,6 +4080,42 @@ class DryRun(Repo):
                     done = self.dry(*flags, "--base", base, "--head", head, "--config", cfg, repo="owner/repo")
                     self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
                     self.assertEqual(said in report(done, marker), base == tip)
+
+    def test_open_recipe_plans_against_the_fetched_base(self) -> None:
+        """#1958: a local branch or tag named ``origin/main`` at the merge base wins over the remote's
+        in git's short form, and its empty side is ``no plan``; a tracking ref the clone's refspec
+        does not cover stays stale. ship-pr's *Open* fetches into the ref it then spells whole."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        fork = git(self.clone, "merge-base", tip, head)
+        cfg = self.config(f'plan echo "{mergebuild.PLAN_PREFIX} unadmitted $SHIP_PR_MERGE_BASE_REF"\ncommand true\ninput *.sh\n')
+        tracking = "refs/remotes/origin/main"
+        plan = ("--plan-only", "--head", head, "--config", cfg, "--base")
+        for kind in ("branch", "tag"):
+            with self.subTest(kind=kind):
+                git(self.clone, kind, "origin/main", fork)
+                short = self.dry(*plan, "origin/main", repo="owner/repo")
+                self.assertEqual(short.returncode, 0, short.stdout + short.stderr)
+                self.assertIn("no plan", short.stdout)
+                full = self.dry(*plan, tracking, repo="owner/repo")
+                self.assertEqual(full.returncode, 1, full.stdout + full.stderr)
+                self.assertIn("unadmitted main)", full.stderr)
+                self.assertNotIn("no branch was named", full.stderr)
+                git(self.clone, kind, "-d", "origin/main")
+
+        git(self.clone, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+        git(self.clone, "update-ref", tracking, fork)
+        git(self.clone, "fetch", "-q", "origin", "main")
+        self.assertEqual(git(self.clone, "rev-parse", tracking), fork, "a bare fetch leaves the tracking ref stale")
+        skill = Path(__file__).resolve().parents[3].joinpath("ship-pr/SKILL.md").read_text(encoding="utf-8")
+        fetch = re.search(r"`git fetch (<target-remote> \S+)`, then\n`pr-review\.sh .* --plan-only --base (\S+) --head HEAD`", skill)
+        assert fetch is not None, "ship-pr's Open names the fetch and the plan read"
+        refs, base = (part.replace("<target-remote>", "origin").replace("<base>", "main") for part in fetch.groups())
+        git(self.clone, "branch", "origin/main", fork)
+        git(self.clone, "fetch", "-q", *refs.split())
+        done = self.dry(*plan, base, repo="owner/repo")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("unadmitted main)", done.stderr)
 
 
 

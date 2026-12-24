@@ -42,7 +42,10 @@ fetched it. A plan that looks something up by branch finds nothing under a name 
 branch's, and its answer reads as if there were nothing to find (ludics#1958). So where git does
 not resolve the ``--base`` as typed to one branch, local or remote-tracking (a SHA, a tag, an
 expression, ``HEAD``, an ambiguous name), the plan's report line ends by saying so. The verdict
-and the exit stand: a plan need not read the name.
+and the exit stand: a plan need not read the name. A ``no plan`` or ``no build`` line says nothing
+of it, since no plan ran. The commit judged is the one git resolves: a local branch or tag named
+``origin/main`` wins over the remote's, so a caller who means the latter spells it
+``refs/remotes/origin/main``, as ship-pr's *Open* does.
 
 Exit: what merge's build step would make of the pair. 0 the merge would proceed (PASSED, or a ``no
 build`` line saying why); 1 refused (the build failed, or the two do not merge cleanly); 2 usage,
@@ -145,8 +148,9 @@ def target_name(root: str, repo: str, base_arg: str) -> tuple[str, bool]:
         (owner, ours), = owners.items()
         if ours:
             return ref.removeprefix(f"refs/remotes/{owner}/"), True
-    # `HEAD` resolves to a branch it does not name, so the typed name has to end the ref.
-    return base_arg, ref.startswith(("refs/heads/", "refs/remotes/")) and f"/{ref}".endswith(f"/{base_arg}")
+    # `HEAD` resolves to a branch it does not name, so the ref has to be one the typed name spells.
+    spelled = (base_arg, f"refs/{base_arg}", f"refs/heads/{base_arg}", f"refs/remotes/{base_arg}")
+    return base_arg, ref.startswith(("refs/heads/", "refs/remotes/")) and ref in spelled
 
 
 def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
@@ -276,7 +280,7 @@ def run(session: GhSession, args: list[str]) -> int:
         plan_only=plan_only, slot_wait=override, steps=steps,
         unnamed="" if named else (
             f"no branch was named to the plan: --base {shlex.quote(base_arg)} is not one branch's name;"
-            " pass the fetched <remote>/<branch>"
+            " pass the fetched refs/remotes/<remote>/<branch>"
         ),
     )
     return 0
