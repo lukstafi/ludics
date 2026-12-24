@@ -95,8 +95,11 @@ WATCH_FLAG=""
 BASE_SHA=base-sha
 PUSHED_HEAD=new-head-sha
 PAST=2026-09-01T00:00:00Z
-# The head commit's own date, which is what a failure naming no ref is dated against.
+# The head commit's own date, and the head's push as its repository's activity log dates it
+# (ludics#1623), which is what a failure naming no ref is dated against: at HEAD_AT unless a case
+# dates it apart. An empty one does not read.
 HEAD_AT=2026-09-01T00:00:00Z
+PUSHED_AT=""
 # The two refs ocannl-staging#677's failures named, and its third head, which reviewed normally.
 FAILED_HEAD=0ac6fef8038e95481f82deddc1edfa2ab8ca8827
 OTHER_REF=099131cc90960b2ad144f9f33c374c6be81035c8
@@ -110,6 +113,7 @@ reset_fixture() {
   HEAD_SHA=head-sha
   MERGEABLE_STATE=clean
   HEAD_AT=2026-09-01T00:00:00Z
+  PUSHED_AT=""
   PR_CREATED_AT=""
   FAIL_PULLS=""
   BRANCH_TIP=""
@@ -285,6 +289,11 @@ gh() {
     esac
     [ ! -e "$TEST_ROOT/pushed" ] || HEAD_SHA="$PUSHED_HEAD"
     response=$(jq -cn --arg s "${BRANCH_TIP:-$HEAD_SHA}" '{object:{type:"commit", sha:$s}}')
+    ;;
+  "repos/$REPO/activity?ref=refs/heads/topic&per_page=1" | "repos/fork-owner/repo/activity?ref=refs/heads/topic&per_page=1")
+    [ ! -e "$TEST_ROOT/pushed" ] || HEAD_SHA="$PUSHED_HEAD"
+    response=$(jq -cn --arg s "$HEAD_SHA" --arg at "${PUSHED_AT:-$HEAD_AT}" \
+      '[{after:$s, timestamp:$at, activity_type:"push"}]')
     ;;
   # Before the head arm: `main` is a ref this fixture resolves, not a head it serves.
   "repos/$REPO/commits/main") response="{\"sha\":\"$BASE_SHA\"}" ;;
@@ -1141,7 +1150,7 @@ test_watch_does_not_request_over_an_initialization_failure_when_barred() {
 
 # --- the missing environment (ludics-lite#421) -------------------------------------------------
 # The connector's other way of not starting, verbatim from PR #420 (issuecomment-5846369911). It
-# names no ref, so it is attributed by the clock: newer than the head's commit date (HEAD_AT).
+# names no ref, so it is attributed by the clock: newer than the head's push (at HEAD_AT).
 ENV_FAILURE_BODY='To use Codex here, [create an environment for this repo](https://chatgpt.com/codex/cloud/settings/environments).'
 ENV_FAILED_AT=2026-09-01T00:05:00Z
 
@@ -1170,22 +1179,22 @@ test_the_missing_environment_is_a_failed_state() {
 }
 
 # The clock is the only attribution this shape has, so both of its edges are pinned: an answer
-# older than the head's commit is about a head since replaced, and a commit date that cannot be
-# read, or lies in the future, attributes nothing — each costs the grace rather than a nudge.
+# older than the head's push is about a head since replaced, and a push that cannot be read, or is
+# later than the answer, attributes nothing — each costs the grace rather than a nudge.
 test_the_missing_environment_is_attributed_by_the_clock() {
   env_failed_fixture 2026-08-31T23:55:00Z
   run_status
   assert_eq "$(state_tok "$STATE")" expected \
-    "an answer from before the head's commit is not about this head"
+    "an answer from before the head's push is not about this head"
   assert_not_contains "$LINE" "FAILED at initialization" "and no failure is claimed from it"
   env_failed_fixture
   HEAD_AT=""
   run_status
-  assert_eq "$(state_tok "$STATE")" expected "an unread commit date attributes nothing"
+  assert_eq "$(state_tok "$STATE")" expected "an unread push attributes nothing"
   env_failed_fixture
   HEAD_AT=2099-01-01T00:00:00Z
   run_status
-  assert_eq "$(state_tok "$STATE")" expected "nor does a commit date in the future"
+  assert_eq "$(state_tok "$STATE")" expected "nor does a later push"
   # And a round of this head after the answer is the newer truth, as for the git-ref shape.
   env_failed_fixture
   REVIEWS_JSON="[$(review 5 head-sha 2026-09-01T01:00:00Z)]"
@@ -2271,10 +2280,7 @@ test_a_failed_run_counts_the_requests_on_its_head() {
   # With no readable arrival, every request counts: the clock can only suppress a re-request.
   HEAD_AT=""
   run_status
-  assert_eq "$(state_detail "$STATE" | cut -d'|' -f2)" run-again "an unread commit date counts every request"
-  HEAD_AT=2099-01-01T00:00:00Z
-  run_status
-  assert_eq "$(state_detail "$STATE" | cut -d'|' -f2)" run-again "and so does one in the future"
+  assert_eq "$(state_detail "$STATE" | cut -d'|' -f2)" run-again "an unread push counts every request"
   # A request in the row's own second is after it (the row's stamp is cut to whole seconds, and
   # the comment's is served that way): pending, not the cause of a second failure.
   COMMENTS_JSON="[$(failed_run_summary 1 "$FAILED_RUN_ROW"),$(request_comment 2 2026-09-04T22:47:25Z)]"
@@ -2561,14 +2567,20 @@ test_a_commitless_receipt_approves_no_other_head() {
   HEAD_AT=2026-10-26T10:22:00Z
   run_status
   assert_eq "$(state_tok "$STATE")" expected "a head pushed after the request is not approved by its receipt"
-  assert_contains "$STATE" "arrived at 2026-10-26T10:22:00Z, after the '@codex review' request at 2026-10-26T10:21:23Z" \
+  assert_contains "$STATE" "arrived at 2026-10-26T10:22:00Z, not before the '@codex review' request at 2026-10-26T10:21:23Z" \
     "the line says why the head does not read"
   assert_contains "$STATE" "a verdict for an unknown head" "and what the receipt is then"
   assert_not_contains "$LINE" "FAILED" "never the failed run"
+  HEAD_AT=2026-10-26T10:21:23Z
+  run_status
+  assert_eq "$(state_tok "$STATE")" expected "a push in the request's own second has no order with it (review of #1998)"
+  HEAD_AT=2026-10-26T10:21:22Z
+  run_status
+  assert_eq "$(state_tok "$STATE")" approved "control: a second earlier, it has"
   HEAD_AT=""
   run_status
-  assert_eq "$(state_tok "$STATE")" expected "a commit date that does not read binds the receipt to no head"
-  assert_contains "$STATE" "commit date does not read" "and says so"
+  assert_eq "$(state_tok "$STATE")" expected "a push that does not read binds the receipt to no head"
+  assert_contains "$STATE" "push time does not read" "and says so"
   receipt_fixture
   COMMENTS_JSON="[$(request_comment 6413661149 2026-10-26T10:21:23Z),$(
     plain_comment 6413711632 2026-10-26T10:24:02Z "$RECEIPT_BODY")]"

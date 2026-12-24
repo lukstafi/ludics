@@ -1035,6 +1035,18 @@ if [ "$(jq length <<<"$open_prs")" -ge 1 ]; then
     "all(.[]; (.head_sha | test(\"$HEX40\")) and (.base_ref | type == \"string\" and length > 0) and (.updated_at | test(\"$ISO\")) and (.mergeable == true or .mergeable == false or .mergeable == null))" "$open_prs"
   pin "... and head.ref and head.repo.full_name, the branch and the repository branchtip.py reads its tip on" \
     'all(.[]; (.head_ref | type == "string" and length > 0) and (.head_repo | type == "string" and test("^[^/]+/[^/]+$")))' "$open_prs"
+  # state.py's _pushed_at (ludics#1623): when a head was pushed is its branch's newest update in the
+  # head repository's activity log, and in no other answer: a PR's timeline dates a force push only.
+  # On the anchor, whose branch nobody pushes, else on the first open PR.
+  pushed_pr=$(jq -c --arg a "$OPEN_PR" '(map(select((.number | tostring) == $a)) + .)[0]' <<<"$open_prs")
+  pushed_ref=$(encode_ref "$(jq -r '.head_ref // "-"' <<<"$pushed_pr")")
+  # A head repository that does not read is the MOVED just above; no request is built from it.
+  pushed_log=null
+  ! jq -e '.head_repo | type == "string"' <<<"$pushed_pr" >/dev/null ||
+    pushed_log=$(api "repos/$(jq -r '.head_repo' <<<"$pushed_pr")/activity?ref=refs/heads/$pushed_ref&per_page=1")
+  [ "$pushed_log" = null ] || pin "activity?ref=refs/heads/<encode_ref branch>&per_page=1 answers the branch's newest update, which left it at the PR's head, with GitHub's time of it (the head's arrival)" \
+    "type == \"array\" and length == 1 and .[0].after == \$h and (.[0].timestamp | test(\"$ISO\"))" "$pushed_log" \
+    --arg h "$(jq -r '.head_sha // "-"' <<<"$pushed_pr")"
   # created_at is the floor the review clock starts at (status_state's `expected`), and unlike
   # updated_at it must not move: a clock that comments could push forward would never let the
   # grace expire. That it does not move is not checkable in one read; that it is there, is.
@@ -1054,11 +1066,11 @@ fi
 skip "a push made while mergeable_state=dirty gets no pull_request run" "needs a dirty PR pushed to under observation; not manufactured here"
 # The push clock: the gate (gate.py) reads updated_at because a push to the head branch moves it, and
 # status_state's review clock reads created_at instead, as a floor that comments cannot move. The
-# push time itself is not an API field, and a committer date is not one either (a skewed or
-# assigned date can be later than the real push), so the belief was measured live on
+# PR itself carries no push time (the activity log pinned above does), and a committer date is not
+# one (a skewed or assigned date can be later than the real push), so the belief was measured live on
 # ludics-lite#38 (09:12:31Z before a push, 09:17:29Z five seconds after) and is not re-checkable
 # without pushing; the field's shape on the single-PR read is pinned above.
-skip "a push moves the PR's updated_at (the push clock)" "push time is not an API field; measured live on ludics-lite#38, not re-checkable without a push"
+skip "a push moves the PR's updated_at (the push clock)" "the PR carries no push time; measured live on ludics-lite#38, not re-checkable without a push"
 
 # --- the reviewer's feeds ----------------------------------------------------------------------------
 section "reactions, reviews and comments on a reviewed PR — status_state's and review_rounds's feeds"

@@ -440,10 +440,9 @@ feed, then push a new head (an amend suffices) or hand it to the maintainer; whe
 fails to initialize again, the line says which (a ref the reviewer could not fetch takes a new
 head; a repository with no environment goes to the maintainer). Under `--no-nudge` (`watch
 <pr> [watermark] --no-nudge`) the watch posts nothing, and the nudge the line names, a plain
-`pr-review.sh comment <owner>/<repo>#<pr> '@codex review'`, is yours to post. That advice, and a
-first initialization failure's, is printed without the eligibility reads the automatic nudge makes
-(`prreview/watch.py`'s header names them), so read the PR's feed and reactions before posting.
-Never post one while a 👍 stands on the PR, from whatever head: a request clears it.
+`pr-review.sh comment <owner>/<repo>#<pr> '@codex review'`, is yours to post: the line names it only
+where the automatic nudge's own reads would have posted, and otherwise says what stands and the move.
+Never post one it does not name while a 👍 stands on the PR, from whatever head: a request clears it.
 
 ## Address a round
 

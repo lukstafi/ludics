@@ -290,6 +290,7 @@ world_healthy() {
   answer "$R/pulls?state=open&per_page=10" '[{"number":12}]'
   answer "$R/pulls/12" "{\"number\":12,\"state\":\"open\",\"draft\":true,\"head\":{\"sha\":\"$H12\",\"ref\":\"topic\",\"repo\":{\"full_name\":\"o/n\"}},\"base\":{\"ref\":\"main\"},\"created_at\":\"2026-09-30T09:00:00Z\",
     \"updated_at\":\"2026-09-30T09:30:00Z\",\"mergeable\":true,\"mergeable_state\":\"clean\"}"
+  answer "repos/o/n/activity?ref=refs/heads/topic&per_page=1" "[{\"after\":\"$H12\",\"timestamp\":\"2026-09-30T09:10:00Z\",\"activity_type\":\"push\"}]"
 
   # The reviewed anchor #9: the inline rows are the shared builders', a migrated anchor on each feed.
   answer "$R/issues/9/reactions?per_page=100" \
@@ -626,10 +627,11 @@ ok    every row of the open-PR list carries a numeric number
 ok    the open-PR anchor #12 is open and a draft (reopen it, or make a new one as the header says and point CONTRACT_OPEN_PR at it)
 ok    an open PR's pulls/<n> read carries head.sha, base.ref, updated_at, and mergeable (present) in {true,false,null}
 ok    ... and head.ref and head.repo.full_name, the branch and the repository branchtip.py reads its tip on
+ok    activity?ref=refs/heads/<encode_ref branch>&per_page=1 answers the branch's newest update, which left it at the PR's head, with GitHub's time of it (the head's arrival)
 ok    ... and created_at, the review clock's floor, no later than updated_at
 ok    ... and a mergeable_state in the vocabulary status_state renders (dirty is CONFLICTS, unknown is not yet computed)
 skip  a push made while mergeable_state=dirty gets no pull_request run — needs a dirty PR pushed to under observation; not manufactured here
-skip  a push moves the PR's updated_at (the push clock) — push time is not an API field; measured live on ludics-lite#38, not re-checkable without a push
+skip  a push moves the PR's updated_at (the push clock) — the PR carries no push time; measured live on ludics-lite#38, not re-checkable without a push
 ok    the reactions feed is a list
 ok    reactions carry content, user.login and created_at
 ok    the app's login carries the [bot] suffix: 'chatgpt-codex-connector[bot]' reacted, and nothing is logged in as bare 'chatgpt-codex-connector'
@@ -744,6 +746,7 @@ test_the_open_pr_anchor_keeps_the_open_pr_claims_made() {
   answer "$R/pulls?state=open&per_page=10" '[{"number":13}]'
   answer "$R/pulls/13" "{\"number\":13,\"state\":\"open\",\"draft\":false,\"head\":{\"sha\":\"$H13\",\"ref\":\"topic\",\"repo\":{\"full_name\":\"o/n\"}},\"base\":{\"ref\":\"main\"},\"created_at\":\"2026-09-30T09:00:00Z\",
     \"updated_at\":\"2026-09-30T09:30:00Z\",\"mergeable\":true,\"mergeable_state\":\"clean\"}"
+  doctor "repos/o/n/activity?ref=refs/heads/topic&per_page=1" ".[0].after = \"$H13\""
   doctor "$R/pulls/12" '.state = "closed" | .mergeable_state = "surprise"'
   run_contract
   assert_eq "$CONTRACT_RC" 1 "a closed anchor beside an open PR should end the run 1 ($CONTRACT_ERR)"
@@ -806,6 +809,8 @@ test_a_doctored_response_moves_its_pin_and_only_it() {
     "$R/git/ref/heads/main^.object.sha = \"$H12\"^MOVED git/ref/heads/<encode_ref branch> answers one ref" \
     "$R/git/ref/heads/main^[.]^MOVED git/ref/heads/<encode_ref branch> answers one ref" \
     "$R/pulls/12^.head.repo = null^MOVED ... and head.ref and head.repo.full_name" \
+    "repos/o/n/activity?ref=refs/heads/topic&per_page=1^.[0].after = \"$TIP\"^MOVED activity?ref=refs/heads/<encode_ref branch>" \
+    "repos/o/n/activity?ref=refs/heads/topic&per_page=1^.[0] |= del(.timestamp)^MOVED activity?ref=refs/heads/<encode_ref branch>" \
     "$R/commits/$M7^.commit.verification.verified = false^MOVED GitHub's merge commit is committed by noreply@github.com" \
     "$R/pulls/7^.mergeable = false^MOVED a merged PR's mergeability never reads as a conflict" \
     "$R/pulls/7^.mergeable_state = \"dirty\"^MOVED a merged PR's mergeability never reads as a conflict" \
