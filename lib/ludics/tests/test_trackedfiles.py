@@ -188,8 +188,10 @@ class Sweeps(Scratch):
         git(self.root, "init", "-q")
         write(self.root, "f")
         git(self.root, "add", "f")
-        # git's own test knob: every repository then reads as another user's.
-        with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}):
+        # git's own test knob: every repository then reads as another user's. The box's configuration is
+        # shut out, since a CI runner's may trust every directory already.
+        with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "GIT_CONFIG_NOSYSTEM": "1",
+                                          "GIT_CONFIG_GLOBAL": os.devnull}):
             with self.refused("not the root of a git work tree: .*dubious ownership"):
                 resolve_git_root(self.root)
             with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
