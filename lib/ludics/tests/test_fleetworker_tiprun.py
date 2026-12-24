@@ -619,6 +619,11 @@ class Leg(unittest.TestCase):
                 self.assertIn(f"{why}", out)
                 self.assertTrue(out.endswith("; nothing reserved\n"), out)
 
+    def test_the_payload_cannot_name_a_leg_itself(self) -> None:
+        """The mark is the flag's alone: a payload's own would credit a leg whose command never ran."""
+        problem = request_problem(request(integration=True, integration_leg="macos"))
+        self.assertIn("the payload names no integration_leg", str(problem))
+
     def test_it_is_an_integration_runs_and_pins_nothing(self) -> None:
         with self.assertRaises(cli.Exit) as caught:
             self.drive(proc.Completed(0, self.LEGS, ""), "macos", "run", integration=False)

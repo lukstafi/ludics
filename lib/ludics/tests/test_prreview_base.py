@@ -1780,6 +1780,15 @@ class InterimChain(unittest.TestCase):
                 self.assertNotIn("green, interim", out)
                 self.assertIn(why, out)
 
+    def test_a_partial_set_at_the_tip_does_not_make_a_red_head_the_tips_red(self) -> None:
+        """#964: one leg's pass is no verdict, so the merged head's red only holds the interim."""
+        legs: dict[str, Answer] = {f"repos/o/r/contents/.github/integration-legs?ref={C}": LEGS}
+        for records in ("", leg_row("linux")):
+            with self.subTest(records=records):
+                rc, out, _ = self._base({**self._world(), **legs}, verdicts={"7": "red"}, records=records)
+                self.assertEqual(rc, 4, out)
+                self.assertNotIn("RED", out)
+
     def test_each_commit_of_the_walk_is_read_once(self) -> None:
         """#1037: the tip's source (a) and each link's judge parse the first parent the walk steps
         to, so no commit is read twice; a tip judged by a record has its parent read by the walk,

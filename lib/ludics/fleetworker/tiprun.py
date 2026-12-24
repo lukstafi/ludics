@@ -581,6 +581,8 @@ def request_problem(request: Any, tip: bool = False, allocate: bool = False) -> 
         return "transport must be coordinator: a loop run is the coordinator's own"
     if "standing" in fields:
         return "a loop run is never standing: it is one run, concluded when it ends"
+    if "integration_leg" in fields:
+        return "--leg names the leg, once the command is found to be that leg's (THE LEG), so the payload names no integration_leg"
     named = fields.get("requested_revision")
     if tip:
         if "requested_revision" in fields:

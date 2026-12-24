@@ -554,6 +554,10 @@ class Driver:
         standby = self.loop.standby
         return [(self.loop.box, self.loop.checkout), *([(standby.box, standby.checkout)] if standby else [])]
 
+    def of_leg(self, record: dict[str, Any]) -> bool:
+        """Whether the run judges a tip for this loop's leg (THE LEG); any run does where it has none."""
+        return not self.loop.leg or record.get("integration_leg") == self.loop.leg
+
     def recover(self, resume_after: str) -> str | None:
         """The id of the run to wait on, or None to go to the tip; sets the last judged commit."""
         mine = self.mine()
@@ -562,7 +566,7 @@ class Driver:
         # older command, branch or pin judged is run again, so only a matching run satisfies it.
         judged = [r for r in mine if r.get("state") == "concluded" and r.get("verdict") in JUDGED
                   and isinstance(r.get("observed_sha"), str) and (not self.loop.backend or self.eligible(r))
-                  and (not self.loop.leg or r.get("integration_leg") == self.loop.leg)]
+                  and self.of_leg(r)]
         self.last = str(judged[-1]["observed_sha"]) if judged else ""
         if judged and judged[-1].get("verdict") == "pass":
             self.report_unlogged(judged[-1], str(judged[-2]["observed_sha"]) if len(judged) > 1 else "")
@@ -572,7 +576,7 @@ class Driver:
             if len(outstanding) > 1 or only.get("state") != "running" or isinstance(started_run(only), str):
                 raise self.end(4, f"UNKNOWN: outstanding {shapes} is not one run tip-run started; reconcile it, nothing started")
             self.say(f"RESUME {only.get('request_id')}: running on {field(only, 'request', 'execution_host')}, waiting on it")
-            self.covering = not self.loop.backend or self.eligible(only)
+            self.covering = (not self.loop.backend or self.eligible(only)) and self.of_leg(only)
             return str(only.get("request_id"))
         latest = [r for r in mine if r.get("verdict") != "not-launched"]
         if latest and latest[-1].get("verdict") != "pass":

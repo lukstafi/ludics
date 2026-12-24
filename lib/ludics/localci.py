@@ -25,7 +25,8 @@ that fails is a red leg naming it. A platform that is not the box's own is refus
 
 THE RUN. A matrix row is a job of its own, and ``--jobs`` of them run at once, by default WIDTH's
 share of the box's CPUs: the declared command names no width, since that is a fact of the box. Every
-job reads this one checkout. A step is a ``bash -e`` of its own with stdin empty; one with no ``if``
+job reads this one checkout, and of the caller's environment only the names of ENVIRONMENT, so no
+exported shard, case list or cut narrows a suite here. A step is a ``bash -e`` of its own with stdin empty; one with no ``if``
 is skipped after a failure in its job. A job past CAP times its ``timeout-minutes`` is ended with its
 process group (fleetworker/group.py, which also ends it when this process is killed) and failed; the
 cap is a backstop for a wedged job, wider than CI's since jobs share the box. Each job's output is
@@ -49,12 +50,13 @@ from dataclasses import dataclass, field
 
 from ludics import cijobs, cli
 from ludics.checkprompts.registers import MACOS_WEEKLY, SKILL_SCRIPTS
-from ludics.checkprompts.tree import Tree
 from ludics.fleetworker import group
 
 USAGE = "usage: scripts/py -m ludics.localci --platform ubuntu|macos [--jobs N] [--list]"
 WIDTH = 4  # CPUs per job run at once: a suite is processes of its own, and a slot shares the box
 CAP = 3
+ENVIRONMENT = ("HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "SSH_AUTH_SOCK", "TERM", "TMPDIR", "TZ",
+               "USER", "XDG_RUNTIME_DIR")
 WORKFLOWS = {"ubuntu": SKILL_SCRIPTS, "macos": MACOS_WEEKLY}
 SYSTEMS = {"ubuntu": "Linux", "macos": "Darwin"}
 # What only GitHub's runners judge: (workflow, job) and (workflow, job, command). One the workflow no
@@ -351,6 +353,9 @@ def read_plan(platform: str, workflow: str, text: str, temp: str) -> Plan:
     if missing := sorted(hosted.keys() - blocks.keys()):
         raise cli.Exit(2, f"{workflow}: HOSTED_JOBS names {' '.join(missing)}, which it no longer has; nothing was run")
     for key, body in blocks.items():
+        # A header JOB does not read is in the block above it, a hosted-only job's too.
+        if key and (header := next((line for line in body if re.match(r" {1,3}[^ #]", line)), "")):
+            raise Lines(f"{workflow}: jobs", [header]).refuse("a job's header outside the grammar")
         if not key:
             if (stray := Lines(f"{workflow}: jobs", body)).peek() is not None:
                 raise stray.refuse("a line outside the grammar")
@@ -380,6 +385,10 @@ def script(job: Job, failures: str) -> str:
     return "\n".join([*out, '[ -z "$failed" ]', ""])
 
 
+def environment() -> dict[str, str]:
+    return {name: os.environ[name] for name in ENVIRONMENT if name in os.environ}
+
+
 def run_jobs(jobs: list[Job], width: int, temp: str) -> list[str]:
     """Run them, ``width`` at once; the failed steps and jobs, a line each."""
     # A signal to this process group reaches every job's wrapper, which ends the job's own.
@@ -399,7 +408,8 @@ def run_jobs(jobs: list[Job], width: int, temp: str) -> list[str]:
                 f.write(script(job, file(index, "failed")))
             with open(file(index, "log"), "wb") as log:
                 running[index] = (subprocess.Popen([*wrapper, str(CAP * 60 * job.minutes), file(index, "sh")],
-                                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log), time.monotonic())
+                                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                                   env=environment()), time.monotonic())
             cli.say(f"local-ci: {job.key} started")
         for index, (child, since) in list(running.items()):
             if (rc := child.poll()) is not None:
@@ -458,8 +468,11 @@ def run(args: list[str]) -> int:
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     os.chdir(root)
     workflow = WORKFLOWS[platform]
-    if (text := Tree(root).read(workflow)) is None:
-        cli.exit_with(2, "cannot read", workflow)
+    try:
+        with open(workflow, encoding="utf-8", newline="") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        cli.exit_with(2, f"cannot read {workflow}: {exc}")
     temp = "RUNNER_TEMP" if listing else os.path.realpath(tempfile.mkdtemp(prefix="local-ci."))
     try:
         plan = read_plan(platform, workflow, text, temp)
@@ -478,7 +491,8 @@ def run(args: list[str]) -> int:
             cli.exit_with(2, f"--platform {platform} runs on {SYSTEMS[platform]}, and this box is {host.system()}; nothing was run")
         sys.stdout.flush()
         failed = [f"box check: {check}" for check in plan.checks
-                  if subprocess.run(["bash", "-e", "-o", "pipefail", "-c", check], stdin=subprocess.DEVNULL, check=False).returncode]
+                  if subprocess.run(["bash", "-e", "-o", "pipefail", "-c", check], stdin=subprocess.DEVNULL, env=environment(),
+                                    check=False).returncode]
         failed = failed or run_jobs(plan.jobs, width, temp)
         for line in failed:
             cli.say(f"local-ci: FAILED {line}")

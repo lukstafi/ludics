@@ -586,6 +586,20 @@ class ReservedLoop(unittest.TestCase):
         self.assertEqual(self.drive([], [], 1, "--rerun", "wv-cc-1", "--", "one")[0], 0)
         self.assertNotIn("--leg", self.starts()[0])
 
+    def test_a_run_of_no_leg_found_running_is_waited_out_and_judges_no_tip(self) -> None:
+        """A restart whose entry gained ``leg`` meanwhile (ludics#964)."""
+        self.edit(leg="macos")
+        for mark, starts in (({}, 1), ({"integration_leg": "linux"}, 1), ({"integration_leg": "macos"}, 0)):
+            with self.subTest(mark=mark):
+                self.calls.clear()
+                self.records = [{**rec(1, "running", handle="bg-run:rog:/runs/x"), **mark}]
+                self.answers = [Done(0, f"TIP-RUN CONCLUDED wv-cc-1 pass rog {A} /runs/x\n"),
+                                Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")]
+                rc, out = self.drive([A], [0, 0, 0], 1)
+                self.assertEqual((rc, len(self.starts())), (0, starts), out)
+                self.assertIn("RESUME wv-cc-1", out)
+                os.unlink(os.path.join(self.dir, "loops.stop"))
+
     def test_a_start_wakes_the_box_it_goes_to_and_an_idle_step_wakes_none(self) -> None:
         """THE WAKE (ludics#964)."""
         self.edit(wake=True)

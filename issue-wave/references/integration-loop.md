@@ -123,8 +123,8 @@ not a regression to re-prove. Without such a merge, in order:
    newest green: a merge that lands during the rerun and goes green descends from the red tip, so
    the range comes out empty and `git bisect` refuses the endpoints. `pr-review.sh base
    <owner/repo> <base> --last-green <red tip>` prints it for each workflow red there. A
-   local integration run's candidates are the `pass` records of those the base gate reads,
-   saved first, since a pipe would hand a failed registry read on as an empty list:
+   local integration run's candidates are the `pass` records the base gate reads (with `--leg <red
+   leg>` for a leg), saved first, since a pipe would pass a failed read as empty:
 
        fleet-worker.sh execution integration-records <owner/repo> --verdict pass --shas > <greens>
        pr-review.sh base <owner/repo> --last-green <red tip> --greens <greens>

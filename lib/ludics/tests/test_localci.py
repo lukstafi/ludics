@@ -132,6 +132,20 @@ class Extraction(unittest.TestCase):
             self.assertIn("no longer has" if "driver" in gone else "HOSTED_STEPS names a step", refusal(
                 text.replace(gone, instead), "ubuntu", SKILL_SCRIPTS))
 
+    def test_a_job_whose_header_is_not_read_is_refused_wherever_it_stands(self) -> None:
+        """Else it is lines of the job above it, and above a hosted-only one's nothing reads them."""
+        for platform, workflow, hosted in (("ubuntu", SKILL_SCRIPTS, "windows-driver"), ("ubuntu", SKILL_SCRIPTS, "changes"),
+                                           ("macos", MACOS_WEEKLY, "report")):
+            text = live(workflow)
+            lines = text.split("\n")
+            at = lines.index(f"  {hosted}:") + 1
+            for header in ("  added: # new suite", '  "added":', "   added:"):
+                with self.subTest(hosted, header=header):
+                    more = "\n".join([*lines[:at], "    runs-on: x", header, *lines[at:]])
+                    with self.assertRaises(cli.Exit) as caught:
+                        plan(more, platform, workflow)
+                    self.assertIn("a job's header outside the grammar", caught.exception.message)
+
     def test_the_matrix_rows_carry_their_own_shard(self) -> None:
         shards = [step.run for job in plan(live(MACOS_WEEKLY), "macos", MACOS_WEEKLY).jobs
                   for step in job.steps if job.key.startswith("fleet-worker/")]
@@ -200,11 +214,11 @@ class Run(unittest.TestCase):
     def drive(self, text: str, *args: str, system: str = "Linux", checks: str = "true") -> tuple[int, str]:
         raw = io.BytesIO()
         out = io.TextIOWrapper(raw, encoding="utf-8")
-        tree = mock.Mock()
-        tree.return_value.read.return_value = text
-        with contextlib.chdir(ROOT), mock.patch.object(localci, "Tree", tree), \
-                mock.patch.dict(localci.WORKFLOWS, ubuntu="w.yml"), mock.patch.object(localci, "PYTHON", checks), \
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".yml") as workflow, contextlib.chdir(ROOT), \
+                mock.patch.dict(localci.WORKFLOWS, ubuntu=workflow.name), mock.patch.object(localci, "PYTHON", checks), \
                 mock.patch.object(localci.host, "system", return_value=system), contextlib.redirect_stdout(out):
+            workflow.write(text)
+            workflow.flush()
             rc = cli.main_guard("local-ci", localci.run, ["--platform", "ubuntu", *args])
             out.flush()
         return rc, raw.getvalue().decode()
@@ -215,6 +229,19 @@ class Run(unittest.TestCase):
             self.assertEqual(os.listdir(temp), [])
         self.assertEqual((rc, out.splitlines()[-1]), (0, "local-ci: exit: 0"), out)
         self.assertIn("two words\ndone\n", out)
+
+    def test_a_job_has_none_of_the_callers_selectors(self) -> None:
+        """An exported shard would pass half a suite, and the leg with it."""
+        step = "run: echo first; echo \"shard=[${SHIP_PR_TEST_SHARD-}] home=[${HOME:+set}]\""
+        with mock.patch.dict(os.environ, SHIP_PR_TEST_SHARD="0/2"):
+            rc, out = self.drive(WORKFLOW.replace("run: echo first", step, 1))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("\nshard=[] home=[set]\n", out)
+
+    def test_a_command_outside_ascii_runs_as_written(self) -> None:
+        rc, out = self.drive(WORKFLOW.replace("run: echo first", "run: echo caf\u00e9 | wc -c", 1))
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"\n *6\n")
 
     def test_a_failed_step_skips_the_next_plain_one_and_is_named(self) -> None:
         text = WORKFLOW.replace("run: echo first", "run: echo first; false").replace(

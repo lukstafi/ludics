@@ -2482,11 +2482,13 @@ class Wait:
             return "no"
         names = rnd.tipfly_names
         if any(r.sha == tip for r in self.records) and not rnd.legs_red:
-            src = b.named_source(branch, tip, rnd.tipfly, proofs=rnd.tip_proofs)
-            if src is not None and src.verdict == "red":
+            # The records' own red alone: the merged PR's red head, which a set of legs not all there
+            # leaves as the source, holds the interim below and is no red of the tip's.
+            judged = b.judged_at(tip)
+            if judged is not None and judged.verdict == "red":
                 rnd.red += 1
                 rnd.red_at_tip += 1
-                rnd.out += f"  RED      {names} — its push run is still in flight, but {src.why}\n"
+                rnd.out += f"  RED      {names} — its push run is still in flight, but source (b): {judged.why}\n"
         pushless_wids = {wid for wid, _ in [*rnd.pushless, *rnd.legs]}
         self.interim_links = []
         # EVERY row read, not the fold's newest per workflow: an older run beside the tip's. A run
