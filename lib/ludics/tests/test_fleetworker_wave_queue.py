@@ -512,6 +512,50 @@ class Queue(DriveCase):
             pending(9200, finished, 3)
             pending(11000, finished, 4)
 
+    def test_pending_gate_waits_for_an_older_run_under_a_cancelled_tip(self) -> None:
+        """#1929: a cancelled tip run alone is reminded of; over an older run still active at the tip
+        it is not, whichever NO VERDICT header the snapshot prints."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        slot = wavedrive.Worker("t50", "", "", {})
+        config = dataclasses.replace(wave.load_wave(self.path, "drive"), repository="o/r")
+        self.out["git ls-remote"] = C + "\trefs/heads/main\n"
+        self.rc["gate"] = 4
+        stop: dict[str, object] = {"head_sha": C, "conclusion": "cancelled"}
+        active: dict[str, object] = {"head_sha": C, "status": "in_progress", "conclusion": None}
+        # The tip judged by a third run, and another workflow that no source judges: the settled header.
+        settled = pushless_world()
+        settled.update({
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "retired"}, {"id": 2, "name": "ci"}]}),
+            "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
+                *({**r, "workflow_id": 2} for r in (stop, active, {"head_sha": C, "conclusion": "success"}))),
+            f"repos/o/r/commits/{C}/pulls?per_page=100": "[]"})
+        # Another workflow's run at an older commit, named before the tip's.
+        mixed = world(C, runs({**active, "head_sha": A}), **{
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "lint"}, {"id": 2, "name": "ci"}]}),
+            "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/ci.yml"}),
+            "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
+                *({**r, "workflow_id": 2} for r in (stop, active)))})
+        for answers, header, idle in ((world(C, runs(stop)), "for the tip", True),
+                                      (world(C, runs(stop, active)), "for the tip", False),
+                                      (mixed, "for the tip", False),
+                                      (settled, "(tip ", False)):
+            with self.subTest(header=header, idle=idle), self.world():
+                rc, report, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 4, report + err)
+                self.assertIn(f"o/r main: NO VERDICT {header}", report)
+                self.assertEqual("is running now at" in report, not idle, report)
+                self.out["gate stderr"] = report
+                driver = wavedrive.Driver(self.cfg, config)
+                before = len(self.attention())
+                for elapsed in (0, 600, 1800, 3600):
+                    self.clock = 1000 + elapsed
+                    self.assertFalse(driver.gate_open(slot))
+                told = self.attention()[before:]
+                self.assertEqual(len(told), 3 if idle else 1, told)
+                self.assertEqual("runs in flight at the tip" in told[0], not idle, told)
+
     def test_pending_gate_waits_for_older_runs_and_named_sources(self) -> None:
         """Both reports have the same unjudged-tip header as a quiet snapshot."""
         os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)

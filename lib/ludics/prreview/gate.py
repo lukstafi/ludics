@@ -956,7 +956,7 @@ class Gate:
                     # the waiver covers the run while it reads cancelled, never a red of it.
                     self._waive_record(key)
         red = 0
-        red_note = ""
+        red_notes: list[str] = []
         # Red runs whose job list did not answer (ludics#929): not explained, and not unexplained
         # either. A red the round did read decides it first; else the round is unread, a 3 that a
         # wait reads again (``_unread``), the first failure's line its reason, and the most final
@@ -986,14 +986,14 @@ class Gate:
                 case "red":
                     red += 1
                     red_ids.append(rid)
-                    red_note = red_note or f"{rname} ({rconcl})"
+                    red_notes.append(f"{rid} {shlex.quote(rname)} ({rconcl})")
         if red > 0:
             return RunSignal(
                 1,
                 red,
                 waived_runs,
                 f"{red} workflow run(s) for this head concluded red with no build check"
-                f" to show for it — {red_note}; a run that fails before its jobs start leaves nothing in the"
+                f" to show for it — {', '.join(red_notes)}; a run that fails before its jobs start leaves nothing in the"
                 " check list",
                 red_ids=red_ids,
             )

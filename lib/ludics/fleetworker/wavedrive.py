@@ -697,7 +697,8 @@ RUN STATUS (#1860). Read gate stderr for the snapshot's NO VERDICT header for th
 branch and sampled eight-digit tip. After the generic unjudged-tip header, also read the
 checker's indented ``(... is running now at <sha8>)`` and ``no verdict  ... — not yet:``
 source lines. Either can still settle the tip, through a push filter or a merged PR's checks.
-The checker reports the newest run per workflow and can omit an older run even at the same SHA.
+The checker reports the newest run per workflow, and an older one only at the tip under a newer
+stopped run (#1929); an older run at another commit can be omitted.
 An unreadable tip, unmatched report or unanswered anchor leaves run status unknown.
 The non-waiting report's ``NO VERDICT YET`` header requires a pending run in flight.
 A snapshot with one takes the unjudged-tip exit first (or reports red at the tip).
@@ -3053,7 +3054,8 @@ class Driver:
 
     def gate_activity(self, sha: str) -> GateActivity:
         """RUN STATUS. The checker's report uses the tip's own runs (tipfly) for the snapshot header.
-        The parenthesized NO VERDICT forms follow settlement with no runs in flight."""
+        The parenthesized NO VERDICT forms follow settlement with no newest run in flight; an older
+        run at the tip can still be named under them (#1929)."""
         if not sha:
             return GateActivity.UNKNOWN
         prefix = f"{self.wave.repository} {self.wave.vars['MAIN']}: NO VERDICT"
@@ -3062,15 +3064,22 @@ class Driver:
         for line in lines:
             if line.startswith(tip + "pending: its own run of "):
                 return GateActivity.TIP
-            if line.startswith(f"{prefix} (tip {sha[:8]}) — "):
-                return GateActivity.IDLE
-            if line == tip + "not green, not red (see above)":
+            if (line == tip + "not green, not red (see above)"
+                    or line.startswith(f"{prefix} (tip {sha[:8]}) — ")):
+                # A run at the tip outranks what another workflow's line said before it.
+                activity = GateActivity.IDLE
                 for detail in lines:
-                    if re.fullmatch(r"           \(.+ is running now at [0-9a-f]{8}\)", detail):
-                        return GateActivity.OLDER
-                    if detail.startswith("  no verdict  ") and " — not yet: source (a): " in detail:
-                        return GateActivity.SOURCE
-                return GateActivity.IDLE
+                    if running := re.fullmatch(r"           \(.+ is running now at ([0-9a-f]{8})\)", detail):
+                        if running[1] == sha[:8]:
+                            return GateActivity.TIP
+                        found = GateActivity.OLDER
+                    elif detail.startswith("  no verdict  ") and " — not yet: source (a): " in detail:
+                        found = GateActivity.SOURCE
+                    else:
+                        continue
+                    if activity is GateActivity.IDLE:
+                        activity = found
+                return activity
         return GateActivity.UNKNOWN
 
     def gate_open(self, slot: Worker) -> bool:

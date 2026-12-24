@@ -41,7 +41,9 @@ no verdict to wait for and is no newcomer; one whose ``state`` is missing counts
 A workflow whose newest run is the tip's own, completed ``cancelled`` (two pushes raced into its
 concurrency group), with no judged run of the tip in the rows read and not released by ``--advisory-red``,
 gets a note naming the budgeted whole-run re-run of that run, ``rerun tip`` (rerun.py, #1489):
-nothing else will judge the tip.
+nothing else will judge the tip. An older run of that workflow still active at the tip, which a newer
+stopped run (``cancelled``, ``stale``, ``action_required``) would hide, is named on a line of its own
+(#1929): a report only, which moves no verdict, no wait and no re-run advice.
 
 Stdout: the verdict line, then one line per workflow (and its notes). Exit: 0 green (an interim
 green under --interim included); 1 red; 2 usage or configuration; 3 UNKNOWN (a read the verdict
@@ -2144,6 +2146,16 @@ class Wait:
                 rnd.nogo_at_tip += 1
             # The newest JUDGED run carries the verdict; a stopped run over it is context.
             stopped_note = ""
+            # #1929: the fold reads a workflow's newest run, so a stop at the tip hides an older run
+            # still active there, which can yet judge the tip. The driver's RUN STATUS
+            # (wavedrive.py) reads this line's ending, as it does the newest run's below.
+            older_active = ""
+            if (status == "completed" and conclusion_class(concl) == "nogo" and tip and csha == tip
+                    and not released):
+                older_active = "".join(
+                    f"           (older run {r.run_id} of {name}, under the {concl} run {f.crun},"
+                    f" is running now at {tip[:8]})\n"
+                    for r in raw if r.wid == f.wfid and r.head_sha == tip and r.status != "completed")
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip
             # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
@@ -2218,7 +2230,7 @@ class Wait:
             if stopped_standing:
                 stopped_note += (f"           (the tip's cancelled run is not stopped only in advisory jobs:"
                                  f" {stopped_standing})\n")
-            out.append(stopped_note + tip_rerun + trig_note)
+            out.append(stopped_note + older_active + tip_rerun + trig_note)
             # A released tip run is the tip's verdict, so no history past it is needed.
             if f.wfid in rnd.exhausted_wids and not released:
                 rnd.exhausted.append(name)

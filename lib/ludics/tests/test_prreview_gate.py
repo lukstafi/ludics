@@ -1943,6 +1943,27 @@ class ChecklessRedBesideRedCheck(unittest.TestCase):
         self.assertEqual([line for line in out.splitlines() if "cancelled" in line],
                          ["  stopped  workflow run 103 (ci, cancelled)"])
 
+    def test_every_checkless_red_is_named_by_id_and_quoted_name(self) -> None:
+        # #1929: the headline counted both runs and named the first alone, so an override's grant
+        # could not be checked against it. The verdict and the re-run targets are as they were.
+        gh = FakeGh()
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", out="h1\tb1\ttopic")
+        gh.on("check-runs", out="")
+        gh.on("actions/runs?head_sha=h1", out=(
+            "2026-01-01T00:00:01Z\t102\t3\tpush\tother build\tcompleted\tstartup_failure\t3\n"
+            "2026-01-01T00:00:00Z\t101\t2\tpull_request\tsetup\tcompleted\tstartup_failure\t2"))
+        gh.on("/jobs", out="")
+        gate = make_gate(gh, FakeClock())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = gate.check("7", 0)
+        self.assertEqual((rc, gate.verdict), (1, "runred"), out.getvalue())
+        self.assertIn(
+            "RED — 2 workflow run(s) for this head concluded red with no build check to show for it — "
+            "102 'other build' (startup_failure), 101 setup (startup_failure); a run that fails", out.getvalue())
+        self.assertEqual(gate.failed_runs(), ([("102", "other build"), ("101", "setup")], ""))
+
     def test_a_red_check_whose_own_run_is_the_red_one_is_reported_once(self) -> None:
         rc, out, _clock = self.run_checks([self.answers("")])
         self.assertEqual((rc, out.splitlines()[-1]), (1, "checks: verdict=red branch=current"), out)
