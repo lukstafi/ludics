@@ -1627,11 +1627,12 @@ class WindowWait(unittest.TestCase):
                     if len(attempts) == 1:
                         now[0] += .05  # letting the first waiter go is the window's time too
 
+                # These modules' clock alone: a subprocess's wait may poll on the process's time.sleep.
+                clock = mock.Mock(wraps=time, monotonic=lambda: now[0], sleep=sleep)
                 with mock.patch.object(execution, "listing", listing), \
                         mock.patch.object(slot, "read_registry", poll), \
                         mock.patch.object(slot, "release_waiter", release), mock.patch.object(leg, "run_leg", run), \
-                        mock.patch.object(time, "monotonic", lambda: now[0]), \
-                        mock.patch.object(time, "sleep", sleep), \
+                        mock.patch.object(leg, "time", clock), mock.patch.object(slot, "time", clock), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     rc = leg.leg_command(cfg, ["--request", "it", "--rev", "main", "--checkout", "/c", "--worktree",
                                                "/w", "--wait-window=1", "--", "true"])
