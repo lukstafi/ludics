@@ -481,15 +481,10 @@ class Watch:
             failures = {
                 cid for cid, c in reviewer_comments.items() if is_init_failure(c)
             }
-            spent = {
-                cid for cid in failures
-                if failure_answered(self.ctx.snap.comments, reviewer_comments[cid], self.ctx.reviewer)
-            }
         except JqError:
             # Unread, an item is what it always was: activity the wait ends on.
             reviewer_comments = dict[str, Json]()
             failures = set[str]()
-            spent = set[str]()
         for entry in result.items.split():
             kind = _upto(entry, ":")
             rest = _after(entry, ":")
@@ -511,7 +506,14 @@ class Watch:
                         about = not comment_about_other_head(self.ctx, comment, head)
                     except JqError:
                         about = True
-            if about and kind == "summary" and ident in spent:
+            spent = False
+            if about and kind == "summary" and ident in failures:
+                try:
+                    spent = failure_answered(
+                        self.ctx.snap.comments, reviewer_comments[ident], self.ctx.reviewer)
+                except JqError:
+                    pass
+            if spent:
                 p.spent_n += 1
                 p.spent = p.spent or desc
             elif about:
@@ -571,8 +573,7 @@ class Watch:
         warn(
             f"PR {self.repo}#{self.pr}: {p.init_n} item(s) about head {p.head[:7]} are the"
             f" reviewer's initialization failure (first: {p.init}) — not a round: printed below for"
-            " the record, the watermark advances past them, and the failed state's move answers"
-            " them"
+            " the record, the watermark advances past them, and the state's move answers them"
         )
         if p.past_n <= 0 and p.spent_n <= 0:
             self.record()
@@ -1275,9 +1276,8 @@ class Watch:
         )
 
         while True:
-            if self.reopened:
-                self.reopened = False
-            else:
+            reopened, self.reopened = self.reopened, False
+            if not reopened:
                 self.round()
             self.mark = self.polled.mark
             if self.polled.rc == 0:
@@ -1288,6 +1288,9 @@ class Watch:
 
             state = gated_state(ctx, pr)
             tok = state.tok
+            # Decided on the state that read the failure: one that moves on under the fresh read below
+            # (a request posted meanwhile, a 👀) leaves the comment no more of a round.
+            failure_only = reopened or self.only_init_failure(state)
             if tok == "failed":
                 fkind = _cut_f12(state.detail)
                 if _after(fkind, "|") in _FIRST_FAILURES and self.rerequested != _upto(fkind, "|"):
@@ -1316,11 +1319,11 @@ class Watch:
                 candidate_end = own + cfg.grace
                 candidate_kind = "nudged"
 
-            if self.polled.on_n > 0 and not self.only_init_failure(state):
+            if self.polled.on_n > 0 and not failure_only:
                 self.act(state)
                 return 0
             if self.polled.on_n > 0:
-                # Only the failure, which the `failed` move below answers.
+                # Only the failure: the state's move below answers it.
                 self.note_init_failure()
             self.note_past()
             warn(f"{where}: {self.line(state)}")
