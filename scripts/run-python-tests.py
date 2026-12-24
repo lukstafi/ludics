@@ -76,6 +76,8 @@ Both are one line: backslashes doubled, other unprintable characters escaped. St
 flushed before each marker and a newline precedes the summary and the begin line, so what the
 tests print, with or without a final newline, lands inside, on lines of its own. A run that
 dies (the tests' watchdog) prints no end line.
+A line added or respelled here needs its form there: test_prreview_mergebuild.py's
+test_every_record_the_real_runner_writes_is_read_by_one_form reads this script's real output (#1647).
 """
 
 import argparse

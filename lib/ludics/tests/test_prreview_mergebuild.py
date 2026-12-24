@@ -28,7 +28,7 @@ import tempfile
 import threading
 import time
 import unittest
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
@@ -2530,6 +2530,84 @@ class BaseAlone(Repo):
             with open(os.path.join(root, "fx", name), "w", encoding="utf-8") as handle:
                 handle.write(text)
         return root
+
+    def test_every_record_the_real_runner_writes_is_read_by_one_form(self) -> None:
+        """#1647: the runner cannot share the reader's forms (it runs without the package), so the
+        lines it really writes go through the reader's own regexes. Each has exactly one form, and
+        each form is reached. The shards: failures of every kind, a pass, a child killed before it
+        reports, and one that exits nonzero after a clean report. The lines the reader leaves
+        literal on purpose are asserted as such: a passing --all's summary and the header of a shard
+        run alone. (So is a child that could not start, which test-python-shards.py provokes.)"""
+        passing = "import unittest\nclass T(unittest.TestCase):\n    def test_b(self):\n        pass\n"
+        self.fixture_modules("passing/lib", {"test_b.py": passing})
+        self.fixture_modules("failing/lib", {
+            "test_a.py": (
+                "import unittest\nclass Err(Exception):\n    pass\nclass T(unittest.TestCase):\n"
+                "    def test_err(self):\n        raise Err\n"
+                "    def test_sub(self):\n        with self.subTest(case='b\\n\\\\ \\u2028c'):\n            self.fail()\n"
+                "    @unittest.expectedFailure\n    def test_unexpected(self):\n        pass\n"
+            ),
+            "test_b.py": passing,
+            "test_c.py": "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n",
+            "test_d.py": (
+                "import atexit, os, unittest\natexit.register(os._exit, 5)\n"
+                "class T(unittest.TestCase):\n    def test_d(self):\n        pass\n"
+            ),
+        })
+        timings = set(mergebuild._TIMINGS)  # pyright: ignore[reportPrivateUsage]
+        # Found by what they match, so that a form added to the reader is owed a record here.
+        patterns = [cast(re.Pattern[str], value) for value in vars(mergebuild).values() if isinstance(value, re.Pattern)]
+        forms = timings | {form for form in patterns if re.search("run-python-tests|Python shard", form.pattern)}
+        reached: set[re.Pattern[str]] = set()
+
+        def run(side: str, cuts: str, *argv: str) -> tuple[int, mergebuild._Runs, list[str]]:  # pyright: ignore[reportPrivateUsage]
+            """The runner's exit status, its log as read, and its lines that no form reads."""
+            scripts = os.path.join(self.dir, "fixtures", side, "scripts")
+            os.makedirs(scripts, exist_ok=True)
+            done = subprocess.run(
+                [sys.executable, "-B", shutil.copy(self.RUNNER, scripts), *argv], stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, check=False, env={**os.environ, "PYTHON_TEST_CUTS": cuts},
+            )
+            lines = done.stdout.decode().splitlines()
+            unread: list[str] = []
+            for line in lines:
+                if line.startswith(("run-python-tests.py: ", "Python shard ", "All ", "--- ", "Ran ")):
+                    reads = [form for form in forms if form.fullmatch(line)]
+                    self.assertLessEqual(len(reads), 1, line)
+                    if timings.intersection(reads):  # its module name is checked past the regex
+                        self.assertEqual(mergebuild._literal(line)[0], "timing", line)  # pyright: ignore[reportPrivateUsage]
+                    reached.update(reads)
+                    if not reads:
+                        unread.append(line)
+            return done.returncode, mergebuild._runner_scopes(lines), unread  # pyright: ignore[reportPrivateUsage]
+
+        rc, runs, unread = run("failing", "fx.test_b|fx.test_c|fx.test_d", "--all")
+        self.assertEqual((rc, unread), (1, []))
+        self.assertEqual(forms - reached, set(), "a form no line of the runner's reached")
+        failing = [
+            "ERROR fx.test_a.Err fx.test_a.T.test_err",
+            r"FAIL AssertionError fx.test_a.T.test_sub (case='b\\n\\\\ \\u2028c')",
+            "UNEXPECTED-SUCCESS - fx.test_a.T.test_unexpected",
+        ]
+        self.assertEqual((runs.closed, runs.failing), (3, Counter((mergebuild.UNITTEST, test) for test in failing)))
+        self.assertEqual(len(runs.stray), 1, "the killed child's begin line")
+        keys = [(scope, line) for scope, line in runs.literal().elements() if line]
+        self.assertEqual(
+            Counter(scope for scope, _ in keys),
+            # shard: shard 0's failing tests, shard 2's header and exit, shard 3's exit
+            {"count": 3, "shard": len(failing) + 2 + 1, "run": 1, "timing": 1}, keys,
+        )
+        for named in (*failing, "no failing test"):
+            self.assertEqual(sum(scope == "shard" and line.endswith(f": {named}") for scope, line in keys), 1, (named, keys))
+
+        rc, runs, unread = run("passing", "", "--all")
+        self.assertEqual((rc, runs.closed, runs.stray, len(unread)), (0, 1, [], 1))
+        self.assertRegex(unread[0], r"\AAll 1 Python shards passed \(1 modules, [0-9]+\.[0-9]s\)\Z")
+
+        # A shard run alone names no run in its header: no exit record follows it.
+        rc, runs, unread = run("passing", "", "--shard", "0/01")
+        self.assertEqual((rc, runs.closed, len(runs.stray)), (0, 0, 2))
+        self.assertEqual(unread, ["Python shard 0/1: 1 modules"])
 
     def real_runner(self, merge: dict[str, str]) -> str:
         """The checkout's own run-python-tests.py --all over a fixture lib/: test_shared fails on
