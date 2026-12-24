@@ -163,6 +163,9 @@ class State:
     age: int | None
     merge: str
     detail: str
+    # The full SHA of the head a `failed` state is about, "" on any other: the detail has only its
+    # seven digits, which name it to a reader and do not identify it.
+    head: str = ""
 
     def line(self) -> str:
         return f"{self.tok}|{age_text(self.age)}|{self.merge}|{self.detail}"
@@ -1027,12 +1030,14 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     f"{_short(head_sha)}|run-again|{rev}'s summary marks head {_short(head_sha)}'s"
                     f" Code Review {ended} at {done_at}, after the '@codex review' request at"
                     f" {req_before} on this head, with no review of it and no 👍",
+                    head_sha,
                 )
             return State(
                 "failed", age, mstate,
                 f"{_short(head_sha)}|run|{rev}'s summary marks head {_short(head_sha)}'s Code Review"
                 f" {ended} at {done_at}, with no review of it, no 👍, and no '@codex review' on it"
                 " since it arrived",
+                head_sha,
             )
 
     # A no-findings receipt naming no commit (ludics#815; ocannl-staging#1424, where the arm below
@@ -1097,10 +1102,12 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     "failed", age, mstate,
                     f"{_short(head_sha)}|run-again|{marks}, after the '@codex review' request at"
                     f" {req_before} on this head",
+                    head_sha,
                 )
             return State(
                 "failed", age, mstate,
                 f"{_short(head_sha)}|run|{marks}, and no '@codex review' on it since it arrived",
+                head_sha,
             )
 
     if eyes_at and eyes_at > last_spoke:
@@ -1170,6 +1177,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 return State(
                     "failed", age_of(fail_at, ctx.clock.time()), mstate,
                     f"{_short(head_sha)}|{fail_kind}{again}",
+                    head_sha,
                 )
 
     if verd_sha and not verd_at < last_spoke and head_sha.startswith(verd_sha):
@@ -1510,6 +1518,16 @@ def is_init_failure(comment: Json) -> bool:
     (either shape, opening its body)? ``watch`` reads its new items with it (ludics#824): such an
     item is the failure the state names, not a round."""
     return not _is_summary(comment) and bool(_INIT_FAILURE.search(body_of(comment)))
+
+
+def failure_answered(comments: list[Json], failure: Json, rev: str) -> bool:
+    """Has a '@codex review' request been made at or after this failure comment? It answers the
+    failure whoever made it, as the state's own read has it (no ``failed`` over such a request), so
+    ``watch`` waits for the request's round. A failure whose time does not read is not answered."""
+    at = idx(failure, "created_at")
+    return isinstance(at, str) and bool(_ISO_STAMP.fullmatch(at)) and any(
+        ge(asked, at) for asked in _requests(comments, rev)
+    )
 
 
 def comment_about_other_head(

@@ -57,6 +57,8 @@ FEEDS="$TEST_ROOT/feeds"
 # 40-hex, as GitHub serves them, so the seven-character stamp poll renders is a real truncation.
 H1=1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 H2=2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+# Another head, which shares the seven digits H2 is printed as.
+H2_TWIN=2222222ccccccccccccccccccccccccccccccccc
 HEAD_SHA="$H2"
 MERGEABLE_STATE=clean
 # The PR's own state (open, closed), which the automatic nudge reads last; and a push landing
@@ -228,7 +230,7 @@ compare_json() { # <behind> <ahead> <file>
 }
 
 gh() {
-  local response="" posted head
+  local response="" posted head pushed
   gh_fixture_parse "$@"
   case "$FIXTURE_ENDPOINT" in
   "repos/$REPO/pulls/7/comments?per_page=100")
@@ -259,6 +261,10 @@ gh() {
       return 1
     fi
     response=$(feed_answer comments)
+    # `schedule comments_again <round> <json>`: that round's reads of the feed after its poll's.
+    [ ! -e "$FEEDS/polled.$(poll_rounds)" ] || [ ! -e "$FEEDS/comments_again.$(poll_rounds)" ] ||
+      response=$(cat "$FEEDS/comments_again.$(poll_rounds)")
+    : >"$FEEDS/polled.$(poll_rounds)"
     [ -n "$HIDE_POSTED" ] || [ ! -s "$FEEDS/posted" ] ||
       response=$(jq -c --slurpfile p "$FEEDS/posted" '. + $p' <<<"$response")
     ;;
@@ -329,12 +335,15 @@ gh() {
     empty) response='[]' ;;
     *)
       [ "$PUSH_LOG" != other ] || head=3333333ccccccccccccccccccccccccccccccccc
-      response=$(jq -cn --arg s "$head" --arg at "${PUSHED_AT:-$HEAD_AT}" \
+      # `schedule pushed_at <round> <time>` dates each round's head apart.
+      pushed="${PUSHED_AT:-$HEAD_AT}"
+      [ ! -e "$FEEDS/pushed_at.0" ] || pushed=$(feed_answer pushed_at)
+      response=$(jq -cn --arg s "$head" --arg at "$pushed" \
         '[{after:$s, timestamp:$at, activity_type:"push"}]')
       ;;
     esac
     ;;
-  "repos/$REPO/commits/$H1" | "repos/$REPO/commits/$H2")
+  "repos/$REPO/commits/$H1" | "repos/$REPO/commits/$H2" | "repos/$REPO/commits/$H2_TWIN")
     response=$(jq -cn --arg d "$HEAD_AT" '{sha:"head-sha", commit:{committer:{date:$d}}}')
     ;;
   "repos/$REPO/commits/main") response='{"sha":"base-sha"}' ;;
@@ -344,10 +353,10 @@ gh() {
     case "$*" in *reviewThreads*) ;; *) bail "unexpected graphql call: $*" ;; esac
     response=$(review_threads_answer "$(feed_answer threads)" "$@")
     ;;
-  "repos/$REPO/compare/base-sha...$H1?per_page=1" | "repos/$REPO/compare/base-sha...$H2?per_page=1")
+  "repos/$REPO/compare/base-sha...$H1?per_page=1" | "repos/$REPO/compare/base-sha...$H2?per_page=1" | "repos/$REPO/compare/base-sha...$H2_TWIN?per_page=1")
     response=$(compare_json 1 2 pr.txt)
     ;;
-  "repos/$REPO/compare/$H1...base-sha?per_page=1" | "repos/$REPO/compare/$H2...base-sha?per_page=1")
+  "repos/$REPO/compare/$H1...base-sha?per_page=1" | "repos/$REPO/compare/$H2...base-sha?per_page=1" | "repos/$REPO/compare/$H2_TWIN...base-sha?per_page=1")
     response=$(compare_json 2 1 base.txt)
     ;;
   *) bail "unexpected fixture endpoint: $FIXTURE_ENDPOINT" ;;
@@ -845,6 +854,170 @@ test_the_missing_environment_under_a_standing_thumb_posts_nothing() {
   assert_eq "$WATCH_RC" 0 "the failure is the caller's to act on"
   assert_contains "$WATCH_OUT" "the watch did not post the '@codex review' over the initialization failure on head ${H2:0:7}: a 👍 from" \
     "the verdict says why"
+}
+
+# ludics#839: the failure that a final poll is first to see -- the window's own, one before a
+# verdict, one at an extension's end -- used to end the wait on it, unposted. It is answered as one
+# mid-window is, and the request has its grace past the window. "last" is the round the same
+# window's final poll takes when nothing lands.
+test_a_first_failure_on_the_final_poll_is_answered_in_the_window() {
+  local last
+  reset_fixture
+  schedule comments 2 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  schedule reviews 4 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch 0,0,0 60 0
+  assert_eq "$(nudges_posted)" 1 "window end: the request is posted"
+  assert_contains "$WATCH_ERR" "extending watch for the live review or fresh nudge" "window end: with its grace"
+  assert_not_contains "$WATCH_ERR" "ending the wait on summary id=100" "window end: the failure is not the round"
+  assert_eq "$(occurrences "$WATCH_ERR" "--- summary id=100 commit=-")" 1 "window end: it is printed once, for the record"
+  assert_contains "$WATCH_OUT" "--- review id=502" "window end: the wait ends on the request's round"
+
+  # The final poll before a due head's verdict; the closed PR shows which round that is.
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z PR_STATE=closed
+  run_watch 0,0,0 60 900
+  assert_contains "$WATCH_OUT" "no review materialized" "control: the verdict, with nothing landing"
+  last=$(poll_rounds)
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z
+  schedule comments "$last" "[$(summary_comment 100 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  NUDGE_ANSWER=502
+  run_watch 0,0,0 60 900
+  NUDGE_ANSWER=""
+  assert_eq "$(nudges_posted)" 1 "verdict: one request is posted"
+  assert_contains "$WATCH_ERR" "re-requested the review with '@codex review' — the initialization on head ${H2:0:7} failed" \
+    "verdict: over the failure"
+  assert_contains "$WATCH_OUT" "--- review id=502" "verdict: the wait ends on the request's round"
+
+  # The end of a live 👀's extension: the request replaces that spent deadline with its own.
+  reset_fixture
+  schedule reactions 0 "[$(reaction eyes "$(clock_at -60)")]"
+  run_watch 0,0,0 60 0
+  assert_eq "$WATCH_RC" 1 "control: the extension runs out quiet"
+  last=$(poll_rounds)
+  reset_fixture
+  schedule reactions 0 "[$(reaction eyes "$(clock_at -60)")]"
+  schedule comments "$last" "[$(summary_comment 100 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  schedule reviews $((last + 2)) "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch 0,0,0 60 0
+  assert_eq "$(nudges_posted)" 1 "extension: the request is posted"
+  assert_contains "$WATCH_OUT" "--- review id=502" "extension: its round is waited for past the spent deadline"
+}
+
+# One request per head and process, whichever path attempts it (review of #2014): the feed may not
+# show an attempt that failed ambiguously, or one it has not caught up with, so a failure after a
+# stall's or an overdue head's request draws no second, nor does a stall after a failure's.
+test_no_path_repeats_another_path_s_request() {
+  local last
+  hung_round_fixture
+  FAIL_POST=1
+  run_watch 0,0,0 60 900
+  last=$(poll_rounds)
+  hung_round_fixture
+  FAIL_POST=1
+  schedule comments "$last" "[$(running_summary 100 "$(clock_at -55)" "${H2:0:7}"),$(summary_comment 101 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 1 "a failed post over the stall is the head's one attempt"
+  assert_contains "$WATCH_OUT" "over the stalled round on head ${H2:0:7} did not go through" "its remedy stands"
+  assert_contains "$WATCH_OUT" "--- summary id=101" "beside the failure"
+
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z HIDE_POSTED=1
+  run_watch 0,0,0 60 900
+  last=$(poll_rounds)
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z HIDE_POSTED=1
+  schedule comments "$last" "[$(summary_comment 101 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 1 "an overdue head's request the feed does not show is not repeated"
+  assert_contains "$WATCH_OUT" "does not read in the comments feed yet" "the exit says what stands"
+  assert_not_contains "$WATCH_OUT" "is not answered yet" "and does not call the failure unanswered"
+
+  reset_fixture
+  retune STALL=30
+  HIDE_POSTED=1
+  schedule comments 2 "[$(summary_comment 101 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  schedule reactions 3 "[$(reaction eyes "$(clock_at 1)")]"
+  run_watch 0,0,0 60 0
+  assert_contains "$WATCH_ERR" "STALLED" "control: the round after the failure's request stalls"
+  assert_eq "$(nudges_posted)" 1 "a stall after the failure's request draws no second"
+  assert_contains "$WATCH_OUT" "drew no finished round, and a second is never posted automatically" "the remedy names the one"
+}
+
+# The record is of full SHAs (confirm of #2014): a push to a head that shares the seven digits of the
+# one asked on is a new head, with its own request over its failure and its own overdue verdict.
+test_a_head_sharing_seven_digits_has_its_own_request() {
+  local last
+  reset_fixture
+  schedule head 0 "$H2"
+  schedule pushed_at 0 "$HEAD_AT"
+  schedule comments 1 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  schedule head 2 "$H2_TWIN"
+  schedule pushed_at 2 "$(clock_at 30)"
+  schedule comments 2 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY"),$(summary_comment 9100 "$(clock_at 40)" "$ENV_FAILURE_BODY")]"
+  schedule reviews 4 "[$(review 502 "$H2_TWIN" "$(clock_at 200)")]"
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 2 "each head's first failure draws its one request"
+  assert_not_contains "$WATCH_OUT" "does not read in the comments feed yet" "the first head's is not taken for the second's"
+  assert_contains "$WATCH_OUT" "--- review id=502" "and the wait ends on the second head's round"
+
+  hung_round_fixture
+  FAIL_POST=1
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 1 "control: the stall's one attempt"
+  last=$(poll_rounds)
+  hung_round_fixture
+  FAIL_POST=1
+  schedule head 0 "$H2"
+  schedule head "$last" "$H2_TWIN"
+  schedule reactions "$last" '[]'
+  schedule comments "$last" '[]'
+  run_watch 0,0,0 60 3600
+  assert_eq "$(nudges_posted)" 2 "the overdue second head has its own attempt"
+  assert_contains "$WATCH_OUT" "the automatic '@codex review' nudge for head" "whose own failure is the remedy"
+  assert_not_contains "$WATCH_OUT" "over the stalled round" "not the first head's"
+}
+
+# ludics#1256: a watch re-armed with no watermark ended at once on the failure comment though the
+# request had been made since. The request answers the failure, so the comment ends no wait: not in
+# the loop, and not on the final poll. One no request has answered since still does.
+answered_failure() { # dated on the clock as the last reset_fixture left it, like the head
+  printf '%s,%s\n' "$(summary_comment 100 "$(clock_at -40)" "$ENV_FAILURE_BODY")" "$(jq -cn --arg at "$(clock_at -20)" \
+    '{id:200,user:{login:"me"},created_at:$at,updated_at:$at,body:"@codex review"}')"
+}
+
+test_a_failure_answered_by_a_request_ends_no_wait() {
+  reset_fixture
+  schedule comments 0 "[$(answered_failure)]"
+  schedule reviews 3 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch '' 60 900
+  assert_eq "$(nudges_posted)" 0 "no second request"
+  assert_contains "$WATCH_ERR" "1 item(s) are the reviewer's initialization failure (first: summary id=100" "it is named"
+  assert_contains "$WATCH_ERR" "--- summary id=100 commit=-" "and printed for the record"
+  assert_eq "$(poll_rounds)" 3 "the wait is for the request's round"
+  assert_contains "$WATCH_OUT" "--- review id=502" "and ends on it"
+  reset_fixture
+  schedule comments 2 "[$(answered_failure)]"
+  run_watch 0,0,0 60 0
+  assert_eq "$WATCH_RC" 1 "on the final poll it leaves the window quiet"
+  assert_not_contains "$WATCH_ERR" "ending the wait on" "and is no round"
+  # A request made between the poll and the fresh read before the watch's own.
+  reset_fixture
+  schedule comments 1 "[$(summary_comment 100 "$(clock_at -40)" "$ENV_FAILURE_BODY")]"
+  schedule comments_again 1 "[$(answered_failure)]"
+  schedule comments 2 "[$(answered_failure)]"
+  schedule reviews 3 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch 0,0,0 60 900
+  assert_contains "$WATCH_ERR" "not re-requesting the failed initialization" "the fresh read sees the request"
+  assert_eq "$(nudges_posted)" 0 "no second request over it"
+  assert_eq "$(poll_rounds)" 3 "and the wait goes on to its round"
+  reset_fixture
+  schedule comments 0 "[$(answered_failure),$(summary_comment 300 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  run_watch '' 60 900
+  assert_eq "$(poll_rounds)" 1 "control: a failure after the request ends the wait"
+  assert_contains "$WATCH_ERR" "ending the wait on summary id=300" "control: on that failure"
+  assert_contains "$WATCH_ERR" "(+1 initialization failure(s) already answered by a request, below)" "the other is counted apart"
+  assert_contains "$WATCH_ERR" "FAILED at initialization AGAIN" "control: which is handed back"
 }
 
 # The same reply posted INTO a review thread (ludics-lite#472), as #465 saw it: a thread reply that
@@ -2894,18 +3067,18 @@ test_the_automatic_nudge_reads_the_thumb_s_push_and_the_newest_request() {
   assert_contains "$WATCH_OUT" "drew no review in its grace, so no second one" "before it is called spent"
 }
 
-# Review of #1998: the first failure the final poll is first to see ends the wait as activity does,
-# so the exit itself names its move.
-test_a_first_failure_on_the_final_poll_keeps_its_move() {
+# Review of #1998: a first failure the watch does not answer -- barred on the final poll that is
+# first to see it, or come with a finding -- is named with its move by the exit itself.
+test_a_first_failure_the_watch_does_not_answer_keeps_its_move() {
   local kind
-  for kind in clear thumb automatic; do
+  for kind in clear thumb beside; do
     reset_fixture
-    [ "$kind" = automatic ] || WATCH_FLAG=--no-nudge
+    [ "$kind" = beside ] || WATCH_FLAG=--no-nudge
+    [ "$kind" != beside ] || schedule reviews 2 "[$(review 500 "$H2" "$(clock_at -20)")]"
     schedule comments 2 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
     [ "$kind" != thumb ] || schedule reactions 2 "[$(reaction +1 "$(clock_at -120)")]"
     run_watch 0,0,0 60 0
     assert_eq "$WATCH_RC" 0 "$kind: the failure is something to act on"
-    assert_eq "$(poll_rounds)" 2 "$kind: on the final poll"
     assert_eq "$(nudges_posted)" 0 "$kind: nothing is posted"
     case "$kind" in
     clear)
@@ -2916,7 +3089,8 @@ test_a_first_failure_on_the_final_poll_keeps_its_move() {
       assert_contains "$WATCH_OUT" "failure on head ${H2:0:7}: a 👍 from" "what bars it is named"
       assert_not_contains "$WATCH_OUT$WATCH_ERR" "comment $REPO#7 '@codex review'" "and no request advised"
       ;;
-    automatic)
+    beside)
+      assert_contains "$WATCH_OUT" "--- review id=500" "the finding is what the wait ends on"
       assert_contains "$WATCH_OUT" "the failed initialization on head ${H2:0:7} is not answered yet" "the caller re-arms"
       ;;
     esac
@@ -3335,7 +3509,7 @@ tests=(
   test_no_nudge_advises_no_request_the_watch_would_not_post
   test_no_nudge_failure_advice_reads_the_gate_first
   test_the_automatic_nudge_reads_the_thumb_s_push_and_the_newest_request
-  test_a_first_failure_on_the_final_poll_keeps_its_move
+  test_a_first_failure_the_watch_does_not_answer_keeps_its_move
   test_a_pending_request_has_its_grace_in_both_modes_and_through_an_outage
   test_a_draft_or_conflict_is_named_before_a_request_on_the_head
   test_a_head_with_a_verdict_is_never_nudged
@@ -3379,6 +3553,10 @@ tests=(
   test_the_missing_environment_draws_the_nudge_in_the_window_that_sees_it
   test_a_rearmed_watch_does_not_nudge_the_missing_environment_twice
   test_the_missing_environment_under_a_standing_thumb_posts_nothing
+  test_a_first_failure_on_the_final_poll_is_answered_in_the_window
+  test_a_failure_answered_by_a_request_ends_no_wait
+  test_no_path_repeats_another_path_s_request
+  test_a_head_sharing_seven_digits_has_its_own_request
   test_the_connector_thread_reply_opens_no_round
   test_an_extension_holds_through_unknown_status
   test_a_nudge_buys_exactly_one_window
