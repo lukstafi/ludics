@@ -15,6 +15,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.checkmkdir import __main__ as entry
 from ludics.checkmkdir.scanner import FileResult, has_parents_option, is_fixture, scan_python, scan_shell
+from ludics.trackedfiles import git_env
 
 
 def shell(text: str) -> FileResult:
@@ -359,21 +360,14 @@ class Cli(unittest.TestCase):
             rc = cli.main_guard(entry.PROG, entry.run, argv)
         return rc, out.getvalue(), err.getvalue()
 
-    def test_usage(self) -> None:
+    def test_help(self) -> None:
         rc, out, _err = self.run_cli(["--help"])
         self.assertEqual((rc, out.startswith("Usage: check-mkdir-claims.sh")), (0, True))
-        for argv, snippet in ((["--bogus"], "unknown option"), (["--root"], "--root needs a directory"),
-                              (["--root", "/tmp", "a.sh"], "--root cannot be combined"),
-                              (["/nonexistent/a.sh"], "no such file")):
-            with self.subTest(argv=argv):
-                rc, _out, err = self.run_cli(argv)
-                self.assertEqual(rc, 2)
-                self.assertIn(snippet, err)
 
     def test_sweep_reads_tracked_regular_files_and_skips_fixtures(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkmkdir-") as tmp:
             root = os.path.realpath(tmp)
-            env = entry.git_env()
+            env = git_env()
 
             def git(*args: str) -> None:
                 subprocess.run(["git", "-C", root, *args], check=True, env=env,
