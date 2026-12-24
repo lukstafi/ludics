@@ -18,6 +18,8 @@ FLEET = "issue-wave/scripts/test-fleet-worker.sh"
 BASH = "scripts/run-bash32.sh"
 LAUNCH = f'{BASH} {FLEET} --jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
 
+WHOLE = ('"""', '"""Edited. ')  # a module's docstring is no part, so the module's own line runs
+
 
 def git(cwd: str, *args: str) -> None:
     done = proc.run_tool("git", args, cwd=cwd)
@@ -176,7 +178,10 @@ class CommittedRange(unittest.TestCase):
         target = Path(self.tmp) / path
         text = target.read_text(encoding="utf-8")
         self.assertIn(old, text)
-        target.write_text(text.replace(old, new, 1), encoding="utf-8")
+        text = text.replace(old, new, 1)
+        if path.endswith(".py"):
+            compile(text, path, "exec")
+        target.write_text(text, encoding="utf-8")
         commit(self.tmp)
         git(self.tmp, "checkout", "-q", "main")
         result = proc.run_tool(str(ROOT / "scripts/py"),
@@ -185,13 +190,13 @@ class CommittedRange(unittest.TestCase):
         return result.stdout.splitlines()
 
     def test_new_option_starts_with_its_classification(self) -> None:
-        lines = self.select("lib/ludics/prreview/status.py", "import ",
-                            "def new(arg: str) -> bool:\n    return arg == '--new'\n\nimport ")
+        lines = self.select("lib/ludics/prreview/status.py", "\ndef run(",
+                            "\ndef new(arg: str) -> bool:\n    return arg == '--new'\n\n\ndef run(")
         self.assertTrue(lines[0].startswith("# quick first check "), lines)
         self.assertEqual(lines[1], "scripts/py -m unittest ludics.tests.test_prreview_pathargs")
         self.assertIn("scripts/py scripts/run-python-tests.py --all", lines)
         self.assertNotIn("test_prreview_pathargs", "\n".join(
-            self.select("lib/ludics/fleetworker/slot.py", "import ", "import sys\nimport ")))
+            self.select("lib/ludics/fleetworker/slot.py", *WHOLE)))
 
     def test_files_outside_the_package(self) -> None:
         self.assertEqual(self.select("scripts/wake-lab.sh", "\n", "\n# edit\n"), [
@@ -205,13 +210,13 @@ class CommittedRange(unittest.TestCase):
 
     def test_merge_build_without_its_neighbours(self) -> None:
         shards = f"{BASH} python3 scripts/test-python-shards.py"
-        self.assertIn(shards, self.select("lib/ludics/prreview/mergebuild.py", "import ", "import sys\nimport "))
+        self.assertIn(shards, self.select("lib/ludics/prreview/mergebuild.py", *WHOLE))
         for name in ("commentonly", "mergedry", "buildhistory", "mergeref"):
             with self.subTest(name=name):
-                self.assertNotIn(shards, self.select(f"lib/ludics/prreview/{name}.py", "import ", "import sys\nimport "))
+                self.assertNotIn(shards, self.select(f"lib/ludics/prreview/{name}.py", *WHOLE))
 
     def test_workflow_readers_through_the_gate(self) -> None:
-        lines = self.select("lib/ludics/prreview/workflows.py", "import ", "import sys\nimport ")
+        lines = self.select("lib/ludics/prreview/workflows.py", *WHOLE)
         for name in ("budget", "retry", "status", "watch"):
             self.assertIn(f"{BASH} ship-pr/scripts/test-pr-review-{name}.sh", lines)
 
@@ -219,7 +224,8 @@ class CommittedRange(unittest.TestCase):
         # The call changes with the pattern, so the arm's module is read from the blobs.
         lines = self.select("lib/ludics/fleetworker/__main__.py",
                             'case "log":\n            return workers.cmd_log(cfg, rest)',
-                            'case "log" | "logs":\n            return stream.cmd_stream(cfg, rest)')
+                            'case "log" | "logs":\n            from ludics.fleetworker import stream\n\n'
+                            '            return stream.cmd_stream(cfg, rest)')
         self.assertIn("# included in --all: ludics.tests.test_fleetworker_stream", lines)
         self.assertNotIn(LAUNCH, lines)
 
