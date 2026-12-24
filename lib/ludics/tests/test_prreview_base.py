@@ -2303,10 +2303,16 @@ class LongRangePathFilterCache(unittest.TestCase):
                 rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
                 self.assertEqual(rc, 4, out + err)
                 self.assertIn("path-filter proof for Lean\\ proofs not attempted:"
-                              f" {shell_quote(named)} changed at {commits[at][:8]}", out)
+                              f" {shell_quote(named)} changed at {commits[at][:8]};"
+                              " the proven workflow's next push run clears this", out)
 
-    def test_a_changed_workflow_no_line_covers_refuses_unless_its_file_clears_it(self) -> None:
-        # The list's rows describe the default branch; what a push here runs is the tip's copy.
+    def _unjudged(self, path: str, sha: str) -> str:
+        return (f"path-filter proof for Lean\\ proofs not attempted: {path} changed at {sha[:8]}, and its"
+                " push runs are not judged here; the proven workflow's next push run clears this")
+
+    def test_a_changed_workflow_this_round_did_not_judge_refuses(self) -> None:
+        # Only a disabled workflow, or a file gone at the tip, is excused without a verdict (a
+        # judged one: test_another_workflows_edit_keeps_the_proof). The file's text is no excuse.
         path = ".github/workflows/other.yml"
         build = "name: build\non: [push]\n"
         for case, row, body, expected in (
@@ -2314,29 +2320,29 @@ class LongRangePathFilterCache(unittest.TestCase):
             ("deleted on the default branch, kept here", ("build", "deleted"), build, 4),
             ("advisory on the default branch, build here", ("claude", "active"), build, 4),
             ("in a state this does not know", ("build", "paused"), build, 4),
+            ("advisory", ("claude", "active"), "name: claude\non: push\n", 4),
+            ("no push", None, "name: build\non:\n  workflow_call:\n", 4),
+            ("a bare CR hides its push from a line reader", None,
+             "name: build\non:\n  workflow_dispatch:\r  push:\njobs:\n", 4),
             ("disabled", ("build", "disabled_manually"), build, 0),
-            ("advisory here too", ("claude", "active"), "name: claude\non: push\n", 0),
-            ("not listed, no push", None, "name: build\non:\n  workflow_call:\n", 0),
-            ("not listed, its triggers unread", None, "name: build\non: {push: {}}\n", 4),
-            ("not listed, its file unread", None, None, 4),
-            ("gone at the tip", ("build", "deleted"), "", 0),
+            ("gone at the tip", ("build", "deleted"), None, 0),
         ):
             with self.subTest(case=case):
-                commits, answers = self._edited({2: [{"filename": path}]})
+                commits, answers = self._edited({1: [{"filename": path}], 2: [{"filename": path}]})
                 tip = commits[-1]
                 if row is not None:
                     answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
                         {"id": 1, "name": "Lean proofs", "state": "active", "path": self.LEAN},
                         {"id": 3, "name": row[0], "state": row[1], "path": path}]})
-                at_tip = [self.LEAN, self.CI, *([path] if body != "" else [])]
+                at_tip = [self.LEAN, self.CI]
+                if body is not None:
+                    at_tip.append(path)
+                    answers[f"repos/o/r/contents/{path}?ref={tip}"] = body
                 answers[f"repos/o/r/contents/.github/workflows?ref={tip}"] = json.dumps(
                     [{"type": "file", "path": p} for p in at_tip])
-                if body:
-                    answers[f"repos/o/r/contents/{path}?ref={tip}"] = body
                 rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
                 self.assertEqual(rc, expected, out + err)
-                self.assertEqual(f"path-filter proof for Lean\\ proofs not attempted: {path} changed, and"
-                                 " its push runs are not judged here" in out, expected == 4, out)
+                self.assertEqual(self._unjudged(path, commits[2]) in out, expected == 4, out)
 
     def test_a_changed_workflow_whose_runs_are_skipped_by_name_refuses(self) -> None:
         # Renamed from ``claude`` to ``ci``: the list has the new name, its one run the old, so it
@@ -2347,23 +2353,24 @@ class LongRangePathFilterCache(unittest.TestCase):
             {"workflow_id": 2, "name": "claude", "conclusion": "success", "head_sha": A})
         answers[f"repos/o/r/contents/.github/workflows?ref={tip}"] = json.dumps(
             [{"type": "file", "path": p} for p in (self.LEAN, self.CI)])
-        answers[f"repos/o/r/contents/{self.CI}?ref={tip}"] = "name: ci\non: push\n"
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
-        self.assertIn(f"{self.CI} changed, and its push runs are not judged here", out)
+        self.assertIn(self._unjudged(self.CI, commits[2]), out)
 
     def test_a_changed_workflow_refuses_when_the_tips_directory_did_not_read(self) -> None:
-        _, answers = self._edited({2: [{"filename": ".github/workflows/other.yml"}]})
+        path = ".github/workflows/other.yml"
+        commits, answers = self._edited({2: [{"filename": path}]})
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
-        self.assertIn("other.yml changed, and its push runs are not judged here", out)
+        self.assertIn(self._unjudged(path, commits[2]), out)
 
     def test_no_refusal_is_carried_into_the_next_call(self) -> None:
         commits, answers = self._edited({2: [{"filename": self.LEAN}]})
         reads = Reads(GhSession(config(), run=Endpoints(answers), sleep=lambda _s: None), "o/r",
                       RecognitionLimits(), lambda _name: False)
         self.assertIsNone(reads.range_files(A, commits[-1], self.LEAN))
-        self.assertEqual(reads.range_refusal, f"{self.LEAN} changed at {commits[2][:8]}")
+        self.assertEqual(reads.range_refusal, f"{self.LEAN} changed at {commits[2][:8]};"
+                         " the proven workflow's next push run clears this")
         self.assertIsNone(reads.range_files(A, B, self.LEAN))
         self.assertEqual(reads.range_refusal, "")
 

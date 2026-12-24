@@ -61,6 +61,8 @@ from ludics.prreview.shtext import (
 CONTENTS_DIR_CAP_DEFAULT = 1000
 IGNORE_MAX_COMMITS_DEFAULT = IGNORE_MAX_COMMITS
 WORKFLOW_DIR = ".github/workflows/"
+# Ends each refusal over a changed workflow file: a run after the change starts a range without it.
+CLEARED_BY = "the proven workflow's next push run clears this"
 HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
 
 COMMIT_CACHE_DIR = "commit-files"
@@ -132,6 +134,9 @@ class Reads:
         # reader can act on: the commit cap (ludics#1948), or a workflow file the range changed
         # (ludics#1951). "" otherwise; cleared on every call.
         self.range_refusal = ""
+        # The workflow files the most recent ``range_files`` call saw changed, each with the
+        # newest commit that changed it.
+        self.range_edits: dict[str, str] = {}
 
     def _commit_cache_paths(self, sha: str) -> tuple[str, str, str] | None:
         budget = self.session.budget
@@ -350,13 +355,14 @@ class Reads:
         push is judged by the filter as that file stood then, so a commit touching the file
         refuses. No other file can move that filter: another workflow, or a reusable workflow or
         action this one calls, is a changed path like any other, for the caller to match (and to ask
-        whether it may have a run of its own coming, ``Base.uncovered_workflow``). With no ``workflow`` the question
-        is about every workflow, one the range adds included, so any path under
-        ``.github/workflows/`` refuses.
+        whether it may have a run of its own coming, ``Base.uncovered_workflow``). With no
+        ``workflow`` the question is about every workflow, one the range adds included, so any
+        path under ``.github/workflows/`` refuses.
 
         Boundary: a workflow file that is a symlink is not followed, so an edit to its target is
         only a changed path."""
         self.range_refusal = ""
+        self.range_edits = {}
         cap = self.limits.ignore_max_commits
         cmp = self.read(
             [
@@ -406,8 +412,10 @@ class Reads:
             for f in files:
                 # The list is @tsv's: an escaped name cannot be compared with ``workflow``.
                 if f == workflow or (f.startswith(WORKFLOW_DIR) and (not workflow or "\\" in f)):
-                    self.range_refusal = f"{shell_quote(f)} changed at {sha[:8]}"
+                    self.range_refusal = f"{shell_quote(f)} changed at {sha[:8]}; {CLEARED_BY}"
                     return None
+                if f.startswith(WORKFLOW_DIR):
+                    self.range_edits.setdefault(f, sha)
             out.extend(files)
             sha = parent
         if steps == 0 or not out:

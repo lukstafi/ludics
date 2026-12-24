@@ -263,22 +263,6 @@ class WorkflowYaml(unittest.TestCase):
         self.assertIsNone(workflow_yaml.workflow_filter("on:\n  pull_request:\n    paths-ignore: *docs\n", "pull_request", "paths-ignore"))
         self.assertIsNone(workflow_yaml.workflow_filter("on:\n  pull_request:\n    paths: [a]\n", "pull_request", "paths-ignore"))
 
-    def test_a_workflows_name_is_read_whole_or_not_at_all(self) -> None:
-        for text, name in (
-            ("name: github pages docs # why\non: push\n", "github pages docs"),
-            ("# c\nname: 'claude'\n", "claude"),
-            ('on: push\nname: "Claude Code"\n', "Claude Code"),
-            ("name: claude\n  build\non: push\n", ""),
-            ("name: claude\n\tbuild\n", ""),
-            ("name: &n claude\n", ""),
-            ('name: "claude\\x62"\n', ""),
-            ("name: |\n  claude\n", ""),
-            ("on: push\njobs:\n  a:\n    name: claude\n", ""),
-            ("", ""),
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(workflow_yaml.workflow_name(text), name)
-
     def test_the_events_in_every_form(self) -> None:
         self.assertEqual(workflow_yaml.workflow_keys(DOCS, ""), ["pull_request"])
         self.assertEqual(workflow_yaml.workflow_keys("on: push\n", ""), ["push"])

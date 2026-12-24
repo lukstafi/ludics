@@ -47,6 +47,16 @@ Stdout: the verdict line, then one line per workflow (and its notes). Exit: 0 gr
 green under --interim included); 1 red; 2 usage or configuration; 3 UNKNOWN (a read the verdict
 rests on failed); 4 no verdict (nothing ran, nothing judged the tip, or --wait ran out).
 
+CHANGED WORKFLOW FILES (ludics#1951). The push path filter proof for one workflow is refused, by
+the file's name and commit, when its range changed that workflow's own file. When it changed
+another workflow's, the proof stands only for one of three reasons, a closed list: this round
+judged that workflow (``_Round.judged``), the workflow is disabled, or no workflow file of that
+name stands at the tip. Any other may owe the tip a push run that no line here reports. What the
+file says is never a reason, and nor is its row in GitHub's list, which lags a push and describes
+the default branch: an edit to an advisory workflow, or to one with no ``push``, refuses too. The
+next push run of the workflow being proven clears either refusal. A file the range left alone is
+not asked about.
+
 ``--advisory-red <file>`` is the fleet-worker gate's (ludics-lite#651). The repository's
 advisory list (``.github/ship-pr-advisory-checks`` on its default branch, read as ``checks`` and
 ``merge`` read it, the first time a red needs it) names CHECKS, and a workflow's red is a run; so
@@ -140,7 +150,7 @@ import shlex
 import stat
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, assert_never
 
@@ -149,7 +159,7 @@ from ludics.prreview import jqsem
 from ludics.prreview import knobs
 from ludics.prreview.ere import Matcher
 from ludics.prreview.gate import GateConfig, Gate, load_gate_config
-from ludics.prreview.workflows import WORKFLOW_DIR, Reads
+from ludics.prreview.workflows import CLEARED_BY, Reads
 from ludics.prreview.checkruns import conclusion_class, newest_first
 from ludics.prreview.runners import tip_whole_run_advice
 from ludics.prreview.budget import pause, sleep_for_poll
@@ -157,7 +167,6 @@ from ludics.prreview.clock import Clock, FuncClock, age_of, clock_from_env
 from ludics.prreview.shtext import encode_ref, herestring_lines, tab_fields
 from ludics.prreview.workflow_yaml import (
     UnsupportedPaths, paths_ignore_covers, push_paths, workflow_filter, workflow_keys,
-    workflow_name,
 )
 from ludics.prreview.core import (
     GhFailed,
@@ -964,40 +973,28 @@ class Base:
                 reason = "outside the paths filter of"
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
             reason = "within the paths-ignore of"
-        if reason is not None and (other := self.uncovered_workflow(files, tip, judged)):
+        if reason is not None and (other := self.uncovered_workflow(self.reads.range_edits, tip, judged)):
             return FilterResult(
-                None, f"{unproven}{shell_quote(other)} changed, and its push runs are not judged here")
+                None, f"{unproven}{shell_quote(other)} changed at {self.reads.range_edits[other][:8]},"
+                      f" and its push runs are not judged here; {CLEARED_BY}")
         return FilterResult(reason)
 
-    def uncovered_workflow(self, files: Sequence[str], tip: str, judged: frozenset[str]) -> str:
-        """The first workflow file among the changed ``files`` that may owe the tip a push run no
-        line of this command would report, or "" (ludics#1951).
-
-        A fail-closed allowlist. A changed file passes when it is the file of a workflow this
-        round ``judged`` (``_Round.judged``, by id) or of a disabled one; when it is gone at the
-        tip; or when its text AT THE TIP declares no ``push`` or carries an advisory name.
-        Everything else is returned. Standing in the list is not enough: the list lags a push and
-        describes the default branch, and a listed workflow's runs can all be skipped by name. A
-        file the range left alone is not asked about."""
+    def uncovered_workflow(self, edited: Iterable[str], tip: str, judged: frozenset[str]) -> str:
+        """The first of the ``edited`` workflow files that may owe the tip a push run no line of
+        this command would report, or "": every one but those the module header's CHANGED WORKFLOW
+        FILES excuses. ``judged`` is ``_Round.judged``."""
         covered = {path for wid, path, disabled in self._listed if disabled or wid in judged}
-        changed = [f for f in files if f.startswith(WORKFLOW_DIR) and f not in covered]
+        changed = [f for f in edited if f not in covered]
         if not changed:
             return ""
         at_tip = self.reads.workflow_files_at(tip)
-        for path in changed:
-            if at_tip is not None and path not in at_tip:
-                continue
-            body = self.reads.workflow_body(path, tip) or ""
-            events, name = workflow_keys(body), workflow_name(body)
-            if (events is None or "push" in events) and not (name and self.is_advisory(name)):
-                return path
-        return ""
+        return next((f for f in changed if at_tip is None or f in at_tip), "")
 
     def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str,
                      judged: frozenset[str]) -> tuple[str | None, str]:
         """Every workflow trailing the tip with no run at it needs its own proof. Returns
         ``(reason, refusal)``: when ``reason`` is None, ``refusal`` names the workflow whose range
-        was refused and why, where ``Reads.range_refusal`` has a reason."""
+        was refused and why, where the refusal has a reason to name."""
         if not unrun:
             return None, ""
         why: dict[str, list[str]] = {}

@@ -171,7 +171,7 @@ test_a_workflow_file_touched_inside_the_range_is_not_recognized() {
   run_base --wait=2
   assert_eq "$BASE_RC" 4 "an unlisted workflow at the tip may still start a run"
   assert_contains "$BASE_OUTPUT" \
-    ".github/workflows/other.yml changed, and its push runs are not judged here" "and is named"
+    ".github/workflows/other.yml changed at ${SHA_B:0:8}, and its push runs are not judged here" "and is named"
   WORKFLOWS_JSON=$(workflows_json '[{"id":1,"name":"ci"},
     {"id":2,"name":"other","path":".github/workflows/other.yml","state":"disabled_manually"}]')
   run_base --wait=2
