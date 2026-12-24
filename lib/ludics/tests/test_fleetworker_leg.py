@@ -1623,9 +1623,13 @@ class WindowWait(unittest.TestCase):
                         now[0] = prior
                     return [running()]
 
+                def release(*_: Any) -> None:
+                    if len(attempts) == 1:
+                        now[0] += .05  # letting the first waiter go is the window's time too
+
                 with mock.patch.object(execution, "listing", listing), \
                         mock.patch.object(slot, "read_registry", poll), \
-                        mock.patch.object(slot, "release_waiter"), mock.patch.object(leg, "run_leg", run), \
+                        mock.patch.object(slot, "release_waiter", release), mock.patch.object(leg, "run_leg", run), \
                         mock.patch.object(time, "monotonic", lambda: now[0]), \
                         mock.patch.object(time, "sleep", sleep), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

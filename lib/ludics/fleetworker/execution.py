@@ -257,10 +257,6 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
     group if it is killed outright. What outlives ``argv`` in the group is ended too: a registry
     process left by a dead transport could still write its caller's heartbeat after the release.
     Its stderr stays live."""
-
-    def say(line: str) -> None:
-        print(line, file=sys.stderr, flush=True)
-
     try:
         with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as result:
             source.write(script.encode("utf-8", "surrogateescape"))
@@ -268,7 +264,7 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
             for stream in (source, result):
                 os.set_inheritable(stream.fileno(), True)
             command = ["bash", "-c", OWNED_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
-            outcome = group.run(command, timeout, "registry read", say, grace=1, reap=True)
+            outcome = group.run(command, timeout, "registry read", err, grace=1, reap=True)
             if isinstance(outcome, group.Interrupted):
                 group.die_of(outcome.signum)
             if not isinstance(outcome, group.Exited):
@@ -276,7 +272,7 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
             result.seek(0)
             return Done(outcome.code, result.read().decode("utf-8", "surrogateescape"))
     except OSError as exc:  # no guardian, process or scratch file: unread, as ``transport.run`` says it
-        say(f"registry read: {exc}")
+        err(f"registry read: {exc}")
         return Done(127, "")
 
 
