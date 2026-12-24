@@ -8,12 +8,12 @@ included), this checkout is swept.
 
 WHICH FILES A GUARD IS HANDED:
 - A sweep takes what ``git ls-files`` lists at DIR, which must be the root of a git work tree,
-  whatever repository the caller's repository-local variables (``git rev-parse --local-env-vars``)
-  name. Each path is judged as it is on disk, once, when it is a regular file and every directory
-  above it, up to the root, is a real one. A symlink or Windows junction (the file, or a directory
-  on the way, wherever it leads, a loop included), a submodule, a FIFO, a socket, a device and a
-  path absent from the disk are left out silently; untracked files are never listed. A sweep left
-  with no file is refused, since a guard that read nothing is not clean.
+  whatever repository the caller's GIT_* variables name. Each path is judged as it is on disk, once,
+  when it is a regular file and every directory above it, up to the root, is a real one. A symlink
+  or Windows junction (the file, or a directory on the way, wherever it leads, a loop included), a
+  submodule, a FIFO, a socket, a device and a path absent from the disk are left out silently;
+  untracked files are never listed. A sweep left with no file is refused, since a guard that read
+  nothing is not clean.
 - A named file is taken as given, tracked or not, and through symlinks; what it resolves to must be
   a regular file. It is shown relative to this checkout when it resolves to a path inside it.
 
@@ -107,15 +107,25 @@ def this_checkout(here_env: str) -> str:
     return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
 
+# Not git's whole --local-env-vars list: a caller's -c settings (GIT_CONFIG_PARAMETERS,
+# GIT_CONFIG_COUNT) redirect neither rev-parse --show-toplevel nor ls-files, core.worktree included,
+# and may hold the safe.directory without which git refuses this checkout.
+GIT_STRIP_ENV: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+)
+
+
 def git_env() -> dict[str, str]:
-    """This process's environment without the variables Git calls repository-local, so that
-    ``git -C <root>`` always judges ``<root>``. Git's own list: it includes the two ways a caller's
-    ``-c`` settings (``core.worktree``) reach a child."""
-    done = proc.run_tool("git", ["rev-parse", "--local-env-vars"], stdin=subprocess.DEVNULL)
-    if done.rc != 0:
-        raise cli.Exit(2, f"git rev-parse --local-env-vars failed: {_git_said(done)}")
-    local = done.stdout.split()
-    return {k: v for k, v in os.environ.items() if k not in local}
+    """Strip repo-local git env vars so ``git -C <root>`` always judges ``<root>``."""
+    return {k: v for k, v in os.environ.items() if k not in GIT_STRIP_ENV}
 
 
 def _git_said(done: proc.Completed) -> str:

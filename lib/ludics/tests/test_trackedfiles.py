@@ -184,6 +184,19 @@ class Sweeps(Scratch):
                 self.assertEqual(resolve_git_root(self.root), self.root)
                 self.assertEqual(self.swept(), ["mine"])
 
+    def test_the_callers_safe_directory_still_counts(self) -> None:
+        git(self.root, "init", "-q")
+        write(self.root, "f")
+        git(self.root, "add", "f")
+        # git's own test knob: every repository then reads as another user's.
+        with mock.patch.dict(os.environ, {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}):
+            with self.refused("not the root of a git work tree: .*dubious ownership"):
+                resolve_git_root(self.root)
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+                                              "GIT_CONFIG_VALUE_0": self.root}):
+                self.assertEqual(resolve_git_root(self.root), self.root)
+                self.assertEqual(self.swept(), ["f"])
+
 
 class Named(Scratch):
     def test_as_given_and_shown_relative_to_the_checkout(self) -> None:
