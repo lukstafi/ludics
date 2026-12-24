@@ -187,6 +187,27 @@ class Pieces(unittest.TestCase):
         self.assertTrue(item_about_head("1111111", ""), "an unread head holds nothing back")
         self.assertFalse(item_about_head("1111111", "2222222bbbb"))
 
+    def test_a_failure_is_answered_by_a_request_at_or_after_it(self) -> None:
+        from ludics.prreview.state import failure_answered
+
+        def comment(login: str, at: Json, body: str = "@codex review") -> dict[str, Json]:
+            return {"id": 700, "user": {"login": login}, "created_at": at, "body": body}
+
+        failure = comment("r[bot]", "2026-09-21T14:12:20Z", "To use Codex here, create an environment for this repo.")
+        for word, other, answered in (
+            ("a request since", comment("me", "2026-09-21T14:12:21Z"), True),
+            ("one in the same second, as the state reads it", comment("me", "2026-09-21T14:12:20Z"), True),
+            ("one before it", comment("me", "2026-09-21T14:12:19Z"), False),
+            ("the reviewer's own words", comment("r[bot]", "2026-09-21T14:12:21Z"), False),
+            ("a comment that asks for nothing", comment("me", "2026-09-21T14:12:21Z", "noted"), False),
+        ):
+            self.assertIs(failure_answered([failure, other], failure, "r"), answered, word)
+        for at in (None, "", "soon"):
+            self.assertFalse(
+                failure_answered([comment("me", "2026-09-21T14:12:21Z")], {**failure, "created_at": at}, "r"),
+                "a failure whose time does not read is not answered",
+            )
+
     def test_comment_about_other_head_boundary(self) -> None:
         from ludics.prreview.state import comment_about_other_head
 

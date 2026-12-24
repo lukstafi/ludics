@@ -51,8 +51,12 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   on the head (``-again``) is handed back at once, through the final read, with no grace. The
   failure comment is not a round (ludics#824, ``only_init_failure``): a round whose only items
   about the head are that comment, over such a first failure, prints it for the record and goes on
-  to the request rather than ending on it. A first failure the wait does end on, since the final
-  poll was first to see it or other items about the head came with it, is named with its move
+  to the request rather than ending on it. So does one that a final poll is first to see
+  (ludics#839): ``settle`` hands its round back to the loop (``_REOPENED``), which posts the request
+  and extends the window by its grace, or under ``--no-nudge`` names it. A failure comment that a
+  request has answered since (``state.failure_answered``) is spent and ends no wait, so a watch
+  re-armed below it with no watermark waits for the request's round. A first failure the wait does
+  end on, since other items about the head came with it, is named with its move
   (``unanswered_failure``);
 - an `expected` verdict -- a 👀 round that ended without a review of the head (a push landed
   during it), or a head with no 👀 past its grace -- is answered with the watch's own
@@ -139,6 +143,7 @@ from ludics.prreview.state import (
     State,
     approval_gate,
     comment_about_other_head,
+    failure_answered,
     gated_state,
     is_init_failure,
     nudge_read,
@@ -160,6 +165,9 @@ _NUDGED = -1
 # end()'s answer when its final poll read a head the nudge is held for (a new head, or a request
 # younger than its grace): the loop goes on to ``held_until``.
 _HELD = -2
+# settle()'s answer, and so end()'s and window_end()'s, when the final poll's only news is a first
+# initialization failure: the loop goes on, taking that poll as its next round.
+_REOPENED = -3
 # The pickup margin (knobs.PICKUP), held from this watch's own first sight of a head.
 PICKUP = knobs.PICKUP
 
@@ -360,6 +368,9 @@ class Polled:
     # in on_n too: the loop hands them to the state's `failed` move instead of ending on them.
     init: str = ""
     init_n: int = 0
+    # The initialization failures a request has answered since (ludics#839), not counted in on_n.
+    spent: str = ""
+    spent_n: int = 0
 
 
 class Watch:
@@ -407,6 +418,8 @@ class Watch:
         self.stall_failed: dict[str, str] = {}
         # The head whose first failure this watch answered with its request, as the state names it.
         self.rerequested = ""
+        # The final poll's round is the loop's next one (_REOPENED), to be answered, not polled again.
+        self.reopened = False
         # This round's branch-tip read (#960), read only where something is reported on it.
         self.tip_read: Tip | None = None
 
@@ -468,10 +481,15 @@ class Watch:
             failures = {
                 cid for cid, c in reviewer_comments.items() if is_init_failure(c)
             }
+            spent = {
+                cid for cid in failures
+                if failure_answered(self.ctx.snap.comments, reviewer_comments[cid], self.ctx.reviewer)
+            }
         except JqError:
             # Unread, an item is what it always was: activity the wait ends on.
             reviewer_comments = dict[str, Json]()
             failures = set[str]()
+            spent = set[str]()
         for entry in result.items.split():
             kind = _upto(entry, ":")
             rest = _after(entry, ":")
@@ -493,7 +511,10 @@ class Watch:
                         about = not comment_about_other_head(self.ctx, comment, head)
                     except JqError:
                         about = True
-            if about:
+            if about and kind == "summary" and ident in spent:
+                p.spent_n += 1
+                p.spent = p.spent or desc
+            elif about:
                 p.on_n += 1
                 p.on = p.on or desc
                 if kind == "summary" and ident in failures:
@@ -510,17 +531,23 @@ class Watch:
 
     def note_past(self) -> None:
         p = self.polled
-        if p.past_n <= 0:
-            return
-        self.past_seen += p.past_n
-        self.past_last = p.past
-        warn(
-            f"PR {self.repo}#{self.pr}: {p.past_n} item(s) NOT about head {p.head[:7]} (first:"
-            f" {p.past}) — printed below for the record; the watermark advances past them and the"
-            " wait continues, but a thread among them left unresolved still holds an approval back"
-            " from `merge`"
-        )
-        self.record()
+        if p.past_n > 0:
+            self.past_seen += p.past_n
+            self.past_last = p.past
+            warn(
+                f"PR {self.repo}#{self.pr}: {p.past_n} item(s) NOT about head {p.head[:7]} (first:"
+                f" {p.past}) — printed below for the record; the watermark advances past them and the"
+                " wait continues, but a thread among them left unresolved still holds an approval back"
+                " from `merge`"
+            )
+        if p.spent_n > 0:
+            warn(
+                f"PR {self.repo}#{self.pr}: {p.spent_n} item(s) are the reviewer's initialization"
+                f" failure (first: {p.spent}), answered by a '@codex review' request since — printed"
+                " below for the record; the wait is for that request's round"
+            )
+        if p.past_n > 0 or p.spent_n > 0:
+            self.record()
 
     def only_init_failure(self, state: State) -> bool:
         """Is everything this round saw about the head the reviewer's initialization failure, over
@@ -547,7 +574,7 @@ class Watch:
             " the record, the watermark advances past them, and the failed state's move answers"
             " them"
         )
-        if p.past_n <= 0:
+        if p.past_n <= 0 and p.spent_n <= 0:
             self.record()
 
     def record(self) -> None:
@@ -642,6 +669,8 @@ class Watch:
             extra = f" (+{p.on_n - 1} more about this head)"
         if p.past_n != 0:
             extra += f" (+{p.past_n} about another commit, below)"
+        if p.spent_n != 0:
+            extra += f" (+{p.spent_n} initialization failure(s) already answered by a request, below)"
         if not p.head:
             extra += " (the head did not read this round, so nothing was held back for being old)"
         if state.tok == "nudged":
@@ -679,8 +708,7 @@ class Watch:
 
     def unanswered_failure(self, state: State) -> str:
         """The move over a first failure standing as the wait ends on activity, or "": the loop
-        answers one itself, but not one its final poll was first to see, or one that came with
-        other items about the head."""
+        answers one itself, but not one that came with other items about the head."""
         fsha, _, rest = state.detail.partition("|")
         kind = _upto(rest, "|")
         if state.tok != "failed" or kind not in _FIRST_FAILURES or self.rerequested == fsha:
@@ -707,7 +735,9 @@ class Watch:
         _say(f"watermark: {self.mark}")
 
     def settle(self) -> int:
-        """``watch_settle``: 0 nothing new; 1 a round about the head arrived; 3 no answer."""
+        """``watch_settle``, a final poll: 0 nothing new; 1 a round about the head arrived, and is
+        reported; 3 no answer; ``_REOPENED`` a first initialization failure and nothing else about
+        the head (``only_init_failure``), which the loop answers (ludics#839)."""
         self.round()
         self.mark = self.polled.mark
         if self.polled.rc == 0:
@@ -717,6 +747,11 @@ class Watch:
             self.blind += 1
             return 3
         if self.polled.on_n != 0:
+            state = gated_state(self.ctx, self.pr)
+            if self.only_init_failure(state):
+                self.reopened = True
+                return _REOPENED
+            self.act(state)
             return 1
         self.note_past()
         return 0
@@ -725,14 +760,16 @@ class Watch:
         """``watch_end``: the final poll and state re-read before a nothing-is-coming verdict. With
         ``remedy="due"`` (the nothing-is-coming verdicts on a due head), the message gets its
         remedy, or the verdict is answered with the automatic nudge (``_NUDGED``) or held
-        (``_HELD``); with ``remedy="failed-run"`` (``--no-nudge``), the message is the final read's."""
+        (``_HELD``); with ``remedy="failed-run"`` (``--no-nudge``), the message is the final read's.
+        ``_REOPENED`` is ``settle``'s."""
         before_settle = self.mark
         before_state = self.state
         rc = self.settle()
         where = f"PR {self.repo}#{self.pr}"
         if rc == 1:
-            self.act(gated_state(self.ctx, self.pr))
             return 0
+        if rc == _REOPENED:
+            return rc
         if rc == 3:
             _say(
                 f"the final poll before the '{verdict}' verdict on {where} did not answer"
@@ -1161,6 +1198,47 @@ class Watch:
             session.config = saved
         return isinstance(result, GhOk), session.err_line()
 
+    def window_end(self, start: int, extended: bool, extension_mark: str) -> int:
+        """The window is over: its final poll, and the quiet exit when that finds nothing.
+        ``_REOPENED`` is ``settle``'s."""
+        where = f"PR {self.repo}#{self.pr}"
+        timeout = self.cfg.timeout
+        if self.state.tok == "stalled":
+            return self.end("stalled", "", remedy="stalled")
+        rc = self.settle()
+        if rc == 1:
+            return 0
+        if rc == _REOPENED:
+            return rc
+        if mark_of(self.mark, 2) > mark_of(self.last_healthy_mark, 2):
+            final_state = status_state(self.ctx, self.pr)
+            self.preserve_unarmed_nudge(self.last_healthy_mark, self.state, final_state)
+        if extension_mark and mark_of(self.mark, 2) > mark_of(extension_mark, 2):
+            self.mark = f"{mark_of(self.mark, 1)},{mark_of(extension_mark, 2)},{mark_of(self.mark, 3)}"
+            warn("comments after the fixed grace began remain pending; re-arm to observe any newer request")
+        if self.saw == 0:
+            _say(
+                f"could not read {where} for the whole {timeout}s window — NOT the same as quiet;"
+                " nothing was observed, so re-arm the watch rather than concluding the reviewer is"
+                " silent"
+            )
+            _say(f"watermark: {self.mark}")
+            return 3
+        if self.blind > 0:
+            _say(
+                f"the last {self.blind} poll(s) of the {timeout}s window on {where} did not answer,"
+                " so the tail of this window was NOT observed — nothing here says the reviewer"
+                " stayed quiet; re-arm"
+            )
+            _say(f"watermark: {self.mark}")
+            return 3
+        if self.advice_held:
+            _say(self.held_advice())
+        elapsed = timeout if not extended else self.clock.now() - start
+        _say(f"{self.quiet_line(str(elapsed))}; status: {self.line(self.state)}")
+        self.finish()
+        return 1
+
     # --- the loop ------------------------------------------------------------------------------------
 
     def run(self) -> int:
@@ -1197,7 +1275,10 @@ class Watch:
         )
 
         while True:
-            self.round()
+            if self.reopened:
+                self.reopened = False
+            else:
+                self.round()
             self.mark = self.polled.mark
             if self.polled.rc == 0:
                 self.saw = 1
@@ -1284,15 +1365,21 @@ class Watch:
                     fkind = _upto(_after(detail, "|"), "|")
                     first = fkind in _FIRST_FAILURES
                     if first and self.rerequested != fsha and not self.nudge:
-                        return self.end(tok, "", remedy="failed-run")
+                        rc = self.end(tok, "", remedy="failed-run")
+                        if rc == _REOPENED:
+                            continue
+                        return rc
                     if first and self.rerequested != fsha and fkind != "run":
                         refused = self.init_failure_gate(fsha)
                         if refused is not None:
-                            return self.end(
+                            rc = self.end(
                                 tok,
                                 "the watch did not post the '@codex review' over the initialization"
                                 f" failure on head {fsha}: {refused.why}. {refused.move}",
                             )
+                            if rc == _REOPENED:
+                                continue
+                            return rc
                     if first and self.rerequested != fsha:
                         posted, post_err = self.post_request()
                         if posted:
@@ -1300,6 +1387,9 @@ class Watch:
                             rerequest_end = self.clock.now() + cfg.grace
                             candidate_end = rerequest_end
                             candidate_kind = "nudged"
+                            if extension_end is not None:
+                                extension_end = candidate_end
+                                extension_kind = "nudged"
                             what = "run" if fkind == "run" else "initialization"
                             warn(
                                 f"{where}: re-requested the review with '@codex review' — the"
@@ -1326,7 +1416,10 @@ class Watch:
                         was = tok
                         quiet = 0
                     else:
-                        return self.end(tok, "")
+                        rc = self.end(tok, "")
+                        if rc == _REOPENED:
+                            continue
+                        return rc
                 case "reviewing" | "expected" | "idle" | "nudged":
                     verdict = ""
                     if was == "reviewing" and tok != "reviewing" and tok != "nudged":
@@ -1356,6 +1449,8 @@ class Watch:
                     hold = self.nudge_hold(state) if verdict else None
                     if verdict and hold is None:
                         rc = self.end(tok, verdict, remedy="due")
+                        if rc == _REOPENED:
+                            continue
                         if rc == _HELD:
                             hold = self.held_until
                         elif rc != _NUDGED:
@@ -1401,65 +1496,32 @@ class Watch:
             if pause > interval and 0 < remaining < pause:
                 pause = remaining
             if now - start + pause > timeout:
-                if candidate_end is None:
-                    break
-                if extension_end is None:
-                    remaining = candidate_end - now
-                    if remaining <= 0:
-                        break
+                if candidate_end is not None and extension_end is None and candidate_end > now:
                     extension_end = candidate_end
                     extension_kind = candidate_kind
                     extension_mark = self.mark
                     warn(
                         "extending watch for the live review or fresh nudge, at most"
-                        f" {remaining}s beyond this poll"
+                        f" {candidate_end - now}s beyond this poll"
                     )
-                if extension_kind == "nudged" and candidate_kind == "reviewing":
-                    extension_end = candidate_end
-                    extension_kind = "reviewing"
-                    warn("review started after the nudge; handing off to its fixed live-review deadline")
-                remaining = extension_end - self.clock.now()
+                if candidate_end is None or extension_end is None:
+                    remaining = 0
+                else:
+                    if extension_kind == "nudged" and candidate_kind == "reviewing":
+                        extension_end = candidate_end
+                        extension_kind = "reviewing"
+                        warn("review started after the nudge; handing off to its fixed live-review deadline")
+                    remaining = extension_end - self.clock.now()
                 if remaining <= 0:
-                    break
+                    rc = self.window_end(start, extension_end is not None, extension_mark)
+                    if rc == _REOPENED:
+                        continue
+                    return rc
                 if pause > remaining:
                     pause = remaining
             sleep_for_poll(self.clock, pause, backed_off=last_pause > interval,
                            subject=f"watching {shlex.quote(f'{self.repo}#{pr}')}",
                            reason="the review is in flight" if tok == "reviewing" else "review state is unchanged")
-
-        if self.state.tok == "stalled":
-            return self.end("stalled", "", remedy="stalled")
-        if self.settle() == 1:
-            self.act(gated_state(ctx, pr))
-            return 0
-        if mark_of(self.mark, 2) > mark_of(self.last_healthy_mark, 2):
-            final_state = status_state(ctx, pr)
-            self.preserve_unarmed_nudge(self.last_healthy_mark, self.state, final_state)
-        if extension_mark and mark_of(self.mark, 2) > mark_of(extension_mark, 2):
-            self.mark = f"{mark_of(self.mark, 1)},{mark_of(extension_mark, 2)},{mark_of(self.mark, 3)}"
-            warn("comments after the fixed grace began remain pending; re-arm to observe any newer request")
-        if self.saw == 0:
-            _say(
-                f"could not read {where} for the whole {timeout}s window — NOT the same as quiet;"
-                " nothing was observed, so re-arm the watch rather than concluding the reviewer is"
-                " silent"
-            )
-            _say(f"watermark: {self.mark}")
-            return 3
-        if self.blind > 0:
-            _say(
-                f"the last {self.blind} poll(s) of the {timeout}s window on {where} did not answer,"
-                " so the tail of this window was NOT observed — nothing here says the reviewer"
-                " stayed quiet; re-arm"
-            )
-            _say(f"watermark: {self.mark}")
-            return 3
-        if self.advice_held:
-            _say(self.held_advice())
-        elapsed = timeout if extension_end is None else self.clock.now() - start
-        _say(f"{self.quiet_line(str(elapsed))}; status: {self.line(self.state)}")
-        self.finish()
-        return 1
 
 
 def run(session: GhSession, args: list[str], env: Mapping[str, str] | None = None) -> int:

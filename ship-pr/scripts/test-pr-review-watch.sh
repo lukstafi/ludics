@@ -847,6 +847,84 @@ test_the_missing_environment_under_a_standing_thumb_posts_nothing() {
     "the verdict says why"
 }
 
+# ludics#839: the failure that a final poll is first to see -- the window's own, one before a
+# verdict, one at an extension's end -- used to end the wait on it, unposted. It is answered as one
+# mid-window is, and the request has its grace past the window. "last" is the round the same
+# window's final poll takes when nothing lands.
+test_a_first_failure_on_the_final_poll_is_answered_in_the_window() {
+  local last
+  reset_fixture
+  schedule comments 2 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  schedule reviews 4 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch 0,0,0 60 0
+  assert_eq "$(nudges_posted)" 1 "window end: the request is posted"
+  assert_contains "$WATCH_ERR" "extending watch for the live review or fresh nudge" "window end: with its grace"
+  assert_not_contains "$WATCH_ERR" "ending the wait on summary id=100" "window end: the failure is not the round"
+  assert_eq "$(occurrences "$WATCH_ERR" "--- summary id=100 commit=-")" 1 "window end: it is printed once, for the record"
+  assert_contains "$WATCH_OUT" "--- review id=502" "window end: the wait ends on the request's round"
+
+  # The final poll before a due head's verdict; the closed PR shows which round that is.
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z PR_STATE=closed
+  run_watch 0,0,0 60 900
+  assert_contains "$WATCH_OUT" "no review materialized" "control: the verdict, with nothing landing"
+  last=$(poll_rounds)
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z
+  schedule comments "$last" "[$(summary_comment 100 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  NUDGE_ANSWER=502
+  run_watch 0,0,0 60 900
+  NUDGE_ANSWER=""
+  assert_eq "$(nudges_posted)" 1 "verdict: one request is posted"
+  assert_contains "$WATCH_ERR" "re-requested the review with '@codex review' — the initialization on head ${H2:0:7} failed" \
+    "verdict: over the failure"
+  assert_contains "$WATCH_OUT" "--- review id=502" "verdict: the wait ends on the request's round"
+
+  # The end of a live 👀's extension: the request replaces that spent deadline with its own.
+  reset_fixture
+  schedule reactions 0 "[$(reaction eyes "$(clock_at -60)")]"
+  run_watch 0,0,0 60 0
+  assert_eq "$WATCH_RC" 1 "control: the extension runs out quiet"
+  last=$(poll_rounds)
+  reset_fixture
+  schedule reactions 0 "[$(reaction eyes "$(clock_at -60)")]"
+  schedule comments "$last" "[$(summary_comment 100 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  schedule reviews $((last + 2)) "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch 0,0,0 60 0
+  assert_eq "$(nudges_posted)" 1 "extension: the request is posted"
+  assert_contains "$WATCH_OUT" "--- review id=502" "extension: its round is waited for past the spent deadline"
+}
+
+# ludics#1256: a watch re-armed with no watermark ended at once on the failure comment though the
+# request had been made since. The request answers the failure, so the comment ends no wait: not in
+# the loop, and not on the final poll. One no request has answered since still does.
+test_a_failure_answered_by_a_request_ends_no_wait() {
+  local answered
+  reset_fixture
+  answered="$(summary_comment 100 "$(clock_at -40)" "$ENV_FAILURE_BODY"),$(jq -cn --arg at "$(clock_at -20)" \
+    '{id:200,user:{login:"me"},created_at:$at,updated_at:$at,body:"@codex review"}')"
+  schedule comments 0 "[$answered]"
+  schedule reviews 3 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch '' 60 900
+  assert_eq "$(nudges_posted)" 0 "no second request"
+  assert_contains "$WATCH_ERR" "1 item(s) are the reviewer's initialization failure (first: summary id=100" "it is named"
+  assert_contains "$WATCH_ERR" "--- summary id=100 commit=-" "and printed for the record"
+  assert_eq "$(poll_rounds)" 3 "the wait is for the request's round"
+  assert_contains "$WATCH_OUT" "--- review id=502" "and ends on it"
+  reset_fixture
+  schedule comments 2 "[$answered]"
+  run_watch 0,0,0 60 0
+  assert_eq "$WATCH_RC" 1 "on the final poll it leaves the window quiet"
+  assert_not_contains "$WATCH_ERR" "ending the wait on" "and is no round"
+  reset_fixture
+  schedule comments 0 "[$answered,$(summary_comment 300 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  run_watch '' 60 900
+  assert_eq "$(poll_rounds)" 1 "control: a failure after the request ends the wait"
+  assert_contains "$WATCH_ERR" "ending the wait on summary id=300" "control: on that failure"
+  assert_contains "$WATCH_ERR" "(+1 initialization failure(s) already answered by a request, below)" "the other is counted apart"
+  assert_contains "$WATCH_ERR" "FAILED at initialization AGAIN" "control: which is handed back"
+}
+
 # The same reply posted INTO a review thread (ludics-lite#472), as #465 saw it: a thread reply that
 # quoted the nudge summoned the connector, which answered in the thread (inline comment 4138519259,
 # an empty-bodied COMMENTED review on the head). The window still ends on it, since it is new
@@ -2894,18 +2972,18 @@ test_the_automatic_nudge_reads_the_thumb_s_push_and_the_newest_request() {
   assert_contains "$WATCH_OUT" "drew no review in its grace, so no second one" "before it is called spent"
 }
 
-# Review of #1998: the first failure the final poll is first to see ends the wait as activity does,
-# so the exit itself names its move.
-test_a_first_failure_on_the_final_poll_keeps_its_move() {
+# Review of #1998: a first failure the watch does not answer -- barred on the final poll that is
+# first to see it, or come with a finding -- is named with its move by the exit itself.
+test_a_first_failure_the_watch_does_not_answer_keeps_its_move() {
   local kind
-  for kind in clear thumb automatic; do
+  for kind in clear thumb beside; do
     reset_fixture
-    [ "$kind" = automatic ] || WATCH_FLAG=--no-nudge
+    [ "$kind" = beside ] || WATCH_FLAG=--no-nudge
+    [ "$kind" != beside ] || schedule reviews 2 "[$(review 500 "$H2" "$(clock_at -20)")]"
     schedule comments 2 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
     [ "$kind" != thumb ] || schedule reactions 2 "[$(reaction +1 "$(clock_at -120)")]"
     run_watch 0,0,0 60 0
     assert_eq "$WATCH_RC" 0 "$kind: the failure is something to act on"
-    assert_eq "$(poll_rounds)" 2 "$kind: on the final poll"
     assert_eq "$(nudges_posted)" 0 "$kind: nothing is posted"
     case "$kind" in
     clear)
@@ -2916,7 +2994,8 @@ test_a_first_failure_on_the_final_poll_keeps_its_move() {
       assert_contains "$WATCH_OUT" "failure on head ${H2:0:7}: a 👍 from" "what bars it is named"
       assert_not_contains "$WATCH_OUT$WATCH_ERR" "comment $REPO#7 '@codex review'" "and no request advised"
       ;;
-    automatic)
+    beside)
+      assert_contains "$WATCH_OUT" "--- review id=500" "the finding is what the wait ends on"
       assert_contains "$WATCH_OUT" "the failed initialization on head ${H2:0:7} is not answered yet" "the caller re-arms"
       ;;
     esac
@@ -3335,7 +3414,7 @@ tests=(
   test_no_nudge_advises_no_request_the_watch_would_not_post
   test_no_nudge_failure_advice_reads_the_gate_first
   test_the_automatic_nudge_reads_the_thumb_s_push_and_the_newest_request
-  test_a_first_failure_on_the_final_poll_keeps_its_move
+  test_a_first_failure_the_watch_does_not_answer_keeps_its_move
   test_a_pending_request_has_its_grace_in_both_modes_and_through_an_outage
   test_a_draft_or_conflict_is_named_before_a_request_on_the_head
   test_a_head_with_a_verdict_is_never_nudged
@@ -3379,6 +3458,8 @@ tests=(
   test_the_missing_environment_draws_the_nudge_in_the_window_that_sees_it
   test_a_rearmed_watch_does_not_nudge_the_missing_environment_twice
   test_the_missing_environment_under_a_standing_thumb_posts_nothing
+  test_a_first_failure_on_the_final_poll_is_answered_in_the_window
+  test_a_failure_answered_by_a_request_ends_no_wait
   test_the_connector_thread_reply_opens_no_round
   test_an_extension_holds_through_unknown_status
   test_a_nudge_buys_exactly_one_window

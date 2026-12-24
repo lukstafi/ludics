@@ -1512,6 +1512,16 @@ def is_init_failure(comment: Json) -> bool:
     return not _is_summary(comment) and bool(_INIT_FAILURE.search(body_of(comment)))
 
 
+def failure_answered(comments: list[Json], failure: Json, rev: str) -> bool:
+    """Has a '@codex review' request been made at or after this failure comment? It answers the
+    failure whoever made it, as the state's own read has it (no ``failed`` over such a request), so
+    ``watch`` waits for the request's round. A failure whose time does not read is not answered."""
+    at = idx(failure, "created_at")
+    return isinstance(at, str) and bool(_ISO_STAMP.fullmatch(at)) and any(
+        ge(asked, at) for asked in _requests(comments, rev)
+    )
+
+
 def comment_about_other_head(
     ctx: Ctx,
     comment: Json,
