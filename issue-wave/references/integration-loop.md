@@ -241,7 +241,7 @@ involves a trade-off with no clearly better option. The attribution and any bise
 done once; one owner for the fix-forward. The owner's reservations carry `triage_reason`, one record
 per box the red reproduces on, its own agent host included when it iterates there, each with the
 same `triage_boxes`, the full list named at the first; `wave prep --triage` writes them into its
-payloads and assign base (executions.md, *Adoption and halt*); everyone else's are refused. `resume-launches` when master is verified again - by the loop's next run at a
+payloads and assign base (executions.md, *Adoption and halt*); everyone else's are refused, save an open PR's owed run (`--owed`). `resume-launches` when master is verified again - by the loop's next run at a
 tip holding the fix-forward, which the halt admits as the verdict it waits for, green before
 anything launches - and the wave resumes with its remaining tasks. `fleet-worker.sh halted` is the
 check for a coordinator resuming after an interruption.

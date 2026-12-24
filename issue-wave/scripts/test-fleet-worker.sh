@@ -5754,14 +5754,22 @@ jq --arg h "$ahid" '. + {worker:"/root/w869t", triage_reason:"owner of red abc",
   "$(as_base subagent)" > "$TMP/as-base-triage.json"
 jq '.triage_halt = "h0"' "$TMP/as-base-triage.json" > "$TMP/as-base-stale.json"
 as_run "$(as_base subagent)" "$(as_msg ord "$(as_block as-ord other correctness "$asha" '{"command":"true"}')")"
-[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q 'launches halted; ordinary reservations refused' <<<"$said" && [ -z "$(state_as as-ord)" ] &&
-  ok "under a halt an ordinary worker's assignment is refused" || ko "an ordinary assignment under a halt (rc=$rc): $msg -- $said"
+[ "$rc" -eq 5 ] && [ -z "$msg" ] && [ -z "$(state_as as-ord)" ] && tail -n 1 <<<"$said" | grep -q \
+    '^ASSIGN ACTION REQUIRED as-ord: launches halted; ordinary reservations refused .*execution assign --owed as-ord; any other waits for resume-launches$' &&
+  ok "under a halt an ordinary worker's assignment is refused, naming the route of an owed run" || ko "an ordinary assignment under a halt (rc=$rc): $msg -- $said"
+# ludics#1965: the correctness run an open PR in review already owes, on the coordinator's word.
+as_run "$(as_base subagent)" "$TMP/as-ord.txt" --owed as-ord
+got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-ord") | "\(.state) \(.owed_halt) \(.halt_identity // "none") \(.request | has("owed_run"))|\(.history[-1].data.evidence)"')
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-ord' <<<"$msg" && [ "${got%%|*}" = "launching $ahid none false" ] &&
+  [[ "$got" == *"admitted under halt $ahid as a run an open PR in review already owes (THE OWED RUN); the halt's reason: cc red at abc, owner w869t" ]] &&
+  ok "...and --owed admits it, its record naming the halt it ran under" || ko "an owed run (rc=$rc): $got -- $msg -- $said"
+fixture_done as-ord
 as_run "$TMP/as-base-triage.json" "$(as_msg tri "$(as_block as-tri other correctness "$asha" '{"command":"true"}')")"
 got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-tri") | "\(.halt_identity) \(.triage_boxes | join(",")) \(.request.triage_reason)"')
 [ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-tri' <<<"$msg" && [ "$got" = "$ahid other,testbox owner of red abc" ] &&
   ok "...the triage owner's, from its base, is admitted as the halt's triage" || ko "a triage assignment (rc=$rc): $got -- $msg -- $said"
 as_run "$TMP/as-base-stale.json" "$(as_msg stale "$(as_block as-stale testbox correctness "$asha" '{"command":"true"}')")"
-[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -Fq "the triage was appointed under halt h0, but the standing halt is $ahid" <<<"$said" &&
+[ "$rc" -eq 5 ] && [ -z "$msg" ] && grep -Fq "the triage was appointed under halt h0, but the standing halt is $ahid" <<<"$said" &&
   [ -z "$(state_as as-stale)" ] && ok "...one appointed under another halt is refused" || ko "a stale triage assignment (rc=$rc): $msg -- $said"
 fixture_done as-tri
 "$FW" resume-launches >/dev/null || ko "could not resume launches (setup)"
@@ -9781,7 +9789,7 @@ treq=$(jq -c -n --arg rev "$pbase" '{request_id:"t61-other-1", execution_host:"o
   purpose:"the owner leg", command:"true"}')
 printf '    EXECUTION_REQUEST\n%s\n    END_EXECUTION_REQUEST\n' "$treq" > "$K/t61-request.md"
 printf '    EXECUTION_REQUEST\n%s\n    END_EXECUTION_REQUEST\n' "$(jq -c '.request_id = "t77-other-1"' <<<"$treq")" > "$K/t77-request.md"
-expect "another worker's assignment is still refused" 1 "launches halted; ordinary reservations refused" -- \
+expect "another worker's assignment is still refused" 5 "launches halted; ordinary reservations refused" -- \
   "${FWK[@]}" execution assign "$K/reserve/t77-base.json" "$K/t77-request.md"
 expect "the owner's assignment from its prepared base is admitted" 0 "^EXECUTION_ASSIGNED t61-other-1$" -- \
   "${FWK[@]}" execution assign "$K/reserve/t61-base.json" "$K/t61-request.md" --message "$K/t61-assigned.md" --unstick testbox wk-61

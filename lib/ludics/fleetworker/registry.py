@@ -373,9 +373,16 @@ names no issue (`owner/name#post-1`, `<repo> integration`) is refused when a req
 run, window). The ledger keeps the free-text spellings recorded before, and a retry of such a request
 still answers with its record: what a record holds is validated only as a nonempty string.
 
-THE HALT'S TRIAGE (ludics-lite#796). While a halt stops the caller (the fleet-wide HALT marker under
-the state root, else the HALT of the caller's own lease: lease.py), a new
-reservation (reserve, run, window) is admitted only when its request carries `triage_reason`, and
+WHAT A HALT ADMITS. While a halt stops the caller (the fleet-wide HALT marker under the state root,
+else the HALT of the caller's own lease: lease.py), a new reservation (reserve, run, window) and a
+dispatch are admitted for these four alone, each defined in its section below: THE HALT'S TRIAGE, THE
+LOOP RUN UNDER A HALT, THE SLOT RESERVATION and THE OWED RUN. Every other request is ordinary,
+whoever makes it, and refused as AssignmentInput, since no retry admits it while the halt stands;
+a new one before its box is looked at. The refusal names THE OWED RUN's route where it has one. Every
+other check (lease, cap, measurement exclusivity, a window's suspension) applies to the four as to any.
+
+THE HALT'S TRIAGE (ludics-lite#796). A new reservation under a halt whose request carries
+`triage_reason` is a triage one, and
 the record keeps the halt's generation as `halt_identity`; a dispatch of a triage record from
 another or an ended halt is refused. The halt's TRIAGE is every record not concluded whose
 `halt_identity` is the current generation. One owner holds it, on several boxes: a payload may
@@ -427,20 +434,26 @@ THE CHECKOUT is, and for its reason), and the record keeps it as a top-level `ti
 the record's life (a retry carries the same mark or is refused). The mark's shape, checked on every
 new reservation whether or not a halt stands: exactly `true`, only on `run` (tip-run's own verb;
 `reserve` and `window` refuse it), and only beside a non-standing `correctness` request of
-transport `coordinator`. Under a halt, a NEW reservation is admitted when its request carries
-`triage_reason` (THE HALT'S TRIAGE, unchanged) or its payload carries that mark; a DISPATCH (the
-one inside `run`, and the `dispatch` action) is admitted for a triage record of the current halt or
-a record holding the mark. An admitted marked record's dispatch evidence names the halt's
-generation and quotes its reason (`halt_reason`), so the record says it ran under the halt. The
-boundary, and nothing else: the halt now admits exactly those marked records. A request without
-the mark is refused as before -- a worker's reservation (transport `subagent`, `app` or `cli`, which
-the mark's shape refuses outright) and the coordinator's own ordinary one alike -- and every other
-check (lease, cap, measurement exclusivity, a window's suspension) applies to a marked one as to
-any. A marked record takes no `halt_identity`, so it is never a member of the halt's triage, whose
+transport `coordinator`. Under a halt the mark admits the new reservation, and the marked record's
+dispatch (the one inside `run`, and the `dispatch` action), whose evidence names the halt's
+generation and quotes its reason (`halt_reason`), so the record says it ran under the halt. A marked record takes no `halt_identity`, so it is never a member of the halt's triage, whose
 one-owner rule it neither joins nor blocks; a marked request that also carries `triage_reason` is a
 triage request, held to THE HALT'S TRIAGE. The mark is the lease holder's statement, as
 `integration` is: it does not verify that the command is a loop's suite, and `execution tip-run`'s
 own yield (a loop run yields to every non-standing record on its box) stays tip-run's.
+
+THE OWED RUN (ludics#1965). A halt keeps new work off a red base; the correctness run that an open
+PR in review already owes is no new work and changes nothing on the base branch, so the coordinator
+may let it run. `execution assign --owed <id>` sends `"owed_run": true` BESIDE the request of its
+`run`: exactly `true`, only on `run`, only beside a non-standing `correctness` request. The mark is
+the call's word, never stored: under a halt it admits that one reservation and dispatch (a
+still-`reserved` record's too), and the record's `owed_halt` is the generation it was dispatched
+under, its dispatch evidence also quoting the halt's reason. With no halt it changes nothing, and a
+later dispatch outside a halt drops `owed_halt`. An owed record is no member of the halt's triage;
+a marked request that also carries `triage_reason` is a triage request, held to THE HALT'S TRIAGE.
+The boundary: the mark is the coordinator's statement; nothing here reads the PR. It is no
+route for a measurement, whose window would suspend the triage owner's standing records on the box,
+nor for a standing record, which starts new work.
 
 THE SLOT RESERVATION (ludics#1187). The cc integration loop owns one run-time slot of its home box
 for the wave: a coordinator's STANDING correctness record whose `run` payload carries
@@ -924,6 +937,17 @@ def tip_run_ok(value: Any, action: str, request: Record) -> bool:
     return True
 
 
+def owed_run_ok(value: Any, action: str, request: Record) -> None:
+    """THE OWED RUN's mark (see the header), by its shape: exactly true, only on `run`, beside a
+    non-standing correctness request."""
+    if value is not True:
+        refuse("owed_run must be true when present")
+    if action != "run":
+        refuse("owed_run marks a run execution assign --owed asks for, made by execution run only")
+    if request["kind"] != "correctness" or request.get("standing"):
+        refuse("only a non-standing correctness reservation can be an open PR's owed run")
+
+
 def slot_reservation_ok(value: Any, action: str, request: Record) -> bool:
     """THE SLOT RESERVATION's mark (see the header), by its shape: exactly true, only on `run`,
     beside a coordinator's standing correctness request."""
@@ -1090,28 +1114,46 @@ def other_wave(repository: str) -> str | None:
 
 
 def halt_reason(marker: str) -> str:
-    """The reason a HALT marker states now: its last line's text after the stamp (and id), or the
-    line itself when it has neither shape."""
+    """The reason a HALT marker states now, whole: all the text after the stamp and id, which each
+    `halt` rewrites (lease.py). A legacy marker, with no id, has its updates appended: its last line's
+    text after the stamp, or the line itself when it has no such shape."""
+    if found := re.match(r"^\S+ id=\S+ ", marker):
+        return marker[found.end():].rstrip("\n")
     lines = [line for line in marker.splitlines() if line.strip()]
     last = lines[-1] if lines else ""
-    found = re.match(r"^\S+ id=\S+ (.*)$", last) or re.match(r"^update \S+ (.*)$", last)
+    found = re.match(r"^update \S+ (.*)$", last)
     return found.group(1) if found else last
 
 
-def check_halt_dispatch(record: Record, halt_identity: str | None, halt_text: str | None) -> str:
-    """A dispatch under the halt, or none: refused unless the record is the current halt's triage or
-    a marked tip-run record (THE LOOP RUN UNDER A HALT); returns the note a marked record's dispatch
-    evidence carries under a halt, else ""."""
+def halt_refusal(what: str, request: Record, placed_for: str | None) -> AssignmentInput:
+    """The refusal of an ordinary request under a halt, naming THE OWED RUN's route where it has one."""
+    said = (f"launches halted; ordinary {what} refused (only the named triage_reason reservation, an execution tip-run"
+            " loop run and a correctness run that an open PR in review already owes are admitted)")
+    if request["kind"] == "correctness" and not request.get("standing"):
+        return AssignmentInput(f"{said}: for such an owed run, the coordinator assigns it again with"
+                               f" execution assign --owed {placed_for or request['request_id']}; any other waits for resume-launches")
+    return AssignmentInput(f"{said}: it waits for resume-launches")
+
+
+def check_halt_dispatch(record: Record, halt_identity: str | None, halt_text: str | None, owed: bool = False) -> str:
+    """A dispatch under the halt, or none: refused unless the record is the current halt's triage, a
+    marked tip-run record (THE LOOP RUN UNDER A HALT) or this call's THE OWED RUN, whose ``owed_halt``
+    it sets; returns the note an admitted record's dispatch evidence carries under a halt, else ""."""
+    record.pop("owed_halt", None)
     triage = record["request"].get("triage_reason")
     if triage and (halt_identity is None or halt_generation(record.get("halt_identity")) != halt_identity):
-        refuse("triage assignment belongs to a different or ended halt")
+        raise AssignmentInput("triage assignment belongs to a different or ended halt")
     if halt_identity is None or triage:
         return ""
     if record.get("slot_reservation"):
         return (f"; admitted under halt {halt_identity} as the integration loop's slot reservation"
                 f" (THE SLOT RESERVATION); the halt's reason: {halt_reason(halt_text or '')}")
+    if owed:
+        record["owed_halt"] = halt_identity
+        return (f"; admitted under halt {halt_identity} as a run an open PR in review already owes (THE OWED RUN);"
+                f" the halt's reason: {halt_reason(halt_text or '')}")
     if not record.get("tip_run"):
-        refuse("launches halted; ordinary dispatch refused")
+        raise halt_refusal("dispatch", record["request"], record.get("placed_for"))
     return (f"; admitted under halt {halt_identity} as an execution tip-run loop run (the verdict the halt "
             f"waits for); the halt's reason: {halt_reason(halt_text or '')}")
 
@@ -1192,7 +1234,7 @@ def validate_record(data: Any, path: Path) -> Record:
         if event is None or as_object(event.get("data")) is None:
             refuse(f"invalid execution history: {path}")
         nonempty(event, ["at", "coordinator", "action"])
-    for key in ("remote_checkout", "handle", "log", "observed_sha", "verdict", "halt_identity"):
+    for key in ("remote_checkout", "handle", "log", "observed_sha", "verdict", "halt_identity", "owed_halt"):
         if key in record:
             nonempty(record, [key])
     if "checkout" in record:
@@ -2165,9 +2207,11 @@ def main(argv: list[str]) -> None:
         settings_only: bool | None = data.get("settings_only")
         # THE PLACED REQUEST's original id rides beside the request too (see the header).
         placed_for: str | None = data.get("placed_for")
+        # THE OWED RUN's mark is this call's word, never the record's (see the header).
+        owed = "owed_run" in data
         request = {k: v for k, v in data.items()
                    if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by",
-                                "inputs", "owner_branch", "settings_only", "placed_for"}}
+                                "inputs", "owner_branch", "settings_only", "placed_for", "owed_run"}}
         # THE APPOINTED TRIAGE (see the header): resolved before any check reads the request.
         appointed_away = False
         if "triage_halt" in data:
@@ -2180,8 +2224,9 @@ def main(argv: list[str]) -> None:
             else:
                 kept = halt_identity is not None
                 if kept and halt_identity != appointed:
-                    refuse(f"the triage was appointed under halt {appointed}, but the standing halt is {halt_identity}:"
-                           " launches halted; ordinary reservations refused (appoint the owner again under this halt)")
+                    raise AssignmentInput(f"the triage was appointed under halt {appointed}, but the standing halt is"
+                                          f" {halt_identity}: launches halted; ordinary reservations refused (appoint the"
+                                          " owner again under this halt)")
             if not kept:
                 request.pop("triage_reason")
                 triage_boxes = None
@@ -2206,6 +2251,8 @@ def main(argv: list[str]) -> None:
                 refuse(f"the window is for {window_box}, but the measurement names {request['execution_host']}")
         if "tip_run" in data:
             tip_run = tip_run_ok(tip_run, action, request)
+        if owed:
+            owed_run_ok(data["owed_run"], action, request)
         if "slot_reservation" in data:
             slot_reservation = slot_reservation_ok(slot_reservation, action, request)
         if "reserved_by" in data:
@@ -2309,6 +2356,9 @@ def main(argv: list[str]) -> None:
             halted = halt_identity is not None
             if "triage_reason" in request and not halted:
                 refuse("triage reservations require an active halt")
+            if halted and not ("triage_reason" in request or tip_run or slot_reservation or owed):
+                # Before the box: no box takes it while the halt stands, so none is worth a retry (THE OWED RUN).
+                raise halt_refusal("reservations", request, placed_for)
             # THE PENDING WINDOW (see the header): the capacity refusal it replaces is answered last,
             # once every other admission check (the lane lock, the halt and its triage) has passed.
             blockers = window_blockers(request["execution_host"], records) if action == "window" else []
@@ -2318,15 +2368,10 @@ def main(argv: list[str]) -> None:
                 check_slot_reservation(request, records, slots_spec, canonical_hosts)
             if request["kind"] == "measurement":
                 check_lane_lock(request["execution_host"], map_spec, anchor, lab)
-            if halted:
-                if "triage_reason" in request:
-                    nonempty(request, ["triage_reason"])
-                    # One explicitly named owner, not an unrestricted force flag (THE HALT'S TRIAGE).
-                    check_triage(request, triage_boxes, records, halt_identity, window=action == "window")
-                elif not tip_run and not slot_reservation:
-                    # The loop's own run is the verdict the halt waits for (THE LOOP RUN UNDER A HALT).
-                    refuse("launches halted; ordinary reservations refused (only the named triage_reason reservation"
-                           " and an execution tip-run loop run are admitted)")
+            if halted and "triage_reason" in request:
+                nonempty(request, ["triage_reason"])
+                # One explicitly named owner, not an unrestricted force flag (THE HALT'S TRIAGE).
+                check_triage(request, triage_boxes, records, halt_identity, window=action == "window")
             if blockers:
                 mark_pending(Path(root) / "pending-windows", request, identity, blockers, clock, window_deadline)
             if action == "window":
@@ -2371,7 +2416,7 @@ def main(argv: list[str]) -> None:
                       if v is not None}
             events.append(("reserve", {**request, **beside}))
         if dispatch:
-            under_halt = check_halt_dispatch(record, halt_identity, halt_text)
+            under_halt = check_halt_dispatch(record, halt_identity, halt_text, owed)
             record["state"] = "launching"
             dispatched: Record = {"request_id": identity, "evidence": dispatch_evidence + under_halt}
             resolve_dispatch(record, data.get("resolved_revision"), dispatched)

@@ -1407,6 +1407,10 @@ class Placement(AssignHarness):
         requests = self.write("r.txt", message(*blocks))
         return self.assign([self.base, requests, "--wave", self.wave, *extra], answers, records)
 
+    def test_an_owed_run_keeps_its_mark_on_the_box_it_is_placed_on(self) -> None:
+        rc, _, err = self.place(owed("a", host=None), answers={"a.on-rog": StepResult(0, "{}")}, extra=["--owed", "a"])
+        self.assertEqual((rc, [(p["request_id"], p.get("owed_run")) for p in self.payloads]), (0, [("a.on-rog", True)]), err)
+
     def test_three_runs_share_the_disk_even_before_the_first_starts(self) -> None:
         self.order = placement.Order({"cc": ["rog", "minix"]}, disk=legverb.DiskPolicy("20", 31))
         with mock.patch.object(assign, "disk_room", side_effect=[
@@ -2385,6 +2389,26 @@ class LongWindow(AssignHarness):
                                   records=[self.standing("t1\u2028ASSIGN")]))
         self.assertIn("m\\u000ax", last)
         self.assertIn("t1\\u2028ASSIGN of w", last)
+
+
+class OwedRun(AssignHarness):
+    """THE OWED RUN (ludics#1965): --owed marks the named correctness requests' runs, wherever they are placed."""
+
+    def ask(self, *blocks: dict[str, Any], extra: Sequence[str] = ()) -> tuple[int, str, str]:
+        return self.assign([self.base, self.write("r.txt", message(*blocks)), *extra],
+                           {b["request_id"]: StepResult(0, "{}") for b in blocks})
+
+    def test_only_the_named_requests_run_carries_the_mark(self) -> None:
+        rc, _, err = self.ask(block("a"), block("b"), extra=["--owed", "b"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([p.get("owed_run") for p in self.payloads], [None, True])
+
+    def test_it_names_a_correctness_request_of_the_call_and_no_block_carries_it(self) -> None:
+        for extra in (["--owed", "x"], ["--owed", "m"], ["--request", "a", "--owed", "b"]):
+            with self.subTest(extra=extra), self.assertRaisesRegex(cli.Exit, "--owed . names no correctness request this call assigns"):
+                self.ask(block("a"), block("b"), block("m", kind="measurement"), extra=extra)
+        self.assertEqual(self.calls, [])
+        self.assertIn("names owed_run", block_problem({**block("a"), "owed_run": True}) or "")
 
 
 class Wiring(unittest.TestCase):

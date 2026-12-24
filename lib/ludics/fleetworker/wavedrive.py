@@ -150,6 +150,9 @@ THE ANSWERS:
               approves it with ``--allow-suspend``, which this driver never passes.
             - declared measurement inputs changed or conflicted with main, or could not be compared
               (assign.py's THE DECLARED INPUTS). The driver never passes ``--allow-drift``.
+            - an ordinary request while a halt stands, or a triage owner's of another halt.
+              The coordinator assigns a run an open PR already owes with ``--owed`` (assign.py's THE
+              OWED RUN), which this driver never passes; any other waits for ``resume-launches``.
             The code sources are ``registry.AssignmentInput``, ``execution.endpoint_map``, the revision
             refusals through ``execution.fail(..., refusal_status=...)``, and assign's usage exits.
             Only assign's status classifies these refusals. Exit 1 or 5 with assignments in the

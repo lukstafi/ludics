@@ -2600,6 +2600,18 @@ class AppointedTriage(RegistryCase):
         self.assertEqual(rc, 1)
         self.assertIn("already names a triage of halt h1, not of halt h0", err)
 
+    def test_a_stale_triage_is_refused_for_good(self) -> None:
+        # ludics#1965: no retry admits either while another halt stands, so assign calls for action.
+        self.halt()
+        self.assertEqual(self.appointed("t1-rog", "rog", action="reserve")[0], 0)
+        self.halt("h2")
+        for identity, why in (("t1-rog", "belongs to a different or ended halt"), ("t1-mac", "appointed under halt h1")):
+            with self.subTest(identity):
+                payload = request(identity, worker="t1", execution_host=identity[3:], triage_reason="owner of red abc")
+                rc, _, err = self.call("run", payload | {"triage_boxes": ["mac", "rog"], "triage_halt": "h1"},
+                                       boxes=self.BOXES, assignment=True)
+                self.assertEqual((rc, why in err), (registry.ASSIGN_ACTION_REQUIRED, True), err)
+
     def test_the_marks_shape(self) -> None:
         self.halt()
         payload = request("bare", execution_host="rog") | {"triage_halt": "h1"}
@@ -2710,9 +2722,101 @@ class LoopRunUnderHalt(RegistryCase):
 
     def test_the_halts_reason_is_its_current_one(self) -> None:
         self.assertEqual(registry.halt_reason("2026-11-11T00:00:00Z id=h1 cuda red at abc\n"), "cuda red at abc")
+        self.assertEqual(registry.halt_reason("2026-11-11T00:00:00Z id=h1 cuda red at abc\nupdate: owner t42\n"),
+                         "cuda red at abc\nupdate: owner t42", "every line of a reason lease.py wrote")
         legacy = "2026-09-01T00:00:00Z legacy reason\nupdate 2026-09-02T00:00:00Z newer reason\n"
         self.assertEqual(registry.halt_reason(legacy), "newer reason")
         self.assertEqual(registry.halt_reason("2026-09-01T00:00:00Z legacy reason\n"), "2026-09-01T00:00:00Z legacy reason")
+
+
+class OwedRun(RegistryCase):
+    """THE OWED RUN (ludics#1965): under a halt, `execution assign --owed`'s marked correctness run is
+    admitted and names the halt; any other ordinary request is refused once, naming that route."""
+
+    BOXES = "mac rog"
+
+    def halt(self, generation: str = "h1") -> None:
+        with open(os.path.join(self.root, "HALT"), "w") as f:
+            f.write(f"2026-12-24T00:00:00Z id={generation} cc red at abc\n")
+
+    def owed(self, identity: str = "a", mark: object = True, action: str = "run", **extra: object) -> tuple[int, Any, str]:
+        return self.call(action, request(identity, **extra) | {"owed_run": mark}, boxes=self.BOXES)
+
+    def test_it_is_admitted_and_its_record_names_the_halt(self) -> None:
+        self.halt()
+        rc, out, err = self.owed()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((out["state"], out["owed_halt"]), ("launching", "h1"))
+        self.assertNotIn("owed_run", {**out, **out["request"]}, "the mark is the call's, never stored")
+        self.assertNotIn("halt_identity", out, "no member of the halt's triage")
+        self.assertTrue(out["history"][-1]["data"]["evidence"].endswith(
+            "admitted under halt h1 as a run an open PR in review already owes (THE OWED RUN); the halt's reason: cc red at abc"))
+        self.assertEqual(self.call("list", {})[1][0]["owed_halt"], "h1", "a stored record reads back")
+        rc, _, err = self.call("run", request("t", worker="t1", execution_host="rog", triage_reason="red"), boxes=self.BOXES)
+        self.assertEqual(rc, 0, "the triage is still free for its owner: " + err)
+
+    def test_its_evidence_keeps_every_line_of_the_halts_reason(self) -> None:
+        with open(os.path.join(self.root, "HALT"), "w") as f:
+            f.write("2026-12-24T00:00:00Z id=h1 CUDA regression at abc\nowner t42\n")
+        rc, out, err = self.owed()
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out["history"][-1]["data"]["evidence"].endswith("the halt's reason: CUDA regression at abc\nowner t42"))
+
+    def test_without_a_halt_the_mark_changes_nothing(self) -> None:
+        rc, out, err = self.owed()
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("owed_halt", out)
+        self.assertEqual(out["history"][-1]["data"]["evidence"], "reserved and dispatched in one step (execution run)")
+
+    def test_it_takes_a_slot_as_any_run_does(self) -> None:
+        self.halt()
+        self.assertEqual(self.owed("a")[0], 0)
+        rc, _, err = self.call("run", request("b") | {"owed_run": True}, boxes=self.BOXES, assignment=True)
+        self.assertEqual((rc, "correctness slots 1/1 on mac taken" in err), (registry.ASSIGN_CAPACITY, True), err)
+
+    def test_the_marks_shape(self) -> None:
+        self.halt()
+        cases = {
+            "not true": (self.owed(mark="yes"), "owed_run must be true when present"),
+            "on reserve": (self.owed(action="reserve"), "made by execution run only"),
+            "a standing record": (self.owed(standing=True), "only a non-standing correctness reservation"),
+            "a measurement": (self.owed(kind="measurement"), "only a non-standing correctness reservation"),
+        }
+        for name, ((rc, _, err), why) in cases.items():
+            with self.subTest(name):
+                self.assertEqual((rc, why in err), (1, True), err)
+        self.assertEqual(self.call("list", {})[1], [], "a refusal writes nothing")
+
+    def test_any_other_request_is_refused_for_good_naming_the_route_where_it_has_one(self) -> None:
+        # The box is held by a measurement: a halted request is not told to wait for that.
+        self.assertEqual(self.call("run", request("m", kind="measurement"), boxes=self.BOXES)[0], 0)
+        self.halt()
+        route = "execution assign --owed {}; any other waits for resume-launches"
+        window = {"box": "mac", "request": request("w", kind="measurement"), "deadline": 600}
+        cases = (("run", request("a"), route.format("a")),
+                 ("run", request("a.on-rog", execution_host="rog", checkout="/c-placed/x-1") | {"placed_for": "a"}, route.format("a")),
+                 ("run", request("s", standing=True), "are admitted): it waits for resume-launches"),
+                 ("window", window, "are admitted): it waits for resume-launches"))
+        for action, payload, said in cases:
+            with self.subTest(said, action=action):
+                rc, out, err = self.call(action, payload, boxes=self.BOXES, assignment=True)
+                self.assertEqual((rc, out), (registry.ASSIGN_ACTION_REQUIRED, None), err)
+                self.assertIn("launches halted; ordinary reservations refused", err)
+                self.assertTrue(err.endswith(said + "\n"), err)
+
+    def test_a_reserved_record_is_dispatched_on_the_mark_and_a_later_dispatch_forgets_the_halt(self) -> None:
+        self.assertEqual(self.call("reserve", request("a"), boxes=self.BOXES)[0], 0)
+        self.halt()
+        rc, _, err = self.call("run", request("a"), boxes=self.BOXES, assignment=True)
+        self.assertEqual((rc, "ordinary dispatch refused" in err and "--owed a" in err), (registry.ASSIGN_ACTION_REQUIRED, True), err)
+        rc, out, err = self.owed()
+        self.assertEqual((rc, out and out["owed_halt"]), (0, "h1"), err)
+        self.assertEqual(self.call("reconcile", dict(request_id="a", state="reserved", evidence="unit: no launch"),
+                                   boxes=self.BOXES)[0], 0)
+        self.assertEqual(self.call("run", request("a"), boxes=self.BOXES)[0], 1, "the mark is one call's, not the record's")
+        os.unlink(os.path.join(self.root, "HALT"))
+        rc, out, err = self.call("run", request("a"), boxes=self.BOXES)
+        self.assertEqual((rc, "owed_halt" in out), (0, False), err)
 
 
 @unittest.skipIf(os.geteuid() == 0, "root reads past a mode: the EACCES cases need an unprivileged user")

@@ -840,7 +840,7 @@ it keep their slot batches and legs. A wave's own halt (`halt`) refuses that wav
 fleet-wide one (`halt --fleet`) refuses every wave's, and while it stands it is the halt every
 request is read against. Repeating `halt` to update its reason keeps it the same halt, including
 after coordinator adoption; only a resume followed by a new halt makes another. A halt admits
-two kinds of record:
+three kinds of record:
 
 - **The triage owner's.** The named regression-triage owner's reservations may carry a nonempty
   `triage_reason` only while a halt is active, and their dispatch is allowed during it;
@@ -866,13 +866,14 @@ two kinds of record:
 - **The coordinator's own loop run.** A reservation `execution tip-run` makes is admitted, its
   dispatch evidence naming the halt and quoting its reason, and it is no member of the triage.
   So a loop's run at the tip, or its flake rerun at the red SHA (for the cc loop a targeted
-  `tip-run` whose request carries no `"integration": true`), runs under the halt while the
-  coordinator holds no triage and the halt's triage keeps its one owner
+  `tip-run` whose request carries no `"integration": true`), runs under the halt
   ([integration-loop.md](integration-loop.md#on-a-red-at-the-tip), *On a red at the tip*, steps 1
-  and 4). A worker's reservation and an unmarked coordinator one stay refused.
+  and 4).
+- **An open PR's owed run.** `execution assign --owed <request_id>` admits the correctness run a
+  PR in review already owes; its record's `owed_halt` names the halt. Any other request is refused
+  at once.
 
-How a halt keeps its identity is `lease.py`'s; the triage and the loop run's mark are
-`registry.py`'s THE HALT'S TRIAGE and THE LOOP RUN UNDER A HALT.
+How a halt keeps its identity is `lease.py`'s; the rest is `registry.py`'s.
 
 For live validation reserve one box, run one existing bounded verification command at a recorded
 SHA, retain the actual handle/log/verdict and conclude. Lack of hardware access remains a
