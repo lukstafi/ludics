@@ -1032,12 +1032,13 @@ VOLUME_ROOM = re.compile(r"^dir=(.*)\n.* (-?[0-9]+) +[0-9]+%", re.MULTILINE)
 
 def full_volume(cfg: Config) -> str:
     """THE LOST RESULT where the registry was not read: a clause naming the first of VOLUMES with
-    under 1 MiB available (bg-run.sh's own bound), empty for none or none read."""
+    under 1 MiB available (bg-run.sh's own bound), empty for none or none read. It states the room df
+    read, never that it is why the read failed."""
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + VOLUMES, [], capture=True)
     for path, room in cast(list[tuple[str, str]], VOLUME_ROOM.findall(done.out)):
         if int(room) < 1024:
             return (f"; the volume of {shlex.quote(path)} on {cfg.anchor} is full ({max(int(room), 0)} KiB available),"
-                    " which a registry read needs room on, and a run on it may have lost its result")
+                    " and a run whose directory is on it may have lost its result")
     return ""
 
 

@@ -1201,6 +1201,9 @@ class Wait(unittest.TestCase):
                 self.assertTrue(out.getvalue().startswith(said), out.getvalue())
                 if want:
                     self.assertIn(want, out.getvalue())
+                    # What df read and what it may mean, never that it is why the read failed.
+                    self.assertTrue(out.getvalue().endswith(
+                        " KiB available), and a run whose directory is on it may have lost its result; nothing waited on\n"))
                 else:
                     self.assertEqual(out.getvalue(), said + "; nothing waited on\n")
 
