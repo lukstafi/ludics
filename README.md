@@ -1350,7 +1350,7 @@ outside comments, dune's `;` comments and strings, and each form it gives up on 
 `test-pr-review-merge.sh` takes a green merge ref (#1726) through `merge` and the real `--jq` filters: to
 the merge call, to a checkpoint's hold, and to a base that moves after it. It also exercises
 `merge-build --plan-only` with an owed run before and after a record admits it, a config with no plan line, and a malformed verdict. The plan-only
-unit case refuses any slot probe.
+unit case refuses any slot probe. `merge-build --recheck-only` (#1963) is run on a clash the plan would hide behind an owed run.
 The lease takeover case checks that `merge` logs acquisition and acknowledged release around
 the refreshed build. `lib/ludics/tests/test_prreview_mergelease.py` also covers the read-only
 lease preflight, including a box that rejects the directive, resolves another anchor directory,

@@ -3888,6 +3888,57 @@ class DryRun(Repo):
         self.assertEqual(self.gh_calls(), "", "no gh call: no PR, no config read")
         self.assert_untouched(refs)
 
+    def test_recheck_only_builds_with_the_recheck_command_alone(self) -> None:
+        """#1963: the pair that merges cleanly and does not work is refused by ``recheck`` before any
+        owed run is recorded: the plan that would refuse for that run, the full command and the
+        guard stay out of it."""
+        head, _ = self.sides("hook", "seam() { :; }")
+        self.fetched()
+        ran = Path(self.dir, "ran")
+        note = f'printf "%s\\n" {{}} >> {shlex.quote(str(ran))}'
+        recheck = f'printf "recheck %s %s\\n" "$SHIP_PR_MERGE_BASE_REF" "$SHIP_PR_MERGE_REFRESH" >> {shlex.quote(str(ran))}'
+        rest = "\n".join([
+            "requires-grammar 4",
+            f"command {note.format('command')}", "input *.sh", f"guard {note.format('guard')}; exit 1", "guard-input *",
+            f"plan {note.format('plan')}; echo 'ship-pr-merge-plan: unadmitted runtest'", "",
+        ])
+        pair = ("--base", "origin/main", "--head", head)
+        cfg = self.config(f"{rest}recheck {recheck}; sh ./api.sh\n")
+        done = self.dry("--recheck-only", *pair, "--config", cfg)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("its recheck alone, so the merge build still decides", done.stdout)
+        self.assertIn("main alone PASSED", done.stdout)
+        self.assertIn("though each side is green on its own", done.stderr)
+        self.assertEqual(ran.read_text().splitlines(), ["recheck main 0"] * 2, "the merge, then the base alone")
+
+        cfg = self.config(f"{rest}recheck {recheck}\n")
+        done = self.dry("--recheck-only", *pair, "--config", cfg)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("PASSED", done.stdout)
+
+        ran.unlink()
+        done = self.dry("--recheck-only", *pair, "--config", self.config(rest))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("no recheck — no recheck line in the merge-build config", done.stdout)
+        self.assertFalse(ran.exists(), "a config without a recheck line runs nothing")
+
+        done = self.dry("--recheck-only", "--plan-only", *pair, "--config", cfg)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("--plan-only and --recheck-only are two separate runs", done.stderr)
+        self.assertFalse(ran.exists())
+
+    def test_recheck_only_leaves_the_full_dry_runs_evidence(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        cfg = self.config("command echo full\nrecheck echo cheap\ninput *.sh\n")
+        for flags in ((), ("--recheck-only",)):
+            done = self.dry(*flags, "--base", tip, "--head", head, "--config", cfg, repo="owner/repo")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        logs = Path(self.dir) / "state/merge-builds/logs/owner--repo"
+        for run, said in (("dry-run", "full"), ("recheck-only", "cheap")):
+            log, = (logs / run / head / tip / "build").glob("*/build.log")
+            self.assertEqual(log.read_text().strip(), said)
+
     def test_a_rename_counts_by_its_other_name(self) -> None:
         git(self.work, "mv", "api.sh", "lib.sh")
         git(self.work, "commit", "-q", "-m", "rename")

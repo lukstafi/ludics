@@ -17,6 +17,18 @@ nothing after the last (do not start the run):
 Use the full commit SHA for a head whose branch has not been pushed. The commit itself must
 already be visible to GitHub. Use `head-of:@@BR@@` only once that branch exists on GitHub.
 
+Before you request a full suite, another long owed run or a measurement, check that your head still
+compiles merged with the current base, which a merge without a textual conflict does not show. From
+your worktree, with the head committed, run `git fetch origin @@MAIN@@`, then as a long run
+(*Blocking rule*), which takes its own slot:
+
+    ~/.claude/skills/ship-pr/scripts/pr-review.sh --repo @@REPO@@ merge-build --recheck-only --base origin/@@MAIN@@ --head HEAD
+
+It runs the project's `recheck` command on the merged tree. A project without one answers
+`no recheck` or `no build`, exit 0. On exit 1, fix the clash before you ask, unless the output says
+@@MAIN@@ alone fails the same way: that red is not yours, so report it. On any other exit, say in the
+request's `purpose` that the check gave no verdict.
+
 A measurement also declares its inputs: add `"inputs":["<path pattern>",...]`, the paths whose
 change on the base would make your numbers describe a tree that is no longer the base (`bench/programs/`, a
 directory and everything below it; `src/*.ml`, `*` crossing `/`; `tools/evaluate.py`, one file).

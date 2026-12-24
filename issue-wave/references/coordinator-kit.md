@@ -424,20 +424,20 @@ driver hands you as an attention line.
    a `HANDBACK` saved under `handbacks/` and its task closed with `board close`. Without a PR, exact
    `RUN /absolute/path` lines select `board close --no-pr --run` (one flag per line); without either
    a PR or a run line the hand-back stays attention. `log --last-result` reads only the turn's last
-   completed message (Codex's last `agent_message`; Gemini's last completed `agent_response` step
-   verified against `result.response`, falling back to `result.response` whole if an earlier step
-   contains a marker), so mid-turn progress steps do not obscure a leading `HANDBACK`, while a
-   malformed `EXECUTION_RESULT` stays attention naming the expected JSON form. Each turn is
-   answered once: the ledger is `logs/drive.jsonl`. Anything a marker does not answer becomes an
+   completed message. A malformed `EXECUTION_RESULT` stays attention naming the expected JSON form.
+   Each turn is answered once: the ledger is `logs/drive.jsonl`. Anything a marker does not answer becomes an
    attention line and is yours. This includes design questions, plans, vanished workers, reviews
    with no verdict and merges without posted clearance for their head. An assignment that
    needs a change or reconciliation goes to attention on the first try, as does a partial
    assignment. A busy box or other retryable refusal goes to attention after six tries. Read
    the assignment diagnostics and relay the cure before asking the worker to try again.
    The heartbeat prints each new attention line and returns early when one arrives. Answer the
-   turn by hand. The driver handles the next. Queue deferred replies through the driver.
+   turn by hand. Queue deferred replies through the driver.
    Passing results protect inputs until owner PR merge (`--after-task`), closure or hand-back
    without a PR (signal `--when-ready` for either). Execution conclusion alone cannot release them.
+   Before clearing a merge with `--over-measurement`, trial-compile every open sibling PR with the
+   measured head: fetch both heads, then `pr-review.sh --repo <repository> merge-build
+   --recheck-only --base <its head> --head <the measured head>`. Exit 1 is a clash to settle first.
 
    ```
    fleet-worker.sh wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file> \

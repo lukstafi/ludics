@@ -5376,6 +5376,30 @@ test_plan_only_reports_the_shared_no_verdict_reason() {
   assert_plan_only_stopped_before_the_build
 }
 
+# #1963: the default branch's `recheck` command alone judges the merged tree, before the run the plan
+# still finds owed; a config without one is a closed answer.
+test_recheck_only_runs_the_default_branchs_recheck_command() {
+  reset
+  build_fixture clash
+  git -C "$BUILD_CLONE" fetch -q --no-tags --refmap= origin refs/pull/7/head refs/heads/main
+  MERGE_BUILD_CONFIG="$PLAN_ONLY_CONFIG"$'\nrecheck sh ./api.sh'
+  PLAN_RECORD="$TEST_ROOT/missing-record" run_dry --recheck-only --base "$BUILD_TIP" --head "$BUILD_HEAD"
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_eq "$MERGE_RC" 2 "running the recheck is POSIX-only ($MERGE_OUTPUT)"
+  else
+    assert_eq "$MERGE_RC" 1 "the clash is refused ($MERGE_OUTPUT)"
+    assert_contains "$MERGE_STDOUT" "120s: sh ./api.sh" "the recheck command ran"
+    assert_contains "$MERGE_STDERR" "though each side is green on its own" "the clash is the merge's"
+  fi
+  assert_not_contains "$MERGE_OUTPUT" "ship-pr-merge-plan" "the plan never ran"
+  assert_eq "$MERGE_CALLS" "CALL merge-build-config" "only the default branch's config was read"
+  assert_clone_untouched
+  MERGE_BUILD_CONFIG=$PLAN_ONLY_CONFIG
+  run_dry --recheck-only --base "$BUILD_TIP" --head "$BUILD_HEAD"
+  assert_eq "$MERGE_RC" 0 "a config without a recheck line is a closed answer ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "no recheck — no recheck line" "the read names the absence of a recheck"
+}
+
 # #860: a red the base's tip already has fails every merge build. The merge's build fails, the same
 # command on the base alone fails the same way, and the merge is refused naming --override; under a
 # cited --override it merges, announcing what it went over. One with a failure of its own beside
@@ -5950,6 +5974,7 @@ tests=(
   test_plan_only_reports_a_record_that_admits_the_run
   test_plan_only_reports_no_plan_when_the_config_has_no_plan_line
   test_plan_only_reports_the_shared_no_verdict_reason
+  test_recheck_only_runs_the_default_branchs_recheck_command
   test_a_merge_build_failure_the_base_shares_merges_under_override
   test_a_merge_build_with_a_failure_of_its_own_is_refused_under_override
   test_a_shared_harness_check_is_overridden_with_different_details_and_new_passes
