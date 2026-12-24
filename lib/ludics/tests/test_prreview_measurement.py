@@ -123,8 +123,7 @@ class Candidates(unittest.TestCase):
 
 class Gate(unittest.TestCase):
     def outcome(self, records: list[dict[str, Any]] | m.NotRead, session: Session) -> m.Outcome:
-        with mock.patch.object(m, "read_records", return_value=records):
-            return m.gate(session, "o/r", "7", HEAD, env={})  # type: ignore[arg-type]
+        return m.gate(session, "o/r", "7", HEAD, records)  # type: ignore[arg-type]
 
     def test_no_candidate_reads_nothing_from_github(self) -> None:
         for records in ([], [record(inputs=None)], [record(state="concluded", inputs=["bench/"])]):

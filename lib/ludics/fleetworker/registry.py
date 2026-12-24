@@ -348,7 +348,11 @@ chooses a setting, so the gate stops protecting its inputs when it concludes, wh
 (ludics#1923); like them it is refused without `inputs` and fixed for the record's life. A gate from
 before it ignores it, and holds longer.
 The merge gate's internal list option `inputs: true` includes concluded declarations in an active
-listing. The gate decides which still hold. A copy from before this field refuses a payload carrying it (it
+listing. The gate decides which still hold. THE MERGE LISTING (ludics#1964): under that option a
+non-concluded record also shows two facts derived here and never stored, which merge cannot derive on
+Git Bash or without this root: `bound_revision`, its `bound_commit`, when it has one; and, on a
+record with a `halt_identity`, `halt_stands`, whether a halt of that generation (the fleet-wide one
+or any wave's) stands at the listing. A marker that cannot be read stands for no halt. A copy from before this field refuses a payload carrying it (it
 copies an unknown payload key into the request and validates it as new) and ignores it on a
 stored record, as every copy ignores a top-level field.
 
@@ -1399,6 +1403,30 @@ def halt_generation(marker: str | None) -> str | None:
     return match.group(1) if match else first_line
 
 
+def standing_halts(root: Path) -> set[str]:
+    """The generations of the halts that stand (lease.py's two marker paths), for THE MERGE LISTING."""
+    found: set[str] = set()
+    for marker in (root / "HALT", *(root / "leases").glob("*/HALT")):
+        try:
+            generation = halt_generation(marker.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if generation:
+            found.add(generation)
+    return found
+
+
+def merge_facts(record: Record, halts: set[str]) -> Record:
+    """THE MERGE LISTING's two derived fields of one record (the header)."""
+    facts: Record = {}
+    if record["state"] != "concluded":
+        if (commit := bound_commit(record)) is not None:
+            facts["bound_revision"] = commit
+        if "halt_identity" in record:
+            facts["halt_stands"] = halt_generation(record["halt_identity"]) in halts
+    return facts
+
+
 def correctness_slots(spec: str, canonical_hosts: set[str]) -> dict[str, int]:
     """`<box>=<n>` pairs; a box the spec does not name has one slot."""
     slots: dict[str, int] = {}
@@ -2121,6 +2149,9 @@ def main(argv: list[str]) -> None:
                 selected[index] = record | {"deadline_at": at, "deadline_left": time_left(at, now)}
             if (ended := waiter_time(record.get("leg_ended_at"))) is not None:
                 selected[index]["leg_ended_ago"] = max(0, int((now - ended).total_seconds()))
+        if flags.get("inputs"):
+            halts = standing_halts(Path(root))
+            selected = [record | merge_facts(record, halts) for record in selected]
         if drive:
             print(json.dumps({"records": selected, "pending": live_pending(Path(root) / "pending-windows", now)}))
         else:

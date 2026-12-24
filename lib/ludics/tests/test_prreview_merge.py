@@ -291,7 +291,7 @@ class RetryGates(unittest.TestCase):
         with (
             mock.patch.object(self.merge.multi, "warn"), mock.patch.object(self.merge.series, "warn"),
             mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(self.merge, "checkpoint_gate"),
-            mock.patch.object(self.merge, "branch_tip_gate"),
+            mock.patch.object(self.merge, "branch_tip_gate"), mock.patch.object(measurement, "read_records", return_value=[]),
             mock.patch.object(measurement, "gate", side_effect=[measurement.NotRead("anchor down"),
                                                                 measurement.NotRead("anchor down"), held]) as gate,
             contextlib.redirect_stderr(err),
@@ -311,12 +311,54 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(self.merge, "post_override") as post,
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            self.merge.measurement_gate()
-            self.merge.measurement_gate()
+            self.merge.measurement_gate([])
+            self.merge.measurement_gate([])
         post.assert_called_once()
         self.assertEqual(post.call_args.args[:2], ("--over-measurement", "OVER-MEASUREMENT"))
         self.assertNotIn("@codex", post.call_args.args[2].lower(), "generated fields are mention-safe")
         self.assertIn("accepting the re-measurement", post.call_args.args[2])
+
+    def test_assigned_runs_are_judged_on_the_one_listing_of_each_attempt_and_resend(self) -> None:
+        """ludics#1964: a run assigned before a resend refuses it, on the listing the measurement gate
+        had; --over-run posts once per set of runs and commits, so a rebound run is posted again."""
+        from ludics.prreview import assignedrun, measurement
+        def held(sha: str) -> assignedrun.Checked:
+            return assignedrun.Checked((assignedrun.Hold({"request_id": "r1", "request": {
+                "purpose": "@codex review the run", "execution_host": "rog"}}, sha, ("src/@codex.ml",)),))
+        listings: list[list[dict[str, object]]] = [[], [{"request_id": "r1"}]]
+        self.merge.gate.check_sha = "head-sha"
+        with (
+            mock.patch.object(self.merge.multi, "warn"), mock.patch.object(self.merge.series, "warn"),
+            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(self.merge, "checkpoint_gate"),
+            mock.patch.object(self.merge, "branch_tip_gate"),
+            mock.patch.object(measurement, "read_records", side_effect=listings) as read,
+            mock.patch.object(measurement, "gate", return_value=measurement.Clear()) as inputs,
+            mock.patch.object(assignedrun, "gate", side_effect=[assignedrun.Checked(), held("a" * 40)]) as runs,
+        ):
+            self.assertEqual(self.merge.pre_merge_reads(None, None, resend=False), (True, None))
+            with (
+                mock.patch.object(self.merge, "_read_state", return_value=OPEN) as probe,
+                self.assertRaises(cli.Exit) as caught,
+            ):
+                self.merge.before_resend(None, None)
+        self.assertEqual((read.call_count, probe.call_count), (2, 1), "one listing an attempt; the landing is probed")
+        for gate in (inputs, runs):
+            self.assertEqual([c.args[4] for c in gate.call_args_list], listings)
+        self.assertEqual(caught.exception.rc, 1)
+        for want in ("would conflict with an assigned run", "correctness run r1", "on rog", "src/@codex.ml",
+                     "--after-execution r1", "--over-run"):
+            self.assertIn(want, caught.exception.message)
+        self.merge.opts.over_run = "the run is repeated anyway"
+        with (
+            mock.patch.object(assignedrun, "gate", side_effect=[held("a" * 40), held("a" * 40), held("b" * 40)]),
+            mock.patch.object(self.merge, "post_override") as post, contextlib.redirect_stdout(io.StringIO()),
+        ):
+            for _ in range(3):
+                self.merge.run_gate([])
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(post.call_args.args[:2], ("--over-run", "OVER-RUN"))
+        self.assertIn("the run is repeated anyway", post.call_args.args[2])
+        self.assertNotIn("@codex", post.call_args.args[2].lower(), "generated fields are mention-safe")
 
     def _run_merge_in_process(
         self,
@@ -814,6 +856,47 @@ class Production(unittest.TestCase):
                     body = [a for c in self.calls() if c[:3] == ["api", "-X", "POST"] for a in c if a.startswith("body=")][0]
                     self.assertIn("the maintainer accepts a re-measurement", body)
                     self.assertIn("wv-t1-box-m1", body)
+
+    def test_an_assigned_run_holds_a_conflicting_merge_until_its_record_concludes(self) -> None:
+        """ludics#1964, end to end: a real clone, and the record in a local anchor's registry."""
+        from ludics.tests.test_prreview_assignedrun import Repo
+        repo = Repo(os.path.join(self.dir, "git"))
+        head, run = repo.branch("topic", {"a": "pr\n"}), repo.branch("claude/w2-1", {"a": "run\n"})
+        def real(text: str) -> str:
+            return text.replace("headsha", head)
+        routes: list[Route] = [(["repos/o/r/git/ref/heads/main"], 0, repo.base + "\n", ""),
+                               *((When(text=tuple(map(real, w))) if isinstance(w, list) else w, rc, real(out), err)
+                                 for w, rc, out, err in [*GREEN, *self._pr_routes("a")])]
+        post = (When(prefix=("api", "-X", "POST")), 0, "https://github.com/o/r/pull/7#issuecomment-12\n", "")
+        entry = self.entries()[0]
+        for state, args, rc in (("launching", (), 1), ("running", (), 1), ("running", ("--over-run", "the run is repeated anyway"), 0),
+                                ("concluded", (), 0)):
+            with self.subTest(state=state, args=args):
+                self.route([post, *routes])
+                env = self._measuring(state)
+                path = os.path.join(env["FLEET_ANCHOR_STATE"], "executions", "wv-t1-box-m1.json")
+                with open(path, encoding="utf-8") as f:
+                    doc = json.load(f)
+                for key in ("window", "inputs", "owner_branch"):
+                    del doc[key]
+                doc["request"].update(kind="correctness", requested_revision=run)
+                if state == "concluded":
+                    doc["observed_sha"] = run
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(doc, f)
+                done = self.run_cmd(entry, "merge", "-C", repo.clone, "o/r#7", *args, **env)
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertNotIn("UNREAD", done.stderr)
+                self.assertNotIn("ASSIGNED RUNS:", done.stderr)
+                self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1 - rc)
+                if rc:
+                    for want in ("would conflict with an assigned run", "correctness run wv-t1-box-m1", "on box", f"runs {run[:8]}",
+                                 "conflict in a.", "--after-execution wv-t1-box-m1", "--over-run"):
+                        self.assertIn(want, done.stderr)
+                bodies = [a for c in self.calls() if c[:3] == ["api", "-X", "POST"] for a in c if a.startswith("body=")]
+                self.assertEqual(len(bodies), 1 if args else 0)
+                if args:
+                    self.assertIn("the run is repeated anyway", bodies[0])
 
     def test_an_unreachable_registry_is_said_and_merges(self) -> None:
         self.route(GREEN)

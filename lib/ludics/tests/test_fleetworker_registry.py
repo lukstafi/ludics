@@ -978,6 +978,33 @@ class MeasurementInputs(RegistryCase):
             self.assertEqual(rc, 1)
             self.assertIn(said, err)
 
+    def test_the_merge_listing_shows_the_bound_commit_and_whether_the_halt_stands(self) -> None:
+        """ludics#1964: derived for merge's listing alone, never stored nor shown in another one."""
+        old, new = "a" * 40, "b" * 40
+        self.assertEqual(self.call("run", request("e", requested_revision=old))[0], 0)
+        self.assertEqual(self.call("run", request("t", requested_revision="a note"), slots="mac=2")[0], 0)
+        def facts(**options: bool) -> dict[str, tuple[Any, Any]]:
+            rc, rows, err = self.call("list", {"active": True, "compact": True, **options})
+            self.assertEqual(rc, 0, err)
+            return {r["request_id"]: (r.get("bound_revision"), r.get("halt_stands")) for r in rows}
+        self.assertEqual(facts(inputs=True), {"e": (old, None), "t": (None, None)})
+        self.assertEqual(self.call("rebind", {"request_id": "e", "evidence": "rebased", "rebound_revision": new})[0], 0)
+        path = os.path.join(self.root, "executions", "t.json")
+        with open(path, encoding="utf-8") as f:
+            stored = json.load(f)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**stored, "halt_identity": "h1"}, f)
+        lease = os.path.join(self.root, "leases", "c9")
+        os.makedirs(lease)
+        for where in (self.root, lease):
+            for generation, stands in (("h1", True), ("h2", False)):
+                with open(os.path.join(where, "HALT"), "w", encoding="utf-8") as f:
+                    f.write(f"2026-12-24T00:00:00Z id={generation} master is red\n")
+                self.assertEqual(facts(inputs=True), {"e": (new, None), "t": (None, stands)}, (where, generation))
+            os.unlink(os.path.join(where, "HALT"))
+        self.assertEqual(facts(inputs=True)["t"], (None, False), "the halt was lifted")
+        self.assertEqual(facts(), {"e": (None, None), "t": (None, None)})
+
     def test_malformed_stored_inputs_refuse_the_ledger(self) -> None:
         self.assertEqual(self.window(inputs=["bench/"])[0], 0)
         path = os.path.join(self.root, "executions", "m.json")

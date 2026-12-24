@@ -70,6 +70,7 @@ NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("merge.py", "--match-head-commit="), ("merge.py", "--override"), ("merge.py", "--override="),
     ("merge.py", "--over-checkpoint"), ("merge.py", "--over-checkpoint="),
     ("merge.py", "--over-measurement"), ("merge.py", "--over-measurement="),
+    ("merge.py", "--over-run"), ("merge.py", "--over-run="),
     ("merge.py", "--require-green"), ("merge.py", "--rerun-failed-once"), ("merge.py", "--wait"), ("merge.py", "--wait="),
     ("merge.py", "--slot-wait"), ("merge.py", "--slot-wait="),
     ("mergedry.py", "--base"), ("mergedry.py", "--base="), ("mergedry.py", "--head"), ("mergedry.py", "--head="),
