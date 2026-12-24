@@ -29,8 +29,13 @@
 #     Type or LockedHint counts too. The exceptions are:
 #       - a live local desktop with Remote=no, Type=wayland or x11 and LockedHint=yes. IdleHint
 #         plays no part. A `claude` (as defined in the closing-session rule below) anywhere in
-#         that user's slice outside the probe's own scope keeps the login counted, as does a
-#         failed slice or process read.
+#         that user's slice outside the probe's own scope keeps the login counted. The slice is
+#         read twice, list and processes both times, and a claude in either read counts. A list
+#         that fails or is empty keeps the login counted too, and so does a process that did not
+#         read, unless /proc shows that it ended: no entry (on a box that shows other users'
+#         processes), or a zombie with no thread left. Absence from a later list is no such sign,
+#         since a list can miss a live process that systemd is moving to another cgroup. A process
+#         that starts, or becomes a claude, after the second list is taken is not looked for.
 #         Other light jobs left in a desktop terminal can be suspended if neither the load bound
 #         nor a sleep inhibitor catches them.
 #       - a remote session holding only idle plumbing of the Claude desktop app's ssh connection, at
@@ -180,13 +185,15 @@ own=${XDG_SESSION_ID:-}; n=0; words=
 nl='
 '
 name() { c=$(cat "/proc/$1/comm" 2>/dev/null | tr -cd 'A-Za-z0-9._:@()-'); case "$c" in ''|-) c='?' ;; esac; printf '%s' "$c"; }
-# A process can be named server and still be a claude by its executable path.
+# A process can be named server and still be a claude by its executable path. Either field alone
+# shows a claude: one that is exiting loses its command line before its name, then both.
 read_process() {
-  args=$({ tr '\0' '\n' <"/proc/$1/cmdline"; } 2>/dev/null) && comm=$(cat "/proc/$1/comm" 2>/dev/null) &&
-    [ -n "$args" ] && [ -n "$comm" ] || return 2
+  args=$({ tr '\0' '\n' <"/proc/$1/cmdline"; } 2>/dev/null) || args=
+  comm=$(cat "/proc/$1/comm" 2>/dev/null) || comm=
   exe=${args%%"$nl"*}; rest=${args#*"$nl"}
   if [ "$comm" = claude ]; then claude=1; fi
   case "$exe" in claude|*/claude|*/.claude/remote/ccd-cli/*) claude=1 ;; esac
+  [ -n "$args" ] && [ -n "$comm" ] || return 2
 }
 # plumbing <pid>: 0 for one of the recognised forms, setting app for the app's server and serve for
 # --serve; 1 for another process, setting claude for a claude; 2 for one that does not read.
@@ -229,15 +236,29 @@ scan() {
   done
   unread=1; other='?'
 }
+# ended <pid>: 0 only on positive evidence. Under hidepid a live process has no entry either, and
+# then pid 1, which is root's, has none. A zombie can be the first thread of a process whose others
+# still run. The entry is looked for last, since the process may be reaped before its status is read.
+ended() {
+  [ -e /proc/1 ] || return 1
+  awk '/^State:[ \t]*[ZX]/ { z = 1 } /^Threads:[ \t]*[01]$/ { t = 1 } END { exit !(z && t) }' \
+    "/proc/$1/status" 2>/dev/null || [ ! -e "/proc/$1" ]
+}
 # GNOME can put a terminal under user@<uid>.service, outside the session scope. Prune the
 # probe's own scope: the find and cat reading the lists would be gone by the time we read /proc.
+# The second look reads every process again, not only the new ones: a shell seen in the first may
+# have become a claude under the same pid. The lists need not match, or a loop of short commands in
+# a terminal would keep the box awake.
 slice_clear() {
   other='?'; claude=0
-  pids=$(find "$1" -path "$1/session-$own.scope" -prune -o -name cgroup.procs -exec cat {} + 2>/dev/null) &&
-    [ -n "$pids" ] || return 1
-  for p in $pids; do
-    read_process "$p" || return 1
-    [ "$claude" = 0 ] || { other=claude; return 1; }
+  for look in 1 2; do
+    pids=$(find "$1" -path "$1/session-$own.scope" -prune -o -name cgroup.procs -exec cat {} + 2>/dev/null) &&
+      [ -n "$pids" ] || return 1
+    for p in $pids; do
+      read_process "$p"; read=$?
+      [ "$claude" = 0 ] || { other=claude; return 1; }
+      [ "$read" = 0 ] || ended "$p" || return 1
+    done
   done
   other=-
 }

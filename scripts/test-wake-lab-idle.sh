@@ -18,7 +18,9 @@
 #     endpoint row with no linux alias -- with the probe's own session, a closing one and non-user
 #     classes as the controls that are not counted;
 #   - only a positively locked local desktop is skipped, and only without a claude in its user's
-#     slice, including programs outside the session scope;
+#     slice, including programs outside the session scope: one seen in either of two reads, by
+#     its name or its command line alone; a process that did not read counts unless /proc shows that
+#     it ended;
 #   - an ssh session holding only the Claude app's idle plumbing is not counted, and the same one is
 #     with a `claude` or any other process beside it, a near miss of each recognised form, no app
 #     server, a child cgroup, a process or scope that does not read, or a process list that does
@@ -149,21 +151,27 @@ cat >"$tmp/bin/powershell" <<'POWERSHELL'
 cat >"$FAKE_PS_STDIN"
 printf '%s\r\n' 'some banner a profile printed' "${FAKE_WIN_PROBE-IDLE_PROBE load=0.34 users=0 ssh=0 guests=0}"
 POWERSHELL
-# The fake cat: the real one, after which the process list just read has changed: FAKE_STARTS (or
+# The fake cat: the real one, after which each process list just read has changed: FAKE_STARTS (or
 # nothing) has taken the place of the pid in FAKE_ENDS, and FAKE_CHURN=1 adds a line every time.
 # FAKE_REREAD_FAILS=1 reads each process list once and fails every later read.
+# FAKE_EXECS is a pid that becomes a claude once its name has been read.
 cat >"$tmp/bin/cat" <<'CAT'
 #!/usr/bin/env bash
-case "${FAKE_REREAD_FAILS:-}:${1:-}" in
-  1:*/cgroup.procs) [ ! -e "$1.read" ] || exit 1; : >"$1.read" ;;
-esac
+for f in "$@"; do
+  case "${FAKE_REREAD_FAILS:-}:$f" in
+    1:*/cgroup.procs) [ ! -e "$f.read" ] || exit 1; : >"$f.read" ;;
+  esac
+done
 /bin/cat "$@" || exit
-case "${FAKE_ENDS:-}${FAKE_CHURN:-}:${1:-}" in
-  :*) ;;
-  *:*/cgroup.procs)
-    list=$(while read -r p; do if [ "$p" = "${FAKE_ENDS:-}" ]; then echo "${FAKE_STARTS:-}"; else echo "$p"; fi; done <"$1")
-    { printf '%s\n' "$list" | grep .; [ -z "${FAKE_CHURN:-}" ] || echo 101; } >"$1" ;;
-esac
+[ "${1:-}" != "$FAKE_ROOT/proc/${FAKE_EXECS:-none}/comm" ] || echo claude >"$1"
+for f in "$@"; do
+  case "${FAKE_ENDS:-}${FAKE_CHURN:-}:$f" in
+    :*) ;;
+    *:*/cgroup.procs)
+      list=$(while read -r p; do if [ "$p" = "${FAKE_ENDS:-}" ]; then echo "${FAKE_STARTS:-}"; else echo "$p"; fi; done <"$f")
+      { printf '%s\n' "$list" | grep .; [ -z "${FAKE_CHURN:-}" ] || echo 101; } >"$f" ;;
+  esac
+done
 CAT
 # The fake ls quotes every name, as GNU ls does under QUOTING_STYLE=c.
 printf '%s\n' '#!/usr/bin/env bash' 'set -o pipefail' '/bin/ls "$@" | sed "s/.*/\"&\"/"' >"$tmp/bin/ls"
@@ -325,13 +333,58 @@ mv "$terminal/cgroup.procs" "$terminal/list"
 ln -s nowhere "$terminal/cgroup.procs"
 desktop_busy "unread process list in the desktop user's slice"
 mv -f "$terminal/list" "$terminal/cgroup.procs"
-printf '%s\n' 111 999 >"$terminal/cgroup.procs"
+# Processes that do not read: 999 has no /proc entry, the others have one and lack a field.
+in_slice() { printf '%s\n' 111 "$@" >"$terminal/cgroup.procs"; }
+status() { printf 'Name:\tx\nState:\t%s\nThreads:\t%s\n' "$2" "$3" >"$FAKE_ROOT/proc/$1/status"; }
+unread() { # unread <pid> <comm> <state> <threads>: a process with an empty command line
+  proc "$1" "$2"; : >"$FAKE_ROOT/proc/$1/cmdline"
+  status "$1" "$3" "$4"
+}
+proc 1 systemd /sbin/init
+in_slice 999
+app_quiet "locked desktop with a listed process that has ended" "$desktop" "${locked[@]}"
+mv "$FAKE_ROOT/proc/1" "$FAKE_ROOT/proc/hidden"
+desktop_busy "listed process with no entry in a /proc that hides other users' processes"
+mv "$FAKE_ROOT/proc/hidden" "$FAKE_ROOT/proc/1"
+unread 122 bash 'Z (zombie)' 1
+in_slice 122
+app_quiet "locked desktop with a listed process that is a zombie" "$desktop" "${locked[@]}"
+status 122 'Z (zombie)' 2
+desktop_busy "unread process whose first thread alone has ended"
+status 122 'S (sleeping)' 1
 desktop_busy "unread process in the desktop user's slice"
+in_slice 122
+desktop_busy "unread live process that no later list has" FAKE_ENDS=122
+in_slice 999
+desktop_busy "unread live process that took an ended one's place" FAKE_ENDS=999 FAKE_STARTS=122
+rm -f "$FAKE_ROOT/proc/122/status"
+in_slice 122
+desktop_busy "unread process whose state does not read"
+in_slice
+desktop_busy "slice whose list does not read a second time" FAKE_REREAD_FAILS=1
+find "$FAKE_ROOT/cgroup" -name cgroup.procs.read -exec rm -f {} +
+desktop_claude() { # desktop_claude <label> [env assignments...]
+  busy_case "locked desktop with a claude $1" \
+    "1 other user session(s): 2 (local, since 2026-12-13T11:49:05Z, leader gnome-session, runs claude))" \
+    "FAKE_SESSIONS=$desktop" "${locked[@]}" "${@:2}"
+}
+unread 123 claude 'Z (zombie)' 1
+in_slice 123
+desktop_claude "known by its name alone, a zombie gone from the next list" FAKE_ENDS=123
+proc 124 '' /home/lukstafi/.local/bin/claude -p
+rm -f "$FAKE_ROOT/proc/124/comm"; status 124 'Z (zombie)' 1
+in_slice 124
+desktop_claude "known by its command line alone, gone from the next list" FAKE_ENDS=124
+proc 121 bash bash
+in_slice 121
+desktop_claude "that took an ended process's place after the first list" FAKE_ENDS=121 FAKE_STARTS=105
+in_slice 105
+desktop_claude "in the first list alone" FAKE_ENDS=105
+in_slice 121
+desktop_claude "that a shell became under its own pid" FAKE_EXECS=121
 for pid in 105 114 115 116; do
   printf '%s\n' 111 "$pid" >"$terminal/cgroup.procs"
-  busy_case "locked desktop with a claude in the user slice (pid $pid)" \
-    "1 other user session(s): 2 (local, since 2026-12-13T11:49:05Z, leader gnome-session, runs claude))" \
-    "FAKE_SESSIONS=$desktop" "${locked[@]}"
+  desktop_claude "in the user slice (pid $pid)"
 done
 
 scope 17149 100 101 102 103 104
