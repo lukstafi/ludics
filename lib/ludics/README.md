@@ -604,6 +604,7 @@ fleetworker/execution.py:standing_handback
     issue-wave/scripts/test-fleet-worker.sh "execution conclude --standing-handback" "wave kit"
 
 fleetworker/execution.py:listing
+fleetworker/execution.py:owned_read
     issue-wave/scripts/test-fleet-execution.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg"
     lib/ludics/tests/test_fleetworker_registry.py

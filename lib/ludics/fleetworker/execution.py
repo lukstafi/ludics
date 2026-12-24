@@ -163,6 +163,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta
 from collections.abc import Callable, Mapping, Sequence
@@ -170,7 +171,7 @@ from dataclasses import dataclass
 from typing import Any, assert_never, cast
 
 from ludics import bgrun, cli, proc
-from ludics.fleetworker import cotenants, revision
+from ludics.fleetworker import cotenants, group, revision
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
@@ -216,7 +217,7 @@ def registry_source() -> str:
 
 
 def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str, bool] | None = None,
-            *, timeout: float | None = None) -> Done:
+            *, timeout: float | None = None, owned: bool = False) -> Done:
     """The anchor's whole registry as JSON (captured). ``list`` takes no lease and mutates nothing,
     so a worker with no coordinator identity may read it. With ``waiter`` ({box, id, command, ttl})
     it is ``wait`` instead, as lease-free: the same listing, after the registry records that this
@@ -224,16 +225,18 @@ def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str
     ``options`` (``list``'s ``active``/``compact`` flags) it is ``execution list``'s own read of them,
     as ``status --json`` reads the registry (ludics#1165). The driver adds ``pending`` to get both
     arrays in one snapshot (registry.py, THE PENDING WINDOW). ``timeout`` bounds the final pending-window
-    check with the owned process-group runner; ordinary listings retain their transport path."""
+    check with the owned process-group runner; ordinary listings retain their transport path.
+    ``owned`` is the caller's to say: a caller stopped mid-read ends the reader and what it started
+    (``owned_read``), where an ordinary listing leaves them to end by themselves."""
     if waiter is not None:
         payload = json.dumps({"waiter": waiter}, separators=(",", ":"))
     else:
         payload = json.dumps(options or {}, separators=(",", ":"))
-    script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
-    action = "wait" if waiter is not None else "list"
     # A waiter's box is a roster entry (the slot's own box, a leg's record's execution host), so
     # the registry checks it against the roster with no endpoint map.
-    args = ["EXECUTION", "x", "x", action, "x", "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
+    script, args = window_action(cfg, "wait" if waiter is not None else "list", "x", payload)
+    if owned:
+        return owned_read(far_argv(cfg, cfg.anchor, args), script, timeout)
     if timeout is not None:
         # The final pending-window check has a hard bound, including an unresponsive local anchor.
         # run_tool already owns timeout cleanup for the whole process group and its output pipes.
@@ -244,8 +247,38 @@ def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
+# Give the transport its own stdin and stdout: group.run leaves both the caller's.
+OWNED_SH = 'input=$1 output=$2; shift 2; exec "$@" <&"$input" >&"$output"'
+
+
+def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
+    """``argv`` reading ``script`` on stdin, its stdout captured, as a process group this process
+    owns (``group.run``): a signal ends the group and then this process, whose guardian ends the
+    group if it is killed outright. What outlives ``argv`` in the group is ended too: a registry
+    process left by a dead transport could still write its caller's heartbeat after the release.
+    Its stderr stays live."""
+    try:
+        with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as result:
+            source.write(script.encode("utf-8", "surrogateescape"))
+            source.seek(0)
+            for stream in (source, result):
+                os.set_inheritable(stream.fileno(), True)
+            command = ["bash", "-c", OWNED_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
+            outcome = group.run(command, timeout, "registry read", err, grace=1, reap=True)
+            if isinstance(outcome, group.Interrupted):
+                group.die_of(outcome.signum)
+            if not isinstance(outcome, group.Exited):
+                return Done(124, "the registry read timed out or was killed")
+            result.seek(0)
+            return Done(outcome.code, result.read().decode("utf-8", "surrogateescape"))
+    except OSError as exc:  # no guardian, process or scratch file: unread, as ``transport.run`` says it
+        err(f"registry read: {exc}")
+        return Done(127, "")
+
+
 def window_action(cfg: Config, action: str, who: str, payload: str) -> tuple[str, list[str]]:
-    """Internal holder and leg reports go directly to the anchor, without a coordinator lease."""
+    """A registry action as (far-side script, its arguments), sent directly to the anchor without a
+    coordinator lease: ``listing``'s reads, and the internal holder and leg reports."""
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + registry_command(registry_source(), payload)
     return script, ["EXECUTION", "x", "x", action, who, "x", PAYLOAD_ON_FD, cfg.boxes, cfg.slots]
 

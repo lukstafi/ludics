@@ -7424,6 +7424,22 @@ if leg_said "^EXECUTION LEG testbox: waiting up to 120s (--wait-window) for it t
 else
   ko "the leg never said it waits for the window: $(cat "$TMP/leg-ww.out")"; kill "$lww" 2>/dev/null; wait "$lww" 2>/dev/null; fixture_done leg-w1
 fi
+# A leg inside its own host's live hold would wait for the measurement that encloses it (ludics#1932).
+# Its window is its own: the real hold publishes its opening.
+legwin leg-w3
+n=$(marks)
+inhold=(execution leg --request leg-s --rev claude/topic --checkout "$lco" --worktree "$lwt")
+expect "a leg inside the live hold of the window it would wait for is refused at once, naming the hold" 1 \
+  "^EXECUTION LEG REFUSED: leg-s cannot wait for a measurement inside the hold of leg-w3 on testbox, which must end first; nothing ran; " -- \
+  "${FWL[@]}" execution hold --request leg-w3 -- "$FW" "${inhold[@]}" --wait-window=5 -- tools/check.sh
+grep -q "waiting up to" <<<"$out" && ko "...after waiting: $out" || ok "...before any wait"
+expect "...while a marker its hold has outlived is said, and the leg waits" 1 \
+  "^EXECUTION LEG REFUSED testbox: measurement leg-w3 still holds testbox after 1s (--wait-window); nothing ran" -- \
+  env FLEET_SLOT_WINDOW_POLL=1 FLEET_MEASUREMENT_HELD="testbox leg-w3" "${FWL[@]}" "${inhold[@]}" --wait-window=1 -- tools/check.sh
+grep -Fq "FLEET_MEASUREMENT_HELD='testbox leg-w3' does not cover this caller (no \`execution hold --request\` is live on testbox)" <<<"$out" &&
+  ok "...with why" || ko "the stale marker was not said: $out"
+[ "$(marks)" = "$n" ] && ok "...none of them ran the runner" || ko "a leg ran its runner during leg-w3"
+fixture_done leg-w3
 fixture_done leg-s
 # ludics-lite#796: under a halt, the triage owner holds one record on each box its triage names, and
 # its legs run on each; nobody else gets a record to run a leg under.

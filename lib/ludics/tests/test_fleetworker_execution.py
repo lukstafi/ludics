@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -115,6 +116,45 @@ class Conclusions(unittest.TestCase):
             self.assertEqual(execution.listing(cfg, timeout=15), Done(124, ""))
         self.assertEqual(run.call_args.kwargs["timeout"], 15)
         self.assertIsInstance(run.call_args.kwargs["stdin"], bytes)
+
+    def test_an_owned_listing_sends_the_same_action_and_reads_its_status_and_stdout(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        waiter = {"request": "it", "id": "w-1", "command": "true", "ttl": 30}
+        with mock.patch.object(execution, "registry_source", return_value="pass"), \
+                mock.patch.object(execution, "prelude", return_value=""), \
+                mock.patch.object(execution, "registry_command", return_value="body") as built, \
+                mock.patch.object(execution, "run_on", return_value=Done(7, "shift 3\nbody")) as ordinary, \
+                mock.patch.object(execution, "far_argv", return_value=["bash", "-c", "cat; exit 7"]) as owned:
+            self.assertEqual(execution.listing(cfg, waiter), execution.listing(cfg, waiter, owned=True))
+        self.assertEqual(ordinary.call_args.args[2], "shift 3\nbody")
+        self.assertEqual(ordinary.call_args.args[3], owned.call_args.args[2])
+        self.assertEqual(owned.call_args.args[2][3], "wait")
+        self.assertEqual([json.loads(c.args[1]) for c in built.call_args_list], [{"waiter": waiter}] * 2)
+
+    def test_an_owned_listing_ends_what_its_transport_left_running(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        with mock.patch.object(execution, "far_argv", return_value=["bash", "-c", "sleep 60 & echo $!; exit 9"]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            done = execution.listing(cfg, owned=True)
+        self.assertEqual(done.rc, 9)
+        pid = int(done.out)
+        try:
+            for _ in range(100):  # the orphan's new parent reaps it a moment after the kill
+                if subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                                  check=False).stdout.strip()[:1] in ("", "Z"):
+                    return
+                time.sleep(.05)
+            self.fail("the read's descendant outlived it")
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def test_an_owned_listing_that_cannot_start_is_unread(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        with mock.patch.object(execution.group, "run", side_effect=OSError(35, "no process")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(execution.listing(cfg, owned=True), Done(127, ""))
+        self.assertIn("no process", err.getvalue())
 
 
 def run_text(**over: str) -> str:

@@ -403,7 +403,7 @@ from ludics.fleetworker.execution import BATCH_SLOT_WAIT, field, jq_text, listin
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line
-from ludics.fleetworker.transport import Done, far_argv, substitution
+from ludics.fleetworker.transport import substitution
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
 # caffeinate starts its utility BEFORE it takes the assertions (measured on mac-studio, 2026-10-30:
@@ -697,6 +697,28 @@ def enclosing_slot(cfg: Config, box: str) -> bool:
         return True
     directory = os.path.join(cfg.path(cfg.slot_state), box)
     return isinstance(judge_nested(box, directory, cap, 0, True, marker, ["execution", "leg"]), Inside)
+
+
+def enclosing_hold(cfg: Config, box: str, records: list[dict[str, Any]], prefix: str) -> str | None:
+    """The measurement whose live hold on ``box`` this process runs inside, or None: a wait there for
+    a measurement would wait for its own caller, which holds every slot of the box (THE DRAIN).
+    ``records`` is the listing that found the box held. A marker of this box that does not cover the
+    caller is said, with why, after ``prefix``. Its boundary is ``judge_measurement``'s: the lock is
+    the box's, not one request's, so an enclosing hold whose own measurement has concluded while
+    another is outstanding reads as a stale marker, and that wait ends at its bound."""
+    marker = cfg.env.get("FLEET_MEASUREMENT_HELD", "")
+    if not marker or box != cfg.local_box:
+        return None
+    judged = judge_measurement(box, os.path.join(cfg.path(cfg.slot_state), box), marker,
+                               outstanding_measurements(records, box, window_only=False))
+    match judged:
+        case Covered(request=request):
+            return request
+        case Uncovered(reason=reason):
+            errline(f"{prefix} {box}: FLEET_MEASUREMENT_HELD={marker!r} does not cover this caller ({reason})")
+            return None
+        case _:
+            assert_never(judged)
 
 
 def judge_nested(box: str, directory: str, cap: int, tokens: int, cpu: bool, marker: str,
@@ -1687,39 +1709,10 @@ def unreachable_lines(anchor: str, voice: Voice = SLOT_VOICE) -> tuple[str, ...]
     return (f"{voice.prefix} UNREACHABLE {anchor}: registry unread, {voice.refused}", retry)
 
 
-# Give the transport its own stdin and stdout. group.run keeps stderr live
-# and owns the transport even if the returning leg dies during the read.
-WAIT_SH = 'input=$1 output=$2; shift 2; exec "$@" <&"$input" >&"$output"'
-
-
-def retry_listing(cfg: Config, waiter: dict[str, Any], timeout: float | None) -> Done:
-    """The wait action of execution.listing under the leg's cancellation ownership."""
-    from ludics.fleetworker.execution import window_action
-
-    script, args = window_action(cfg, "wait", "x", json.dumps({"waiter": waiter}, separators=(",", ":")))
-    argv = far_argv(cfg, cfg.anchor, args)
-    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as result:
-        source.write(script.encode("utf-8", "surrogateescape"))
-        source.seek(0)
-        for stream in (source, result):
-            os.set_inheritable(stream.fileno(), True)
-        command = ["bash", "-c", WAIT_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
-        outcome = group.run(command, timeout, "leg window read", errline, grace=1)
-        if isinstance(outcome, group.Interrupted):
-            group.die_of(outcome.signum)
-        if not isinstance(outcome, group.Exited):
-            return Done(124, "the window read timed out or was killed")
-        result.seek(0)
-        return Done(outcome.code, result.read().decode("utf-8", "surrogateescape"))
-
-
 def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
                   waiter: dict[str, Any] | None = None, *, timeout: float | None = None,
-                  retry: bool = False) -> list[dict[str, Any]] | Unread:
-    if retry and waiter is not None:
-        done = retry_listing(cfg, waiter, timeout)
-    else:
-        done = listing(cfg, waiter) if timeout is None else listing(cfg, waiter, timeout=timeout)
+                  owned: bool = False) -> list[dict[str, Any]] | Unread:
+    done = listing(cfg, waiter, timeout=timeout, owned=owned)
     if done.unreachable:
         # Refused at once, never retried here: later in a box's uptime an anchor that does not
         # answer is the answer. The first minute after a wake is the exception (ludics-lite#617):
@@ -1998,7 +1991,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                        command: Sequence[str], voice: Voice = SLOT_VOICE,
                        holders: Callable[[list[dict[str, Any]]], list[dict[str, Any]] | Ended] | None = None,
                        registered: bool = False, patience: int | None = None, *, cutoff: float | None = None,
-                       waiter_id_override: str | None = None) -> list[dict[str, Any]] | int:
+                       waiter_id_override: str | None = None, owned: bool = False) -> list[dict[str, Any]] | int:
     """``--wait-window`` (ludics-lite#557): block until no measurement is outstanding on ``box``,
     re-reading the registry every ``FLEET_SLOT_WINDOW_POLL`` seconds (15), for at most ``bound``
     seconds -- or, for a bare ``--wait-window`` (``BY_DEADLINE``), until ``window_cutoff`` -- the
@@ -2010,8 +2003,9 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     not given) adding the window its record is still suspended by (ludics-lite#666), or ending the
     wait on a read that answers it otherwise (``Ended``, ludics#710): that read is handed back, and
     the line saying nothing holds the box is not said. ``patience``: the batch's ``--wait``, past which a
-    bare wait is refused at once (THE LONG WAIT); None for a caller that is not. A returning
-    leg supplies its own registration id and, for an explicit wait, the monotonic cutoff
+    bare wait is refused at once (THE LONG WAIT); None for a caller that is not. ``waiter_id_override``
+    is the id the caller registered under, and nothing else; ``owned`` is ``execution.listing``'s, for
+    every read of the wait. A returning leg gives, for an explicit wait, the monotonic cutoff
     taken before re-listing. Keep the fractional remainder even for a one-second wait."""
     poll = window_poll(cfg)
     # THE WAITERS (ludics-lite#719): every read in the wait tells the anchor this batch waits for the
@@ -2023,11 +2017,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
         waiter["id"] = waiter_id_override
 
     def reread(timeout: float | None = None) -> list[dict[str, Any]] | Unread:
-        if waiter_id_override is not None:
-            return read_registry(cfg, box, voice, waiter, timeout=timeout, retry=True)
-        if timeout is None:
-            return read_registry(cfg, box, voice, waiter)
-        return read_registry(cfg, box, voice, waiter, timeout=timeout)
+        return read_registry(cfg, box, voice, waiter, timeout=timeout, owned=owned)
 
     beat = not registered
     start = time.monotonic()
