@@ -483,7 +483,8 @@ class Pieces(unittest.TestCase):
         """ludics#1539: a `nudged` head whose request the record reads as an earlier head's is held
         as an `expected` one is (the pickup margin), and to the head's own grace while that runs
         (``end``'s final read can date the head where the loop's could not); one whose request
-        stands on the head holds nothing, and goes on to its once-per-head remedy."""
+        stands on the head holds for the rest of its own grace (review of #1998), and then goes
+        on to its once-per-head remedy."""
         h2 = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         now = float(fromdateiso8601("2026-11-27T12:00:00Z"))
         asked_at = ["2026-11-27T11:12:04Z"]
@@ -493,7 +494,7 @@ class Pieces(unittest.TestCase):
                 items = [{"id": 7216797972, "user": {"login": "maintainer"}, "created_at": asked_at[0],
                           "updated_at": asked_at[0], "body": "@codex review"}]
                 return proc.Completed(0, json.dumps(items) + "\n", "")
-            if "repos/o/r/pulls/7/reviews?per_page=100" in args:
+            if {"repos/o/r/pulls/7/reviews?per_page=100", "repos/o/r/issues/7/reactions?per_page=100"} & set(args):
                 return proc.Completed(0, "[]\n", "")
             if "repos/o/r/pulls/7" in args and ".head.sha" in args[-1]:
                 return proc.Completed(0, f"{h2}\tclean\t2026-11-27T11:09:49Z\ttopic\to/r\n", "")
@@ -519,7 +520,9 @@ class Pieces(unittest.TestCase):
         self.assertIsNone(hold(1300), "past the grace and the pickup margin: nudged now")
         self.assertEqual(hold(1300, seen=now - 100), int(now) + 200, "inside the pickup margin: held to it")
         asked_at[0] = "2026-11-27T11:20:00Z"
-        self.assertIsNone(hold(600), "control: a request on the head holds nothing")
+        self.assertIsNone(hold(600), "control: a request on the head past its own grace holds nothing")
+        asked_at[0] = "2026-11-27T11:50:00Z"
+        self.assertEqual(hold(1300), int(now) + 600, "and one inside it holds, whatever the state's age")
 
     def test_cut_keeps_a_line_without_the_delimiter(self) -> None:
         self.assertEqual((_cut_f12("a|run|text|more"), _cut_f12("plain")), ("a|run", "plain"))

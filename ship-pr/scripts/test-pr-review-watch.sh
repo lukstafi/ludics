@@ -2736,7 +2736,7 @@ test_no_nudge_posts_nothing() {
 # request to post anywhere in what the watch printed. The control is test_no_nudge_posts_nothing.
 test_no_nudge_advises_no_request_the_watch_would_not_post() {
   local kind want rc
-  for kind in new-head in-grace spent draft dirty closed moved evidence nudged-evidence idle; do
+  for kind in new-head in-grace in-grace-above in-grace-bare older-plain thumb spent draft dirty closed moved evidence nudged-evidence idle; do
     reset_fixture
     WATCH_FLAG=--no-nudge
     HEAD_AT=2026-09-01T00:00:00Z
@@ -2745,6 +2745,26 @@ test_no_nudge_advises_no_request_the_watch_would_not_post() {
     set -- 0,700,0 60 600
     case "$kind" in
     new-head) set -- 0,700,0 60 120 ;;
+    in-grace-above | in-grace-bare)
+      # Review of #1998: the request above the watermark, or with none given, reads `nudged`, whose
+      # grace used to extend the window.
+      schedule comments 0 "$(jq -cn --arg at "$(clock_at -100)" '[{id:700,user:{login:"me"},created_at:$at,body:"@codex review"}]')"
+      set -- 0,699,0 60 600
+      [ "$kind" = in-grace-above ] || set -- "" 60 600
+      ;;
+    older-plain)
+      # An expired plain request, and a fresh one the state does not read, being quoted.
+      schedule comments 0 "$(jq -cn --arg old "$(clock_at -3000)" --arg new "$(clock_at -100)" '[
+        {id:700,user:{login:"me"},created_at:$old,body:"@codex review"},
+        {id:701,user:{login:"me"},created_at:$new,body:"Thanks, @codex review was requested earlier"}]')"
+      set -- 0,699,0 60 600
+      ;;
+    thumb)
+      # The head's own 👍, before a commit date the committer's clock put ahead of the push.
+      PUSHED_AT=$(clock_at -3000) HEAD_AT=$(clock_at -2000)
+      schedule reactions 0 "[$(reaction +1 "$(clock_at -2900)")]"
+      want="--no-nudge: not nudged (a 👍 from $REVIEWER"
+      ;;
     in-grace | spent)
       local at=-100
       [ "$kind" = in-grace ] || at=-3000
@@ -2776,7 +2796,7 @@ test_no_nudge_advises_no_request_the_watch_would_not_post() {
       ;;
     esac
     case "$kind" in
-    new-head | in-grace) want="--no-nudge: not nudged yet" rc=1 ;;
+    new-head | in-grace | in-grace-above | in-grace-bare | older-plain) want="--no-nudge: not nudged yet" rc=1 ;;
     spent) want="so no second one" ;;
     moved) want="--no-nudge: not nudged yet — head" rc=1 ;;
     esac
@@ -2786,6 +2806,72 @@ test_no_nudge_advises_no_request_the_watch_would_not_post() {
     assert_not_contains "$WATCH_OUT$WATCH_ERR" "consider nudging" "$kind: no nudge is advised"
     assert_not_contains "$WATCH_OUT$WATCH_ERR" "comment $REPO#7 '@codex review'" "$kind: nor its command printed"
     assert_eq "$(nudges_posted)" 0 "$kind: and nothing is posted"
+    [ "$rc" = 0 ] || assert_not_contains "$WATCH_ERR" "extending watch" "$kind: inside the window the caller set"
+    case "$kind" in
+    in-grace-above | in-grace-bare)
+      assert_eq "$(sed -n 's/^watermark: //p' <<<"$WATCH_OUT" | tail -1)" 0,699,0 "$kind: the request stays pending"
+      ;;
+    esac
+  done
+}
+
+# Review of #1998: what the automatic nudge reads of the same three: the head's own 👍 under a
+# commit date ahead of its push bars it, one from before the push does not, and the grace of a fresh
+# quoted request is waited out though an older plain one had spent its own.
+test_the_automatic_nudge_reads_the_thumb_s_push_and_the_newest_request() {
+  local at
+  for at in -2900 -3100; do
+    reset_fixture
+    PR_CREATED_AT=2026-09-01T00:00:00Z
+    PUSHED_AT=$(clock_at -3000) HEAD_AT=$(clock_at -2000)
+    schedule reactions 0 "[$(reaction +1 "$(clock_at "$at")")]"
+    run_watch 0,700,0 60 600
+    if [ "$at" = -2900 ]; then
+      assert_eq "$(nudges_posted)" 0 "a 👍 made since the push is not cleared"
+      assert_contains "$WATCH_OUT" "not nudged automatically (a 👍 from $REVIEWER" "and is named"
+    else
+      assert_eq "$(nudges_posted)" 1 "control: one from before the push is an earlier head's"
+    fi
+  done
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z
+  PR_CREATED_AT="$HEAD_AT"
+  schedule comments 0 "$(jq -cn --arg old "$(clock_at -3000)" --arg new "$(clock_at -100)" '[
+    {id:700,user:{login:"me"},created_at:$old,body:"@codex review"},
+    {id:701,user:{login:"me"},created_at:$new,body:"Thanks, @codex review was requested earlier"}]')"
+  run_watch 0,699,0 60 600
+  assert_eq "$(nudges_posted)" 0 "no second request"
+  assert_contains "$WATCH_ERR" "extending watch" "the fresh request's grace is waited out"
+  assert_contains "$WATCH_OUT" "drew no review in its grace, so no second one" "before it is called spent"
+}
+
+# Review of #1998: the first failure the final poll is first to see ends the wait as activity does,
+# so the exit itself names its move.
+test_a_first_failure_on_the_final_poll_keeps_its_move() {
+  local kind
+  for kind in clear thumb automatic; do
+    reset_fixture
+    [ "$kind" = automatic ] || WATCH_FLAG=--no-nudge
+    schedule comments 2 "[$(summary_comment 100 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+    [ "$kind" != thumb ] || schedule reactions 2 "[$(reaction +1 "$(clock_at -120)")]"
+    run_watch 0,0,0 60 0
+    assert_eq "$WATCH_RC" 0 "$kind: the failure is something to act on"
+    assert_eq "$(poll_rounds)" 2 "$kind: on the final poll"
+    assert_eq "$(nudges_posted)" 0 "$kind: nothing is posted"
+    case "$kind" in
+    clear)
+      assert_contains "$WATCH_OUT" "post it yourself, once (pr-review.sh comment $REPO#7 '@codex review')" \
+        "the request is the caller's"
+      ;;
+    thumb)
+      assert_contains "$WATCH_OUT" "failure on head ${H2:0:7}: a 👍 from" "what bars it is named"
+      assert_not_contains "$WATCH_OUT$WATCH_ERR" "comment $REPO#7 '@codex review'" "and no request advised"
+      ;;
+    automatic)
+      assert_contains "$WATCH_OUT" "the failed initialization on head ${H2:0:7} is not answered yet" "the caller re-arms"
+      ;;
+    esac
+    assert_contains "$(tail -n 1 <<<"$WATCH_OUT")" "watermark: " "$kind: the watermark is still the last line"
   done
 }
 
@@ -3199,6 +3285,8 @@ tests=(
   test_no_nudge_posts_nothing
   test_no_nudge_advises_no_request_the_watch_would_not_post
   test_no_nudge_failure_advice_reads_the_gate_first
+  test_the_automatic_nudge_reads_the_thumb_s_push_and_the_newest_request
+  test_a_first_failure_on_the_final_poll_keeps_its_move
   test_a_head_with_a_verdict_is_never_nudged
   test_a_head_is_nudged_once_across_re_armed_watches
   test_a_nudge_that_did_not_post_is_not_retried

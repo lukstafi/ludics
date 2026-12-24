@@ -712,8 +712,66 @@ class NudgeRead(unittest.TestCase):
                     self.assertEqual(bool(read.asked), stands == "request", read.why)
                     self.assertIn("already stands" if stands == "request" else "summary marks", read.why)
 
+    def test_the_newest_of_the_reviewer_s_words_is_compared_with_the_request(self) -> None:
+        """Review of #1998: findings, a request, then a Completed row, each on the head."""
+        found = review(600, HEAD, iso(500))
+        done = comment(5, iso(100), (
+            "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+            f"| 📝 **Code Review** | ✅ **Completed** <relative-time datetime=\"{iso(100)}\">x</relative-time> | `{HEAD[:7]}` | New commits |"))
+        for asked_at, why in ((300, "marks head aaaaaaa's Code Review completed"), (50, "already stands")):
+            with self.subTest(asked_at):
+                asked = comment(9, iso(asked_at), "@codex review", login="me")
+                read = run_nudge(feeds(comments=[done, asked], reviews=[found],
+                                       head_at=iso(900), created=iso(9000)))
+                assert isinstance(read, state.NudgeBarred)
+                self.assertIn(why, read.why)
+
+    def test_a_thumb_since_the_push_bars_it_whatever_the_commit_s_date(self) -> None:
+        """Review of #1998: the state reads a 👍 older than the commit's date as an earlier head's,
+        and a committer's clock ahead of GitHub's dates this head's own so."""
+        for name, plus, summary, barred in (
+            ("since the push", 400, "", True), ("in its second", 500, "", True), ("before it", 600, "", False),
+            ("another head's, by the summary", 400, "b" * 7, False),
+        ):
+            with self.subTest(name):
+                comments: list[Json] = [] if not summary else [comment(5, iso(450), (
+                    "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+                    f"| 📝 **Code Review** | ✅ **Completed** <relative-time datetime=\"{iso(450)}\">x</relative-time> | `{summary}` | New commits |"))]
+                read = run_nudge(feeds(reactions=[reaction("+1", iso(plus))], comments=comments,
+                                       head_at=iso(300), pushed_at=iso(500), created=iso(9000)))
+                if barred:
+                    assert isinstance(read, state.NudgeBarred)
+                    self.assertIn("a request would clear it", read.why)
+                    self.assertFalse(read.asked)
+                else:
+                    self.assertEqual(read, state.NudgeClear(HEAD))
+
+    def test_a_receipt_binds_to_a_push_read_as_it_approves(self) -> None:
+        """Review of #1998: a head pushed away and back between two polls keeps its first push in
+        the watch, which must not approve it by a receipt whose request was the other head's."""
+        done = comment(1, iso(100), (
+            "<!-- codex-pull-request-review-summary -->\n"
+            '<!-- codex-review-state:v1 {"code_review":{"commit_sha":null,"has_any_findings":null,'
+            '"has_unresolved_findings":null,"status":"completed"}} -->\n'
+            "| Review | Status | Commit | Review trigger |\n| --- | --- | --- | --- |\n"
+            f"| 📝 **Code Review** | ✅ **Completed** <relative-time datetime=\"{iso(100)}\">x</relative-time> | — | Manual request |"))
+        receipt = comment(3, iso(110), (
+            "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. Keep it up!"
+            "\n\n<details> <summary>ℹ️ About Codex in GitHub</summary>\nboilerplate\n</details>\n"))
+        asked = comment(2, iso(300), "@codex review", login="me")
+        for name, newest, tok in (("it stayed", 900, "approved"), ("it came back", 200, "expected"), ("unread", 0, "expected")):
+            with self.subTest(name):
+                gh = feeds(comments=[done, asked, receipt], head_at=iso(1000), pushed_at=iso(newest), created=iso(9000))
+                if not newest:
+                    gh.answers[PUSH_LOG] = []
+                c = ctx(gh)
+                c.pushed[HEAD] = iso(900)
+                self.assertEqual(state.status_state(c, "7").tok, tok)
+                self.assertEqual(c.pushed[HEAD], iso(900), "the request record keeps the earlier push")
+
     def test_a_read_that_did_not_answer_bars_it(self) -> None:
-        for endpoint in ("repos/o/r/issues/7/comments?per_page=100", "repos/o/r/pulls/7/reviews?per_page=100",
+        for endpoint in ("repos/o/r/issues/7/reactions?per_page=100",
+                         "repos/o/r/issues/7/comments?per_page=100", "repos/o/r/pulls/7/reviews?per_page=100",
                          "repos/o/r/pulls/7"):
             with self.subTest(endpoint):
                 gh = feeds()

@@ -290,7 +290,7 @@ def _commit_read(ctx: Ctx, sha: str) -> str:
 _PUSH_JQ = '.[0] | [(.after // "-"), (.timestamp // "-")] | @tsv'
 
 
-def _pushed_at(ctx: Ctx, head: Head) -> str:
+def _pushed_at(ctx: Ctx, head: Head, *, again: bool = False) -> str:
     """When the head was pushed, on GitHub's clock, or "" when that does not read (ludics#1623).
 
     Read from the head repository's activity log. The PR's timeline dates a force push only: a
@@ -303,11 +303,13 @@ def _pushed_at(ctx: Ctx, head: Head) -> str:
     head the PR shows is "", and the commit's date never stands in for it. Not read: older updates
     (one that left the branch at this head and was written past dates an earlier stay there). A read
     that answered is kept for the watch and dropped when a head arrives (``Ctx.pushed``), so a head
-    pushed away and back between two polls keeps its first time."""
+    pushed away and back between two polls keeps its first time: that counts more requests as the
+    head's, and proves nothing about which head stood since. ``again`` is for the reader that needs
+    that proof (``_receipt_binding``): it asks GitHub whatever is kept, and keeps nothing."""
     sha = head.sha
-    if sha in ctx.pushed:
+    if sha in ctx.pushed and not again:
         return ctx.pushed[sha]
-    if not sha or not head.branch or not head.repo or sha in ctx.snap.unread_pushes:
+    if not sha or not head.branch or not head.repo or (sha in ctx.snap.unread_pushes and not again):
         return ""
     result = ctx.session.retry("read", [
         "api", f"repos/{head.repo}/activity?ref=refs/heads/{encode_ref(head.branch)}&per_page=1",
@@ -316,9 +318,12 @@ def _pushed_at(ctx: Ctx, head: Head) -> str:
     if isinstance(result, GhOk):
         after, at = tab_fields(result.stdout, 2)
         if after == sha and _ISO_STAMP.fullmatch(at):
-            ctx.pushed[sha] = sub_once(at, _FRACTION_Z, "Z")
-            return ctx.pushed[sha]
-    ctx.snap.unread_pushes.add(sha)
+            pushed = sub_once(at, _FRACTION_Z, "Z")
+            if not again:
+                ctx.pushed[sha] = pushed
+            return pushed
+    if not again:
+        ctx.snap.unread_pushes.add(sha)
     return ""
 
 
@@ -582,9 +587,11 @@ def _receipt_binding(
     naming no commit (``_commitless_done``), stamped at or after the receipt -- names in its
     trigger cell: "Manual request" is the newest '@codex review' comment before the receipt
     (``_requests``), "PR opened" is the PR's creation when no such comment precedes the receipt.
-    The head at that request is the current head when its arrival (``_arrival_floor``, with the
-    push read) is at or before the request: then no other head stood from the request to now. That reading APPROVES the head. "approves" is never given for a head that arrived after
-    the request, nor without that row. A request since the receipt, or a receipt older than the
+    The head at that request is the current head when its push, read again as this approves
+    (``_pushed_at``'s ``again``: a head pushed away and back between two polls has a newer one), is
+    in an earlier second than the request's: then no other head stood from the request to now. That
+    reading APPROVES the head. "approves" is never given for a head pushed after the request, or in
+    its second (a comment's time has no fraction, so the two have no order), nor without that row. A request since the receipt, or a receipt older than the
     head's arrival (an earlier head's verdict), is "": no reading here. Any other case -- the
     push unread, a request time that does not read, the head arriving between the request
     and the receipt (which head the round reviewed is not in the feeds), no summary row, another
@@ -601,7 +608,8 @@ def _receipt_binding(
         return "unbound", "a '@codex review' request on the PR has no readable time"
     if any(ge(a, receipt_at) for a in asked):
         return "", ""
-    if not _pushed_at(ctx, head):
+    pushed = _pushed_at(ctx, head)
+    if not pushed:
         return "unbound", f"head {short}'s push time does not read"
     floor = _arrival_floor(ctx, head)
     if lt(receipt_at, floor):
@@ -614,16 +622,29 @@ def _receipt_binding(
     else:
         return "unbound", "no request before it reads"
     what = "the '@codex review' request" if kind == REVIEW_TRIGGER_MANUAL else "the PR's opening"
-    if gt(floor, req):
+
+    def not_before(pushed: str) -> tuple[ReceiptBinding, str] | None:
+        if lt(pushed, req):
+            return None
         return "unbound", (
-            f"head {short} arrived at {floor}, after {what} at {req} it may answer, so which head"
-            " it reviewed is not recorded"
+            f"head {short} arrived at {newest(pushed, floor)}, not before {what} at {req} it may"
+            " answer, so which head it reviewed is not recorded"
         )
+
+    late = not_before(pushed)
+    if late is not None:
+        return late
     if not bare_at or trigger != kind or lt(bare_at, receipt_at):
         return "unbound", (
             f"{rev}'s summary does not mark the round Completed naming no commit at or after it,"
             f" triggered by '{kind}' ({what} at {req})"
         )
+    pushed = _pushed_at(ctx, head, again=True)
+    if not pushed:
+        return "unbound", f"head {short}'s push time does not read again"
+    late = not_before(pushed)
+    if late is not None:
+        return late
     return "approves", f"answering {what} at {req}, after head {short} arrived at {floor}"
 
 
@@ -1261,15 +1282,23 @@ def nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
     the reviewer's evidence for the head that ``_evidence`` reads (the newest summary's newest
     row Running on the head, a review, a comment stamped with the head, verdict or findings); any
     Code Review row of the newest summary
-    that names the head, whatever its status, or whose stamp does not read; and a '@codex review'
+    that names the head, whatever its status, or whose stamp does not read; a 👍 made since the
+    head's arrival that no summary row gives to another head (one before the commit's date, which
+    the state reads as an earlier head's, is this head's when the committer's clock ran ahead,
+    ludics#1623); and a '@codex review'
     request by anyone (a request whose time does not read included), at or after the head's
     arrival (``_arrival_floor``), whatever the watch's watermark. That last one is the record that
     makes the nudge once per head across processes (a re-armed watch, another host) and that
-    counts a hand nudge too, as the failed run's re-request counts its own (#453). Not read: the
-    reactions (the state read just judged them), a request older than the head's arrival (an
+    counts a hand nudge too, as the failed run's re-request counts its own (#453). Of the
+    reviewer's words the newest counts, and a request made after it is what stands
+    (``_word_or_request``). Not read: a 👍 or a request older than the head's arrival (an
     earlier head's), the request's wording beyond the summon itself, and older summaries (a Running
     row there is a round since written past, ludics-lite#752)."""
     rev = ctx.reviewer
+    try:
+        reactions = feed(ctx, f"issues/{pr}/reactions?per_page=100")
+    except ReadFailed:
+        return NudgeBarred(f"the reactions API did not answer ({ctx.session.err_line()})")
     try:
         comments = state_comments(ctx, pr)
     except ReadFailed:
@@ -1285,20 +1314,26 @@ def nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
         return NudgeBarred(f"the pulls API did not answer for the head SHA ({head.err})")
     short = _short(head.sha)
     try:
-        kind, ev_at, unread, _row = _evidence(comments, reviews, rev, head.sha)
+        kind, ev_at, unread, row_sha = _evidence(comments, reviews, rev, head.sha)
         done_kind, done_at, done_sha = _done_row(comments, rev)
         asked = _requests(comments, rev)
+        plus_at = jstr(alt(jmax([
+            idx(r, "created_at") for r in reactions if login_is(r, rev) and idx(r, "content") == "+1"
+        ]), ""))
     except JqError:
         return NudgeBarred("the reviewer's evidence for the head did not parse")
     if unread:
         return NudgeBarred(f"a {rev} Code Review Running row could not be read")
+    words: list[tuple[str, str]] = []
     if kind:
-        return _word_or_request(
-            ctx, asked, head, ev_at, f"{rev} left {kind} evidence for head {short} at {ev_at}")
+        words.append((ev_at, f"{rev} left {kind} evidence for head {short} at {ev_at}"))
     if done_sha and head.sha.startswith(done_sha):
-        return _word_or_request(
-            ctx, asked, head, done_at,
-            f"{rev}'s summary marks head {short}'s Code Review {done_kind} at {done_at}")
+        words.append((done_at, f"{rev}'s summary marks head {short}'s Code Review {done_kind} at {done_at}"))
+    if plus_at and not row_sha and ge(plus_at, _request_floor(ctx, head)):
+        words.append((plus_at, (
+            f"a 👍 from {rev} at {plus_at} may be head {short}'s, made since it arrived, and a request"
+            " would clear it"
+        )))
     try:
         rows = _stamp_rows(body_of(_newest_summary(comments, rev)))
     except JqError:
@@ -1306,8 +1341,12 @@ def nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
     if any(r is None for r in rows):
         # Review of #583, round 5: a row whose stamp does not read may be this head's, terminal.
         return NudgeBarred(f"a {rev} Code Review row could not be read")
-    if any(r is not None and head.sha.startswith(jstr(r["sha"])) for r in rows):
-        return NudgeBarred(f"{rev}'s summary has a Code Review row naming head {short}")
+    words += [
+        (sub_once(jstr(r["at"]), _FRACTION_Z, "Z"), f"{rev}'s summary has a Code Review row naming head {short}")
+        for r in rows if r is not None and head.sha.startswith(jstr(r["sha"]))
+    ]
+    if words:
+        return _word_or_request(ctx, asked, head, words)
     return _request_record(ctx, asked, head)
 
 
@@ -1364,10 +1403,15 @@ def stall_nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
     return _request_record(ctx, asked, head)
 
 
-def _word_or_request(ctx: Ctx, asked: list[Json], head: Head, at: str, why: str) -> NudgeBarred:
-    """What bars a head the reviewer left a word on at ``at``: the word (``why``), or the request
-    made on the head since, when there is one -- it answered the word (the Failed row a watch
-    re-requested over), and is what the head now waits on."""
+def _word_or_request(ctx: Ctx, asked: list[Json], head: Head, words: list[tuple[str, str]]) -> NudgeBarred:
+    """What bars a head the reviewer left ``words`` on, each (when, what it is): the newest of them,
+    or the request made on the head since, when there is one -- it answered the word (the Failed
+    row a watch re-requested over), and is what the head now waits on. A word whose time does not
+    read is taken as the newest, and no request as made since."""
+    for at, why in words:
+        if not _ISO_STAMP.fullmatch(at):
+            return NudgeBarred(why)
+    at, why = max(words, key=lambda word: word[0])
     record = _request_record(ctx, asked, head)
     return record if isinstance(record, NudgeBarred) and record.asked > at else NudgeBarred(why)
 

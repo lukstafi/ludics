@@ -40,7 +40,9 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   first seen on the final poll, or without a healthy status read, stays pending too; re-arm on the
   printed watermark and the next watch owes it its grace. Comments that arrive after the extension
   was fixed stay pending for the next watch. Ordinary replies and edits reset nothing, and a quiet
-  exit reports the extended elapsed time;
+  exit reports the extended elapsed time. Under ``--no-nudge`` a request buys no time past the
+  window: its grace holds the advice as every other hold does (below), and one still inside it at
+  the window's end stays pending in the printed watermark;
 - a `failed` run (a Failed summary row, or a Completed one naming no commit, #787, or recording
   no findings either way, #1387) is re-requested by the watch itself, once per head per process,
   on a state read fresh after the round, and the request is sent ONCE whatever its error (it may
@@ -50,7 +52,9 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   on the head (``-again``) is handed back at once, through the final read, with no grace. The
   failure comment is not a round (ludics#824, ``only_init_failure``): a round whose only items
   about the head are that comment, over such a first failure, prints it for the record and goes on
-  to the request rather than ending on it;
+  to the request rather than ending on it. A first failure the wait does end on, since the final
+  poll was first to see it or other items about the head came with it, is named with its move
+  (``unanswered_failure``);
 - an `expected` verdict -- a 👀 round that ended without a review of the head (a push landed
   during it), or a head with no 👀 past its grace -- is answered with the watch's own
   '@codex review' (ludics-lite#570), once per head, when the verdict's re-reads stand and
@@ -401,6 +405,8 @@ class Watch:
         # through, with the failure line the window's end prints: an attempt is once per head as a
         # post is, but it buys no request grace (review of #770, round 1).
         self.stall_failed: dict[str, str] = {}
+        # The head whose first failure this watch answered with its request, as the state names it.
+        self.rerequested = ""
         # This round's branch-tip read (#960), read only where something is reported on it.
         self.tip_read: Tip | None = None
 
@@ -516,7 +522,7 @@ class Watch:
         )
         self.record()
 
-    def only_init_failure(self, state: State, rerequested: str) -> bool:
+    def only_init_failure(self, state: State) -> bool:
         """Is everything this round saw about the head the reviewer's initialization failure, over
         a state that reads it as a FIRST failure the loop answers itself (ludics#824)? Then it is
         not a round: on ludics#821 the window opened on that state, said "`watch` posts it itself",
@@ -531,7 +537,7 @@ class Watch:
         if p.init_n == 0 or p.init_n != p.on_n or state.tok != "failed":
             return False
         fsha = _upto(state.detail, "|")
-        return _upto(_after(state.detail, "|"), "|") in _FIRST_FAILURES and rerequested != fsha
+        return _upto(_after(state.detail, "|"), "|") in _FIRST_FAILURES and self.rerequested != fsha
 
     def note_init_failure(self) -> None:
         p = self.polled
@@ -627,6 +633,14 @@ class Watch:
             " still need its grace"
         )
 
+    def keep_pending(self, state: State, move: str) -> None:
+        """Hold the outgoing issue-comment cursor below a ``nudged`` state's request, so that the
+        next watch still owes it its grace."""
+        pending = _upto(state.detail, "|")
+        if _NUMBER.fullmatch(pending) and 0 < int(pending) <= mark_of(self.mark, 2):
+            self.mark = f"{mark_of(self.mark, 1)},{int(pending) - 1},{mark_of(self.mark, 3)}"
+            warn(f"nudge {pending} remains pending; {move}")
+
     def act(self, state: State) -> None:
         """``watch_act``: what the wait ended on, by name, and the round itself on stdout."""
         p = self.polled
@@ -639,15 +653,7 @@ class Watch:
         if not p.head:
             extra += " (the head did not read this round, so nothing was held back for being old)"
         if state.tok == "nudged":
-            pending = _upto(state.detail, "|")
-            if _NUMBER.fullmatch(pending):
-                pid = int(pending)
-                if pid > 0 and mark_of(self.mark, 2) >= pid:
-                    self.mark = f"{mark_of(self.mark, 1)},{pid - 1},{mark_of(self.mark, 3)}"
-                    warn(
-                        f"nudge {pending} remains pending; keep an observer after handling these"
-                        " review items"
-                    )
+            self.keep_pending(state, "keep an observer after handling these review items")
         elif state.tok == "unknown":
             self.preserve_unarmed_nudge(self.last_healthy_mark, None, state)
         if self.mark != original_mark:
@@ -666,7 +672,26 @@ class Watch:
         else:
             p.out = f"{p.out}\n{threads}\n{self.rounds_trailer()}"
         self.tip_note()
+        move = self.unanswered_failure(state)
+        if move:
+            _say(move)
         _say(p.out)
+
+    def unanswered_failure(self, state: State) -> str:
+        """The move over a first failure standing as the wait ends on activity, or "": the loop
+        answers one itself, but not one its final poll was first to see, or one that came with
+        other items about the head."""
+        fsha, _, rest = state.detail.partition("|")
+        kind = _upto(rest, "|")
+        if state.tok != "failed" or kind not in _FIRST_FAILURES or self.rerequested == fsha:
+            return ""
+        if not self.nudge:
+            return self.failure_advice(fsha, kind)
+        what = "run" if kind == "run" else "initialization"
+        return (
+            f"the failed {what} on head {fsha} is not answered yet, since the wait ended with it:"
+            " re-arm the watch, which posts the one '@codex review' when nothing bars it"
+        )
 
     def threads_line(self) -> str:
         """The open review threads on the round's head and on earlier heads (ludics-lite#587), from
@@ -790,18 +815,7 @@ class Watch:
             return None
         now = self.clock.now()
         hold = self.first_seen.get(head, now) + self.ctx.pickup
-        if hold > now:
-            return hold
-        match read:
-            case NudgeBarred(asked=asked) if asked:
-                age = age_of(asked, self.clock.time())
-                if age is not None and age < self.cfg.grace:
-                    return now + self.cfg.grace - age
-                return None
-            case NudgeBarred() | NudgeClear():
-                return None
-            case _:
-                assert_never(read)
+        return hold if hold > now else self.request_hold(read)
 
     def stall_nudge(self, read: NudgeRead) -> str | None:
         """The automatic '@codex review' over a stalled round (ludics-lite#760): None when it was
@@ -1089,34 +1103,41 @@ class Watch:
         if state.tok == "nudged":
             # ludics#1539: a `nudged` head is nudged only when its request was an earlier head's
             # (``nudge_or_remedy``), and then held as an `expected` one is; a request standing on
-            # the head has had its grace, so nothing holds its remedy. Its verdict is always the
+            # the head holds its remedy for its own grace, which the state's age is not: the state
+            # reads plain requests, the record a quoted one too, which may be newer. Its verdict is always the
             # grace's, so the read that clears it -- ``end``'s final one too, whose head date may
             # read where the loop's did not -- holds it to the head's own grace while that runs.
             read = nudge_read(self.ctx, self.pr)
             if not isinstance(read, NudgeClear):
-                return None
+                return self.request_hold(read)
             if state.age is not None and state.age < self.cfg.grace:
                 return now + self.cfg.grace - state.age
         hold = self.first_seen.get(head, now) + self.ctx.pickup
         if hold > now:
             return hold
-        if read is None:
-            read = nudge_read(self.ctx, self.pr)
-        match read:
-            case NudgeBarred(asked=asked) if asked:
-                age = age_of(asked, self.clock.time())
-                if age is not None and age < self.cfg.grace:
-                    return now + self.cfg.grace - age
-                return None
-            case NudgeBarred() | NudgeClear():
-                return None
-            case _:
-                assert_never(read)
+        return self.request_hold(read or nudge_read(self.ctx, self.pr))
 
     def grace_deadline(self, state: State) -> int | None:
+        """When the wait ``state`` buys past the ordinary window ends, or None when it buys none.
+        Under ``--no-nudge`` a request buys none: its grace holds the advice inside the window the
+        caller set, and stays pending for the next watch (``in_grace``)."""
         if state.tok not in ("reviewing", "nudged") or state.age is None:
             return None
+        if state.tok == "nudged" and not self.nudge:
+            return None
         return self.clock.now() + self.cfg.grace - state.age
+
+    def in_grace(self, state: State) -> bool:
+        return state.tok == "nudged" and (state.age is None or state.age < self.cfg.grace)
+
+    def request_hold(self, read: NudgeRead) -> int | None:
+        """Until when a request standing on the head holds a nudge: the rest of its grace."""
+        if not isinstance(read, NudgeBarred) or not read.asked:
+            return None
+        age = age_of(read.asked, self.clock.time())
+        if age is not None and age < self.cfg.grace:
+            return self.clock.now() + self.cfg.grace - age
+        return None
 
     def post_request(self) -> tuple[bool, str]:
         """The watch's one write, ATTEMPTED ONCE: a failure that did land would otherwise
@@ -1155,7 +1176,6 @@ class Watch:
         extension_end: int | None = None
         extension_kind = ""
         extension_mark = ""
-        rerequested = ""
         rerequest_end: int | None = None
         last_key: str | None = None
         last_pause: int | None = None
@@ -1191,7 +1211,7 @@ class Watch:
             tok = state.tok
             if tok == "failed":
                 fkind = _cut_f12(state.detail)
-                if _after(fkind, "|") in _FIRST_FAILURES and rerequested != _upto(fkind, "|"):
+                if _after(fkind, "|") in _FIRST_FAILURES and self.rerequested != _upto(fkind, "|"):
                     ctx.snap.drop()
                     state = gated_state(ctx, pr)
                     tok = state.tok
@@ -1217,7 +1237,7 @@ class Watch:
                 candidate_end = own + cfg.grace
                 candidate_kind = "nudged"
 
-            if self.polled.on_n > 0 and not self.only_init_failure(state, rerequested):
+            if self.polled.on_n > 0 and not self.only_init_failure(state):
                 self.act(state)
                 return 0
             if self.polled.on_n > 0:
@@ -1265,9 +1285,9 @@ class Watch:
                     fsha = _upto(detail, "|")
                     fkind = _upto(_after(detail, "|"), "|")
                     first = fkind in _FIRST_FAILURES
-                    if first and rerequested != fsha and not self.nudge:
+                    if first and self.rerequested != fsha and not self.nudge:
                         return self.end(tok, "", remedy="failed-run")
-                    if first and rerequested != fsha and fkind != "run":
+                    if first and self.rerequested != fsha and fkind != "run":
                         refused = self.init_failure_gate(fsha)
                         if refused is not None:
                             return self.end(
@@ -1275,10 +1295,10 @@ class Watch:
                                 "the watch did not post the '@codex review' over the initialization"
                                 f" failure on head {fsha}: {refused.why}. {refused.move}",
                             )
-                    if first and rerequested != fsha:
+                    if first and self.rerequested != fsha:
                         posted, post_err = self.post_request()
                         if posted:
-                            rerequested = fsha
+                            self.rerequested = fsha
                             rerequest_end = self.clock.now() + cfg.grace
                             candidate_end = rerequest_end
                             candidate_kind = "nudged"
@@ -1352,7 +1372,7 @@ class Watch:
                                 extension_kind = "nudged"
                             was = "nudged"
                             quiet = 0
-                    self.advice_held = hold is not None and not self.nudge
+                    self.advice_held = not self.nudge and (hold is not None or self.in_grace(state))
                     if hold is not None and self.nudge:
                         # Held: the window stays open to the hold, as it does for a fresh nudge, an
                         # extension already running included (each hold is bounded: the pickup
@@ -1437,6 +1457,8 @@ class Watch:
             _say(f"watermark: {self.mark}")
             return 3
         if self.advice_held:
+            if self.in_grace(self.state):
+                self.keep_pending(self.state, "re-arm on the watermark below")
             _say(self.held_advice())
         elapsed = timeout if extension_end is None else self.clock.now() - start
         _say(f"{self.quiet_line(str(elapsed))}; status: {self.line(self.state)}")

@@ -2567,10 +2567,16 @@ test_a_commitless_receipt_approves_no_other_head() {
   HEAD_AT=2026-10-26T10:22:00Z
   run_status
   assert_eq "$(state_tok "$STATE")" expected "a head pushed after the request is not approved by its receipt"
-  assert_contains "$STATE" "arrived at 2026-10-26T10:22:00Z, after the '@codex review' request at 2026-10-26T10:21:23Z" \
+  assert_contains "$STATE" "arrived at 2026-10-26T10:22:00Z, not before the '@codex review' request at 2026-10-26T10:21:23Z" \
     "the line says why the head does not read"
   assert_contains "$STATE" "a verdict for an unknown head" "and what the receipt is then"
   assert_not_contains "$LINE" "FAILED" "never the failed run"
+  HEAD_AT=2026-10-26T10:21:23Z
+  run_status
+  assert_eq "$(state_tok "$STATE")" expected "a push in the request's own second has no order with it (review of #1998)"
+  HEAD_AT=2026-10-26T10:21:22Z
+  run_status
+  assert_eq "$(state_tok "$STATE")" approved "control: a second earlier, it has"
   HEAD_AT=""
   run_status
   assert_eq "$(state_tok "$STATE")" expected "a push that does not read binds the receipt to no head"
