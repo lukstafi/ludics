@@ -6,8 +6,8 @@ a window the registry had REFUSED, since nothing tied the message to the step's 
 those steps, in that order, with the message printed only for a request whose step exited 0:
 
     execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <s>]
-                     [--allow-suspend <id>]... [--allow-drift <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]
-                     [--unstick <box> <name>] [--status <file>]
+                     [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]... [--wake] [--wave <wave.json>]
+                     [--skip <box>]... [--message <file>] [--unstick <box> <name>] [--status <file>]
 
 It composes the existing ``execution run`` and ``execution window`` calls, each a fleet-worker.sh
 of this checkout invoked as the coordinator invokes it, so every check they make (the lease, the
@@ -331,6 +331,17 @@ be established is named with the reason. The count holds nothing: one that canno
 ``ASSIGN NOTE`` saying why.
 Wave drive asks for no approval on it, and relays it with the rest of this verb's stderr, on return.
 
+THE OWED RUN (ludics#1965). A halt stops new work, not the correctness run that an open PR in review
+already owes. ``--owed <id>`` (repeatable) is the coordinator's word that a request is such a run: its
+``run`` carries registry.py's THE OWED RUN mark, so a standing halt admits it and the record's
+``owed_halt`` names that halt; with no halt the flag changes nothing. It names a correctness block of
+the call by the worker's own request id, wherever THE PLACEMENT then runs it; wave drive never passes
+it and no block can carry it. Any other ordinary request is action required (exit 5) at the first
+``run`` or ``window`` asked under the halt, whatever its box holds, its diagnostic naming this flag
+where it applies. The boundary: the PR is not read, so that it is open and owes the run is the
+coordinator's to know; and the registry alone reads the halt, so a host that is asleep, not ready or
+out of disk is answered first, as for any request.
+
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
 the unique row whose worker matches the base, as one of its structured placements (boardstore's THE
@@ -398,8 +409,9 @@ THE WINDOW REFUSAL's boundary, a closed list of what it reads: the step's exit a
 holder with no deadline recorded, a full box, a gap answer, a halt, a failed read and every other
 refusal are none, and one block with any other outcome leaves the whole call an ordinary refusal; so
 does an ALREADY one, whose worker may never have been resumed with what an earlier call dispatched.
-The registry checks the box before the lane lock and the halt, so either of those is met, and refuses
-in the ordinary way, only once the measurement has ended. A block asked on several boxes (THE PLACEMENT) is one when a measurement holds any of them,
+The registry checks the halt before the box (THE OWED RUN), so a halted request is no window's to wait
+for; it checks the lane lock after it, so that one is met, and refuses in the ordinary way, only once
+the measurement has ended. A block asked on several boxes (THE PLACEMENT) is one when a measurement holds any of them,
 the others merely full or skipped, and names the one due first: the box to wait for, and, once it is
 overdue, never hidden behind a later one.
 
@@ -451,7 +463,7 @@ from ludics.prreview.core import GhSession, load_config as load_pr_config
 from ludics.prreview.measurement import hits, open_rows
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
-         " [--allow-suspend <id>]... [--allow-drift <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
+         " [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
          " [--unstick <box> <name>] [--status <file>]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
@@ -515,6 +527,7 @@ class AssignArgs:
     skip: list[str] = field(default_factory=lambda: list[str]())
     drift: list[str] = field(default_factory=lambda: list[str]())
     allow: list[str] = field(default_factory=lambda: list[str]())  # THE LONG WINDOW's approved requests
+    owed: list[str] = field(default_factory=lambda: list[str]())  # THE OWED RUN's requests
 
 
 def parse(args: list[str]) -> AssignArgs:
@@ -524,13 +537,15 @@ def parse(args: list[str]) -> AssignArgs:
     skip: list[str] = []
     allow: list[str] = []
     drift: list[str] = []
+    owed: list[str] = []
     no_gap = wake = False
     deadline = message = status = wave = ""
     unstick: tuple[str, str] | None = None
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("--request", "--deadline", "--message", "--status", "--wave", "--skip", "--allow-suspend", "--allow-drift"):
+        if arg in ("--request", "--deadline", "--message", "--status", "--wave", "--skip", "--allow-suspend", "--allow-drift",
+                   "--owed"):
             if i + 1 >= len(args) or not args[i + 1]:
                 die(f"execution assign: expected a value for {arg} ({USAGE})")
             value = args[i + 1]
@@ -542,6 +557,8 @@ def parse(args: list[str]) -> AssignArgs:
                 allow.append(value)
             elif arg == "--allow-drift":
                 drift.append(value)
+            elif arg == "--owed":
+                owed.append(value)
             elif arg == "--deadline":
                 if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
                     die("execution assign: --deadline takes a positive whole number of seconds")
@@ -578,7 +595,8 @@ def parse(args: list[str]) -> AssignArgs:
     if wave and os.path.realpath(wave) in {os.path.realpath(p) for p in (message, status) if p}:
         die("execution assign: --wave is read, never written: name another --message or --status file")
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
-                      wave, skip, drift=list(dict.fromkeys(drift)), allow=list(dict.fromkeys(allow)))
+                      wave, skip, drift=list(dict.fromkeys(drift)), allow=list(dict.fromkeys(allow)),
+                      owed=list(dict.fromkeys(owed)))
 
 
 def read_text(path: str, what: str) -> str:
@@ -859,9 +877,9 @@ def leg_command(fw: str, block: dict[str, Any], revision: str) -> str:
     return f"{fw} {shlex.join(words)} -- {tail}"
 
 
-def payload_of(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
+def payload_of(base: dict[str, Any], block: dict[str, Any], *, owed: bool = False) -> dict[str, Any]:
     """The ``run``/``window`` reservation: the base, the block's request fields, its checkout beside
-    them (THE CHECKOUT), and the worker's command as the dispatch's evidence."""
+    them (THE CHECKOUT), and the worker's command as the dispatch's evidence; ``owed`` adds THE OWED RUN's mark."""
     request = base_request(base)
     request.update({key: block[key] for key in BLOCK_REQUIRED})
     asked = block.get("command") if "command" in block else block["runner"]
@@ -873,6 +891,8 @@ def payload_of(base: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
     payload.update(measured_inputs(base, block))
     if "placed_for" in block:
         payload["placed_for"] = block["placed_for"]  # registry.py, THE PLACED REQUEST
+    if owed:
+        payload["owed_run"] = True  # registry.py, THE OWED RUN
     return payload
 
 
@@ -1509,6 +1529,10 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             qualifier = " with declared inputs" if flag == "--allow-drift" else ""
             die(f"execution assign: {flag} {', '.join(map(execution.shown, unasked))} names no measurement this call assigns"
                 f"{qualifier}; nothing assigned")
+    correctness = {b["request_id"] for b in selected if b["kind"] == "correctness"}
+    if unasked := [i for i in parsed.owed if i not in correctness]:
+        die(f"execution assign: --owed {', '.join(map(execution.shown, unasked))} names no correctness request this call"
+            " assigns; nothing assigned")
     base_fields = cast(dict[str, Any], base)
     # THE PLACEMENT's facts: the wave's places and, when a block names a need, the project's order.
     facts: Facts | None = load_facts(parsed.wave, base_fields, any("needs" in block for block in selected)) if parsed.wave else None
@@ -1907,7 +1931,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     if room.rc:
                         err(f"ASSIGN NOTE {shown_id}: cannot read free space on {execution.shown(box)}"
                             f" (exit {room.rc}); asked as before")
-                payload = payload_of(base_fields, asked)
+                payload = payload_of(base_fields, asked, owed=request_id in parsed.owed)
                 if request_id in checked_heads:
                     payload["resolved_revision"] = checked_heads[request_id]
                 answer = take(cfg, verb, payload)
