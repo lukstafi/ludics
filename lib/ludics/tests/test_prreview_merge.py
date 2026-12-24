@@ -1045,6 +1045,10 @@ class Production(unittest.TestCase):
                 ("--repo", "x/y", "retry", "run", "watch", "o/r#101", "-R", "O/R"),
                 ("--repo", "o/r", "retry", "run", "watch", "o/r#101", "-R", "x/y"),
                 ("retry", "run", "watch", "o/r#101", "--repo", "x/y"),
+                # A later flag never hides an earlier one.
+                ("--repo", "o/r", "retry", "run", "watch", "101", "-R", "x/y", "--repo=o/r"),
+                ("retry", "run", "watch", "o/r#101", "-R", "x/y", "-R", "o/r"),
+                ("retry", "run", "watch", "101", "-R=x/y", "--repo", "o/r"),
             ):
                 with self.subTest(entry=entry[0], args=args):
                     self.route([])
@@ -1053,6 +1057,13 @@ class Production(unittest.TestCase):
                     self.assertIn("two explicit targets that disagree; name the repo once", done.stderr)
                     self.assertIn("o/r", done.stderr)
                     self.assertIn("x/y", done.stderr)
+                    self.assertEqual(self.calls(), [])
+            for flag in ("-R", "--repo"):
+                with self.subTest(entry=entry[0], empty=flag):
+                    self.route([])
+                    done = self.run_cmd(entry, "--repo", "o/r", "retry", "run", "watch", "101", f"{flag}=")
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                    self.assertIn(f"run watch: {flag} needs owner/name", done.stderr)
                     self.assertEqual(self.calls(), [])
 
     def test_rerun_tip_and_run_watch_accept_a_case_difference_and_override_the_default(self) -> None:
@@ -1073,6 +1084,7 @@ class Production(unittest.TestCase):
                     (("retry", "run", "watch", "o/r#101"), "run 101 in o/r: success"),
                     (("retry", "run", "watch", "101", "-R", "o/r"), "run 101 in o/r: success"),
                     (("retry", "run", "watch", "o/r#101", "-R", "O/R"), "run 101 in o/r: success"),
+                    (("retry", "run", "watch", "101", "-R", "O/R", "--repo=o/r"), "run 101 in o/r: success"),
                 ):
                     with self.subTest(entry=entry[0], leading=leading, default=default, args=args):
                         self.route(routes)
