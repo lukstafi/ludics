@@ -1156,8 +1156,20 @@ class Gate:
         absence the clock still settles (``_no_workflow``). Anything else is a 4: nothing here
         establishes that no workflow fires on the change, so a missing run is most likely an Actions
         outage or a startup failure, never the path-filter allowance -- unless the read cap stopped
-        the recognition (ludics#1950), which says nothing about the change but that it was not read."""
+        the recognition (ludics#1950). That is reported before any further read, whose failure would hide it."""
         repo = self.repo
+        absent = (f"no workflow run exists for this head in the {fmt_age(age)} since it appeared — past the"
+                  f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE) — and the paths-ignore"
+                  " recognition")
+        if reads.range_capped:
+            return RunSignal(
+                4,
+                0,
+                waived_runs,
+                f"{absent} did not finish: {reads.range_refusal}. Run this command again, or merge with"
+                " --allow-no-verdict after verifying locally",
+                runless=True,
+            )
         if reads.unanswered is not None:
             return RunSignal(
                 3,
@@ -1188,18 +1200,6 @@ class Gate:
                 waived_runs,
                 f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and {repo}"
                 " has no workflow to create one: none is listed, and neither the head nor the base holds one",
-            )
-        absent = (f"no workflow run exists for this head in the {fmt_age(age)} since it appeared — past the"
-                  f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE) — and the paths-ignore"
-                  " recognition")
-        if reads.range_capped:
-            return RunSignal(
-                4,
-                0,
-                waived_runs,
-                f"{absent} did not finish: {reads.range_refusal}. Run this command again, or merge with"
-                " --allow-no-verdict after verifying locally",
-                runless=True,
             )
         because = f" ({reads.range_refusal})" if reads.range_refusal else ""
         return RunSignal(

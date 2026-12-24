@@ -789,6 +789,28 @@ class GateLoop(unittest.TestCase):
         self.assertIn("whether any workflow's trigger fires on this change could not be read", self.out.getvalue())
         self.assertFalse([c for c in gh.calls if any("actions/workflows" in a for a in c)])
 
+    def test_a_failed_read_after_the_cap_does_not_hide_it(self) -> None:
+        # The recognition read a workflow list and then met its read cap (ludics#1950); asking for
+        # the list again would fail, and that failure is not what kept the head from clearing.
+        head, base, below = "a" * 40, "b" * 40, "c" * 40
+        gh = FakeGh()
+        gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic")
+        gh.on("pulls/7", out=f"{head}\t{base}\ttopic")
+        gh.on(f"commits/{head}/check-runs", out="")
+        gh.on(f"actions/runs?head_sha={head}", out="")
+        gh.on(f"compare/{base}...{head}?per_page=250", out=f"2\n0\n{below}\t{base}\n{head}\t{below}")
+        gh.on(f"compare/{base}...{head}", out=base)
+        gh.on("pulls?state=closed", out="d" * 40)
+        gh.on(f"commits/{'d' * 40}/check-runs", out="1\nci\tgithub-actions")
+        gh.on("actions/workflows?per_page=100", "--jq .total_count", rc=1, err="gh: HTTP 503")
+        gh.on("actions/workflows?per_page=100", out="1\n1\tci\tactive")
+        gh.on(f"commits/{head}?per_page=100", out=f"\t{below}\ndocs/a.md\t")
+        gh.on(f"commits/{head}", out="2026-01-01T00:00:00Z")
+        gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600), LUDICS_PR_IGNORE_MAX_COMMITS="1")
+        self.assertEqual((gate.check("7", 0), gate.verdict), (4, "unjudged"), self.out.getvalue())
+        self.assertIn(f"recognition did not finish: the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped"
+                      f" it at {below[:8]}, in a range of 2 commits", self.out.getvalue())
+
     def test_a_cancelled_job_of_an_advisory_workflow_does_not_hold_the_gate(self) -> None:
         # ludics-lite#785: the check is named for its job (build), the list for its workflow; the
         # run's check suite (2) ties the two together. Without the workflow named, it holds.

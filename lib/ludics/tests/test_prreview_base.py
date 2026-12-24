@@ -2330,52 +2330,23 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self.assertEqual(rc, 0, out + err)
                 self.assertEqual(len(self._commit_reads(gh.asked)), left)
 
-    LONG_PUSH = ("not every push in its {} commits is known to have brought at most 1000, past which GitHub"
-                 " ignores path filters")
-
-    @staticmethod
-    def _pushed(tip: str, below: str, size: int) -> dict[str, Answer]:
-        """``tip`` was pushed to main, ``size`` commits above ``below``."""
-        return {f"repos/o/r/actions/runs?head_sha={tip}&event=push&branch=main&per_page=1": '{"total_count": 2}',
-                f"repos/o/r/compare/{below}...{tip}?per_page=1": json.dumps({"total_commits": size})}
-
-    def test_past_1000_commits_every_push_must_be_one_github_filters(self) -> None:
-        # GitHub runs a workflow for a push of more than 1000 commits whatever its filter says, and
-        # that run may not be listed yet: for the tip's own push, or for one just before it.
-        chain, answers = self._merges_world(2400, 240)
-        half, quarters = chain[119], (chain[59], chain[179])
-        split = {**self._pushed(half, A, 1200), **self._pushed(quarters[0], A, 600),
-                 **self._pushed(quarters[1], half, 600)}
-        beside = {k: v for k, v in split.items() if half not in k}
-        beside.update({**self._pushed(chain[118], A, 1190), **self._pushed(chain[58], A, 590),
-                       **self._pushed(chain[178], chain[118], 600)})
-        long_older = {**split, **self._pushed(quarters[0], A, 1100)}
-        for case, more, expected in (
-            ("small pushes", split, 0),
-            ("the middle commit was not a push's tip", beside, 0),
-            ("one part no push run splits", {k: v for k, v in split.items() if quarters[1] not in k}, 4),
-            ("a part that stays long however it is split", long_older, 4),
-            ("no push runs", {k: '{"total_count": 0}' if "/runs?" in k else v for k, v in split.items()}, 4),
-            ("unread push runs", {k: v for k, v in split.items() if "/runs?" not in k}, 4),
-            ("an unread size", {k: v for k, v in split.items() if "/compare/" not in k}, 4),
-        ):
-            with self.subTest(case=case):
-                rc, out, err, _ = base_run({**answers, **more}, ["main", "--snapshot"])
+    def test_a_range_past_1000_commits_refuses_before_reading_any(self) -> None:
+        # GitHub runs a workflow for a push of more than 1000 commits whatever its filter says, and a
+        # range that long may hold one whose run is not listed yet.
+        refused = "a range of 1001 commits is past 1000, and GitHub ignores path filters for a push that long"
+        for total, expected in ((1000, 0), (1001, 4)):
+            with self.subTest(total=total):
+                chain, answers = self._merges_world(total, 240)
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"])
                 self.assertEqual(rc, expected, out + err)
-                self.assertEqual(self.LONG_PUSH.format(2400) in out, expected == 4, out)
-        # The first of two pushes in a row brought 1001 commits by one docs-only merge: the second
-        # is the tip, and hides from the tip alone that a run of the first is on its way.
-        chain, answers = self._merges_world(1002, 2)
-        answers.update(self._pushed(chain[0], A, 1001))
-        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
-        self.assertEqual(rc, 4, out + err)
-        self.assertIn(self.LONG_PUSH.format(1002), out)
-        # A PR's commits are no branch's pushes: nothing is asked that could split its range.
-        gh = Endpoints(answers)
-        reads = Reads(GhSession(config(), run=gh, sleep=lambda _s: None), "o/r", RecognitionLimits(), lambda _name: False)
+                self.assertEqual(len(self._commit_reads(gh.asked)), 240 if expected == 0 else 0)
+        self.assertIn(f"path-filter proof for Lean\\ proofs not attempted: {refused}; the proven workflow's next"
+                      " push run clears this (a merge touching that workflow's own paths starts one)", out)
+        # A PR is told why, and is sent for no push run.
+        reads = Reads(GhSession(config(), run=Endpoints(answers), sleep=lambda _s: None), "o/r",
+                      RecognitionLimits(), lambda _name: False)
         self.assertIsNone(reads.range_files(A, chain[-1]))
-        self.assertEqual(reads.range_refusal, self.LONG_PUSH.format(1002))
-        self.assertEqual(len(gh.asked), 1)
+        self.assertEqual((reads.range_refusal, reads.range_capped), (refused, False))
 
     def test_a_wait_that_settles_on_the_grace_names_the_cap(self) -> None:
         answers = self._range_world(self._chain(251))
