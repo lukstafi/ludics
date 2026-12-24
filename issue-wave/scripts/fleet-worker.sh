@@ -289,7 +289,7 @@
 #   fleet-worker.sh execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap]
 #                          [--deadline <seconds>] [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]...
 #                          [--wave <wave.json>] [--wake] [--message <file>]
-#                          [--unstick <box> <name>] [--status <file>]
+#                          [--unstick <box> <name>] [--status <file>] [--queue]
 #                          # a worker's EXECUTION_REQUEST blocks, completed by the base's fields and
 #                          # each `execution run` (a measurement: `window <box>`, its deadline the
 #                          # flag's, else the block's, else 3600 s; ludics#1755; one past the wave's
@@ -305,7 +305,9 @@
 #                          # box did not answer ssh, nothing asked; ludics#1475; --wake wakes it
 #                          # once, outside any lock, and admits again; ludics#1664); --unstick
 #                          # sends the --message file to a CLI worker; --status writes its outcome as
-#                          # JSON; exit 6 a lost lease (lib/ludics/fleetworker/assign.py)
+#                          # JSON; --queue has the worker send again what full boxes alone kept
+#                          # back beside an assignment (ludics#1967); exit 6 a lost lease
+#                          # (lib/ludics/fleetworker/assign.py)
 #   fleet-worker.sh execution windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>
 #                          # a worker's WINDOWS_WITNESS_REQUEST: a measurement on its Linux side, boot-windows,
 #                          # the revision and script staged, the native driver, boot-linux, conclude; exit 0

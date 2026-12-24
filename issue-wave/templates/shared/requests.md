@@ -43,7 +43,9 @@ PRs changing either set during execution and after a pass until your @@BR@@ PR m
 numbers are no PR's evidence, add `"settings_only":true`: both sets are released when it concludes.
 
 Always name a measurement's `"deadline":<seconds>`: its whole time from its hold's opening to its
-conclusion. 1800 or less (the default bound; a wave file may set another) is assigned without
+conclusion. Size it from what your dry run, or an earlier run of the same commands, took: about half
+as long again, every arm counted. Batches for that box wait on what you name, or go elsewhere.
+1800 or less (the default bound; a wave file may set another) is assigned without
 asking; a longer one may wait for the coordinator's approval, and a block without one counts as
 3600. Do not understate it: your wait on it is read as a stall after that. A longer `--deadline` on
 the hold or leg itself, `leg_options` included, raises it (`--control` doubles a leg's).
@@ -144,6 +146,8 @@ You will be resumed with one of:
   For an `EXECUTION LEG UNREACHABLE` leg (exit 4), give the `observed_sha=` its log printed, or
   `null` when it printed none.
   An unreported finished run holds the box's reservation and blocks a sibling.
+- `EXECUTION_QUEUED <request_id>...`, below assignments: no slot is free for those yet. Run what was
+  assigned and report it. Once that is answered, send the queued blocks again, unchanged.
 - `EXECUTION_REFUSED <reason>` (sometimes with an offer of another box): keep implementing, or send
   a new request built for the offered box.
 - `EXECUTION_PENDING <request_id> <...>`: answer with the one line `PENDING <request_id>` and end

@@ -137,5 +137,7 @@ to `@@MAIN@@`.
   turn with a status block (PR, head SHA, and the `--override` reason where one is needed, naming
   each red or cancelled run and check it covers). It resumes you with the merge SHA for *After the
   merge*, or, the PR unmerged, to re-arm your merge wait.
+  A merge hold of the coordinator's may be lifted in a comment on the PR, which nothing reads to you
+  once your review has ended: read the PR feed (above) before you ask about the hold again.
 - **Your verification ends at your own merge.** Do not watch the main branch's later CI; that is
   the coordinator's integration loop. At most, read the run for your own merge commit once.

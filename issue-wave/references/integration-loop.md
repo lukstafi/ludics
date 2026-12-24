@@ -75,9 +75,10 @@ own head shows that red, once the red has an owner (below): its worker merges ov
 ship-pr's *The override* says. The reason names the red SHA, and each failing test as
 `test=<name>` once known (`halt` again updates it): a loop's later red at or past that commit,
 or whose log names that test, ends its `tip-run --wait` with `TIP-RUN HALT <id> matches the
-standing halt: ...` (`wave loop`'s `LOOP RED` line carries it after ` -- `;
+standing halt: ...` (`wave loop`'s `LOOP RED` line carries it after ` -- `, and names the
+failing tests when the entry has `red_lines`;
 `lib/ludics/fleetworker/tiprun.py`'s header, *THE HALT NOTE*, says what it compares). That is
-the owned red, not another to halt and rerun, unless the line adds that its log does not name a
+the owned red unless the line adds that its log does not name a
 halt's test: then it may be a second red. One red skips all of it, checked before the halt: **a
 red that a later merge fixed**. When `git log --first-parent <red sha>..<tip>` holds a merge
 whose PR names that failing test (or its issue) as the failure it fixes, the red is attributed

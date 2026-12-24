@@ -415,7 +415,7 @@ driver hands you as an attention line.
    fleet-worker.sh wave drive <wave.json>
    ```
 
-   It reads each such worker's returned turn by the marker in its final message and answers it:
+   It reads each such worker's returned turn by its final message's marker and answers it:
    a `WINDOWS_WITNESS_REQUEST` goes straight to coordinator attention, for `execution
    windows-witness` (see [executions.md, *Coordinator recipe for a worker's Windows
    witness*](executions.md#coordinator-recipe-for-a-workers-windows-witness)), an
@@ -424,15 +424,16 @@ driver hands you as an attention line.
    a `HANDBACK` saved under `handbacks/` and its task closed with `board close`. Without a PR, exact
    `RUN /absolute/path` lines select `board close --no-pr --run` (one flag per line); without either
    a PR or a run line the hand-back stays attention. `log --last-result` reads only the turn's last
-   completed message. A malformed `EXECUTION_RESULT` stays attention naming the expected JSON form.
+   completed message.
    Each turn is answered once: the ledger is `logs/drive.jsonl`. Anything a marker does not answer becomes an
-   attention line and is yours. This includes design questions, plans, vanished workers, reviews
-   with no verdict and merges without posted clearance for their head. An assignment that
-   needs a change or reconciliation goes to attention on the first try, as does a partial
-   assignment. A busy box or other retryable refusal goes to attention after six tries. Read
-   the assignment diagnostics and relay the cure before asking the worker to try again.
-   The heartbeat prints each new attention line and returns early when one arrives. Answer the
-   turn by hand. Queue deferred replies through the driver.
+   attention line and is yours: design questions, plans, vanished workers, reviews with no
+   verdict, merges without posted clearance for their head. An assignment that
+   needs a change or reconciliation goes to attention on the first try, as does a partial one,
+   unless full boxes alone kept the rest back (the worker sends those again). Other retryable
+   refusals go after six tries. Relay the cure the diagnostics name.
+   The heartbeat returns early on new attention. Answer by hand, deferred replies through the
+   driver. A box rule or merge hold you lift reaches a live worker only in a message: a `note` in
+   its `reserve/<task>-base.json` is on every assignment until removed.
    Passing results protect inputs until owner PR merge (`--after-task`), closure or hand-back
    without a PR (signal `--when-ready` for either). Execution conclusion alone cannot release them.
    Before clearing a merge with `--over-measurement`, trial-compile the measured head with every open

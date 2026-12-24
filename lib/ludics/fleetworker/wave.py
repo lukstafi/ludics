@@ -75,12 +75,14 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     file is ``reserve/<task>-<suffix>.json``
   loops             {<name>: {box, purpose, checkout, tip, command    default: {}
                     [, cpu][, integration][, poll][, reserve_slot][, standby {box, checkout}]
-                    [, failover_after][, backend]}}: an integration loop (waveloop.py;
+                    [, failover_after][, backend][, red_lines]}}: an integration loop (waveloop.py;
                     ``reserve_slot``, ``standby`` and ``failover_after`` are THE RESERVED SLOT's:
                     ``reserve_slot`` needs ``cpu``, ``standby`` needs ``reserve_slot`` and another
                     box, ``failover_after`` -- whole seconds, default 1800 -- needs ``standby``;
                     ``backend``, a backend name its command pins, needs ``integration`` and makes
-                    the loop publish its statement, loopstatement.py)
+                    the loop publish its statement, loopstatement.py; ``red_lines``, one line, is a
+                    ``grep -E`` pattern of the log lines that name a failing test in the project's
+                    runner, waveloop.py's THE RED LINES)
   split             {by, odd, even}: an A/B split of the wave's tasks  default: none
                     (waveprep.py, THE ISSUE-NUMBER SPLIT, whose NOTE it enables): ``by`` is
                     "issue-number", ``odd`` and ``even`` each name one of ``profiles``, the arm
@@ -403,7 +405,7 @@ PLANNING_MODEL_REQUIRED, PLANNING_MODEL_OPTIONAL = ("model",), ("effort",)
 REVIEW_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._+/-]*[A-Za-z0-9._+/-])?")
 LEG_REQUIRED, LEG_OPTIONAL = ("checkout", "suffix", "purpose"), ("vars",)
 LOOP_REQUIRED = ("box", "purpose", "checkout", "tip", "command")
-LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failover_after", "backend")
+LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failover_after", "backend", "red_lines")
 LOOP_BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # one ref component of the statement's name (loopstatement.py)
 FAILOVER_AFTER = 1800  # a loop's failover_after default: longer than about one cc tip run (ludics#1187)
 
@@ -432,6 +434,7 @@ class Loop:
     standby: "Standby | None" = None  # the one box and checkout it fails over to
     failover_after: int = FAILOVER_AFTER  # seconds of home refusals before it does
     backend: str = ""  # THE STATEMENT (loopstatement.py): the backend the loop's command pins; "" publishes none
+    red_lines: str = ""  # THE RED LINES (waveloop.py): the pattern of a line naming a failing test; "" names none
 
 
 @dataclass(frozen=True)
@@ -893,9 +896,13 @@ def parse_wave(path: str, data: Any) -> Wave:
                 raise ValueError(f"{what}.tip must be a branch name a ref can carry, as the statement's ref names it")
             if any("\n" in word or "\r" in word for word in cast(list[str], command)):
                 raise ValueError(f"{what}.command words carry no line break: the statement holds the command on one line")
+        red_lines: Any = entry.get("red_lines", "")
+        if "red_lines" in entry and not (isinstance(red_lines, str) and red_lines.strip() and red_lines.isprintable()):
+            raise ValueError(f"{what}.red_lines must be one non-blank line, a grep -E pattern")
         loops[name] = Loop(name, box, text(entry, "purpose", what), absolute(entry, "checkout", what),
                            text(entry, "tip", what), list(cast(list[str], command)), bool(entry.get("cpu", False)),
-                           bool(entry.get("integration", False)), poll, reserve, standby, failover, str(backend))
+                           bool(entry.get("integration", False)), poll, reserve, standby, failover, str(backend),
+                           str(red_lines))
     review, reviews_by_kind = parse_review(top["review"]) if "review" in top else (None, {})
     planning = parse_planning(top["planning"]) if "planning" in top else None
     repository = text(top, "repository", w, REPOSITORY)

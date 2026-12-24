@@ -75,6 +75,14 @@ naming the run (tiprun.py, THE HALT NOTE), whose words after the id end the ``LO
 stderr. The yield to workers' records, the halt's admission of a loop run and the
 backend pin are tip-run's own.
 
+THE RED LINES (ludics#1967). A fresh red's ``LOOP RED`` line names the failing tests beside the log when
+the loop's entry gives ``red_lines``, the project's word for what its runner prints: a ``grep -E``
+pattern, matched on the run's box against the run's ``log`` alone. ``failing:`` then lists the first
+``NAMED`` distinct matching lines, each cut at ``NAMED_WIDTH`` characters, and counts the rest (of the
+first 200 matches). A log no line of which matches, or one that could not be read, says that
+instead. It is a note: it changes no verdict and no exit. An entry without the key names nothing, and
+neither does a red recorded before this driver started: its own line is in the loop's log.
+
 THE RESERVED SLOT (ludics#1187). A loop whose entry says ``reserve_slot`` (the cc loop: it needs
 ``cpu``) owns one run-time slot of its box for the wave, and yields only to measurement:
   - THE RESERVATION is a standing record ``<wave>-<name>-slot-<box>-<n>`` of the coordinator on the
@@ -161,6 +169,7 @@ from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, 
 from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.registry import one_line
 from ludics.fleetworker.slot import Reservation, lane_slot, slot_order
 from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, running_at, started_run
 from ludics.fleetworker.transport import Done, run
@@ -168,6 +177,7 @@ from ludics.fleetworker.wave import USAGE, Loop, Wave, acquire_startup_lock, loa
 from ludics.fleetworker.wavebrief import write_atomically
 
 JUDGED = ("pass", "fail", "timeout")
+NAMED, NAMED_WIDTH = 3, 160  # THE RED LINES: how many, and how much of each, the RED line holds
 SHA40 = re.compile(r"[0-9a-f]{40}")
 STARTED = re.compile(r"TIP-RUN STARTED (\S+) (\S+) ([0-9a-f]{40}) (\S.*)")
 CREDITED = re.compile(r"TIP-RUN CREDITED (\S+) (\S+) ([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)")
@@ -610,6 +620,18 @@ class Driver:
             return None
         raise self.end(2 if done.rc == 2 else 4, f"UNKNOWN: tip-run exited {done.rc}: {done.out.strip()[-300:]!r}")
 
+    def failing(self, box: str, run_dir: str) -> str:
+        """THE RED LINES (the header): what the RED line says beside the log, or ''."""
+        if not self.loop.red_lines:
+            return ""
+        lines = "the record names no run directory" if "-" in (box, run_dir) else tiprun.red_lines(self.cfg, box, run_dir, self.loop.red_lines)
+        if isinstance(lines, str):
+            return f"; failing tests unread: {one_line(lines)}"
+        if not lines:
+            return "; no line of it matches red_lines"
+        rest = f" (and {len(lines) - NAMED} more)" if len(lines) > NAMED else ""
+        return f"; failing: {'; '.join(one_line(line[:NAMED_WIDTH]) for line in lines[:NAMED])}{rest}"
+
     def wait(self, request_id: str) -> bool:
         """True when the run passed; False after a not-launched end; End otherwise."""
         while True:
@@ -646,7 +668,8 @@ class Driver:
                 # tip-run's THE HALT NOTE, carried onto the RED line the coordinator reads.
                 halt = f"TIP-RUN HALT {request_id} "
                 note = next((l[len(halt):] for l in done.out.split("\n") if l.startswith(halt)), "")
-                raise self.end(1, f"RED {request_id} ({verdict} at {sha}, log {found.group(5)}): the coordinator's"
+                raise self.end(1, f"RED {request_id} ({verdict} at {sha}, log {found.group(5)}"
+                                  f"{self.failing(found.group(3), found.group(5))}): the coordinator's"
                                   " *On a red at the tip* (references/integration-loop.md), then restart with --resume-after " + request_id
                                   + (f" -- {note}" if note else ""))
             if verdict == "cancelled":

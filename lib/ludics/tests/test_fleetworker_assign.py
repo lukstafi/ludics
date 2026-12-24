@@ -431,6 +431,16 @@ class Composition(unittest.TestCase):
         self.assertNotIn("command", got)
         self.assertIn("the worker asked: x", got["evidence"])
 
+    def test_the_coordinators_note_reaches_the_worker_and_no_request_field(self) -> None:
+        """THE NOTE (ludics#1967): said on the assignment and in the evidence; the request, which a retry repeats, has none."""
+        base = {**BASE, "note": "macbook-pro is yours to use\nagain"}
+        self.assertIsNone(assign.base_problem(base))
+        self.assertIn("note must be a nonempty string", assign.base_problem({**BASE, "note": " "}) or "")
+        got, bare = (payload_of(b, block("a", command="x")) for b in (base, BASE))
+        self.assertEqual({k: v for k, v in got.items() if k != "evidence"}, {k: v for k, v in bare.items() if k != "evidence"})
+        self.assertIn("; the coordinator's note: macbook-pro is yours to use", got["evidence"])
+        self.assertNotIn("note", bare["evidence"])
+
     def test_a_triage_base_puts_its_reason_in_the_request_and_the_rest_beside(self) -> None:
         got = payload_of({**BASE, **TRIAGE}, block("a", command="x"))
         self.assertEqual(got["triage_reason"], "owner of red abc")
@@ -1534,6 +1544,37 @@ class Placement(AssignHarness):
         self.assertIn("ASSIGN REFUSED a: no box took it (full: tuf rog minix)", err)
         self.assertEqual(self.placements, [])
 
+    def test_a_batch_that_fills_its_box_is_queued_with_its_worker(self) -> None:
+        """THE QUEUE (ludics#1967): only what full boxes alone kept back, beside an assignment, and only when asked."""
+        full, took, status = StepResult(ASSIGN_CAPACITY, ""), StepResult(0, "{}"), os.path.join(self.dir, "status.json")
+        plain = {k: v for k, v in owed("a").items() if k != "needs"}
+        three = [{**plain, "request_id": i} for i in "abc"]
+        measured = StepResult(ASSIGN_CAPACITY, json.dumps({"held": [{"id": "m", "left": 60, "facts": "window m"}]}))
+        cases: list[tuple[str, list[dict[str, Any]], dict[str, StepResult], list[str], list[str] | None]] = [
+            ("one box, full after the first", three, {"a": took, "b": full, "c": full}, ["--queue"], ["b", "c"]),
+            ("a measurement holds it", three[:2], {"a": took, "b": measured}, ["--queue"], ["b"]),
+            ("every box of a need full", [plain, owed("n")],
+             {"a": took, "n": full, "n.on-rog": full, "n.on-minix": full}, ["--queue"], ["n"]),
+            ("not asked to queue", three, {"a": took, "b": full, "c": full}, [], None),
+            ("nothing assigned", three, {"a": full, "b": full, "c": full}, ["--queue"], None),
+            ("another refusal beside it", three, {"a": took, "b": full, "c": StepResult(1, "")}, ["--queue"], None),
+            ("an unknown outcome beside it", three, {"a": took, "b": full, "c": StepResult(4, "")}, ["--queue"], None),
+        ]
+        for name, blocks, answers, extra, queued in cases:
+            with self.subTest(name):
+                rc, out, err = self.place(*blocks, answers=answers, extra=["--status", status, *extra])
+                self.assertEqual((rc, self.status(status).get("queued")), (4 if "unknown" in name else 1, queued), err)
+                self.assertEqual("EXECUTION_QUEUED" in out, queued is not None, out)
+                if queued:
+                    self.assertIn(f"EXECUTION_QUEUED {' '.join(queued)}: no slot is free for", out)
+                    self.assertIn("Run only the 1 assignment above", out)
+
+    def test_the_base_note_is_a_line_of_each_assignment(self) -> None:
+        self.base = self.write("noted.json", json.dumps({**BASE, "worker": WORKER, "note": "the hold on #7 is lifted\nmerge it"}))
+        rc, out, err = self.place(owed("a"), owed("b"), answers={i: StepResult(0, "{}") for i in "ab"})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.count("\nnote: the hold on #7 is lifted\\u000amerge it (the coordinator's)\n"), 2, out)
+
     def test_any_other_refusal_ends_the_placement(self) -> None:
         for answer, rc in ((StepResult(1, ""), 1), (StepResult(ASSIGN_ACTION_REQUIRED, "", "bad revision"), 5),
                            (StepResult(4, ""), 4), (StepResult(6, ""), 6)):
@@ -2327,7 +2368,9 @@ class LongWindow(AssignHarness):
             with self.subTest(options=options):
                 asked = block("m", host="tuf", kind="measurement", deadline=60, runner=["bench"], clone="/srv/tuf/r",
                               checkout=f"/srv/tuf/r-worktrees/{WORKER}", leg_options=options)
-                self.held(self.ask(asked, records=[self.standing("t1")]), f"deadline {runs}s")
+                own = f"--deadline {options[1]}s{', doubled by --control,' if '--control' in options else ''} needs {runs}s"
+                self.held(self.ask(asked, records=[self.standing("t1")]),
+                          f"deadline {runs}s (the request's deadline is 60s; its leg's {own}), is past")
         # Both runs together are capped at the registry's week, as the release caps them: no window is longer.
         week, capped = 7 * 24 * 3600, {**asked, "leg_options": ["--deadline", "400000", "--control", "p.patch"]}
         self.held(self.ask(capped, records=[self.standing("t1")]), f"deadline {week}s")
@@ -2336,6 +2379,15 @@ class LongWindow(AssignHarness):
         self.placements.clear()
         self.assigned(self.ask({**asked, "leg_options": ["--deadline", "1000"]}, records=[self.standing("t1")]))
         self.assertEqual(self.calls[0][2:4], ["--deadline", "60"], "what is recorded stays the request's")
+
+    def test_the_refusal_says_what_was_written_and_what_was_derived(self) -> None:
+        """ludics#1967: a deadline the request does not hold as printed is shown beside the one it does."""
+        other = [self.standing("t1")]
+        plain, written = block("m", host="tuf", kind="measurement"), block("m", host="tuf", kind="measurement", deadline=60)
+        self.held(self.ask(plain, records=other), "deadline 3600s (the request gives no deadline; the default is 3600s), is past")
+        self.held(self.ask(written, records=other, extra=["--deadline", "7200"]),
+                  "deadline 7200s (the request's deadline is 60s; the call's --deadline is 7200s), is past")
+        self.held(self.ask({**written, "deadline": 7200}, records=other), "deadline 7200s, is past")
 
     def test_it_holds_the_whole_call_before_any_wake(self) -> None:
         reach, rouse = self.sleepers({"tuf": ["asleep"]}, {})

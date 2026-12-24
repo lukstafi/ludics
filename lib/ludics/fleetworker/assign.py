@@ -7,7 +7,7 @@ those steps, in that order, with the message printed only for a request whose st
 
     execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <s>]
                      [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]... [--wake] [--wave <wave.json>]
-                     [--skip <box>]... [--message <file>] [--unstick <box> <name>] [--status <file>]
+                     [--skip <box>]... [--message <file>] [--unstick <box> <name>] [--status <file>] [--queue]
 
 It composes the existing ``execution run`` and ``execution window`` calls, each a fleet-worker.sh
 of this checkout invoked as the coordinator invokes it, so every check they make (the lease, the
@@ -22,12 +22,16 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
 
 - ``<base.json>``: one JSON object, the coordinator's completion of every request in the call, of
   BASE_FIELDS only: ``wave``, ``worker``, ``transport``, ``agent_host``, ``repository`` (required,
-  nonempty strings), ``issue`` and ``purpose`` (optional strings), THE TRIAGE BASE and THE MEASUREMENT'S OWNER. The base's
+  nonempty strings), ``issue``, ``purpose`` and ``note`` (optional strings), THE TRIAGE BASE and THE MEASUREMENT'S OWNER. The base's
   ``purpose`` is retained for the shared Windows witness base format. Assignment takes its purpose
   from the request block. Nothing a worker cannot be trusted to choose comes from the worker: a
   block cannot set the transport, the wave, ``standing``, ``integration`` or any triage field, so
   ``assign`` never takes a standing or integration reservation (those keep their own verbs:
   ``run``, ``tip-run``), and a triage one only as the coordinator's base says.
+- THE NOTE (ludics#1967): the base's ``note`` is the coordinator's word to the worker (a box rule
+  lifted since its brief, a merge hold lifted). Until the coordinator removes it from the file, every
+  assignment prints it, on its ``note:`` line, and the dispatch's evidence quotes it. It is never in the
+  request, whose fields a retry must repeat exactly, so a note edited between two calls refuses nothing.
 - THE TRIAGE BASE (ludics#1476): a triage owner's base, as ``wave prep --triage`` writes it
   (waveprep.py's THE TRIAGE OWNER), also gives all three of ``triage_reason`` and ``triage_halt``
   (nonempty strings) and ``triage_boxes`` (a nonempty list of distinct box names), or none: a base
@@ -297,7 +301,8 @@ until it concludes; a 5 h one, assigned as a routine turn, stopped four workers 
 So a measurement whose deadline is past ``window_attention_seconds`` (the ``--wave`` file's, else
 ``wave.WINDOW_ATTENTION``, 1800 s) is action required (exit 5) while other workers hold standing
 reservations on its box, before any reservation or wake, the whole call held as for a request that
-cannot be placed; the line names the deadline and each such worker. The coordinator moves them or
+cannot be placed; the line names the deadline, how it was reached where the request's own
+``deadline`` is not the whole of it, and each such worker. The coordinator moves them or
 waits, and the same call assigns it, or approves that one request with ``--allow-suspend <id>``, which
 wave drive never passes and no block can carry. The deadline judged is the one to be recorded (THE
 MEASUREMENT'S DEADLINE) or, where it is longer, what the leg's release raises the record to for the
@@ -341,6 +346,16 @@ it and no block can carry it. Any other ordinary request is action required (exi
 where it applies. The boundary: the PR is not read, so that it is open and owes the run is the
 coordinator's to know; and the registry alone reads the halt, so a host that is asleep, not ready or
 out of disk is answered first, as for any request.
+
+THE QUEUE (ludics#1967). A worker's batch of requests can fill its own box: the first ones take the last
+slots and the rest are refused. With ``--queue`` (wave drive's), when a call assigned something and every
+block it did not assign was refused by a capacity refusal alone (THE PLACEMENT's exit 7, on each box that
+answered one), the message ends with an ``EXECUTION_QUEUED <id>...`` line: the worker runs what it was
+given, reports it, and sends the queued blocks again. The worker holds the queue: a slot frees when its
+own results are concluded, a refused ``run`` wrote nothing, and a block sent again is an ordinary
+request, with its retries, wakes and window waits. THE STATUS's ``queued`` names them. The boundary: a
+call that assigned nothing queues nothing (the caller's retry is the wait), and one block refused any
+other way, held, ALREADY or unknown leaves the whole call as it is without the flag.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
@@ -404,6 +419,8 @@ of this call and no line of its stderr, where the steps' relayed lines sit besid
               would get if opened now (registry.py's WINDOW_START_WAIT plus its budget), to count from
               its first such answer. ``facts`` is one line naming the measurement
 
+  queued      THE QUEUE's request ids, absent otherwise: the message told the worker to send them again
+
 THE WINDOW REFUSAL's boundary, a closed list of what it reads: the step's exit and its one JSON answer,
 ``held`` (registry.py's THE HELD BOX) or ``pending`` (its THE PENDING WINDOW), never a refusal's text. A
 holder with no deadline recorded, a full box, a gap answer, a halt, a failed read and every other
@@ -464,12 +481,13 @@ from ludics.prreview.measurement import hits, open_rows
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
          " [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
-         " [--unstick <box> <name>] [--status <file>]")
+         " [--unstick <box> <name>] [--status <file>] [--queue]")
 BASE_REQUIRED = ("wave", "worker", "transport", "agent_host", "repository")
 BASE_TRIAGE = ("triage_reason", "triage_boxes", "triage_halt")  # THE TRIAGE BASE (the header)
 BASE_BESIDE = ("triage_boxes", "triage_halt")  # beside the request, as THE CHECKOUT is (registry.py)
 BASE_OWNER = ("branch", "inputs")  # THE MEASUREMENT'S OWNER (the header): beside a measurement's inputs, never in a request
-BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", "purpose", *BASE_TRIAGE, *BASE_OWNER))
+BASE_WORDS = ("purpose", "note")  # the coordinator's words, in no request: the witness's purpose and THE NOTE (the header)
+BASE_FIELDS = frozenset((*BASE_REQUIRED, "issue", *BASE_WORDS, *BASE_TRIAGE, *BASE_OWNER))
 BLOCK_REQUIRED = ("request_id", "execution_host", "kind", "requested_revision", "purpose")
 BLOCK_FIELDS = frozenset((*BLOCK_REQUIRED, "checkout", "command", "runner", "clone", "leg_options", "log", "inputs", "needs",
                           "deadline", "settings_only"))
@@ -528,6 +546,7 @@ class AssignArgs:
     drift: list[str] = field(default_factory=lambda: list[str]())
     allow: list[str] = field(default_factory=lambda: list[str]())  # THE LONG WINDOW's approved requests
     owed: list[str] = field(default_factory=lambda: list[str]())  # THE OWED RUN's requests
+    queue: bool = False  # THE QUEUE
 
 
 def parse(args: list[str]) -> AssignArgs:
@@ -538,7 +557,7 @@ def parse(args: list[str]) -> AssignArgs:
     allow: list[str] = []
     drift: list[str] = []
     owed: list[str] = []
-    no_gap = wake = False
+    no_gap = wake = queue = False
     deadline = message = status = wave = ""
     unstick: tuple[str, str] | None = None
     i = 0
@@ -581,6 +600,9 @@ def parse(args: list[str]) -> AssignArgs:
         elif arg == "--wake":
             wake = True
             i += 1
+        elif arg == "--queue":
+            queue = True
+            i += 1
         elif arg.startswith("--"):
             die(USAGE)
         else:
@@ -596,7 +618,7 @@ def parse(args: list[str]) -> AssignArgs:
         die("execution assign: --wave is read, never written: name another --message or --status file")
     return AssignArgs(positional[0], positional[1], list(dict.fromkeys(only)), no_gap, deadline, message, unstick, status, wake,
                       wave, skip, drift=list(dict.fromkeys(drift)), allow=list(dict.fromkeys(allow)),
-                      owed=list(dict.fromkeys(owed)))
+                      owed=list(dict.fromkeys(owed)), queue=queue)
 
 
 def read_text(path: str, what: str) -> str:
@@ -620,7 +642,7 @@ def base_problem(base: Any) -> str | None:
     for key in BASE_REQUIRED:
         if not (isinstance(fields.get(key), str) and fields[key]):
             return f"the base must give {key}, a nonempty string"
-    for key in ("issue", "purpose", "triage_reason", "triage_halt"):
+    for key in ("issue", *BASE_WORDS, "triage_reason", "triage_halt"):
         if key in fields and not (isinstance(fields[key], str) and fields[key].strip()):
             return f"the base's {key} must be a nonempty string"
     if "branch" in fields and not (isinstance(fields["branch"], str) and ref_name_ok(fields["branch"])):
@@ -640,9 +662,9 @@ def base_problem(base: Any) -> str | None:
 
 
 def base_request(base: dict[str, Any]) -> dict[str, Any]:
-    """The base's request fields: all but its purpose and THE TRIAGE BASE's beside fields."""
+    """The base's request fields: all but BASE_WORDS and what rides beside a request."""
     return {key: base[key] for key in sorted(BASE_FIELDS)
-            if key in base and key != "purpose" and key not in BASE_BESIDE and key not in BASE_OWNER}
+            if key in base and key not in (*BASE_WORDS, *BASE_BESIDE, *BASE_OWNER)}
 
 
 def base_beside(base: dict[str, Any]) -> dict[str, Any]:
@@ -884,7 +906,8 @@ def payload_of(base: dict[str, Any], block: dict[str, Any], *, owed: bool = Fals
     request.update({key: block[key] for key in BLOCK_REQUIRED})
     asked = block.get("command") if "command" in block else block["runner"]
     shown = asked if isinstance(asked, str) else shlex.join(cast(list[str], asked))
-    payload: dict[str, Any] = {**request, "evidence": f"assigned by execution assign; the worker asked: {shown}",
+    noted = f"; the coordinator's note: {base['note']}" if "note" in base else ""
+    payload: dict[str, Any] = {**request, "evidence": f"assigned by execution assign; the worker asked: {shown}{noted}",
                                **base_beside(base)}
     if "checkout" in block:
         payload["checkout"] = block["checkout"]
@@ -920,7 +943,8 @@ def long_window(block: dict[str, Any], base: dict[str, Any], records: list[dict[
     """THE LONG WINDOW (see the header) for one measurement block: why it goes to the coordinator, or ''.
     One line: the block's fields and the registry's are both escaped."""
     options = cast(list[str], block.get("leg_options", []))
-    runs = execution.leg_budget(int(options[options.index("--deadline") + 1]), "--control" in options) if "--deadline" in options else 0
+    own = int(options[options.index("--deadline") + 1]) if "--deadline" in options else 0
+    runs = execution.leg_budget(own, "--control" in options)
     deadline = max(measurement_deadline(given, block), runs)
     if deadline <= bound:
         return ""
@@ -929,8 +953,13 @@ def long_window(block: dict[str, Any], base: dict[str, Any], records: list[dict[
     if not displaced:
         return ""
     count = len({(r["request"].get("wave"), r["request"].get("worker")) for r in displaced})
+    written = f"the request's deadline is {block['deadline']}s" if "deadline" in block else "the request gives no deadline"
+    how = [f"the call's --deadline is {given}s"] if given else [] if "deadline" in block else [f"the default is {MEASUREMENT_DEADLINE}s"]
+    if own:
+        how.append(f"its leg's --deadline {own}s{', doubled by --control,' if '--control' in options else ''} needs {runs}s")
+    derived = f" ({'; '.join([written, *how])})" if how else ""
     who = ", ".join(one_line(f"{r['request'].get('worker')} of {r['request'].get('wave')} ({r.get('request_id')})") for r in displaced)
-    return one_line(f"its measurement window on {execution.shown(box)}, deadline {deadline}s, is past the {bound}s this wave"
+    return one_line(f"its measurement window on {execution.shown(box)}, deadline {deadline}s{derived}, is past the {bound}s this wave"
                     f" assigns without asking, and suspends {count} other worker{'s' if count > 1 else ''}"
                     f" there until it concludes: {who}; move them to another box or wait for them and assign it again, or"
                     f" approve it with --allow-suspend {execution.shown(block['request_id'])}")
@@ -950,7 +979,7 @@ def assigned_revision(stdout: str, block: dict[str, Any]) -> str | None:
 
 
 def assignment_text(block: dict[str, Any], command: str, revision: str, placed: str = "", deadline: int = 0,
-                    warning: str = "") -> str:
+                    warning: str = "", note: str = "") -> str:
     if "runner" in block:
         form = "run it as: the command above already uses execution leg, which chooses slot or hold from the record's kind"
     else:
@@ -973,6 +1002,7 @@ def assignment_text(block: dict[str, Any], command: str, revision: str, placed: 
         *([f"deadline: {deadline}s from the hold's opening, as the registry records it; a longer --deadline on your"
            " execution hold or leg raises it"] if deadline else []),
         *([f"warning: {warning}"] if warning else []),
+        *([f"note: {one_line(note)} (the coordinator's)"] if note else []),
     ))
 
 
@@ -1244,6 +1274,7 @@ class Status:
     asleep: list[str] = field(default_factory=lambda: list[str]())
     alternates: bool = False
     windows: list[dict[str, Any]] = field(default_factory=lambda: list[dict[str, Any]]())
+    queued: list[str] = field(default_factory=lambda: list[str]())
 
     def lost(self, where: str) -> None:
         self.lease_lost = self.lease_lost or where
@@ -1268,7 +1299,8 @@ def write_status(path: str, rc: int, status: Status) -> None:
     """THE STATUS, replaced whole; a failure is a NOTE and never changes the exit."""
     text = json.dumps({"exit": rc, "unstick": status.unstick, "tally": status.tally, "lease_lost": status.lease_lost,
                        "asleep": status.asleep, **({"alternates": True} if status.alternates else {}),
-                       **({"windows": status.windows} if status.windows else {})},
+                       **({"windows": status.windows} if status.windows else {}),
+                       **({"queued": status.queued} if status.queued else {})},
                       ensure_ascii=False) + "\n"
     staged = ""
     try:
@@ -1800,6 +1832,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     reconcile_on_io_error = False
     try:
         texts: list[str] = []
+        crowded: list[str] = []  # THE QUEUE: the blocks a capacity refusal alone kept back
         action_required: list[str] = []
         refusal_status = 0
         unknown = False
@@ -1946,6 +1979,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     answer = None
                     continue
                 if answer.rc == ASSIGN_CAPACITY:
+                    crowded.append(request_id)
                     # A block that is not placed reads the capacity refusal as every other caller does: exit 1.
                     answer = StepResult(1, answer.out, answer.diagnostic)
                 break
@@ -1962,8 +1996,10 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 status.alternates = bool(status.asleep)
                 if (held := soonest(holders)) is not None:
                     windows.append(held)
-                else:
+                elif not full:
                     refusal_status = refusal_status or 1
+                if full:
+                    crowded.append(request_id)
                 continue
             box = asked["execution_host"]
             if answer.rc == 4 or answer.unreachable:
@@ -1987,7 +2023,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     refusal_status = ASSIGN_ACTION_REQUIRED
                 elif refusal is not None:
                     windows.append(refusal)
-                else:
+                elif request_id not in crowded:
                     refusal_status = refusal_status or 1
                 continue
             reconcile_on_io_error = True
@@ -2013,15 +2049,22 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 reason = tried or f"the first box of need {block['needs']}'s order"
                 where = f"{box} (request {request_id}; {reason})"
                 err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")
-            texts.append(assignment_text(asked, command, revision, where, deadline, warnings.get(request_id, "")))
+            texts.append(assignment_text(asked, command, revision, where, deadline, warnings.get(request_id, ""),
+                                         base_fields.get("note", "")))
             err(f"ASSIGN ASSIGNED {asked['request_id']} {kind} {box} {revision}")
-        if windows:
-            if len(windows) == len(selected):
-                status.windows = windows
+        if windows and len(windows) == len(selected):
+            status.windows = windows
+        if parsed.queue and texts and len(texts) + len(crowded) == len(selected) and not refusal_status:
+            status.queued = crowded
+        if windows or crowded:
             refusal_status = refusal_status or 1
         if texts:
             texts.append(f"Run only the {len(texts)} assignment{'s' if len(texts) > 1 else ''} above, and end your turn with"
                          " one EXECUTION_RESULT line for each.")
+            if status.queued:
+                texts.append(f"EXECUTION_QUEUED {' '.join(status.queued)}: no slot is free for {'them' if len(status.queued) > 1 else 'it'}"
+                             " yet, and nothing is reserved. Once those results are answered, send"
+                             f" {'these blocks' if len(status.queued) > 1 else 'this block'} again, unchanged, as a new request.")
             message = "\n\n".join(texts)
             cli.say(message)
             sys.stdout.flush()

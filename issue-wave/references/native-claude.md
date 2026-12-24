@@ -215,7 +215,7 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    `fleet-worker.sh execution assign <base.json> <message file> --wake --wave <wave.json> [--request <id>]... [--deadline
    <seconds>]` (lib/ludics/fleetworker/assign.py, ludics#869; wake may take minutes). `base.json`
    is its completion of every block: `wave`, `worker`, `transport` (`"subagent"`; the registry's refusal names the
-   accepted values), `agent_host`, `repository`, and `issue` and `purpose`. Each block is reserved
+   accepted values), `agent_host`, `repository`, and `issue`, `purpose` and `note`. Each block is reserved
    and dispatched with `execution run`, a measurement with `execution window <box>`
    ([executions.md](executions.md#exclusivity-and-the-run-time-slots)), its deadline your
    `--deadline`, else the block's, else an hour. Its stdout is the message: an `EXECUTION_ASSIGNED <request_id>` paragraph (command,

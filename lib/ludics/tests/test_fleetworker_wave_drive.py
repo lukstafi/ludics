@@ -193,7 +193,7 @@ class Drive(DriveCase):
             self.assertEqual(self.calls, [["log", "far", "w1-42", "--last-result"],
                                           ["execution", "assign", f"{self.wavedir}/reserve/t42-base.json", msg, "--wave", self.path, "--message",
                                            f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assigned.md", "--unstick", "far", "w1-42",
-                                           "--status", f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assign-status.json"]])
+                                           "--status", f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assign-status.json", "--queue"]])
             with open(msg) as f:
                 self.assertEqual(f.read(), self.message)
             self.assertIn("DRIVE t42 turn 0: request answered: assigned and resumed", out)
@@ -430,6 +430,25 @@ class Drive(DriveCase):
                     self.assertNotIn("BOARD TALLY", out)
         self.assertEqual(self.ledger(), [(t, "request", "attention") for t in range(len(resumed) + 3)])
         self.assertEqual(sum("BOARD TALLY" in why for why in self.attention()), len(resumed))
+
+    def test_a_batch_only_full_boxes_cut_short_is_answered_and_its_worker_sends_the_rest_again(self) -> None:
+        """assign.py's THE QUEUE (ludics#1967): three of one worker's eight requests met its own box's full slots."""
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"], self.out["execution assign"] = 1, "EXECUTION_ASSIGNED a\ncommand: true\n"
+        self.assign_status = {"unstick": "landed", "queued": ["b", "c"]}
+        with self.world():
+            out = self.once()[1]
+            self.assertIn("DRIVE t42 turn 0: request answered: assigned and resumed with", out)
+            self.assertIn("; no free slot yet for b, c, which the worker was told to send again", out)
+            # The worker never got what an earlier call dispatched: still the coordinator's.
+            self.resumes, self.out["execution assign stderr"] = 1, "ASSIGN ALREADY z: an earlier call dispatched it\n"
+            self.assertIn("DRIVE ATTENTION t42 turn 1", self.once()[1])
+            self.out["execution assign stderr"] = ""
+            for turn, bad in enumerate(("b", [1], ["two\nlines"]), start=2):  # an unreadable status
+                self.resumes, self.assign_status = turn, {"unstick": "landed", "queued": bad}
+                with self.subTest(bad=bad):
+                    self.assertIn(f"DRIVE ATTENTION t42 turn {turn}", self.once()[1])
+        self.assertEqual(self.ledger(), [(0, "request", "answered"), *((t, "request", "attention") for t in range(1, 5))])
 
     def test_a_steps_echoed_tally_line_adds_no_warning_and_a_missing_status_says_its_count_is_unread(self) -> None:
         """ludics#1234: the tally lines are the status's, the unstick's own; a step's echoed BOARD TALLY WARNING on assign's
@@ -1692,7 +1711,7 @@ class DriveClaude(DriveCase):
             self.assertEqual(self.calls, [["log", "far", "w1-42", "--last-result"],
                                           ["execution", "assign", f"{self.wavedir}/reserve/t42-base.json", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.md",
                                            "--wave", self.path, "--message", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.assigned.md", "--unstick", "far", "w1-42",
-                                           "--status", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.assign-status.json"]])
+                                           "--status", f"{self.wavedir}/msgs/t42.w1-42.0199-a.1.assign-status.json", "--queue"]])
             self.assertIn("DRIVE t42 turn 1: request answered", out)
             self.assertEqual(self.status_reads, 2, "the status is read again around the message")
             self.assertEqual((self.once()[1], self.calls), ("", []), "an idle worker whose turn was answered is not read again")

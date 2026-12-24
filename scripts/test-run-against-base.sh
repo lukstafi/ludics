@@ -85,7 +85,7 @@
 #     flight, its suite and its worktree, and starts no further mutant (#779);
 #   - the report ends in the PR-body table; a *.toml spec runs the tree with no mutant first, and
 #     a mutant whose run fails without naming its test is MISSED, exit 1; a stale anchor, a bad
-#     spec and a tree that fails unmutated exit 125 before any mutant (#1622).
+#     spec, one not named *.toml (#1967) and a tree that fails unmutated exit 125 before any mutant (#1622).
 #
 # Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
 
@@ -2272,6 +2272,9 @@ spec_refusal "a spec whose mutant names no test" "[1] 'bare': red must be a non-
 printf '%s\n' '[[mutant]]' 'name = "plus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "-"' 'new = "+"' >"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml" --base origin/main
 spec_refusal "a batch whose tree fails with no mutant" 'the run with no mutant fails, exit 1'
+cp "$TMP/m.toml" "$TMP/m.spec"
+run_rab test-toy.sh --mutants "$TMP/m.spec"
+spec_refusal "a TOML spec under another name" "--mutants line 1: it reads as a TOML spec's [[mutant]], and a TOML spec must be named *.toml"
 worktrees_clean "after --mutants cases"
 
 # ---- --revert: the head with one committed change undone (ludics-lite#765) ---------------------
