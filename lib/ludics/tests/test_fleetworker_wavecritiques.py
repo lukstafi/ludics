@@ -721,6 +721,20 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             with open(os.path.join(out_dir, "t20", "in", "second-plan.md"), encoding="utf-8") as f:
                 self.assertIn("produced no plan", f.read())
 
+    def test_a_blank_output_was_never_delivered(self) -> None:
+        """The rule peer-plan.sh and the driver give a plan (plan.plan_text), with and without a run on record."""
+        def delivered(pdir: str) -> tuple[bool, bool]:
+            return (wavecritiques._peer_plan_delivered(pdir)[0],  # pyright: ignore[reportPrivateUsage]
+                    wavecritiques._critique_delivered(pdir)[0])  # pyright: ignore[reportPrivateUsage]
+        for name, rc in (("w1-30", 0), ("w1-31", None)):
+            with self.subTest(rc=rc):
+                pdir = self._make_plan_dir(name, 30, plan_run_rc=rc)
+                self.assertEqual(delivered(pdir), (True, True))
+                for output in ("peer-plan.md", "critique.md"):
+                    with open(os.path.join(pdir, output), "w", encoding="utf-8") as f:
+                        f.write(" \n\t\n")
+                self.assertEqual(delivered(pdir), (False, False))
+
     def test_unreadable_judge_answer_is_recorded_not_judged_and_never_scored(self) -> None:
         # ludics#1456: a trailing-comma answer (repaired on the old Stage 2a) is a task error naming
         # its parse error; the ledger takes only the strictly readable task.

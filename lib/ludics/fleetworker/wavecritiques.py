@@ -773,25 +773,25 @@ def _peer_plan_delivered(plan_dir: str) -> tuple[bool, str]:
         except cli.Exit:
             # Cleaned or moved plan-run directory: fall back to rc file if present.
             rc_path = os.path.join(run_dir, "rc")
-            if _nonempty(rc_path) and _read_text(rc_path).strip() == "0" and _nonempty(peer):
+            if _nonempty(rc_path) and _read_text(rc_path).strip() == "0" and plan.plan_text(peer):
                 return True, _read_text(peer)
             return False, "(the second planner produced no plan)\n"
-        if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0 and _nonempty(peer):
+        if verdict is not None and verdict.word is bgrun.Word.RC and verdict.status == 0 and plan.plan_text(peer):
             return True, _read_text(peer)
         return False, "(the second planner produced no plan)\n"
-    if _nonempty(peer):
+    if plan.plan_text(peer):
         return True, _read_text(peer)
-    if _nonempty(legacy):
+    if plan.plan_text(legacy):
         return True, _read_text(legacy)
     return False, "(the second planner produced no plan)\n"
 
 
 def _critique_delivered(plan_dir: str) -> tuple[bool, str, str]:
     """Honor the paired-planning delivery rule: a critique is delivered only when ``critique.md``
-    is non-empty and any recorded ``critique-run`` settled with ``rc=0``."""
+    is not blank and any recorded ``critique-run`` settled with ``rc=0``."""
     critique_path = os.path.join(plan_dir, "critique.md")
-    if not _nonempty(critique_path):
-        return False, "", "critique.md missing or empty"
+    if not plan.plan_text(critique_path):
+        return False, "", "critique.md missing or blank"
     marker = os.path.join(plan_dir, "critique-run")
     if _nonempty(marker):
         run_dir = _read_text(marker).strip()

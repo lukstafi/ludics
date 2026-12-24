@@ -341,6 +341,43 @@ class PeerPlanRuns(harness.PeerPlanCase):
         os.environ["FAKE_CODEX_MODE"] = "silent"
         self.assertEqual(self.wait(self.start()), "rc=1")
 
+    def test_a_blank_output_fails_the_run_whichever_cli_wrote_it(self) -> None:
+        for tool, model in (("codex", "gpt-6.2-sol"), ("claude", "opus")):
+            for kind in ("plan", "critique"):
+                with self.subTest(tool=tool, kind=kind):
+                    self.dir = os.path.join(self.tmp, f"plans-{tool}-{kind}", "w-7")
+                    blank = mock.patch.dict(os.environ, {f"FAKE_{tool.upper()}_MODE": "blank"})
+                    if kind == "critique":
+                        self.assertEqual(self.wait(self.start()), "rc=0")
+                        args = ["critique", self.dir, "--plan", self.reconciled(), "--model", model]
+                    else:
+                        args = ["start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main", "--model", model]
+                    with blank:
+                        done = self.entry(*args)
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        run = done.stdout.strip()
+                        self.assertEqual(self.wait(run), "rc=1")
+                    with open(os.path.join(run, "log"), encoding="utf-8") as f:
+                        self.assertIn(f"{tool} exited 0 and left no text in", f.read())
+
+    def test_a_blank_plan_is_refused_before_the_critic_starts(self) -> None:
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        done = self.entry("critique", self.dir, "--model", "gpt-6.3-astra", "--plan", self.reconciled(" \n\t\n"))
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("is missing or blank", done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.dir, "critique-run")))
+        self.assertEqual(len(self.codex_calls()), 1, "the planner's call alone")
+        self.critique_ok("--model", "gpt-6.3-astra")  # the refusal does not spend the one critique
+
+    def test_an_older_blank_peer_plan_is_no_second_plan(self) -> None:
+        """A run that ended rc=0 with a blank plan, before the run itself failed on one."""
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        with open(os.path.join(self.dir, "peer-plan.md"), "w", encoding="utf-8") as f:
+            f.write("\n \n")
+        self.critique_ok("--model", "gpt-6.3-astra")
+        self.assertIn("## The second plan\n\nUnavailable: the second planner's run gave the implementer no plan (rc=0 with no plan)",
+                      self.codex_calls()[1].stdin)
+
 
 def assistant(*blocks: dict[str, object], mid: str = "msg_1", **extra: object) -> dict[str, object]:
     """One transcript line of an assistant message, in Claude Code's shape: one content block."""
