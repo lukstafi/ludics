@@ -4028,6 +4028,58 @@ class DryRun(Repo):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(seen.read_text(), f"{named}\n")
 
+    def test_dry_run_says_when_its_base_names_no_branch(self) -> None:
+        """#1958: a plan given a SHA finds nothing recorded under it, so its report line says that no
+        branch was named, whatever the verdict; a base that names one branch adds nothing."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        git(self.clone, "tag", "v1", tip)
+        git(self.clone, "branch", "local", tip)
+        git(self.clone, "branch", "origin/both", tip)
+        git(self.clone, "update-ref", "refs/remotes/origin/both", tip)
+        git(self.clone, "update-ref", "refs/remotes/fork/main", tip)
+        git(self.clone, "config", "remote.fork.url", "https://github.com/other/repo.git")
+        git(self.clone, "checkout", "-q", "local")
+        said = "no branch was named to the plan"
+
+        def config(line: str) -> str:
+            return self.config(f'plan echo "{mergebuild.PLAN_PREFIX}{line}"\ncommand true\ninput *.sh\n')
+
+        def report(done: subprocess.CompletedProcess[str], marker: str) -> str:
+            """The one line holding ``marker``: the plan's report line."""
+            found = [line for line in (done.stdout + done.stderr).splitlines() if marker in line]
+            self.assertEqual(len(found), 1, done.stdout + done.stderr)
+            return found[0]
+
+        cfg = config(" nothing-owed")
+        for base, names_one in (
+            (tip, False), (tip[:12], False), ("v1", False), ("origin/main~0", False), ("HEAD", False),
+            ("origin/both", False), ("origin/main", True), ("local", True), ("refs/heads/local", True),
+            ("fork/main", True),
+        ):
+            with self.subTest(base=base):
+                done = self.dry("--plan-only", "--base", base, "--head", head, "--config", cfg, repo="owner/repo")
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                line = report(done, "plan verdict (")
+                self.assertEqual(said not in line, names_one, line)
+                if not names_one:
+                    self.assertIn(f"--base {shlex.quote(base)} is not one branch's name", line)
+
+        for plan, flags, rc, marker in (
+            (" unadmitted runtest", ("--plan-only",), 1, "merge would REFUSE it"),
+            (" unsupported", ("--plan-only",), 3, "gave NO VERDICT"),
+            (" unadmitted runtest", (), 1, "merge would REFUSE it"),
+            (" unsupported", (), 0, "gave NO VERDICT"),
+            (" admitted runtest", (), 0, "a record admits it"),
+            (" nothing-owed", (), 0, "the plan owes nothing"),
+        ):
+            cfg = config(plan)
+            for base in (tip, "origin/main"):
+                with self.subTest(plan=plan, flags=flags, base=base):
+                    done = self.dry(*flags, "--base", base, "--head", head, "--config", cfg, repo="owner/repo")
+                    self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                    self.assertEqual(said in report(done, marker), base == tip)
+
 
 
 def mergedry_sides(root: str, base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
