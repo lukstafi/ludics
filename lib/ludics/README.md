@@ -293,6 +293,8 @@ the checkout's current map. Use `--paths PATH ...` instead for checkout-relative
 hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
 The files outside the package that may have a line are `FILES` in `checkprompts/suitemap.py`.
 Output names uncovered paths for a person to assess. See `owed.py` for the exact boundaries.
+CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips
+(#938), so a line that is too short also skips the suite there, until `main`'s full run.
 
 A new `pr-review` option must be classified in `test_prreview_pathargs`. `owed` prints that module
 first for any `prreview/` change, a check of seconds ahead of the full run, which stays required.
@@ -334,6 +336,10 @@ scripts/wake-lab.sh
 
 owed.py
     lib/ludics/tests/test_owed.py
+    lib/ludics/tests/test_cijobs.py
+
+cijobs.py
+    lib/ludics/tests/test_cijobs.py
 
 cli.py proc.py
     issue-wave/scripts/test-fleet-worker.sh
@@ -354,6 +360,8 @@ cli.py proc.py
     scripts/test-py.sh
 
 fs.py
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_budget.py
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_peerplan.py
@@ -364,6 +372,8 @@ mutants.py
     scripts/test-run-against-base.sh
 
 agy.py
+    issue-wave/scripts/test-fleet-worker.sh preflight "gemini workers" "wave kit"
+    issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_wave_review.py
@@ -420,15 +430,21 @@ checkpspipe/__main__.py checkpspipe/scanner.py
     scripts/test-preflight.sh
     lib/ludics/tests/test_checkpspipe.py
 
-checkprompts/__main__.py checkprompts/brieftemplate.py checkprompts/bytes_view.py
+checkprompts/__main__.py checkprompts/brieftemplate.py
 checkprompts/cleanup.py
-checkprompts/drift.py checkprompts/frontmatter.py checkprompts/links.py checkprompts/readwhen.py checkprompts/registers.py
-checkprompts/roster.py checkprompts/sectionrefs.py checkprompts/slots.py checkprompts/suitemap.py checkprompts/tree.py
+checkprompts/drift.py checkprompts/frontmatter.py checkprompts/readwhen.py checkprompts/registers.py
+checkprompts/roster.py checkprompts/sectionrefs.py checkprompts/slots.py checkprompts/suitemap.py
 checkprompts/verdicts.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
+checkprompts/bytes_view.py checkprompts/links.py checkprompts/tree.py
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
 checkprompts/ceilings.py
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
@@ -748,6 +764,7 @@ fleetworker/wavecritiques.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
 peerplan/__main__.py peerplan/plan.py peerplan/transcript.py
+    issue-wave/scripts/test-fleet-worker.sh preflight "wave kit"
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
 
@@ -989,6 +1006,7 @@ prreview/commentonly.py prreview/mergedry.py prreview/buildhistory.py prreview/m
     lib/ludics/tests/test_prreview_watch.py
 
 prreview/scratchspace.py
+    ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_prreview_scratchspace.py
 
@@ -998,6 +1016,8 @@ prreview/mergelease.py fleetworker/mergelease.py
     lib/ludics/tests/test_prreview_merge.py
 
 prreview/measurement.py
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "wave kit"
+    ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
@@ -1015,6 +1035,7 @@ prreview/rerun.py
     ship-pr/scripts/test-pr-review-merge.sh
 
 prreview/advisoryreds.py
+    ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_advisoryreds.py
 ```
 
