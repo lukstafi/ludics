@@ -1167,10 +1167,12 @@ test_a_moved_wrapper_is_one_moved_and_its_rows_skip() {
   world_healthy
   answer "$R/actions/runs/201/jobs?per_page=100" \
     '{"total_count":2,"jobs":[{"name":"test","status":"completed","conclusion":"failure"}]}' '{"total_count":2}'
-  run_contract CONTRACT_SECTIONS=run-jobs
+  run_contract CONTRACT_SECTIONS="run-jobs check-runs" # both read run 201's jobs
   assert_eq "$CONTRACT_RC" 1 "a jobs page without its wrapper should end the run 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED the feed is jobs[] (run 201, the latest red run: failure)" \
     "a wrapper missing from the second page should move the feed claim"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the jobs page without its wrapper should be the one MOVED"
+  assert_contains "$CONTRACT_OUT" ", 1 moved," "both readers should reach the verdict"
 }
 
 # Exit 3 is transport, not drift, and it ends the run at once — after the retries, with the
