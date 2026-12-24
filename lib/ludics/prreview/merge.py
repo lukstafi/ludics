@@ -1815,7 +1815,8 @@ class Merge:
         """Take back a close-out's auto-merge. A gate that already refused owns the exit, unless the PR
         stays armed: the refusal's own advice (fix, re-run merge) is unsafe before the disable (#1925)."""
         repo, pr = self.repo, self.num
-        disable = self.session.retry("write", ["pr", "merge", pr, "--repo", repo, "--disable-auto"])
+        args = ["pr", "merge", pr, "--repo", repo, "--disable-auto"]
+        disable = self.session.retry("write", args)
         if isinstance(disable, GhOk):
             disabled = f"NOT merged, and auto-merge DISABLED again: {repo}#{pr} ({line})"
             if refusal is not None:
@@ -1831,8 +1832,8 @@ class Merge:
         fail(
             3,
             f"NOT merged, and auto-merge could NOT be disabled ({self.session.err_line()}): {repo}#{pr}",
-            f"({line}) is armed to land a LATER head ungated. Disable it by hand (gh pr merge {pr} --repo {repo}",
-            "--disable-auto) before anything else.",
+            f"({line}) is armed to land a LATER head ungated. Disable it by hand ({gh_text(args)})",
+            "before anything else.",
             *([] if refusal is None else [f"Only then act on the gate's refusal (exit {refusal.rc}): {refusal.message}"]),
         )
 
