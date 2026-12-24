@@ -292,6 +292,8 @@ the committed diff from the merge base to HEAD. Add `--head REF` to inspect anot
 the checkout's current map. Use `--paths PATH ...` instead for checkout-relative paths without
 hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
 Output names uncovered paths for a person to assess. See `owed.py` for the exact boundaries.
+CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips
+(#938), so a line that is too short also skips the suite there, until `main`'s full run.
 
 A usage case matches the verb and its positional tail, not the option list between them (the rule
 `test-fleet-worker.sh`'s usage cases follow), so a PR that adds an option does not edit the cases
@@ -320,6 +322,10 @@ issue-wave/templates/
 
 owed.py
     lib/ludics/tests/test_owed.py
+    lib/ludics/tests/test_cijobs.py
+
+cijobs.py
+    lib/ludics/tests/test_cijobs.py
 
 cli.py proc.py
     issue-wave/scripts/test-fleet-worker.sh

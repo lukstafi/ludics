@@ -735,7 +735,8 @@ largest load, then the next largest and so on. It edits nothing. Exit 0 means th
 pass, 1 means they fail even if the suggestion passes, and 2 means no usable report.
 
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
-shared Python fixtures on Ubuntu, on every pull request and every push to `main`. No job there
+shared Python fixtures on Ubuntu, on every push to `main` and, for the jobs its change reaches, on
+every pull request. No job there
 runs past 30 minutes, and the target is a p90 of 20 (the maintainer's decision on ludics#974): a
 job over that is split, not given a higher cap. The fleet launcher suite and the hostile pass run
 as matrices of `--shard I/N` rows, each one contiguous part of the section or suite list cut at
@@ -756,10 +757,11 @@ not wait for it, is in its header's *WHEN TO DISPATCH*.
 **The Bash 5 record is CI's Ubuntu jobs** (#754): each suite's job in `skill-scripts.yml` runs it
 under the Ubuntu image's Bash 5. So a PR cites, for each suite its change reaches, the job that runs
 it: by name when the PR opens, with the run's link once that job is green at the head. A skipped job
-ran nothing and is no record. A PR whose only changes are Markdown skips the suite jobs unless it
-touches a file they read: this README, `issue-wave/templates/` or `.github/wave-brief.md` (the
-`changes` job's filter says why each). Where a skipped job's suite is owed all the same (a new
-top-level directory, which the launcher's suite judges), dispatch `gh workflow run skill-scripts.yml
+ran nothing and is no record. A pull request skips each suite job that no path it changes reaches
+by the suite map (#938): `scripts/py -m ludics.cijobs --base origin/main` prints which, and
+`lib/ludics/cijobs.py`'s header has the rules. A path it cannot place runs every job, as every push
+to `main` does. Where a skipped job's suite is owed all the same (a new top-level directory holding
+only Markdown, which the launcher's suite judges), dispatch `gh workflow run skill-scripts.yml
 --ref <branch>`, which runs them all, and cite that run's job at the head. `pr-review.sh rerun <pr>` lists the head's runs and `rerun <pr> jobs
 <run-id>` a run's jobs; `test-fleet-worker.sh --list --shard I/N`, under the workflow's
 `FLEET_WORKER_TEST_CUTS`, names the sections of one launcher shard. No local Bash 5 run is asked

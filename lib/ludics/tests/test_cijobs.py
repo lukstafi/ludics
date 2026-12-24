@@ -1,0 +1,145 @@
+"""Which jobs of skill-scripts.yml a pull request skips (#938): the live map and workflow, read by
+the command the ``changes`` job runs, and a workflow the reader must refuse."""
+
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from ludics import cijobs, owed, proc
+from ludics.checkprompts import suitemap
+from ludics.checkprompts.registers import SKILL_SCRIPTS
+from ludics.checkprompts.tree import Tree
+
+ROOT = Path(__file__).resolve().parents[3]
+PR_REVIEW = {"pr-review", "pr-review-2", "pr-review-hostile", "pr-review-crlf"}
+FLEET = {"fleet-worker", "fleet-helpers"}
+UNITS = {"python", "python-unit"}
+REST = {"cleanup", "wake-lab", "windows-driver"}
+EVERY = PR_REVIEW | FLEET | UNITS | REST
+
+
+def classify(*args: str, root: Path = ROOT) -> proc.Completed:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "lib")}
+    return proc.run_tool(str(ROOT / "scripts/py"), ["-m", "ludics.cijobs", *args], cwd=str(root), env=env)
+
+
+class Live(unittest.TestCase):
+    def runs(self, *paths: str) -> set[str]:
+        result = classify("--paths", *paths)
+        self.assertEqual(result.rc, 0, result.stderr + result.stdout)
+        line = result.stdout.splitlines()[-1]
+        self.assertRegex(line, r"\Askip=( [a-z0-9-]+)* \Z")
+        return EVERY - set(line.removeprefix("skip=").split())
+
+    def test_each_path_runs_the_jobs_it_reaches_and_no_other(self) -> None:
+        for path, want in (
+            # The issue's own case (#879), and #1131's.
+            ("lib/ludics/postmergecleanup/cleanup.py", {"cleanup"} | UNITS),
+            ("ship-pr/scripts/test-post-merge-cleanup.sh", {"cleanup"} | UNITS),
+            ("lib/ludics/prreview/gate.py", PR_REVIEW | UNITS),
+            ("lib/ludics/prreview/mergebuild.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
+            ("lib/ludics/fleetworker/board.py", {"fleet-worker"} | UNITS),
+            ("lib/ludics/proc.py", EVERY - {"wake-lab", "windows-driver"}),
+            ("lib/ludics/owed.py", UNITS),
+            ("lib/ludics/tests/wave_harness.py", UNITS),
+            ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | UNITS),
+            ("issue-wave/templates/shared/landing.md", {"fleet-worker"} | UNITS),
+            ("README.md", {"fleet-worker"} | UNITS),
+            (".github/wave-brief.md", UNITS),
+            ("ship-pr/SKILL.md", set[str]()),
+            ("lib/ludics/README.md", set[str]()),
+        ):
+            with self.subTest(path):
+                self.assertEqual(self.runs(path), want)
+        self.assertEqual(self.runs("lib/ludics/fleetworker/board.py", "ship-pr/SKILL.md",
+                                   "ship-pr/scripts/test-post-merge-cleanup.sh"),
+                         {"fleet-worker", "cleanup"} | UNITS)
+
+    def test_a_suite_others_source_runs_their_jobs(self) -> None:
+        # Its own line in the workflow is in part 1 alone; every pr-review suite sources it.
+        self.assertLessEqual(PR_REVIEW, self.runs("ship-pr/scripts/test-pr-review-lib.sh"))
+
+    def test_an_undecided_path_runs_every_job(self) -> None:
+        for path in (SKILL_SCRIPTS, "scripts/py", "lib/ludics/__init__.py", "lib/ludics/prreview/gone.py",
+                     "ship-pr/scripts/test-gone.sh", "new-dir/tool", "bad\nname"):
+            with self.subTest(path):
+                self.assertEqual(self.runs(path), EVERY)
+                self.assertEqual(self.runs("lib/ludics/owed.py", path, "ship-pr/SKILL.md"), EVERY)
+
+    def test_an_empty_diff_runs_every_job(self) -> None:
+        self.assertEqual(cijobs.skippable([], Tree(str(ROOT)), {}, cijobs.read_jobs(Tree(str(ROOT)))), [])
+
+    def test_the_classification_is_appended_to_the_output(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch, "out")
+            output.write_text("earlier=1\n")
+            result = classify("--paths", "lib/ludics/owed.py", "--output", str(output))
+            self.assertEqual(result.rc, 0, result.stderr)
+            self.assertEqual(output.read_text(), "earlier=1\n" + result.stdout.splitlines()[-1] + "\n")
+
+    def test_every_job_but_the_guards_is_skippable(self) -> None:
+        jobs = cijobs.read_jobs(Tree(str(ROOT)))
+        self.assertEqual(set(jobs.suites), EVERY)
+        keys = re.findall(r"^  ([a-z0-9-]+):$", (ROOT / SKILL_SCRIPTS).read_text().split("\njobs:\n")[1], re.M)
+        self.assertEqual(set(keys) - EVERY, {"prompts", "lint", "changes"})
+        # The matrix pass repeats every suite, though its lines name only its runner.
+        repeated = {s for s in suitemap.suites(Tree(str(ROOT))) if s.startswith("ship-pr/scripts/test-pr-review-")}
+        self.assertEqual(jobs.suites["pr-review-hostile"], repeated)
+
+    def test_the_hand_kept_readers(self) -> None:
+        tree = Tree(str(ROOT))
+        jobs = cijobs.read_jobs(tree)
+        for path, suites in cijobs.READ_BY.items():
+            with self.subTest(path):
+                self.assertTrue(tree.is_file(path))
+                for suite in suites:
+                    self.assertTrue(tree.files(suite), suite)
+        # Why an edit under lib/ludics/tests/ reaches the package jobs alone.
+        for suite, text in jobs.texts.items():
+            self.assertNotRegex(text, r"ludics[./]tests|from ludics import .*\btests\b", suite)
+
+
+class Refusals(unittest.TestCase):
+    """A classifier that cannot finish writes no output, and a missing output runs every job."""
+
+    def refuse(self, old: str, new: str, want: str) -> None:
+        text = (ROOT / SKILL_SCRIPTS).read_text()
+        self.assertIn(old, text)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch, "tree")
+            root.mkdir()
+            for entry in ROOT.iterdir():
+                if entry.name not in (".github", ".git"):
+                    (root / entry.name).symlink_to(entry)
+            (root / SKILL_SCRIPTS).parent.mkdir(parents=True)
+            (root / SKILL_SCRIPTS).write_text(text.replace(old, new, 1))
+            output = Path(scratch, "out")
+            result = classify("--paths", "lib/ludics/owed.py", "--output", str(output), root=root)
+            self.assertEqual(result.rc, 2, result.stdout)
+            self.assertIn(want, result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_a_job_that_reads_the_classification_another_way(self) -> None:
+        own = cijobs.CONDITION.format(job="cleanup")
+        for name, new in (
+            ("another job's key", cijobs.CONDITION.format(job="wake-lab")),
+            ("skipped on a missing output", "if: ${{ !cancelled() && needs.changes.outputs.run == 'true' }}"),
+            ("skipped on a push", "timeout-minutes: 15"),
+        ):
+            with self.subTest(name):
+                self.refuse(own, new, "job cleanup must read the classification as exactly")
+
+    def test_a_skippable_job_that_names_no_suite(self) -> None:
+        self.refuse("run: ship-pr/scripts/test-post-merge-cleanup.sh", "run: make cleanup",
+                    "job cleanup can be skipped but names no suite")
+
+    def test_usage(self) -> None:
+        for args in ((), ("--output", "x"), ("--head", "HEAD")):
+            self.assertEqual(classify(*args).rc, 2)
+        self.assertEqual(owed.UNITS, "lib/ludics/tests/")
+
+
+if __name__ == "__main__":
+    unittest.main()
