@@ -139,7 +139,3 @@ class Refusals(unittest.TestCase):
         for args in ((), ("--output", "x"), ("--head", "HEAD")):
             self.assertEqual(classify(*args).rc, 2)
         self.assertEqual(owed.UNITS, "lib/ludics/tests/")
-
-
-if __name__ == "__main__":
-    unittest.main()
