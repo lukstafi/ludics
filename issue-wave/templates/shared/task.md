@@ -39,10 +39,9 @@ says otherwise, with the evidence.
 
 **If you may finish without a PR**, use the project's recorded test-run for that checkout
 or wrap the whole final verification batch in `bg-run.sh`. A direct `execution leg --request <id>`
-writes the standing reservation ID as the only line of `$BG_RUN_DIR/request`. For a local slot,
-give a fresh `bg-run.sh` run this command, omitting the slot's `--bg <parent>` and log redirection.
-
-    sh -Cu -c 'printf "%s\n" "$0" > "$BG_RUN_DIR/request" && exec "$@"' "@@WAVE@@-@@T@@-@@HOST@@-iterate" <full slot command>
+binds that run to your standing reservation. For a local slot, add
+`--request "@@WAVE@@-@@T@@-@@HOST@@-iterate"` before the slot's `--`, and either give the slot
+`--bg <parent>` or make it the direct command of a fresh `bg-run.sh` run, with no log redirection.
 
 In a no-PR hand-back message, give each standing reservation you used exactly one plain
 `RUN <absolute run directory>` line naming its final verification. List other runs only in the table.

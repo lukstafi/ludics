@@ -4361,6 +4361,36 @@ for npcase in agent both; do
       "${FNPL[@]}" board close npw "$npid" --no-pr --run "$npdir"
   fi
 done
+# ludics#1933: a real local slot started with --request binds its own bg-run directory, in both forms
+# the brief names, keeps the batch's status, and the no-PR close concludes the standing record from it.
+for npcase in bg:0:pass spawn:3:fail; do
+  IFS=: read -r npform npcode npverdict <<<"$npcase"
+  npid="np-r-slot-$npform"; npslot=(--request "$npid" --cpu --wait 30 -- sh -c 'echo slot-batch-ran; exit "$0"' "$npcode")
+  jq -n --arg id "$npid" --arg co "$npwt" --arg rev "$nphead" \
+    '{request_id:$id, wave:"npw", worker:$id, transport:"subagent", issue:"o/r#1933", purpose:"no PR local slot fixture",
+      agent_host:"testbox", execution_host:"testbox", repository:"o/r", requested_revision:$rev,
+      kind:"correctness", standing:true, checkout:$co}' > "$TMP/np-request.json"
+  setup_step "could not reserve no-PR local slot (setup)" "${FNP[@]}" execution run "$TMP/np-request.json"
+  setup_step "could not create no-PR local slot row (setup)" "${FNP[@]}" board set --new-row npw "$npid" \
+    repository=o/r "worker=$npid" "standing=$npid" state=implementing
+  if [ "$npform" = bg ]; then npdir=$("${FNP[@]}" execution slot --bg "$TMP/no-pr close runs/slot" "${npslot[@]}")
+  else npdir=$(bash "$BG" spawn "$TMP/no-pr close runs/slot" -- "${FNP[@]}" execution slot "${npslot[@]}"); fi
+  expect "a local slot started with --request ($npform) keeps its batch's status" 0 "^rc=$npcode" -- bash "$BG" wait "$npdir" --within 60
+  [ "$(cat "$npdir/request")" = "$npid" ] && grep -q '^slot-batch-ran$' "$npdir/log" &&
+    ok "...its run bound to the request" || ko "the slot's run is not bound: $(ls -A "$npdir"; cat "$npdir/log")"
+  expect "...from which the no-PR close concludes the standing record" 0 'done, no PR; 1 standing concluded' -- \
+    "${FNP[@]}" board close npw "$npid" --no-pr --run "$npdir"
+  "${FNP[@]}" execution list > "$TMP/np-records.json"
+  jq -e --arg id "$npid" --arg verdict "$npverdict" --arg handle "bg-run:testbox:$npdir" \
+    'any(.[]; .request_id == $id and .state == "concluded" and .verdict == $verdict and .handle == $handle)' \
+    "$TMP/np-records.json" >/dev/null && ok "...as $npverdict, from that run" || ko "the slot's no-PR record is not concluded $npverdict"
+done
+npdir=$(bash "$BG" new "$TMP/no-pr close runs/slot") && printf 'np-r-first\n' > "$npdir/request" || ko "could not stage a bound run (setup)"
+bash "$BG" start "$npdir" -- "${FNP[@]}" execution slot --request np-r-second --cpu --wait 30 -- touch "$TMP/np-second-ran" >/dev/null 2>&1
+expect "a second binding of a run is refused" 0 '^rc=1' -- bash "$BG" wait "$npdir" --within 30
+grep -q '^EXECUTION SLOT REFUSED testbox: --request np-r-second: the run .* is already bound' "$npdir/log" &&
+  [ "$(cat "$npdir/request")" = np-r-first ] && [ ! -e "$TMP/np-second-ran" ] &&
+  ok "...the first binding standing and the batch not run" || ko "the second binding was not refused: $(cat "$npdir/request" "$npdir/log")"
 # board takeover (ludics-lite#731): the stored brief, then the state at takeover from the row's keys and
 # the live sources; a read, so no lease and no identity; a missing key printed missing, never guessed.
 tkwt="$TMP/tk wt"; git init -q -b main "$tkwt" && git -C "$tkwt" -c user.name=t -c user.email=t@t commit -q --allow-empty -m tk

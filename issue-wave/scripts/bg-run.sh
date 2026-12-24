@@ -139,7 +139,8 @@
 # The command runs with BG_RUN_DIR=<dir> in its environment (ludics#1063), so a command can tell
 # the directory it runs in. A child of the command inherits it too, so a command that writes there
 # first checks that `cpid` names its own pid (the exec chain keeps it): `fleet-worker.sh execution
-# leg --request <id>` writes `request` (below) that way, and nothing else here reads BG_RUN_DIR.
+# leg --request <id>`, and `execution slot --request <id>`, write `request` (below) that way, and
+# nothing else here reads BG_RUN_DIR.
 #
 # `wait` polls every 5 s (BG_RUN_POLL, whole seconds) and returns the first settled verdict, or
 # the current one once --within seconds are spent (default: under the cap, THE SUBAGENT CAP). It

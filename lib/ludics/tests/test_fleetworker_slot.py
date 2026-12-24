@@ -8,6 +8,7 @@ import itertools
 import os
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -1697,6 +1698,69 @@ class ReservedSlot(unittest.TestCase):
             self.assertEqual(slot.cmd_slot(cfg, ["--bg", "/p", "--wait", "0", "--reserved", "w-1", "--cpu", "--", "make"]), 126)
         argv: list[str] = execv.call_args.args[1]
         self.assertEqual(argv[argv.index("--reserved"):], ["--reserved", "w-1", "--", "make"])
+
+    def test_request_is_parsed_and_carried_through_bg(self) -> None:
+        # THE RUN'S BINDING (ludics#1933). The detached run writes it: the caller's own run is not this batch's.
+        self.assertEqual(slot.parse_slot(["--request", "w-t1", "--cpu", "--", "make"]).request, "w-t1")
+        for args in (["--request", "-x", "--", "make"], ["--request", "a\nb", "--", "make"], ["--request"],
+                     ["--probe", "--request", "w-t1"]):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
+                slot.parse_slot(args)
+            self.assertEqual(caught.exception.rc, 2)
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox"}, host="testbox")
+        execv = mock.Mock(side_effect=OSError(2, "stopped here"))
+        with mock.patch.object(slot.os, "execv", execv), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(slot, "bind_run", side_effect=AssertionError("the caller bound a run")):
+            self.assertEqual(slot.cmd_slot(cfg, ["--bg", "/p", "--request", "w-t1", "--", "make"]), 126)
+        argv: list[str] = execv.call_args.args[1]
+        self.assertEqual(argv[argv.index("--request"):], ["--request", "w-t1", "--", "make"])
+
+    def test_request_binds_the_batchs_own_run_once_and_is_refused_otherwise(self) -> None:
+        run = os.path.join(self.dir, "run")
+        os.mkdir(run)
+        bound = os.path.join(run, "request")
+
+        def ask(request: str, *, unread: bool = False) -> tuple[int, str]:
+            cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                              {"FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": self.dir,
+                               "BG_RUN_DIR": run}, host="testbox")
+            read = mock.Mock(return_value=slot.Unread(4, ("unread",), "down")) if unread else \
+                mock.Mock(side_effect=AssertionError("a refused binding went on to the registry"))
+            out = io.StringIO()
+            with mock.patch.object(slot, "read_registry", read), mock.patch.object(slot, "registry_source"), \
+                    contextlib.redirect_stdout(out):
+                return slot.cmd_slot(cfg, ["--request", request, "--", "make"]), out.getvalue()
+
+        def command_is(pid: int) -> None:
+            with open(os.path.join(run, "cpid"), "w") as f:
+                f.write(f"{pid}\nsometime\n")
+
+        command_is(os.getpid() + 1)
+        rc, out = ask("w-t1")
+        self.assertEqual(rc, 1)
+        self.assertRegex(out, r"\AEXECUTION SLOT REFUSED testbox: --request w-t1 .* not the direct command of one: .*; no slot taken\n\Z")
+        self.assertFalse(os.path.lexists(bound), "a nested batch bound its enclosing run")
+        command_is(os.getpid())
+        # Bound before the registry is read, and silently: the log's first line is the slot's own.
+        self.assertEqual(ask("w-t1", unread=True), (4, "unread\n"))
+        with open(bound) as f:
+            self.assertEqual(f.read(), "w-t1\n")
+        for again in ("w-t2", "w-t1"):
+            rc, out = ask(again)
+            self.assertEqual(rc, 1, again)
+            self.assertIn(f"EXECUTION SLOT REFUSED testbox: --request {again}: the run {shlex.quote(run)} is already bound", out)
+        with open(bound) as f:
+            self.assertEqual(f.read(), "w-t1\n", "the first binding stands")
+        self.assertEqual(sorted(os.listdir(run)), ["cpid", "request"], "no temporary left")
+        os.unlink(bound)
+        os.symlink("nowhere", bound)
+        self.assertEqual(ask("w-t1")[0], 1, "a dangling link is something there")
+        os.unlink(bound)
+        with mock.patch.object(leg, "place_run_file", side_effect=OSError(28, "No space left on device")):
+            rc, out = ask("w-t1")
+        self.assertEqual(rc, 1)
+        self.assertIn(f"--request w-t1 cannot be recorded in {shlex.quote(run)}: ", out)
 
     def test_cmd_slot_refuses_a_reserved_batch_the_registry_does_not_name(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",

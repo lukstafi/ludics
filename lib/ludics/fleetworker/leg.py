@@ -452,9 +452,9 @@ cpid), a pid space where bg-run.sh's ``$$`` is not Python's (Git Bash). It is wr
 arguments are accepted and before the registry is read, so a leg refused by the registry or the box
 still names its request; a ``request`` already there is never replaced, and a write the filesystem
 refuses is a warning on stderr, never the leg's failure. ``hold_in_worktree`` is this verb, so it
-writes one too; ``execution slot --bg`` and a plain ``execution hold -- <command>`` write none:
-their directory is on the box that runs them, the reservation's execution host, where the box
-alone binds it (execution.py's ``bg_run_boxes``).
+writes one too; an ``execution slot`` without ``--request`` (slot.py's THE RUN'S BINDING) and a plain
+``execution hold -- <command>`` write none: their directory is on the box that runs them, the
+reservation's execution host, where the box alone binds it (execution.py's ``bg_run_boxes``).
 
 THE ACKNOWLEDGEMENT (ludics#1530). A dropped connection used to leave a far shell that could start
 late, after the leg had given up, holding the whole script it was sent. Now the leg writes its far
@@ -2121,27 +2121,40 @@ def publish_run_file(env: Mapping[str, str], name: str, text: str, what: str) ->
     ``cpid``), complete before it is visible and never over one already there; nothing for a
     process that is not that directory's own command, and a warning when the filesystem refuses
     (THE RUN'S REQUEST, THE RECEIPT)."""
+    run_dir = own_run_dir(env)
+    if not run_dir:
+        return
+    try:
+        place_run_file(run_dir, name, text)
+    except OSError as exc:
+        cli.note("execution leg", f"warning: cannot record {what} in {shlex.quote(run_dir)}: {exc}")
+
+
+def own_run_dir(env: Mapping[str, str]) -> str:
+    """The bg-run.sh directory this process is the command of (its ``cpid``), or empty."""
     run_dir = env.get("BG_RUN_DIR", "")
     if not run_dir or not os.path.isabs(run_dir):
-        return
+        return ""
     try:
         with open(os.path.join(run_dir, "cpid"), encoding="utf-8", errors="replace") as f:
             cpid = f.readline().rstrip("\n")
     except OSError:
-        return
-    if cpid != str(os.getpid()):
-        return
-    path = os.path.join(run_dir, name)
+        return ""
+    return run_dir if cpid == str(os.getpid()) else ""
+
+
+def place_run_file(run_dir: str, name: str, text: str) -> bool:
+    """Write ``text`` as ``run_dir``'s ``name``, complete before it is visible; False, changing
+    nothing, when something is already at that path. The filesystem's refusal is raised."""
     temporary = os.path.join(run_dir, f".{name}.{os.getpid()}")
     try:
         with open(temporary, "x", encoding="utf-8") as f:
             f.write(text)
         try:
-            os.link(temporary, path)  # complete before it is visible, and never over one already there
+            os.link(temporary, os.path.join(run_dir, name))
         except FileExistsError:
-            pass
-    except OSError as exc:
-        cli.note("execution leg", f"warning: cannot record {what} in {shlex.quote(run_dir)}: {exc}")
+            return False
+        return True
     finally:
         try:
             os.unlink(temporary)
