@@ -23,7 +23,7 @@ from ludics.fleetworker import farside, lease, leg, tiprun
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.tiprun import (concluded_line, far_facts, loop_backend, next_id, parse, parse_wait, request_problem,
                                        started_run, yielding_to)
-from ludics.fleetworker.transport import Done, bg_run_source
+from ludics.fleetworker.transport import UNREACHABLE, Done, bg_run_source
 
 SHA = "a" * 40
 # The repository's own fleet-worker.sh, so --wait finds the bg-run.sh beside it.
@@ -1473,6 +1473,26 @@ class HaltNote(unittest.TestCase):
         done = subprocess.run([bash, "-c", tiprun.LOG_NAMES, "x", str(log) + ".gone", "golden_einsum"], capture_output=True,
                               text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(done.stdout, "log=0\n")
+
+    def test_the_lines_a_loops_pattern_names_are_read_off_the_log(self) -> None:
+        """waveloop.py's THE RED LINES (ludics#1967): the real far-side read, the box a local bash."""
+        bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"
+
+        def far(_cfg: object, _box: str, script: str, args: list[str], **_: Any) -> Done:
+            ran = subprocess.run([bash, "-c", script, "x", *args], capture_output=True, stdin=subprocess.DEVNULL)
+            return Done(ran.returncode, ran.stdout.decode())  # no text mode, which rewrites a CR
+
+        with (tempfile.TemporaryDirectory() as tmp, mock.patch.object(tiprun, "run_on", side_effect=far),
+              mock.patch.object(tiprun, "prelude", return_value="")):
+            cfg = load_config(SCRIPT, {"HOME": tmp})
+            self.assertEqual(tiprun.red_lines(cfg, "rog", tmp, "^FAIL"), f"no log {tmp}/log on rog")
+            Path(tmp, "log").write_text("ok a\nFAIL:  b\nFAIL: b\n  FAIL inner\n1/9\r2/9\r3/9 done\nFAIL: c (x.ml)\n", encoding="utf-8", newline="")
+            self.assertEqual(tiprun.red_lines(cfg, "rog", tmp, "^FAIL: "), ["FAIL: b", "FAIL: c (x.ml)"])
+            self.assertEqual(tiprun.red_lines(cfg, "rog", tmp, "done$"), ["1/9 2/9 3/9 done"])
+            self.assertEqual(tiprun.red_lines(cfg, "rog", tmp, "-none|^never"), [])
+            self.assertIn("grep could not read the log or the pattern on rog", tiprun.red_lines(cfg, "rog", tmp, "("))
+        with mock.patch.object(tiprun, "run_on", return_value=Done(UNREACHABLE, "")):
+            self.assertEqual(tiprun.red_lines(cfg, "rog", "/r", "x"), "rog did not answer")
 
 
 if __name__ == "__main__":

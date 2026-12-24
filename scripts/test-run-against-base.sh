@@ -85,7 +85,7 @@
 #     flight, its suite and its worktree, and starts no further mutant (#779);
 #   - the report ends in the PR-body table; a *.toml spec runs the tree with no mutant first, and
 #     a mutant whose run fails without naming its test is MISSED, exit 1; a stale anchor, a bad
-#     spec and a tree that fails unmutated exit 125 before any mutant (#1622).
+#     spec, one not named *.toml (#1967) and a tree that fails unmutated exit 125 before any mutant (#1622).
 #
 # Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
 
@@ -2272,6 +2272,31 @@ spec_refusal "a spec whose mutant names no test" "[1] 'bare': red must be a non-
 printf '%s\n' '[[mutant]]' 'name = "plus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "-"' 'new = "+"' >"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml" --base origin/main
 spec_refusal "a batch whose tree fails with no mutant" 'the run with no mutant fails, exit 1'
+cp "$TMP/m.toml" "$TMP/m.spec"
+run_rab test-toy.sh --mutants "$TMP/m.spec"
+spec_refusal "a TOML spec under another name" "--mutants line 1: it reads as a TOML spec's [[mutant]], and a TOML spec must be named *.toml"
+printf 'a\n' | tee "$R/scripts/[[mutant]]" >"$R/scripts/[[mutant]].ml"
+printf '%s\n' '[[mutant]] s/a/b/' '[[mutant]].ml s/a/b/' >"$BM"
+run_rab test-toy.sh --mutants "$BM" --also '[[mutant]]' --also '[[mutant]].ml'
+if [ "$rc" -eq 1 ] && grep -qF 'batch: [1] scripts/[[mutant]]: s/a/b/: SURVIVED, exit 0' <<<"$out" \
+  && grep -qF 'batch: [2] scripts/[[mutant]].ml: s/a/b/: SURVIVED, exit 0' <<<"$out"; then
+  ok "...and a sed line for a file whose name starts so still runs"
+else
+  ko "a sed batch over [[mutant]] files: rc=$rc -- $out"
+fi
+rm -f "$R/scripts/[[mutant]]" "$R/scripts/[[mutant]].ml"
+# GNU sed reads `ant]]` as an append of `nt]]`; BSD sed refuses it, so there is no such batch there.
+if sed -e 'ant]]' </dev/null >/dev/null 2>&1; then
+  printf 'a\n' >"$R/scripts/[[mut"
+  printf '%s\n' '[[mut ant]]' >"$BM"
+  run_rab test-toy.sh --mutants "$BM" --also '[[mut'
+  if [ "$rc" -eq 1 ] && grep -qF 'batch: [1] scripts/[[mut: ant]]: SURVIVED, exit 0' <<<"$out"; then
+    ok "...and so does one whose two fields spell the header"
+  else
+    ko "a sed batch whose fields spell [[mutant]]: rc=$rc -- $out"
+  fi
+  rm -f "$R/scripts/[[mut"
+fi
 worktrees_clean "after --mutants cases"
 
 # ---- --revert: the head with one committed change undone (ludics-lite#765) ---------------------

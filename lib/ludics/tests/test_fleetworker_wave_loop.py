@@ -194,6 +194,24 @@ class Loop(unittest.TestCase):
                       f" with --resume-after wv-cc-1 -- {note}\n", out)
         self.assertNotIn("other run", out, "only the line naming this run is carried")
 
+    def test_a_red_names_the_failing_tests_the_entrys_pattern_finds(self) -> None:
+        """THE RED LINES (ludics#1967)."""
+        data = wave_data(self.dir)
+        data["loops"]["cc"]["red_lines"] = "^FAIL: "
+        with open(self.path, "w") as f:
+            json.dump(data, f)
+        many = [f"FAIL: t{n}" for n in range(5)]
+        for lines, said in ((["FAIL: test_a"], "; failing: FAIL: test_a"), (many, "; failing: FAIL: t0; FAIL: t1; FAIL: t2 (and 2 more)"),
+                            (["FAIL: " + "x" * 500], "; failing: FAIL: " + "x" * (waveloop.NAMED_WIDTH - 6)),
+                            ([], "; no line of it matches red_lines"), ("rog did not answer", "; failing tests unread: rog did not answer")):
+            with self.subTest(said=said), mock.patch.object(tiprun, "red_lines", return_value=lines) as read:
+                self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {A} /r\n"), Done(0, f"TIP-RUN CONCLUDED wv-cc-1 fail rog {A} /r\n")]
+                self.tips = [A]
+                rc, out = self.drive([])
+                self.assertEqual(rc, 1)
+                self.assertIn(f"RED wv-cc-1 (fail at {A}, log /r{said}): the coordinator's", out)
+                self.assertEqual(read.call_args.args[1:], ("rog", "/r", "^FAIL: "))
+
     def test_red_unknown_and_unread_tip_end_distinctly(self) -> None:
         self.answers = [Done(0, f"TIP-RUN STARTED wv-cc-1 rog {A} /r\n"), Done(0, f"TIP-RUN CONCLUDED wv-cc-1 fail rog {A} /r\n")]
         self.tips = [A]
@@ -560,6 +578,7 @@ class ReservedLoop(unittest.TestCase):
                            ({**cc, "reserve_slot": True, "failover_after": 60}, "failover_after needs a standby"),
                            ({**cc, "reserve_slot": True, "standby": {"box": "tuf", "checkout": "/s"}, "failover_after": 0},
                             "positive whole number"),
+                           ({**cc, "red_lines": " "}, "one non-blank line"), ({**cc, "red_lines": "a\nb"}, "one non-blank line"),
                            ({**cc, "reserve_slot": "yes"}, "true or false")):
             with self.subTest(entry=entry):
                 with self.assertRaises(ValueError) as caught:

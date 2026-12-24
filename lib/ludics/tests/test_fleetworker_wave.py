@@ -601,9 +601,8 @@ class Markers(unittest.TestCase):
         quoted = wavedrive.classify("HANDBACK t42\n  > EXECUTION_RESULT {} from /pull/8\nMerged /pull/7\n")
         self.assertEqual((quoted.kind, quoted.pr), ("handback", "7"))
 
-    def test_quoted_blocks_do_not_change_first_and_last_marker_positions(self) -> None:
+    def test_quoted_blocks_do_not_change_the_first_markers_position(self) -> None:
         for message in ("> Preface\nHANDBACK t42\nMerged /pull/7\n",
-                        f"REVIEW_REQUEST 7 {A}\n> Postscript",
                         "HANDBACK t42\n    ```\nEXECUTION_RESULT {}\n    ```"):
             with self.subTest(message=message):
                 got = wavedrive.classify(message)
@@ -622,10 +621,28 @@ class Markers(unittest.TestCase):
         self.assertEqual((got.pr, got.sha), ("7", A))
         self.assertEqual(wavedrive.classify("HANDBACK t42\nsee o/staging/pull/19 and /pull/20").pr, "19")
 
+    def test_a_review_marker_with_only_prose_after_it_is_read(self) -> None:
+        """ludics#1967: a worker that added a sentence after its marker waited for a review nobody started."""
+        for word, kind in (("REVIEW", "review"), ("CONFIRM", "confirm")):
+            ask = f"{word}_REQUEST 7 {A}"
+            for message in (f"{ask}\nThanks!", f"PR open.\n\n{ask}\n\nCI is still running.\nI will wait.\n", f"{ask}\n> Postscript",
+                            f"{ask}\n```\nREVIEW_REQUEST 8 {A}\nHANDBACK t42\n```\n", f"{ask}\n> CONFIRM_REQUEST 8 {A}\n",
+                            f"NEEDS_DESIGN was settled.\n{ask}\nThanks!"):
+                with self.subTest(message=message):
+                    got = wavedrive.classify(message)
+                    self.assertEqual((got.kind, got.pr, got.sha), (kind, "7", A), got.why)
+
     def test_anything_else_is_other_and_says_what_it_saw(self) -> None:
         for message, why in (("", "an empty final message"), ("NEEDS_DESIGN the solver\n", "the last line starts 'NEEDS_DESIGN'"),
                              (f"REVIEW_REQUEST 7 {A[:39]}", "the last line starts 'REVIEW_REQUEST'"),
-                             (f"REVIEW_REQUEST 7 {A}\nThanks!", "the last line starts 'Thanks!'"),
+                             (f"REVIEW_REQUEST 7 {A}\nand CONFIRM_REQUEST 7 {A}\nCONFIRM_REQUEST 7 {A}", "more than one marker: review, confirm"),
+                             (f"REVIEW_REQUEST 7 {A}\nREVIEW_REQUEST 8 {A}", "more than one marker: review, review"),
+                             (f"REVIEW_REQUEST 7 {A}\nEXECUTION_RESULT {{}}", "more than one marker: result, review"),
+                             (f"REVIEW_REQUEST 7 {A}\nNEEDS_DESIGN 7 the solver", "a review marker with a later NEEDS_DESIGN line"),
+                             (f"REVIEW_REQUEST 7 {A}\nAgain:\nREVIEW_REQUEST 7 {A}", "more than one marker: review, review"),
+                             (f"CONFIRM_REQUEST #7 {A}\nCONFIRM_REQUEST 7 {A}\nThanks!", "more than one marker: confirm, confirm"),
+                             (f"CONFIRM_REQUEST 7 {A}\nCONFIRM_REQUEST 7 {A[:39]}\nThanks!", "a confirm marker with a later CONFIRM_REQUEST line"),
+                             (f"> REVIEW_REQUEST 7 {A}\nThanks!", "the last line starts 'Thanks!'"),
                              (f"I will send REVIEW_REQUEST 7 {A} soon", "the last line starts 'I'"),
                              ("Result: EXECUTION_RESULT {}", "the last line starts 'Result:'"),
                              ('EXECUTION_RESULT {"request_id":"a"}\nEXECUTION_RESULT {"request_id":"b"', "an EXECUTION_RESULT line that is not"),

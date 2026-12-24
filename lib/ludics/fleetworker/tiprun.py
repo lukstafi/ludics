@@ -1127,6 +1127,29 @@ done
 """
 
 
+# Far side of ``red_lines``, on the box holding the run's directory. Args: the log, a grep -E pattern.
+# Prints `log=1` then the first matching lines, `log=0` for no log; exits 3 when grep could not read either.
+LOG_LINES = r"""[ -f "$1" ] || { printf 'log=0\n'; exit 0; }
+printf 'log=1\n'
+LC_ALL=C grep -a -E -m 200 -e "$2" "$1" </dev/null 2>/dev/null; grc=$?
+[ "$grc" -le 1 ] || exit 3
+"""
+
+
+def red_lines(cfg: Config, box: str, run_dir: str, pattern: str) -> list[str] | str:
+    """The distinct lines of the run's log that <pattern> matches, blanks folded (waveloop.py, THE RED
+    LINES), or why they could not be read."""
+    done = run_on(cfg, box, prelude(cfg, box) + LOG_LINES, [f"{run_dir}/log", pattern], capture=True)
+    if done.unreachable:
+        return f"{box} did not answer"
+    lines = done.out.rstrip("\n").split("\n")  # grep's records: a progress line's carriage returns split none
+    if done.rc == 0 and lines[:1] == ["log=0"]:
+        return f"no log {run_dir}/log on {box}"
+    if done.rc != 0 or lines[:1] != ["log=1"]:
+        return f"grep could not read the log or the pattern on {box} (exit {done.rc})"
+    return list(dict.fromkeys(" ".join(line.split()) for line in lines[1:]))
+
+
 # Far side of THE HALT NOTE's halt read, on the anchor. Prints `halt=0` (nothing at all at the
 # marker's path, in a state directory that can be searched: the registry's ``absent``), `halt=1`
 # then the marker's text, or `halt=unread` (a state directory that cannot be searched, or a marker

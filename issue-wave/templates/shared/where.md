@@ -14,6 +14,8 @@
   shares that directory with the coordinator and every sibling, so write and run nothing there.
   Never put scratch inside the worktree. Re-read a body file immediately before the `gh` command
   that consumes it.
+- A rule in this brief about a box (never to use one, say) is as old as the brief. An assignment whose
+  run is on that box overrides it for that run; only the coordinator's word (a `note:` line) lifts it.
 - **Never use `git stash`**: the stash is shared by every worktree of the repository, and a
   sibling's `stash pop` can apply yours. Make WIP commits; squash onto the merge base
   (`git reset --soft "$(git merge-base HEAD origin/@@MAIN@@)"`), never `git reset --soft

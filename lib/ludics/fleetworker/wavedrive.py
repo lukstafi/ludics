@@ -70,7 +70,7 @@ tilde fences, each with up to three leading spaces. A fence opens with at least 
 characters and optional info (without backticks for a backtick fence), and ends at a fence of
 the same character and at least the opening length with only trailing whitespace, or at EOF.
 List-relative and indented code, lazy quote continuations, inline spans and HTML get no special
-handling. The first and last positions still refer to the original message. Exactly one of these
+handling. The first position still refers to the original message. Exactly one of these
 forms holds, or the turn goes to the re-prompt or attention path:
   windows   a line that is exactly ``WINDOWS_WITNESS_REQUEST`` (coordinator attention,
             never assigned; its payload is kept verbatim, not parsed or executed)
@@ -78,11 +78,13 @@ forms holds, or the turn goes to the re-prompt or attention path:
   result    one or more lines ``EXECUTION_RESULT {json}``, and no line that starts with the word
             ``EXECUTION_RESULT`` and is not that, whole (a wrapped, space-separated or cut result is
             never dropped beside a good one: the turn is attention, naming the expected JSON form)
-  review    the last line is ``REVIEW_REQUEST <pr> <40-hex sha>``
-  confirm   the last line is ``CONFIRM_REQUEST <pr> <40-hex sha>``
+  review    a line that is exactly ``REVIEW_REQUEST <pr> <40-hex sha>``, wherever it stands
+            (ludics#1967: a worker that added a sentence after it waited for a review nobody started),
+            and after it only prose: no line that starts with a handoff token. The same line twice is
+            two markers
+  confirm   likewise, ``CONFIRM_REQUEST <pr> <40-hex sha>``
   handback  the first line starts with the word ``HANDBACK``
-Two of them in one message (including a later ``HANDBACK`` line beside another marker or an earlier
-``REVIEW_REQUEST``/``CONFIRM_REQUEST``) is attention. Unrecognised messages are named by the last
+Two of them in one message (including a later ``HANDBACK`` line beside another marker) is attention. Unrecognised messages are named by the last
 line's first word. A paired worker's PLAN ENVELOPE is read first: a
 message with a line that is exactly ``PLAN_READY`` from its first column, trailing blanks allowed,
 and a later such ``END_PLAN_READY`` (``peerplan/transcript.py``'s ``marker``, the rule ``save-plan``
@@ -109,7 +111,7 @@ THE ANSWERS:
   windows   attention immediately, once per returned turn, naming the saved request. The
             coordinator follows executions.md, Bounded native Windows verification.
   request   ``execution assign <reserve/<task>-base.json> <message> --wave <wave.json> --message <file>
-            --unstick <box> <worker> --status <file>``: it reserves, dispatches and resumes in one call
+            --unstick <box> <worker> --status <file> --queue``: it reserves, dispatches and resumes in one call
             (``--wave`` gives assign THE PLACEMENT's facts, assign.py: a correctness runner that names a
             need is placed on another eligible box when its own is full, or from the first when it names
             none, inside this one call, so a move is never a partial turn), and its
@@ -157,7 +159,10 @@ THE ANSWERS:
             refusals through ``execution.fail(..., refusal_status=...)``, and assign's usage exits.
             Only assign's status classifies these refusals. Exit 1 or 5 with assignments in the
             message has resumed the worker with those, so it is attention at once for the
-            unassigned blocks. Do not replay the assigned blocks. Exit 5 with no message is
+            unassigned blocks. Do not replay the assigned blocks. Not so an exit 1 whose status names
+            ``queued`` blocks (assign.py's THE QUEUE, ludics#1967: full boxes alone kept them back, and the message
+            told the worker to send them again): the turn is answered, unless an earlier call dispatched
+            some of its blocks. Exit 5 with no message is
             attention at once. Its note copies the final line of assign's stderr only when
             framed by ``ASSIGN ACTION REQUIRED ``. Earlier stderr lines, stdout and the worker's
             request text supply no detail to that note.
@@ -1131,9 +1136,9 @@ UNSTICK_OUTCOMES = ("landed", "failed", "not-asked", "nothing-assigned", "messag
 def assign_status(path: str, rc: int) -> dict[str, Any] | None:
     """``execution assign``'s status file (assign.py, THE STATUS), read fail-closed: None unless it is
     one object of its four fields and, optionally, ``asleep`` (absent: none), ``alternates`` (absent:
-    false) and ``windows`` (absent: none), its ``exit`` this call's status, its ``unstick`` a known outcome, its ``tally`` single lines,
+    false), ``windows`` and ``queued`` (absent: none), its ``exit`` this call's status, its ``unstick`` a known outcome, its ``tally`` single lines,
     its ``lease_lost`` a single line, its ``asleep`` distinct single-line box names, its
-    ``alternates`` a boolean and its ``windows`` each a ``request`` id, a ``pending``
+    ``alternates`` a boolean, its ``queued`` single-line request ids and its ``windows`` each a ``request`` id, a ``pending``
     boolean, whole ``left`` seconds and single-line ``facts``."""
     try:
         with open(path, encoding="utf-8") as f:
@@ -1153,12 +1158,15 @@ def assign_status(path: str, rc: int) -> dict[str, Any] | None:
         return None
     if type(status.setdefault("alternates", False)) is not bool:
         return None
+    queued: Any = status.setdefault("queued", [])
+    if not isinstance(queued, list) or not all(isinstance(i, str) and i and "\n" not in i for i in cast(list[Any], queued)):
+        return None
     windows = record_list(status.setdefault("windows", []))
     if windows is None or not all(set(w) == {"request", "pending", "left", "facts"} and isinstance(w["request"], str)
                                   and type(w["pending"]) is bool and type(w["left"]) is int
                                   and isinstance(w["facts"], str) and "\n" not in w["facts"] for w in windows):
         return None
-    if (set(status) != {"exit", "unstick", "tally", "lease_lost", "asleep", "alternates", "windows"} or type(status["exit"]) is not int or status["exit"] != rc
+    if (set(status) != {"exit", "unstick", "tally", "lease_lost", "asleep", "alternates", "windows", "queued"} or type(status["exit"]) is not int or status["exit"] != rc
             or status["unstick"] not in UNSTICK_OUTCOMES or lines is None
             or not all(isinstance(line, str) and line and "\n" not in line for line in lines)
             or not isinstance(lost, str) or "\n" in lost):
@@ -1292,23 +1300,22 @@ def classify(message: str) -> Turn:
         )
     if results:
         found.append(Turn("result", results=results))
-    ask = ASK.fullmatch(positioned[-1] or "")
-    if ask:
-        found.append(Turn("review" if ask.group(1) == "REVIEW" else "confirm", pr=ask.group(2), sha=ask.group(3)))
+    asked = 0
+    for n, line in enumerate(lines):
+        if ask := ASK.fullmatch(line):
+            asked = n
+            found.append(Turn("review" if ask.group(1) == "REVIEW" else "confirm", pr=ask.group(2), sha=ask.group(3)))
     if handoff_token(positioned[0] or "") == "HANDBACK":
         pull = PULL.search("\n".join(lines))
         found.append(Turn("handback", pr=pull.group(1) if pull else ""))
-    elif any(handoff_token(line) == "HANDBACK" for line in lines):
-        # A later HANDBACK beside another marker (including an earlier REVIEW/CONFIRM_REQUEST)
-        # must never let the other marker execute alone (#1308).
-        earlier = list(dict.fromkeys([
-            *(t.kind for t in found),
-            *("review" if m.group(1) == "REVIEW" else "confirm"
-              for m in (ASK.fullmatch(line or "") for line in positioned[:-1]) if m),
-        ]))
-        if earlier:
-            return Turn("other", "a final message with more than one marker: " + ", ".join([*earlier, "handback"]))
+    elif found and any(handoff_token(line) == "HANDBACK" for line in lines):
+        # A later HANDBACK beside another marker must never let the other marker execute alone (#1308).
+        found.append(Turn("handback"))
     if len(found) == 1:
+        # What follows a review marker may be a handoff no form above reads (NEEDS_DESIGN, a cut marker).
+        after = [token for line in lines[asked + 1:] if (token := handoff_token(line))]
+        if found[0].kind in ("review", "confirm") and after:
+            return Turn("other", f"a {found[0].kind} marker with a later {after[0]} line")
         return found[0]
     if found:
         return Turn("other", "a final message with more than one marker: " + ", ".join(t.kind for t in found))
@@ -1951,7 +1958,7 @@ class Driver:
         unready = wakes.unready(self.cfg.boxes.split())
         done = self.call("execution", "assign", self.path("reserve", f"{worker.task}-base.json"), message,
                          "--wave", self.wave.path, *(word for box in unready for word in ("--skip", box)),
-                         "--message", out, "--unstick", worker.box, worker.name, "--status", status_file)
+                         "--message", out, "--unstick", worker.box, worker.name, "--status", status_file, "--queue")
         status = None if stale else assign_status(status_file, done.rc)
         if done.rc == LEASE_LOST_STATUS:
             where = status["lease_lost"] if status is not None and status["lease_lost"] else "one of its calls"
@@ -1982,6 +1989,9 @@ class Driver:
                                   f" the worker those assignments{counted}", message)
         if done.rc == 0:
             return self.note(worker, turn, "request", "answered", f"assigned and resumed with {out}{counted}")
+        if done.rc == 1 and status is not None and status["queued"] and not earlier:
+            return self.note(worker, turn, "request", "answered", f"assigned and resumed with {out}; no free slot yet for"
+                             f" {', '.join(status['queued'])}, which the worker was told to send again{counted}")
         if done.rc in (1, ASSIGN_ACTION_REQUIRED) and done.out.strip():
             return self.attention(worker, turn, "request", "execution assign refused some of the turn's blocks and resumed the"
                                   f" worker with the rest ({out}); its lines name the refused ones, which the worker still waits"
