@@ -1563,6 +1563,7 @@ class _Subject:
     disjoint_from: str | None = None
     clone: str = ""  # the clone the build borrows from, once found (THE WINDOW WAIT's --own-checkout)
     slot_wait: SlotOverride | None = None  # THE SLOT WAIT's override
+    unnamed: str = ""  # what a dry run's plan report ends by saying when its base names no branch
 
 
 def _build(
@@ -1575,6 +1576,7 @@ def _build(
     prior_shared_failure: bool = False,
     slot_wait: SlotOverride | None = None,
     merge_ref: MergeRef | None = None,
+    unnamed: str = "",
 ) -> BuildVerdict | None:
     """The build under the INTERRUPTS boundary (module docstring). ``dry``: THE DRY RUN's, in the
     clone ``checkout`` names as it is, with nothing fetched. Returns None when COMMENTS ONLY
@@ -1586,7 +1588,7 @@ def _build(
         stop = "plan not read" if plan_only else "NOT built"
         subject = _Subject(
             f"{what} (dry run)", f"merge-build {what}: {stop}", f"merge-build {what}: merge would REFUSE it", "", repo,
-            slot_wait=slot_wait,
+            slot_wait=slot_wait, unnamed=unnamed,
         )
     else:
         subject = _Subject(
@@ -2437,14 +2439,15 @@ def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, s
             verdict = f"its wrapper exited {done.rc} before it did ({_first_line(done)})"
         else:
             verdict = plan_verdict(log)
+    given = f" ({subject.unnamed})" if subject.unnamed else ""
     if isinstance(verdict, str):
         result = f"merge build {label}: the plan gave NO VERDICT after {took}s: {verdict}"
         if not plan_only:
-            cli.say(f"{result}; the build decides")
+            cli.say(f"{result}; the build decides{given}")
         for line in _shown(log, diagnostics=False)[-OVERRUN_LINES:] if os.path.exists(log) else []:
             cli.say(f"  | {line}")
         if plan_only:
-            fail(3, result)
+            fail(3, f"{result}{given}")
         return None
     if verdict.word == "unadmitted":
         cli.say(f"merge build {label}: the plan says no record admits what it owes, after {took}s; its output:")
@@ -2455,17 +2458,17 @@ def _plan(subject: _Subject, config: BuildConfig, quiet: list[str], tree: str, s
             1,
             f"{subject.refuse}: the plan of {gated[:8]} merged with {tip[:8]} owes {verdict.what or 'a run'}, and no",
             f"record admits it ({verdict.line}). Nothing was built and no slot was taken. Record (or waive)",
-            f"what it owes as the repository's plan says, {after_record}",
+            f"what it owes as the repository's plan says, {after_record}{given}",
         )
     if plan_only:
-        cli.say(f"merge build {label}: plan verdict ({verdict.line}). The build decides admission.")
+        cli.say(f"merge build {label}: plan verdict ({verdict.line}). The build decides admission.{given}")
     elif verdict.word == "admitted":
         cli.say(
             f"merge build {label}: the plan owes {verdict.what or 'a run'}, and a record admits it ({took}s);"
-            " building, and the build decides"
+            f" building, and the build decides{given}"
         )
     else:
-        cli.say(f"merge build {label}: the plan owes nothing ({took}s); building, and the build decides")
+        cli.say(f"merge build {label}: the plan owes nothing ({took}s); building, and the build decides{given}")
     return verdict
 
 
@@ -2953,14 +2956,15 @@ def _fetch_gated(subject: _Subject, root: str, remote: str, quiet: list[str], ga
 def dry_build(
     repo: str, head: str, base_ref: str, base: str, config: BuildConfig, why: str, checkout: str,
     candidates: Candidates | None = None, *, plan_only: bool = False, slot_wait: SlotOverride | None = None,
-    steps: Steps = Steps(),
+    steps: Steps = Steps(), unnamed: str = "",
 ) -> None:
     """THE DRY RUN's build (mergedry.py): ``head`` merged into ``base`` in ``checkout`` as it is,
     ``candidates`` read again as merge's are (COMMENTS ONLY). The plan-only read ends before the
-    slot probe. ``slot_wait``: THE SLOT WAIT's override."""
+    slot probe. ``slot_wait``: THE SLOT WAIT's override. ``unnamed``: what the plan's
+    report says of a base that names no branch (mergedry.py's THE BASE'S NAME)."""
     _build(
         repo, "", head, base_ref, base, config, why, checkout=checkout, dry=True, candidates=candidates,
-        plan_only=plan_only, slot_wait=slot_wait, steps=steps,
+        plan_only=plan_only, slot_wait=slot_wait, steps=steps, unnamed=unnamed,
     )
 
 

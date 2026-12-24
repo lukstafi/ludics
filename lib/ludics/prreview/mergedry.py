@@ -38,7 +38,14 @@ other ``--base`` goes as given: a local branch, one named ``origin/main`` includ
 both is ambiguous to git, and goes as given too), a tag, a SHA, an expression such as
 ``origin/main~1``, another repository's remote (``fork/main``), and a ref two remotes' names fit
 (``team/a/main`` beside remotes ``team`` and ``team/a``), since the ref does not say which one
-fetched it.
+fetched it. A plan that looks something up by branch finds nothing under a name that is no
+branch's, and its answer reads as if there were nothing to find (ludics#1958). So where git does
+not resolve the ``--base`` as typed to one branch, local or remote-tracking (a SHA, a tag, an
+expression, ``HEAD``, an ambiguous name), the plan's report line ends by saying so. The verdict
+and the exit stand: a plan need not read the name. A ``no plan`` or ``no build`` line says nothing
+of it, since no plan ran. The commit judged is the one git resolves: a local branch or tag named
+``origin/main`` wins over the remote's, so a caller who means the latter spells it
+``refs/remotes/origin/main``, as ship-pr's *Open* does.
 
 Exit: what merge's build step would make of the pair. 0 the merge would proceed (PASSED, or a ``no
 build`` line saying why); 1 refused (the build failed, or the two do not merge cleanly); 2 usage,
@@ -56,6 +63,7 @@ merge (mergebuild.py's THE SLOT WAIT); a dry run has no ``--wait``, so its defau
 """
 
 import os
+import shlex
 
 from ludics import cli
 from ludics.prreview.core import GhSession, die, fail
@@ -127,18 +135,22 @@ def local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str)
     return Drift(0, base_ref, head, base, overlap, renamed, mine[0], theirs[0])
 
 
-def target_name(root: str, repo: str, base_arg: str) -> str:
-    """What the build calls the base ``base_arg``, a revision of ``root`` (THE BASE'S NAME)."""
+def target_name(root: str, repo: str, base_arg: str) -> tuple[str, bool]:
+    """What the build calls the base ``base_arg``, a revision of ``root``, and whether that names one
+    branch (THE BASE'S NAME)."""
     done = run_git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "--end-of-options", base_arg], root)
     ref = done.stdout.removesuffix("\n")  # not strip(): a ref name may end in Unicode whitespace
     owners: dict[str, bool] = {}  # each remote the ref may be of, and whether it names the repository
     for name, matches in remotes_of(root, repo):
         if ref.startswith(f"refs/remotes/{name}/"):
             owners[name] = owners.get(name, not repo) or matches
-    if len(owners) != 1:
-        return base_arg
-    (owner, ours), = owners.items()
-    return ref.removeprefix(f"refs/remotes/{owner}/") if ours else base_arg
+    if len(owners) == 1:
+        (owner, ours), = owners.items()
+        if ours:
+            return ref.removeprefix(f"refs/remotes/{owner}/"), True
+    # `HEAD` resolves to a branch it does not name, so the ref has to be one the typed name spells.
+    spelled = (base_arg, f"refs/{base_arg}", f"refs/heads/{base_arg}", f"refs/remotes/{base_arg}")
+    return base_arg, ref.startswith(("refs/heads/", "refs/remotes/")) and ref in spelled
 
 
 def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
@@ -225,7 +237,7 @@ def run(session: GhSession, args: list[str]) -> int:
     merge_base = found.stdout.strip()
     if found.rc != 0 or not merge_base:
         die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root} ({first_line(found)}).")
-    base_ref = target_name(root, repo, base_arg)
+    base_ref, named = target_name(root, repo, base_arg)
     drift = local_drift(root, base, head, merge_base, base_ref)
     assert drift.pr_paths is not None and drift.base_paths is not None
     label = f"{head[:8]} into {base_arg} (dry run)"
@@ -266,5 +278,9 @@ def run(session: GhSession, args: list[str]) -> int:
     dry_build(
         repo, head, base_ref, base, config, f"{why} ({source})", root, comment_candidates(drift, config),
         plan_only=plan_only, slot_wait=override, steps=steps,
+        unnamed="" if named else (
+            f"no branch was named to the plan: --base {shlex.quote(base_arg)} is not one branch's name;"
+            " pass the fetched refs/remotes/<remote>/<branch>"
+        ),
     )
     return 0

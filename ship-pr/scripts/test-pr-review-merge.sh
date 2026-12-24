@@ -5332,6 +5332,7 @@ test_plan_only_reports_an_owed_unrecorded_run() {
   else
     assert_eq "$MERGE_RC" 1 "the same unrecorded run would refuse the merge ($MERGE_OUTPUT)"
     assert_contains "$MERGE_STDERR" "(ship-pr-merge-plan: unadmitted runtest)" "the plan names what it owes"
+    assert_contains "$MERGE_STDERR" "--base $BUILD_TIP is not one branch's name" "a refusal read at a SHA says the plan had no branch (#1958)"
   fi
   assert_plan_only_stopped_before_the_build
 }
