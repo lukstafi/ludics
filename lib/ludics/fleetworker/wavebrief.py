@@ -24,64 +24,21 @@ What refuses (exit 1, and nothing is written):
 The boundary: the renderer reads the parts' placeholders and nothing else of them. It does not
 read the prose, check that every given NAME is used, or know what any NAME means; the values are
 the caller's (``wave prep`` names its own in waveprep.py's header).
+
+The grammar and ``render`` themselves are in briefparts.py, which imports nothing of the package, so
+that check-prompts can render a part without loading the wave.
 """
 
 import os
-import re
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 
 from ludics import cli
+from ludics.fleetworker.briefparts import NAME as NAME, PLACEHOLDER as PLACEHOLDER, Part, render
 from ludics.fleetworker.identity import die
 
-NAME = re.compile(r"[A-Z][A-Z0-9_]*")
-PLACEHOLDER = re.compile(r"@@([A-Z][A-Z0-9_]*)@@")
 USAGE = "wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>..."
-
-
-@dataclass(frozen=True)
-class Part:
-    name: str  # how a refusal names it: its path
-    text: str
-
-
-def value_problems(values: Mapping[str, str]) -> list[str]:
-    problems: list[str] = []
-    for name, value in values.items():
-        if not NAME.fullmatch(name):
-            problems.append(f"{name!r} is no placeholder name ([A-Z][A-Z0-9_]*)")
-        found = PLACEHOLDER.search(value)
-        if found:
-            problems.append(f"the value of {name} holds the placeholder {found.group(0)}; a value is inserted as text,"
-                            " never rendered, so it would reach the brief unrendered")
-    return problems
-
-
-def substitute(values: Mapping[str, str], found: re.Match[str]) -> str:
-    return values.get(found.group(1), found.group(0))
-
-
-def render(parts: Sequence[Part], values: Mapping[str, str]) -> str | list[str]:
-    """The rendered text, or every reason it refuses."""
-    problems = value_problems(values)
-    if problems:
-        return problems
-    rendered: list[str] = []
-
-    def fill(found: re.Match[str]) -> str:
-        return substitute(values, found)
-
-    for part in parts:
-        for number, line in enumerate(part.text.split("\n"), 1):
-            for found in PLACEHOLDER.finditer(line):
-                if found.group(1) not in values:
-                    problems.append(f"{part.name}:{number}: {found.group(0)} is not rendered (no value for {found.group(1)})")
-        rendered.append(PLACEHOLDER.sub(fill, part.text).rstrip("\n"))
-    if problems:
-        return problems
-    return "\n\n".join(rendered) + "\n"
 
 
 def read_part(path: str) -> Part:

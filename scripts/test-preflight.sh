@@ -1366,6 +1366,29 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
   git -C "$T" checkout -q -- scripts/sync-routines.sh
   expect "...and with both reverted, neither runs" \
     0 'routines-fixtures: not run' -- "$PF" --root "$T" --guards changed --base main syntax
+  # A guard's `reads` (#1625): the files its suite opens as text make it due like the ones it runs.
+  printf '# edited\n' >>"$T/scripts/test-py.sh"
+  expect_line "a change to a flat suite runs the suite-foot guard, which plants an early exit in it" \
+    0 'ran-suite-foot' -- "$PF" --root "$T" --guards changed --base main syntax
+  git -C "$T" checkout -q -- scripts/test-py.sh
+  mkdir -p "$T/lib/ludics/fleetworker"
+  printf '# config\n' >"$T/lib/ludics/fleetworker/config.py"
+  git -C "$T" add lib/ludics/fleetworker/config.py
+  expect_line "a change to fleetworker/config.py runs the prompt guard, whose suite copies its roster" \
+    0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  git -C "$T" rm -qf lib/ludics/fleetworker/config.py
+  # The narrow closure (#1625): the wave module the brief-template check once imported is no input.
+  mkdir -p "$T/lib/ludics/fleetworker"
+  printf '# wave\n' >"$T/lib/ludics/fleetworker/wave.py"
+  git -C "$T" add lib/ludics/fleetworker/wave.py
+  guard_out=$("$PF" --root "$T" --guards changed --base main syntax 2>&1)
+  if grep -qF 'python-shards: due (lib/ludics/fleetworker/wave.py' <<<"$guard_out" &&
+    ! grep -qE '^ran-(prompt|routines)-' <<<"$guard_out"; then
+    ok "a change to fleetworker/wave.py runs neither the prompt guards nor the routines guard"
+  else
+    ko "a change to fleetworker/wave.py ran a prompt guard, or was not seen at all -- $guard_out"
+  fi
+  git -C "$T" rm -qf lib/ludics/fleetworker/wave.py
 
   drop_regenerable
   expect "THE INCIDENT (ludics-lite#553): a prose edit to ship-pr/SKILL.md that breaks a prompt rule fails preflight" \
@@ -1454,14 +1477,25 @@ if [ "$t1444" != "$live_table" ]; then
 else
   ko "the #1444 control removed nothing: the split prompt guard's trigger no longer names test_checkprompts_cli.py as this file expects"
 fi
-t1540=$(drop_spec routines-fixtures 'lib/ludics/fleetworker/*')
+t1540=$(drop_spec routines-fixtures lib/ludics/fleetworker/briefparts.py)
 if [ "$t1540" != "$live_table" ]; then
-  expect "THE #1540 TABLE: a checker trigger without the wave modules the brief-template check imports is refused" \
-    1 'FAIL: routines-fixtures: lib/ludics/fleetworker/wavebrief.py, imported by lib/ludics/checkprompts/brieftemplate.py, is not matched by its trigger' \
+  expect "THE #1540 TABLE: a checker trigger without the wave module the brief-template check imports is refused" \
+    1 'FAIL: routines-fixtures: lib/ludics/fleetworker/briefparts.py, imported by lib/ludics/checkprompts/brieftemplate.py, is not matched by its trigger' \
     -- closure_judge "$ROOT" "$t1540"
 else
-  ko "the #1540 control removed nothing: the routines guard's trigger no longer names lib/ludics/fleetworker/* as this file expects"
+  ko "the #1540 control removed nothing: the routines guard's trigger no longer names lib/ludics/fleetworker/briefparts.py as this file expects"
 fi
+# What `reads` buys (#1625), on the live table: named in the trigger instead, the shim the prompt
+# suites only copy owes the whole launcher, and the launcher's suite, one suite-foot reads, is refused.
+add_spec() { # add_spec <guard> <pathspec>: the live table with that pathspec in that guard's trigger
+  awk -F'\t' -v g="$1" -v s="$2" 'BEGIN { OFS = "\t" } $1 == g { $3 = $3 " " s } { print }' <<<"$live_table"
+}
+expect "THE #1625 TABLE: fleet-worker.sh in the prompt guard's trigger owes the launcher's closure" \
+  1 'FAIL: prompt-fixtures: lib/ludics/fleetworker/__main__.py, run by issue-wave/scripts/fleet-worker.sh as -m ludics.fleetworker, is not matched by its trigger' \
+  -- closure_judge "$ROOT" "$(add_spec prompt-fixtures issue-wave/scripts/fleet-worker.sh)"
+expect "...and test-fleet-worker.sh in suite-foot's trigger is refused for its dotted -m" \
+  2 'suite-foot: issue-wave/scripts/test-fleet-worker.sh: -m ludics.fleetworker.suitecalls is unsupported' \
+  -- closure_judge "$ROOT" "$(add_spec suite-foot issue-wave/scripts/test-fleet-worker.sh)"
 # A trigger that keeps every checker module but the entry point check-prompts.sh runs: no module
 # imports __main__.py, so only the shim's `-m` word makes it a root (local review). The exclusion
 # is a pathspec of the row itself, so the rest of the package stays matched by the same glob.
@@ -1505,7 +1539,7 @@ printf '#!/usr/bin/env bash\nexec scripts/py -m ludics.pkg "$@"\n' >"$C/run.sh"
 printf '#!/usr/bin/env bash\nexec scripts/py -m ludics.tests "$@"\n' >"$C/run-tests.sh"
 printf '#!/usr/bin/env bash\nexec scripts/py -m ludics.tool "$@"\n' >"$C/tool.sh"
 INITS='lib/ludics/__init__.py lib/ludics/tests/__init__.py'
-row() { printf '%s\t%s\t%s' "$1" "$2" "$3"; }
+row() { printf '%s\t%s\t%s\t%s' "$1" "$2" "$3" "${4:-}"; }
 if git -C "$C" init -q >/dev/null 2>&1 && git -C "$C" add -A; then
   expect_all "a planted function-local relative import the trigger does not match is refused, with what it brings in" 1 \
 "FAIL: g: lib/ludics/pkg/__init__.py, imported by lib/ludics/tests/b.py, is not matched by its trigger
@@ -1524,6 +1558,12 @@ FAIL: g: lib/ludics/tests/b.py, imported by lib/ludics/tests/test_a.py, is not m
     'PASS: g: 6 files of its import closure, all matched by its trigger' \
     -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/test_a.py lib/ludics/tests/b.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py")
 $(row quiet lib/ludics/pkg/c.py '')"
+  expect_all "a file under reads is no root and its \`-m\` words are not read" 0 \
+    'PASS: g: 6 files of its import closure, all matched by its trigger' \
+    -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/test_a.py lib/ludics/tests/b.py lib/ludics/pkg/__init__.py lib/ludics/pkg/c.py" 'tool.sh lib/ludics/tests/test_enc.py')"
+  expect_all "...and one the closure holds is covered there, since its change makes the guard due" 0 \
+    'PASS: g: 6 files of its import closure, all matched by its trigger' \
+    -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/test_a.py lib/ludics/tests/b.py lib/ludics/pkg/__init__.py" lib/ludics/pkg/c.py)"
   # Untracked, and named only as the command, so no other case's trigger roots it.
   printf 'import os\n\n\nfrom ludics.pkg import *\n' >"$L/tests/test_star.py"
   expect_all "a star import from the package is refused as unsupported, naming its line" 2 \
@@ -1559,8 +1599,8 @@ $(row quiet lib/ludics/pkg/c.py '')"
   expect "a file of the closure that does not parse is a refusal, not a pass" \
     2 'lib/ludics/pkg/c.py: cannot be read as Python' \
     -- closure_judge "$C" "$(row g lib/ludics/tests/test_a.py "$INITS lib/ludics/tests/*")"
-  expect "...and so is a table line that is not three fields" \
-    2 'is not name<TAB>command<TAB>trigger' -- closure_judge "$C" 'g lib/ludics/tests/test_a.py'
+  expect "...and so is a table line that is not four fields" \
+    2 'is not name<TAB>command<TAB>trigger<TAB>reads' -- closure_judge "$C" $'g\tlib/ludics/tests/test_a.py\t'
 else
   ko "could not build the import-pin scratch package: its grammar cases would prove nothing"
 fi
@@ -1623,8 +1663,8 @@ awk '
 chmod +x "$TMP/prefix_guard/scripts/preflight.sh"
 PREFIX_PF="$TMP/prefix_guard/scripts/preflight.sh"
 prefix_guards=$("$PREFIX_PF" guards)
-if grep -Fqx -- $'prompt-fixtures\tlib/ludics/tests/test_checkprompts_cli.py\t' <<<"$prefix_guards" &&
-  grep -Fqx -- $'prompt-fixtures-checks\tlib/ludics/tests/test_checkprompts_cli_checks.py\t*.md' <<<"$prefix_guards" &&
+if grep -Fqx -- $'prompt-fixtures\tlib/ludics/tests/test_checkprompts_cli.py\t\t' <<<"$prefix_guards" &&
+  grep -Fqx -- $'prompt-fixtures-checks\tlib/ludics/tests/test_checkprompts_cli_checks.py\t*.md\t' <<<"$prefix_guards" &&
   gtree guards_prefix "$PREFIX_PF"; then
   printf '\n# edited\n' >>"$T/ship-pr/SKILL.md"
   expect_line "a longer guard whose name extends another runs when its trigger matches" \

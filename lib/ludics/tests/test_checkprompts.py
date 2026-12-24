@@ -580,7 +580,9 @@ class EntryTest(unittest.TestCase):
         )
         self.assertIn("issue-wave/templates/ is missing", with_prep.stdout)
         self.assertIn('"rc": 1', with_prep.stdout)
-        self.assertIn('"ludics.checkprompts.brieftemplate"', with_prep.stdout)
+        # The wave itself stays unloaded: the check reads the leaf module alone (#1625).
+        self.assertIn('"loaded": ["ludics.checkprompts.brieftemplate", "ludics.fleetworker", "ludics.fleetworker.briefparts"]',
+                      with_prep.stdout)
 
 
 if __name__ == "__main__":

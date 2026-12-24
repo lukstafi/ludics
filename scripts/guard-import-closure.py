@@ -6,8 +6,8 @@ scripts/preflight.sh's GUARDS table names by hand which changed files make each 
 whose suite imports a module its trigger does not match is skipped by preflight when only that
 module changed, and CI finds the red instead: #1420 added `from ludics.tests import
 test_checkprompts_cli` to the second prompt suite, nobody widened its trigger, and #1444 was the
-fix. This reads the table (`name<TAB>command<TAB>trigger` per line, as `preflight.sh guards`
-prints it) and refuses a trigger that does not match every file of its guard's closure.
+fix. This reads the table (`name<TAB>command<TAB>trigger<TAB>reads` per line, as `preflight.sh
+guards` prints it) and refuses a trigger that does not match every file of its guard's closure.
 
 ROOTS. A guard's roots are
   - its command, when that is a module under lib/ (run as `scripts/py -m unittest <module>`);
@@ -19,8 +19,14 @@ ROOTS. A guard's roots are
   - every lib/**/*.py its trigger matches: a trigger that names a lib module says the suite runs
     it, so that module's imports are the suite's inputs too.
 The last two read tracked files present on disk, as preflight's scope does: an untracked scratch
-module is no root, and a deleted one not yet staged is gone. A guard with an empty trigger has no
-file trigger by design (it runs under --guards all or by name) and is not judged.
+module is no root, and a deleted one not yet staged is gone. A guard with an empty trigger is not
+judged.
+
+READS are the files the table says the guard's suite opens as text and never runs: fleet-worker.sh,
+searched for its SLOTS line, or the test-*.sh files the suite-foot guard classifies. None is a root
+and no `-m` word in one is read, so naming a suite there costs no closure (#1625). A file they match
+is covered all the same, since its change makes the guard due. That the suite does not run a file
+under READS is the table's word, which this does not check.
 
 THE CLOSURE is the roots, the `__init__.py` of every package enclosing each of them (the import
 system runs those first), and, repeatedly, every file of the `ludics` package that a file already
@@ -58,7 +64,7 @@ here exactly as it does when preflight decides a guard is due.
 
 Exit 0 when every closure is covered, printing one line per judged guard; 1 naming each uncovered
 file, its guard and how it came in (its importer, or its root's reason); 2 on a usage error, a
-table line that is not three fields, a file that does not parse, one of the two unsupported
+table line that is not four fields, a file that does not parse, one of the two unsupported
 shapes above, or a DIR git cannot list.
 """
 
@@ -84,15 +90,16 @@ class Guard:
     name: str
     command: str
     trigger: tuple[str, ...]
+    reads: tuple[str, ...]
 
 
 def read_table(text: str) -> list[Guard]:
     guards: list[Guard] = []
     for number, line in enumerate(text.splitlines(), 1):
         fields = line.split("\t")
-        if len(fields) != 3:
-            raise Refusal(f"guard table line {number} is not name<TAB>command<TAB>trigger: {line!r}")
-        guards.append(Guard(fields[0], fields[1], tuple(fields[2].split())))
+        if len(fields) != 4:
+            raise Refusal(f"guard table line {number} is not name<TAB>command<TAB>trigger<TAB>reads: {line!r}")
+        guards.append(Guard(fields[0], fields[1], tuple(fields[2].split()), tuple(fields[3].split())))
     if not guards:
         raise Refusal("the guard table is empty: there is nothing to judge")
     return guards
@@ -228,7 +235,7 @@ def judge(root: str, guards: list[Guard]) -> tuple[list[str], list[str]]:
     for guard in guards:
         if not guard.trigger:
             continue
-        covered = git_ls(root, guard.trigger, others=True)
+        covered = git_ls(root, guard.trigger + guard.reads, others=True)
         tracked = sorted(git_ls(root, guard.trigger, others=False))
         roots: list[tuple[str, str]] = []
         if guard.command.startswith("lib/") and guard.command.endswith(".py"):

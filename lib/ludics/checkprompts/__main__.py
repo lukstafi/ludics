@@ -23,8 +23,8 @@ from ludics.checkprompts.verdicts import check_verdict_reads
 
 PROG = "check-prompts"
 USAGE = "usage: check-prompts.sh [root] | --one <dir> | --ceilings [root]"
-# Single activation condition for check_brief_template: importing brieftemplate pulls in
-# fleetworker/prreview (~50 modules), so load it only when the checked tree carries waveprep.py.
+# Single activation condition for check_brief_template, whose module is loaded only when the checked
+# tree carries waveprep.py.
 BRIEF_TEMPLATE_PREP = "lib/ludics/fleetworker/waveprep.py"
 
 

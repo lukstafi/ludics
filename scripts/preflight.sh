@@ -79,13 +79,14 @@
 #   - py-wrapper           scripts/test-py.sh                   } name, and CI runs them always
 #   - bash32-wrapper       scripts/test-run-bash32.sh, on scripts/run-bash32.sh and its suite
 #   - python-shards        scripts/test-python-shards.py, on runner, timings, cuts, workflow, merge config and lib/
-#   - suite-foot           scripts/test-suite-foot.sh, no file trigger as the four above: each flat
+#   - suite-foot           scripts/test-suite-foot.sh, on any test-*.sh it classifies: each flat
 #                          suite's early exit 0 must fail, every suite be classified (ludics#925)
 # scripts/test-preflight.sh pins the table to the job: every guard is a step of it, and every
 # step of it is a guard or one of the steps above. It pins each trigger's lib/ part too: a trigger
 # matches every file of the static import closure of the lib/ code its guard runs (the guard's own
 # module, the `-m` entry point of each shim the trigger names, and each lib/ module it names), read
-# by scripts/guard-import-closure.py (#1540).
+# by scripts/guard-import-closure.py (#1540). A trigger's `reads` are the files its suite opens as
+# text and never runs: they make the guard due as well, and bring in no import closure (#1625).
 #
 # MISSING TOOLS. Without --require-tools a step whose interpreter is absent is SKIPped by name and
 # does not fail the run: pwsh is on neither fleet mac, and a preflight that goes red for a tool
@@ -123,7 +124,7 @@
 # `steps` prints "name<TAB>command<TAB>tool" per step (`-` for one implemented here, an empty tool
 # for one that needs nothing beyond this shell), `globs` the file-list
 # patterns, `files` the paths they expand to in the judged checkout, `guards`
-# "name<TAB>command<TAB>trigger" per guard (an empty trigger for one with none). They are the read-only half of
+# "name<TAB>command<TAB>trigger<TAB>reads" per guard (both empty for one with no trigger). They are the read-only half of
 # "one place": scripts/test-preflight.sh pins the step table against the lint job's steps, and
 # issue-wave/scripts/test-fleet-worker.sh reads `globs` for its lint-coverage guard rather than
 # re-deriving the list from the YAML the way it did while the list lived there.
@@ -176,20 +177,24 @@ STEPS=(
   'jq-version:-'
 )
 
-# THE GUARD TABLE: `name:command:trigger`, the trigger space-separated git pathspecs (a `*`
-# crosses `/`) or empty. A `.py` command runs under python3, as the job runs it, and one under lib/
+# THE GUARD TABLE: `name:command:trigger[:reads]`, the last two space-separated git pathspecs (a `*`
+# crosses `/`) or empty; a guard is due when a file either matches has changed. A `.py` command runs under python3, as the job runs it, and one under lib/
 # runs as the job runs it too: `scripts/py -m unittest <module>`, named from its path. A suite's
 # trigger is every input that can turn it red, not only its subject: its own file, the code it
-# runs, and whatever it reads from the live checkout.
-# CHECKER: what check-prompts.sh runs, which both prompt suites run -- its whole import chain,
-# which includes the brief-template check's lazy import of the wave machinery (fleetworker,
-# prreview, peerplan, postmergecleanup and the modules they import), loaded whenever the judged
-# tree carries waveprep.py, as BriefTemplateTest's trees do (#1540). The lib/ part of every trigger is pinned to
+# runs, and whatever it reads from the live checkout. A shim or a lib/ module the suite only reads as
+# text (copied into a scratch tree, searched for a line) goes in `reads`, since the trigger owes the
+# import closure of each one it names. One the suite runs never does: there the pin cannot see it.
+# CHECKER: what check-prompts.sh runs, which both prompt suites run -- its whole import chain, the
+# brief-template check's lazy import of fleetworker/briefparts.py included. prreview/core.py, for
+# its shell_quote, brings in the other prreview modules. The lib/ part of every trigger is pinned to
 # its import closure by scripts/guard-import-closure.py, which scripts/test-preflight.sh runs.
-CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/proc.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/* lib/ludics/prreview/* lib/ludics/peerplan/* lib/ludics/postmergecleanup/* lib/ludics/agy.py lib/ludics/bgrun.py lib/ludics/claude.py lib/ludics/fs.py lib/ludics/grammar.py'
+# PROMPT_READS: the live files both prompt suites copy or search (checkprompts_cli_harness.py's
+# WORKER and drift(), test_checkprompts_cli.py's ROSTER_SOURCE, INSTALLER and PEERS).
+CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/fs.py lib/ludics/proc.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/__init__.py lib/ludics/fleetworker/briefparts.py lib/ludics/prreview/__init__.py lib/ludics/prreview/budget.py lib/ludics/prreview/clock.py lib/ludics/prreview/core.py lib/ludics/prreview/jqsem.py lib/ludics/prreview/knobs.py'
+PROMPT_READS='issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh scripts/install-linux.sh scripts/fleet-peers.py lib/ludics/fleetworker/config.py'
 GUARDS=(
-  "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh"
-  "prompt-checks-fixtures:lib/ludics/tests/test_checkprompts_cli_checks.py:*.md scripts/prompt-word-ceilings.txt lib/ludics/tests/test_checkprompts_cli_checks.py lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh ship-pr/scripts/post-merge-cleanup.sh"
+  "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/*:$PROMPT_READS"
+  "prompt-checks-fixtures:lib/ludics/tests/test_checkprompts_cli_checks.py:*.md scripts/prompt-word-ceilings.txt lib/ludics/tests/test_checkprompts_cli_checks.py lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/*:$PROMPT_READS lib/ludics/fleetworker/gate.py lib/ludics/fleetworker/supervision.py lib/ludics/fleetworker/tiprun.py lib/ludics/fleetworker/waveloop.py"
   "routines-fixtures:scripts/test-sync-routines.sh:routines/*.md scripts/test-sync-routines.sh scripts/sync-routines.sh $CHECKER"
   'reporters:scripts/test-workflow-reporters.py:'
   'nudge-fixtures:ship-pr/hooks/test-ship-pr-nudge.py:'
@@ -197,7 +202,7 @@ GUARDS=(
   'py-wrapper:scripts/test-py.sh:'
   'bash32-wrapper:scripts/test-run-bash32.sh:scripts/run-bash32.sh scripts/test-run-bash32.sh'
   'python-shards:scripts/test-python-shards.py:scripts/test-python-shards.py scripts/run-python-tests.py scripts/python-timings.py scripts/python-test-cuts.txt .github/workflows/skill-scripts.yml .github/ship-pr-merge-build lib/*'
-  'suite-foot:scripts/test-suite-foot.sh:'
+  'suite-foot:scripts/test-suite-foot.sh:scripts/test-suite-foot.sh:scripts/test-*.sh */scripts/test-*.sh */hooks/test-*.sh'
 )
 
 # The jq minor the fleet and CI run (ludics-lite#508). CI pins the patch in
@@ -273,14 +278,15 @@ step_command() { # step_command <name>: the external command, `-`, or empty when
   return 1
 }
 
-guard_field() { # guard_field <name> <2|3>: the guard's command or trigger; 1 when there is no such guard
-  local entry rest
+guard_field() { # guard_field <name> <2|3|4>: the guard's command, trigger or reads; 1 when there is no such guard
+  local entry command trigger reads
   for entry in "${GUARDS[@]}"; do
     if [ "${entry%%:*}" = "$1" ]; then
-      rest=${entry#*:}
+      IFS=: read -r _ command trigger reads <<<"$entry"
       case "$2" in
-      2) printf '%s' "${rest%%:*}" ;;
-      3) printf '%s' "${rest#*:}" ;;
+      2) printf '%s' "$command" ;;
+      3) printf '%s' "$trigger" ;;
+      4) printf '%s' "$reads" ;;
       esac
       return 0
     fi
@@ -717,7 +723,8 @@ if [ "${#WANTED[@]}" -eq 1 ]; then
     ;;
   guards)
     for entry in "${GUARDS[@]}"; do
-      printf '%s\t%s\t%s\n' "${entry%%:*}" "$(guard_field "${entry%%:*}" 2)" "$(guard_field "${entry%%:*}" 3)"
+      printf '%s\t%s\t%s\t%s\n' "${entry%%:*}" "$(guard_field "${entry%%:*}" 2)" \
+        "$(guard_field "${entry%%:*}" 3)" "$(guard_field "${entry%%:*}" 4)"
     done
     exit 0
     ;;
@@ -775,8 +782,8 @@ changed)
   for entry in "${GUARDS[@]}"; do
     name=${entry%%:*}
     is_wanted "$name" && continue
-    trigger=$(guard_field "$name" 3)
-    if [ -z "$trigger" ]; then
+    trigger="$(guard_field "$name" 3) $(guard_field "$name" 4)"
+    if [ "$trigger" = ' ' ]; then
       untriggered="$untriggered $name"
       continue
     fi

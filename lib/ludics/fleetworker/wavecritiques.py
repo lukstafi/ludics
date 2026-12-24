@@ -143,6 +143,7 @@ from typing import Any, assert_never, cast
 
 from ludics import agy, bgrun, claude as claude_cli, cli, proc
 from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive, wavereview
+from ludics.fleetworker.briefparts import CRITIQUE_AUDIT_PART_NAMES as CRITIQUE_AUDIT_PART_NAMES
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err
@@ -163,13 +164,6 @@ DEFAULT_JUDGE_MODELS: dict[str, tuple[str, str]] = {
     "gemini": ("gemini-4-neon-high", ""),
     "claude": ("opus", "high"),
     "codex": ("gpt-6.2-sol", "high"),
-}
-
-# Shipped templates under issue-wave/templates/critique-audit/ (checked by checkprompts/brieftemplate.py).
-CRITIQUE_AUDIT_PART_NAMES: dict[str, frozenset[str]] = {
-    "prompt.md": frozenset({"REPO", "CHECKOUT", "DIR", "DIRECTION", "ID"}),
-    "direction.md": frozenset(),
-    "scope.md": frozenset(),
 }
 
 VALID_REAL = frozenset({"yes", "partly", "no"})

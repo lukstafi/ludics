@@ -13,7 +13,10 @@ from collections.abc import Sequence
 from typing import Any
 
 from ludics import agy
-from ludics.fleetworker import assign, execution, farside, handoff, wave, wavedefaults, wavedrive, waveprep
+from ludics.fleetworker import (
+    assign, briefparts, execution, farside, handoff, wave, waveabjudge, wavebrief, wavecritiques, wavedefaults, wavedrive, waveprep,
+    wavereview,
+)
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.fleetworker.wavebrief import Part, cmd_render, render
 from ludics.peerplan import transcript
@@ -486,6 +489,26 @@ class ShippedTemplate(unittest.TestCase):
                                 self.assertIn("Never edit `/home/u/ludics` (the project's main checkout", brief)
                                 self.assertIn('bg-run.sh spawn "' + os.path.join(d, "scratch", task) + '/runs" -- <cmd> [arg...]', brief)
                                 self.assertNotIn("Codex", brief.split("## Landing: ship-pr")[0])
+
+    def test_the_wave_modules_re_export_the_leaf_check_prompts_reads(self) -> None:
+        # One object each (#1625): a second table in a verb's module would let the check pass what the verb refuses.
+        for there, leaf in (
+            (wave.BUILTIN, briefparts.BUILTIN),
+            (waveprep.COMMON, briefparts.COMMON),
+            (waveprep.OWN, briefparts.OWN),
+            (waveprep.SHARED, briefparts.SHARED),
+            (waveprep.PLANNING, briefparts.PLANNING),
+            (waveprep.SHIPPED_VARS, briefparts.SHIPPED_VARS),
+            (wavereview.COMMON_NAMES, briefparts.REVIEW_NAMES),
+            (wavereview.PART_NAMES, briefparts.REVIEW_PART_NAMES),
+            (waveabjudge.AB_PART_NAMES, briefparts.AB_PART_NAMES),
+            (wavecritiques.CRITIQUE_AUDIT_PART_NAMES, briefparts.CRITIQUE_AUDIT_PART_NAMES),
+            (wavebrief.NAME, briefparts.NAME),
+            (wavebrief.PLACEHOLDER, briefparts.PLACEHOLDER),
+            (wavebrief.Part, briefparts.Part),
+            (wavebrief.render, briefparts.render),
+        ):
+            self.assertIs(there, leaf)
 
     def test_the_parts_are_split_as_the_code_says_and_no_kind_restates_a_shared_one(self) -> None:
         listed = {name: sorted(os.listdir(os.path.join(waveprep.TEMPLATES, name))) for name in ("shared", "native-claude", "native-codex", "native-gemini", "cli-claude", "cli-codex", "cli-gemini")}
