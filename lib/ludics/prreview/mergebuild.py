@@ -63,8 +63,9 @@ AFTER THE LANDING (#1864). For a project's own upkeep of a merged PR, such as pr
 held its evidence. ``merge`` runs the ``post-merge`` command last: after it read the PR back as merged
 at the gated head, whoever's call landed it, and after the merge lease is released. It never runs for
 a refusal, a deferred auto-merge, a PR merged at another head (exit 1), a landing that could not be
-confirmed (exit 3), or a dry run. The config is the copy that judged the merge, so a PR that adds the
-line is not the first to run it; no trigger applies, and a merge that built nothing runs it too.
+confirmed (exit 3), or a dry run. The config is the copy this call read for its build, before it sent
+any merge: the call that lands a PR adding the line does not run it, while one that read the config
+after another caller landed that PR does. No trigger applies: a merge that built nothing runs it too.
 
 It runs by ``sh -c`` in a full checkout of the merge commit GitHub reports, detached, in a scratch
 repository made as the build's is (HOW IT BUILDS, THE SCRATCH) and removed afterwards, so the clone's
@@ -78,9 +79,9 @@ merge's environment without the variables of THE COMMAND'S CONTRACT, which descr
 
 (the merge commit is ``HEAD``). Two callers can each confirm one landing, so the command must bear
 running twice. Whatever stops it -- no usable clone, a failed fetch, a nonzero exit, its bound -- is one
-WARNING saying so, never retried, and merge's exit stays 0: the landing stands, and what was missed is
-the project's to run by hand. A signal to merge itself is no such failure: it ends the command
-(INTERRUPTS) and merge exits 128+n, saying that the PR is merged.
+WARNING saying so, never retried, and merge's exit stays 0: the landing stands, and the warning gives
+the commit and the command line to run by hand. A signal to merge itself is no such failure: it ends
+the command (INTERRUPTS) and merge exits 128+n, SIGINT's 130 included, saying that the PR is merged.
 
 BASE FRESHNESS (#1241). A passing build or one accepted over a failure shared with the base
 admits only the candidate it built. Before each merge attempt, one GraphQL response binds the
@@ -376,8 +377,8 @@ INTERRUPTS -- the recovery boundary. From before the scratch is made to the mome
 SIGTERM and SIGHUP to merge (and SIGINT while it has Python's default handler, so not when merge was
 started with it ignored) end whatever child is running -- a setup git call, the slot probe, or the
 build -- by its process group (SIGTERM, then SIGKILL five seconds later), then remove the scratch,
-and end merge with 128+n (SIGINT: a KeyboardInterrupt), nothing merged (AFTER THE LANDING, the PR
-stays merged). Every child runs in a
+and end merge with 128+n (SIGINT: a KeyboardInterrupt), nothing merged (AFTER THE LANDING says its
+own). Every child runs in a
 session of its own, so this is the only way a signal reaches it. A signal that lands while a child
 is being spawned or its group ended, or while the scratch is being made or removed, is held until
 that step ends and acted on at the next spawn or at the end, so neither a child nor a scratch
@@ -1227,10 +1228,13 @@ class _Interrupts:
         self.pending: int | None = None
         self.what, self.outcome = "", ""
 
+    def exit(self, signum: int) -> cli.Exit:
+        return cli.Exit(128 + signum, f"{self.what} was interrupted by signal {signum}; it was stopped and its scratch removed, {self.outcome}")
+
     def _raise(self, signum: int) -> None:
         if signum == signal.SIGINT:
             raise KeyboardInterrupt
-        raise cli.Exit(128 + signum, f"{self.what} was interrupted by signal {signum}; it was stopped and its scratch removed, {self.outcome}")
+        raise self.exit(signum)
 
     def _handler(self, signum: int, _frame: FrameType | None) -> None:
         if self.holding:
@@ -3040,8 +3044,15 @@ def post_merge(repo: str, pr: str, head: str, landed: str, command: str, checkou
                 missed = _post_merge(repo, pr, head, landed, command, checkout, label)
             except (OSError, ValueError) as exc:
                 missed = f"could not run ({exc})"
+            except KeyboardInterrupt:
+                # A bare one is a traceback that says nothing of the landing.
+                raise _INTERRUPTS.exit(signal.SIGINT) from None
     if missed:
-        warn(f"WARNING: {label} {missed}. The PR stays merged and this exit is the merge's; run it by hand: {command}")
+        at = landed if FULL_SHA.fullmatch(landed) else "its merge commit"
+        warn(
+            f"WARNING: {label} {missed}. The PR stays merged and this exit is the merge's; to run it by hand, in a",
+            f"full checkout of {at}: {HEAD_SHA_VAR}={shlex.quote(head)} {PR_VAR}={pr.lstrip('0')} sh -c {shlex.quote(command)}",
+        )
     else:
         cli.say(f"{label} finished")
 

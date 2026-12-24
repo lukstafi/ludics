@@ -3805,24 +3805,28 @@ class PostMerge(Repo):
         git(partial, "config", "remote.origin.promisor", "true")
         mark = f"echo ran >{shlex.quote(self.seen)}"
         absent = "0" * 39 + "1"
-        for case, out, named, ran in (
-            ("exit", self.after(f"{mark}; echo no ref >&2; exit 3"), "FAILED (exit 3), its output above", True),
-            ("no commit", self.after(mark, landed="-"), "did not run: GitHub's answer named no merge commit", False),
-            ("absent", self.after(mark, landed=absent), f"did not run: fetching the merge commit {absent} from origin failed (", False),
-            ("no clone", self.after(mark, cwd=self.dir), "is in no clone of owner/repo (name one with -C <clone>)", False),
-            ("shallow", self.after(mark, checkout=shallow), f"the clone {shallow} is shallow, and it needs a full one", False),
-            ("partial", self.after(mark, checkout=partial), f"the clone {partial} is partial, and it needs a full one", False),
-            ("unusable", self.after("\0"), "could not run (", False),
+        by_hand = f"{mergebuild.HEAD_SHA_VAR}={self.head} {mergebuild.PR_VAR}=7 sh -c "
+        for command, landed, checkout, cwd, named, ran in (
+            (f"{mark}; echo no ref >&2; exit 3", self.landed, None, "", "FAILED (exit 3), its output above", True),
+            (mark, "-", None, "", "did not run: GitHub's answer named no merge commit", False),
+            (mark, absent, None, "", f"did not run: fetching the merge commit {absent} from origin failed (", False),
+            (mark, self.landed, None, self.dir, "is in no clone of owner/repo (name one with -C <clone>)", False),
+            (mark, self.landed, shallow, "", f"the clone {shallow} is shallow, and it needs a full one", False),
+            (mark, self.landed, partial, "", f"the clone {partial} is partial, and it needs a full one", False),
+            (f"{mark}\0", self.landed, None, "", "could not run (", False),
         ):
-            with self.subTest(case=case):
+            with self.subTest(named=named):
+                Path(self.seen).unlink(missing_ok=True)
+                out = self.after(command, landed=landed, checkout=checkout, cwd=cwd)
+                self.assertEqual(os.path.exists(self.seen), ran, out)
                 self.assertEqual(out.count("WARNING: after the merge, owner/repo#7's post-merge command "), 1, out)
                 self.assertIn(named, out)
-                self.assertIn("The PR stays merged and this exit is the merge's; run it by hand: ", out)
+                at = "its merge commit" if landed == "-" else landed
+                self.assertIn("The PR stays merged and this exit is the merge's; to run it by hand, in a full checkout"
+                              f" of {at}: {by_hand}{shlex.quote(command)}", out)
                 self.assertNotIn("command finished", out)
-                if ran:
-                    self.assertIn("no ref", out)
-        self.assertEqual(Path(self.seen).read_text(), "ran\n")
-        os.unlink(self.seen)
+                self.assertEqual("no ref\n" in out, ran)
+        Path(self.seen).unlink(missing_ok=True)
         with mock.patch.object(mergebuild, "POST_MERGE_TIMEOUT", 1):
             out = self.after(f"(sleep 3; {mark}) & sleep 30")
         self.assertIn("post-merge command did not finish within 1s", out)
@@ -3839,12 +3843,19 @@ class PostMerge(Repo):
         self.assertIn("post-merge command did not run: it needs a POSIX host. The PR stays merged", err.getvalue())
 
     def test_a_signal_to_merge_says_the_pr_is_merged(self) -> None:
-        with self.assertRaises(cli.Exit) as caught:
-            self.after(f"kill -TERM {os.getpid()}; sleep 30")
-        self.assertEqual(caught.exception.rc, 128 + signal.SIGTERM)
-        self.assertIn("post-merge command was interrupted by signal 15; it was stopped and its scratch removed,"
-                      " and owner/repo#7 stays MERGED", caught.exception.message)
-        self.assertEqual(os.listdir(self.temp), [], "the scratch is gone")
+        # A detached parent can leave SIGINT ignored, and then no handler of merge's takes it.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(sig=sig):
+                with self.assertRaises(cli.Exit) as caught:
+                    self.after(f"kill -{int(sig)} {os.getpid()}; sleep 3; echo ran >{shlex.quote(self.seen)}")
+                self.assertEqual(caught.exception.rc, 128 + sig)
+                self.assertIn(f"post-merge command was interrupted by signal {int(sig)}; it was stopped and its scratch"
+                              " removed, and owner/repo#7 stays MERGED", caught.exception.message)
+                self.assertEqual(os.listdir(self.temp), [], "the scratch is gone")
+        time.sleep(3)
+        self.assertFalse(os.path.exists(self.seen), "the command was ended")
 
 
 class DryRun(Repo):

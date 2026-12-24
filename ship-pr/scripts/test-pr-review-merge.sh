@@ -5608,6 +5608,15 @@ test_a_landing_runs_the_configs_post_merge_command() {
     assert_contains "$MERGE_STDERR" "WARNING: after the merge, $REPO#7's post-merge command FAILED (exit 3)" "and its failure is said"
   fi
   assert_clone_untouched
+  # Another caller landed the PR before this one read the config: that copy is the one it runs.
+  : >"$POST_MERGE_LOG"
+  ALREADY_MERGED=1
+  FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  assert_eq "$MERGE_RC" 0 "a landing found at the gated head is merged ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_CALLS" "CALL no merge request: already merged" "by the other caller"
+  [ "$MERGE_BUILD_RUNS" -eq 0 ] ||
+    assert_eq "$(cat "$POST_MERGE_LOG")" "$MERGED_COMMIT $BUILD_HEAD 7" "and the config it read runs"
+  ALREADY_MERGED=""
   # A merge the gate refuses runs nothing.
   : >"$POST_MERGE_LOG"
   FAIL_GRAPHQL=1
