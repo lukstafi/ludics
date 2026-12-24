@@ -19,8 +19,9 @@ check in silence (#1641). What counts as split is a ``](`` the file does not esc
 opens on an earlier line of the same paragraph (the lines since the last blank one), or whose
 line ends inside the target: no closing parenthesis, and at most the destination after the ``](``.
 The boundary: the two READMEs are read for links but not for splits; a target with a title begun
-on its line and a reference-style link are outside the shape, split or not; and with no block
-model, a ``](`` in a fence or between backticks counts like any other.
+on its line and a reference-style link are outside the shape, split or not; and with no block or
+code-span model, a ``](`` in a fence or between backticks counts like any other, and so does a
+bracket when the label's pairs are counted.
 
 What the scan will not do is answer about the MACHINE instead of the prompts: a path spelling its
 way out of the checkout, one walking out through a symbolic link, and one whose spelling the
@@ -78,6 +79,7 @@ class Link:
 URI_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
 OUTSIDE_PATH_CHARS = re.compile(r"[^A-Za-z0-9._/()~+#\-]")
 BLANK = re.compile(WS_CLASS)
+ANGLE_DESTINATION = re.compile(r"\A[ \t]*<(?:\\.|[^<>\\])*>")
 
 
 def escaped(text: str, at: int) -> bool:
@@ -174,8 +176,9 @@ def split_links(text: str) -> list[int]:
             if escaped(line, i):
                 continue
             if label_opens(line, i):
-                rest = line[m.end() :]
-                # A destination holds no blank, so a second word is a title's.
+                # An angle-bracket destination may hold blanks and parens, so it is read as one
+                # word; any other destination holds no blank, so a second word is a title's.
+                rest = ANGLE_DESTINATION.sub("<>", line[m.end() :])
                 split = target_close(rest) == 0 and len(ws_split(rest.strip(WS))) < 2
             else:
                 split = label_opens(above + line, len(above) + i)
@@ -265,14 +268,8 @@ def linked(t: str) -> bool:
     """Whether ``t`` carries a ``](`` whose ``]`` closes a bracket opened earlier."""
     start = 0
     while (i := t.find("](", start)) >= 0:
-        depth = 0
-        for k in range(i - 1, -1, -1):
-            if t[k] == "]":
-                depth += 1
-            elif t[k] == "[":
-                if depth == 0:
-                    return True
-                depth -= 1
+        if label_opens(t, i + 1):
+            return True
         start = i + 2
     return False
 
