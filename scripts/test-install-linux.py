@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated bootstrap safety checks; never installs packages or contacts the fleet.
-
-Bench command assertions read the first whitespace-delimited word of each fake log
-record. Arguments are deliberately ignored; this is not a shell command parser.
-"""
+"""Isolated bootstrap safety checks; never installs packages or contacts the fleet."""
 import hashlib
 import os
 from pathlib import Path
@@ -26,15 +22,70 @@ for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True
     os.environ.pop(_name, None)
 
 
+class CallRecorder:
+    """The commands a test fakes, and the argv of every call to one, in order.
+
+    SHELL runs before every run_shell body, so no body reaches a real sudo. as_root always goes
+    through the fake sudo: the installer's own runs the command itself at UID 0. A call is logged
+    as its word count and then its words, NUL-terminated, so an argument that is empty or holds a
+    space or a newline stays one argument.
+    """
+    # POSIX sh: the fake venv python below is a /bin/sh script that records through it too.
+    RECORD = 'record() { printf "%s\\0" "$#" "$@" >> "$CALLS"; }; '
+
+    @staticmethod
+    def fake(name, body=':'):
+        """Shell that makes `name` a function recording its argv, then running `body`."""
+        return '%s() { record %s "$@"; %s; }; ' % (name, name, body)
+
+    # `sudo cmp` answers $CMP_RC, by default 1: the installed file differs.
+    SHELL = ('export CALLS=$PWD/calls; ' + RECORD +
+             'sudo() { record sudo "$@"; [ "$1" != cmp ] || return "${CMP_RC:-1}"; }; as_root() { sudo "$@"; }; ')
+
+    def __init__(self, root):
+        self.log = root / 'calls'
+
+    def argvs(self):
+        # Bytes, not read_text, which turns a CR into a newline.
+        words = iter(self.log.read_bytes().decode().split('\0')[:-1] if self.log.exists() else ())
+        return [[next(words) for _ in range(int(count))] for count in words]
+
+    def of(self, *words):
+        """The calls whose argv starts with `words`."""
+        return [argv for argv in self.argvs() if argv[:len(words)] == list(words)]
+
+    def commands(self):
+        return [argv[0] for argv in self.argvs()]
+
+    def clear(self):
+        self.log.unlink()
+
+
 class BootstrapSafety(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.calls = CallRecorder(self.root)
+
+    # The installer's `set -e` ignores a `!` command, so a `! fn` before a body's last command
+    # asserts nothing. `refused fn args` does, anywhere in a body, and `admitted fn args` is its
+    # pair. Both call fn as a condition, as the installer calls its predicates, so errexit is off
+    # inside it. A refusal is status 1 exactly: a misspelt fn (127) refuses nothing.
+    PREDICATES = ('admitted() { if "$@"; then :; else echo "not admitted: $*" >&2; return 1; fi; }; '
+                  'refused() { local rc=0; "$@" || rc=$?; [ "$rc" = 1 ] || { echo "not refused (status $rc): $*" >&2; return 1; }; }; ')
+
+    # Boundary: `!` standing as a shell word of its own is refused wherever it is in a body, the
+    # last command, a condition and quoted text included. Not read: the other places errexit is off
+    # (left of && or ||, a condition) and the files a body runs.
+    NEGATION = re.compile(r'(?:^|[\s;&|()`])!(?=[\s(])')
 
     def run_shell(self, body, success=True):
+        if self.NEGATION.search(body):
+            raise ValueError('a `!` command asserts nothing under errexit; use `refused fn args`: ' + body)
         result = subprocess.run(
-            ['bash', '-c', 'source "$1"; cd "$2"; ' + body, 'test', str(SCRIPT), str(self.root)],
+            ['bash', '-c', 'source "$1"; cd "$2"; ' + CallRecorder.SHELL + self.PREDICATES + body,
+             'test', str(SCRIPT), str(self.root)],
             text=True, capture_output=True, stdin=subprocess.DEVNULL)
         if success is not None:
             self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
@@ -43,6 +94,27 @@ class BootstrapSafety(unittest.TestCase):
     def test_import_has_no_install_side_effects(self):
         self.run_shell(':')
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_run_shell_refuses_a_negated_command(self):
+        for body in ('! false; :', ':; ! false; :', ':;! false', ':\n! false', '(! false)', 'x=$(! false)',
+                     ': && ! false', 'if ! false; then :; fi', '!(false)'):
+            with self.assertRaisesRegex(ValueError, 'use `refused fn args`', msg=body):
+                self.run_shell(body)
+        self.run_shell('[ a != b ]; : & wait $!')
+
+    def test_admitted_and_refused_assert_mid_body(self):
+        self.run_shell('admitted true; refused false; :')
+        for body in ('admitted false; :', 'refused true; :', 'refused no_such_function; :'):
+            self.run_shell(body, False)
+
+    def test_recorder_keeps_every_argument_apart_and_as_root_off_the_box(self):
+        self.run_shell('as_root touch "$PWD/made"; sudo install "a b" "" $\'c\\r\\nd\'; ' + CallRecorder.fake('curl') + 'curl')
+        self.assertEqual(self.calls.argvs(), [['sudo', 'touch', str(self.root / 'made')],
+                                              ['sudo', 'install', 'a b', '', 'c\r\nd'], ['curl']])
+        self.assertFalse((self.root / 'made').exists())
+        # The installer's as_root reads EUID, which no body can set: only the fake's text shows
+        # here that a run as root records too.
+        self.assertNotIn('EUID', self.run_shell('declare -f as_root').stdout)
 
     def test_skill_link_rerun(self):
         self.run_shell('mkdir src; link_skill "$PWD/src" "$PWD/link"; link_skill "$PWD/src" "$PWD/link"')
@@ -145,43 +217,37 @@ class BootstrapSafety(unittest.TestCase):
         self.assertEqual((self.root / 'real').read_text(), 'source env\nreturn\n')
 
     def test_key_pair_matches_needs_two_readable_matching_halves(self):
-        self.run_shell("scratch=$PWD; ssh-keygen -q -t ed25519 -N '' -f good; key_pair_matches good good.pub; "
-                       "echo junk > bad; echo junk > bad.pub; ! key_pair_matches bad bad.pub; "
-                       "ssh-keygen -q -t ed25519 -N '' -f other; ! key_pair_matches good other.pub")
-
-    # The installer calls private_key_mode_ok as a condition (`|| fail`), where errexit is off
-    # inside it; these call it the same way. A bare `! private_key_mode_ok k` mid-body asserts
-    # nothing, since errexit ignores a `!` command, and only the body's last status counts.
-    KEY_MODE = ('admitted() { if private_key_mode_ok "$1"; then :; else return 1; fi; }; '
-                'refused() { if private_key_mode_ok "$1"; then return 1; fi; }; ')
+        self.run_shell("scratch=$PWD; ssh-keygen -q -t ed25519 -N '' -f good; admitted key_pair_matches good good.pub; "
+                       "echo junk > bad; echo junk > bad.pub; refused key_pair_matches bad bad.pub; "
+                       "ssh-keygen -q -t ed25519 -N '' -f other; refused key_pair_matches good other.pub")
 
     def test_private_key_mode_ok_refuses_a_key_others_can_read(self):
-        self.run_shell(self.KEY_MODE + "touch k; chmod 600 k; admitted k; chmod 400 k; admitted k; "
-                       "chmod 644 k; refused k; chmod 640 k; refused k")
+        self.run_shell("touch k; chmod 600 k; admitted private_key_mode_ok k; chmod 400 k; admitted private_key_mode_ok k; "
+                       "chmod 644 k; refused private_key_mode_ok k; chmod 640 k; refused private_key_mode_ok k")
 
     # A fake `ls` (a shell function, ahead of PATH) prints $LND for -lnd and $LNDE for -lnde, if
     # set, and returns $LND_RC / $LNDE_RC (default 0) apart from what it printed, so a failed listing
-    # can still print an admissible line. It logs each mode flag it is called with, so every listing
-    # shape #933 names is tested on every platform and the log proves the fake answered.
-    FAKE_LS = ('ls() { printf "%s\\n" "$1" >> calls; case $1 in '
+    # can still print an admissible line. Its calls are recorded, so every listing shape #933 names
+    # is tested on every platform and the record proves the fake answered.
+    FAKE_LS = CallRecorder.fake('ls', 'case $1 in '
                '-lnd) [ -z "${LND+x}" ] || printf "%s\\n" "$LND"; return "${LND_RC:-0}" ;; '
                '-lnde) [ -z "${LNDE+x}" ] || printf "%s\\n" "$LNDE"; return "${LNDE_RC:-0}" ;; '
-               '*) return 2 ;; esac; }; ')
+               '*) return 2 ;; esac')
 
-    def fake_mode_ok(self, mode, admitted, acl=None, calls='-lnd\n', rcs=''):
+    def fake_mode_ok(self, mode, admitted, acl=None, flags=('-lnd',), rcs=''):
         line = mode + ' 1 501 20 0 Dec  6 10:00 k'
         lnde = '' if acl is None else 'LNDE=' + shlex.quote(line + acl) + '; '
-        self.run_shell(rcs + 'LND=' + shlex.quote(line) + '; ' + lnde + self.FAKE_LS + self.KEY_MODE
-                       + ('admitted k' if admitted else 'refused k'))
-        self.assertEqual((self.root / 'calls').read_text(), calls, mode)
-        (self.root / 'calls').unlink()
+        self.run_shell(rcs + 'LND=' + shlex.quote(line) + '; ' + lnde + self.FAKE_LS
+                       + ('admitted private_key_mode_ok k' if admitted else 'refused private_key_mode_ok k'))
+        self.assertEqual(self.calls.argvs(), [['ls', flag, '--', 'k'] for flag in flags], mode)
+        self.calls.clear()
 
     def test_private_key_mode_ok_admits_0600_and_0400_with_no_acl_marker(self):
         for mode in ('-rw-------', '-r--------', '-rw-------.', '-r--------.'):
             self.fake_mode_ok(mode, True)
         # xattr-only: BSD's @ passes once ls -lnde adds no ACL entry to the line.
         for mode in ('-rw-------@', '-r--------@'):
-            self.fake_mode_ok(mode, True, acl='', calls='-lnd\n-lnde\n')
+            self.fake_mode_ok(mode, True, acl='', flags=('-lnd', '-lnde'))
 
     def test_private_key_mode_ok_refuses_an_acl_or_a_readable_mode_behind_any_marker(self):
         for mode in ('-rw-r--r--', '-rw-r--r--@', '-rw-r--r--.', '-rw-r--r--+', '-rw-r-----@',
@@ -190,35 +256,35 @@ class BootstrapSafety(unittest.TestCase):
             self.fake_mode_ok(mode, False)
         # A failed listing refuses, with no ACL read, even when it printed an admissible line.
         self.fake_mode_ok('-rw-------', False, rcs='LND_RC=1; ')
-        self.run_shell(self.FAKE_LS + self.KEY_MODE + 'refused k')
-        self.assertEqual((self.root / 'calls').read_text(), '-lnd\n')
-        (self.root / 'calls').unlink()
+        self.run_shell(self.FAKE_LS + 'refused private_key_mode_ok k')
+        self.assertEqual(self.calls.argvs(), [['ls', '-lnd', '--', 'k']])
+        self.calls.clear()
         # xattr plus ACL: BSD shows @ over +, and -e adds the entry, so the listings differ.
         self.fake_mode_ok('-rw-------@', False, acl='\n 0: group:everyone allow read',
-                          calls='-lnd\n-lnde\n')
+                          flags=('-lnd', '-lnde'))
         # An ACL listing that fails refuses too, even when it repeats the first listing exactly.
-        self.fake_mode_ok('-rw-------@', False, acl='', calls='-lnd\n-lnde\n', rcs='LNDE_RC=1; ')
-        self.fake_mode_ok('-rw-------@', False, calls='-lnd\n-lnde\n', rcs='LNDE_RC=1; ')
+        self.fake_mode_ok('-rw-------@', False, acl='', flags=('-lnd', '-lnde'), rcs='LNDE_RC=1; ')
+        self.fake_mode_ok('-rw-------@', False, flags=('-lnd', '-lnde'), rcs='LNDE_RC=1; ')
 
     @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
     def test_private_key_mode_ok_on_real_macos_xattr_and_acl_files(self):
         # BSD's /bin/ls, for the probes and the function alike: a GNU ls ahead on PATH shows no @.
         self.run_shell(
-            self.KEY_MODE + 'ls() { /bin/ls "$@"; }; ' + "touch k; chmod 600 k; xattr -w org.ludics.test 1 k; ls -lnd k | grep -q '^-rw-------@ '; "
-            "admitted k; chmod 644 k; refused k; chmod 600 k; "
-            "chmod +a 'everyone allow read' k; ls -lnd k | grep -q '^-rw-------@ '; refused k; "
-            "chmod -N k; admitted k")
+            'ls() { /bin/ls "$@"; }; ' + "touch k; chmod 600 k; xattr -w org.ludics.test 1 k; ls -lnd k | grep -q '^-rw-------@ '; "
+            "admitted private_key_mode_ok k; chmod 644 k; refused private_key_mode_ok k; chmod 600 k; "
+            "chmod +a 'everyone allow read' k; ls -lnd k | grep -q '^-rw-------@ '; refused private_key_mode_ok k; "
+            "chmod -N k; admitted private_key_mode_ok k")
 
     @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
     def test_private_key_mode_ok_on_a_real_macos_acl_only_file(self):
         # Explicit ACL with no xattr: + must show, so this never repeats the xattr-plus-ACL case.
         # Skipped where macOS keeps an attribute of its own on the file that xattr -c cannot clear.
-        sh = self.KEY_MODE + 'ls() { /bin/ls "$@"; }; '
+        sh = 'ls() { /bin/ls "$@"; }; '
         if self.run_shell(sh + "touch a; chmod 600 a; xattr -c a; ls -lnd a | grep -q '^-rw------- '",
                           success=None).returncode:
             self.skipTest('an extended attribute xattr -c cannot clear')
         self.run_shell(sh + "chmod +a 'everyone allow read' a; ls -lnd a | grep -q '^-rw-------+ '; "
-                       "refused a; chmod -N a; admitted a")
+                       "refused private_key_mode_ok a; chmod -N a; admitted private_key_mode_ok a")
 
     @unittest.skipUnless(shutil.which('setfacl'), 'POSIX ACL tools')
     def test_private_key_mode_ok_on_a_real_posix_acl_file(self):
@@ -226,9 +292,9 @@ class BootstrapSafety(unittest.TestCase):
             self.skipTest('no ACL support on this file system')
         # chmod 600 sets the ACL mask to ---. GNU ls shows +, refused; an ls that shows an SELinux
         # `.` over the + gets the documented admission (the mask leaves the ACL no access).
-        self.run_shell(self.KEY_MODE + 'chmod 600 k; m=$(ls -lnd k); case "${m%% *}" in '
-                       '-rw-------+) refused k ;; -rw-------.) admitted k ;; *) exit 1 ;; esac; '
-                       'setfacl -b k; admitted k')
+        self.run_shell('chmod 600 k; m=$(ls -lnd k); case "${m%% *}" in '
+                       '-rw-------+) refused private_key_mode_ok k ;; -rw-------.) admitted private_key_mode_ok k ;; *) exit 1 ;; esac; '
+                       'setfacl -b k; admitted private_key_mode_ok k')
 
     def test_private_fingerprint_ignores_the_sibling_public_key(self):
         self.run_shell("scratch=$PWD; ssh-keygen -q -t ed25519 -N pw -f a; ssh-keygen -q -t ed25519 -N '' -f b; "
@@ -309,11 +375,13 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell('inhibit_rule \'x" || true || "\'', False)
 
     def test_inhibit_grant_installs_only_on_difference(self):
-        stub = 'scratch=$PWD; sudo() { echo "$*" >> calls; [ "$1" != cmp ] || return "$CMP_RC"; }; id() { echo lukstafi; }; '
+        stub = 'scratch=$PWD; id() { echo lukstafi; }; '
+        files = [str(self.root / 'inhibit.rules'), '/etc/polkit-1/rules.d/50-fleet-inhibit.rules']
         self.run_shell(stub + 'CMP_RC=0 install_inhibit_grant')
-        self.assertNotIn('install -m', (self.root / 'calls').read_text())
+        self.assertEqual(self.calls.argvs(), [['sudo', 'cmp', '-s'] + files])
+        self.calls.clear()
         self.run_shell(stub + 'CMP_RC=1 install_inhibit_grant')
-        self.assertIn('install -m 644', (self.root / 'calls').read_text())
+        self.assertEqual(self.calls.argvs(), [['sudo', 'cmp', '-s'] + files, ['sudo', 'install', '-m', '644'] + files])
 
     # THE WSL MODE (#1470). Detection reads FLEET_OSRELEASE and FLEET_WSL_INTEROP_GLOB; the
     # Windows driver's nvidia-smi is a fake under WSL_LIB. Every root or package command is a
@@ -322,14 +390,9 @@ class BootstrapSafety(unittest.TestCase):
     NATIVE_KERNEL = 'printf "7.0.0-15-generic\\n" > osrelease; export FLEET_OSRELEASE=$PWD/osrelease; '
     INTEROP = 'mkdir -p binfmt; touch binfmt/WSLInterop-late; export FLEET_WSL_INTEROP_GLOB="$PWD/binfmt/WSLInterop*"; '
     NO_INTEROP = 'export FLEET_WSL_INTEROP_GLOB="$PWD/no-binfmt/WSLInterop*"; '
-    RECORD = ('as_root() { sudo "$@"; }; sudo() { echo "sudo $*" >> calls; [ "$1" != cmp ] || return 1; }; '
-              'apt-get() { echo "apt-get $*" >> calls; }; curl() { echo "curl $*" >> calls; }; '
-              'dpkg() { [ "$1" = --print-architecture ] && echo amd64 || echo "dpkg $*" >> calls; }; '
+    RECORD = (CallRecorder.fake('apt-get') + CallRecorder.fake('curl') +
+              'dpkg() { [ "$1" = --print-architecture ] && echo amd64 || record dpkg "$@"; }; '
               'uname() { case ${1-} in -m) echo x86_64 ;; *) echo Linux ;; esac; }; ')
-
-    def calls_text(self):
-        path = self.root / 'calls'
-        return path.read_text() if path.exists() else ''
 
     def test_wsl_mode_from_the_interop_registration_or_a_wsl_kernel_with_its_distro_name(self):
         mode = 'unset WSL_DISTRO_NAME; setup_mode'
@@ -345,10 +408,10 @@ class BootstrapSafety(unittest.TestCase):
         self.assertEqual(self.run_shell('export FLEET_OSRELEASE=$PWD/none; ' + self.NO_INTEROP + mode).stdout, 'native')
 
     def test_endpoint_native_refuses_a_wsl_name_and_wsl_requires_one(self):
-        self.run_shell('valid_box native rog-nv-linux && valid_box wsl elite-nv-wsl')
+        self.run_shell('admitted valid_box native rog-nv-linux; admitted valid_box wsl elite-nv-wsl')
         for mode, box in [('native', 'elite-nv-wsl'), ('native', 'rog-wsl-x'), ('wsl', 'elite'),
                           ('wsl', 'elite-nv-win'), ('wsl', 'lukstafi@elite-nv-wsl'), ('wsl', 'x-wsl;-wsl'), ('wsl', '-wsl')]:
-            self.run_shell('valid_box %s %s' % (mode, shlex.quote(box)), False)
+            self.run_shell('refused valid_box %s %s' % (mode, shlex.quote(box)))
 
     def test_wsl_root_command_names_the_distro_and_this_script(self):
         named = self.run_shell('WSL_DISTRO_NAME=Ubuntu wsl_root_command').stdout
@@ -378,12 +441,12 @@ class BootstrapSafety(unittest.TestCase):
     # apt-cache's pkgnames lists every name the cache knows ($LOCAL_ONLY too: installed from a
     # local .deb, dropped from every source, pinned out, or from a deb-src index alone); policy
     # gives those no candidate. dpkg-query reports the packages in $INSTALLED installed.
-    APT_CACHE = ('apt-cache() { echo "apt-cache $*" >> calls; case $1 in '
+    APT_CACHE = (CallRecorder.fake('apt-cache', 'case $1 in '
                  'pkgnames) printf "%s\\n" cuda-toolkit-12-8 cuda-toolkit-13-1 cuda-toolkit-13-3 cuda-toolkit-13 ${LOCAL_ONLY-} ;; '
                  'policy) shift; for p; do printf "%s:\\n  Installed: (none)\\n" "$p"; case " ${LOCAL_ONLY-} " in '
                  '*" $p "*) printf "  Candidate: (none)\\n" ;; *) printf "  Candidate: 1.0-1\\n" ;; esac; '
                  'printf "  Version table:\\n     1.0-1 500\\n        500 %s  Packages\\n" "$NVIDIA_REPO"; done ;; '
-                 'esac; }; '
+                 'esac') +
                  'dpkg-query() { local p last=${@: -1}; for p in ${INSTALLED-}; do case $last in "$p") printf installed; return ;; '
                  '"cuda-toolkit-*") printf "%s installed\\n" "$p" ;; esac; done; }; scratch=$PWD; ')
 
@@ -411,21 +474,26 @@ class BootstrapSafety(unittest.TestCase):
         # /usr/local/cuda still points at a newer toolkit (a driver rollback): it is moved back.
         self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE +
                        'mkdir cuda-13.5; ln -s cuda-13.5 cuda; CUDA_LINK=$PWD/cuda; install_wsl_cuda')
-        calls = self.calls_text()
-        self.assertIn('cuda-keyring_1.1-1_all.deb', calls)
-        self.assertEqual(self.installs(), ['sudo apt-get install -y cuda-toolkit-13-1'])
-        self.assertIn('sudo update-alternatives --set cuda /usr/local/cuda-13.1\n', calls)
-        self.assertLess(calls.index('sudo dpkg -i'), calls.index('apt-cache pkgnames cuda-toolkit-'))
+        calls = self.calls.argvs()
+        keyring = str(self.root / 'cuda-keyring.deb')
+        (download,) = self.calls.of('curl')
+        self.assertTrue(download[-3].endswith('/cuda-keyring_1.1-1_all.deb'), download)
+        self.assertEqual(download[-2:], ['-o', keyring])
+        self.assertEqual(self.installs(), [self.CUDA_13_1])
+        self.assertIn(['sudo', 'update-alternatives', '--set', 'cuda', '/usr/local/cuda-13.1'], calls)
+        self.assertLess(calls.index(['sudo', 'dpkg', '-i', keyring]), calls.index(['apt-cache', 'pkgnames', 'cuda-toolkit-']))
         for driver in ('ubuntu-drivers', 'cuda-drivers', 'nvidia-driver', 'linux-headers'):
-            self.assertNotIn(driver, calls)
+            self.assertEqual([argv for argv in calls if any(driver in word for word in argv)], [])
         # A 13-2 apt has no candidate for (pinned out, deb-src only, or local) and nobody
         # installed is never the pick: the eligible 13-1 below it is.
-        (self.root / 'calls').unlink()
+        self.calls.clear()
         self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'LOCAL_ONLY=cuda-toolkit-13-2 install_wsl_cuda')
-        self.assertEqual(self.installs(), ['sudo apt-get install -y cuda-toolkit-13-1'])
+        self.assertEqual(self.installs(), [self.CUDA_13_1])
+
+    CUDA_13_1 = ['sudo', 'apt-get', 'install', '-y', 'cuda-toolkit-13-1']
 
     def installs(self):
-        return [line for line in self.calls_text().splitlines() if 'apt-get install' in line]
+        return self.calls.of('sudo', 'apt-get', 'install') + self.calls.of('apt-get', 'install')
 
     def test_wsl_cuda_keeps_an_installed_toolkit_no_source_supplies(self):
         # 13-1 installed, no source supplying it any more, the sources at 13-3 and up, ceiling 13.2.
@@ -434,21 +502,21 @@ class BootstrapSafety(unittest.TestCase):
         result = self.run_shell(stub + 'LOCAL_ONLY=cuda-toolkit-13-1 INSTALLED=cuda-toolkit-13-1 install_wsl_cuda')
         self.assertIn('cuda-toolkit-13-1 is installed', result.stdout)
         self.assertEqual(self.installs(), [])
-        self.assertNotIn('update-alternatives', self.calls_text())
+        self.assertEqual(self.calls.of('sudo', 'update-alternatives'), [])
         # Installed and newer under the ceiling wins over the repository's older candidate.
-        (self.root / 'calls').unlink()
+        self.calls.clear()
         self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE +
                        'LOCAL_ONLY=cuda-toolkit-13-2 INSTALLED=cuda-toolkit-13-2 CUDA_LINK=$PWD/none install_wsl_cuda')
         self.assertEqual(self.installs(), [])
-        self.assertIn('update-alternatives --set cuda /usr/local/cuda-13.2', self.calls_text())
+        self.assertIn(['sudo', 'update-alternatives', '--set', 'cuda', '/usr/local/cuda-13.2'], self.calls.argvs())
 
     def test_wsl_cuda_skips_without_a_gpu_and_refuses_a_ceiling_below_every_toolkit(self):
         skipped = self.run_shell(self.RECORD + 'WSL_LIB=$PWD/none; install_wsl_cuda')
         self.assertIn('no NVIDIA GPU reaches this guest', skipped.stdout)
-        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(self.calls.argvs(), [])
         refused = self.run_shell(self.RECORD + self.FAKE_SMI + self.APT_CACHE + 'export FAKE_CEILING=12.6; install_wsl_cuda', False)
         self.assertIn('No cuda-toolkit-X-Y installed or offered by a configured apt source', refused.stderr)
-        self.assertNotIn('apt-get install', self.calls_text())
+        self.assertEqual(self.installs(), [])
 
     def test_wsl_root_only_refuses_a_native_box_and_a_user_before_any_package_step(self):
         native = self.run_shell(self.RECORD + self.NATIVE_KERNEL + self.NO_INTEROP + 'WSL_DISTRO_NAME=Ubuntu wsl_root_only', False)
@@ -458,7 +526,7 @@ class BootstrapSafety(unittest.TestCase):
         user = self.run_shell(self.RECORD + self.WSL_KERNEL + self.INTEROP + 'WSL_DISTRO_NAME=Ubuntu wsl_root_only', False)
         self.assertIn('Run the root stage as root: wsl.exe -d Ubuntu -u root -- bash ', user.stderr)
         self.run_shell(self.RECORD + self.WSL_KERNEL + self.INTEROP + 'wsl_root_only extra', False)
-        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(self.calls.argvs(), [])
 
     # dpkg-query reports every package but $MISSING installed and held ("hi " to an abbreviated
     # status); JQ_DEST holds a binary whose sum the test pins, as the jq cases do. No GPU and no
@@ -476,7 +544,7 @@ class BootstrapSafety(unittest.TestCase):
         for broken in ('JQ_SHA256_amd64=0', 'chmod -x jq'):
             unpinned = self.run_shell(self.RECORD + self.ROOT_STAGE + broken + '; system_stage wsl', False)
             self.assertIn('missing: jq 1.8.2 at ' + str(self.root / 'jq'), unpinned.stderr)
-        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(self.calls.argvs(), [])
 
     def fake_nvcc(self, home, release):
         (self.root / home / 'bin').mkdir(parents=True)
@@ -498,38 +566,41 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell(sshd + 'systemctl() { [ "${@: -1}" = ssh.socket ]; }; system_stage wsl')
         refused = self.run_shell(sshd + 'systemctl() { return 3; }; system_stage wsl', False)
         self.assertIn('missing: a running sshd.', refused.stderr)
-        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(self.calls.argvs(), [])
 
     def test_system_stage_natively_installs_the_apt_set_and_jq_through_sudo(self):
         self.run_shell(self.RECORD + self.JQ_STUB + 'JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); system_stage native')
-        calls = self.calls_text()
-        self.assertIn('-v', calls.splitlines())
-        self.assertIn('apt-get install -y ca-certificates curl git gh jq ', calls)
-        self.assertIn('install -m 0755 ' + str(self.root) + '/jq ', calls)
+        self.assertIn(['sudo', '-v'], self.calls.argvs())
+        self.assertEqual(len(self.calls.of('sudo', 'apt-get', 'install', '-y', 'ca-certificates', 'curl', 'git', 'gh', 'jq')), 1)
+        self.assertEqual(len(self.calls.of('sudo', 'install', '-m', '0755', str(self.root / 'jq'))), 1)
 
-    HOST_STUB = ('ask() { echo "ask $1" >> calls; }; prompt() { REPLY=$2; }; id() { echo lukstafi; }; '
+    HOST_STUB = (CallRecorder.fake('ask') + 'prompt() { REPLY=$2; }; id() { echo lukstafi; }; '
                  'mkdir -p lid/LID0; export FLEET_LID_GLOB="$PWD/lid/*"; scratch=$PWD; ')
 
     def test_host_stage_skips_sshd_and_power_steps_in_wsl(self):
         result = self.run_shell(self.RECORD + self.HOST_STUB + 'host_stage wsl')
         self.assertIn('the Windows host owns power', result.stdout)
-        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(self.calls.argvs(), [])
 
     def test_host_stage_natively_offers_sshd_and_every_power_step(self):
         self.run_shell(self.RECORD + self.HOST_STUB + 'host_stage native')
-        calls = self.calls_text()
-        for step in ('ask Enable OpenSSH', 'sudo systemctl enable --now ssh', 'ask Let fleet runs over SSH hold a sleep inhibitor',
-                     '50-fleet-inhibit.rules', 'ask Keep this laptop running', '50-fleet-lid.conf',
-                     'ask Wake this laptop', 'sudo systemctl enable --now fleet-sweep-wake.timer'):
-            self.assertIn(step, calls)
+        asked = [argv[1] for argv in self.calls.of('ask')]
+        for question in ('Enable OpenSSH', 'Let fleet runs over SSH hold a sleep inhibitor', 'Keep this laptop running',
+                         'Wake this laptop'):
+            self.assertTrue(any(text.startswith(question) for text in asked), question)
+        for unit in ('ssh', 'fleet-sweep-wake.timer'):
+            self.assertIn(['sudo', 'systemctl', 'enable', '--now', unit], self.calls.argvs())
+        installed = [argv[-1] for argv in self.calls.of('sudo', 'install')]
+        for path in ('/etc/polkit-1/rules.d/50-fleet-inhibit.rules', '/etc/systemd/logind.conf.d/50-fleet-lid.conf'):
+            self.assertIn(path, installed)
 
     def test_setup_gpu_in_wsl_installs_and_asks_nothing(self):
-        stub = self.RECORD + self.FAKE_SMI + 'ask() { echo "ask $1" >> calls; }; prompt() { echo "prompt $1" >> calls; }; lspci() { echo lspci >> calls; }; '
+        stub = self.RECORD + self.FAKE_SMI + CallRecorder.fake('ask') + CallRecorder.fake('prompt') + CallRecorder.fake('lspci')
         with_nvcc = self.run_shell(stub + 'nvcc() { echo "nvcc release 13.1"; }; setup_gpu wsl')
         self.assertIn('CUDA Version: 13.2', with_nvcc.stdout)
         self.assertIn('nvcc release 13.1', with_nvcc.stdout)
         self.assertIn('No nvcc', self.run_shell(stub + 'mkdir -p nobin; PATH=$PWD/nobin; setup_gpu wsl').stdout)
-        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(self.calls.argvs(), [])
 
     def test_lid_dropin_ignores_lid_on_external_power_only(self):
         conf = self.run_shell('lid_dropin').stdout
@@ -541,14 +612,13 @@ class BootstrapSafety(unittest.TestCase):
         self.run_shell('FLEET_LID_GLOB="$PWD/nolid/*" has_lid', False)
 
     def test_lid_dropin_installs_on_difference_and_reloads_every_run(self):
-        stub = 'scratch=$PWD; sudo() { echo "$*" >> calls; [ "$1" != cmp ] || return "$CMP_RC"; }; '
-        self.run_shell(stub + 'CMP_RC=0 install_lid_dropin')
-        self.assertNotIn('install -D', (self.root / 'calls').read_text())
-        self.assertIn('systemctl reload systemd-logind', (self.root / 'calls').read_text())
-        self.run_shell(stub + 'CMP_RC=1 install_lid_dropin')
-        calls = (self.root / 'calls').read_text()
-        self.assertIn('install -D -m 644', calls)
-        self.assertIn('systemctl reload systemd-logind', calls)
+        files = [str(self.root / 'lid.conf'), '/etc/systemd/logind.conf.d/50-fleet-lid.conf']
+        cmp, reload = ['sudo', 'cmp', '-s'] + files, ['sudo', 'systemctl', 'reload', 'systemd-logind']
+        self.run_shell('scratch=$PWD; CMP_RC=0 install_lid_dropin')
+        self.assertEqual(self.calls.argvs(), [cmp, reload])
+        self.calls.clear()
+        self.run_shell('scratch=$PWD; CMP_RC=1 install_lid_dropin')
+        self.assertEqual(self.calls.argvs(), [cmp, ['sudo', 'install', '-D', '-m', '644'] + files, reload])
 
     def test_wake_timer_wakes_the_system_at_the_given_time(self):
         timer = self.run_shell('wake_timer 06:58').stdout
@@ -565,80 +635,78 @@ class BootstrapSafety(unittest.TestCase):
         self.assertIn('[Service]\nType=oneshot\nExecStart=/bin/true\n', service)
 
     def test_wake_timer_installs_on_difference_and_reloads_every_run(self):
-        stub = 'scratch=$PWD; sudo() { echo "$*" >> calls; [ "$1" != cmp ] || return "$CMP_RC"; }; '
-        self.run_shell(stub + 'CMP_RC=0 install_wake_timer 06:58')
-        calls = (self.root / 'calls').read_text()
-        self.assertNotIn('install -D', calls)
-        self.assertLess(calls.index('daemon-reload'), calls.index('enable --now fleet-sweep-wake.timer'))
-        (self.root / 'calls').unlink()
-        self.run_shell(stub + 'CMP_RC=1 install_wake_timer 06:58')
-        calls = (self.root / 'calls').read_text()
-        self.assertIn('install -D -m 644 ' + str(self.root) + '/fleet-sweep-wake.timer /etc/systemd/system/fleet-sweep-wake.timer', calls)
-        self.assertIn('install -D -m 644 ' + str(self.root) + '/fleet-sweep-wake.service /etc/systemd/system/fleet-sweep-wake.service', calls)
-        self.assertLess(calls.index('daemon-reload'), calls.index('enable --now'))
+        def files(unit):
+            return [str(self.root / unit), '/etc/systemd/system/' + unit]
+        units = ('fleet-sweep-wake.service', 'fleet-sweep-wake.timer')
+        converge = [['sudo', 'systemctl', 'daemon-reload'], ['sudo', 'systemctl', 'enable', '--now', 'fleet-sweep-wake.timer']]
+        self.run_shell('scratch=$PWD; CMP_RC=0 install_wake_timer 06:58')
+        self.assertEqual(self.calls.argvs(), [['sudo', 'cmp', '-s'] + files(unit) for unit in units] + converge)
+        self.calls.clear()
+        self.run_shell('scratch=$PWD; CMP_RC=1 install_wake_timer 06:58')
+        self.assertEqual(self.calls.of('sudo', 'install'),
+                         [['sudo', 'install', '-D', '-m', '644'] + files(unit) for unit in units])
+        self.assertEqual(self.calls.argvs()[-2:], converge)
         self.assertIn('OnCalendar=*-*-* 06:58:00', (self.root / 'fleet-sweep-wake.timer').read_text())
 
     def test_wake_timer_install_refuses_a_malformed_time_before_sudo(self):
-        stub = 'scratch=$PWD; sudo() { echo "$*" >> calls; }; '
-        self.run_shell(stub + 'install_wake_timer 7am', False)
-        self.assertFalse((self.root / 'calls').exists())
+        self.run_shell('scratch=$PWD; install_wake_timer 7am', False)
+        self.assertEqual(self.calls.argvs(), [])
 
     def test_wake_timer_default_precedes_the_sweep(self):
         self.assertEqual(self.run_shell('echo "$DEFAULT_WAKE_TIME"').stdout, '06:55\n')
         self.run_shell('valid_wake_time "$DEFAULT_WAKE_TIME"')
 
     def test_wake_timer_only_installs_the_default_or_a_given_time(self):
-        stub = 'uname() { echo Linux; }; sudo() { echo "$*" >> calls; [ "$1" != cmp ] || return 1; }; '
+        stub = 'uname() { echo Linux; }; '
         self.run_shell(stub + 'wake_timer_only; cp "$scratch/fleet-sweep-wake.timer" default.timer')
         self.assertIn('OnCalendar=*-*-* 06:55:00', (self.root / 'default.timer').read_text())
-        self.assertIn('systemctl enable --now fleet-sweep-wake.timer', (self.root / 'calls').read_text())
+        self.assertIn(['sudo', 'systemctl', 'enable', '--now', 'fleet-sweep-wake.timer'], self.calls.argvs())
         self.run_shell(stub + 'wake_timer_only 06:40; cp "$scratch/fleet-sweep-wake.timer" given.timer')
         self.assertIn('OnCalendar=*-*-* 06:40:00', (self.root / 'given.timer').read_text())
 
     def test_wake_timer_only_refuses_before_sudo(self):
-        stub = 'uname() { echo Linux; }; sudo() { echo "$*" >> calls; }; '
-        self.run_shell(stub + 'wake_timer_only 6am', False)
-        self.run_shell(stub + 'wake_timer_only 06:55 extra', False)
-        self.run_shell('sudo() { echo "$*" >> calls; }; uname() { echo Darwin; }; wake_timer_only', False)
-        self.assertFalse((self.root / 'calls').exists())
+        self.run_shell('uname() { echo Linux; }; wake_timer_only 6am', False)
+        self.run_shell('uname() { echo Linux; }; wake_timer_only 06:55 extra', False)
+        self.run_shell('uname() { echo Darwin; }; wake_timer_only', False)
+        self.assertEqual(self.calls.argvs(), [])
 
     def test_librocwmma_pin_blocks_the_distro_package(self):
         pin = self.run_shell('librocwmma_pin').stdout
         self.assertIn('Package: librocwmma-dev\nPin: release *\nPin-Priority: -1\n', pin)
 
-    ROCWMMA_STUB = ('scratch=$PWD; sudo() { echo "$*" >> calls; [ "$1" != cmp ] || return "$CMP_RC"; }; '
-                    'git() { echo "git $*" >> calls; d=${@: -1}; mkdir -p "$d/library/include/rocwmma/internal"; '
+    ROCWMMA_STUB = ('scratch=$PWD; ' + CallRecorder.fake('git',
+                    'd=${@: -1}; mkdir -p "$d/library/include/rocwmma/internal"; '
                     'touch "$d/library/include/rocwmma/rocwmma.hpp"; [ -n "${PARTIAL-}" ] || '
-                    'touch "$d/library/include/rocwmma/internal/types.hpp"; }; ')
+                    'touch "$d/library/include/rocwmma/internal/types.hpp"'))
 
     def test_rocwmma_installs_the_full_upstream_tree_and_pins_the_package(self):
         self.run_shell(self.ROCWMMA_STUB + 'CMP_RC=1 install_rocwmma')
-        calls = (self.root / 'calls').read_text()
-        self.assertIn('--branch rocm-7.1.0 https://github.com/ROCm/rocWMMA.git', calls)
-        self.assertIn('install -D -m 644 ' + str(self.root) + '/no-librocwmma-dev /etc/apt/preferences.d/no-librocwmma-dev', calls)
-        self.assertIn('cp -r ' + str(self.root) + '/rocWMMA/library/include/rocwmma/. /usr/include/rocwmma/', calls)
+        (clone,) = self.calls.of('git', 'clone')
+        self.assertEqual(clone[-4:], ['--branch', 'rocm-7.1.0', 'https://github.com/ROCm/rocWMMA.git', str(self.root / 'rocWMMA')])
+        self.assertEqual(self.calls.of('sudo', 'install', '-D'), [
+            ['sudo', 'install', '-D', '-m', '644', str(self.root / 'no-librocwmma-dev'), '/etc/apt/preferences.d/no-librocwmma-dev']])
+        self.assertEqual(self.calls.of('sudo', 'cp'), [
+            ['sudo', 'cp', '-r', str(self.root) + '/rocWMMA/library/include/rocwmma/.', '/usr/include/rocwmma/']])
 
     def test_rocwmma_pin_rewritten_only_on_difference(self):
         self.run_shell(self.ROCWMMA_STUB + 'CMP_RC=0 install_rocwmma')
-        self.assertNotIn('install -D -m 644', (self.root / 'calls').read_text())
+        self.assertEqual(self.calls.of('sudo', 'install', '-D'), [])
+        self.assertEqual(len(self.calls.of('sudo', 'cp')), 1)
 
     def test_rocwmma_refuses_a_tree_without_internal_before_copying(self):
         self.run_shell(self.ROCWMMA_STUB + 'PARTIAL=1 CMP_RC=1 install_rocwmma', False)
-        calls = (self.root / 'calls').read_text()
-        self.assertNotIn('/usr/include/rocwmma', calls)
-        self.assertNotIn('preferences.d', calls)
+        self.assertEqual(self.calls.commands(), ['git'])
 
     # A stub curl writes FAKE_JQ's bytes; the test sets the pinned sum to those bytes' own, so the
     # sum check is exercised without a download. sudo is recorded; install, rm and mv run, mv as
     # GNU `mv -fT` does on the boxes (rename(2): a link is replaced, a directory refused), which
     # BSD mv cannot do.
     JQ_STUB = ('scratch=$PWD; FAKE_JQ=$PWD/fake-jq; printf "#!/bin/sh\\necho jq-fake\\n" > "$FAKE_JQ"; chmod +x "$FAKE_JQ"; '
-               'curl() { echo "curl $*" >> calls; cp "$FAKE_JQ" "${@: -1}"; }; '
-               'as_root() { sudo "$@"; }; sudo() { echo "$*" >> calls; case $1 in '
+               + CallRecorder.fake('curl', 'cp "$FAKE_JQ" "${@: -1}"') + CallRecorder.fake('sudo', 'case $1 in '
                'install) if [ -n "${FAIL_INSTALL-}" ]; then printf partial > "${@: -1}"; return 1; fi; command "$@" ;; '
                'rm) command "$@" ;; '
                'mv) [ "$2" = -fT ] && [ "$3" = -- ] || return 64; '
-               'python3 -c "import os, sys; os.replace(sys.argv[1], sys.argv[2])" "$4" "$5" 2>/dev/null ;; esac; }; '
+               'python3 -c "import os, sys; os.replace(sys.argv[1], sys.argv[2])" "$4" "$5" 2>/dev/null ;; esac') +
                'uname() { echo x86_64; }; JQ_DEST=$PWD/bin/jq; mkdir -p bin; ')
 
     def test_jq_pin_matches_ci(self):
@@ -657,25 +725,27 @@ class BootstrapSafety(unittest.TestCase):
 
     def test_jq_installs_a_verified_download(self):
         self.run_shell(self.JQ_STUB + 'JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
-        calls = (self.root / 'calls').read_text()
-        self.assertIn('/releases/download/jq-1.8.2/jq-linux-amd64', calls)
-        self.assertRegex(calls, self.jq_replace_calls())
+        self.assert_jq_downloaded_and_replaced()
         self.assertEqual((self.root / 'bin/jq').read_text(), '#!/bin/sh\necho jq-fake\n')
 
     def test_jq_refuses_a_download_that_misses_its_sum_before_sudo(self):
         self.run_shell(self.JQ_STUB + 'install_jq', False)
-        self.assertNotIn('install -m', (self.root / 'calls').read_text())
+        self.assertEqual(self.calls.commands(), ['curl'])
         self.assertFalse((self.root / 'bin/jq').exists())
 
     def test_jq_rerun_with_the_pinned_binary_in_place_downloads_nothing(self):
         self.run_shell(self.JQ_STUB + 'install -m 755 "$FAKE_JQ" bin/jq; JQ_SHA256_amd64=$(sha256_of "$FAKE_JQ"); install_jq')
-        self.assertFalse((self.root / 'calls').exists())
+        self.assertEqual(self.calls.argvs(), [])
 
-    def jq_replace_calls(self):
-        # The exact install-then-rename lines, against the fixture's own root (spaces and all).
-        root = re.escape(str(self.root))
-        return ('install -m 0755 ' + root + '/jq (' + root + r'/bin/\.jq\.new\.[0-9]+)\n'
-                'mv -fT -- ' + r'\1 ' + root + '/bin/jq\n')
+    def assert_jq_downloaded_and_replaced(self):
+        # Downloaded, installed beside it under a temporary name, renamed over it: nothing else.
+        download, install, rename = self.calls.argvs()
+        fetched, jq, staged = str(self.root / 'jq'), str(self.root / 'bin/jq'), install[-1]
+        self.assertEqual(download, ['curl', '--fail', '--show-error', '--silent', '--location', '--proto', '=https', '--tlsv1.2',
+                                    'https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64', '-o', fetched])
+        self.assertRegex(staged, '^' + re.escape(str(self.root / 'bin/.jq.new.')) + '[0-9]+$')
+        self.assertEqual(install, ['sudo', 'install', '-m', '0755', fetched, staged])
+        self.assertEqual(rename, ['sudo', 'mv', '-fT', '--', staged, jq])
 
     def test_jq_replace_reinstalls_a_regular_0755_file_over_whatever_was_there(self):
         # The root stage's view: root could read and run each of these, its users not.
@@ -685,13 +755,9 @@ class BootstrapSafety(unittest.TestCase):
             jq = self.root / 'bin/jq'
             self.assertFalse(jq.is_symlink())
             self.assertEqual(jq.stat().st_mode & 0o7777, 0o755)
-            calls = self.calls_text()
-            download = 'curl --fail --show-error --silent --location --proto =https --tlsv1.2 https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64 -o %s/jq\n' % self.root
-            # Downloaded, installed beside it under a temporary name, renamed over it: nothing else.
-            self.assertTrue(calls.startswith(download), calls)
-            self.assertRegex(calls[len(download):], '^' + self.jq_replace_calls() + '$')
+            self.assert_jq_downloaded_and_replaced()
             self.assertEqual(list((self.root / 'bin').glob('.jq.new.*')), [])
-            (self.root / 'calls').unlink()
+            self.calls.clear()
 
     def test_jq_replace_that_fails_leaves_the_previous_jq_working(self):
         cases = [('install -m 755 "$FAKE_JQ" bin/jq', 'FAIL_INSTALL=1'),
@@ -708,30 +774,30 @@ class BootstrapSafety(unittest.TestCase):
             else:
                 self.assertEqual([p.name for p in jq.iterdir()], ['keep'])
             self.assertEqual(list((self.root / 'bin').glob('.jq.new.*')), [])
-            (self.root / 'calls').unlink()
+            self.calls.clear()
 
     def test_jq_only_refuses_before_sudo(self):
-        stub = 'sudo() { echo "$*" >> calls; }; curl() { echo "$*" >> calls; }; '
+        stub = CallRecorder.fake('curl')
         self.run_shell(stub + 'uname() { echo Darwin; }; jq_only', False)
         self.run_shell(stub + 'uname() { echo Linux; }; jq_only extra', False)
-        self.assertFalse((self.root / 'calls').exists())
+        self.assertEqual(self.calls.argvs(), [])
 
     # The shared benchmark venv (ludics-lite#537), dry: a fake venv python records pip installs in
     # <venv>/installed (what its freeze prints) and passes the smoke unless FAKE_SMOKE_FAIL is set or
     # <venv>/smoke-fails exists. python3 makes those venvs and answers the version and include
     # questions; anything else reaches the real python3 (the stub fixture_digest.py, os.replace).
-    # ssh and scp read a fake anchor directory, and every external call lands in calls.
-    FAKE_VENV_PYTHON = r"""#!/bin/sh
+    # ssh and scp read a fake anchor directory, and every external call is recorded.
+    FAKE_VENV_PYTHON = "#!/bin/sh\n" + CallRecorder.RECORD + r"""
 d=$(cd "$(dirname "$0")/.." && pwd -P)
 case "$1" in
   -m) shift 2; case "$1" in
-        install) shift; echo "pip install $*" >> "$CALLS"
+        install) shift; record pip install "$@"
                  [ -z "${FAKE_PIP_FAIL-}" ] || exit 1
                  for a; do case $a in *==*) echo "$a" >> "$d/installed";; esac; done ;;
         freeze) cat "$d/installed" 2>/dev/null ;;
       esac ;;
   -c) echo "${FAKE_VENV_MINOR:-3.14}" ;;
-  -X) echo "smoke $d $5" >> "$CALLS"; [ ! -e "$d/smoke-fails" ] && [ -z "${FAKE_SMOKE_FAIL-}" ] ;;
+  -X) record smoke "$d" "$5"; [ ! -e "$d/smoke-fails" ] && [ -z "${FAKE_SMOKE_FAIL-}" ] ;;
 esac
 """
     FAKE_DIGEST_TOOL = r"""import argparse, hashlib, sys
@@ -762,23 +828,23 @@ if __name__ == '__main__':
     BENCH_STUB = (
         'export FLEET_OSRELEASE=$PWD/no-osrelease FLEET_WSL_INTEROP_GLOB="$PWD/no-binfmt/WSLInterop*"; '
         'BENCH_VENV=$PWD/venvs/ocannl-bench; BENCH_CHECKOUT=$PWD/ocannl; scratch=$PWD/scratch; '
-        'export CALLS=$PWD/calls FAKE_PY=$PWD/fake-python; FAKE_INCLUDE=$PWD/include; ANCHOR=$PWD/anchor; '
+        'export FAKE_PY=$PWD/fake-python; FAKE_INCLUDE=$PWD/include; ANCHOR=$PWD/anchor; '
         'FAKE_LSPCI=${FAKE_LSPCI-"02:00.0 VGA compatible controller: NVIDIA Corporation GB205M"}; '
-        'python3() { if [ "$1" = -m ] && [ "$2" = venv ]; then echo "venv $3" >> "$CALLS"; mkdir -p "$3/bin"; '
+        'python3() { if [ "$1" = -m ] && [ "$2" = venv ]; then record venv "$3"; mkdir -p "$3/bin"; '
         'cp "$FAKE_PY" "$3/bin/python"; return; fi; '
         'if [ "$1" = -c ] && [[ $2 == *INCLUDEPY* ]]; then echo "$FAKE_INCLUDE"; return; fi; '
         'if [ "$1" = -c ] && [[ $2 == *version_info* ]]; then echo 3.14; return; fi; command python3 "$@"; }; '
         'lspci() { printf "%s\\n" "$FAKE_LSPCI"; }; '
         'rocminfo() { printf "  Name:                    AMD Ryzen AI\\n  Name:                    %s\\n" "${FAKE_GFX:-gfx1102}"; }; '
-        'timeout() { shift; "$@"; }; flock() { echo "flock $*" >> "$CALLS"; }; '
-        'sudo() { echo "sudo $*" >> "$CALLS"; [ "$1" != -n ] || return "${SUDO_N_RC:-1}"; '
-        '[ "$1" != apt-get ] || touch "$FAKE_INCLUDE/Python.h"; }; '
-        'ssh() { echo "ssh $*" >> "$CALLS"; (cd "$ANCHOR" && bash -c "${@: -1}"); }; '
-        'scp() { echo "scp $*" >> "$CALLS"; local a dest=${@: -1}; '
+        'timeout() { shift; "$@"; }; ' + CallRecorder.fake('flock') +
+        CallRecorder.fake('sudo', '[ "$1" != -n ] || return "${SUDO_N_RC:-1}"; '
+                          '[ "$1" != apt-get ] || touch "$FAKE_INCLUDE/Python.h"') +
+        CallRecorder.fake('ssh', '(cd "$ANCHOR" && bash -c "${@: -1}")') +
+        CallRecorder.fake('scp', 'local a dest=${@: -1}; '
         'for a; do case $a in *:*) '
         'if [[ ${a##*/} == "${FAKE_SCP_FAIL:-}" ]]; then '
         '[[ -d $dest ]] || printf "partial" > "$dest"; return 1; fi; '
-        'cp "$ANCHOR/${a#*:}" "$dest" || return;; esac; done; }; '
+        'cp "$ANCHOR/${a#*:}" "$dest" || return;; esac; done') +
         'mkvenv() { local d=$1; shift; mkdir -p "$d/bin"; cp "$FAKE_PY" "$d/bin/python"; printf "%s\\n" "$@" > "$d/installed"; }; ')
     NVIDIA_PINS = 'numpy==2.5.3 safetensors==0.8.0 tinygrad==0.14.0 torch==2.14.0+cu130'
 
@@ -816,14 +882,6 @@ if __name__ == '__main__':
             digests.write(self.digest_row(name, body, origin) + '\n')
         return body
 
-    def calls(self):
-        path = self.root / 'calls'
-        return path.read_text() if path.exists() else ''
-
-    def command_words(self):
-        # The bench fakes log one command per line, with its command word first.
-        return [line.split(maxsplit=1)[0] for line in self.calls().splitlines() if line.strip()]
-
     def venv_dirs(self):
         return sorted(p.name for p in (self.root / 'venvs').iterdir())
 
@@ -856,15 +914,15 @@ if __name__ == '__main__':
     def test_bench_fresh_box_builds_swaps_records_links_and_copies(self):
         self.bench_setup()
         out = self.run_shell(self.BENCH_STUB + 'bench_provision').stdout
-        calls = self.calls()
-        self.assertIn('pip install -q --disable-pip-version-check numpy==2.5.3 safetensors==0.8.0 tinygrad==0.14.0\n', calls)
-        self.assertIn('--index-url https://download.pytorch.org/whl/cu130 torch==2.14.0+cu130\n', calls)
+        self.assertIn(['pip', 'install', '-q', '--disable-pip-version-check',
+                       'numpy==2.5.3', 'safetensors==0.8.0', 'tinygrad==0.14.0'], self.calls.argvs())
+        self.assert_torch_installed('cu130', 'torch==2.14.0+cu130')
         venv = self.root / 'venvs/ocannl-bench'
         self.assertTrue(venv.is_symlink())
         fresh = os.readlink(venv)
         self.assertRegex(fresh, r'^ocannl-bench-\d{8}T\d{6}Z\.')
-        self.assertIn('smoke ' + str((self.root / 'venvs' / fresh).resolve()) + ' nvidia', calls)
-        commands = self.command_words()
+        self.assertIn(['smoke', str((self.root / 'venvs' / fresh).resolve()), 'nvidia'], self.calls.argvs())
+        commands = self.calls.commands()
         self.assertLess(commands.index('smoke'), commands.index('ssh'))
         self.assertEqual((self.root / 'venvs/ocannl-bench.requirements.txt').read_text(),
                          self.NVIDIA_PINS.replace(' ', '\n') + '\n')
@@ -875,16 +933,20 @@ if __name__ == '__main__':
         self.assertEqual([p.name for p in fixtures.glob('.incoming*')], [])
         self.assertNotIn('WARNING', out)
 
+    def assert_torch_installed(self, index, torch):
+        self.assertIn(['--index-url', 'https://download.pytorch.org/whl/' + index, torch],
+                      [argv[-3:] for argv in self.calls.of('pip', 'install')])
+
     def test_bench_amd_index_follows_the_gfx(self):
         self.bench_setup()
         amd = 'FAKE_LSPCI="c5:00.0 Display controller: Advanced Micro Devices, Inc. [AMD/ATI]"; '
         self.run_shell(amd + self.BENCH_STUB + 'bench_provision')
-        self.assertIn('--index-url https://download.pytorch.org/whl/rocm7.1 torch==2.13.0+rocm7.1\n', self.calls())
-        self.assertRegex(self.calls(), r'smoke \S+ amd\n')
+        self.assert_torch_installed('rocm7.1', 'torch==2.13.0+rocm7.1')
+        self.assertEqual([argv[2] for argv in self.calls.of('smoke')], ['amd'])
         self.run_shell(amd + 'FAKE_GFX=gfx1151; ' + self.BENCH_STUB + 'bench_provision')
-        self.assertIn('--index-url https://download.pytorch.org/whl/rocm7.2 torch==2.14.1+rocm7.2\n', self.calls())
+        self.assert_torch_installed('rocm7.2', 'torch==2.14.1+rocm7.2')
         self.run_shell(self.BENCH_STUB + 'bench_provision cpu')
-        self.assertIn('--index-url https://download.pytorch.org/whl/cpu torch==2.14.0+cpu\n', self.calls())
+        self.assert_torch_installed('cpu', 'torch==2.14.0+cpu')
 
     def test_bench_venv_on_the_pins_that_passes_the_smoke_is_left_alone(self):
         self.bench_setup()
@@ -893,13 +955,11 @@ if __name__ == '__main__':
         target = os.readlink(venv)
         req = self.root / 'venvs/ocannl-bench.requirements.txt'
         stamp = req.stat().st_mtime_ns
-        (self.root / 'calls').unlink()
+        self.calls.clear()
         self.run_shell(self.BENCH_STUB + 'bench_provision')
-        calls = self.calls()
-        self.assertNotIn('pip install', calls)
-        self.assertNotIn('venv ', calls)
-        self.assertNotIn('scp ', calls)
-        self.assertIn('smoke ', calls)
+        for command in ('pip', 'venv', 'scp'):
+            self.assertNotIn(command, self.calls.commands())
+        self.assertIn('smoke', self.calls.commands())
         self.assertEqual(os.readlink(venv), target)
         self.assertEqual(req.stat().st_mtime_ns, stamp)
         self.assertEqual(self.venv_dirs(), sorted(['ocannl-bench', target, 'ocannl-bench.lock',
@@ -908,7 +968,7 @@ if __name__ == '__main__':
     def test_bench_hand_built_venv_on_the_pins_is_left_a_real_directory(self):
         self.bench_setup()
         self.run_shell(self.BENCH_STUB + 'mkvenv "$BENCH_VENV" ' + self.NVIDIA_PINS + '; bench_provision')
-        self.assertNotIn('pip install', self.calls())
+        self.assertNotIn('pip', self.calls.commands())
         self.assertFalse((self.root / 'venvs/ocannl-bench').is_symlink())
 
     def test_bench_failed_smoke_leaves_the_old_venv(self):
@@ -916,7 +976,7 @@ if __name__ == '__main__':
         old = 'mkvenv "$BENCH_VENV" numpy==2.5.3 torch==2.13.0+rocm7.1; echo KEEP > "$BENCH_VENV.requirements.txt"; '
         result = self.run_shell(self.BENCH_STUB + old + 'uname() { echo Linux; }; FAKE_SMOKE_FAIL=1 bench_venv_only nvidia', False)
         self.assertIn('failed the nvidia smoke', result.stderr)
-        self.assertIn('pip install', self.calls())
+        self.assertIn('pip', self.calls.commands())
         venv = self.root / 'venvs/ocannl-bench'
         self.assertFalse(venv.is_symlink())
         self.assertEqual((venv / 'installed').read_text(), 'numpy==2.5.3\ntorch==2.13.0+rocm7.1\n')
@@ -935,7 +995,7 @@ if __name__ == '__main__':
         self.bench_setup()
         self.run_shell(self.BENCH_STUB + 'mkvenv "$BENCH_VENV" ' + self.NVIDIA_PINS +
                        '; touch "$BENCH_VENV/smoke-fails"; bench_provision')
-        self.assertIn('pip install', self.calls())
+        self.assertIn('pip', self.calls.commands())
         dirs = self.venv_dirs()
         retired = [d for d in dirs if d.startswith('ocannl-bench-retired-')]
         self.assertEqual(len(retired), 1)
@@ -963,7 +1023,7 @@ if __name__ == '__main__':
         self.assertEqual((fixtures / 'a.safetensors').read_text(), 'this box own bytes\n')
         self.assertEqual((fixtures / 'b.safetensors').read_text(), 'fixture b\n')
         self.assertFalse((fixtures / 'c.safetensors').exists())
-        self.assertNotIn('a.safetensors', ''.join(l for l in self.calls().splitlines() if l.startswith('scp')))
+        self.assertNotIn('a.safetensors', str(self.calls.of('scp')))
         self.assertEqual([p.name for p in fixtures.glob('.incoming*')], [])
 
     def test_bench_origin_fixtures_install_only_the_native_box_originals(self):
@@ -979,7 +1039,7 @@ if __name__ == '__main__':
         self.assertEqual((fixtures / 'a.safetensors').read_bytes(), own_a)
         self.assertEqual((fixtures / 'b.safetensors').read_text(), 'fixture b\n')
         self.assertFalse((fixtures / 'foreign.safetensors').exists())
-        self.assertNotIn('foreign.safetensors', self.calls() + result.stderr)
+        self.assertNotIn('foreign.safetensors', str(self.calls.argvs()) + result.stderr)
         self.assertNotIn('WARNING', result.stderr)
 
     def test_bench_origin_fixtures_refuse_bytes_recorded_only_for_another_box(self):
@@ -1051,9 +1111,9 @@ if __name__ == '__main__':
                   'mv "$d" "${d}ssh"; printf "%s\\n" "${d}ssh"; }; ')
         out = self.run_shell(self.BENCH_STUB + mktemp +
                              'BENCH_CHECKOUT=$PWD/none; bench_provision').stdout
-        self.assertRegex(self.calls(), r'(?m)^smoke .*ssh nvidia$')
+        self.assertTrue(self.calls.of('smoke')[0][1].endswith('ssh'))
         self.assertIn('skipping', out)
-        self.assertNotIn('ssh', self.command_words())
+        self.assertNotIn('ssh', self.calls.commands())
 
     def test_bench_foreign_checkout_venv_is_left_with_a_warning(self):
         self.bench_setup()
@@ -1066,18 +1126,18 @@ if __name__ == '__main__':
         self.bench_setup()
         (self.root / 'include/Python.h').unlink()
         out = self.run_shell(self.BENCH_STUB + 'bench_provision').stdout
-        self.assertNotIn('apt-get', self.calls())
+        self.assertEqual(self.calls.of('sudo', 'apt-get'), [])
         self.assertIn('WARNING: No ' + str(self.root) + '/include/Python.h', out)
         self.assertIn('sudo apt-get install -y python3-dev', out)
         out = self.run_shell(self.BENCH_STUB + 'SUDO_N_RC=0 bench_provision').stdout
-        self.assertIn('sudo apt-get install -y python3-dev', self.calls())
+        self.assertIn(['sudo', 'apt-get', 'install', '-y', 'python3-dev'], self.calls.argvs())
         self.assertNotIn('WARNING', out)
 
     def test_bench_dev_headers_in_wsl_name_the_interpreter_and_never_sudo(self):
         self.bench_setup()
         (self.root / 'include/Python.h').unlink()
         out = self.run_shell(self.BENCH_STUB + self.WSL_KERNEL + self.INTEROP + 'SUDO_N_RC=0 bench_provision').stdout
-        self.assertNotIn('sudo', self.calls())
+        self.assertEqual(self.calls.of('sudo'), [])
         self.assertIn('WARNING: No %s/include/Python.h for the python3 at python3' % self.root, out)
         self.assertIn('wsl.exe -d <distro> -u root -- apt-get install -y python3-dev', out)
 
@@ -1086,7 +1146,7 @@ if __name__ == '__main__':
         self.run_shell(stub + 'bench_venv_only rocm', False)
         self.run_shell(stub + 'bench_venv_only nvidia extra', False)
         self.run_shell(self.BENCH_STUB + 'uname() { echo Darwin; }; bench_venv_only', False)
-        self.assertEqual(self.calls(), '')
+        self.assertEqual(self.calls.argvs(), [])
 
     # The box check (ludics-lite#641): origin is a real git repository whose benchmarks/check-box.sh
     # records where it ran from and its arguments, then exits FAKE_CHECK_RC; the box's checkout holds
@@ -1139,7 +1199,7 @@ exit "${FAKE_CHECK_RC:-0}"
         self.assertFalse(Path(args[0]).exists(), 'the tip clone outlived the run')
         self.assertIn(self.tip_sha, result.stdout)
         self.assertTrue(result.stdout.endswith('Box check: id-minix-amd-linux READY.\n'), result.stdout)
-        commands = self.command_words()
+        commands = self.calls.commands()
         self.assertLess(commands.index('smoke'), commands.index('ssh'))
 
     def test_bench_check_gap_and_harness_error_set_the_exit_status(self):
@@ -1176,7 +1236,8 @@ exit "${FAKE_CHECK_RC:-0}"
         self.assertIn('no fixture store', result.stdout)
 
     def test_endpoint_names_exclude_the_local_sentinel(self):
-        self.run_shell('valid_endpoint rog-nv-linux && ! valid_endpoint local && ! valid_endpoint macbook-air && ! valid_endpoint user@host')
+        self.run_shell('admitted valid_endpoint rog-nv-linux; refused valid_endpoint local; '
+                       'refused valid_endpoint macbook-air; refused valid_endpoint user@host')
 
     def test_unknown_option(self):
         result = subprocess.run(['bash', str(SCRIPT), '--bogus'], capture_output=True)
