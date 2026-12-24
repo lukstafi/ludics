@@ -16,6 +16,7 @@ from unittest import mock
 from ludics import cli
 from ludics.fleetworker import config as fw_config, takeover, wave, wavecritiques
 from ludics.fleetworker.waveprep import TEMPLATES
+from ludics.peerplan import plan
 from ludics.tests.fake import Answer, FakeTool, When
 
 
@@ -734,6 +735,18 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
                     with open(os.path.join(pdir, output), "w", encoding="utf-8") as f:
                         f.write(" \n\t\n")
                 self.assertEqual(delivered(pdir), (False, False))
+
+    def test_a_failed_critique_runs_output_is_not_read(self) -> None:
+        pdir = self._make_plan_dir("w1-32", 32)
+        run = os.path.join(pdir, "runs", "run-2")
+        os.makedirs(run)
+        for name, text in ((os.path.join(run, "rc"), "1\n"), (os.path.join(pdir, "critique-run"), run + "\n")):
+            with open(name, "w", encoding="utf-8") as f:
+                f.write(text)
+        with mock.patch.object(plan, "plan_text", side_effect=OSError("read failed")):
+            done = wavecritiques._critique_delivered(pdir)  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual(done[0], False)
+        self.assertIn("critique-run ended rc=1", done[2])
 
     def test_unreadable_judge_answer_is_recorded_not_judged_and_never_scored(self) -> None:
         # ludics#1456: a trailing-comma answer (repaired on the old Stage 2a) is a task error naming

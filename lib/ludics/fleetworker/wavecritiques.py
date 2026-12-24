@@ -790,22 +790,23 @@ def _critique_delivered(plan_dir: str) -> tuple[bool, str, str]:
     """Honor the paired-planning delivery rule: a critique is delivered only when ``critique.md``
     is not blank and any recorded ``critique-run`` settled with ``rc=0``."""
     critique_path = os.path.join(plan_dir, "critique.md")
-    if not plan.plan_text(critique_path):
-        return False, "", "critique.md missing or blank"
     marker = os.path.join(plan_dir, "critique-run")
+    # The run first: what a failed or live one left is never read.
     if _nonempty(marker):
         run_dir = _read_text(marker).strip()
         try:
             verdict = plan.settled(run_dir)
         except cli.Exit:
             rc_path = os.path.join(run_dir, "rc")
-            if _nonempty(rc_path) and _read_text(rc_path).strip() == "0":
-                return True, _read_text(critique_path), ""
-            return False, "", "critique-run verdict unreadable (not delivered)"
-        if verdict is None:
-            return False, "", "critique-run is still live (not delivered)"
-        if not (verdict.word is bgrun.Word.RC and verdict.status == 0):
-            return False, "", f"critique-run ended {verdict.line.strip()} (not delivered)"
+            if not (_nonempty(rc_path) and _read_text(rc_path).strip() == "0"):
+                return False, "", "critique-run verdict unreadable (not delivered)"
+        else:
+            if verdict is None:
+                return False, "", "critique-run is still live (not delivered)"
+            if not (verdict.word is bgrun.Word.RC and verdict.status == 0):
+                return False, "", f"critique-run ended {verdict.line.strip()} (not delivered)"
+    if not plan.plan_text(critique_path):
+        return False, "", "critique.md missing or blank"
     return True, _read_text(critique_path), ""
 
 
