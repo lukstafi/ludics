@@ -469,6 +469,13 @@ another box (assign.py, THE PLACEMENT) from every other refusal, without reading
 measurement's own refusal (`measurement needs <box> to itself`) and a window's are not among them:
 a measurement's box is part of its result.
 
+THE HELD BOX (ludics#1962). Every `check_capacity` refusal caused by an outstanding measurement, a
+correctness run's or a new window's, raises `HeldRefusal`, its text and its exit unchanged, and under
+`--assignment-status` alone also answers on stdout `{"held": [{"id", "left", "facts"}]}`, one entry per
+measurement: `left` the whole seconds to its effective deadline by this anchor's clock, negative once
+past (null with none recorded), and `facts` THE HOLDER'S FACTS. So `execution assign` tells a box a
+measurement holds from a full one, and until when, without reading the text.
+
 THE PLACED REQUEST (ludics#1694). A correctness run `execution assign` placed on another box than the
 worker named is a new request id (`<original>.on-<box>`) whose `reserve` or `run` payload carries
 `"placed_for": "<original id>"` BESIDE the request (as THE CHECKOUT is, and for its reason); the
@@ -607,6 +614,18 @@ def refuse(message: str) -> NoReturn:
 class CapacityRefusal(ValueError):
     """THE CAPACITY REFUSAL: a correctness request refused only because its box has no free correctness
     slot now, or a measurement holds the box; the same request may fit another box."""
+
+
+class HeldRefusal(ValueError):
+    """THE HELD BOX (see the header): refused because the ``measuring`` records are outstanding there."""
+
+    def __init__(self, message: str, measuring: list[Record], now: datetime) -> None:
+        super().__init__(message)
+        self.held = [{"id": r["request_id"], "left": seconds_left(r, now), "facts": holder_facts(r, now)} for r in measuring]
+
+
+class HeldCapacityRefusal(CapacityRefusal, HeldRefusal):
+    """THE CAPACITY REFUSAL of a correctness request whose box a measurement holds."""
 
 
 ASSIGN_ACTION_REQUIRED = 5
@@ -1488,9 +1507,13 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
     if window:
         opened = [r["request_id"] for r in measuring if r.get("window")]
         if opened:
-            refuse(f"measurement window {opened[0]} is already open on {host}; open the next one when it concludes{facts}")
-        refuse(f"box owned by {owners} (a measurement window suspends only standing reservations, "
-               f"and needs {host} otherwise to itself){facts}")
+            raise HeldRefusal(f"measurement window {opened[0]} is already open on {host}; open the next one when it"
+                              f" concludes{facts}", measuring, now)
+        message = (f"box owned by {owners} (a measurement window suspends only standing reservations, "
+                   f"and needs {host} otherwise to itself){facts}")
+        if measuring:
+            raise HeldRefusal(message, measuring, now)
+        refuse(message)
     if kind == "measurement":
         hint = ("; every one is standing, which `fleet-worker.sh execution window` suspends for the measurement"
                 if all(r["request"].get("standing") for r in outstanding) else "")
@@ -1499,7 +1522,7 @@ def check_capacity(data: Record, records: dict[str, Record], canonical_hosts: se
         windows = [r["request_id"] for r in measuring if r.get("window")]
         if windows and data.get("standing"):
             return windows[0]
-        raise CapacityRefusal(f"box owned by {owners} (a measurement holds {host} exclusively){facts}")
+        raise HeldCapacityRefusal(f"box owned by {owners} (a measurement holds {host} exclusively){facts}", measuring, now)
     # Standing iteration records hold nothing at run time, so they neither fill a slot nor can
     # be refused for want of one; they remain outstanding for measurement exclusivity above.
     if data.get("standing"):
@@ -1565,6 +1588,12 @@ def holder_facts(record: Record, now: datetime | None = None) -> str:
     opened = ("; its hold has not opened yet, and its budget starts when it does"
               if "hold_opened_at" in record and record["hold_opened_at"] is None else "")
     return f"{owner}, {due}{opened}"
+
+
+def seconds_left(record: Record, now: datetime) -> int | None:
+    """THE HELD BOX's ``left``."""
+    at = record.get("hold_deadline_at") or record.get("deadline_at")
+    return None if at is None else signed_left(at, now)
 
 
 def suspended_refusal(record: Record, records: dict[str, Record]) -> str:
@@ -1966,10 +1995,15 @@ def unlock_snapshot() -> None:
         os.close(WAITER_LOCKS.pop())
 
 
+def signed_left(deadline_at: str, now: datetime) -> int:
+    """Whole seconds to `deadline_at` by this clock, rounded UP while any time is left, so a waiter never
+    gives up before the deadline; negative once past, so a reader can allow a margin."""
+    return math.ceil((datetime.fromisoformat(deadline_at) - now).total_seconds())
+
+
 def time_left(deadline_at: str, now: datetime) -> int:
-    """A listing's `deadline_left`: whole seconds to `deadline_at` by this clock, rounded UP while any
-    time is left, so a waiter never gives up before the deadline; 0 once it has passed."""
-    return max(0, math.ceil((datetime.fromisoformat(deadline_at) - now).total_seconds()))
+    """A listing's `deadline_left`: ``signed_left``, 0 once the deadline has passed."""
+    return max(0, signed_left(deadline_at, now))
 
 
 def main(argv: list[str]) -> None:
@@ -2620,6 +2654,8 @@ def outcome(argv: list[str]) -> int:
         print(f"EXECUTION REFUSED: {exc}", file=sys.stderr)
         if isinstance(exc, AssignmentInput) and argv[11:] == [ASSIGN_STATUS_ARG]:
             return ASSIGN_ACTION_REQUIRED
+        if isinstance(exc, HeldRefusal) and argv[11:] == [ASSIGN_STATUS_ARG]:
+            print(json.dumps({"held": exc.held}, separators=(",", ":")))
         if isinstance(exc, CapacityRefusal) and argv[11:] == [ASSIGN_STATUS_ARG]:
             return ASSIGN_CAPACITY
         return 1

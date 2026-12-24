@@ -505,6 +505,148 @@ class Drive(DriveCase):
             self.assertEqual((self.once()[1], self.calls), ("", []), "a partly assigned turn is final: its worker runs a new one")
         self.assertEqual(len(self.attention()), 3)
 
+    def held_back(self, left: int, pending: bool = False) -> None:
+        self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
+        self.rc["execution assign"] = 1
+        self.assign_status = {"windows": [{"request": "r-1", "pending": pending, "left": left, "facts": "window m-1 of wave other"}]}
+
+    def test_an_open_window_is_waited_for_to_its_deadline_and_spends_no_try(self) -> None:
+        """Done when (ludics#1962): past TRIES askings, then a full box starts at try 1; overdue, it is attention."""
+        left = 3 * wavedrive.TRIES * wavedrive.RETRY
+        with self.world():
+            while left + wavedrive.WINDOW_MARGIN > 0:  # the last asking is inside the margin
+                self.held_back(left)
+                out = self.once()[1]
+                self.assertIn("request retry: a measurement holds the request back, no try spent: window m-1 of wave other", out)
+                self.assertEqual((self.once()[1], self.calls), ("", []), "not before its retry time")
+                left -= wavedrive.RETRY
+                self.clock += wavedrive.RETRY
+            self.assertEqual(self.attention(), [])
+            self.assign_status = {}  # the window concluded, and the box is full
+            self.assertIn("(try 1 of 6)", self.once()[1])
+            self.clock += wavedrive.RETRY
+            self.held_back(left)
+            self.assertIn("a measurement still holds the turn's request back: window m-1 of wave other", self.once()[1])
+            self.assertEqual((self.once()[1], self.calls), ("", []), "attention is final")
+        self.assertEqual(len(self.attention()), 1)
+
+    def test_a_window_between_tries_keeps_their_count(self) -> None:
+        with self.world():
+            self.held_back(9000)
+            for windows, said in ((False, "(try 1 of 6)"), (True, "no try spent"), (True, "no try spent"), (False, "(try 2 of 6)")):
+                self.held_back(9000)
+                if not windows:
+                    self.assign_status = {}
+                self.assertIn(said, self.once()[1])
+                self.clock += wavedrive.RETRY
+        self.assertEqual(self.attention(), [])
+
+    def test_a_pending_window_is_waited_for_from_its_first_answer(self) -> None:
+        """Done when (ludics#1962): its deadline does not run yet, so ``left`` is the same at each asking and the
+        ledger's first pending answer is what it counts from (``once`` is a new driver each time)."""
+        self.held_back(3600, pending=True)
+        with self.world():
+            for _ in range(0, 3600 + wavedrive.WINDOW_MARGIN, wavedrive.RETRY):
+                self.assertIn("no try spent", self.once()[1])
+                self.clock += wavedrive.RETRY
+            self.assertEqual(self.attention(), [])
+            self.assertIn("a measurement still holds the turn's request back", self.once()[1])
+        self.assertEqual(len(self.attention()), 1)
+
+    def test_a_pending_clock_survives_a_failed_read_a_mixed_refusal_and_a_wake(self) -> None:
+        """The peer checkpoint's cases on ludics#1978: none of them says that the request stopped being pending."""
+        bound = 3600 + wavedrive.WINDOW_MARGIN
+        for between in ("a failed read or a mixed refusal", "a wake"):
+            with self.subTest(between), self.world():
+                self.resumes += 1
+                self.held_back(3600, pending=True)
+                assert self.assign_status is not None
+                self.assertIn("no try spent", self.once()[1])
+                self.clock += bound - wavedrive.RETRY
+                if between == "a wake":
+                    self.assign_status |= {"asleep": ["rog-nv-linux"], "alternates": True}
+                    self.assertIn("request waking: rog-nv-linux", self.once()[1])
+                    self.assertIn("woke rog-nv-linux", self.once()[1])
+                else:
+                    self.assign_status = {}  # assign names no window for either
+                    self.assertIn("(try 1 of 6)", self.once()[1])
+                self.clock += wavedrive.RETRY
+                self.held_back(3600, pending=True)
+                self.assertIn("a measurement still holds the turn's request back", self.once()[1])
+        self.assertEqual(len(self.attention()), 2)
+
+    def test_a_wake_hides_no_change_of_a_pending_clock(self) -> None:
+        """The confirm's cases on ludics#1978: the answer that sends the wake is the one that says the state changed."""
+        bound = 3600 + wavedrive.WINDOW_MARGIN
+
+        def answer(pending: bool, wake: bool = False) -> str:
+            self.held_back(3600, pending=pending)
+            assert self.assign_status is not None
+            if not wake:
+                return self.once()[1]
+            self.assign_status |= {"asleep": ["rog-nv-linux"], "alternates": True}
+            out = self.once()[1]
+            self.assertIn("request waking: rog-nv-linux", out)
+            self.assertIn("woke rog-nv-linux", self.once()[1])
+            return out
+
+        overdue = "a measurement still holds the turn's request back"
+        with self.subTest("pending, then held beside a wake: the clock starts again"), self.world():
+            answer(True)
+            self.clock += bound - wavedrive.RETRY
+            answer(False, wake=True)
+            self.clock += wavedrive.RETRY
+            self.assertNotIn(overdue, answer(True))
+            self.clock += bound - 1
+            self.assertNotIn(overdue, answer(True))
+            self.clock += wavedrive.RETRY
+            self.assertIn(overdue, answer(True))
+        with self.subTest("held, then pending beside a wake: the clock starts there"), self.world():
+            self.resumes += 1
+            answer(False)
+            self.clock += wavedrive.RETRY
+            answer(True, wake=True)
+            self.clock += bound - 1
+            self.assertNotIn(overdue, answer(True))
+            self.clock += wavedrive.RETRY
+            self.assertIn(overdue, answer(True))
+        self.assertEqual(len(self.attention()), 2)
+
+    def test_each_pending_request_counts_from_its_own_first_answer(self) -> None:
+        self.held_back(3600, pending=True)
+        assert self.assign_status is not None
+        one, = self.assign_status["windows"]
+        bound = 3600 + wavedrive.WINDOW_MARGIN
+        with self.world():
+            self.assign_status = {"windows": [one, {**one, "request": "r-2", "pending": False}]}
+            self.once()
+            self.clock += bound  # r-2, behind an open window until now, becomes pending just as r-1's time is spent
+            self.assign_status = {"windows": [{**one, "pending": False}, {**one, "request": "r-2", "facts": "m-2"}]}
+            self.assertIn("no try spent", self.once()[1])
+            self.clock += bound
+            out = self.once()[1]
+            self.assertIn("a measurement still holds the turn's request back: m-2.", out)
+        self.assertEqual(len(self.attention()), 1)
+
+    def test_a_malformed_window_refusal_spends_tries(self) -> None:
+        good = {"request": "r-1", "pending": False, "left": 9000, "facts": "m"}
+        with self.world():
+            for turn, windows in enumerate(([{**good, "left": None}], [{**good, "left": True}], [{**good, "facts": "a\nb"}],
+                                            [{**good, "pending": 0}], [{"left": 9000}], [{**good, "request": 1}], "m", [good, 1])):
+                with self.subTest(windows=windows):
+                    self.held_back(9000)
+                    self.resumes, self.assign_status = turn, {"windows": windows}
+                    self.assertIn("(try 1 of 6)", self.once()[1])
+
+    def test_a_sleeping_alternate_is_woken_before_a_window_is_waited_for(self) -> None:
+        self.held_back(9000)
+        assert self.assign_status is not None
+        self.assign_status |= {"asleep": ["rog-nv-linux"], "alternates": True}
+        with self.world():
+            self.assertIn("request waking: rog-nv-linux", self.once()[1])
+            self.assertIn("woke rog-nv-linux", self.once()[1])
+            self.assertIn("window m-1 of wave other; eligible but asleep: rog-nv-linux", self.once()[1])
+
     def test_assignment_action_required_goes_to_attention_on_first_try(self) -> None:
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
         self.rc["execution assign"] = 5

@@ -5575,9 +5575,12 @@ as_run "$(as_base subagent)" "$mixed" --no-gap
 grep -q '^ASSIGN REFUSED as-4: the window exited 3 (above); nothing assigned; it is pending' <<<"$said" && grep -qx "ASSIGN ASSIGNED as-3 correctness testbox $asha" <<<"$said" &&
   ok "...each line stating its own outcome" || ko "outcome lines: $said"
 [ -z "$(state_as as-4)" ] && ok "...and the refused window recorded nothing" || ko "as-4 left a record: $(state_as as-4)"
-as_run "$(as_base subagent)" "$mixed" --no-gap --request as-4
+as_run "$(as_base subagent)" "$mixed" --no-gap --request as-4 --status "$TMP/as-status.json"
 [ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q '^ASSIGN REFUSED as-4' <<<"$said" &&
   ok "a refused window alone prints no assignment, exit nonzero" || ko "a refused window (rc=$rc): $msg -- $said"
+# THE WINDOW REFUSAL (ludics#1962): 7200 is WINDOW_START_WAIT and the measurement's default deadline.
+[ "$(jq -c .windows "$TMP/as-status.json")" = '[{"request":"as-4","pending":true,"left":7200,"facts":"window as-4 is pending behind as-2"}]' ] &&
+  ok "...and its status names the pending window" || ko "status: $(cat "$TMP/as-status.json")"
 # A head-of request is assigned at the commit the branch names at assignment.
 export SHIM_GH_HEADS="$TMP/as-heads"
 amoved="${asha%??}ee"; printf 'claude/w869 %s\n' "$amoved" > "$SHIM_GH_HEADS"
@@ -5694,6 +5697,10 @@ as_run "$(as_base subagent)" "$long" --allow-suspend as-long
   ok "...and --allow-suspend assigns it, suspending that worker" || ko "the approved window (rc=$rc): $msg -- $said -- $(state_as as-long),$(state_as as-peer)"
 grep -q '^ASSIGN WARNING as-long: EXACT HEAD ONLY' <<<"$said" && grep -q '^warning: EXACT HEAD ONLY' <<<"$msg" &&
   ok "a measurement without inputs warns both coordinator and worker" || ko "missing carry warning: $msg -- $said"
+as_run "$(as_base subagent)" "$(as_msg behind "$(as_block as-behind other correctness "$asha" '{"command":"true"}')")" --status "$TMP/as-status.json"
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && jq -e '.windows | length == 1 and (.[0] | .request == "as-behind" and .pending == false and .left > 18000 and .left <= 21600
+    and (.facts | startswith("measurement window as-long of wave w, task ")))' "$TMP/as-status.json" >/dev/null &&
+  ok "a run refused behind an open window has its deadline in the status (ludics#1962)" || ko "behind a window (rc=$rc): $(cat "$TMP/as-status.json") -- $said"
 for id in as-long as-peer; do fixture_done "$id"; done
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.

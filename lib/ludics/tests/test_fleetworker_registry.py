@@ -1484,7 +1484,9 @@ class CapacityRefusal(RegistryCase):
                 plant()
                 alone, _, err = self.call("run", request("next"), slots=slots)
                 assigned, out, assign_err = self.call("run", request("next"), slots=slots, assignment=True)
-                self.assertEqual((alone, assigned, out), (1, 7, None))
+                self.assertEqual((alone, assigned), (1, 7))
+                self.assertEqual([h["id"] for h in out["held"]] if out else [], ["m"] if plant is measuring else [],
+                                 "THE HELD BOX: only a measurement's refusal answers with its holder")
                 self.assertEqual(assign_err, err)
                 self.assertIn(said, err)
 
@@ -1494,6 +1496,35 @@ class CapacityRefusal(RegistryCase):
         self.assertEqual(rc, 1, "a measurement's box is its result: never placed")
         self.assertIn("measurement needs mac to itself", err)
         self.assertEqual(self.call("run", request("bad", kind="other"), assignment=True)[0], 5)
+
+    def test_a_held_box_answers_assign_with_its_holders_deadline(self) -> None:
+        """THE HELD BOX (ludics#1962): a run and a window refused behind an open window, until when, past it included."""
+        def window(identity: str, *, assignment: bool = False) -> tuple[int, Any, str]:
+            return self.call("window", {"box": "mac", "request": request(identity, kind="measurement"), "deadline": 600},
+                             assignment=assignment)
+
+        self.assertEqual(window("m")[0], 0)
+        path = os.path.join(self.root, "executions", "m.json")
+        for ago, low, high in ((0, 4190, 4200), (5000, -810, -800)):  # WINDOW_START_WAIT + 600, less the age
+            with open(path, encoding="utf-8") as f:
+                record = json.load(f)
+            for key in ("created_at", "deadline_at", "hold_deadline_at"):
+                record[key] = (datetime.fromisoformat(record[key]) - timedelta(seconds=ago)).isoformat()
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(record, f)
+            for what, status in (("run", 7), ("window", 1)):
+                with self.subTest(what=what, ago=ago):
+                    def ask(assignment: bool, what: str = what) -> tuple[int, Any, str]:
+                        return window("next", assignment=assignment) if what == "window" else self.call(
+                            "run", request("next"), assignment=assignment)
+
+                    rc, out, err = ask(True)
+                    self.assertEqual((rc, list(out)), (status, ["held"]), err)
+                    held, = out["held"]
+                    self.assertEqual(held["id"], "m")
+                    self.assertTrue(low <= held["left"] <= high, held)
+                    self.assertIn(held["facts"].split(" (")[0], err)
+                    self.assertEqual(ask(False)[:2], (1, None), "every other caller's stdout and exit are as before")
 
 
 class PlacedRequest(RegistryCase):

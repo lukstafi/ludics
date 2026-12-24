@@ -369,6 +369,23 @@ of this call and no line of its stderr, where the steps' relayed lines sit besid
   alternates  ``true``, and absent otherwise: no host held the call, and ``asleep`` is instead the
               sleeping alternates of the blocks no box took (THE PLACEMENT), each once, in the order
               they were reached; no block waits on any one of them
+  windows     THE WINDOW REFUSAL (ludics#1962), absent otherwise: every block of the call was
+              refused, each by a measurement. One ``{"request", "pending", "left", "facts"}`` per block:
+              ``request`` its id; ``pending`` false, a measurement holds its box, ``left`` the seconds to that one's deadline
+              by the anchor's clock, negative once past; ``pending`` true, the block is a window the
+              registry answered pending, which has no deadline yet, so ``left`` is the whole of the one it
+              would get if opened now (registry.py's WINDOW_START_WAIT plus its budget), to count from
+              its first such answer. ``facts`` is one line naming the measurement
+
+THE WINDOW REFUSAL's boundary, a closed list of what it reads: the step's exit and its one JSON answer,
+``held`` (registry.py's THE HELD BOX) or ``pending`` (its THE PENDING WINDOW), never a refusal's text. A
+holder with no deadline recorded, a full box, a gap answer, a halt, a failed read and every other
+refusal are none, and one block with any other outcome leaves the whole call an ordinary refusal; so
+does an ALREADY one, whose worker may never have been resumed with what an earlier call dispatched.
+The registry checks the box before the lane lock and the halt, so either of those is met, and refuses
+in the ordinary way, only once the measurement has ended. A block asked on several boxes (THE PLACEMENT) is one when a measurement holds any of them,
+the others merely full or skipped, and names the one due first: the box to wait for, and, once it is
+overdue, never hidden behind a later one.
 
 The boundary: the file says what assign observed of its own calls; it reads no step's output for
 the tally (a step's echoed ``BOARD TALLY WARNING`` is not the unstick's), and its lease answer is the
@@ -408,7 +425,7 @@ from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as O
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, checkout_key,
-                                         WINDOW_DEADLINE_MAX, deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
+                                         WINDOW_DEADLINE_MAX, WINDOW_START_WAIT, deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
 from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.wave import WINDOW_ATTENTION, load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
@@ -1013,6 +1030,27 @@ Unstick = Callable[[Config, str, str, str], Done]
 CREDENTIAL_REFUSALS = (re.compile(r".*: Permission denied \(.*\)\."), re.compile(r"Host key verification failed\."))
 
 
+def window_refusal(request: str, answer: StepResult, deadline: int) -> dict[str, Any] | None:
+    """THE WINDOW REFUSAL (the header) one step answered for the worker's ``request``, or None for any
+    other outcome; ``deadline`` is the budget its own window was asked with."""
+    if (mark := execution.pending_answer(answer)) is not None:
+        return {"request": request, "pending": True, "left": WINDOW_START_WAIT + deadline,
+                "facts": one_line(f"window {mark.get('id')} is pending behind {', '.join(map(str, mark.get('blockers') or []))}")}
+    if answer.rc not in (1, ASSIGN_CAPACITY):
+        return None
+    try:
+        decoded: Any = json.loads(answer.out)
+    except ValueError:
+        return None
+    held = execution.record_list(cast(dict[str, Any], decoded).get("held")) if isinstance(decoded, dict) else None
+    return soonest([{"request": request, "pending": False, "left": h["left"], "facts": one_line(h.get("facts"))}
+                    for h in held or [] if type(h.get("left")) is int])
+
+
+def soonest(refusals: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return min(refusals, key=lambda refusal: refusal["left"], default=None)
+
+
 def cross_timeout(cfg: Config) -> int:
     """FLEET_CROSS_TIMEOUT, the preflight's bound on one cross-box probe: positive seconds, else 20."""
     value = cfg.env.get("FLEET_CROSS_TIMEOUT", "")
@@ -1159,6 +1197,7 @@ class Status:
     lease_lost: str = ""
     asleep: list[str] = field(default_factory=lambda: list[str]())
     alternates: bool = False
+    windows: list[dict[str, Any]] = field(default_factory=lambda: list[dict[str, Any]]())
 
     def lost(self, where: str) -> None:
         self.lease_lost = self.lease_lost or where
@@ -1182,7 +1221,8 @@ def flush_or_discard(stream: TextIO) -> None:
 def write_status(path: str, rc: int, status: Status) -> None:
     """THE STATUS, replaced whole; a failure is a NOTE and never changes the exit."""
     text = json.dumps({"exit": rc, "unstick": status.unstick, "tally": status.tally, "lease_lost": status.lease_lost,
-                       "asleep": status.asleep, **({"alternates": True} if status.alternates else {})},
+                       "asleep": status.asleep, **({"alternates": True} if status.alternates else {}),
+                       **({"windows": status.windows} if status.windows else {})},
                       ensure_ascii=False) + "\n"
     staged = ""
     try:
@@ -1660,6 +1700,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         within: list[str] | None = facts.within if facts is not None else None
         taken: dict[str, list[str]] = {}  # THE PLACEMENT: the worktrees this call placed a run in, per box
         probed: dict[str, tuple[str, str]] = {}  # ... and its alternates' probes, never a hold
+        windows: list[dict[str, Any]] = []  # THE WINDOW REFUSAL of each block refused by one alone
         dispatched: dict[str, int] = {}  # dispatches absent from the listing, including named home runs
         for block in selected:
             request_id, kind = block["request_id"], block["kind"]
@@ -1739,6 +1780,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             answer: StepResult | None = None
             asked = block
             full: list[str] = []
+            refusal: dict[str, Any] | None = None  # THE WINDOW REFUSAL of the last box asked
+            holders: list[dict[str, Any]] = []  # ... and of every one
             cramped: list[str] = []
             skipped: list[str] = []
             dozing: list[str] = []  # the skipped ones that are asleep, reported only when no box takes the block
@@ -1784,6 +1827,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 answer = take(cfg, verb, payload)
                 if kind == "correctness" and record is None and (answer.rc in (0, 4) or answer.unreachable):
                     dispatched[box] = dispatched.get(box, 0) + 1
+                if (refusal := window_refusal(request_id, answer, deadline)) is not None:
+                    holders.append(refusal)
                 if answer.rc == ASSIGN_CAPACITY and movable:
                     err(f"ASSIGN FULL {shown_id} {execution.shown(box)}: no correctness slot is free there now, or a"
                         " measurement holds it (above); asking the next box")
@@ -1805,7 +1850,10 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 # A host that held the call would have held this block too, so ``asleep`` is alternates alone.
                 status.asleep += [box for box in dozing if box not in status.asleep]
                 status.alternates = bool(status.asleep)
-                refusal_status = refusal_status or 1
+                if (held := soonest(holders)) is not None:
+                    windows.append(held)
+                else:
+                    refusal_status = refusal_status or 1
                 continue
             box = asked["execution_host"]
             if answer.rc == 4 or answer.unreachable:
@@ -1827,6 +1875,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                     detail = answer.diagnostic or "inspect the assignment diagnostic before retrying"
                     action_required.append(f"{shown_id}: {detail}")
                     refusal_status = ASSIGN_ACTION_REQUIRED
+                elif refusal is not None:
+                    windows.append(refusal)
                 else:
                     refusal_status = refusal_status or 1
                 continue
@@ -1855,6 +1905,10 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")
             texts.append(assignment_text(asked, command, revision, where, deadline, warnings.get(request_id, "")))
             err(f"ASSIGN ASSIGNED {asked['request_id']} {kind} {box} {revision}")
+        if windows:
+            if len(windows) == len(selected):
+                status.windows = windows
+            refusal_status = refusal_status or 1
         if texts:
             texts.append(f"Run only the {len(texts)} assignment{'s' if len(texts) > 1 else ''} above, and end your turn with"
                          " one EXECUTION_RESULT line for each.")
