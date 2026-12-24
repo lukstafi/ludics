@@ -3972,12 +3972,61 @@ class DryRun(Repo):
         inherited = {mergebuild.BASE_REF_VAR: "inherited-ref", mergebuild.REFRESH_VAR: "1"}
         done = self.dry("--base", "origin/main", "--head", head, "--config", cfg, extra_env=inherited)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(Path(seen).read_text().splitlines(), ["plan origin/main 0", "command origin/main 0"])
+        self.assertEqual(Path(seen).read_text().splitlines(), ["plan main 0", "command main 0"])
 
         os.unlink(seen)
         done = self.dry("--plan-only", "--base", "origin/main", "--head", head, "--config", cfg, extra_env=inherited)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(Path(seen).read_text().splitlines(), ["plan origin/main 0"])
+        self.assertEqual(Path(seen).read_text().splitlines(), ["plan main 0"])
+
+    def test_dry_run_names_the_base_as_merge_would(self) -> None:
+        """#1953: a remote-tracking ``--base`` reaches the commands as GitHub's bare branch name,
+        and a base that is not one of the repository's remote-tracking refs as given."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        for name in ("origin/release/1.3", "origin/main\u00a0", "origin/origin/main", "fork/main", "team/a/main",
+                     "peer/a/main", "twin/a/main", "up\u2028stream/main"):
+            git(self.clone, "update-ref", f"refs/remotes/{name}", tip)
+        git(self.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        # Of `team` and `team/a`, either may have fetched refs/remotes/team/a/main, whichever of
+        # them names the repository (`team`, `peer/a`), or both (`twin`).
+        ours, other = "https://github.com/owner/repo.git", "https://github.com/other/repo.git"
+        for name, url in (("fork", other), ("team", ours), ("team/a", other), ("peer", other), ("peer/a", ours),
+                          ("twin", ours), ("twin/a", ours), ("up\u2028stream", ours)):
+            git(self.clone, "config", f"remote.{name}.url", url)
+        git(self.clone, "branch", "origin/local", tip)
+        git(self.clone, "branch", "origin/both", tip)
+        git(self.clone, "update-ref", "refs/remotes/origin/both", tip)
+        seen = Path(self.dir, "named")
+        cfg = self.config(
+            f'plan printf "%s\\n" "$SHIP_PR_MERGE_BASE_REF" > {shlex.quote(str(seen))} && echo "ship-pr-merge-plan: nothing-owed"\n'
+            "command true\ninput *.sh\n"
+        )
+        for base, repo, named in (
+            ("origin/main", "owner/repo", "main"),
+            ("refs/remotes/origin/main", "owner/repo", "main"),
+            ("origin/HEAD", "owner/repo", "main"),
+            ("origin/release/1.3", "owner/repo", "release/1.3"),
+            ("origin/main\u00a0", "owner/repo", "main\u00a0"),
+            ("origin/origin/main", "owner/repo", "origin/main"),
+            ("up\u2028stream/main", "owner/repo", "main"),
+            ("up\u2028stream/main", "", "main"),
+            ("fork/main", "", "main"),
+            ("fork/main", "owner/repo", "fork/main"),
+            ("team/a/main", "owner/repo", "team/a/main"),
+            ("peer/a/main", "owner/repo", "peer/a/main"),
+            ("twin/a/main", "owner/repo", "twin/a/main"),
+            ("twin/a/main", "", "twin/a/main"),
+            ("origin/local", "owner/repo", "origin/local"),
+            ("origin/both", "owner/repo", "origin/both"),
+            ("origin/main~0", "owner/repo", "origin/main~0"),
+            (tip, "owner/repo", tip),
+        ):
+            with self.subTest(base=base, repo=repo):
+                seen.unlink(missing_ok=True)
+                done = self.dry("--plan-only", "--base", base, "--head", head, "--config", cfg, repo=repo)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(seen.read_text(), f"{named}\n")
 
 
 
