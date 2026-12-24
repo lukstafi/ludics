@@ -8,20 +8,13 @@ The measured-to-merge diff catches main edits carried through worker renames. Ig
 messages and synthetic conflict names outside the measured files and main-side changes. No worktree or index diff,
 no inference from a command. A failed or incomplete Git listing is never an empty comparison.
 Like merge-build, merge-tree needs Git >= 2.38 and may add objects to the object store.
-
-``holding`` (ludics#1923) asks the same comparison of each open PR: what merging its head into the
-base commit GitHub lists for it would change. That is the question merge's MEASUREMENT INPUTS gate
-asks (prreview/measurement.py), read here from Git, a rename on either side included. The one known
-difference: a PR whose edit the base already carries under a renamed path changes nothing in the
-merge, so it is not counted here, while the gate holds it by its name. It is a count for a reader,
-never a gate: a PR that cannot be compared is named, not guessed.
 """
 
 import subprocess
 from dataclasses import dataclass
 
 from ludics import agy, proc
-from ludics.fleetworker.revision import SHA40, Pull
+from ludics.fleetworker.revision import SHA40
 from ludics.prreview.measurement import hits, unmatched
 
 FETCH_TIMEOUT = 300.0
@@ -50,21 +43,19 @@ def git(checkout: str, *args: str) -> proc.Completed:
                          timeout=FETCH_TIMEOUT if args[0] == "fetch" else 60)
 
 
-def commit(checkout: str, sha: str) -> bool:
-    """Only a commit itself counts: peeling a tag would compare a different object."""
-    obj = git(checkout, "cat-file", "-t", sha)
-    return obj.rc == 0 and obj.stdout.strip() == "commit"
-
-
-def fetch(checkout: str, *shas: str) -> bool:
-    return git(checkout, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
-               "origin", *shas).rc == 0
-
-
 def have(checkout: str, sha: str) -> bool:
+    """Only a commit itself counts: peeling a tag would compare a different object."""
+    def commit() -> bool:
+        obj = git(checkout, "cat-file", "-t", sha)
+        return obj.rc == 0 and obj.stdout.strip() == "commit"
+
     if not SHA40.fullmatch(sha):
         return False
-    return commit(checkout, sha) or (fetch(checkout, sha) and commit(checkout, sha))
+    if commit():
+        return True
+    fetched = git(checkout, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+                  "origin", sha)
+    return fetched.rc == 0 and commit()
 
 
 def paths(done: proc.Completed) -> list[str] | None:
@@ -132,26 +123,3 @@ def compare(checkout: str, measured: str, tip: str, patterns: list[str]) -> Comp
         return [path for path, _, _ in hits([(name,) for name in names], patterns)]
 
     return Compared(measured, tip, base, declared(affected), declared(sorted(unmerged & real)), unmatched(files, patterns))
-
-
-@dataclass(frozen=True)
-class Holding:
-    held: list[int]
-    uncompared: dict[int, str]
-
-
-def holding(checkout: str, pulls: list[Pull], patterns: list[str]) -> Holding | Uncompared:
-    """The PRs whose merge would change a declared input. The missing commits are fetched in one
-    call, so an unreachable origin costs one timeout and not one for each PR."""
-    missing = [sha for sha in dict.fromkeys(sha for pull in pulls for sha in (pull.head, pull.base)) if not commit(checkout, sha)]
-    if missing and not fetch(checkout, *missing):
-        return Uncompared("their commits could not be fetched from origin")
-    held: list[int] = []
-    uncompared: dict[int, str] = {}
-    for pull in pulls:
-        found = compare(checkout, pull.base, pull.head, patterns)
-        if isinstance(found, Uncompared):
-            uncompared[pull.number] = found.why
-        elif found.changed:
-            held.append(pull.number)
-    return Holding(held, uncompared)

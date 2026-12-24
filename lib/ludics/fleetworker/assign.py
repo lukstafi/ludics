@@ -324,9 +324,11 @@ before the window was taken. For each measurement this comparison lets through, 
 <id>: ...`` says on stderr, before any reservation or wake, how many of the wave's other open PRs
 change a declared input, their numbers, and until when their merges wait. The wave's PRs are the
 repository's open ones on a branch that a ``prep/*.json`` of the ``--wave`` file's directory names, less
-the base's own ``branch``; inputs.py's ``holding`` compares each. Not counted: a PR on any other branch
-(another wave's, one a worker adopted), and one opened or pushed later. A PR that could not be
-compared is named. The count holds nothing: one that cannot be made is an ``ASSIGN NOTE`` saying why.
+the base's own ``branch``. Each is read and matched as merge's gate does it (prreview/measurement.py's
+THE COUNT), four requests or more a PR, once per admission. Not counted: a PR on any other branch
+(another wave's, one a worker adopted), and one opened or pushed later. A PR whose changes could not
+be established is named with the reason. The count holds nothing: one that cannot be made is an
+``ASSIGN NOTE`` saying why.
 Wave drive asks for no approval on it, and relays it with the rest of this verb's stderr, on return.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
@@ -412,7 +414,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, TextIO, assert_never, cast
 
 from ludics import cli, proc
@@ -428,6 +430,8 @@ from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.wave import WINDOW_ATTENTION, load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
                                           run_on)
+from ludics.prreview.core import GhSession, load_config as load_pr_config
+from ludics.prreview.measurement import hits, open_rows
 
 USAGE = ("execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap] [--deadline <seconds>]"
          " [--allow-suspend <id>]... [--allow-drift <id>]... [--wake] [--wave <wave.json>] [--skip <box>]... [--message <file>]"
@@ -1300,22 +1304,26 @@ def wave_branches(directory: str) -> set[str] | str:
     return branches or f"{execution.shown(os.path.join(directory, 'prep'))} holds no prep manifest"
 
 
-def prs_held(base: dict[str, Any], block: dict[str, Any], facts: Facts,
-             opened: Callable[[], list[revisions.Pull] | str]) -> str:
+def github(cfg: Config) -> GhSession:
+    """THE PRS IT HOLDS' reads: one bounded attempt each, since the count is only advice."""
+    run = functools.partial(proc.run_tool, stdin=subprocess.DEVNULL, timeout=execution.gh_timeout(cfg))
+    return GhSession(replace(load_pr_config(cfg.env), api_attempts=1), run=run)
+
+
+def prs_held(base: dict[str, Any], block: dict[str, Any], pulls: dict[int, list[tuple[str, ...]] | str] | str) -> str:
     """THE PRS IT HOLDS: the line said of one measurement about to be asked."""
-    pulls = opened()
-    found = pulls if isinstance(pulls, str) else inputs.holding(facts.checkout, pulls, block["inputs"])
     shown_id = one_line(execution.shown(block["request_id"]))
-    if isinstance(found, str | inputs.Uncompared):
-        why = found if isinstance(found, str) else found.why
+    if isinstance(pulls, str):
         return (f"ASSIGN NOTE {shown_id}: the wave's open PRs were not counted against its declared inputs"
-                f" ({one_line(why)}); it is asked all the same")
+                f" ({one_line(pulls)}); it is asked all the same")
+    held = [number for number, rows in pulls.items() if not isinstance(rows, str) and hits(rows, block["inputs"])]
     stored = measured_inputs(base, block)
     until = "until it concludes" + (
-        " and, after a pass, until its own PR merges or closes" if "owner_branch" in stored and "settings_only" not in stored else "")
-    numbers = " ".join(f"#{number}" for number in found.held)
-    unread = "".join(f"; #{number} was not compared ({one_line(why)})" for number, why in found.uncompared.items())
-    return (f"ASSIGN INPUTS HOLD {shown_id}: {len(found.held)} of the wave's {len(pulls)} other open PRs change its declared"
+        " and, after a pass, until its own PR merges or closes (with none opened, until its worker hands back)"
+        if "owner_branch" in stored and "settings_only" not in stored else "")
+    numbers = " ".join(f"#{number}" for number in held)
+    unread = "".join(f"; #{number} is not established ({one_line(rows)})" for number, rows in pulls.items() if isinstance(rows, str))
+    return (f"ASSIGN INPUTS HOLD {shown_id}: {len(held)} of the wave's {len(pulls)} other open PRs change its declared"
             f" inputs{f' ({numbers})' if numbers else ''}; a PR that does waits {until}{unread}")
 
 
@@ -1555,14 +1563,16 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             return revisions.branch_head(base_fields["repository"], branch, execution.gh_timeout(cfg))
 
         @functools.cache
-        def opened() -> list[revisions.Pull] | str:
+        def opened() -> dict[int, list[tuple[str, ...]] | str] | str:
             assert facts is not None
             branches = wave_branches(facts.directory)
             if isinstance(branches, str):
                 return branches
             others = branches - {base_fields.get("branch")}
-            pulls = revisions.open_pulls(base_fields["repository"], execution.gh_timeout(cfg)) if others else []
-            return pulls if isinstance(pulls, str) else [pull for pull in pulls if pull.branch in others]
+            try:
+                return open_rows(github(cfg), base_fields["repository"], others) if others else {}
+            except cli.Exit as exc:  # a SHIP_PR_* setting it refuses, or gh refusing the call
+                return exc.message or f"exit {exc.rc}"
 
         refused: list[str] = []
         warnings.clear()
@@ -1598,7 +1608,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                         why = (f"{report}; ask the worker to rebase and request again, or approve the historical"
                                f" run with --allow-drift {shown_id}")
                     if not why:
-                        err(prs_held(base_fields, block, facts, opened))
+                        err(prs_held(base_fields, block, opened()))
             if request_id in warnings:
                 err(f"ASSIGN WARNING {shown_id}: {warnings[request_id]}")
             if why:

@@ -47,12 +47,10 @@ What is read, and nothing else (a fail-closed allowlist for what counts as a com
     UNVERIFIED``, exit 4, as above. A retry the registry's own rule answers is not resolved again.
 """
 
-import json
 import re
 import subprocess
 import urllib.parse
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import proc
@@ -187,41 +185,3 @@ def branch_head(repo: str, branch: str, timeout: float = 30) -> str | tuple[str,
                 " or name the full SHA of a commit already visible to GitHub", 1)
     return (f"EXECUTION UNVERIFIED github.com: {what} could not be resolved in {repo} ({said}); nothing recorded"
             " -- retry once GitHub answers", 4)
-
-
-@dataclass(frozen=True)
-class Pull:
-    """One open PR as GitHub lists it: its head branch and the two commits its merge joins."""
-
-    number: int
-    branch: str
-    head: str
-    base: str
-
-
-def open_pulls(repo: str, timeout: float = 30) -> list[Pull] | str:
-    """``repo``'s open PRs whose head branch is its own (a fork's branch of the same name is another
-    branch), or why they were not read: a row of any other shape makes the whole listing unread."""
-    if not REPOSITORY.fullmatch(repo):
-        return f"{repo!r} is not <owner>/<name> on GitHub"
-    done = proc.run_tool(
-        "gh", ["api", "--hostname", "github.com", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100",
-               "-q", ".[] | [.number, .head.ref, .head.sha, .base.sha, .head.repo.full_name] | @json"],
-        stdin=subprocess.DEVNULL, timeout=timeout)
-    if done.rc != 0:
-        lines = done.stderr.strip().splitlines()
-        return lines[-1].strip() if lines else f"gh exit {done.rc}, no message"
-    pulls: list[Pull] = []
-    for line in done.stdout.splitlines():
-        try:
-            row: Any = json.loads(line)
-        except ValueError:
-            row = None
-        match row:
-            case [int(number), str(branch), str(head), str(base), str() | None as origin] if (
-                    SHA40.fullmatch(head) and SHA40.fullmatch(base)):
-                if origin is not None and origin.lower() == repo.lower():
-                    pulls.append(Pull(number, branch, head, base))
-            case _:
-                return "GitHub's list of open PRs has a row of another shape"
-    return pulls

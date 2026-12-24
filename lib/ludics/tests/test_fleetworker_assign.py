@@ -21,6 +21,7 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics.tests import test_prreview_measurement as gh
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement, revision
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
@@ -1891,7 +1892,7 @@ class InputDrift(AssignHarness):
         self.measured = self.commit({"notes": "worker"}, self.fork)
         self.tip = self.fork
         self.head = self.enterContext(mock.patch.object(revision, "branch_head", side_effect=self.resolve))
-        self.opened = self.enterContext(mock.patch.object(revision, "open_pulls", return_value=[]))
+        self.session = self.enterContext(mock.patch.object(assign, "github"))
 
     def resolve(self, repo: str, branch: str, timeout: float) -> str:
         self.assertEqual(repo, BASE["repository"])
@@ -2097,54 +2098,50 @@ class InputDrift(AssignHarness):
         [line] = [line for line in err.splitlines() if line.startswith("ASSIGN INPUTS HOLD m: ")]
         return line
 
+    def github(self, *pulls: tuple[int, str, gh.GhResult], listing: gh.GhResult | None = None) -> None:
+        """The wave's PRs as merge's gate reads them: (number, head branch, the answer to its files)."""
+        rows = [{**gh.pr(ref=branch), "state": "open", "number": number} for number, branch, _ in pulls]
+        answers: dict[str, Sequence[gh.GhResult]] = {gh.OPEN: [listing or gh.ok(rows)]}
+        for row, (number, _, listed) in zip(rows, pulls, strict=True):
+            answers |= {f"repos/o/r/pulls/{number}": [gh.ok(row)], f"repos/o/r/pulls/{number}/files?per_page=100": [listed]}
+        self.session.return_value = gh.Session(answers)
+
     def test_the_waves_prs_the_inputs_would_hold_are_counted_before_the_window(self) -> None:
         """ludics#1923: the wave's own open PRs only, never the measuring worker's."""
         self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic"}))
         self.prepared("topic", "w/2", "w/3", "w/4", "w/5")
-        # The fixture's index carries over, so each commit undoes the one before.
-        clear = self.commit({"docs": "d"}, self.fork)
-        touching = self.commit({"docs": None, "run": "faster"}, self.fork)
-        moved = self.commit({"run": "bench", "src/a": None, "lib/a": "a"}, self.fork)
-        self.opened.return_value = [revision.Pull(n, branch, head, self.fork) for n, branch, head in (
-            (1, "topic", touching), (2, "w/2", touching), (3, "w/3", clear), (4, "w/4", moved), (5, "other-wave", touching))]
-        # A step that fails: what was said before it is what the coordinator reads before the window.
+        run, docs = gh.files({"filename": "run"}), gh.files({"filename": "docs"})
+        moved = gh.files({"filename": "lib/a", "previous_filename": "src/a"})
+        self.github((1, "topic", run), (2, "w/2", run), (3, "w/3", docs), (4, "w/4", moved), (5, "other-wave", run))
         requests = self.write("r.txt", message(self.request("run", "src/")))
-        rc, out, err = self.assign([self.base, requests, "--wave", self.wave], {"m": StepResult(1, "")})
-        self.assertEqual((rc, out, len(self.calls)), (1, "", 1), err)
+        rc, _, err = self.assign([self.base, requests, "--wave", self.wave],
+                                 {"m": StepResult(0, json.dumps({"resolved_revision": self.measured}))}, step_err="WINDOW TAKEN\n")
+        self.assertEqual(rc, 0, err)
         self.assertEqual(self.hold_line(err), "ASSIGN INPUTS HOLD m: 2 of the wave's 3 other open PRs change its declared inputs"
-                         " (#2 #4); a PR that does waits until it concludes and, after a pass, until its own PR merges or closes")
-        self.assertLess(err.index("ASSIGN INPUTS HOLD"), err.index("ASSIGN REFUSED"))
+                         " (#2 #4); a PR that does waits until it concludes and, after a pass, until its own PR merges or closes"
+                         " (with none opened, until its worker hands back)")
+        self.assertLess(err.index("ASSIGN INPUTS HOLD"), err.index("WINDOW TAKEN"))
         rc, _, err = self.ask({**self.request("docs"), "settings_only": True})
         self.assertEqual(rc, 0, err)
         self.assertTrue(self.hold_line(err).endswith("1 of the wave's 3 other open PRs change its declared inputs (#3);"
                                                      " a PR that does waits until it concludes"), err)
-
-    def test_a_base_side_rename_counts_the_path_the_merge_would_change(self) -> None:
-        self.prepared("w/2")
-        base = self.commit({"run": None, "bench/run": "bench"}, self.fork)
-        head = self.commit({"bench/run": None, "run": "faster"}, self.fork)
-        self.opened.return_value = [revision.Pull(2, "w/2", head, base)]
-        rc, _, err = self.ask(self.request("bench/"))
-        self.assertEqual(rc, 0, err)
-        self.assertIn(": 1 of the wave's 1 other open PRs", self.hold_line(err))
 
     def test_an_uncounted_pr_is_said_and_never_holds_the_assignment(self) -> None:
         note = "ASSIGN NOTE m: the wave's open PRs were not counted against its declared inputs"
         rc, _, err = self.ask(self.request("run"))
         self.assertEqual((rc, note in err, "holds no prep manifest" in err), (0, True, True), err)
         self.prepared("w/2", "w/3")
-        unrelated = self.commit({"run": "x"})
-        self.opened.return_value = [revision.Pull(2, "w/2", unrelated, self.fork), revision.Pull(3, "w/3", self.measured, self.fork)]
-        rc, _, err = self.ask(self.request("notes"))
+        self.github((2, "w/2", gh.GhFailed()), (3, "w/3", gh.files({"filename": "run"})))
+        rc, _, err = self.ask(self.request("run"))
         self.assertEqual(rc, 0, err)
         self.assertIn("1 of the wave's 2 other open PRs change its declared inputs (#3)", self.hold_line(err))
-        self.assertIn("#2 was not compared (could not establish a unique merge base)", self.hold_line(err))
-        self.opened.return_value = [revision.Pull(2, "w/2", SHA, self.fork)]
+        self.assertIn("#2 is not established (the PR's files could not be read (gh: boom))", self.hold_line(err))
+        self.github(listing=gh.GhFailed())
         rc, _, err = self.ask(self.request("run"))
-        self.assertEqual((rc, note + " (their commits could not be fetched" in err), (0, True), err)
-        self.opened.return_value = "HTTP 502"
+        self.assertEqual((rc, note + " (gh: boom)" in err), (0, True), err)
+        self.session.side_effect = cli.Exit(2, "a setting it refuses")
         rc, _, err = self.ask(self.request("run"))
-        self.assertEqual((rc, note + " (HTTP 502)" in err), (0, True), err)
+        self.assertEqual((rc, note + " (a setting it refuses)" in err), (0, True), err)
         self.write("prep/t1.json", "{")
         rc, _, err = self.ask(self.request("run"))
         self.assertEqual((rc, note + " (no branch could be read off" in err), (0, True), err)

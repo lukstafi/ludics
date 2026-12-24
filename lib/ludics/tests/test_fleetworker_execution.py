@@ -1168,24 +1168,6 @@ class BranchHead(unittest.TestCase):
                 "EXECUTION REFUSED: head-of:topic cannot be resolved: the request's repository 'not a repo' is not"
                 " <owner>/<name> on GitHub; nothing recorded", 1))
 
-    def test_open_pulls_keep_the_repositorys_own_branches_or_say_why_unread(self) -> None:
-        """ludics#1923: a fork's same-named branch is another branch, and one odd row unreads the list."""
-        def row(number: object, origin: str | None) -> str:
-            return json.dumps([number, "w/1", self.GOOD, "b" * 40, origin]) + "\n"
-
-        with FakeTool("gh") as gh:
-            for answer, want in (
-                (Answer(stdout=row(1, "O/R") + row(2, "fork/r") + row(3, None)), [revision.Pull(1, "w/1", self.GOOD, "b" * 40)]),
-                (Answer(stdout=""), []),
-                (Answer(stdout=row(1, "o/r") + row("2", "o/r")), "GitHub's list of open PRs has a row of another shape"),
-                (Answer(rc=1, stderr="gh: Bad Gateway (HTTP 502)\n"), "gh: Bad Gateway (HTTP 502)"),
-            ):
-                gh.script(answer)
-                self.assertEqual(revision.open_pulls("o/r"), want)
-            self.assertIn("repos/o/r/pulls?state=open&per_page=100", gh.calls()[0])
-            self.assertIn("--paginate", gh.calls()[0])
-        self.assertIn("not <owner>/<name>", revision.open_pulls("not a repo"))
-
     def test_git_is_asked_whether_a_branch_name_is_one(self) -> None:
         self.assertTrue(revision.git_branch_ok("claude/w1015-558"))
         for bad in ("HEAD", "a..b", "a/.b", "x.lock"):
