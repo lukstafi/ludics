@@ -20,12 +20,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from ludics import cli, proc
 from ludics.prreview import base
 from ludics.prreview.ere import Matcher
+from ludics.prreview.workflows import Reads, RecognitionLimits
 from ludics.prreview.workflow_yaml import glob_ere, paths_ignore_covers, workflow_filter, workflow_keys
 from ludics.prreview.checkruns import newest_first
 from ludics.prreview.shtext import encode_ref, tab_fields
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.budget import Budget
-from ludics.prreview.core import Config, GhRefusedOwn, GhSession
+from ludics.prreview.core import Config, GhRefusedOwn, GhSession, shell_quote
 from ludics.tests import fake
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -383,13 +384,18 @@ class WaitLoop(unittest.TestCase):
             (direct + "[src/**/*.ml]", "src/a.ml", 4, ""),
             (direct + "[src/**/*.ml]", "src/a/b.ml", 4, ""),
             (direct + "[src/**/*.ml]", "docs/a.ml", 0, "outside the paths filter of ci"),
-            (direct + "[src/**]", ".github/workflows/other.yml", 4, ""),
+            (direct + "[src/**]", ".github/workflows/other.yml", 0, "outside the paths filter of ci"),
+            (direct + "[.github/workflows/*.yml]", ".github/workflows/other.yml", 4, ""),
             (direct + "[src/**]", "docs/a\nb", 4, ""),
             (direct + "[src/**, '!src/tmp/**']", "docs/a", 4, "! negation"),
             (direct + "[src/**, 'test/?']", "docs/a", 4, "unsupported paths pattern"),
         ):
             with self.subTest(text=text, path=path):
                 answers = world(C, runs({"conclusion": "success", "head_sha": A}), **{
+                    "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [
+                        {"id": 1, "name": "ci"},
+                        {"id": 2, "name": "other", "path": ".github/workflows/other.yml",
+                         "state": "disabled_manually"}]}),
                     f"repos/o/r/contents/.github/workflows/ci.yml?ref={C}": text,
                     f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
                         {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
@@ -2046,7 +2052,7 @@ class LongRangePathFilterCache(unittest.TestCase):
 
     @staticmethod
     def _chain(n: int, *, base_sha: str = A) -> list[str]:
-        return [f"{i + 1:040x}" for i in range(n)]
+        return [f"{i + 1:08x}{0:032x}" for i in range(n)]
 
     def _range_world(
         self,
@@ -2237,6 +2243,157 @@ class LongRangePathFilterCache(unittest.TestCase):
         self.assertEqual(rc2, 4, out2 + err2)
         self.assertIn("path-filter proof for Lean\\ proofs not attempted: 11 commits > cap 10", out2)
         self.assertEqual(self._commit_reads(gh2.asked), [])
+
+    # --- which workflow file moves the filter being proven (ludics#1951) ---
+
+    LEAN = ".github/workflows/lean.yml"
+    CI = ".github/workflows/ci.yml"
+    # A filter that does not list the workflow's own file, so only the own-file rule can refuse.
+    BARE_YAML = 'on:\n  push:\n    paths: ["lean/**"]\n'
+
+    def _edited(self, files: dict[int, list[dict[str, str]]], text: str = LEAN_YAML,
+                ) -> tuple[list[str], dict[str, Answer]]:
+        """A 5-commit range whose commits at the given indexes change the given files. ``ci`` ran
+        at the tip, so ``Lean proofs`` alone trails it."""
+        commits = self._chain(5)
+        answers = self._range_world(commits, file_overrides={commits[i]: f for i, f in files.items()})
+        answers[f"repos/o/r/contents/{self.LEAN}?ref={commits[-1]}"] = text
+        answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+            {"id": 1, "name": "Lean proofs", "state": "active", "path": self.LEAN},
+            {"id": 2, "name": "ci", "state": "active", "path": self.CI}]})
+        answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+            {"workflow_id": 2, "name": "ci", "conclusion": "success", "head_sha": commits[-1]})
+        return commits, answers
+
+    def test_another_workflows_edit_keeps_the_proof(self) -> None:
+        ignoring = f'on:\n  push:\n    paths-ignore: ["src/**", "{self.CI}"]\n'
+        action = ".github/actions/setup"
+        calling = (self.BARE_YAML + f"jobs:\n  a:\n    uses: ./{self.CI}\n"
+                   f"  b:\n    runs-on: x\n    steps:\n      - uses: ./{action}\n")
+        for text, path, reason in (
+            (self.LEAN_YAML, self.CI, "outside the paths filter of"),
+            (ignoring, self.CI, "within the paths-ignore of"),
+            # A called file is no part of the caller's trigger: only its paths can list it.
+            (calling, self.CI, "outside the paths filter of"),
+            (calling, f"{action}/action.yml", "outside the paths filter of"),
+        ):
+            with self.subTest(text=text, path=path):
+                _, answers = self._edited({2: [{"filename": path}]}, text)
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn(f"{reason} Lean\\ proofs", out)
+        listed = calling.replace('["lean/**"]', f'["lean/**", "{self.CI}"]')
+        _, answers = self._edited({2: [{"filename": self.CI}]}, listed)
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertNotIn("not attempted", out)
+
+    def test_the_workflows_own_edit_refuses_by_name(self) -> None:
+        moved = ".github/workflows/old.yml"
+        escaped = ".github/workflows/a\\b.yml"
+        for case, files, at, named in (
+            ("edited", {2: [{"filename": self.LEAN}]}, 2, self.LEAN),
+            ("edited, then reverted", {1: [{"filename": self.LEAN}], 3: [{"filename": self.LEAN}]}, 3, self.LEAN),
+            ("renamed here", {2: [{"filename": self.LEAN, "previous_filename": moved}]}, 2, self.LEAN),
+            ("renamed away", {2: [{"filename": moved, "previous_filename": self.LEAN}]}, 2, self.LEAN),
+            ("a name @tsv escaped", {2: [{"filename": escaped}]}, 2, escaped.replace("\\", "\\\\")),
+        ):
+            with self.subTest(case=case):
+                commits, answers = self._edited(files, self.BARE_YAML)
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("path-filter proof for Lean\\ proofs not attempted:"
+                              f" {shell_quote(named)} changed at {commits[at][:8]};"
+                              " the proven workflow's next push run clears this", out)
+
+    def _unjudged(self, path: str, sha: str) -> str:
+        return (f"path-filter proof for Lean\\ proofs not attempted: {path} changed at {sha[:8]}, and its"
+                " push runs are not judged here; the proven workflow's next push run clears this")
+
+    def test_a_changed_workflow_this_round_did_not_judge_refuses(self) -> None:
+        # Only a disabled workflow, or a file gone at the tip, is excused without a verdict (a
+        # judged one: test_another_workflows_edit_keeps_the_proof). The file's text is no excuse.
+        path = ".github/workflows/other.yml"
+        build = "name: build\non: [push]\n"
+        for case, row, body, expected in (
+            ("not listed", None, build, 4),
+            ("deleted on the default branch, kept here", ("build", "deleted"), build, 4),
+            ("advisory on the default branch, build here", ("claude", "active"), build, 4),
+            ("in a state this does not know", ("build", "paused"), build, 4),
+            ("advisory", ("claude", "active"), "name: claude\non: push\n", 4),
+            ("no push", None, "name: build\non:\n  workflow_call:\n", 4),
+            ("a bare CR hides its push from a line reader", None,
+             "name: build\non:\n  workflow_dispatch:\r  push:\njobs:\n", 4),
+            ("disabled", ("build", "disabled_manually"), build, 0),
+            ("gone at the tip", ("build", "deleted"), None, 0),
+        ):
+            with self.subTest(case=case):
+                commits, answers = self._edited({1: [{"filename": path}], 2: [{"filename": path}]})
+                tip = commits[-1]
+                if row is not None:
+                    answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+                        {"id": 1, "name": "Lean proofs", "state": "active", "path": self.LEAN},
+                        {"id": 3, "name": row[0], "state": row[1], "path": path}]})
+                at_tip = [self.LEAN, self.CI]
+                if body is not None:
+                    at_tip.append(path)
+                    answers[f"repos/o/r/contents/{path}?ref={tip}"] = body
+                answers[f"repos/o/r/contents/.github/workflows?ref={tip}"] = json.dumps(
+                    [{"type": "file", "path": p} for p in at_tip])
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, expected, out + err)
+                self.assertEqual(self._unjudged(path, commits[2]) in out, expected == 4, out)
+
+    def test_a_changed_workflow_whose_runs_are_skipped_by_name_refuses(self) -> None:
+        # Renamed from ``claude`` to ``ci``: the list has the new name, its one run the old, so it
+        # is read and not judged.
+        commits, answers = self._edited({2: [{"filename": self.CI}]})
+        tip = commits[-1]
+        answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+            {"workflow_id": 2, "name": "claude", "conclusion": "success", "head_sha": A})
+        answers[f"repos/o/r/contents/.github/workflows?ref={tip}"] = json.dumps(
+            [{"type": "file", "path": p} for p in (self.LEAN, self.CI)])
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(self._unjudged(self.CI, commits[2]), out)
+
+    def test_a_changed_workflow_refuses_when_the_tips_directory_did_not_read(self) -> None:
+        path = ".github/workflows/other.yml"
+        commits, answers = self._edited({2: [{"filename": path}]})
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(self._unjudged(path, commits[2]), out)
+
+    def test_no_refusal_is_carried_into_the_next_call(self) -> None:
+        commits, answers = self._edited({2: [{"filename": self.LEAN}]})
+        reads = Reads(GhSession(config(), run=Endpoints(answers), sleep=lambda _s: None), "o/r",
+                      RecognitionLimits(), lambda _name: False)
+        self.assertIsNone(reads.range_files(A, commits[-1], self.LEAN))
+        self.assertEqual(reads.range_refusal, f"{self.LEAN} changed at {commits[2][:8]};"
+                         " the proven workflow's next push run clears this")
+        self.assertIsNone(reads.range_files(A, B, self.LEAN))
+        self.assertEqual(reads.range_refusal, "")
+
+    def test_one_cached_range_answers_each_workflow_by_its_own_file(self) -> None:
+        # Lean proofs passes over the range first; lint, whose file it changed, is then named.
+        commits, answers = self._edited({2: [{"filename": ".github/workflows/lint.yml"}]}, self.BARE_YAML)
+        answers.update({
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "Lean proofs", "path": self.LEAN},
+                               {"id": 2, "name": "lint", "path": ".github/workflows/lint.yml"}]}),
+            "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/lint.yml"}),
+            "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
+                {"workflow_id": 2, "name": "lint", "conclusion": "success", "head_sha": A}),
+            f"repos/o/r/contents/.github/workflows/lint.yml?ref={commits[-1]}": self.BARE_YAML,
+        })
+        with tempfile.TemporaryDirectory() as state:
+            for reads in (5, 0):
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("path-filter proof for lint not attempted: .github/workflows/lint.yml"
+                              f" changed at {commits[2][:8]}", out)
+                self.assertNotIn("proof for Lean", out)
+                self.assertEqual(len(self._commit_reads(gh.asked)), reads)
 
 
 if __name__ == "__main__":

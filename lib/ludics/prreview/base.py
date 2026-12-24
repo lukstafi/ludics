@@ -47,6 +47,16 @@ Stdout: the verdict line, then one line per workflow (and its notes). Exit: 0 gr
 green under --interim included); 1 red; 2 usage or configuration; 3 UNKNOWN (a read the verdict
 rests on failed); 4 no verdict (nothing ran, nothing judged the tip, or --wait ran out).
 
+CHANGED WORKFLOW FILES (ludics#1951). The push path filter proof for one workflow is refused, by
+the file's name and commit, when its range changed that workflow's own file. When it changed
+another workflow's, the proof stands only for one of three reasons, a closed list: this round
+judged that workflow (``_Round.judged``), the workflow is disabled, or no workflow file of that
+name stands at the tip. Any other may owe the tip a push run that no line here reports. What the
+file says is never a reason, and nor is its row in GitHub's list, which lags a push and describes
+the default branch: an edit to an advisory workflow, or to one with no ``push``, refuses too. The
+next push run of the workflow being proven clears either refusal. A file the range left alone is
+not asked about.
+
 ``--advisory-red <file>`` is the fleet-worker gate's (ludics-lite#651). The repository's
 advisory list (``.github/ship-pr-advisory-checks`` on its default branch, read as ``checks`` and
 ``merge`` read it, the first time a red needs it) names CHECKS, and a workflow's red is a run; so
@@ -140,7 +150,7 @@ import shlex
 import stat
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, assert_never
 
@@ -149,7 +159,7 @@ from ludics.prreview import jqsem
 from ludics.prreview import knobs
 from ludics.prreview.ere import Matcher
 from ludics.prreview.gate import GateConfig, Gate, load_gate_config
-from ludics.prreview.workflows import Reads
+from ludics.prreview.workflows import CLEARED_BY, Reads
 from ludics.prreview.checkruns import conclusion_class, newest_first
 from ludics.prreview.runners import tip_whole_run_advice
 from ludics.prreview.budget import pause, sleep_for_poll
@@ -263,6 +273,10 @@ def _items(value: Json) -> list[Json] | None:
 
 # The conclusions that are a verdict (conclusion_class red or green).
 _JUDGED = frozenset(("failure", "timed_out", "startup_failure", "success", "skipped", "neutral"))
+
+# The workflow states that stop every run of it, on every branch. ``deleted`` is not one: it is the
+# default branch's, and another branch can keep the file.
+_DISABLED = frozenset(("disabled_manually", "disabled_inactivity", "disabled_fork"))
 
 # How far below the tip the interim's chain is read (#1016): first-parent steps, each one merge.
 INTERIM_CHAIN_DEPTH = 10
@@ -545,10 +559,11 @@ class Link:
 class Trigger:
     """``base_push_trigger``'s answer: whether the workflow's file AT THE TIP declares ``push``
     (``pushless``: read, parsed, and names no push; ``unparsed``: read and refused by the narrow
-    reader; ``absent``: established not to be at the tip), and the file's text."""
+    reader; ``absent``: established not to be at the tip), and the file's text and path."""
 
     kind: Literal["push", "pushless", "unparsed", "absent"]
     body: str
+    path: str
 
 
 @dataclass(frozen=True)
@@ -591,6 +606,8 @@ class _Round:
     norun: int = 0
     tip_unjudged: int = 0
     unrun: list[tuple[str, str, str]] = field(default_factory=lambda: [])
+    # The ids of the workflows ``judge`` spoke for: listed ones it skipped are not here.
+    judged: set[str] = field(default_factory=lambda: set())
     pushless: list[Want] = field(default_factory=lambda: [])
     # Owned by this round: never retain a PR head signal across tip reads (#1094).
     tip_proofs: dict[tuple[str, str, str], TipPr | None] = field(default_factory=lambda: {})
@@ -625,7 +642,7 @@ class FilterResult:
     """One workflow's push path-filter outcome for ``(wfid, vsha, tip)``."""
 
     reason: str | None
-    cap_note: str = ""
+    refusal: str = ""
 
 
 class Base:
@@ -660,7 +677,9 @@ class Base:
         self._advisory_jobs: Matcher | None = None
         self._repo_gate: Gate | None = None
         self._trigger_cache: dict[str, Trigger] = {}
-        self._filter_cache: dict[str, FilterResult] = {}
+        self._filter_cache: dict[tuple[str, str, str, frozenset[str]], FilterResult] = {}
+        # The list ``workflow_list`` last read: each workflow's id, its file, whether it is disabled.
+        self._listed: list[tuple[str, str, bool]] = []
 
     # --- gh ---
 
@@ -719,6 +738,7 @@ class Base:
         items = _items(get(doc, "workflows"))
         if items is None:
             return None
+        self._listed = [(jq_raw(get(w, "id")), tsv(get(w, "path")), get(w, "state") in _DISABLED) for w in items]
         return [(jq_raw(get(w, "id")), tsv(get(w, "name"))) for w in items
                 if not active_only or get(w, "state") in (None, "active")]
 
@@ -922,13 +942,13 @@ class Base:
             events = workflow_keys(body)
             if events is not None:
                 kind = "push" if "push" in events else "pushless"
-        trigger = Trigger(kind, body)
+        trigger = Trigger(kind, body, path)
         self._trigger_cache[key] = trigger
         return trigger
 
     # --- the push path filter settle ---
 
-    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str) -> FilterResult:
+    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str, judged: frozenset[str]) -> FilterResult:
         trigger = self.push_trigger(wfid, tip)
         if trigger is None or not trigger.body:
             return FilterResult(None)
@@ -941,39 +961,52 @@ class Base:
         ignore_pats = None if patterns is not None else workflow_filter(body, "push", "paths-ignore")
         if patterns is None and not ignore_pats:
             return FilterResult(None)
-        files = self.reads.range_files(vsha, tip)
+        unproven = f"path-filter proof for {shell_quote(name)} not attempted: "
+        files = self.reads.range_files(vsha, tip, trigger.path)
         if files is None:
-            if self.reads.range_cap_exceeded is not None:
-                n, cap = self.reads.range_cap_exceeded
-                return FilterResult(
-                    None,
-                    f"path-filter proof for {shell_quote(name)} not attempted: {n} commits > cap {cap}",
-                )
-            return FilterResult(None)
+            why = self.reads.range_refusal
+            return FilterResult(None, unproven + why if why else "")
+        reason = None
         if patterns is not None:
             # The file reader returns @tsv fields. An escaped name cannot prove a non-match.
             if files and all("\\" not in f and not any(p.search(f) for p in patterns) for f in files):
-                return FilterResult("outside the paths filter of")
+                reason = "outside the paths filter of"
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
-            return FilterResult("within the paths-ignore of")
-        return FilterResult(None)
+            reason = "within the paths-ignore of"
+        if reason is not None and (other := self.uncovered_workflow(self.reads.range_edits, tip, judged)):
+            return FilterResult(
+                None, f"{unproven}{shell_quote(other)} changed at {self.reads.range_edits[other][:8]},"
+                      f" and its push runs are not judged here; {CLEARED_BY}")
+        return FilterResult(reason)
 
-    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> tuple[str | None, str]:
+    def uncovered_workflow(self, edited: Iterable[str], tip: str, judged: frozenset[str]) -> str:
+        """The first of the ``edited`` workflow files that may owe the tip a push run no line of
+        this command would report, or "": every one but those the module header's CHANGED WORKFLOW
+        FILES excuses. ``judged`` is ``_Round.judged``."""
+        covered = {path for wid, path, disabled in self._listed if disabled or wid in judged}
+        changed = [f for f in edited if f not in covered]
+        if not changed:
+            return ""
+        at_tip = self.reads.workflow_files_at(tip)
+        return next((f for f in changed if at_tip is None or f in at_tip), "")
+
+    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str,
+                     judged: frozenset[str]) -> tuple[str | None, str]:
         """Every workflow trailing the tip with no run at it needs its own proof. Returns
-        ``(reason, cap_note)``: when ``reason`` is None and a range exceeded the cap,
-        ``cap_note`` names the workflow, commit count and cap."""
+        ``(reason, refusal)``: when ``reason`` is None, ``refusal`` names the workflow whose range
+        was refused and why, where the refusal has a reason to name."""
         if not unrun:
             return None, ""
         why: dict[str, list[str]] = {}
         for wfid, name, vsha in unrun:
             if vsha in ("", "-"):
                 return None, ""
-            key = f"{wfid}/{vsha}/{tip}"
+            key = (wfid, vsha, tip, judged)
             if key not in self._filter_cache:
-                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip)
+                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip, judged)
             res = self._filter_cache[key]
             if res.reason is None:
-                return None, res.cap_note
+                return None, res.refusal
             why.setdefault(res.reason, []).append(shell_quote(name))
         return " and ".join(f"{reason} {', '.join(names)}" for reason, names in why.items()), ""
 
@@ -1746,7 +1779,7 @@ class Wait:
         tip = ""
         while True:
             rnd = _Round()
-            cap_note = ""
+            refusal = ""
             # A round that waits a quota hold out between its reads is two moments, not one: what it
             # read before the hold may have moved by its end. No verdict is taken from such a round;
             # it is read again whole (``held_over``), as the checks gate does.
@@ -1839,7 +1872,7 @@ class Wait:
                   and not rnd.src_pending):
                 settle_why = ""
                 if rnd.norun == 0:
-                    why, cap_note = b.tip_filtered(rnd.unrun, tip)
+                    why, refusal = b.tip_filtered(rnd.unrun, tip, frozenset(rnd.judged))
                 else:
                     why = None
                 if why is not None:
@@ -1865,11 +1898,11 @@ class Wait:
                 break
             if not now - started < wait_for:
                 if self.args.snapshot:
-                    detail = f"; {cap_note}" if cap_note else ""
+                    detail = f"; {refusal}" if refusal else ""
                     waited_note = f"(snapshot: no admission proof for the tip{detail}; not polling)"
                 else:
-                    if cap_note:
-                        rnd.out += f"           ({cap_note})\n"
+                    if refusal:
+                        rnd.out += f"           ({refusal})\n"
                     waited_note = (f"(--wait ceiling of {wait_for // 60} min reached with a run still"
                                    " unfinished or the tip unjudged — NOT a verdict for the tip)")
                 no_tip_verdict = True
@@ -2046,6 +2079,7 @@ class Wait:
             concl, csha, cwhen, curl = f.concl, f.csha, f.cwhen, f.curl
             if not name or b.is_advisory(name):
                 continue
+            rnd.judged.add(f.wfid)
             # --advisory-red (#967): the tip's own newest run, completed and concluded cancelled,
             # whose stop the repository's advisory jobs alone explain (``Base.stopped_hold``, the
             # release ``checks``/``merge`` give a head's run, #958), is the tip's verdict: green for
