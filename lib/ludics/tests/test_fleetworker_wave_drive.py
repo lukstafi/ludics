@@ -561,7 +561,7 @@ class Drive(DriveCase):
         with self.world():
             self.assign_status = {"windows": [one, {**one, "request": "r-2", "pending": False}]}
             self.once()
-            self.clock += bound - 1  # r-2, behind an open window until now, becomes pending as r-1's time runs out
+            self.clock += bound  # r-2, behind an open window until now, becomes pending just as r-1's time is spent
             self.assign_status = {"windows": [{**one, "pending": False}, {**one, "request": "r-2", "facts": "m-2"}]}
             self.assertIn("no try spent", self.once()[1])
             self.clock += bound
