@@ -18,6 +18,7 @@ Two narrow state machines over a workflow file's text, and the path-filter trans
 
   workflow_filter  ``WORKFLOW_YAML_FILTER``: the items of ``on: <want>: <seq>``
   workflow_keys    ``WORKFLOW_KEYS``: the keys at one level of the ``on:`` block
+  workflow_name    the file's own ``name:`` (ludics#1951; not from the shell)
   glob_ere         ``glob_ere``: one GitHub path filter as an anchored regular expression
   paths_ignore_covers ``paths_ignore_covers``: every changed path matches some pattern
 
@@ -274,6 +275,25 @@ def workflow_keys(text: str, want: str = "") -> list[str] | None:
     if want == "" and not keys:
         return None
     return keys
+
+
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()/-]*")
+
+
+def workflow_name(text: str) -> str:
+    """The workflow's own name, or "" when this does not read one. Closed form: an unindented
+    ``name:`` whose value stands whole on its line, plain or in one pair of quotes, of ASCII
+    letters, digits, spaces and ``._()/-``. A value continued on an indented line is not read:
+    its first line alone could pass for another name."""
+    name = ""
+    for line in _lines(text):
+        if name:
+            return "" if line is None or line.ind > 0 else name
+        if line is not None and line.ind == 0 and line.key.startswith("name:"):
+            name = _unquote(line.rest)
+            if not _NAME.fullmatch(name):
+                return ""
+    return name
 
 
 _GLOB_CHARS = re.compile(r"[A-Za-z0-9._/*-]+")

@@ -350,7 +350,7 @@ class Reads:
         push is judged by the filter as that file stood then, so a commit touching the file
         refuses. No other file can move that filter: another workflow, or a reusable workflow or
         action this one calls, is a changed path like any other, for the caller to match (and to ask
-        whether it is a new workflow, ``Base.unlisted_workflow``). With no ``workflow`` the question
+        whether it may have a run of its own coming, ``Base.uncovered_workflow``). With no ``workflow`` the question
         is about every workflow, one the range adds included, so any path under
         ``.github/workflows/`` refuses.
 

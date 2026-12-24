@@ -2267,13 +2267,15 @@ class LongRangePathFilterCache(unittest.TestCase):
 
     def test_another_workflows_edit_keeps_the_proof(self) -> None:
         ignoring = f'on:\n  push:\n    paths-ignore: ["src/**", "{self.CI}"]\n'
-        calling = self.BARE_YAML + f"jobs:\n  a:\n    uses: ./{self.CI}\n"
+        action = ".github/actions/setup"
+        calling = (self.BARE_YAML + f"jobs:\n  a:\n    uses: ./{self.CI}\n"
+                   f"  b:\n    runs-on: x\n    steps:\n      - uses: ./{action}\n")
         for text, path, reason in (
             (self.LEAN_YAML, self.CI, "outside the paths filter of"),
             (ignoring, self.CI, "within the paths-ignore of"),
             # A called file is no part of the caller's trigger: only its paths can list it.
             (calling, self.CI, "outside the paths filter of"),
-            (calling, ".github/actions/setup/action.yml", "outside the paths filter of"),
+            (calling, f"{action}/action.yml", "outside the paths filter of"),
         ):
             with self.subTest(text=text, path=path):
                 _, answers = self._edited({2: [{"filename": path}]}, text)
@@ -2303,23 +2305,44 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self.assertIn("path-filter proof for Lean\\ proofs not attempted:"
                               f" {shell_quote(named)} changed at {commits[at][:8]}", out)
 
-    def test_a_changed_workflow_the_list_lacks_refuses_while_it_stands_at_the_tip(self) -> None:
-        new = ".github/workflows/new.yml"
-        commits, answers = self._edited({2: [{"filename": new}]})
-        directory = f"repos/o/r/contents/.github/workflows?ref={commits[-1]}"
-        for case, at_tip, expected in (
-            ("added", [self.LEAN, self.CI, new], 4),
-            ("deleted", [self.LEAN, self.CI], 0),
-            ("the directory did not read", None, 4),
+    def test_a_changed_workflow_no_line_covers_refuses_unless_its_file_clears_it(self) -> None:
+        # The list's rows describe the default branch; what a push here runs is the tip's copy.
+        path = ".github/workflows/other.yml"
+        build = "name: build\non: [push]\n"
+        for case, row, body, expected in (
+            ("not listed", None, build, 4),
+            ("deleted on the default branch, kept here", ("build", "deleted"), build, 4),
+            ("advisory on the default branch, build here", ("claude", "active"), build, 4),
+            ("in a state this does not know", ("build", "paused"), build, 4),
+            ("disabled", ("build", "disabled_manually"), build, 0),
+            ("advisory here too", ("claude", "active"), "name: claude\non: push\n", 0),
+            ("not listed, no push", None, "name: build\non:\n  workflow_call:\n", 0),
+            ("not listed, its triggers unread", None, "name: build\non: {push: {}}\n", 4),
+            ("not listed, its file unread", None, None, 4),
+            ("gone at the tip", ("build", "deleted"), "", 0),
         ):
             with self.subTest(case=case):
-                answers[directory] = (1, "gh: Server Error (HTTP 500)") if at_tip is None else json.dumps(
+                commits, answers = self._edited({2: [{"filename": path}]})
+                tip = commits[-1]
+                if row is not None:
+                    answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+                        {"id": 1, "name": "Lean proofs", "state": "active", "path": self.LEAN},
+                        {"id": 3, "name": row[0], "state": row[1], "path": path}]})
+                at_tip = [self.LEAN, self.CI, *([path] if body != "" else [])]
+                answers[f"repos/o/r/contents/.github/workflows?ref={tip}"] = json.dumps(
                     [{"type": "file", "path": p} for p in at_tip])
+                if body:
+                    answers[f"repos/o/r/contents/{path}?ref={tip}"] = body
                 rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
                 self.assertEqual(rc, expected, out + err)
-                refusal = (f"path-filter proof for Lean\\ proofs not attempted: {new} changed"
-                           " and is not in the repository's workflow list")
-                self.assertEqual(refusal in out, expected == 4, out)
+                self.assertEqual(f"path-filter proof for Lean\\ proofs not attempted: {path} changed, and"
+                                 " its push runs are not read here" in out, expected == 4, out)
+
+    def test_a_changed_workflow_refuses_when_the_tips_directory_did_not_read(self) -> None:
+        _, answers = self._edited({2: [{"filename": ".github/workflows/other.yml"}]})
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn("other.yml changed, and its push runs are not read here", out)
 
     def test_no_refusal_is_carried_into_the_next_call(self) -> None:
         commits, answers = self._edited({2: [{"filename": self.LEAN}]})

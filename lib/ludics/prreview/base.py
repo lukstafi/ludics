@@ -157,6 +157,7 @@ from ludics.prreview.clock import Clock, FuncClock, age_of, clock_from_env
 from ludics.prreview.shtext import encode_ref, herestring_lines, tab_fields
 from ludics.prreview.workflow_yaml import (
     UnsupportedPaths, paths_ignore_covers, push_paths, workflow_filter, workflow_keys,
+    workflow_name,
 )
 from ludics.prreview.core import (
     GhFailed,
@@ -263,6 +264,10 @@ def _items(value: Json) -> list[Json] | None:
 
 # The conclusions that are a verdict (conclusion_class red or green).
 _JUDGED = frozenset(("failure", "timed_out", "startup_failure", "success", "skipped", "neutral"))
+
+# The workflow states that stop every run of it, on every branch. ``deleted`` is not one: it is the
+# default branch's, and another branch can keep the file.
+_DISABLED = frozenset(("disabled_manually", "disabled_inactivity", "disabled_fork"))
 
 # How far below the tip the interim's chain is read (#1016): first-parent steps, each one merge.
 INTERIM_CHAIN_DEPTH = 10
@@ -662,8 +667,9 @@ class Base:
         self._repo_gate: Gate | None = None
         self._trigger_cache: dict[str, Trigger] = {}
         self._filter_cache: dict[str, FilterResult] = {}
-        # The files of the workflows ``workflow_list`` last read, whatever their state.
-        self._listed_paths: set[str] = set()
+        # The files of the workflows in the list ``workflow_list`` last read that this command
+        # speaks for: those whose runs it reads (``Wait.read_runs``), and the disabled ones.
+        self._covered_paths: set[str] = set()
 
     # --- gh ---
 
@@ -722,7 +728,10 @@ class Base:
         items = _items(get(doc, "workflows"))
         if items is None:
             return None
-        self._listed_paths = {tsv(get(w, "path")) for w in items}
+        self._covered_paths = {
+            tsv(get(w, "path")) for w in items
+            if get(w, "state") in _DISABLED
+            or (get(w, "state") in (None, "active") and not self.is_advisory(tsv(get(w, "name"))))}
         return [(jq_raw(get(w, "id")), tsv(get(w, "name"))) for w in items
                 if not active_only or get(w, "state") in (None, "active")]
 
@@ -957,22 +966,33 @@ class Base:
                 reason = "outside the paths filter of"
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
             reason = "within the paths-ignore of"
-        if reason is not None and (unlisted := self.unlisted_workflow(files, tip)):
+        if reason is not None and (other := self.uncovered_workflow(files, tip)):
             return FilterResult(
-                None, f"{unproven}{shell_quote(unlisted)} changed and is not in the repository's workflow list")
+                None, f"{unproven}{shell_quote(other)} changed, and its push runs are not read here")
         return FilterResult(reason)
 
-    def unlisted_workflow(self, files: Sequence[str], tip: str) -> str:
-        """A workflow file among the changed ``files`` that stands at the tip and that the
-        repository's workflow list does not carry, or "". The list lags a push, and off the default
-        branch it holds only what has run, so a workflow the range adds can have its first run
-        coming with no line here to say so (ludics#1951). A listed one has its own line; one the
-        range deleted creates no run."""
-        changed = [f for f in files if f.startswith(WORKFLOW_DIR) and f not in self._listed_paths]
+    def uncovered_workflow(self, files: Sequence[str], tip: str) -> str:
+        """The first workflow file among the changed ``files`` that may owe the tip a push run no
+        line of this command would report, or "" (ludics#1951).
+
+        A fail-closed allowlist. A changed file passes when the list has it as a workflow whose
+        runs are read here, or as disabled; when it is gone at the tip; or when its text AT THE TIP
+        declares no ``push`` or carries an advisory name. Everything else is returned. The list's
+        own word is not enough for the rest: it lags a push, and its rows describe the default
+        branch, so a workflow it lacks, calls ``deleted`` or names as advisory can still run from
+        this branch's copy. A file the range left alone is not asked about."""
+        changed = [f for f in files if f.startswith(WORKFLOW_DIR) and f not in self._covered_paths]
         if not changed:
             return ""
         at_tip = self.reads.workflow_files_at(tip)
-        return next((f for f in changed if at_tip is None or f in at_tip), "")
+        for path in changed:
+            if at_tip is not None and path not in at_tip:
+                continue
+            body = self.reads.workflow_body(path, tip) or ""
+            events, name = workflow_keys(body), workflow_name(body)
+            if (events is None or "push" in events) and not (name and self.is_advisory(name)):
+                return path
+        return ""
 
     def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> tuple[str | None, str]:
         """Every workflow trailing the tip with no run at it needs its own proof. Returns
