@@ -8,12 +8,77 @@ save-plan (#1455).
 
 import json
 import os
+import re
 import subprocess
 import unittest
+from unittest import mock
 
+from ludics import agy
+from ludics.peerplan import plan
+from ludics.prreview.comment import coordinator_footer
 from ludics.tests import peerplan_harness as harness
-from ludics.tests.peerplan_harness import git
+from ludics.tests.fake import Answer
+from ludics.tests.peerplan_harness import ISSUE, git
 from ludics.tests.wave_harness import wave_data
+
+
+def comment(n: int, login: str, body: str) -> dict[str, object]:
+    return {"id": f"IC_{n}", "author": {"login": login}, "body": body, "createdAt": f"2026-12-{n:02}T00:00:00Z",
+            "reactionGroups": [], "url": f"https://x/i/7#issuecomment-{n}"}
+
+
+class CutToBound(unittest.TestCase):
+    """THE CRITIC'S BOUND: which comments go, in which order, as the room shrinks."""
+
+    COMMENTS = [
+        comment(1, "Maint", "## Decision: old\n" + "a" * 1000),  # logins compare without case
+        comment(2, "stranger", "## Decision: mine\n" + "b" * 1000),
+        comment(3, "maint", "## Reconciled plan (w, t1)\r\n" + "c" * 1000),
+        comment(4, "o", "Plain prose that settles it.\n" + "d" * 1000),
+        comment(5, "stranger", "+1"),
+        comment(6, "maint", "## Reconciled plan (revised)\n" + "e" * 1000),
+        comment(7, "maint", "## Landed (w, t1)\n" + "f" * 1000),
+        comment(8, "stranger", "g" * 1000),
+        comment(9, "maint", f"## Evidence\n{'h' * 1000}\n\n{coordinator_footer('Claude Opus 5.6')}"),
+        comment(10, "maint", f"## Recommendation (w, tier 2)\n{'i' * 1000}\n\n{coordinator_footer('Claude Opus 5.6')}"),
+    ]
+
+    def cut(self, room: int, trusted: str = "`maint`, `o`") -> tuple[list[int], str]:
+        issue = json.dumps(ISSUE | {"comments": self.COMMENTS})
+        with mock.patch.object(agy, "MESSAGE_BOUND", room):
+            text = plan.cut_to_bound(issue, trusted, lambda note, shown: f"{note}\n\0{shown}")
+        note, shown = text.split("\n\0")
+        doc = json.loads(shown)
+        self.assertEqual(doc["body"], ISSUE["body"])
+        cut = [n for n, c in enumerate(doc["comments"], 1) if c.get("cut")]
+        self.assertEqual([c for c in doc["comments"] if not c.get("cut")],
+                         [c for n, c in enumerate(self.COMMENTS, 1) if n not in cut])
+        self.assertEqual(bool(cut), bool(note))
+        if cut:
+            self.assertIn(f"{len(cut)} of the issue's {len(self.COMMENTS)} comments", note)
+        return cut, text
+
+    def test_the_order_and_what_is_never_cut(self) -> None:
+        whole = agy.size(self.cut(10**6)[1])
+        self.assertEqual(self.cut(whole)[0], [], "at the bound, nothing is cut")
+        seen: list[list[int]] = []
+        for room in range(whole - 1, 0, -100):
+            cut = self.cut(room)[0]
+            if cut not in seen:
+                seen.append(cut)
+        # The strangers' and the wave's own reports, then the coordinator's posts, then what may be
+        # the maintainer's decision. Never 5 (one line already), nor the last two groups' newest: 10,
+        # and 6 (its heading names no wave and task), which the later posts 9 and 10 do not displace.
+        self.assertEqual(seen, [[2], [2, 3], [2, 3, 7], [2, 3, 7, 8], [2, 3, 7, 8, 9], [1, 2, 3, 7, 8, 9],
+                                [1, 2, 3, 4, 7, 8, 9]])
+
+    def test_a_cut_comment_keeps_the_start_of_its_first_line(self) -> None:
+        bodies = [c["body"] for c in json.loads(self.cut(1)[1].split("\n\0")[1])["comments"]]
+        self.assertEqual(bodies[2], "## Reconciled plan (w, t1)")
+        self.assertEqual(bodies[7], "g" * plan.CUT_LINE)
+
+    def test_no_recorded_binding_author_leaves_nothing_to_keep(self) -> None:
+        self.assertEqual(self.cut(1, "")[0], [1, 2, 3, 4, 6, 7, 8, 9, 10])
 
 
 class PeerPlan(harness.PeerPlanCase):
@@ -407,6 +472,52 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(os.path.exists(wt), "clean removes the clone")
         self.assertTrue(os.path.exists(os.path.join(self.dir, "peer-plan.md")), "and keeps the record")
+
+    def test_a_long_issues_oldest_comments_are_cut_for_a_gemini_critic_only(self) -> None:
+        comments = [
+            comment(1, "maint", "## Decision: seal it\n" + "a" * 30_000),
+            comment(2, "maint", "## Reconciled plan (w, t1)\n" + "ż" * 30_000),
+            comment(3, "maint", "## Decision: the latest\n" + "ż" * 30_000),
+            comment(4, "maint", "## Landed (w, t1)\n" + "ż" * 30_000),
+        ]
+        # Two bytes a letter: the whole brief fits in characters, and only its bytes pass the bound.
+        issue = json.dumps(ISSUE | {"comments": comments}, ensure_ascii=False)
+        self.assertLess(len(issue) + 10_000, agy.MESSAGE_BOUND)
+        self.assertGreater(agy.size(issue), agy.MESSAGE_BOUND)
+        self.answer_gh(issue=Answer(stdout=issue))
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        self.critique_ok("--model", "gemini-4-neon-high")
+        brief = json.loads(self.codex_calls(self.agy)[0].stdin)["message"]["content"]
+        self.assertLessEqual(agy.size(brief), agy.MESSAGE_BOUND)
+        self.assert_critique_brief(brief)
+        self.assertIn("1 of the issue's 4 comments are cut", brief)
+        shown = json.loads(re.findall(r"^`{5}json\n(.*)\n`{5}$", brief, re.M)[0])
+        self.assertEqual(shown["comments"], [comments[0], {
+            "author": {"login": "maint"}, "createdAt": "2026-12-02T00:00:00Z", "url": "https://x/i/7#issuecomment-2",
+            "body": "## Reconciled plan (w, t1)", "cut": True}, *comments[2:]])
+        self.assertEqual(shown["body"], ISSUE["body"])
+        with open(os.path.join(self.dir, "issue.json"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), issue, "the record stays whole")
+
+        self.dir = os.path.join(self.tmp, "plans", "w-8")
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        self.critique_ok("--model", "gpt-6.3-astra")
+        self.assertIn(issue, self.codex_calls()[-1].stdin, "a critic with no bound reads the issue whole")
+
+    def test_a_gemini_critique_still_past_the_bound_is_refused(self) -> None:
+        issue = json.dumps(ISSUE | {"comments": [comment(1, "x", "old\n" + "a" * 30_000)]})
+        self.answer_gh(issue=Answer(stdout=issue))
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        mine = "p" * agy.MESSAGE_BOUND
+        done = self.entry("critique", self.dir, "--plan", self.reconciled(mine), "--model", "gemini-4-neon-high")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        run = done.stdout.strip()
+        self.assertEqual(self.wait(run), "rc=1")
+        with open(os.path.join(run, "log"), encoding="utf-8") as f:
+            self.assertIn(f"past agy's one-message bound ({agy.MESSAGE_BOUND}): agy would cut its end; nothing run", f.read())
+        self.assertFalse(os.path.exists(os.path.join(self.agy.dir, "calls.jsonl")), "agy never started")
+        with open(os.path.join(self.dir, "critique-brief.md"), encoding="utf-8") as f:
+            self.assertIn(mine, f.read(), "the plan under review is never cut")
 
     def test_a_gemini_planners_clone_is_restored_for_any_critic_and_only_when_it_is_this_plans(self) -> None:
         done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main",
