@@ -1444,6 +1444,42 @@ class AdvisoryStopped(unittest.TestCase):
                 _, out, _, _ = self._base(answers, advisory=advisory)
                 self.assertNotIn("rerun tip", out)
 
+    def test_a_stopped_tip_names_an_older_run_still_active_there(self) -> None:
+        """#1929: the fold reads the newest run of a workflow, so a stop at the tip reported the same
+        with an older run of the tip still going as without one. The one difference is its line."""
+        def page(concl: str, *under: dict[str, object]) -> dict[str, Answer]:
+            return world(C, runs({"conclusion": concl, "head_sha": C}, *under))
+
+        active: dict[str, object] = {"status": "in_progress", "conclusion": None, "head_sha": C}
+        queued = {**active, "status": "queued"}
+        done: dict[str, object] = {"conclusion": "cancelled", "head_sha": C}
+        for flags in (("--snapshot",), ()):
+            for concl in ("cancelled", "stale", "action_required"):
+                with self.subTest(flags=flags, concl=concl):
+                    alone = self._base(page(concl, done, done), *flags, advisory=False)
+                    both = self._base(page(concl, active, queued), *flags, advisory=False)
+                    lines = "".join(f"           (older run {rid} of ci, under the {concl} run 1000,"
+                                    f" is running now at {C[:8]})\n" for rid in (1001, 1002))
+                    self.assertEqual((alone[0], both[0]), (4, 4), both[1])
+                    self.assertNotIn("running now", alone[1])
+                    self.assertIn(lines, both[1])
+                    self.assertEqual(both[1].replace(lines, ""), alone[1])
+        with self.subTest("the older run is of another commit"):
+            _, out, _, _ = self._base(page("cancelled", {**active, "head_sha": B}), "--snapshot", advisory=False)
+            self.assertNotIn("older run", out)
+        # A released stop is the tip's green, and still says nothing of the run under it.
+        named = {"name": "ci (a); b"}
+        released = world(C, runs({"conclusion": "cancelled", "head_sha": C, **named}, {**active, **named}), **{
+            "repos/o/r/actions/runs/1000/jobs?per_page=100":
+                json.dumps({"jobs": [job(UBUNTU, "success"), job(MAC, "cancelled")]}),
+            "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY})
+        rc, out, _, _ = self._base(released, "--snapshot")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  advisory-stopped  ci (a); b — cancelled", out)
+        self.assertIn("           (older run 1001 of ci\\ \\(a\\)\\;\\ b, under the cancelled run 1000,"
+                      f" is running now at {C[:8]})\n", out)
+        self.assertNotIn("rerun tip", out)
+
 
 class NamedSources(unittest.TestCase):
     def test_a_clean_merge_of_a_green_head_judges_a_retired_workflow(self) -> None:
