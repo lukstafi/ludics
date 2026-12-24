@@ -391,8 +391,8 @@ driver hands you as an attention line.
    It runs the read-only reviewer headless, posts on the PR and prints the verdict, decision and
    worker message path. Send that file unchanged. Read an unreadable verdict yourself
    (`decision=unreadable` blocks). After a blocking confirm, new findings in confirm-requested
-   machinery face ship-pr's after-round-six criteria. For a task prepared with `--acceptance
-   measurement` (or invoked with `--acceptance measurement`), `wave review` appends
+   machinery face ship-pr's after-round-six criteria. With `--acceptance
+   measurement` (prep's or this call's), `wave review` appends
    `issue-wave/templates/review/measurement.md`, posts a head-bound measurement checkpoint carrying
    the full 40-hex head SHA, and invokes the peer reviewer on `confirm` whenever the head advanced
    past a non-blocking `at-open` (instead of short-circuiting); `pr-review.sh merge` holds the
@@ -491,10 +491,10 @@ driver hands you as an attention line.
    line too, and keeps its host's slot until you set its row `launched` or close it. An entry's
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
    every entry one. Optional `"inputs": ["src/", "bench/*.py"]` adds paths to every measurement
-   assigned for the task (manual prep takes repeated `--input <pattern>`). Resolve any mismatch
-   with pending prep before launch. After launch the prepared base stands. An optional `"acceptance": "measurement"` marks a measurement-accepted task
-   (passed as `--acceptance measurement`: it needs a configured reviewer for the worker kind, a
-   pending prep that disagrees with the entry is an attention line, and hand-back flags a merge
+   assigned for the task (manual prep takes repeated `--input <pattern>`). `"evidence": ["<name>"]` (`--evidence`)
+   names a run it owes at its merge, such as a comparison ending after the review (waveprep.py's THE
+   EVIDENCE). Resolve any mismatch with pending prep before launch. Optional `"acceptance": "measurement"` marks a measurement-accepted task
+   (passed as `--acceptance measurement`: it needs a configured reviewer for the worker kind, as evidence does, and hand-back flags a merge
    lacking head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`
    is cued once as its triage owner, for you to prepare and launch (wavedrive.py's A TRIAGE ENTRY). You may add tasks to the file while the driver runs.
    Zero `capacity` drains a box. Workers run on. Tasks due only there wait, told once, until you raise it.

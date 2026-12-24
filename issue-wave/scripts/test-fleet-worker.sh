@@ -1286,6 +1286,8 @@ if [ "$#" -eq 7 ] && [ "$1 $2 $4 $6 $7" = "issue view --repo --json comments" ];
   if [ -n "${SHIM_GH_ISSUE_COMMENTS:-}" ]; then cat "$SHIM_GH_ISSUE_COMMENTS"; else printf '%s\n' '{"comments":[]}'; fi
   exit 0
 fi
+# A confirm's read of the PR's comments for its evidence (ludics#1966): none.
+if [[ "$*" == "api --method GET --paginate repos/"*"/issues/"*"/comments?per_page=100" ]]; then printf '%s\n' '[]'; exit 0; fi
 # `pr view`: the file SHIM_GH_PR_VIEW names (board close, #982).
 if [ "$1 $2" = "pr view" ]; then
   [ "${SHIM_GH:-}" != down ] || { printf 'error connecting to api.github.com\n' >&2; exit 1; }

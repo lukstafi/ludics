@@ -16,7 +16,7 @@ PLACEHOLDER = re.compile(r"@@([A-Z][A-Z0-9_]*)@@")
 # The NAMEs wave prep gives every part (waveprep.py's header says what each is); a wave's own vars
 # may not shadow one.
 BUILTIN = frozenset({"WAVE", "T", "N", "ISSUE", "SOURCE", "REPO", "ISSUE_REPO", "CHECKOUT", "WAVE_DIR", "WT", "BR",
-                     "BASE", "BASE_ORIGIN", "SCR", "SCR_PARENT", "WORKER", "HOST", "MODE", "ACCEPTANCE", "PROJECT",
+                     "BASE", "BASE_ORIGIN", "SCR", "SCR_PARENT", "WORKER", "HOST", "MODE", "ACCEPTANCE", "EVIDENCE", "PROJECT",
                      "SLOT_WAIT", "SHORT_BOUND", "LEGLINES", "LEG", "LEG_ID", "LEG_WT", "LEG_CHECKOUT"})
 # THE COMMON PARTS, in the brief's order; OWN are a kind's own, the rest are shipped once, shared.
 COMMON = ("who.md", "where.md", "startup.md", "task.md", "tests.md", "requests.md", "blocking.md", "context.md",
@@ -35,6 +35,8 @@ REVIEW_PART_NAMES: dict[str, frozenset[str]] = {
     "issue.md": REVIEW_NAMES | {"ISSUE", "ISSUE_N", "ISSUE_REPO"},
     "source.md": REVIEW_NAMES | {"SOURCE", "BRIEF"},
     "scope.md": REVIEW_NAMES | {"SCOPE_HEADING", "SCOPE_ISSUE", "SCOPE_DECISIONS"},
+    "owed.md": REVIEW_NAMES | {"EVIDENCE_OWED"},
+    "findings.md": REVIEW_NAMES | {"EVIDENCE_FINDINGS"},
     "confirm.md": REVIEW_NAMES | {"REVIEWED_SHA", "REVIEW_FILE", "INLINE_COMMENTS", "CONFIRM_SUMMARY", "CONFIRM_ROUND"},
     "measurement.md": REVIEW_NAMES | {"MEASURED_INPUTS_DIFF"},
     "verdict.md": REVIEW_NAMES | {"HEADING"},

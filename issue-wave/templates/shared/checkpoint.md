@@ -39,7 +39,19 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
 
    `pr-review.sh merge` reads the checkpoint's posts on the PR and refuses a head no confirm has
    cleared, naming this step.
-4. **Measurement-accepted tasks (`acceptance: measurement`):** the peer review checkpoint owns
+4. **Evidence this task owes at its merge: @@EVIDENCE@@.** A run that ends after the review, such as
+   a comparison, holds the merge until its result is on the PR, whether it is named here, by the
+   project's own list for the paths you change, or by a comment. When one ends, post its result
+   (`pr-review.sh comment`) with this as the FIRST line, `clean` or `finding`:
+
+       ship-pr-evidence: finding <name> head=<40-character sha> run=<box>:<run dir>
+
+   `finding` is any result the change should not have produced or the PR does not already explain;
+   say below the line what it shows. You never answer your own: with everything else ready, end
+   your turn with `CONFIRM_REQUEST <PR number> <head sha>`, whatever the earlier verdict was.
+   After a push, run it again, or post the line for the new head where *Which green counts* lets
+   the result carry. `merge` names whatever is still missing.
+5. **Measurement-accepted tasks (`acceptance: measurement`):** the peer review checkpoint owns
    measurement acceptance (there is no separate synchronous coordinator `MEASUREMENT_ACCEPTED`
    reply). Put the full measurement evidence on the PR (the full measured SHA, target hardware
    and memory model, execution receipts/run directories, baselines/controls, and measured results)
@@ -53,5 +65,5 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    coordinator only for direction changes, reverts, or an intentional `--over-checkpoint` override.
 
 On a standard task, after a verdict that is not blocking you merge when the ship-pr loop ends,
-without asking. On a measurement-accepted task, you merge without asking only if the PR head still
+without asking, unless a finding of item 4 is unanswered. On a measurement-accepted task, you merge without asking only if the PR head still
 matches the exact SHA cleared by `at-open`.
