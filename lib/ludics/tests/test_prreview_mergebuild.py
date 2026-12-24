@@ -3906,7 +3906,7 @@ class DryRun(Repo):
         cfg = self.config(f"{rest}recheck {recheck}; sh ./api.sh\n")
         done = self.dry("--recheck-only", *pair, "--config", cfg)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("its recheck alone, so the merge build still decides", done.stdout)
+        self.assertIn("its recheck alone, whatever the trigger, so the merge build still decides", done.stdout)
         self.assertIn("main alone PASSED", done.stdout)
         self.assertIn("though each side is green on its own", done.stderr)
         self.assertEqual(ran.read_text().splitlines(), ["recheck main 0"] * 2, "the merge, then the base alone")
@@ -3926,6 +3926,27 @@ class DryRun(Repo):
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("--plan-only and --recheck-only are two separate runs", done.stderr)
         self.assertFalse(ran.exists())
+
+    def test_recheck_only_builds_whatever_the_trigger_and_comments_say(self) -> None:
+        """Each pair is ``no build`` to the full dry run, whose trigger or ``comments`` line leaves it
+        out, and is still refused by the recheck."""
+        self.commit_ml()
+        head = self.ml_sides("let b = 3 (* two *)", "(* The library, reworded\n   over two lines. *)")
+        self.fetched()
+        fork = git(self.clone, "merge-base", self.tip, head)
+        for what, base, lines in (
+            ("no shared build input", self.tip, "input *.sh"),
+            ("a comments-only side", self.tip, "input *.ml\ncomments *.ml"),
+            ("a base with nothing new", fork, "input *.ml\ntrigger any-input"),
+        ):
+            with self.subTest(what=what):
+                pair = ("--base", base, "--head", head, "--config", self.config(f"command false\nrecheck false\n{lines}\n"))
+                done = self.dry(*pair)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn("no build — ", done.stdout)
+                done = self.dry("--recheck-only", *pair)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("FAILED", done.stdout)
 
     def test_recheck_only_leaves_the_full_dry_runs_evidence(self) -> None:
         head, tip = self.sides("keep", "seam() { :; }")

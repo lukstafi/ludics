@@ -435,9 +435,9 @@ driver hands you as an attention line.
    turn by hand. Queue deferred replies through the driver.
    Passing results protect inputs until owner PR merge (`--after-task`), closure or hand-back
    without a PR (signal `--when-ready` for either). Execution conclusion alone cannot release them.
-   Before clearing a merge with `--over-measurement`, trial-compile every open sibling PR with the
-   measured head: fetch both heads, then `pr-review.sh --repo <repository> merge-build
-   --recheck-only --base <its head> --head <the measured head>`. Exit 1 is a clash to settle first.
+   Before clearing a merge with `--over-measurement`, trial-compile the measured head with every open
+   sibling PR's fetched head: `pr-review.sh --repo <repository> merge-build --recheck-only --base
+   <sibling head> --head <measured head>`. Clear only when each exits 0 (1 is a clash).
 
    ```
    fleet-worker.sh wave deliver <wave.json> <task> --turn <n> [--session <sid>] --message <file> \

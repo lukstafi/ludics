@@ -58,16 +58,17 @@ no-verdict list are mergebuild.py's THE PLAN. When a repo is named, logs use a s
 or a conflict, 2 for usage or prerequisites, and 3 when the read could not reach a verdict. An
 admitted plan leaves admission to the merge build.
 
-RECHECK ONLY (ludics#1963). Two branches can merge without a textual conflict and still not
-compile, and a merge finds that out only after the long runs the head owes have been spent.
-``--recheck-only`` builds the same candidate, under the same config and trigger, with the config's
-``recheck`` command in place of ``command``: in a slot, bounded by ``timeout``, and with the base
-alone built after a failure, as any dry run's. It runs neither the plan, which would refuse the owed
-run this read comes before, nor the guard. Its logs go to a ``recheck-only`` directory. A config
-without a ``recheck`` line answers ``no recheck``, and a repository without a config ``no build``,
-both exit 0. A pass says that ``recheck`` passed, and leaves admission to the merge build: its
-``SHIP_PR_MERGE_REFRESH`` is ``0``, no receipt of it stands for a merge, and a trigger that would
-build nothing in ``merge`` builds nothing here. To try two PRs together, give one's head as
+RECHECK ONLY (ludics#1963). Two branches can merge without a textual conflict and still not compile,
+and a merge finds that out only after the long runs the head owes have been spent.
+``--recheck-only`` builds the same candidate with the config's ``recheck`` command in place of
+``command``: in a slot, bounded by ``timeout``, and with the base alone built after a failure, as
+any dry run's. It always builds: the trigger and the ``comments`` lines choose when a merge is worth
+the full command, and ``same-input`` leaves out the very clash of a deleted function and its new
+caller in another file. It runs neither the plan, which would refuse the owed run this read comes
+before, nor the guard. Its logs go to a ``recheck-only`` directory. A config without a ``recheck``
+line answers ``no recheck``, and a repository without a config ``no build``, both exit 0. A pass
+says that ``recheck`` passed, and leaves admission to the merge build: its ``SHIP_PR_MERGE_REFRESH``
+is ``0``, and no receipt of it stands for a merge. To try two PRs together, give one's head as
 ``--base``.
 
 ``--slot-wait <seconds>``, else ``SHIP_PR_MERGE_SLOT_WAIT``, sets the build's free-slot wait as on
@@ -87,6 +88,7 @@ from ludics.prreview.mergebuild import (
     CONFIG_FILE,
     AboveGrammar,
     BuildConfig,
+    Steps,
     clone_of,
     comment_candidates,
     dry_build,
@@ -291,9 +293,10 @@ def run(session: GhSession, args: list[str]) -> int:
         if config.recheck is None:
             cli.say(f"merge build {label}: no recheck — no recheck line in the merge-build config ({source})")
             return 0
-        config = replace(config, command=config.recheck, plan=None, guard=None, guard_inputs=())
-        source += "; its recheck alone, so the merge build still decides"
-    steps, why = select_steps(drift, config, plan_only=plan_only)
+        config = replace(config, command=config.recheck, plan=None, comments=())
+        steps, why = Steps(), "its recheck alone, whatever the trigger, so the merge build still decides"
+    else:
+        steps, why = select_steps(drift, config, plan_only=plan_only)
     if not (steps.command or steps.guard):
         cli.say(f"merge build {label}: no {activity} — {why} ({source})")
         return 0

@@ -5377,18 +5377,20 @@ test_plan_only_reports_the_shared_no_verdict_reason() {
 }
 
 # #1963: the default branch's `recheck` command alone judges the merged tree, before the run the plan
-# still finds owed; a config without one is a closed answer.
+# still finds owed; a config without one is a closed answer. The pair is `split`'s: the default
+# trigger, under which merge builds nothing, does not hide the clash.
 test_recheck_only_runs_the_default_branchs_recheck_command() {
   reset
-  build_fixture clash
+  build_fixture split
   git -C "$BUILD_CLONE" fetch -q --no-tags --refmap= origin refs/pull/7/head refs/heads/main
-  MERGE_BUILD_CONFIG="$PLAN_ONLY_CONFIG"$'\nrecheck sh ./api.sh'
+  MERGE_BUILD_CONFIG="command echo the full command${PLAN_ONLY_CONFIG#*command sh ./api.sh}"$'\nrecheck for f in *.sh; do sh "$f" || exit 1; done'
   PLAN_RECORD="$TEST_ROOT/missing-record" run_dry --recheck-only --base "$BUILD_TIP" --head "$BUILD_HEAD"
   if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
     assert_eq "$MERGE_RC" 2 "running the recheck is POSIX-only ($MERGE_OUTPUT)"
   else
     assert_eq "$MERGE_RC" 1 "the clash is refused ($MERGE_OUTPUT)"
-    assert_contains "$MERGE_STDOUT" "120s: sh ./api.sh" "the recheck command ran"
+    assert_contains "$MERGE_STDOUT" "120s: for f in *.sh; do" "the recheck command ran"
+    assert_not_contains "$MERGE_OUTPUT" "the full command" "the full command never ran"
     assert_contains "$MERGE_STDERR" "though each side is green on its own" "the clash is the merge's"
   fi
   assert_not_contains "$MERGE_OUTPUT" "ship-pr-merge-plan" "the plan never ran"

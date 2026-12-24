@@ -2963,9 +2963,9 @@ def dry_build(
     """THE DRY RUN's build (mergedry.py): ``head`` merged into ``base`` in ``checkout`` as it is,
     ``candidates`` read again as merge's are (COMMENTS ONLY). The plan-only read ends before the
     slot probe. ``slot_wait``: THE SLOT WAIT's override. ``unnamed``: what the plan's
-    report says of a base that names no branch (mergedry.py's THE BASE'S NAME). ``recheck_only``: ``config`` names
-    ``recheck`` as its command (mergedry.py's RECHECK ONLY). Each kind of dry run keeps its own logs,
-    so one leaves another's evidence for the same candidate intact."""
+    report says of a base that names no branch (mergedry.py's THE BASE'S NAME). ``recheck_only``:
+    ``config`` names ``recheck`` as its command (mergedry.py's RECHECK ONLY). Each kind of dry run
+    keeps its own logs, so one leaves another's evidence for the same candidate intact."""
     _build(
         repo, "", head, base_ref, base, config, why, checkout=checkout, dry=True, candidates=candidates,
         plan_only=plan_only, slot_wait=slot_wait, steps=steps, unnamed=unnamed,
