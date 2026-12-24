@@ -1727,7 +1727,8 @@ def emit_full_read(wave: Wave, tick: HeartbeatTick, prev_at: str | None, prev_pa
         cli.say(note)
     if tick.rows is None:
         cli.say("HEARTBEAT board: did not read, so this tick is not called unchanged")
-    for line in [*loop_judgments(wave, consume=True), *tick.read]:
+    tick.read[:0] = loop_judgments(wave, consume=True)  # saved with the read, since no later one prints them
+    for line in tick.read:
         cli.say(line)
 
 

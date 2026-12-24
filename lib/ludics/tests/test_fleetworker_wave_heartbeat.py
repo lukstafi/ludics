@@ -208,6 +208,9 @@ class Heartbeat(unittest.TestCase):
             with mock.patch.object(wave, "run", return_value=Done(0, "")), mock.patch.object(wave, "board_rows", return_value=[]):
                 wave.take_tick(cfg, wave.load_wave(path, "heartbeat"), consume_attention=False)
             self.assertEqual(tick(), [f"cc PASS wv-cc-1 at {sha}", f"cc SPAN wv-cc-1: {sha} 'Merge #7'"], "a silent read consumes nothing")
+            with open(os.path.join(d, "logs", "heartbeat.last")) as f:
+                self.assertIn(f"HEARTBEAT judged 2026-12-24T10:00:00Z LOOP cc PASS wv-cc-1 at {sha}", json.load(f)["read"],
+                              "the saved read an unchanged tick points at carries it")
             self.assertEqual(tick(), [])
             write("cc RED wv-cc-2", "cc CREDITED wv-cc-3 on rog", "cc PASSING", "other PASS x at y", "cc UNREAD tip")
             self.assertEqual(tick(), ["cc RED wv-cc-2", "cc CREDITED wv-cc-3 on rog"], "judgments of this loop alone")

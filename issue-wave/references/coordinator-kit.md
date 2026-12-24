@@ -492,7 +492,7 @@ driver hands you as an attention line.
    `tier` is passed to prep as `--tier` (a native entry's cue names it for your own prep); give
    every entry one. Optional `"inputs": ["src/", "bench/*.py"]` adds paths to every measurement
    assigned for the task (manual prep takes repeated `--input <pattern>`). `"evidence": ["<name>"]` (`--evidence`)
-   names a run it owes at its merge, such as a comparison ending after the review (waveprep.py's THE
+   names a run owed at its merge, such as a comparison ending after the review (waveprep.py's THE
    EVIDENCE). Resolve any mismatch with pending prep before launch. Optional `"acceptance": "measurement"` marks a measurement-accepted task
    (passed as `--acceptance measurement`: it needs a configured reviewer for the worker kind, as evidence does, and hand-back flags a merge
    lacking head-bound measurement clearance). Under a halt the others wait, and an entry carrying `"triage": "<reason>"`

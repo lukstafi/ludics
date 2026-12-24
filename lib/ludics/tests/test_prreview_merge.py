@@ -280,7 +280,7 @@ class RetryGates(unittest.TestCase):
 
     def test_the_comments_are_read_once_an_attempt_and_the_evidence_gate_runs_on_each(self) -> None:
         """#1966: the checkpoint and the evidence are judged on one read, again before a resend, so a
-        finding posted during the backoff refuses it; the list's paths are read once."""
+        finding posted during the backoff refuses it, and so are the paths the list reads."""
         head = "1f230a8f" + "0" * 32
         self.merge.gate.check_sha = head
         self.merge.build_config = BuildConfig("make", (), evidence=(Listed("gpu", "run it", ("sched/*",)),))
@@ -297,7 +297,7 @@ class RetryGates(unittest.TestCase):
             self.assertEqual(self.merge.pre_merge_reads(None, None, resend=False), (True, None))
             with self.assertRaises(cli.Exit) as caught:
                 self.merge.pre_merge_reads(None, None, resend=True)
-        self.assertEqual((read.call_count, rows.call_count), (2, 1))
+        self.assertEqual((read.call_count, rows.call_count), (2, 2))
         self.assertEqual(caught.exception.rc, 1)
         self.assertIn("`cmp` ended with a finding nobody has answered: run rog:/c (u2)", caught.exception.message)
 
@@ -1558,6 +1558,10 @@ class Checkpoint(unittest.TestCase):
                                                          posted("confirm", H, "VERDICT: clean")], False),
             ("an ordinary clearing confirm survives a later confirm for another head",
              [at_open, posted("confirm", H, "VERDICT: clean"), posted("confirm", older, BLOCKING)], False),
+            ("a clean at-open, then a blocking confirm at an older head (#1966)",
+             [posted("at-open", older, "VERDICT: clean"), posted("confirm", older, BLOCKING)], True),
+            ("a clean at-open, a blocking confirm, then a clearing one for this head",
+             [posted("at-open", older, "VERDICT: clean"), posted("confirm", older, BLOCKING), posted("confirm", H, "VERDICT: clean")], False),
             ("a confirm before the newest at-open", [posted("confirm", H, "VERDICT: clean"), at_open], True),
             ("a newer non-blocking at-open", [at_open, posted("at-open", H, "VERDICT: clean")], False),
         ]

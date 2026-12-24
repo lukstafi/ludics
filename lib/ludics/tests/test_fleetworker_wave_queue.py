@@ -2416,7 +2416,7 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol"}], {"rog": 1}, "names no host, and no box with a capacity is open"),
                                          ([good, good], None, "is queued twice"), ([{**good, "task": "5x"}], None, "is no task id"),
                                          ([{**good, "profile": "opus"}], None, "is a native entry, which takes task and optionally"
-                                                                               " profile, after, tier, acceptance, stage, triage, triage_boxes, inputs: the driver"
+                                                                               " profile, after, tier, acceptance, stage, triage, triage_boxes, inputs, evidence: the driver"
                                                                                " prepares nothing for it"),
                                          ([{**good, "tier": "D4"}], None, "tier is one of D1, D1/D2, D2, D2/D3, D3, not 'D4'"),
                                          ([{**good, "tier": ""}], None, "tier is one of"),

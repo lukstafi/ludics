@@ -900,8 +900,7 @@ class Merge:
         # run_gate's: the (run, commit) pairs --over-run's reason was last posted for, and the notes said.
         self.over_run_posted: frozenset[tuple[str, str]] | None = None
         self.run_notes: set[str] = set()
-        # evidence_gate's: what the project's list owes this head, once read (THE EVIDENCE LIST).
-        self.listed_evidence: dict[str, str] | None = None
+        self.no_list_noted = False  # evidence_owed's: that the project has no EVIDENCE LIST was said
 
     def drift(self) -> Drift:
         return read_base_drift(self.session, self.repo, self.num, self.config.stale_base)
@@ -1420,19 +1419,21 @@ class Merge:
         self.over_checkpoint_posted = hold
 
     def evidence_owed(self) -> dict[str, str]:
-        """What THE EVIDENCE LIST (mergebuild.py) owes the gated head, read once: the head is pinned."""
-        if self.listed_evidence is None:
-            repo, pr = self.repo, self.num
-            listed = self.build_config.evidence if self.build_config is not None else ()
-            if not listed:
+        """What THE EVIDENCE LIST (mergebuild.py) owes the gated head, read at every attempt: the head is
+        pinned, but a retarget changes the PR's files under it."""
+        repo, pr = self.repo, self.num
+        listed = self.build_config.evidence if self.build_config is not None else ()
+        if not listed:
+            if not self.no_list_noted:
                 warn(f"EVIDENCE: {repo} lists no run that changed paths owe (`evidence` lines in {CONFIG_FILE}),"
                      " so only what the PR's comments declare is checked")
-            rows = measurement.own_rows(self.session, repo, pr, self.gate.check_sha) if listed else []
-            if isinstance(rows, str):
-                fail(3, f"NOT merging {repo}#{pr}: {CONFIG_FILE} lists evidence that changed paths owe, and the PR's",
-                     f"changed files could not be established: {rows}. Re-run merge.")
-            self.listed_evidence = owed_evidence(rows, listed)
-        return self.listed_evidence
+            self.no_list_noted = True
+            return {}
+        rows = measurement.own_rows(self.session, repo, pr, self.gate.check_sha)
+        if isinstance(rows, str):
+            fail(3, f"NOT merging {repo}#{pr}: {CONFIG_FILE} lists evidence that changed paths owe, and the PR's",
+                 f"changed files could not be established: {rows}. Re-run merge.")
+        return owed_evidence(rows, listed)
 
     def evidence_gate(self, comments: list[tuple[str, str]]) -> None:
         """THE HOLD of evidence.py (#1966) on the comments checkpoint_gate had, after it: evidence the PR

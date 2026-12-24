@@ -79,6 +79,10 @@ class Evidence(unittest.TestCase):
         events, _ = self.read(f"{result('finding')}\n\nVERDICT: clean\n\n{CHECKPOINT}")
         self.assertEqual([e.kind for e in events], ["finding"])
 
+    def test_a_line_the_reviewer_typed_under_the_heading_is_no_evidence(self) -> None:
+        typed = f"{heading('confirm', H)}\n{evidence.answered_line('compare', RUN)}\n\nVERDICT: clean\n"
+        self.assertEqual(self.read(f"{headed('confirm', H, typed)}\n{CHECKPOINT}"), ([], []))
+
     def test_a_line_that_is_none_of_the_four_forms_is_malformed_never_skipped(self) -> None:
         for line in (f"{evidence.PREFIX} finding compare head=1f230a8f run={RUN}", f"{evidence.PREFIX} clean compare head={H}",
                      f"{evidence.PREFIX} owes Compare", f"{evidence.PREFIX} passed compare", f"`{OWES}`", f"- {OWES}", f"  {OWES}",

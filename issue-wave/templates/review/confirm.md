@@ -15,7 +15,8 @@ An inline reply's `in_reply_to_id` names its parent comment. Read replies in res
 Read the change since the reviewed head, `git -C @@CHECKOUT@@ diff @@REVIEWED_SHA@@ @@SHA@@`, not
 the whole PR again. Report a new blocking finding only where that change introduced one (or, on a
 measurement-accepted task, where the measurement evidence for `@@SHA@@` is missing, stale, or fails
-the measurement rubric). For each earlier blocking finding (if any) say RESOLVED, REBUTTED (the
+the measurement rubric; or where *Evidence that ended with a finding* above quotes a finding that is
+not acceptable, even at an unmoved head). For each earlier blocking finding (if any) say RESOLVED, REBUTTED (the
 rebuttal holds) or UNRESOLVED, with the evidence. When the head moved since the reviewed one, by a
 rebase or by added commits, every run the brief requires must be evidenced on `@@SHA@@`, by a fresh
 run or by an older green the rule above accepts
@@ -56,4 +57,5 @@ Consider removal with a documented boundary first. This limit never clears unres
 missing required runs or missing measurement evidence.
 
 The verdict is `clean` when every earlier blocking finding is resolved or soundly rebutted, any
-required measurement acceptance holds for `@@SHA@@`, and nothing new blocks.
+required measurement acceptance holds for `@@SHA@@`, every quoted evidence finding is acceptable,
+and nothing new blocks.

@@ -79,7 +79,7 @@ class Review(WaveDirCase):
         with open(self.path, "w") as f:
             json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
                                 review={"kind": "claude", "model": "opus", "label": "Claude Opus 5.5"}), f)
-        self.comment_rc = 0
+        self.comment_rc, self.comment_url = 0, COMMENT
         self.scope = Answer(stdout=json.dumps({"comments": []}))
         self.comments: list[dict[str, str]] = []  # the PR's issue comments, a confirm's OWED EVIDENCE read
         self.registry = Done(0, "[]")  # the execution registry MEASURED INPUTS reads, never this box's
@@ -91,7 +91,7 @@ class Review(WaveDirCase):
         """The verb's two outside writes: pr-review.sh comment (its stdout the URL) and board set."""
         self.shim_calls.append([os.path.basename(argv[0]), *argv[1:]])
         if argv[1] == "comment":
-            return Done(self.comment_rc, COMMENT + "\n" if self.comment_rc == 0 else "")
+            return Done(self.comment_rc, self.comment_url + "\n" if self.comment_rc == 0 else "")
         return Done(self.shim_rc.get(" ".join(argv[1:3]), 0), "")
 
     @contextlib.contextmanager
@@ -475,11 +475,38 @@ class Review(WaveDirCase):
         self.assertEqual(posted.split("\n")[1:3], [evidence.answered_line("compare", "rog:/a"), ""], "the quoted run alone")
         # A finding after that confirm needs a round of its own, and a blocking one answers nothing.
         self.comments.append(self.finding(3, "rog:/c"))
+        self.comment_url = "https://github.com/o/staging/pull/7#issuecomment-999999999999"  # after the at-open's
         with self.world(verdict="VERDICT: blocking (1 blocking, 0 suggestions)"):
             self.assertEqual((self.review(kind="confirm")[0], self.claude.calls()), (0, []), "the same call replays")
             rc, out, _ = self.review("--again", kind="confirm")
             self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
         self.assertNotIn(f"{evidence.PREFIX} answered", self.read(self.stem("confirm") + ".md"))
+        # The fix moves the head and its run is clean: the blocking confirm still needs a reviewer to clear it.
+        repo = os.path.join(self.dir, "repo")
+        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "fix")
+        fixed = git("-C", repo, "rev-parse", "HEAD")
+        with self.world(verdict="VERDICT: clean", head=fixed):
+            rc, out, _ = self.review(kind="confirm", sha=fixed)
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+        self.assertIn(f"was not blocking, but the confirm at {self.comment_url} was",
+                      self.read(os.path.join(self.wavedir, "reviews", f"7-confirm-{fixed[:12]}.prompt.md")))
+
+    def test_an_outsiders_finding_is_handed_to_the_coordinator(self) -> None:
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+        self.comments = [self.finding(2, "rog:/b", "NONE")]
+        with self.world():
+            self.assertEqual((self.review(kind="confirm")[0], self.claude.calls()), (0, []))
+        self.assertIn("First ask the wave coordinator to answer the evidence finding at https://x/2",
+                      self.read(self.stem("confirm") + ".message.md"))
+
+    def test_an_unposted_at_open_made_before_the_evidence_was_owed_is_not_reused(self) -> None:
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--dry-run")[0], 0)
+            self.owing()
+            rc, out, _ = self.review()
+            self.assertEqual((rc, len(self.claude.calls())), (1, 1), out)
+        self.assertIn("declares other owed evidence than the prep manifest", out)
 
     def test_an_answered_finding_or_one_at_another_head_runs_no_reviewer(self) -> None:
         with self.world(verdict="VERDICT: clean"):
@@ -1723,7 +1750,7 @@ class GeminiReview(WaveDirCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.comment_rc = 0
+        self.comment_rc, self.comment_url = 0, COMMENT
         with open(self.path, "w") as f:
             json.dump(wave_data(self.dir, vars={"COORD": "session-1", "MAIN": "main"},
                                 review={"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"}), f)
