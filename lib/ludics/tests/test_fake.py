@@ -1,4 +1,5 @@
-"""tests/fake.py's FakeTool: the order script, and the argv routes four suites answer through.
+"""tests/fake.py's FakeTool: the order script, the argv routes four suites answer through, and the
+log as read after the block.
 
 Also the test modules' own shape: a module's `if __name__ == "__main__":` guard is its last top-level
 statement, so direct execution defines every class before unittest.main() runs (#1435).
@@ -71,6 +72,26 @@ class Routes(unittest.TestCase):
                 self.tool.route(through=bad)
         with self.assertRaises(ValueError):
             self.tool.route(otherwise=Answer(), through=real)
+
+
+class AfterTheBlock(unittest.TestCase):
+    def test_calls_answers_from_the_log_the_block_left(self) -> None:
+        with FakeTool("tool") as tool, FakeTool("idle") as idle:
+            tool.script(Answer(), Answer(rc=3))
+            for args in (["one"], ["two", "2"]):
+                subprocess.run(["tool", *args], check=False)
+            inside = tool.calls()
+        self.assertFalse(os.path.exists(tool.dir))
+        self.assertEqual(inside, [["one"], ["two", "2"]])
+        self.assertEqual(tool.calls(), inside, "never [], which would pass a 'never called' assertion")
+        self.assertEqual(idle.calls(), [], "a fake nothing ran")
+
+    def test_a_block_left_by_an_exception_keeps_its_log_too(self) -> None:
+        tool = FakeTool("tool")
+        with self.assertRaises(KeyError), tool:
+            subprocess.run(["tool", "one"], check=True)
+            raise KeyError
+        self.assertEqual(tool.calls(), [["one"]])
 
 
 GUARDS = ("__name__ == '__main__'", "'__main__' == __name__")

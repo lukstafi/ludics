@@ -3,7 +3,8 @@
 ``FakeTool("gh")`` writes an executable ``gh`` into a scratch directory. Each run appends its argv
 to a log and answers it, so a test drives the code under test the way the shell suites' fixtures
 drive pr-review.sh: through the binary, never by patching the Python. Use it as a context manager;
-it puts its directory first on PATH for the duration and removes it afterwards.
+it puts its directory first on PATH for the duration and removes it afterwards; ``calls()`` still
+answers then, from the log as the block left it.
 
 Two ways to answer, each set by one call that also resets the log:
 
@@ -107,6 +108,7 @@ class FakeTool:
             f.write(f"#!{sys.executable}\n{_PROGRAM}")
         os.chmod(path, 0o755)
         self._saved_path: str | None = None
+        self._final_log: str | None = None
         self.script(Answer())
 
     def script(self, *answers: Answer) -> None:
@@ -134,12 +136,18 @@ class FakeTool:
         if os.path.exists(log):
             os.remove(log)
 
-    def calls(self) -> list[list[str]]:
+    def _log(self) -> str:
         log = os.path.join(self.dir, "calls.jsonl")
         if not os.path.exists(log):
-            return []
+            return ""
         with open(log, encoding="utf-8") as f:
-            return [json.loads(line) for line in f if line.strip()]
+            return f.read()
+
+    def calls(self) -> list[list[str]]:
+        """Each run's argv since the last ``script`` or ``route``. After the block, the runs up to
+        its exit: reading the removed directory would say "never called" of any fake (#1633)."""
+        log = self._log() if self._final_log is None else self._final_log
+        return [json.loads(line) for line in log.splitlines() if line.strip()]
 
     def __enter__(self) -> Self:
         self._saved_path = os.environ.get("PATH")
@@ -156,6 +164,7 @@ class FakeTool:
             os.environ.pop("PATH", None)
         else:
             os.environ["PATH"] = self._saved_path
+        self._final_log = self._log()
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
