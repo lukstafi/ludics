@@ -1807,6 +1807,10 @@ have, or a fact the API does not carry — a dirty PR pushed to under observatio
 compare, the push time behind `updated_at` — prints as `skip`, so the unpinned set is visible in
 every run. Run it locally with `gh` auth: `ship-pr/scripts/pr-review-api-contract.sh lukstafi/ludics`.
 `CONTRACT_SECTIONS='<name> ...'` runs only the named sections, as its fixture suite's doctored cases do.
+A feed (a list it selects rows from, joins, or builds requests on) is read through its `read_feed`, which
+pins the wrapper and the fields used before anything uses them, so drift there is a `MOVED` naming the
+read, the row and the field, never a skip or a crashed `jq` (#1638); the `filter=all` against
+`filter=latest` belief sets aside a suite with an attempt in flight.
 
 `.github/workflows/base-watch.yml` gives main's own CI verdict an owner (ludics-lite#73). Every
 worker's session starts by branching off main, and nothing read main's verdict between waves: main
