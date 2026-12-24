@@ -1034,6 +1034,57 @@ class Production(unittest.TestCase):
                     self.assertIn("PR o/r#7 and --repo x/y are two explicit targets that disagree", done.stderr)
                     self.assertEqual(self.calls(), [])
 
+    def test_rerun_tip_and_run_watch_refuse_conflicting_repositories_before_gh(self) -> None:
+        """#1924: the two entries that name a repository and no PR, so ``pr_arg`` never checks them."""
+        for entry in self.entries():
+            for args in (
+                ("--repo", "x/y", "rerun", "tip", "o/r", "main"),
+                ("--repo=x/y", "rerun", "tip", "o/r", "main", "101"),
+                ("--repo", "x/y", "retry", "run", "watch", "o/r#101"),
+                ("--repo", "x/y", "retry", "--read", "run", "watch", "101", "-R", "o/r"),
+                ("--repo", "x/y", "retry", "run", "watch", "o/r#101", "-R", "O/R"),
+                ("--repo", "o/r", "retry", "run", "watch", "o/r#101", "-R", "x/y"),
+                ("retry", "run", "watch", "o/r#101", "--repo", "x/y"),
+            ):
+                with self.subTest(entry=entry[0], args=args):
+                    self.route([])
+                    done = self.run_cmd(entry, *args)
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                    self.assertIn("two explicit targets that disagree; name the repo once", done.stderr)
+                    self.assertIn("o/r", done.stderr)
+                    self.assertIn("x/y", done.stderr)
+                    self.assertEqual(self.calls(), [])
+
+    def test_rerun_tip_and_run_watch_accept_a_case_difference_and_override_the_default(self) -> None:
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        routes: list[Route] = [
+            (["repos/o/r/git/ref/heads/main"], 0, f"{sha}\n", ""),
+            ([f"repos/o/r/actions/runs?head_sha={sha}"], 0,
+             "2026-09-01T00:00:00Z\t101\tci\tpush\tcompleted\tcancelled\t1\n", ""),
+            (["run", "rerun", "101", "--repo", "o/r"], 0, "", ""),
+            (["run", "view", "101", "--repo", "o/r"], 0, "completed\tsuccess\n", ""),
+        ]
+        for entry in self.entries():
+            for leading, default in (
+                (("--repo", "O/R"), ""), (("--repo", "o/r"), "x/y"), ((), "x/y"), ((), ""),
+            ):
+                for args, says in (
+                    (("rerun", "tip", "o/r", "main", "101"), f"rerun: head={sha} sent=1"),
+                    (("retry", "run", "watch", "o/r#101"), "run 101 in o/r: success"),
+                    (("retry", "run", "watch", "101", "-R", "o/r"), "run 101 in o/r: success"),
+                    (("retry", "run", "watch", "o/r#101", "-R", "O/R"), "run 101 in o/r: success"),
+                ):
+                    with self.subTest(entry=entry[0], leading=leading, default=default, args=args):
+                        self.route(routes)
+                        done = self.run_cmd(entry, *leading, *args, REPO=default)
+                        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                        self.assertEqual(done.stdout.splitlines()[-1], says)
+            for leading, default in ((("--repo", "o/r"), "x/y"), ((), "o/r")):
+                with self.subTest(entry=entry[0], leading=leading, default=default, args="a bare run id"):
+                    self.route(routes)
+                    done = self.run_cmd(entry, *leading, "retry", "run", "watch", "101", REPO=default)
+                    self.assertEqual((done.returncode, done.stdout), (0, "run 101 in o/r: success\n"), done.stderr)
+
     def test_merge_uses_the_qualified_repo_over_a_default_and_accepts_matching_flags(self) -> None:
         for entry in self.entries():
             for args in (("merge", "o/r#7"), ("--repo=O/R", "merge", "o/r#7"), ("--repo", "o/r", "merge", "7")):
