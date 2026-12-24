@@ -942,12 +942,14 @@ test_no_path_repeats_another_path_s_request() {
 # ludics#1256: a watch re-armed with no watermark ended at once on the failure comment though the
 # request had been made since. The request answers the failure, so the comment ends no wait: not in
 # the loop, and not on the final poll. One no request has answered since still does.
-test_a_failure_answered_by_a_request_ends_no_wait() {
-  local answered
-  reset_fixture
-  answered="$(summary_comment 100 "$(clock_at -40)" "$ENV_FAILURE_BODY"),$(jq -cn --arg at "$(clock_at -20)" \
+answered_failure() { # dated on the clock as the last reset_fixture left it, like the head
+  printf '%s,%s\n' "$(summary_comment 100 "$(clock_at -40)" "$ENV_FAILURE_BODY")" "$(jq -cn --arg at "$(clock_at -20)" \
     '{id:200,user:{login:"me"},created_at:$at,updated_at:$at,body:"@codex review"}')"
-  schedule comments 0 "[$answered]"
+}
+
+test_a_failure_answered_by_a_request_ends_no_wait() {
+  reset_fixture
+  schedule comments 0 "[$(answered_failure)]"
   schedule reviews 3 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
   run_watch '' 60 900
   assert_eq "$(nudges_posted)" 0 "no second request"
@@ -956,22 +958,22 @@ test_a_failure_answered_by_a_request_ends_no_wait() {
   assert_eq "$(poll_rounds)" 3 "the wait is for the request's round"
   assert_contains "$WATCH_OUT" "--- review id=502" "and ends on it"
   reset_fixture
-  schedule comments 2 "[$answered]"
+  schedule comments 2 "[$(answered_failure)]"
   run_watch 0,0,0 60 0
   assert_eq "$WATCH_RC" 1 "on the final poll it leaves the window quiet"
   assert_not_contains "$WATCH_ERR" "ending the wait on" "and is no round"
   # A request made between the poll and the fresh read before the watch's own.
   reset_fixture
   schedule comments 1 "[$(summary_comment 100 "$(clock_at -40)" "$ENV_FAILURE_BODY")]"
-  schedule comments_again 1 "[$answered]"
-  schedule comments 2 "[$answered]"
+  schedule comments_again 1 "[$(answered_failure)]"
+  schedule comments 2 "[$(answered_failure)]"
   schedule reviews 3 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
   run_watch 0,0,0 60 900
   assert_contains "$WATCH_ERR" "not re-requesting the failed initialization" "the fresh read sees the request"
   assert_eq "$(nudges_posted)" 0 "no second request over it"
   assert_eq "$(poll_rounds)" 3 "and the wait goes on to its round"
   reset_fixture
-  schedule comments 0 "[$answered,$(summary_comment 300 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  schedule comments 0 "[$(answered_failure),$(summary_comment 300 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
   run_watch '' 60 900
   assert_eq "$(poll_rounds)" 1 "control: a failure after the request ends the wait"
   assert_contains "$WATCH_ERR" "ending the wait on summary id=300" "control: on that failure"
