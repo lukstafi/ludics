@@ -280,7 +280,8 @@ or ``SHIP_PR_MERGE_REFRESH`` means an older ship-pr):
 
     SHIP_PR_MERGE_BASE_SHA     the base's tip, as the drift read it (full SHA in this repository)
     SHIP_PR_MERGE_HEAD_SHA     the PR's gated head (full SHA in this repository)
-    SHIP_PR_MERGE_BASE_REF     the PR's target branch name, bare as GitHub reports it (in a dry run, ``--base`` as given)
+    SHIP_PR_MERGE_BASE_REF     the PR's target branch name, bare as GitHub reports it (in a dry run, mergedry.py's
+                               THE BASE'S NAME: ``origin/main`` is ``main`` here too)
     SHIP_PR_MERGE_REFRESH      ``0`` on a first build (and dry runs), ``1`` on a refresh (re-check of a moved base)
 
 So ``git merge-base "$SHIP_PR_MERGE_BASE_SHA" "$SHIP_PR_MERGE_HEAD_SHA"`` and a diff of either side
@@ -1015,6 +1016,19 @@ def _remote_matches(url: str, repo: str) -> bool:
     return len(parts) >= 2 and "/".join(parts[-2:]).lower() == repo.lower()
 
 
+def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str, bool]]:
+    """The remotes of the checkout ``root``, one entry per URL, and whether that URL names ``repo``."""
+    quiet = ["-c", f"core.hooksPath={hooks}"] if hooks else []
+    listed = _git([*quiet, "config", "--get-regexp", r"^remote\..*\.url$"], root)
+    found: list[tuple[str, bool]] = []
+    for line in listed.stdout.splitlines():
+        key, _, url = line.partition(" ")
+        name = key[len("remote.") : -len(".url")]
+        if name:
+            found.append((name, _remote_matches(url, repo)))
+    return found
+
+
 def clone_of(repo: str, where: str, hooks: str | None = None) -> tuple[str | None, str | None]:
     """The git checkout ``where`` is in (None: not a directory inside one) and its remote naming
     ``repo`` (None: no such remote) -- ``origin`` first, else the first by name."""
@@ -1024,14 +1038,7 @@ def clone_of(repo: str, where: str, hooks: str | None = None) -> tuple[str | Non
     if top.rc != 0 or not top.stdout.strip():
         return None, None
     root = top.stdout.strip()
-    quiet = ["-c", f"core.hooksPath={hooks}"] if hooks else []
-    listed = _git([*quiet, "config", "--get-regexp", r"^remote\..*\.url$"], root)
-    remotes: list[str] = []
-    for line in listed.stdout.splitlines():
-        key, _, url = line.partition(" ")
-        name = key[len("remote.") : -len(".url")]
-        if name and _remote_matches(url, repo):
-            remotes.append(name)
+    remotes = [name for name, matches in remotes_of(root, repo, hooks) if matches]
     if not remotes:
         return root, None
     return root, ("origin" if "origin" in remotes else sorted(remotes)[0])

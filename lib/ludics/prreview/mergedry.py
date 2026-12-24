@@ -27,6 +27,17 @@ What differs from merge: git's own rename detection (default similarity) pairs f
 takes GitHub's pairing, which may differ on a near-threshold rename; and nothing here is UNKNOWN --
 a diff that fails is exit 3, never an empty side.
 
+THE BASE'S NAME (ludics#1953). Merge hands the commands GitHub's bare ``base.ref`` in
+``SHIP_PR_MERGE_BASE_REF``, and the scratch checkout has no remote by which a command could tell
+``origin/main`` from a branch of that name. So a ``--base`` that git resolves here to a
+remote-tracking ref (``rev-parse --symbolic-full-name``: ``origin/main``, ``origin/HEAD``,
+``@{u}``) goes to the build as the branch it tracks, ``main``, when its remote is one naming the
+repository, or any remote when no repository is named. The branch is read off git's default layout
+``refs/remotes/<remote>/<branch>``; a fetch refspec that stores refs otherwise is not read. Every
+other ``--base`` goes as given: a local branch, one named ``origin/main`` included (a name that is
+both is ambiguous to git, and goes as given too), a tag, a SHA, an expression such as
+``origin/main~1``, and another repository's remote (``fork/main``).
+
 Exit: what merge's build step would make of the pair. 0 the merge would proceed (PASSED, or a ``no
 build`` line saying why); 1 refused (the build failed, or the two do not merge cleanly); 2 usage,
 the config, the checkout or a revision; 3 could not run; 4 the build's timeout passed.
@@ -60,6 +71,7 @@ from ludics.prreview.mergebuild import (
     floor_refusal,
     parse_config,
     read_config,
+    remotes_of,
     run_git,
     select_steps,
     slot_override,
@@ -111,6 +123,20 @@ def local_drift(root: str, base: str, head: str, merge_base: str, base_ref: str)
             renamed.setdefault(name, []).extend(others)
     overlap = sorted(set(mine[0]) & set(theirs[0]))
     return Drift(0, base_ref, head, base, overlap, renamed, mine[0], theirs[0])
+
+
+def target_name(root: str, repo: str, base_arg: str) -> str:
+    """What the build calls the base ``base_arg``, a revision of ``root`` (THE BASE'S NAME)."""
+    done = run_git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "--end-of-options", base_arg], root)
+    ref = done.stdout.removesuffix("\n")  # not strip(): a ref name may end in Unicode whitespace
+    # A remote's name may hold a slash, so of two that fit the longer owns the ref.
+    owners = [entry for entry in remotes_of(root, repo) if ref.startswith(f"refs/remotes/{entry[0]}/")]
+    if not owners:
+        return base_arg
+    owner = max((name for name, _ in owners), key=len)
+    if repo and (owner, True) not in owners:
+        return base_arg
+    return ref.removeprefix(f"refs/remotes/{owner}/")
 
 
 def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
@@ -197,7 +223,8 @@ def run(session: GhSession, args: list[str]) -> int:
     merge_base = found.stdout.strip()
     if found.rc != 0 or not merge_base:
         die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root} ({first_line(found)}).")
-    drift = local_drift(root, base, head, merge_base, base_arg)
+    base_ref = target_name(root, repo, base_arg)
+    drift = local_drift(root, base, head, merge_base, base_ref)
     assert drift.pr_paths is not None and drift.base_paths is not None
     label = f"{head[:8]} into {base_arg} (dry run)"
     cli.say(
@@ -235,7 +262,7 @@ def run(session: GhSession, args: list[str]) -> int:
     if os.name == "nt":
         fail(2, f"merge-build: the merge {activity} runs on POSIX hosts only (the fleet's macOS and Linux boxes).")
     dry_build(
-        repo, head, base_arg, base, config, f"{why} ({source})", root, comment_candidates(drift, config),
+        repo, head, base_ref, base, config, f"{why} ({source})", root, comment_candidates(drift, config),
         plan_only=plan_only, slot_wait=override, steps=steps,
     )
     return 0
