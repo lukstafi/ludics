@@ -112,7 +112,7 @@ The deadline (up to a week) starts at `hold --request`, which can raise it. It b
 batch waits and stall exemptions. If a window stays open ten minutes after a leg reports exit,
 the owning `wave drive` flags it once per leg. Check the run and recover `EXECUTION_RESULT`.
 
-`execution assign` exits 5 before reservation or wake for either:
+`execution assign` exits 5 before reservation or wake for either condition below.
 
 - Beyond 30 minutes (`window_attention_seconds`), move named workers or approve suspension with
   `--allow-suspend <request_id>`. However opened, longer windows trigger `wave drive` attention
@@ -120,7 +120,6 @@ the owning `wave drive` flags it once per leg. Check the run and recover `EXECUT
 - Worker and prep inputs (64 distinct patterns combined) need `--wave <wave.json>`. For conflicts
   or changes on `vars.MAIN` since the merge base, rebase or approve history with `--allow-drift
   <request_id>`. Repair failed comparisons. Missing inputs or unmatched patterns warn.
-  `ASSIGN INPUTS HOLD` counts wave PRs whose merges would wait.
 
 While the window is opening or open:
 
