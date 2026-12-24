@@ -507,6 +507,8 @@ class LaunchBatch(unittest.TestCase):
         os.symlink(os.path.join(self.dir, "gone-worktree", "..", "reports"), self.stale)
         self.events: list[str] = []
         self.contacts: list[str] = []  # the anchor and the preflight, asked
+        self.modes: list[str] = []  # each start's plan_only word (PLAN ONLY)
+        self.passed: list[list[str]] = []  # and its CLI args
 
     def spec(self, name: str, *extra: str, box: str = "local") -> list[str]:
         return [box, name, "--target-repo", "o/r", "--kind", "claude", "--brief", self.brief,
@@ -529,6 +531,8 @@ class LaunchBatch(unittest.TestCase):
                 return Done(0, (pins or {}).get(words[1], self.SHA) + "\n")
             self.assertTrue(script.endswith(farside.LAUNCH), "the start, past the gate")
             self.events.append(f"start {words[0]}")
+            self.modes.append(words[14])
+            self.passed.append(words[15:])
             return Done(0, "")
         return run
 
@@ -725,6 +729,64 @@ class LaunchBatch(unittest.TestCase):
                 if want:
                     self.assertIn(f"o/r {branch} moved or differs from fetched base {self.SHA} (now {tip})", said)
                     self.assertEqual(self.events, ["fetch"])
+
+    def test_a_plan_only_launch_reads_no_gate_and_keeps_every_other_fence(self) -> None:
+        """workers.py's PLAN ONLY: against a base that would refuse, the gate alone is not read."""
+        rc, _, said, anchor, base_check, preflight = self.launch(self.spec("w1", "--plan-only", "--", "--model", "m"), refuse)
+        self.assertEqual((rc, base_check.call_count, anchor.call_count, preflight.call_count), (0, 0, 2, 1))
+        self.assertEqual((self.events, self.modes, self.passed), (["fetch", "start w1"], ["1"], [["--model", "m"]]))
+        self.assertIn("BASE GATE DEFERRED local/w1: --plan-only; before GO_IMPLEMENT run fleet-worker.sh gate"
+                      " --target-repo o/r --base-branch main\n", said)
+        self.assertEqual(self.outcome("w1"), (0, "started"))
+        # After `--` the word is the CLI's: an ordinary launch, which the same base refuses.
+        self.events.clear()
+        rc, _, said, _, base_check, _ = self.launch(self.spec("w2", "--", "--plan-only"), refuse)
+        self.assertEqual((rc, base_check.call_count, self.events), (1, 1, ["fetch"]))
+        self.assertNotIn("DEFERRED", said)
+        # A refusal at either fence, or of the box, starts nothing.
+        for fences, preflight_rc, want in (([1], 0, []), ([0], 1, []), ([0, 1], 0, ["fetch"])):
+            self.events.clear()
+            with (self.subTest(fences=fences, preflight_rc=preflight_rc),
+                  patch.object(workers, "anchor_gate", side_effect=fences),
+                  patch.object(workers, "run_preflight", return_value=Done(preflight_rc, "PREFLIGHT")),
+                  patch.object(workers, "run_on", side_effect=self.far()),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(workers.cmd_launch(self.cfg, self.spec("w3", "--plan-only")), 1)
+                self.assertEqual(self.events, want)
+                self.assertEqual(self.outcome("w3"), (1, "pre-start"))
+
+    def test_plan_only_usage_is_refused_before_anything_is_read(self) -> None:
+        no_target = [w for w in self.spec("w1") if w not in ("--target-repo", "o/r")]
+        plan = self.spec("w1", "--plan-only")
+        cases = (
+            ([*plan, "--wait", "60"], "takes no --wait"),
+            ([*plan, "--force"], "takes no --wait, --force"),
+            ([*plan, "--allow-red-base", "red"], "takes no --wait, --force"),
+            ([*plan, "--triage-halt", "h"], "takes no --wait, --force"),
+            ([*no_target, "--plan-only"], "--target-repo <owner/repo> required"),
+            ([*plan, "--base-branch", "-x"], "invalid --base-branch"),
+            ([*plan, "--base", "origin/-x"], "invalid --base-branch"),
+            ([plan, self.spec("w2")], "all --plan-only or none"),
+            ([plan], "so it takes no --wait"),
+        )
+        for args, words in cases:
+            if isinstance(args[0], list):  # a batch's launches
+                args = ["--batch", self.batch(*cast(list[list[str]], args)), *(["--wait", "60"] if len(args) == 1 else [])]
+            with self.subTest(words=words, args=args[-3:]), self.assertRaises(cli.Exit) as caught:
+                self.launch(cast(list[str], args), admit)
+            self.assertEqual(caught.exception.rc, 2)
+            self.assertIn(words, str(caught.exception))
+            self.assertEqual((self.events, self.contacts), ([], []), "nothing asked of a box or the anchor")
+
+    def test_a_plan_only_batch_reads_no_gate_and_may_start_from_several_commits(self) -> None:
+        second = self.spec("w2", "--base", "origin/next", "--base-branch", "main", "--plan-only")
+        rc, _, said, anchor, base_check, preflight = self.launch(
+            ["--batch", self.batch(self.spec("w1", "--plan-only"), second)], refuse, pins={"origin/next": "b" * 40})
+        self.assertEqual((rc, base_check.call_count, anchor.call_count, preflight.call_count), (0, 0, 3, 1))
+        self.assertEqual((self.events, self.modes), (["fetch", "fetch", "start w1", "start w2"], ["1", "1"]))
+        self.assertEqual(said.count("BASE GATE DEFERRED batch[local/w1 local/w2]"), 1, said)
+        self.assertIn("2 of 2 started --plan-only, the base gate deferred to GO", said)
+        self.assertNotIn("base verdict", said)
 
     def test_an_admitted_batch_exits_unknown_first_then_the_first_refusal(self) -> None:
         self.assertEqual(workers.batch_exit([0, 0], ["started", "started"]), 0)
@@ -1067,9 +1129,9 @@ class WorkerRepoFence(unittest.TestCase):
             rc = workers.cmd_launch(cfg, ["local", "w", "--target-repo", "Example/Project", "--kind", "codex",
                                           "--cwd", "/checkout", "--brief", brief.name, "--", "--model", "m"])
         self.assertEqual(rc, 0)
-        # The far side's 14 positional words, the target last, then the CLI args (LAUNCH_WORKTREE's shift 14).
-        self.assertEqual(seen[-1][13:], ["example/project", "--model", "m"])
-        self.assertIn('target="${14}"; shift 14', farside.LAUNCH_WORKTREE)
+        # The far side's 15 positional words, the target and plan_only last, then the CLI args (LAUNCH_WORKTREE's shift 15).
+        self.assertEqual(seen[-1][13:], ["example/project", "0", "--model", "m"])
+        self.assertIn('target="${14}" plan_only="${15}"; shift 15', farside.LAUNCH_WORKTREE)
 
 
 def cast_args(value: object) -> list[str]:
@@ -1842,7 +1904,7 @@ exec "$REAL_TMUX" -f /dev/null "$@"
             args = ["w", "0", "stamp", "mid", "5", "", "1", "", "", "", "", ""]
         else:
             script = farside.LAUNCH
-            args = ["w", "codex", self.dir, "", "", "", "", "coord", "0", "stamp", "5", "", "far", ""]
+            args = ["w", "codex", self.dir, "", "", "", "", "coord", "0", "stamp", "5", "", "far", "", "0"]
             if refuse:
                 env["REFUSE_WORKER"] = "1"
         done = subprocess.run(
@@ -1867,6 +1929,108 @@ exec "$REAL_TMUX" -f /dev/null "$@"
     @unittest.skipUnless(shutil.which("jq"), "Codex launch reads the thread ID with jq")
     def test_cold_launch_uses_the_probe_server_without_a_retry(self) -> None:
         self.cold_start()
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "a launch over a git checkout, its thread ID read with jq")
+    def test_a_plan_only_record_names_the_head_the_worker_reads(self) -> None:
+        """PLAN ONLY's ``startup_head`` is read after the launch's last probe: here that probe itself
+        moves the checkout's HEAD, past both the pinned base and what the preparation saw. The
+        worker's own git reads the same commit, though its caller's GIT_DIR is another repository's."""
+        self.plan_only_start(server_first=False)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("git"), "a launch over a git checkout, its thread ID read with jq")
+    def test_a_plan_only_worker_reads_its_head_on_a_server_holding_a_foreign_git_dir(self) -> None:
+        self.plan_only_start(server_first=True)
+
+    def commit(self, repo: Path, message: str) -> str:
+        """An empty commit in ``repo``, a repository made when absent."""
+        real = shutil.which("git") or "git"
+        if not repo.exists():
+            subprocess.run([real, "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run([real, "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                        "commit", "-q", "--allow-empty", "-m", message], check=True)
+        return subprocess.run([real, "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+    def plan_only_start(self, *, server_first: bool) -> None:
+        root = Path(self.dir)
+        env = self.cold_env()
+        real = shutil.which("git") or "git"
+        repo = root / "repo"
+        base, later = self.commit(repo, "base"), self.commit(repo, "later")
+        subprocess.run([real, "-C", str(repo), "reset", "-q", "--hard", base], check=True)
+        (root / "bin/git").write_text(
+            f'#!/bin/sh\ncase " $* " in *" credential "*) echo password=fixture ;; *) exec {shlex.quote(real)} "$@" ;; esac\n')
+        (root / "bin/gh").write_text(
+            f"#!/bin/sh\nunset GIT_DIR\n{shlex.quote(real)} -C {shlex.quote(str(repo))} update-ref HEAD {later}\necho fixture\n")
+        (root / "bin/codex").write_text(
+            "#!/bin/sh\necho '{\"type\":\"thread.started\",\"thread_id\":\"fixture\"}'\n"
+            f"git rev-parse HEAD > {shlex.quote(str(root / 'worker-head.new'))}\n"
+            f"mv {shlex.quote(str(root / 'worker-head.new'))} {shlex.quote(str(root / 'worker-head'))}\nexec sleep 30\n")
+        self.commit(root / "other", "another repository's")
+        env["GIT_DIR"] = str(root / "other/.git")
+        if server_first:
+            subprocess.run([self.real, "-L", self.sock, "-f", "/dev/null", "new-session", "-d", "-s", "holder", "sleep 60"],
+                           env=env, check=True)
+            del env["GIT_DIR"]
+        (root / "incoming").mkdir()
+        (root / "incoming/w-stamp.md").write_text("hello\n")
+        args = ["w", "codex", str(repo), "", "", base, "", "coord", "0", "stamp", "5", "", "far", "o/r", "1"]
+        done = subprocess.run(["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH,
+                              env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done)
+        meta = (root / "workers/w/meta").read_text().splitlines()
+        self.assertEqual([line for line in meta if line.startswith("startup_head=")], [f"startup_head={later}"])
+        self.assertIn(f" startup_head={later} cwd=", done.stdout)
+        for _ in range(50):
+            if (root / "worker-head").exists():
+                break
+            time.sleep(0.1)
+        self.assertEqual((root / "worker-head").read_text(), later + "\n")
+
+    @unittest.skipUnless(shutil.which("git"), "a launch over a git checkout")
+    def test_a_fresh_worktree_is_the_requested_repositorys_under_a_foreign_git_dir(self) -> None:
+        """The fetch resolves, and the worktree is added to, the ``--repo`` given: with the gate
+        deferred no fetched-tip comparison would notice another repository's."""
+        root = Path(self.dir)
+        real = shutil.which("git") or "git"
+        self.commit(root / "origin", "the project's")
+        subprocess.run([real, "clone", "-q", str(root / "origin"), str(root / "repo")], check=True)
+        self.commit(root / "foreign-origin", "another project's")
+        subprocess.run([real, "clone", "-q", str(root / "foreign-origin"), str(root / "foreign")], check=True)
+        want = self.commit(root / "origin", "the project's, later")
+        env = {**os.environ, "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "TMUX_SOCKET": self.sock,
+               "GIT_DIR": str(root / "foreign/.git")}
+
+        def far(script: str, *args: str) -> str:
+            done = subprocess.run(["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + script,
+                                  env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done)
+            return done.stdout.splitlines()[-1]
+
+        self.assertEqual(far(farside.LAUNCH_FETCH, str(root / "repo"), "origin/main", "10"), want)
+        made = far(farside.LAUNCH_PREPARE, "w", "codex", "", str(root / "repo"), "claude/w", want, "", "coord", "0", "stamp",
+                   "5", "", "far", "o/r", "1")
+        read = subprocess.run([real, "-C", made, "rev-parse", "HEAD", "--path-format=absolute", "--git-common-dir"],
+                              check=True, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual((read[0], os.path.realpath(read[1])), (want, os.path.realpath(root / "repo/.git")))
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root enters any directory")
+    def test_a_checkout_that_cannot_be_entered_starts_nothing(self) -> None:
+        """Unresolved, its path would be empty, and the launcher's own directory's commit recorded."""
+        root = Path(self.dir)
+        env = self.cold_env()
+        self.commit(root / "launcher", "the launcher's own")
+        closed = root / "closed"
+        closed.mkdir()
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o700)
+        (root / "incoming").mkdir()
+        (root / "incoming/w-stamp.md").write_text("hello\n")
+        args = ["w", "codex", str(closed), "", "", "", "", "coord", "0", "stamp", "5", "", "far", "o/r", "1"]
+        done = subprocess.run(["bash", "-s", "--", *args], input=farside.HELPERS + farside.ghprobe("5") + farside.LAUNCH,
+                              cwd=root / "launcher", env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, done.stdout), (1, f"LAUNCH REFUSED far/w: cannot enter {closed}\n"))
+        self.assertFalse((root / "workers/w").exists())
+        self.assertFalse((root / "attempts").exists(), "no worker session was tried")
 
     def test_cold_resume_uses_the_probe_server_without_a_retry(self) -> None:
         self.cold_start(resume=True)

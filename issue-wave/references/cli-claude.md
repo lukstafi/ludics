@@ -72,6 +72,7 @@ prints the session id that addresses every later intervention. Its base gate tak
 `--wait=0 --snapshot` read, so the coordinator may keep a `base --wait` observer running.
 A pending or unknown verdict still refuses launch; retry after a verdict is available. No
 saved verdict is reused, and a new worktree stays pinned to the fetched SHA the gate confirms.
+`--plan-only` skips that read for a plan-first worker (SKILL.md, *Wave mode*).
 
 `attach` blocks until the worker's turn ends and prints one verdict line, riding out ssh drops
 and box naps by retrying

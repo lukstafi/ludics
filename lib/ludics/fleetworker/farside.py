@@ -55,6 +55,12 @@ from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 # addressed the box by, so every line it prints is greppable by that name.
 HELPERS = r"""set -uo pipefail
 expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
+# The variables by which an environment names a git repository; they outrank the directory a command
+# runs in and `git -C`. A git hook or `git rebase --exec` exports them, a local launch inherits its
+# caller's, and a tmux server keeps those it was started with. The launch's own git (LAUNCH_FETCH,
+# LAUNCH_WORKTREE) and every worker (tm_worker) go without, so all of them read the checkout they
+# were given. GIT_CONFIG_* stays: it names no repository, and a box may pass credentials in it.
+GIT_REPO_VARS="GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX"
 tmux_exe=""
 tm() {
   local verb=$1 exe=${tmux_exe:-tmux}
@@ -80,7 +86,7 @@ tm_new() {
 # tm_worker <name> <dir>: the worker's own session, running <dir>/run.sh, tried again as tm_new's
 # is, but only once nothing can have started (#716). Each try's command passes a FENCE before it
 # execs run.sh: a directory made for that try alone, which the command removes (`rmdir <fence> &&
-# exec bash run.sh`). rmdir is atomic and a command whose rmdir fails exits, so each fence is
+# exec env <without GIT_REPO_VARS> bash run.sh`). rmdir is atomic and a command whose rmdir fails exits, so each fence is
 # passed once, by its try's command or by this function. After a try that met an exiting server,
 # a live session tagged with this record is that try having worked (only launches in the same
 # state directory share the lock). After any failed try
@@ -100,7 +106,7 @@ tm_worker() {
   for i in 1 2 3 4 5; do
     f=$(mktemp -d "$2/start.XXXXXX" 2>/dev/null) || { printf '%s\n' "cannot make a start fence under $2" >&2; return 1; }
     # One tmux command group: a duplicate name must never retag the winner.
-    err=$(tm new-session -d -s "$s" "rmdir $(printf '%q' "$f") 2>/dev/null && exec bash $(printf '%q' "$2/run.sh")" \
+    err=$(tm new-session -d -s "$s" "rmdir $(printf '%q' "$f") 2>/dev/null && exec env$(printf ' -u %s' $GIT_REPO_VARS) bash $(printf '%q' "$2/run.sh")" \
       \; set-option -t "=$s:" @iw-owner "$owner" 2>&1 >/dev/null) && return 0
     case "$err" in *"server exited unexpectedly"*) [ "$(session_owner "$1")" != "$owner" ] || return 0 ;; esac
     if ! rmdir "$f" 2>/dev/null; then [ "$(session_owner "$1")" = "$owner" ] && return 0; printf '%s\n' "$err" >&2; return 2; fi
@@ -1437,7 +1443,8 @@ LAUNCH_EXISTS = '[ -e "$(expand_tilde "$1")" ]\n'
 
 # `launch --repo`: fetch before the base is read, and print the immutable commit the worktree will
 # start from. Args: repo base fetch_timeout.
-LAUNCH_FETCH = r"""repo=$(expand_tilde "$1"); base="$2"; fetch_timeout="$3"
+LAUNCH_FETCH = r"""unset $GIT_REPO_VARS
+repo=$(expand_tilde "$1"); base="$2"; fetch_timeout="$3"
 bounded "$fetch_timeout" git -C "$repo" fetch -q origin >/dev/null; frc=$?
 [ "$frc" -ne 124 ] || { echo "LAUNCH REFUSED: git fetch in $repo timed out after ${fetch_timeout}s" >&2; exit 1; }
 [ "$frc" -eq 0 ] || { echo "LAUNCH REFUSED: fetch failed in $repo" >&2; exit 1; }
@@ -1446,11 +1453,14 @@ git -C "$repo" rev-parse --verify "$base^{commit}"
 
 
 # `launch`'s far side, after ghprobe. Args: name kind cwd repo branch base sid coord replace stamp
-# fetch_timeout bid fbox target, then the extra CLI args (target: the --target-repo, lowercased,
-# which the record keeps as `target_repo` for RECORD_TARGET). The brief was staged beside the record
+# fetch_timeout bid fbox target plan_only, then the extra CLI args (target: the --target-repo, lowercased,
+# which the record keeps as `target_repo` for RECORD_TARGET; plan_only: 1 for a `launch --plan-only`, whose
+# record keeps `startup_head`, workers.py's PLAN ONLY). The brief was staged beside the record
 # ($STATE/incoming/<name>-<stamp>.md) and is moved into place only after the guards pass, so a
 # refused launch leaves a finished worker's brief untouched.
-LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}"; shift 14
+LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}" plan_only="${15}"; shift 15
+unset $GIT_REPO_VARS
+startup_head=""
 d="$WORKERS/$name"; incoming="$STATE/incoming/$name-$stamp.md"
 # Until the lock is held nothing here is ours but the staged brief; `fresh` (this launch
 # creates the record, so a refusal removes it whole) is decided under the lock.
@@ -1517,7 +1527,10 @@ fi
 # is written, so two launches under different names cannot both pass the scan.
 msg=$(take_lock "$STATE/launch.lock" 120 "launch lock") || refuse "another launch on this box is publishing its record ($msg)"
 blaunch="$STATE/launch.lock"   # set only once acquired: on_exit must never release another holder's lock
-canon_cwd=$(cd "$cwd" 2>/dev/null && pwd -P); cwd="$canon_cwd"   # the record holds the resolved absolute path
+# The record holds the resolved absolute path. An unresolved one would be empty, which cd and `git -C`
+# both read as wherever the launcher runs.
+canon_cwd=$(cd "$cwd" 2>/dev/null && pwd -P) && [ -n "$canon_cwd" ] || refuse "cannot enter $cwd"
+cwd="$canon_cwd"
 for om in "$WORKERS"/*/meta; do
   [ -f "$om" ] || continue
   oname=$(basename "$(dirname "$om")"); [ "$oname" = "$name" ] && continue
@@ -1588,6 +1601,13 @@ args_save "$d" "$@" || refuse "cannot write $d/cli-args"
 model_meta "$d" "$kind" "$@" || refuse "cannot record the model in $d/meta"
 tmux_env_check || refuse "$tmux_env_msg"   # the preflight's read may be minutes old
 tmux_gh_check "" hold || refuse "$tmux_gh_msg"   # and so may its GitHub probe of the server
+if [ "$plan_only" = 1 ]; then
+  # The last step before the worker: the probes above can take a minute, and a standing launch held
+  # no lock between its preparation and this start, so an earlier read could name another commit.
+  startup_head=$(git -C "$cwd" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) && [ -n "$startup_head" ] ||
+    refuse "--plan-only records the commit the worker starts from, and $cwd has no readable HEAD"
+  meta_set "$d" startup_head "$startup_head" || refuse "cannot record startup_head in $d/meta"
+fi
 tm_worker "$name" "$d"; trc=$?
 if [ "$trc" = 2 ]; then
   started=1   # run.sh ran: its record is the evidence of what it did, never rolled back
@@ -1609,14 +1629,15 @@ if [ "$kind" = codex ] || [ "$kind" = gemini ]; then
   done
   [ -n "$sid" ] && echo "session=$sid" >> "$d/meta"
 fi
-echo "LAUNCHED $BOX/$name kind=$kind session=${sid:-unknown} model=$(meta_get "$d" model) effort=$(meta_get "$d" effort) cwd=$cwd stream=$d/stream.jsonl${archive:+ replaced=$archive}"
+echo "LAUNCHED $BOX/$name kind=$kind session=${sid:-unknown} model=$(meta_get "$d" model) effort=$(meta_get "$d" effort)${startup_head:+ startup_head=$startup_head} cwd=$cwd stream=$d/stream.jsonl${archive:+ replaced=$archive}"
 """
 
 
 # Opt-in result channel: only JSON travels on stdout, including over ssh. Human output
 # keeps its bytes on stderr. Preparation also uses JSON so no path is split on a newline.
 LAUNCH_RESULT = r'''jq -cn --arg worker "$name" --arg host "$BOX" --arg session "${sid:-unknown}" --arg worktree "$cwd" \
-  '{worker:$worker,host:$host,session:$session,worktree:$worktree}'
+  --arg startup_head "$startup_head" \
+  '{worker:$worker,host:$host,session:$session,worktree:$worktree} + if $startup_head == "" then {} else {startup_head:$startup_head} end'
 '''
 
 
