@@ -1895,6 +1895,18 @@ class Queue(DriveCase):
             self.assertEqual([c[1:4:2] for c in self.launched()], [["unprep", "t51"], ["prep", "t52"], ["launch", "t52"]])
             self.assertNotIn("--host", self.launched()[1], "the agent host, mac")
 
+    def test_a_silent_agent_host_takes_no_open_entry_for_the_pass(self) -> None:
+        """The agent host is placed on unprobed, so the un-prepare's silence is all this pass knows of it."""
+        self.queue({"task": "t51", "profile": "sol", "host": "mac"}, {"task": "t52", "profile": "sol", "hosts": ["mac", "far"]},
+                   capacity={"far": 1, "mac": 3})
+        self.rows = [row("t51", state="pending", agent_host="mac")]
+        self.manifest("t51", "mac", A)
+        self.rc["wave unprep"] = waveunprep.HOST_UNREAD
+        with self.world():
+            self.once()
+            self.assertEqual([c[1:4:2] for c in self.launched()], [["unprep", "t51"], ["prep", "t52"], ["launch", "t52"]])
+            self.assertEqual(self.placed(), ["far"], "mac has more free places, and did not answer")
+
     def test_a_silent_box_under_an_approved_re_prep_does_not_end_the_pass(self) -> None:
         """The approval's checkpoint is a ledger line of this pass, and is no answer from the box."""
         self.reassigned_prep()

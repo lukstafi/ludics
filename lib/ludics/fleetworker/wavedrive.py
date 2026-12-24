@@ -569,8 +569,9 @@ file, retry and un-prepare. A place a start took counts for the rest of the pass
 one that ended holding its slot (A SLOT HELD), and a stale task un-prepared, which keeps its place
 in the file's order for the tick that prepares it again. So does a stale task whose un-prepare
 could not read its box alone (ludics#1940): it waits there for the next tick, no ledger line
-written, and the pass goes on. For the rest of the pass no entry naming that box as its ``host``
-is started: it bypasses THE PROBE, and its launch there would end ``UNKNOWN``, final. The pass ends:
+written, and the pass goes on. For the rest of the pass nothing is placed on that box unprobed (an
+entry that names it as its ``host``, or any entry when it is the agent host: THE PROBE), since a
+launch there would end ``UNKNOWN``, final. The pass ends:
   - at a halt that did not answer, a closed gate or an unreachable anchor, as before;
   - before any start past the first, at a halt: ``halted`` is read again there, since prep and
     un-prepare refuse under one, and a refused prep is final. A halt raised inside one start is
@@ -2717,6 +2718,8 @@ class Driver:
     def place(self, queued: Queued, ranked: list[str]) -> str:
         """THE PROBE: try boxes with a free place in order, remembering why each failed."""
         for host in ranked:
+            if host in self.unread.values() and (queued.host or host == self.wave.agent_host):
+                continue  # THE FILL (the header): no probe below would find that the box still does not answer
             if queued.host:
                 return host
             if now() < self.shut.get(host, 0):
@@ -2946,8 +2949,6 @@ class Driver:
             if missing:
                 self.tell_missing(slot, queued, missing)
                 continue  # a missing prerequisite must not hold up another due task
-            if queued.host in self.unread.values():
-                continue  # THE FILL (the header): the box did not answer this pass, and nothing else would probe it
             if began is not None:
                 if now() - began >= FILL:
                     return  # THE FILL (the header): the returned turns are answered before the next start
