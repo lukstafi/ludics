@@ -1720,12 +1720,14 @@ class Unread:
 WAKE_LAB_ANCHOR = re.compile(r"[A-Za-z0-9._@][A-Za-z0-9._@-]*")
 
 
-def unreachable_lines(anchor: str, voice: Voice = SLOT_VOICE) -> tuple[str, ...]:
-    """The UNREACHABLE refusal: the registry line, then why a freshly woken box may only need a retry."""
+def unreachable_lines(anchor: str, caller: str, voice: Voice = SLOT_VOICE) -> tuple[str, ...]:
+    """The UNREACHABLE refusal: the registry line, then why a freshly woken box may only need a retry.
+    ``caller`` is the box whose ssh to the anchor failed, or empty where this host has no fleet name."""
+    box = shlex.quote(caller) if caller else "<box>"
     retry = (f"{voice.prefix} UNREACHABLE {anchor}: a box woken in the last few minutes may only need its"
              f" ssh to {anchor} to come up; retry in a minute")
     if WAKE_LAB_ANCHOR.fullmatch(anchor):
-        retry += (f" (on a native-Linux box, WAKE_LAB_ANCHOR={anchor} wake-lab.sh --wait <box> waits for that"
+        retry += (f" (on a native-Linux box, WAKE_LAB_ANCHOR={anchor} wake-lab.sh --wait {box} waits for that"
                   " leg; it does not ask a WSL guest's)")
     else:
         retry += ", once its route to the anchor is up"
@@ -1743,8 +1745,9 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
         # the caller that a retry may be all it needs, and -- for an anchor wake-lab accepts, on a
         # native-Linux box -- that `wake-lab.sh --wait` waits for it. The command names this
         # anchor, this box's spelling of it, as WAKE_LAB_ANCHOR wants: wake-lab's own default
-        # (mac-studio) is FLEET_ANCHOR's default, not whatever this one is.
-        return Unread(4, unreachable_lines(cfg.anchor, voice), f"anchor {shlex.quote(cfg.anchor)} unreachable")
+        # (mac-studio) is FLEET_ANCHOR's default, not whatever this one is. The box it names is this
+        # host, whose ssh failed: a leg's ``box`` is its execution host, which made no read here.
+        return Unread(4, unreachable_lines(cfg.anchor, cfg.local_box, voice), f"anchor {shlex.quote(cfg.anchor)} unreachable")
     if done.rc != 0:
         return Unread(1, (substitution(done.out), f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"),
                       f"registry read failed (exit {done.rc})")

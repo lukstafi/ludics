@@ -1937,6 +1937,8 @@ sys.exit(leg.leg_command(cfg, ['--request', 'it', '--rev', 'main', '--checkout',
         self.assertEqual(unread.rc, 4)
         self.assertEqual(unread.lines[0], "EXECUTION LEG UNREACHABLE far-anchor: registry unread, nothing ran")
         self.assertTrue(unread.lines[1].startswith("EXECUTION LEG UNREACHABLE far-anchor: a box woken"))
+        # The ssh that failed is the agent host's own, never the execution host's.
+        self.assertIn("wake-lab.sh --wait agent waits", unread.lines[1])
 
     def test_a_record_gone_from_the_registry_after_the_wait_is_refused(self) -> None:
         result, out, err, _ = self.wait([[window("w1", "concluded")]], ["--wait-window=30"])

@@ -9556,8 +9556,8 @@ expect "a registry that does not answer takes no slot (exit 4)" 4 "^EXECUTION SL
 grep -q "^x$" <<<"$out" && ko "the batch ran over an unread registry: $out" || ok "...and runs nothing"
 # ludics-lite#617: still at once, and the refusal tells a caller whose box just woke that only its
 # ssh to the anchor may be missing, so a retry may be all it needs.
-grep -q "^EXECUTION SLOT UNREACHABLE far-anchor: a box woken in the last few minutes may only need its ssh to far-anchor to come up; retry" <<<"$out" \
-  && ok "...and its refusal says a box woken minutes ago may only need its anchor leg, so retry" \
+grep -q "^EXECUTION SLOT UNREACHABLE far-anchor: a box woken in the last few minutes may only need its ssh to far-anchor to come up; retry.* wake-lab.sh --wait testbox waits" <<<"$out" \
+  && ok "...and its refusal says a box woken minutes ago may only need its anchor leg, so retry, and names that box" \
   || ko "the unreachable refusal gives no retry hint for a freshly woken box: $out"
 expect "execution hold --why needs its text" 2 "execution hold: expected text for --why" -- "${FWS[@]}" execution hold --why "" -- true
 expect "execution slot --cpu and --gpu together are refused whatever their order" 2 "--cpu and --gpu are exclusive" -- "${FWS[@]}" execution slot --gpu --cpu -- true
