@@ -267,13 +267,6 @@ class LinksTest(Case):
         for label, link in shapes:
             with self.subTest(label):
                 self.link_case(f"outside the shape, so not read: {label}", 0, "0 failed", f"See {link}.")
-        self.link_case(
-            "outside the shape, so not read: a link split across two lines",
-            0,
-            "0 failed",
-            "See [a target on the next line](",
-            "references/gone.md).",
-        )
         # The target must be SPELLED as a path in this checkout: a percent escape is a reading this
         # scan does not do (round 2, P2). The DECODED file is planted, so neither a literal probe
         # nor a decoding one could pass here by accident.
@@ -287,6 +280,31 @@ class LinksTest(Case):
             "0 failed",
             "See [an angle-bracket destination](<references/gone.md>).",
         )
+
+    # A reflow that splits a link takes it out of the reading, so in the prompts the split itself is
+    # refused: each target here resolves, and the split is the one defect (#1641).
+    def test_split_link(self) -> None:
+        R = self.root
+        split = ("See [the", "notes](references/notes.md).")
+        refused = "a link is split across lines, so its target is not checked"
+        self.link_case("a link whose label is split across lines is refused", 1, refused, *split)
+        self.link_case(
+            "...and one whose target is on the next line",
+            1,
+            refused,
+            "See [a target on the next line](",
+            "references/notes.md).",
+        )
+        links_tree(R)
+        write(f"{R}/alpha/references/more.md", "# More\n\nSee [the\nnotes](notes.md).\n")
+        self.expect(
+            "...in a reference file too, at the line of its `](`",
+            1,
+            f"FAIL: alpha/references/more.md: line 4: {refused}",
+        )
+        links_tree(R)
+        links_body(R, "README.md", "See [the", "notes](alpha/references/notes.md).")
+        self.expect("the READMEs are outside the refusal", 0, "0 failed")
 
     # There is no fenced-code scope, which is the reading's one gap that cuts both ways -- pinned
     # from both sides, so it is a decision on record rather than a hole nobody meant.

@@ -166,8 +166,8 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    pre-authorizes the worker's own targeted test batches there -
    each through the project runner (`tools/test-run.sh run ...`), blocked to completion inside
    the turn, reported by run directory in the worker's messages - with no per-batch request. Each
-   is concluded at hand-back from its own box's last batch, in the [standing
-   form](executions.md#standing-iteration-reservation). Being standing, it consumes no
+   is concluded at hand-back from its own box's last batch, in the
+   [standing form](executions.md#standing-iteration-reservation). Being standing, it consumes no
    correctness slot, so a box holds as many as it has workers and a worker never waits on a
    sibling's brief-reading to start. The brief tells the worker to wrap each batch in the
    run-time lock instead - `fleet-worker.sh execution slot --bg <parent> --wait <batch-wait>
@@ -224,12 +224,12 @@ and a release through five PRs on 2026-09-15 with no stranded worker.
    `resolved_revision`, never the branch. Its stderr has one `ASSIGN ASSIGNED|REFUSED|ALREADY|UNKNOWN
    <id>` line per block. The coordinator resumes the worker by its agent ID (the runtime's
    continue-an-agent form: SendMessage to the agent's name or ID, never a fresh Agent call) with
-   that stdout, when not empty. For a block refused, hold the worker idle ([Idle
-   workers](#idle-workers)) and run the same call again later: a block already assigned answers
+   that stdout, when not empty. For a block refused, hold the worker idle
+   ([Idle workers](#idle-workers)) and run the same call again later: a block already assigned answers
    `ALREADY` and is neither dispatched nor printed again. Or answer `EXECUTION_REFUSED <reason>`
    so the worker keeps implementing. An `UNKNOWN` is reconciled, never retried blind.
-4. **Result.** The resumed worker runs only the assigned command, in the form of [Blocking on a
-   run](#blocking-on-a-run). Correctness uses
+4. **Result.** The resumed worker runs only the assigned command, in the form of
+   [Blocking on a run](#blocking-on-a-run). Correctness uses
    `fleet-worker.sh execution slot --bg <parent> --wait <batch-wait> --wait-window -- <command>` (a plain harness or benchmark as
    `<command>` = `fleet-worker.sh execution hold --record <new dir> -- <it>`), which bounds the box's
    load, and an assigned leg goes under `bg-run.sh spawn <parent> --`. An exclusively reserved measurement runs without `execution slot`

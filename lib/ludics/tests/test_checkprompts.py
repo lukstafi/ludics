@@ -20,7 +20,7 @@ from ludics.checkprompts import __main__ as entry
 from ludics.checkprompts.bytes_view import awk_records, lat, records, u
 from ludics.checkprompts.cleanup import invocation_options, lex
 from ludics.checkprompts.frontmatter import Refused, Resolved, frontmatter, value_of, well_formed_bytes
-from ludics.checkprompts.links import heading_slugs, md_links, render_spans, resolve, slug
+from ludics.checkprompts.links import heading_slugs, md_links, render_spans, resolve, slug, split_links
 from ludics.checkprompts.registers import fixture_command, indexed, platforms_of
 from ludics.checkprompts import sectionrefs
 from ludics.checkprompts.roster import roster_of, stated_boxes
@@ -302,6 +302,34 @@ class LinksTest(unittest.TestCase):
         )
         got = [(link.target, link.resolved, link.anchor) for link in md_links("s/S.md", "s", text)]
         self.assertEqual(got, [("gone.md", "s/gone.md", ""), ("a_(b).md#h", "s/a_(b).md", "h")])
+
+    def test_split_links(self) -> None:
+        cases: dict[str, tuple[str, list[int]]] = {
+            "a label": ("See [the\nnotes](n.md).\n", [2]),
+            "a label over three lines": ("[the\nlong\nnotes](n.md)\n", [3]),
+            "a label whose first line carries a whole link": ("[a](a.md) and [b\nc](c.md)\n", [2]),
+            "a second label, after a whole link": ("[a\nb](b.md) [c](c.md) [d\ne](e.md)\n", [2, 3]),
+            "a label with a bracket pair inside": ("[the [x]\n[y] notes](n.md)\n", [2]),
+            "a target on the next line": ("See [notes](\nn.md).\n", [1]),
+            "a title on the next line": ('See [notes](n.md\n"T").\n', [1]),
+            "a target that is never read": ("[the\nsite](https://x/) [the\npart](#p)\n", [2, 3]),
+            "whole links": ("[a](a.md)\n[b](b_(c).md) [![i](i.png)](c.md)\n", []),
+            "a paren inside a title": ('[a](a.md "Use ( here")\n', []),
+            "an escaped paren in a destination": ("[a](a\\(b.md)\n", []),
+            "an angle-bracket destination holding a paren": ("[a](<a(b.md>)\n", []),
+            "...and one before a title that is a paren": ('[a](<a.md> "(")\n', []),
+            "...holding a closing paren, then split": ("[a](<a)b.md>\n)\n", [1]),
+            "...holding a blank, then split": ("[a](<my notes.md>\n)\n", [1]),
+            "...holding an escaped angle bracket, then split": ("[a](<a\\>) b.md>\n)\n", [1]),
+            "a label the blank line ended": ("An open [bracket\n \nand ](prose).\n", []),
+            "a pair closed above": ("A [pair]\nand ](prose).\n", []),
+            "an escaped opener": ("An \\[escaped\nopener](n.md)\n", []),
+            "an escaped closer": ("An [escaped\ncloser\\](n.md)\n", []),
+            "a reference-style link": ("[the\nnotes][n]\n", []),
+        }
+        for label, (text, want) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(split_links(text), want)
 
     def test_slug(self) -> None:
         cases: dict[str, str | None] = {

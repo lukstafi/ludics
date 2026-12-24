@@ -87,10 +87,10 @@ bounds how many may be outstanding on a box, never how many runs the box carries
   that can outlast that, a window's wait included. A CLI Claude worker's shipped brief takes
   `--bg` for every batch, since one queued behind other workers' slots can outlast 600 s.
 - **A Codex worker, native or CLI: no `--bg` rule.** It has no subagent cap and keeps the
-  foreground command in its turn ([what a returned turn
-  means](native-codex.md#what-a-returned-turn-means)); a local native one with managed exec
-  sessions runs `bg-run.sh start` in that session when it needs a record, not `spawn` ([local
-  managed command sessions](native-codex.md#local-managed-command-sessions)).
+  foreground command in its turn
+  ([what a returned turn means](native-codex.md#what-a-returned-turn-means)); a local native one with managed exec
+  sessions runs `bg-run.sh start` in that session when it needs a record, not `spawn`
+  ([local managed command sessions](native-codex.md#local-managed-command-sessions)).
 
 **Nested slots.** A project runner may take the slot itself: OCANNL's `tools/test-run.sh` does,
 declaring `--cpu` when the backend it resolves is a CPU one. An `execution slot` inside a held
@@ -210,8 +210,8 @@ it runs: a logind `block` inhibitor on `sleep:idle`, or on macOS `caffeinate -i 
 assertions `wake-lab.sh sleep` reads and refuses on. A host with neither tool (a Linux without
 systemd) runs the command bare, and silently. `execution slot` takes the guard inside the slot,
 so a correctness batch needs nothing more. An exclusive measurement, which takes no slot of its
-own, runs as `fleet-worker.sh execution hold --request <request_id> -- <runner command>` ([the
-measurement's own run](#exclusivity-and-the-run-time-slots)): a registry it cannot read is a
+own, runs as `fleet-worker.sh execution hold --request <request_id> -- <runner command>`
+([the measurement's own run](#exclusivity-and-the-run-time-slots)): a registry it cannot read is a
 warning, and the hold proceeds. A bare `hold [--why <text>] -- <command>` takes the guard alone,
 with no slot, registry read or lease.
 
@@ -327,8 +327,8 @@ What the fields take:
 when the worker asks, so a request queued behind a halt or a busy box cannot go stale. It is
 resolved at ASSIGNMENT: `run`, `window` and `dispatch` read the branch's head on GitHub, record it
 as `resolved_revision`, and print `EXECUTION RESOLVED <id>: head-of:<branch> is <sha> ...`. The
-assignment names the resolved SHA, never the branch, and an [`execution
-leg`](#a-leg-on-another-box) of the request refuses any other commit. A reconcile to `reserved`
+assignment names the resolved SHA, never the branch, and an
+[`execution leg`](#a-leg-on-another-box) of the request refuses any other commit. A reconcile to `reserved`
 and a new dispatch resolve again.
 
 **Reserve and dispatch.** Run `fleet-worker.sh execution reserve <absolute-reserve.json>`, or -
@@ -523,8 +523,8 @@ running the leg again or calling it never started. What the caller decides and r
   execution host is the box. A leg's request names its far-side worktree as `checkout`, not the
   box's clone, and `--worktree` is spelled as the record spells it: a leg under one id never moves
   another worker's worktree. A non-standing record bound to one commit refuses a `--rev` that
-  comes to another; after a rebase, the coordinator's [`execution
-  rebind`](#reserve-launch-observe-conclude) moves that commit to the new head first. A
+  comes to another; after a rebase, the coordinator's
+  [`execution rebind`](#reserve-launch-observe-conclude) moves that commit to the new head first. A
   correctness leg runs under `execution slot`, a measurement under `execution hold --request <id>`
   (`--deadline` alone). A correctness leg releases its worktree for a [window](#exclusivity-and-the-run-time-slots).
   Without `--wait-window` it refuses. With it the caller waits and retries once at the same commit.
@@ -755,8 +755,8 @@ bound it however many standing records the box holds. Whether the leg is detache
 [form](#exclusivity-and-the-run-time-slots): a native Claude worker's every leg is.
 
 Each standing reservation is concluded at hand-back from its own box's last batch, with
-`--observed-from <the far-side checkout>`: its runner record in the [standing
-form](#standing-iteration-reservation), or the leg's `bg-run.sh` directory with `--from-bg-run`
+`--observed-from <the far-side checkout>`: its runner record in the
+[standing form](#standing-iteration-reservation), or the leg's `bg-run.sh` directory with `--from-bg-run`
 (looked for on the agent host too; `--box <box>` when that or the execution host does not answer).
 A leg no batch ran under has no far-side worktree to read, and its hand-back concludes it
 `not-launched` by itself (`execution.py`'s THE UNUSED LEG). A conclusion that reads a checkout
@@ -793,8 +793,8 @@ and messages instead ([native-codex.md](native-codex.md#worker-channel)).
 
 A detached CLI worker has no message channel to the coordinator, so its handoff is a Claude
 native worker's: before fleet tests or experiments it ends its
-turn with the `EXECUTION_REQUEST` ... `END_EXECUTION_REQUEST` block of the [Claude worker
-channel](native-claude.md#worker-channel), without starting that execution, and it ends the
+turn with the `EXECUTION_REQUEST` ... `END_EXECUTION_REQUEST` block of the
+[Claude worker channel](native-claude.md#worker-channel), without starting that execution, and it ends the
 result turn with one `EXECUTION_RESULT {json}` line. There are no request or result files.
 
 The coordinator observes the tracked `attach` exit, reads the turn's final message with
@@ -893,8 +893,8 @@ A dual-boot box in Ubuntu can be put into Windows first, from the anchor, under 
 exits 0 only once its native Git Bash answers; `wake-lab.sh boot-linux --as=<request_id> <box>`
 returns it, and `wake-lab.sh status <box>` then shows `os=linux`. `--as` names that reservation,
 and any other active one on the box refuses the reboot; `<box>` is the short name, `rog`, or the
-reservation's fleet name, `rog-nv-linux`. Once Linux is confirmed, follow [*Reserve, launch,
-observe, conclude*](#reserve-launch-observe-conclude) to conclude the reservation. Exit 3 is
+reservation's fleet name, `rog-nv-linux`. Once Linux is confirmed, follow
+[*Reserve, launch, observe, conclude*](#reserve-launch-observe-conclude) to conclude the reservation. Exit 3 is
 `NEEDS A PERSON`: tell the user at once rather than retrying. The README's lab section has the
 one-time sudoers grant each box needs. A box the site file's `boots_into` row keeps out of Windows
 (minix) is refused unless a person has already booted it there.
