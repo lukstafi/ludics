@@ -12,14 +12,29 @@ Every gh call is the shell's, argument for argument (``--jq`` filters included),
 read the way the shell read it (see ``shtext``). The two YAML readers were checked against the
 shell's awk programs on 6,000 generated workflow texts, each read four ways: identical answers.
 
-COMMIT FILE-LIST CACHE (ludics#1948). A commit's changed file list is immutable, so ``commit_files``
-caches valid API answers (0 < count < 300) under the ship-pr state directory
+COMMIT FILE-LIST CACHE (ludics#1948). A commit's changed file list and its first parent are
+immutable, so ``commit_files`` caches valid API answers (0 < count < 300, a full first-parent SHA)
+under the ship-pr state directory
 (``session.budget.dir`` when non-empty) at ``commit-files/<sha[:2]>/<sha>.json``, keyed by full
 40-char lowercase hex commit SHA, with no expiry. Only valid JSON objects
-``{"v": 1, "sha": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 600, each entry a
-non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the SHA-256 of
-canonical ``[v, sha, files]``) are trusted; any other content, truncation, checksum mismatch, or
-read error is treated as absent and re-read from GitHub. Cache failures never change a verdict.
+``{"v": 2, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 600,
+each entry a non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the
+SHA-256 of canonical ``[v, sha, parent, files]``) are trusted; any other content (a version 1 entry,
+which has no parent, included), truncation, checksum mismatch, or read error is treated as absent and
+re-read from GitHub. Cache failures never change a verdict.
+
+LONG RANGES (ludics#1950). A merge-commit repository adds several commits per first-parent step, so
+the range's total says little about the proof's cost. ``range_files`` asks for one compare page: a
+range it lists whole is walked on its rows, any other on each commit's own first parent.
+``ignore_max_commits`` bounds the commit reads one walk sends to GitHub; a cached commit costs none,
+so a walk the cap stopped goes further the next time. Reaching the judged commit by first parents is
+what proves the range; the cap only stops the proof, and says so.
+
+GitHub runs a workflow for a push of more than 1000 commits whatever its path filter says, and such a
+run may not be listed yet, so a range of more than 1000 is refused: a shorter one holds no such push.
+Boundary: the branch's history was not rewritten inside the range, and every push started on its
+first-parent chain. ``behind_by`` refuses a rewrite that dropped the judged commit; one that kept it,
+or a push that fast-forwarded the branch from a merge's second parent, is not seen.
 
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
@@ -43,10 +58,10 @@ import stat
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import NamedTuple, cast
 
 from ludics.prreview.core import GhOk, GhSession, GhUnanswered, shell_quote
-from ludics.prreview.knobs import IGNORE_MAX_COMMITS
+from ludics.prreview.knobs import ENV_IGNORE_MAX_COMMITS, IGNORE_MAX_COMMITS
 from ludics.prreview.workflow_yaml import paths_ignore_covers, workflow_filter, workflow_keys
 from ludics.prreview.shtext import (
     after_line,
@@ -64,16 +79,29 @@ WORKFLOW_DIR = ".github/workflows/"
 # Ends each refusal over a changed workflow file: a run after the change starts a range without it.
 CLEARED_BY = "the proven workflow's next push run clears this"
 HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
+# The rows ``range_files`` asks a compare for. GitHub serves them though it documents 100; a shorter
+# page costs the walk nothing but the commits' own parents.
+COMPARE_PAGE = 250
+# A push of more commits than this runs every push workflow, path filter or not.
+FILTERED_PUSH_MAX = 1000
 
 COMMIT_CACHE_DIR = "commit-files"
-COMMIT_CACHE_VERSION = 1
+COMMIT_CACHE_VERSION = 2
 MAX_COMMIT_CACHE_BYTES = 1_048_576
 MAX_CACHED_PATHS = 600
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
-def _cache_digest(version: int, sha: str, files: list[str]) -> str:
-    canonical = json.dumps([version, sha, files], separators=(",", ":"), ensure_ascii=False)
+class CommitFiles(NamedTuple):
+    """One commit's diff against its first parent: that parent ("" when the answer named none, as a
+    root commit's does) and the changed paths, both names of a rename."""
+
+    parent: str
+    files: list[str]
+
+
+def _cache_digest(version: int, sha: str, commit: CommitFiles) -> str:
+    canonical = json.dumps([version, sha, commit.parent, commit.files], separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -131,9 +159,12 @@ class Reads:
         # refusal (a 404 for a file one end lacks) is GitHub's answer, and is not recorded.
         self.unanswered: GhUnanswered | None = None
         # Why the most recent ``range_files`` call refused its range, when the reason is one a
-        # reader can act on: the commit cap (ludics#1948), or a workflow file the range changed
-        # (ludics#1951). "" otherwise; cleared on every call.
+        # reader can act on: the read cap (ludics#1948), a workflow file the range changed
+        # (ludics#1951), or a range too long to hold only filtered pushes (ludics#1950). "" otherwise;
+        # cleared on every call. ``range_capped`` is whether it was the cap, which says nothing about
+        # the range and which reading again may get past.
         self.range_refusal = ""
+        self.range_capped = False
         # The workflow files the most recent ``range_files`` call saw changed, each with the
         # newest commit that changed it.
         self.range_edits: dict[str, str] = {}
@@ -147,7 +178,7 @@ class Reads:
         shard_dir = os.path.join(cache_root, sha[:2])
         return cache_root, shard_dir, os.path.join(shard_dir, f"{sha}.json")
 
-    def _read_commit_cache(self, sha: str) -> list[str] | None:
+    def _read_commit_cache(self, sha: str) -> CommitFiles | None:
         paths = self._commit_cache_paths(sha)
         if paths is None:
             return None
@@ -195,12 +226,15 @@ class Reads:
         if not isinstance(loaded, dict):
             return None
         doc = cast(dict[object, object], loaded)
-        if set(doc.keys()) != {"v", "sha", "files", "sha256"}:
+        if set(doc.keys()) != {"v", "sha", "parent", "files", "sha256"}:
             return None
         version = doc["v"]
         if type(version) is not int or version != COMMIT_CACHE_VERSION:
             return None
         if doc["sha"] != sha:
+            return None
+        parent = doc["parent"]
+        if not isinstance(parent, str) or _COMMIT_SHA.fullmatch(parent) is None:
             return None
         digest = doc["sha256"]
         if not isinstance(digest, str):
@@ -216,17 +250,18 @@ class Reads:
             if not isinstance(item, str) or not item or any(c in item for c in ("\n", "\r", "\t", "\0")):
                 return None
             out.append(item)
+        commit = CommitFiles(parent, out)
         try:
-            expected = _cache_digest(version, sha, out)
+            expected = _cache_digest(version, sha, commit)
         except UnicodeEncodeError:
             return None
         if digest != expected:
             return None
-        return out
+        return commit
 
-    def _write_commit_cache(self, sha: str, files: list[str]) -> None:
+    def _write_commit_cache(self, sha: str, commit: CommitFiles) -> None:
         paths = self._commit_cache_paths(sha)
-        if paths is None:
+        if paths is None or _COMMIT_SHA.fullmatch(commit.parent) is None:
             return
         cache_root, shard_dir, dest = paths
         if not (_ensure_real_dir(cache_root) and _ensure_real_dir(shard_dir)):
@@ -246,8 +281,9 @@ class Reads:
                     {
                         "v": COMMIT_CACHE_VERSION,
                         "sha": sha,
-                        "files": files,
-                        "sha256": _cache_digest(COMMIT_CACHE_VERSION, sha, files),
+                        "parent": commit.parent,
+                        "files": commit.files,
+                        "sha256": _cache_digest(COMMIT_CACHE_VERSION, sha, commit),
                     },
                     separators=(",", ":"),
                     ensure_ascii=False,
@@ -323,29 +359,29 @@ class Reads:
         files = [line for line in raw.split("\n") if re.search(r"\.ya?ml$", line)]
         return files or None
 
-    def commit_files(self, sha: str) -> list[str] | None:
-        cached = self._read_commit_cache(sha)
-        if cached is not None:
-            return cached
+    def commit_files(self, sha: str) -> CommitFiles | None:
+        """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``."""
         raw = self.read(
             [
                 "api",
                 "--paginate",
                 f"repos/{self.repo}/commits/{sha}?per_page=100",
                 "--jq",
-                '.files[]? | [.filename, (.previous_filename // "")] | @tsv',
+                # Each page opens with the parent, on a row no file can have: its name is empty.
+                '["", (.parents[0].sha // "")],\n'
+                '          (.files[]? | [.filename, (.previous_filename // "")]) | @tsv',
             ]
         )
         if raw is None:
             return None
-        count = count_nonempty(raw)
-        if not 0 < count < 300:
+        rows = nonempty_lines(raw)
+        parents = [row[1:] for row in rows if row.startswith("\t")]
+        named = [row for row in rows if not row.startswith("\t")]
+        if not parents or not 0 < len(named) < 300:
             return None
-        files = nonempty_lines(raw.replace("\t", "\n"))
-        if not files:
-            return None
-        self._write_commit_cache(sha, files)
-        return files
+        commit = CommitFiles(parents[0], nonempty_lines("\n".join(named).replace("\t", "\n")))
+        self._write_commit_cache(sha, commit)
+        return commit
 
     def range_files(self, vsha: str, tip: str, workflow: str = "") -> list[str] | None:
         """Every path the first-parent commits after ``vsha`` up to ``tip`` changed, both names of
@@ -362,12 +398,16 @@ class Reads:
         Boundary: a workflow file that is a symlink is not followed, so an edit to its target is
         only a changed path."""
         self.range_refusal = ""
+        self.range_capped = False
         self.range_edits = {}
+        # Only a push has a proven workflow to wait for: a PR's range is cleared by nothing here.
+        cleared = f"; {CLEARED_BY}" if workflow else ""
+        started = " (a merge touching that workflow's own paths starts one)" if workflow else ""
         cap = self.limits.ignore_max_commits
         cmp = self.read(
             [
                 "api",
-                f"repos/{self.repo}/compare/{vsha}...{tip}?per_page={cap}",
+                f"repos/{self.repo}/compare/{vsha}...{tip}?per_page={COMPARE_PAGE}",
                 "--jq",
                 "(.total_commits // 0 | tostring), ((.behind_by // -1) | tostring),\n"
                 '          ((.commits // [])[] | [.sha, ((.parents // [])[0].sha // "-")] | @tsv)',
@@ -384,35 +424,42 @@ class Reads:
         if behind != "0":
             return None
         n = int(count)
-        if n > cap:
-            self.range_refusal = f"{n} commits > cap {cap}"
-            return None
         if n <= 0:
             return None
-        if sum(1 for line in rows.split("\n") if re.match(r"[0-9a-f]{7,}\t", line)) != n:
+        listed = [line.split("\t") for line in rows.split("\n") if re.match(r"[0-9a-f]{7,}\t", line)]
+        if n > FILTERED_PUSH_MAX:
+            self.range_refusal = (f"a range of {n} commits is past {FILTERED_PUSH_MAX}, and GitHub ignores path"
+                                  f" filters for a push that long{cleared}{started}")
             return None
+        parents = {cols[0]: cols[1] for cols in listed} if len(listed) == n else None
         sha = tip
         steps = 0
+        reads = 0
         out: list[str] = []
         while sha != vsha:
             steps += 1
             if steps > n:
                 return None
-            parent = ""
-            for row in rows.split("\n"):
-                cols = row.split("\t")
-                if cols[0] == sha:
-                    parent = cols[1] if len(cols) > 1 else ""
-                    break
+            commit = self._read_commit_cache(sha)
+            if commit is None:
+                if reads >= cap:
+                    self.range_refusal = (
+                        f"the cap of {cap} commit reads ({ENV_IGNORE_MAX_COMMITS}) stopped it at {sha[:8]}, in a range"
+                        f" of {n} commits; reading again resumes from the commits cached so far{cleared}{started}")
+                    self.range_capped = True
+                    return None
+                reads += 1
+                commit = self.commit_files(sha)
+                if commit is None:
+                    return None
+            parent = commit.parent if parents is None else parents.get(sha, "")
             if parent in ("", "-"):
                 return None
-            files = self.commit_files(sha)
-            if files is None:
-                return None
+            files = commit.files
             for f in files:
                 # The list is @tsv's: an escaped name cannot be compared with ``workflow``.
                 if f == workflow or (f.startswith(WORKFLOW_DIR) and (not workflow or "\\" in f)):
-                    self.range_refusal = f"{shell_quote(f)} changed at {sha[:8]}; {CLEARED_BY}"
+                    self.range_refusal = f"{shell_quote(f)} changed at {sha[:8]}{cleared}"
                     return None
                 if f.startswith(WORKFLOW_DIR):
                     self.range_edits.setdefault(f, sha)

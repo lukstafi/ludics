@@ -335,7 +335,7 @@ reset_fixture() {
 }
 
 gh() {
-  local response="" rid wid sha base head reads round=""
+  local response="" rid wid sha base head page reads round=""
   # The delay, once — on the FIRST read of the run, which is the round's tip read.
   if [ -n "$FIRST_READ_DELAY" ] && ! grep -qx 'first read' "$DELAY_LOG"; then
     printf 'first read\n' >>"$DELAY_LOG"
@@ -453,20 +453,21 @@ gh() {
     # Oldest first, so each commit's first parent is the one before it and the first commit's is
     # the compare's base — the judged commit, which the endpoint names in the path. A list that
     # holds the endpoint's HEAD ends there, as the API's answer does: a case whose tip moves names
-    # both tips in one chain, and each round's compare reaches its own (#375).
+    # both tips in one chain, and each round's compare reaches its own (#375). It serves one page.
     base=${FIXTURE_ENDPOINT#*/compare/}
     head=${base#*...}
     head=${head%%\?*}
     base=${base%%...*}
+    page=${FIXTURE_ENDPOINT##*per_page=}
     response=$(jq -cn --argjson c "$COMPARE_COMMITS" --arg t "$COMPARE_TOTAL" --arg h "$head" \
-      --arg b "$base" --arg behind "$COMPARE_BEHIND" --argjson p "${COMPARE_PARENTS:-null}" \
+      --arg b "$base" --arg behind "$COMPARE_BEHIND" --argjson p "${COMPARE_PARENTS:-null}" --argjson n "$page" \
       '($c | index($h)) as $at | (if $at == null then $c else $c[0:$at + 1] end) as $c |
        {total_commits: (if $t == "" then ($c | length) else ($t | tonumber) end),
         behind_by: (if $behind == "" then 0 else ($behind | tonumber) end),
         commits: [$c | to_entries[] |
           {sha: .value,
            parents: [{sha: (if $p != null then $p[.key]
-                            else (if .key == 0 then $b else $c[.key - 1] end) end)}]}]}')
+                            else (if .key == 0 then $b else $c[.key - 1] end) end)}]}][0:$n]}')
     ;;
   "repos/$REPO/commits/"*"/pulls?per_page=100")
     sha=${FIXTURE_ENDPOINT#*/commits/}

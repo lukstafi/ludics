@@ -1887,6 +1887,8 @@ class Wait:
                 if settle_why and self.tip_read() == tip:
                     if self.held_over():
                         continue
+                    if refusal:
+                        rnd.out += f"           ({refusal})\n"
                     waited_note = settle_why
                     self.keep_pages(rnd, tip, settle_why)
                     break
