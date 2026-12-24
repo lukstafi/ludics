@@ -439,9 +439,9 @@ class ShippedTemplate(unittest.TestCase):
                             rules = " ".join(brief.split("## The task")[1].split("## Running tests")[0].split())
                             self.assertIn("the project's recorded test-run for that checkout or wrap the whole final"
                                           " verification batch in `bg-run.sh`", rules)
-                            self.assertIn("writes the standing reservation ID as the only line of `$BG_RUN_DIR/request`", rules)
-                            self.assertIn("""sh -Cu -c 'printf "%s\\n" "$0" > "$BG_RUN_DIR/request" && exec "$@"' """
-                                          f'"{prep.standing_id(prep.host)}" <full slot command>', rules)
+                            self.assertIn(f"""For a local slot, add `--request "{prep.standing_id(prep.host)}"` before the slot's `--`,"""
+                                          " and either give the slot `--bg <parent>` or make it the direct command of"
+                                          " a fresh `bg-run.sh` run", rules)
                             self.assertIn("In a no-PR hand-back message, give each standing reservation you used exactly"
                                           " one plain `RUN <absolute run directory>` line naming its final verification", rules)
                             self.assertIn('"purpose":"<what the run is for, in one line>"', brief)

@@ -180,10 +180,13 @@
 #                          # when the wrapper is signalled or killed; --own-checkout <dir> refuses
 #                          # it (exit 5) beside a measurement owed by the worker whose standing
 #                          # reservation is <dir> (slot.py's THE OWN MEASUREMENT)
-#   fleet-worker.sh execution slot --bg <parent> [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] -- <command...>
+#   fleet-worker.sh execution slot --bg <parent> [--request <id>] [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] -- <command...>
 #                          # the same batch detached, for one that can outlast a 600 s tool
 #                          # call: prints a bg-run.sh run directory under <parent> at once;
-#                          # block on `bg-run.sh wait <dir>`
+#                          # block on `bg-run.sh wait <dir>`; --request <id> binds that directory to the
+#                          # reservation a close-out concludes from it, once, and refuses a run already
+#                          # bound; without --bg, the slot is a bg-run.sh run's direct command
+#                          # (slot.py's THE RUN'S BINDING)
 #   fleet-worker.sh execution slot --probe             # `EXECUTION SLOT PROBE <box> <slots> <gpu
 #                          # tokens>` for this box, taking nothing (exit 2: not a fleet host),
 #                          # then `measurement <id>` inside a live `execution hold --request <id>`

@@ -147,6 +147,16 @@ brief:
   without the flag. The free-slot wait's read gets what is left of ``--wait`` (the timed read), and
   such a wait checks its deadline before every slot acquisition, so the ask never stretches it; a
   wait without the flag keeps its last flock attempt, as before.
+- THE RUN'S BINDING (ludics#1933): ``slot --request <id>`` names the reservation the batch's
+  bg-run.sh directory belongs to, as leg.py's THE RUN'S REQUEST does for a leg, so a close-out can
+  tie the run to it (execution.py's THE RUN'S REQUEST). ``--bg`` passes it to the run it spawns;
+  without ``--bg`` the slot must itself be the direct command of a bg-run.sh run (``own_run_dir``).
+  It is written before a slot is waited for, so a batch refused one is bound too, and it prints
+  nothing and leaves the status alone. Asking for the binding makes it a condition: no such
+  directory, anything already at its ``request`` (a file, a link or whatever else, the same id
+  included), or a write the filesystem refuses, refuses the batch, exit 1, the command never run.
+  The boundary: the id's shape is checked and the id is not looked up here; the close-out compares
+  it with the record it concludes.
 - THE GUARD (ludics-lite#317): a logind ``block`` inhibitor on sleep:idle, held by a HELPER beside
   the command (systemd-inhibit closes the descriptors of the process it runs, SIGTERMs it, and
   rewrites its exit status, so it must never wrap the batch), alive for as long as anything in the
@@ -1491,7 +1501,7 @@ def inhibitor_path(cfg: Config) -> Guard | None:
 
 SLOT_USAGE = (
     "execution slot [--bg <parent>] [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>]"
-    " [--short] [--reserved <id>] [--own-checkout <dir>]"
+    " [--short] [--reserved <id>] [--own-checkout <dir>] [--request <id>]"
     " -- <command> [args...]"
     " | execution slot --probe"
     " | execution slot --holders"
@@ -1528,6 +1538,7 @@ class SlotArgs:
     reserved: str = ""  # --reserved <id> (THE RESERVED SLOT): the slot reservation this batch runs under
     own_checkout: str = ""  # --own-checkout <dir> (THE OWN MEASUREMENT): whose worker's measurement it never waits for
     short: bool = False  # --short (THE SHORT LANE): may take the lane, and ``deadline`` is at most SHORT_BOUND
+    request: str = ""  # --request <id> (THE RUN'S BINDING): the reservation this bg-run.sh run belongs to
 
 
 def parse_deadline(verb: str, args: list[str], i: int) -> int:
@@ -1550,7 +1561,7 @@ def parse_slot(args: list[str]) -> SlotArgs:
             die("execution slot: --idle-leg takes one word, the absolute directory your bg-run.sh runs are under;"
                 " it runs nothing")
         return SlotArgs(600, "", False, "", [], idle_leg=args[1])
-    wait, kind, probe, bg, reserved, own_checkout, short = 600, "", False, "", "", "", False
+    wait, kind, probe, bg, reserved, own_checkout, short, request = 600, "", False, "", "", "", False, ""
     deadline: int | None = None
     window_wait: WindowBound | None = None
     wait_text = "600"
@@ -1591,6 +1602,11 @@ def parse_slot(args: list[str]) -> SlotArgs:
                 die("execution slot: --reserved takes the slot reservation's request id")
             reserved = args[i + 1]
             i += 1
+        elif arg == "--request":
+            if i + 1 >= len(args) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args[i + 1]):
+                die("execution slot: --request takes the request id of the reservation the run belongs to")
+            request = args[i + 1]
+            i += 1
         elif arg == "--short":
             short = True
         elif arg == "--wait-window":
@@ -1619,6 +1635,8 @@ def parse_slot(args: list[str]) -> SlotArgs:
         die("execution slot: --probe takes no --reserved; it runs nothing")
     if probe and own_checkout:
         die("execution slot: --probe takes no --own-checkout; it runs nothing")
+    if probe and request:
+        die("execution slot: --probe takes no --request; it runs nothing")
     if probe and short:
         die("execution slot: --probe takes no --short; it runs nothing")
     if short and reserved:
@@ -1633,7 +1651,7 @@ def parse_slot(args: list[str]) -> SlotArgs:
     if not probe and not command:
         die("execution slot: a command to hold the slot around is required, after --")
     return SlotArgs(wait, kind, probe, bg, command, window_wait, deadline, reserved=reserved, own_checkout=own_checkout,
-                    short=short)
+                    short=short, request=request)
 
 
 def measurement_records(records: list[dict[str, Any]], box: str) -> list[dict[str, Any]]:
@@ -2301,6 +2319,26 @@ class Owed(Exception):
         self.line = line
 
 
+def bind_run(cfg: Config, box: str, request: str) -> str | None:
+    """THE RUN'S BINDING: write ``request`` into the bg-run.sh directory this batch is the command
+    of, or the refusal line."""
+    from ludics.fleetworker import leg  # leg.py imports this module
+
+    refused = f"{SLOT_PREFIX} REFUSED {box}: --request {request}"
+    run_dir = leg.own_run_dir(cfg.env)
+    if not run_dir:
+        return (f"{refused} names a bg-run.sh run's reservation, and this batch is not the direct command of one:"
+                " give it --bg <parent>, or run it as `bg-run.sh spawn <parent> -- <this command>`; no slot taken")
+    try:
+        placed = leg.place_run_file(run_dir, "request", request + "\n")
+    except OSError as exc:
+        return f"{refused} cannot be recorded in {shlex.quote(run_dir)}: {exc}; no slot taken"
+    if not placed:
+        return (f"{refused}: the run {shlex.quote(run_dir)} is already bound, by its request file, and a run is bound"
+                " once; start a fresh run; no slot taken")
+    return None
+
+
 def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -> int:
     parsed = parse_slot(args)
     check_graces("slot", cfg)
@@ -2370,6 +2408,8 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
             argv += ["--reserved", parsed.reserved]
         if parsed.own_checkout:
             argv += ["--own-checkout", parsed.own_checkout]
+        if parsed.request:
+            argv += ["--request", parsed.request]
         argv += ["--", *command]
         sys.stdout.flush()
         sys.stderr.flush()
@@ -2378,6 +2418,9 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
         except OSError as exc:
             errline(f"{bgrun}: {exc.strerror}")
             return 126
+    if parsed.request and (unbound := bind_run(cfg, box, parsed.request)) is not None:
+        cli.say(unbound)
+        return 1
     marker_slot = os.environ.get("FLEET_SLOT_HELD", "")
     if marker_slot:
         verdict = judge_nested(box, directory, cap, tokens, cpu, marker_slot, command)
