@@ -157,7 +157,7 @@ from typing import Any, TextIO
 
 from ludics import cli
 from ludics.fleetworker import gate, loopstatement, revision, tiprun
-from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
+from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
 from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
 from ludics.fleetworker.identity import die
@@ -184,18 +184,19 @@ def workers_slots(cfg: Config, box: str) -> str:
     SLOT), by the slot's own rules."""
     try:
         cap, tokens = box_correctness_slots(cfg, box), box_gpu_tokens(cfg, box)
+        shared = box_cpu_on_tokens(cfg, box)
     except SpecError:
         return "one fewer of its slots"
     tokens = tokens if tokens < cap else 0  # as many tokens as slots never bind (slot.py)
     reservation = Reservation(cap, "", False) if cap >= 2 else None  # one slot reserves nothing (slot.py)
-    lane = lane_slot(cap, tokens, reservation)
+    lane = lane_slot(cap, tokens, reservation, shared)
 
     def order(cpu: bool, short: bool) -> list[int]:
-        return slot_order(cap, tokens, cpu, reservation, lane, short)
+        return slot_order(cap, tokens, cpu, reservation, lane, short, shared)
 
     count = f"{len(order(True, False))} of {cap} slots"
     if tokens:
-        count += f" with --cpu, {len(order(False, False))} with a GPU"
+        count += f" with --cpu, {len(order(False, False))} {'of them ' if shared else ''}with a GPU"
     if lane is None:
         return f"{count}; no short-batch lane"
     kind = "" if not tokens else "--cpu " if lane in order(True, True) else "GPU "

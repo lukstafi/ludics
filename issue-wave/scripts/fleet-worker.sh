@@ -498,7 +498,7 @@
 #     aliases of one box, read from wake-lab.sh's endpoint map (ludics-lite#395; endpoint_map in lib/ludics/fleetworker/execution.py).
 #   FLEET_BOX_CORRECTNESS_SLOTS: `<box>=<n>` pairs, how many correctness executions may share a
 #     box (ludics-lite#157); an unnamed box has one. "mac-studio=6" whenever the roster is the
-#     default one, beside "rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4" in the same
+#     default one, beside "rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=5 macbook-pro=4" in the same
 #     value, whether FLEET_BOXES is unset or exports those same boxes (compared as a word set,
 #     ludics-lite#329); empty (one slot everywhere) with a custom FLEET_BOXES. Set, even to
 #     empty, it overrides the default either way. `preflight` prints the count per roster box.
@@ -512,8 +512,9 @@
 #     restates each count and injects the width it was measured at (ahrefs/ocannl#1033), so
 #     a change here goes there too. minix-amd-linux four, at `-j 4`: 16 hip-width at once was
 #     green three ways (four `-j 4` batches, two `-j 8`, a full unit at `-j 16`) and 12 twice,
-#     and only dune's default 32 has drained its device-wide SDMA pool. tuf-amd-linux three, at
-#     `-j 8`: three `-j 8` hip batches were green on its discrete gfx1102. rog-nv-linux four, of
+#     and only dune's default 32 has drained its device-wide SDMA pool. tuf-amd-linux five
+#     (ludics#1981), of which three may hold its GPU: three `-j 8` hip batches were green on its
+#     discrete gfx1102, and no more were measured. rog-nv-linux four, of
 #     which two may hold its GPU (FLEET_BOX_GPU_TOKENS below): rungs of three or more concurrent
 #     `-j 8` cuda batches hit CUDA_ERROR_OUT_OF_MEMORY in 2 of 6 (10 of its 12 GiB in use),
 #     while two cuda batches beside one or two cc batches were green, so the bound there is
@@ -524,11 +525,17 @@
 #     (references/wsl-boxes.md).
 #   FLEET_BOX_GPU_TOKENS: `<box>=<n>` pairs, how many of a box's correctness slots may run a
 #     batch that holds its GPU at once (ludics-lite#391); an unnamed box has as many as it has
-#     slots, so the pool binds nowhere else. "rog-nv-linux=2" whenever the roster is the default
+#     slots, so the pool binds nowhere else. "rog-nv-linux=2 tuf-amd-linux=3" whenever the roster is the default
 #     one; set, even to empty, it overrides that. Fail-closed: every batch takes a token except
 #     one that declares `execution slot --cpu`, so a GPU batch whose caller forgot to say so is
-#     still counted; a `--cpu` batch takes only the box's other slots, never a token (ludics#1750).
+#     still counted; a `--cpu` batch takes only the box's other slots, never a token (ludics#1750),
+#     except on a box FLEET_BOX_CPU_ON_TOKENS names.
 #     `preflight` prints the tokens beside the slots wherever they are fewer.
+#   FLEET_BOX_CPU_ON_TOKENS: box names, blank-separated, where a `--cpu` batch that finds the slots
+#     past the GPU tokens held takes a free token slot (ludics#1981; slot.py's THE SHARED TOKENS).
+#     "tuf-amd-linux" whenever the roster is the default one, so its five slots carry four long
+#     batches of any mix; there a CPU batch can keep a GPU batch waiting. Set, even to empty, it
+#     overrides that. `preflight` prints `cpu-on-tokens` beside such a box's tokens.
 #   FLEET_SKILLS_REPO: skills checkout on each box; ~/ludics.
 #   FLEET_SKILLS_REPOSITORY: the skills checkout's GitHub owner/repo, which `gate` and `launch` keep to
 #     one coordinator per machine (THE ONE-MACHINE RULE in lib/ludics/fleetworker/lease.py); lukstafi/ludics.
@@ -739,8 +746,8 @@ cmd_execution_slot_probe() {
 DEFAULT_BOXES="mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl"
 BOXES="${FLEET_BOXES:-$DEFAULT_BOXES}"
 if [ "$(fw_words "$BOXES")" = "$(fw_words "$DEFAULT_BOXES")" ]; then DEFAULT_ROSTER=1; else DEFAULT_ROSTER=0; fi
-SLOTS="${FLEET_BOX_CORRECTNESS_SLOTS-$([ "$DEFAULT_ROSTER" = 0 ] || echo mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4)}"
-GPU_TOKENS="${FLEET_BOX_GPU_TOKENS-$([ "$DEFAULT_ROSTER" = 0 ] || echo rog-nv-linux=2)}"
+SLOTS="${FLEET_BOX_CORRECTNESS_SLOTS-$([ "$DEFAULT_ROSTER" = 0 ] || echo mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=5 macbook-pro=4)}"
+GPU_TOKENS="${FLEET_BOX_GPU_TOKENS-$([ "$DEFAULT_ROSTER" = 0 ] || echo rog-nv-linux=2 tuf-amd-linux=3)}"
 
 cmd_execution_slot_probe
 exit "$?"

@@ -598,7 +598,8 @@ by hand past the capacities put 8 workers on a box of 4.
               host a worker on refuses the queue. A box is open when the wave file can
               host a worker there (its ``agent_host``, or a key of its ``hosts``) and the site
               gives it a GPU token for every correctness slot (FLEET_BOX_GPU_TOKENS and
-              FLEET_BOX_CORRECTNESS_SLOTS, config.py). A box whose tokens bind runs one ordinary
+              FLEET_BOX_CORRECTNESS_SLOTS, config.py) or lets its CPU batches take the tokens
+              (FLEET_BOX_CPU_ON_TOKENS). Any other box whose tokens bind runs one ordinary
               CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it
               would queue its batches there (that wave's rog-nv-linux: eight CPU-only tasks moved
               by hand); it takes the entries that name it. A spec that does not read refuses the
@@ -797,7 +798,7 @@ from ludics.fleetworker import execution
 from ludics.fleetworker.assign import (ACTION_REQUIRED_LINE, CLOSE as REQUEST_CLOSE, OPEN as REQUEST_OPEN, WAKE_NEEDS_A_PERSON,
                                        lease_held, roster_split, wake_argv, wake_plan)
 from ludics.fleetworker.boardstore import LAUNCH_ID
-from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_gpu_tokens
+from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, as_object, box_key, displaced_workers, endpoint_boxes,
@@ -2573,8 +2574,12 @@ class Driver:
 
     def open_boxes(self, capacity: dict[str, int]) -> list[str]:
         """THE PLACEMENT AT LAUNCH (the header): the boxes an entry that names none may go to, in the capacity's order."""
-        return [box for box in capacity if (box == self.wave.agent_host or box in self.wave.hosts)
-                and box_gpu_tokens(self.cfg, box) >= box_correctness_slots(self.cfg, box)]
+        def carries_cpu(box: str) -> bool:
+            # Both specs read whatever either says: a slot refuses under one that does not.
+            shared, tokens = box_cpu_on_tokens(self.cfg, box), box_gpu_tokens(self.cfg, box)
+            return shared or tokens >= box_correctness_slots(self.cfg, box)
+
+        return [box for box in capacity if (box == self.wave.agent_host or box in self.wave.hosts) and carries_cpu(box)]
 
     @staticmethod
     def boxes_of(queued: Queued, open_boxes: list[str]) -> list[str]:

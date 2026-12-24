@@ -11,9 +11,10 @@ the incident history behind each default. What is ported here, and from where:
   detect_local_box         ``detect_local_box``
   roster_words             ``roster_words``
   local_path               ``local_path``
-  in_roster / box_spec_count / box_correctness_slots / box_gpu_tokens
+  in_roster / box_spec_count / box_correctness_slots / box_gpu_tokens / box_cpu_on_tokens
                            the ``<box>=<n>`` spec readers, the registry's grammar (a repeated box
-                           keeps its LAST value, as the registry's dict does)
+                           keeps its LAST value, as the registry's dict does), and the box-name list
+                           FLEET_BOX_CPU_ON_TOKENS (new with ludics#1981, no shell original)
   REGISTRY_PIN / pin_refusal
                            the registry a coordinator's far side pinned (ludics-lite#632; new with
                            the port, no shell original)
@@ -44,8 +45,9 @@ DEFAULT_HOSTNAME_MAP = (
     "*mac-studio*=mac-studio lukaszsacstudio*=mac-studio rog-nv*=rog-nv-linux rog=rog-nv-linux "
     "minix*=minix-amd-linux tuf*=tuf-amd-linux *macbook-pro*=macbook-pro elite-nv-wsl*=elite-nv-wsl"
 )
-DEFAULT_SLOTS = "mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=3 macbook-pro=4"
-GPU_TOKENS_DEFAULT = "rog-nv-linux=2"
+DEFAULT_SLOTS = "mac-studio=6 rog-nv-linux=4 minix-amd-linux=4 tuf-amd-linux=5 macbook-pro=4"
+GPU_TOKENS_DEFAULT = "rog-nv-linux=2 tuf-amd-linux=3"
+CPU_ON_TOKENS_DEFAULT = "tuf-amd-linux"  # slot.py's THE SHARED TOKENS; fleet-worker.sh's header says why
 DEFAULT_SKILLS_REPOSITORY = "lukstafi/ludics"  # FLEET_SKILLS_REPOSITORY: lease.py's THE ONE-MACHINE RULE
 # THE SHORT LANE (slot.py, ludics#1749): the seconds an `execution slot --short` command may run. It
 # admits a merge build at its configured timeout (the default 1200, OCANNL's 1800; their histories ran
@@ -110,6 +112,7 @@ class Config:
     default_roster: bool
     slots: str
     gpu_tokens: str
+    cpu_on_tokens: str
     skills_repo: str
     skills_repository: str
     state: str
@@ -168,6 +171,9 @@ def load_config(script: str, env: Mapping[str, str], host: str | None = None) ->
         ),
         gpu_tokens=_unset_default(
             env, "FLEET_BOX_GPU_TOKENS", GPU_TOKENS_DEFAULT if default_roster else ""
+        ),
+        cpu_on_tokens=_unset_default(
+            env, "FLEET_BOX_CPU_ON_TOKENS", CPU_ON_TOKENS_DEFAULT if default_roster else ""
         ),
         skills_repo=_or_default(env, "FLEET_SKILLS_REPO", "$HOME/ludics"),
         skills_repository=_or_default(env, "FLEET_SKILLS_REPOSITORY", DEFAULT_SKILLS_REPOSITORY),
@@ -292,3 +298,12 @@ def box_gpu_tokens_text(cfg: Config, box: str) -> str:
     """The token count as the spec spells it, or the slot count's spelling where it is silent."""
     slots = box_correctness_slots_text(cfg, box)
     return box_spec_text(cfg, "FLEET_BOX_GPU_TOKENS", cfg.gpu_tokens, box, slots)
+
+
+def box_cpu_on_tokens(cfg: Config, box: str) -> bool:
+    """May a ``--cpu`` batch on the box take a free GPU token (slot.py's THE SHARED TOKENS)?"""
+    names = cfg.cpu_on_tokens.split()
+    for name in names:
+        if not in_roster(cfg, name):
+            raise SpecError(f"FLEET_BOX_CPU_ON_TOKENS names {name}, which is not in FLEET_BOXES")
+    return box in names

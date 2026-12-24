@@ -10,6 +10,7 @@ from ludics.fleetworker.config import (
     DEFAULT_SLOTS,
     SpecError,
     box_correctness_slots,
+    box_cpu_on_tokens,
     box_gpu_tokens,
     detect_local_box,
     load_config,
@@ -31,7 +32,7 @@ class Knobs(unittest.TestCase):
             self.assertEqual(box_correctness_slots(cfg, "mac-studio"), 6)
             self.assertEqual(box_correctness_slots(cfg, "macbook-pro"), 4)
         custom = load_config(SCRIPT, {"FLEET_BOXES": "mac-studio rog-nv-linux"}, host="h")
-        self.assertEqual((custom.slots, custom.gpu_tokens), ("", ""))
+        self.assertEqual((custom.slots, custom.gpu_tokens, custom.cpu_on_tokens), ("", "", ""))
         self.assertEqual(box_correctness_slots(custom, "mac-studio"), 1)
         # The roster before the MacBook joined (ludics#538), as every env.sh exported it, is a
         # custom one now: why the rollout drops FLEET_BOXES from each env.sh.
@@ -102,6 +103,16 @@ class Specs(unittest.TestCase):
         broken = load_config(SCRIPT, {**env, "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=0"}, host="h")
         with self.assertRaises(SpecError):
             box_gpu_tokens(broken, "testbox")
+
+    def test_the_site_default_lets_cpu_batches_on_tufs_tokens_alone(self) -> None:
+        default = load_config(SCRIPT, {}, host="h")
+        self.assertEqual([b for b in default.boxes.split() if box_cpu_on_tokens(default, b)], ["tuf-amd-linux"])
+        self.assertEqual((box_correctness_slots(default, "tuf-amd-linux"), box_gpu_tokens(default, "tuf-amd-linux")), (5, 3))
+        emptied = load_config(SCRIPT, {"FLEET_BOX_CPU_ON_TOKENS": ""}, host="h")
+        self.assertFalse(box_cpu_on_tokens(emptied, "tuf-amd-linux"))
+        stale = load_config(SCRIPT, {"FLEET_BOXES": "testbox", "FLEET_BOX_CPU_ON_TOKENS": "testbox stale-box"}, host="h")
+        with self.assertRaisesRegex(SpecError, "FLEET_BOX_CPU_ON_TOKENS names stale-box, which is not in FLEET_BOXES"):
+            box_cpu_on_tokens(stale, "testbox")
 
 
 if __name__ == "__main__":

@@ -59,6 +59,7 @@ from ludics.fleetworker.config import (
     Config,
     SpecError,
     box_correctness_slots_text,
+    box_cpu_on_tokens,
     box_gpu_tokens_text,
     fetch_timeout_s,
     in_roster,
@@ -437,7 +438,8 @@ def slots_report(cfg: Config) -> None:
     the slot default widens is that collapse for that box, and is one warning on stderr per box; a
     spec naming the box explicitly, even at one slot, is someone's choice and is not. A box whose
     GPU tokens are fewer than its slots shows them as ``<box>=<slots>(gpu=<tokens>)``
-    (ludics-lite#391), and a token spec that leaves out a box the site's token default narrows is
+    (ludics-lite#391), with ``cpu-on-tokens`` after them where its ``--cpu`` batches may take a free one
+    (slot.py's THE SHARED TOKENS), and a token spec that leaves out a box the site's token default narrows is
     the same kind of warning. A box with a short-batch lane (slot.py's THE SHORT LANE, ``lane_slot``
     with no reservation outstanding) names the lane's slot, ``<box>=<slots>(lane=<slot>)`` or
     ``<box>=<slots>(gpu=<tokens>,lane=<slot>)``: only a ``--short`` batch takes that slot, so the box
@@ -455,13 +457,15 @@ def slots_report(cfg: Config) -> None:
             return
         try:
             t = box_gpu_tokens_text(cfg, b)
+            shared = box_cpu_on_tokens(cfg, b)
         except SpecError as exc:
             err(f"PREFLIGHT SLOTS WARNING: {exc}; every `execution slot` refuses")
             return
         # The GPU tokens only where they bind (ludics-lite#391): fewer than the slots. The lane
         # wherever the box has one.
-        lane = lane_slot(int(n), int(t), None)
-        notes = ([f"gpu={t}"] if int(t) < int(n) else []) + ([f"lane={lane}"] if lane is not None else [])
+        lane = lane_slot(int(n), int(t), None, shared)
+        notes = [f"gpu={t}", *(["cpu-on-tokens"] if shared else [])] if int(t) < int(n) else []
+        notes += [f"lane={lane}"] if lane is not None else []
         out += f" {b}={n}({','.join(notes)})" if notes else f" {b}={n}"
     env = cfg.env
     if "FLEET_BOX_CORRECTNESS_SLOTS" in env:
@@ -472,6 +476,8 @@ def slots_report(cfg: Config) -> None:
         src = "custom roster: one slot each"
     if "FLEET_BOX_GPU_TOKENS" in env:
         src += "; FLEET_BOX_GPU_TOKENS"
+    if "FLEET_BOX_CPU_ON_TOKENS" in env:
+        src += "; FLEET_BOX_CPU_ON_TOKENS"
     cli.say(f"PREFLIGHT SLOTS{out} ({src})")
     if not cfg.default_roster:
         return
