@@ -1,9 +1,8 @@
 """``scripts/py -m ludics.checkpspipe [--root DIR | [--] file...]``: CLI for check-ps-pipes.sh.
 
-Which files are judged (the boundary of what is read inside one is scanner.py's docstring): in a
-sweep, the regular tracked files of the work tree, as they are on disk, reached through no symlink;
-explicit paths are judged as given. A file is judged when it is SHELL as check-mkdir-claims.sh
-tells it (a name ending in ``.sh``, or a ``#!`` that runs sh, bash, dash, ksh or zsh, directly or
+The command line, and which files a sweep or a named path selects, are ludics/trackedfiles.py's; the
+boundary of what is read inside a file is scanner.py's docstring. A file is judged when it is SHELL
+as check-mkdir-claims.sh tells it (a name ending in ``.sh``, or a ``#!`` that runs sh, bash, dash, ksh or zsh, directly or
 through ``env``); anything else is not read. No file is skipped as a test fixture: #917's
 instance was in a test suite.
 """
@@ -12,12 +11,12 @@ import os
 import shlex
 import sys
 from dataclasses import dataclass
-from typing import assert_never
 
-from ludics import cli
-from ludics.checkbidi.__main__ import gh_escape_data, gh_escape_property, resolve_git_root
-from ludics.checkmkdir.__main__ import explicit, kind_of, read_bytes, tracked_regular
+from ludics import cli, trackedfiles
+from ludics.checkbidi.__main__ import gh_escape_data, gh_escape_property
+from ludics.checkmkdir.__main__ import kind_of
 from ludics.checkpspipe.scanner import Finding, scan_shell
+from ludics.trackedfiles import Target, read_bytes
 
 PROG = "check-ps-pipes.sh"
 HERE_ENV = "LUDICS_CHECK_PS_PIPES_HERE"
@@ -33,24 +32,6 @@ USAGE = (
 )
 
 
-@dataclass(frozen=True)
-class Help:
-    pass
-
-
-@dataclass(frozen=True)
-class Sweep:
-    root: str  # empty: this checkout
-
-
-@dataclass(frozen=True)
-class Files:
-    paths: tuple[str, ...]
-
-
-type Mode = Help | Sweep | Files
-
-
 @dataclass
 class Tally:
     shell: int = 0
@@ -58,46 +39,7 @@ class Tally:
     annotated: int = 0
 
 
-def parse(argv: list[str]) -> Mode:
-    root = ""
-    paths: list[str] = []
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg == "--":
-            paths.extend(argv[i + 1 :])
-            break
-        if arg in ("-h", "--help"):
-            if i == 0 and len(argv) == 1:
-                return Help()
-            raise cli.Exit(2, USAGE, raw=True)
-        if arg == "--root":
-            if i + 1 >= len(argv) or not argv[i + 1]:
-                raise cli.Exit(2, "--root needs a directory")
-            if root:
-                raise cli.Exit(2, "--root may be given only once")
-            root = argv[i + 1]
-            i += 2
-            continue
-        if arg.startswith("-"):
-            raise cli.Exit(2, f"unknown option: {shlex.quote(arg)}")
-        paths.append(arg)
-        i += 1
-    if root and paths:
-        raise cli.Exit(2, "--root cannot be combined with explicit file paths")
-    if paths:
-        return Files(tuple(paths))
-    return Sweep(root)
-
-
-def this_checkout() -> str:
-    here = os.environ.get(HERE_ENV, "")
-    if here:
-        return os.path.realpath(os.path.join(here, ".."))
-    return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-
-
-def judge(targets: list[tuple[str, str]]) -> tuple[list[Finding], Tally]:
+def judge(targets: list[Target]) -> tuple[list[Finding], Tally]:
     findings: list[Finding] = []
     tally = Tally()
     for disk_path, display in targets:
@@ -130,17 +72,8 @@ def report(findings: list[Finding], tally: Tally, *, actions: bool) -> int:
 
 def run(argv: list[str]) -> int:
     actions = os.environ.get("GITHUB_ACTIONS") == "true"
-    match parse(argv):
-        case Help():
-            cli.say(USAGE)
-            return 0
-        case Sweep(given):
-            root = resolve_git_root(given or this_checkout())
-            return report(*judge(tracked_regular(root)), actions=actions)
-        case Files(paths):
-            return report(*judge(explicit(paths, this_checkout())), actions=actions)
-        case _ as unreachable:
-            assert_never(unreachable)
+    return trackedfiles.run(argv, usage=USAGE, here_env=HERE_ENV,
+                            judge=lambda targets: report(*judge(targets), actions=actions))
 
 
 def main() -> int:

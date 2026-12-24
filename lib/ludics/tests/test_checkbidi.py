@@ -14,6 +14,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.checkbidi import __main__ as entry
 from ludics.checkbidi.scanner import BINARY_PROBE_BYTES, REFUSED, WARNED, Hit, scan_bytes
+from ludics.trackedfiles import git_env
 
 EXPECTED_REFUSED = (
     0x202A,
@@ -32,7 +33,7 @@ def _git(cwd: str, *args: str) -> None:
     subprocess.run(
         ["git", "-C", cwd, *args],
         check=True,
-        env=entry.git_env(),
+        env=git_env(),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -141,22 +142,11 @@ class CliAndRepoSweep(unittest.TestCase):
                 rc = cli.main_guard(entry.PROG, entry.run, argv)
         return rc, out.getvalue(), err.getvalue()
 
-    def test_parse_errors_and_help(self) -> None:
+    def test_help(self) -> None:
         rc, out, err = self._run_cli(["--help"])
         self.assertEqual(rc, 0)
         self.assertIn("Usage: check-bidi-controls.sh", out)
         self.assertEqual(err, "")
-
-        for bad_argv, snippet in (
-            (["--unknown"], "unknown option"),
-            (["--root"], "--root needs a directory"),
-            (["--root", "/tmp", "--root", "/tmp"], "--root may be given only once"),
-            (["--root", "/tmp", "a.txt"], "--root cannot be combined"),
-        ):
-            with self.subTest(bad_argv=bad_argv):
-                rc, _out, err = self._run_cli(bad_argv)
-                self.assertEqual(rc, 2)
-                self.assertIn(snippet, err)
 
     def test_explicit_files_refuse_warn_pass_and_annotations(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkbidi-") as tmp:
@@ -184,7 +174,7 @@ class CliAndRepoSweep(unittest.TestCase):
             cwd = os.getcwd()
             try:
                 os.chdir(tmp)
-                with mock.patch.object(entry, "this_checkout", return_value=sub_root):
+                with mock.patch.dict(os.environ, {entry.HERE_ENV: os.path.join(sub_root, "scripts")}):
                     rc, out, err = self._run_cli([clean, binary])
                     self.assertEqual(rc, 0)
                     self.assertIn("1 text file(s) scanned, 1 binary skipped, 0 warning(s)", out)
@@ -222,31 +212,13 @@ class CliAndRepoSweep(unittest.TestCase):
                     rc, out, err = self._run_cli([in_repo], actions=True)
                     self.assertEqual(rc, 1)
                     self.assertIn("::error file=pkg/mod.py,line=1,col=1::pkg/mod.py:1:1:", out)
-
-                    # Missing path and directory refuse with exit 2.
-                    rc, _out, err = self._run_cli(["missing.txt"])
-                    self.assertEqual(rc, 2)
-                    self.assertIn("no such file", err)
-
-                    rc, _out, err = self._run_cli(["checkout"])
-                    self.assertEqual(rc, 2)
-                    self.assertIn("not a regular file", err)
             finally:
                 os.chdir(cwd)
 
-    def test_repo_sweep_tracked_scope_symlinks_and_non_git_refusal(self) -> None:
+    def test_repo_sweep_tracked_scope(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkbidi-repo-") as tmp:
             root = os.path.realpath(tmp)
-            # Non-git directory refuses fail-closed.
-            rc, _out, err = self._run_cli(["--root", root])
-            self.assertEqual(rc, 2)
-            self.assertIn("not the root of a git work tree", err)
-
             _git(root, "init", "-q")
-            # Empty repo with no tracked files refuses fail-closed.
-            rc, _out, err = self._run_cli(["--root", root])
-            self.assertEqual(rc, 2)
-            self.assertIn("no tracked files", err)
 
             # Untracked file with bidi is ignored; tracked clean file passes.
             with open(os.path.join(root, "ok.txt"), "wb") as f:
@@ -257,13 +229,6 @@ class CliAndRepoSweep(unittest.TestCase):
             os.symlink("untracked.txt", os.path.join(root, "link.txt"))
             _git(root, "add", "ok.txt", "link.txt")
 
-            # Subdirectory inside the repo is NOT the root of the git work tree.
-            sub = os.path.join(root, "sub")
-            os.mkdir(sub)
-            rc, _out, err = self._run_cli(["--root", sub])
-            self.assertEqual(rc, 2)
-            self.assertIn("not the root of a git work tree", err)
-
             rc, out, err = self._run_cli(["--root", root])
             self.assertEqual(rc, 0, out + err)
             self.assertIn("1 text file(s) scanned", out)
@@ -273,72 +238,6 @@ class CliAndRepoSweep(unittest.TestCase):
             rc, out, err = self._run_cli(["--root", root])
             self.assertEqual(rc, 1)
             self.assertIn("untracked.txt:1:1: refused literal U+202E (RIGHT-TO-LEFT OVERRIDE)", out)
-
-    def test_repo_sweep_skips_tracked_children_of_replaced_parent_dir(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="checkbidi-parent-") as outer:
-            root = os.path.realpath(os.path.join(outer, "repo"))
-            outside = os.path.realpath(os.path.join(outer, "outside"))
-            os.makedirs(os.path.join(root, "dir_link"))
-            os.makedirs(os.path.join(root, "dir_file"))
-            os.makedirs(outside)
-            with open(os.path.join(root, "keep.txt"), "wb") as f:
-                f.write(b"ok\n")
-            with open(os.path.join(root, "dir_link", "a.txt"), "wb") as f:
-                f.write(b"clean\n")
-            with open(os.path.join(root, "dir_file", "b.txt"), "wb") as f:
-                f.write(b"clean\n")
-            with open(os.path.join(outside, "a.txt"), "wb") as f:
-                f.write(chr(0x202E).encode("utf-8"))
-
-            _git(root, "init", "-q")
-            _git(root, "add", "keep.txt", "dir_link/a.txt", "dir_file/b.txt")
-
-            # Replace tracked dir_link with a symlink to outside/ (holding a bidi file)
-            # and tracked dir_file with a regular file (NotADirectoryError on lstat of child).
-            os.unlink(os.path.join(root, "dir_link", "a.txt"))
-            os.rmdir(os.path.join(root, "dir_link"))
-            os.symlink(outside, os.path.join(root, "dir_link"))
-
-            os.unlink(os.path.join(root, "dir_file", "b.txt"))
-            os.rmdir(os.path.join(root, "dir_file"))
-            with open(os.path.join(root, "dir_file"), "wb") as f:
-                f.write(b"not a dir\n")
-
-            rc, out, err = self._run_cli(["--root", root])
-            self.assertEqual(rc, 0, out + err)
-            self.assertIn("1 text file(s) scanned", out)
-
-    def test_git_fixture_and_sweep_ignore_caller_index_file(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="checkbidi-idx-") as outer:
-            caller_idx = os.path.join(outer, "caller.index")
-            sentinel = b"DIRC-caller-index-sentinel\n"
-            with open(caller_idx, "wb") as f:
-                f.write(sentinel)
-            root = os.path.realpath(os.path.join(outer, "repo"))
-            os.makedirs(root)
-            with open(os.path.join(root, "ok.txt"), "wb") as f:
-                f.write(b"clean\n")
-            with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": caller_idx}, clear=False):
-                _git(root, "init", "-q")
-                _git(root, "add", "ok.txt")
-                rc, out, err = self._run_cli(["--root", root])
-            self.assertEqual(rc, 0, out + err)
-            self.assertIn("1 text file(s) scanned", out)
-            with open(caller_idx, "rb") as f:
-                self.assertEqual(f.read(), sentinel)
-
-    def test_dash_prefixed_file_via_double_dash(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="checkbidi-dash-") as tmp:
-            cwd = os.getcwd()
-            try:
-                os.chdir(tmp)
-                with open("-bad.txt", "wb") as f:
-                    f.write(chr(0x202D).encode("utf-8"))
-                rc, out, _err = self._run_cli(["--", "-bad.txt"])
-                self.assertEqual(rc, 1)
-                self.assertIn("U+202D", out)
-            finally:
-                os.chdir(cwd)
 
 
 if __name__ == "__main__":

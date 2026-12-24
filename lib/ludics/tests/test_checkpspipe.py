@@ -13,10 +13,10 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.checkbidi.__main__ import git_env
 from ludics.checkpspipe import __main__ as entry
 from ludics.checkpspipe.scanner import (FileResult, Unreadable, awk_stops_outside_end, scan_shell,
                                         heredoc_lines, word_context)
+from ludics.trackedfiles import git_env
 
 
 def shell(text: str) -> FileResult:
@@ -445,16 +445,9 @@ class Cli(unittest.TestCase):
             rc = cli.main_guard(entry.PROG, entry.run, argv)
         return rc, out.getvalue(), err.getvalue()
 
-    def test_usage(self) -> None:
+    def test_help(self) -> None:
         rc, out, _err = self.run_cli(["--help"])
         self.assertEqual((rc, out.startswith("Usage: check-ps-pipes.sh")), (0, True))
-        for argv, snippet in ((["--bogus"], "unknown option"), (["--root"], "--root needs a directory"),
-                              (["--root", "/tmp", "a.sh"], "--root cannot be combined"),
-                              (["/nonexistent/a.sh"], "no such file")):
-            with self.subTest(argv=argv):
-                rc, _out, err = self.run_cli(argv)
-                self.assertEqual(rc, 2)
-                self.assertIn(snippet, err)
 
     def test_sweep_reads_tracked_shell_files_test_suites_included(self) -> None:
         with tempfile.TemporaryDirectory(prefix="checkpspipe-") as tmp:

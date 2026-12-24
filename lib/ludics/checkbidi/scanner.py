@@ -87,7 +87,6 @@ class FileResult:
 class SweepResult:
     scanned: int
     skipped_binary: int
-    skipped_nonregular: int
     refused: tuple[Hit, ...]
     warnings: tuple[Hit, ...]
 

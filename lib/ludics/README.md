@@ -44,6 +44,8 @@ lib/ludics/cli.py                shared by every entry point: Exit, main (the ca
 lib/ludics/proc.py               run_tool, the shell bridge, and Git Bash's PATH lookup and quoting
 lib/ludics/winargs.py            that quoting, loadable under any python3 (cache-misses.py's shim)
 lib/ludics/bgrun.py              bg-run.sh wait's verdict line: parse, its one reader
+lib/ludics/trackedfiles.py       the text guards' command line and file selection: --root, named
+                                 files and --, and which tracked files a sweep reads (#1626)
 lib/ludics/grammar.py            THE GRAMMAR FLOOR (#936): the config grammar version this checkout
                                  reads (.github/fleet-leg, .github/ship-pr-merge-build), and when
                                  each later directive was added
@@ -354,6 +356,7 @@ cli.py proc.py
     lib/ludics/tests/test_checkbidi.py
     lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_checkpspipe.py
+    lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     issue-wave/scripts/test-cache-misses.py
@@ -413,9 +416,20 @@ bgrun.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
 
+trackedfiles.py
+    scripts/test-check-bidi-controls.sh
+    scripts/test-check-mkdir-claims.sh
+    scripts/test-check-ps-pipes.sh
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_trackedfiles.py
+    lib/ludics/tests/test_checkbidi.py
+    lib/ludics/tests/test_checkmkdir.py
+    lib/ludics/tests/test_checkpspipe.py
+
 checkbidi/__main__.py checkbidi/scanner.py
     scripts/test-check-bidi-controls.sh
     scripts/test-preflight.sh
+    lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_checkbidi.py
     scripts/test-check-mkdir-claims.sh
     lib/ludics/tests/test_checkmkdir.py
@@ -425,6 +439,7 @@ checkbidi/__main__.py checkbidi/scanner.py
 checkmkdir/__main__.py checkmkdir/scanner.py
     scripts/test-check-mkdir-claims.sh
     scripts/test-preflight.sh
+    lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_checkmkdir.py
     scripts/test-check-ps-pipes.sh
     lib/ludics/tests/test_checkpspipe.py
@@ -432,6 +447,7 @@ checkmkdir/__main__.py checkmkdir/scanner.py
 checkpspipe/__main__.py checkpspipe/scanner.py
     scripts/test-check-ps-pipes.sh
     scripts/test-preflight.sh
+    lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_checkpspipe.py
 
 checkprompts/__main__.py checkprompts/brieftemplate.py
