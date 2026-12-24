@@ -35,7 +35,7 @@ class CutToBound(unittest.TestCase):
         comment(3, "maint", "## Reconciled plan (w, t1)\r\n" + "c" * 1000),
         comment(4, "o", "Plain prose that settles it.\n" + "d" * 1000),
         comment(5, "stranger", "+1"),
-        comment(6, "maint", "## Reconciled plans are out\n" + "e" * 1000),
+        comment(6, "maint", "## Reconciled plan (revised)\n" + "e" * 1000),
         comment(7, "maint", "## Landed (w, t1)\n" + "f" * 1000),
         comment(8, "stranger", "g" * 1000),
     ]
@@ -64,7 +64,7 @@ class CutToBound(unittest.TestCase):
             if cut not in seen:
                 seen.append(cut)
         # The strangers' and the wave's own reports, then the decisions; never 5 (one line already)
-        # nor 6, the newest that may be a decision: its heading is not a wave report's.
+        # nor 6, the newest that may be a decision: its heading names no wave and task.
         self.assertEqual(seen, [[2], [2, 3], [2, 3, 7], [2, 3, 7, 8], [1, 2, 3, 7, 8], [1, 2, 3, 4, 7, 8]])
 
     def test_a_cut_comment_keeps_the_start_of_its_first_line(self) -> None:

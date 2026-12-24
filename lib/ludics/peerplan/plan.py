@@ -134,7 +134,7 @@ CLAUDE_MODELS = ("fable", "opus")
 CLAUDE_TOOLS = "Read,Grep,Glob"
 # The first lines the worker's templates give its own posts (templates/shared: planning-paired*.md,
 # after-merge.md), which the decision gate reads as the wave's, never the maintainer's.
-WAVE_REPORT = re.compile(r"## (?:Reconciled plan|Landed) \(.*\)")
+WAVE_REPORT = re.compile(rf"## (?:Reconciled plan|Landed) \((?:{WAVE.pattern}), (?:{TASK.pattern})\)")
 # How much of its first line a cut comment keeps: a heading whole, but not a one-line log.
 CUT_LINE = 200
 
