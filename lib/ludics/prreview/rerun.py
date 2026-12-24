@@ -108,7 +108,9 @@ its run id, so the line after it names the attempt to see in the listing before 
 any read: a run in flight at the tip is the branch's answer to come), and it has no recovery reads
 (``jobs``, ``failed-jobs``, ``job-log``, ``wait``), which revalidate a PR's head. Not read: whether
 the tip moves between the read and the write (the next ``base`` judges the new tip). The verdict
-of its re-run is ``--repo <owner/name> base <branch> --wait``'s to read.
+of its re-run is ``--repo <owner/name> base <branch> --wait``'s to read. The repository is the
+positional one: ``REPO=`` is a default it overrides, and a ``--repo`` that disagrees with it
+(compared case-blind, as GitHub names compare) is refused before any read (#1924).
 
 AFTER A MERGE (#873), ``cancel_merged``, which ``merge`` calls once REST confirms the PR merged at
 the head its gate judged: a merged PR's runs went on holding runners while the base's own run queued
@@ -345,6 +347,9 @@ def run(session: GhSession, args: list[str]) -> int:
         die(f"rerun: a run id is named twice; {USAGE}")
     if tip:
         repo, branch = args[1], args[2]
+        if session.config.repo_flag and repo.casefold() != session.config.repo.casefold():
+            die(f"rerun: tip names {shlex.quote(repo)} and --repo names {shlex.quote(session.config.repo)},"
+                " two explicit targets that disagree; name the repo once.")
         label = f"{repo} {branch}"
         lister = f"pr-review.sh rerun tip {shlex.quote(repo)} {shlex.quote(branch)}"
         # The repository as ``--repo``: ``base``'s own first slashed word is a branch once REPO is set.

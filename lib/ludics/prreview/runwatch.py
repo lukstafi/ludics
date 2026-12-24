@@ -13,11 +13,14 @@ the checks cadence, prints a heartbeat line on stderr instead of redraws, and en
 The run is addressed the way a PR is -- owner/name#<run-id>, through the same ``parse_ref`` -- and
 the repo is NEVER inferred from the cwd (ludics-lite#74: a background shell started in another
 project's worktree turned a wrong-target 404 into a FAILED-run verdict). A bare id needs -R or
-REPO=; an argument repo and an -R that disagree are refused, not resolved either way. Every flag
-outside the ones below is refused too: a catch-all that discarded an argument turned a mistyped repo
-flag into a watch of whatever REPO named. The sleep is capped at what is left of the deadline (an
--i past it slept the await far beyond its ceiling), and the interval is at least a second (0
-busy-looped the API).
+REPO=. The run's own repo, every -R and a --repo before the subcommand are explicit targets: any two
+that disagree are refused before any read, not resolved either way (#1924). They are compared
+case-blind, as GitHub names compare, and otherwise as spelled: -R's HOST/OWNER/REPO form does not
+agree with a bare OWNER/REPO, whose host is GH_HOST's to say. Every flag outside the ones below is
+refused too: a catch-all that discarded an argument turned a mistyped repo flag into a watch of
+whatever REPO named.
+The sleep is capped at what is left of the deadline (an -i past it slept the await far beyond its
+ceiling), and the interval is at least a second (0 busy-looped the API).
 
 Exit codes, matching ``checks``: 0 the run succeeded; 1 it concluded failure -- a VERDICT, so do not
 retry the watch, read the run; 2 the invocation is wrong (no repo named, a malformed argument or
@@ -74,6 +77,14 @@ def _value(args: list[str], i: int, flag: str, what: str) -> str:
     return args[i + 1]
 
 
+def _agree(first: str, a: str, second: str, b: str) -> None:
+    if a and b and a.casefold() != b.casefold():
+        die(
+            f"run watch: {first} names {shlex.quote(a)} and {second} names {shlex.quote(b)} — two explicit",
+            "targets that disagree; name the repo once.",
+        )
+
+
 def run(
     session: GhSession,
     args: list[str],
@@ -91,11 +102,16 @@ def run(
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("-R", "--repo"):
-            flag_repo = _value(args, i, arg, "owner/name")
-            i += 1
-        elif arg.startswith(("-R=", "--repo=")):
-            flag_repo = arg.split("=", 1)[1]
+        if arg in ("-R", "--repo") or arg.startswith(("-R=", "--repo=")):
+            flag, joined, named = arg.partition("=")
+            if not joined:
+                named = _value(args, i, arg, "owner/name")
+                i += 1
+            elif not named:
+                die(f"run watch: {flag} needs owner/name")
+            # Compared before it replaces the last one, which would hide what that one named.
+            _agree("one -R/--repo", flag_repo, "another", named)
+            flag_repo = named
         elif arg in ("-i", "--interval"):
             interval_text = _value(args, i, arg, "seconds")
             i += 1
@@ -136,12 +152,11 @@ def run(
         die(f"run watch: the interval must be at least 1 second, got '{interval_text}'")
     # REPO= is a session default rather than a second target, so an argument overrides it.
     repo = ref.repo
-    if repo and flag_repo and repo != flag_repo:
-        die(
-            f"run watch: the run names {repo} and -R/--repo names {flag_repo} — two explicit targets",
-            "that disagree; name the repo once.",
-        )
-    repo = repo or flag_repo or session.config.repo
+    _agree("the run", repo, "-R/--repo", flag_repo)
+    repo = repo or flag_repo
+    if session.config.repo_flag:
+        _agree("the run" if ref.repo else "-R/--repo", repo, "the --repo before the subcommand", session.config.repo)
+    repo = repo or session.config.repo
     if not repo:
         die(
             f"run watch: name the repo — owner/name#{run_id} (preferred), or a bare",
