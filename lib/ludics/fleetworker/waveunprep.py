@@ -34,8 +34,10 @@ WHAT IT REFUSES, with nothing removed and nothing written (exit 1):
   - a path prep would write (a payload, a leg's payload, the assign base, the brief) that holds
     something other than a regular file, or a payload or assign base that does not name the
     manifest's standing id or worker (another task's file of the same name).
-A read that does not answer (the anchor, the registry, the board, origin, the host) is exit 4,
-nothing removed. No manifest at all is ``nothing recorded to undo``, exit 0: a finished run's re-run.
+A read that does not answer (the anchor, the registry, the board, origin) is exit 4, nothing
+removed. The task's host is read after all of those, so its own missing answer is exit 7
+(HOST_UNREAD), nothing removed: it says nothing against another task. No manifest at all is
+``nothing recorded to undo``, exit 0: a finished run's re-run.
 
 A MOVE (ludics#1862). The driver's internal --host-away <box> binds the move to this
 ready CLI prep's host, without a reassignment approval. Only an unreachable remote host may
@@ -81,7 +83,8 @@ lock itself. Its internal ``--reassignment-approval`` checks the saved manifest 
 approved board fields under the deletion lock. A conflict preserves the row, with the fence
 left in place if it was already written.
 
-Exit: 0 unprepared or nothing recorded; 1 refused or failed; 2 usage; 4 unknown; 5 keep the preparation (move only).
+Exit: 0 unprepared or nothing recorded; 1 refused or failed; 2 usage; 4 unknown; 5 keep the preparation (move only);
+7 unknown, the task's host alone.
 """
 
 import json
@@ -105,6 +108,7 @@ from ludics.fleetworker.wavelaunch import STATE, WORKTREE_STATE, Record, record_
 from ludics.fleetworker.waveprep import READY, TASK, Stop, parse_reassignment, reassignment_of, reassignment_row, task_lock
 
 KEEP_PREP = 5  # a clean checkout the launch can reuse but a move must not abandon
+HOST_UNREAD = 7  # every shared read answered and the task's host did not (6 is lease.LEASE_LOST_STATUS)
 FENCE = "unprepare"  # this verb's own step: a manifest that ends with it is no prep's ready one
 EXACT = ("manifest", READY, FENCE)  # the CLI prep steps (waveprep.write) a step may be, whole
 PREFIXES = ("scratch ", "standing payload ", "brief ", "board row ")  # ...or by its first words
@@ -234,7 +238,7 @@ def check_worktree(cfg: Config, task: str, record: Record, *, moving: bool, read
         return f"{record.host} did not answer; inspect {shlex.quote(record.worktree)} there for a worktree left before reservation"
     state = STATE.fullmatch(said)
     if seen.unreachable or seen.rc != 0 or not (said == "worktree=absent" or state):
-        raise Stop(4, f"WAVE UNPREP UNKNOWN {task}: the worktree path {shlex.quote(record.worktree)} on {record.host} could not be"
+        raise Stop(HOST_UNREAD, f"WAVE UNPREP UNKNOWN {task}: the worktree path {shlex.quote(record.worktree)} on {record.host} could not be"
                       f" read (exit {seen.rc}); nothing removed")
     if said != "worktree=absent":
         if moving and ready and state and state.groups() == (record.base, "0"):

@@ -567,7 +567,10 @@ for some six minutes, and its running workers fell from 18-20 to 12 while 15 tas
 start is still one task's own ``wave launch``, with its own ``launching`` hold, launch id, status
 file, retry and un-prepare. A place a start took counts for the rest of the pass: a launch answered,
 one that ended holding its slot (A SLOT HELD), and a stale task un-prepared, which keeps its place
-in the file's order for the tick that prepares it again. The pass ends:
+in the file's order for the tick that prepares it again. So does a stale task whose un-prepare
+could not read its box alone (ludics#1940): it waits there for the next tick, no ledger line
+written, and the pass goes on. For the rest of the pass no entry naming that box as its ``host``
+is started: it bypasses THE PROBE, and its launch there would end ``UNKNOWN``, final. The pass ends:
   - at a halt that did not answer, a closed gate or an unreachable anchor, as before;
   - before any start past the first, at a halt: ``halted`` is read again there, since prep and
     un-prepare refuse under one, and a refused prep is final. A halt raised inside one start is
@@ -718,8 +721,8 @@ a launch on record, a ledger line holding a slot, a reservation of its standing 
 is not its prep's pending row): exit 0 is a non-final ledger line ``unprepared`` and the
 coordinator told once, and with no row left the task is due again, prepared at the tip under its
 own id on a later tick (an approved reassignment records progress in the ledger alone); exit 4
-is the next tick's; any other exit is attention, final, with the
-verb's line. A task whose manifest ends with the verb's fence (an un-prepare that stopped, with
+(a shared read) and exit 7 (the task's box alone, THE FILL) are the next tick's; any other exit
+is attention, final, with the verb's line. A task whose manifest ends with the verb's fence (an un-prepare that stopped, with
 its row removed or not) is un-prepared again the same way before anything else, never sent to a
 prep or a launch that would refuse on that manifest.
 A task whose ``after`` task's row ended without a merge (``closed``, ``dropped``) can never come
@@ -813,7 +816,7 @@ from ludics.fleetworker.waveprep import (
     CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
-from ludics.fleetworker.waveunprep import FENCE, KEEP_PREP, legacy_reassignment
+from ludics.fleetworker.waveunprep import FENCE, HOST_UNREAD, KEEP_PREP, legacy_reassignment
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 
@@ -1414,6 +1417,7 @@ class Driver:
         self.shut: dict[str, float] = {}  # THE PLACEMENT AT LAUNCH: each box no task is placed on, and until when
         self.shut_told: dict[str, str] = {}  # ...and why, as last told
         self.asleep: set[str] = set()  # only an unreachable probe can justify a wake
+        self.unread: dict[str, str] = {}  # THE FILL: this pass's stale tasks whose box did not answer, and the box
         self.wake_told: dict[str, str] = {}
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
@@ -2788,6 +2792,7 @@ class Driver:
                 live[str(entry["holds"])] = live.get(str(entry["holds"]), 0) + 1
         began: float | None = None  # THE FILL: when this tick's first start began
         admitted: bool | None = None  # launches not halted and THE GATE open, read once a tick and only when wanted
+        self.unread = {}
         halt: tuple[int, str] | None = None  # ``halted``'s exit and a standing halt's generation (A TRIAGE ENTRY), once a tick
 
         def ranked(boxes: list[str]) -> list[str]:
@@ -2941,6 +2946,8 @@ class Driver:
             if missing:
                 self.tell_missing(slot, queued, missing)
                 continue  # a missing prerequisite must not hold up another due task
+            if queued.host in self.unread.values():
+                continue  # THE FILL (the header): the box did not answer this pass, and nothing else would probe it
             if began is not None:
                 if now() - began >= FILL:
                     return  # THE FILL (the header): the returned turns are answered before the next start
@@ -2969,6 +2976,9 @@ class Driver:
                 self.unprepare(slot, f"{home} is shut or drained and {host} has room", away=home, drained=capacity[home] == 0)
             else:
                 self.start(queued, slot, row, record, last, host)
+            if unread := self.unread.get(queued.task):
+                live[unread] = live.get(unread, 0) + 1
+                continue  # THE FILL (the header): the task waits on its box, whose place it keeps
             end = self.ledger[-1] if len(self.ledger) > lines else {}
             if end.get("status") in ("answered", "unprepared") or end.get("holds"):
                 # THE FILL (the header): launched, A SLOT HELD, or un-prepared and due again: the place is taken for the pass.
@@ -3132,6 +3142,11 @@ class Driver:
         said = (substitution(done.out).splitlines() or [f"wave unprep exit {done.rc}"])[-1]
         if done.rc == 4:
             return  # a read that did not answer: the next tick's
+        if done.rc == HOST_UNREAD:
+            # The manifest's box, not the pass's choice: a rowless fenced entry can be placed elsewhere.
+            if (record := self.prepared(slot.task)) is not None:
+                self.unread[slot.task] = record.host
+            return
         if away and done.rc == KEEP_PREP:
             if drained:
                 return self.attention(slot, LAUNCH, "launch", f"{away} is drained and the checkout prevents a move."
