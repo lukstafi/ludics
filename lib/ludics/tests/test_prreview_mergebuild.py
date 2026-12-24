@@ -2046,7 +2046,8 @@ class ShortLane(Repo):
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         env = {"FLEET_LOCAL_BOX": "testbox", "FLEET_ANCHOR": "testbox", "FLEET_BOXES": "testbox",
                "FLEET_ANCHOR_STATE": os.path.join(self.dir, "anchor"), "FLEET_STATE": os.path.join(self.dir, "state"),
-               "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3", "FLEET_BOX_GPU_TOKENS": "", "FLEET_SLOT_STATE": slots,
+               "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3", "FLEET_BOX_GPU_TOKENS": "",
+               "FLEET_BOX_CPU_ON_TOKENS": "", "FLEET_SLOT_STATE": slots,
                "FLEET_SYSTEMD_INHIBIT": "fleet-test-no-systemd-inhibit", "FLEET_CAFFEINATE": "fleet-test-no-caffeinate"}
         runner = str(mergebuild.fleet_worker_path())
         rc, out = self.run_build(head, 1200, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
