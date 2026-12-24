@@ -20,7 +20,7 @@ its next run as soon as the tip has moved past the last one judged, which is lau
 since its record at the tip is a base-gate source (SKILL.md's *Base gate*); a CI-verdict loop writes
 no record, so arming its `base --wait` sooner moves no verdict.
 
-A local run goes on a quiet, strong box with the whole board in view (`fleet-worker.sh load`; one
+A local run goes on a quiet, strong box with the board in view (`fleet-worker.sh load`; one
 running this wave's GPU measurement is NOT quiet whatever its CPU says; the maintainer's
 default is macbook-pro). It runs the MERGED repository's own full integration suite to completion,
 in a clean checkout at the merged master, under an execution reservation
@@ -33,11 +33,11 @@ the default is false. OCANNL's suite is in its AGENTS.md. For a repo whose CI is
 absence (a tip with no run of its own, past the grace) reports an older commit's verdict, which
 judges no merge the tip added.
 
-**This repository's loop is two legs** (#964), one `loops` entry each, their commands declared in
+**This repository's loop is two legs** (#964), one `loops` entry each, declared in
 `.github/integration-legs`: `leg` `linux` on tuf-amd-linux (standby minix-amd-linux) and `macos`
-on macbook-pro (standby mac-studio), both with `integration`, `cpu`, `reserve_slot` and `wake`. Both
-passes at the tip are the gate's green without main's push run, which nobody cancels; either red is
-its red, as the cc loop's.
+on macbook-pro (standby mac-studio), both with `integration`, `cpu`, `reserve_slot`, `wake` and
+`red_lines` `^local-ci: FAILED`. Both passes at the tip are the gate's green without main's push
+run; either red is its red, as the cc loop's.
  Which source judges a tip whose workflow no longer runs on push is
 said in SKILL.md's *Base gate*. Two pushes racing into a workflow's concurrency group can leave the
 tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green, and names
