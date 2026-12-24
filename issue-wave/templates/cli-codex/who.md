@@ -14,3 +14,8 @@ host of your own batches are both `@@HOST@@` unless your task section names a le
   (s, h, t, r, e, p, a, l, u, q, c ...) is parsed as a parameter modifier, so always brace:
   `"${sha}:scripts/x.sh"`. zsh does no word splitting of an unquoted `$var`, and a word starting
   with `=` expands as a command path (`echo =====` fails).
+- Never let a command fall back to reading stdin, as `grep -n PATTERN $(find ...)` does when `find`
+  matches nothing. Started with `tty`, the command blocks on a terminal that never closes; without
+  it, stdin is empty and the result reads as "no match" though no file was searched. Write
+  `find ... -exec grep -n PATTERN {} +`, which runs nothing when nothing matches, and in a `tty`
+  session give `</dev/null` to any command whose file arguments can expand to nothing.
