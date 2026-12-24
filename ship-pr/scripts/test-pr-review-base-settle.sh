@@ -165,13 +165,13 @@ test_a_workflow_file_touched_inside_the_range_is_not_recognized() {
     "path-filter proof for ci not attempted: .github/workflows/ci.yml changed at ${SHA_B:0:8}" \
     "the refusal names the workflow, its file and the commit"
   # Another workflow's file is a path like any other, and this filter covers it (#1951) -- unless
-  # that workflow may owe the tip a push run this read does not cover, as one the list lacks may.
+  # that workflow may owe the tip a push run this read does not judge, as one the list lacks may.
   WORKFLOW_DIR='[{"type":"file","path":".github/workflows/ci.yml"},{"type":"file","path":".github/workflows/other.yml"}]'
   FILES_b='[{"filename":".github/workflows/other.yml"}]'
   run_base --wait=2
   assert_eq "$BASE_RC" 4 "an unlisted workflow at the tip may still start a run"
   assert_contains "$BASE_OUTPUT" \
-    ".github/workflows/other.yml changed, and its push runs are not read here" "and is named"
+    ".github/workflows/other.yml changed, and its push runs are not judged here" "and is named"
   WORKFLOWS_JSON=$(workflows_json '[{"id":1,"name":"ci"},
     {"id":2,"name":"other","path":".github/workflows/other.yml","state":"disabled_manually"}]')
   run_base --wait=2

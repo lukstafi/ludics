@@ -597,6 +597,8 @@ class _Round:
     norun: int = 0
     tip_unjudged: int = 0
     unrun: list[tuple[str, str, str]] = field(default_factory=lambda: [])
+    # The ids of the workflows ``judge`` spoke for: listed ones it skipped are not here.
+    judged: set[str] = field(default_factory=lambda: set())
     pushless: list[Want] = field(default_factory=lambda: [])
     # Owned by this round: never retain a PR head signal across tip reads (#1094).
     tip_proofs: dict[tuple[str, str, str], TipPr | None] = field(default_factory=lambda: {})
@@ -666,10 +668,9 @@ class Base:
         self._advisory_jobs: Matcher | None = None
         self._repo_gate: Gate | None = None
         self._trigger_cache: dict[str, Trigger] = {}
-        self._filter_cache: dict[str, FilterResult] = {}
-        # The files of the workflows in the list ``workflow_list`` last read that this command
-        # speaks for: those whose runs it reads (``Wait.read_runs``), and the disabled ones.
-        self._covered_paths: set[str] = set()
+        self._filter_cache: dict[tuple[str, str, str, frozenset[str]], FilterResult] = {}
+        # The list ``workflow_list`` last read: each workflow's id, its file, whether it is disabled.
+        self._listed: list[tuple[str, str, bool]] = []
 
     # --- gh ---
 
@@ -728,10 +729,7 @@ class Base:
         items = _items(get(doc, "workflows"))
         if items is None:
             return None
-        self._covered_paths = {
-            tsv(get(w, "path")) for w in items
-            if get(w, "state") in _DISABLED
-            or (get(w, "state") in (None, "active") and not self.is_advisory(tsv(get(w, "name"))))}
+        self._listed = [(jq_raw(get(w, "id")), tsv(get(w, "path")), get(w, "state") in _DISABLED) for w in items]
         return [(jq_raw(get(w, "id")), tsv(get(w, "name"))) for w in items
                 if not active_only or get(w, "state") in (None, "active")]
 
@@ -941,7 +939,7 @@ class Base:
 
     # --- the push path filter settle ---
 
-    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str) -> FilterResult:
+    def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str, judged: frozenset[str]) -> FilterResult:
         trigger = self.push_trigger(wfid, tip)
         if trigger is None or not trigger.body:
             return FilterResult(None)
@@ -966,22 +964,23 @@ class Base:
                 reason = "outside the paths filter of"
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
             reason = "within the paths-ignore of"
-        if reason is not None and (other := self.uncovered_workflow(files, tip)):
+        if reason is not None and (other := self.uncovered_workflow(files, tip, judged)):
             return FilterResult(
-                None, f"{unproven}{shell_quote(other)} changed, and its push runs are not read here")
+                None, f"{unproven}{shell_quote(other)} changed, and its push runs are not judged here")
         return FilterResult(reason)
 
-    def uncovered_workflow(self, files: Sequence[str], tip: str) -> str:
+    def uncovered_workflow(self, files: Sequence[str], tip: str, judged: frozenset[str]) -> str:
         """The first workflow file among the changed ``files`` that may owe the tip a push run no
         line of this command would report, or "" (ludics#1951).
 
-        A fail-closed allowlist. A changed file passes when the list has it as a workflow whose
-        runs are read here, or as disabled; when it is gone at the tip; or when its text AT THE TIP
-        declares no ``push`` or carries an advisory name. Everything else is returned. The list's
-        own word is not enough for the rest: it lags a push, and its rows describe the default
-        branch, so a workflow it lacks, calls ``deleted`` or names as advisory can still run from
-        this branch's copy. A file the range left alone is not asked about."""
-        changed = [f for f in files if f.startswith(WORKFLOW_DIR) and f not in self._covered_paths]
+        A fail-closed allowlist. A changed file passes when it is the file of a workflow this
+        round ``judged`` (``_Round.judged``, by id) or of a disabled one; when it is gone at the
+        tip; or when its text AT THE TIP declares no ``push`` or carries an advisory name.
+        Everything else is returned. Standing in the list is not enough: the list lags a push and
+        describes the default branch, and a listed workflow's runs can all be skipped by name. A
+        file the range left alone is not asked about."""
+        covered = {path for wid, path, disabled in self._listed if disabled or wid in judged}
+        changed = [f for f in files if f.startswith(WORKFLOW_DIR) and f not in covered]
         if not changed:
             return ""
         at_tip = self.reads.workflow_files_at(tip)
@@ -994,7 +993,8 @@ class Base:
                 return path
         return ""
 
-    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str) -> tuple[str | None, str]:
+    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str,
+                     judged: frozenset[str]) -> tuple[str | None, str]:
         """Every workflow trailing the tip with no run at it needs its own proof. Returns
         ``(reason, refusal)``: when ``reason`` is None, ``refusal`` names the workflow whose range
         was refused and why, where ``Reads.range_refusal`` has a reason."""
@@ -1004,9 +1004,9 @@ class Base:
         for wfid, name, vsha in unrun:
             if vsha in ("", "-"):
                 return None, ""
-            key = f"{wfid}/{vsha}/{tip}"
+            key = (wfid, vsha, tip, judged)
             if key not in self._filter_cache:
-                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip)
+                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip, judged)
             res = self._filter_cache[key]
             if res.reason is None:
                 return None, res.refusal
@@ -1875,7 +1875,7 @@ class Wait:
                   and not rnd.src_pending):
                 settle_why = ""
                 if rnd.norun == 0:
-                    why, refusal = b.tip_filtered(rnd.unrun, tip)
+                    why, refusal = b.tip_filtered(rnd.unrun, tip, frozenset(rnd.judged))
                 else:
                     why = None
                 if why is not None:
@@ -2082,6 +2082,7 @@ class Wait:
             concl, csha, cwhen, curl = f.concl, f.csha, f.cwhen, f.curl
             if not name or b.is_advisory(name):
                 continue
+            rnd.judged.add(f.wfid)
             # --advisory-red (#967): the tip's own newest run, completed and concluded cancelled,
             # whose stop the repository's advisory jobs alone explain (``Base.stopped_hold``, the
             # release ``checks``/``merge`` give a head's run, #958), is the tip's verdict: green for

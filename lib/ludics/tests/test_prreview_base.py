@@ -2336,13 +2336,27 @@ class LongRangePathFilterCache(unittest.TestCase):
                 rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
                 self.assertEqual(rc, expected, out + err)
                 self.assertEqual(f"path-filter proof for Lean\\ proofs not attempted: {path} changed, and"
-                                 " its push runs are not read here" in out, expected == 4, out)
+                                 " its push runs are not judged here" in out, expected == 4, out)
+
+    def test_a_changed_workflow_whose_runs_are_skipped_by_name_refuses(self) -> None:
+        # Renamed from ``claude`` to ``ci``: the list has the new name, its one run the old, so it
+        # is read and not judged.
+        commits, answers = self._edited({2: [{"filename": self.CI}]})
+        tip = commits[-1]
+        answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+            {"workflow_id": 2, "name": "claude", "conclusion": "success", "head_sha": A})
+        answers[f"repos/o/r/contents/.github/workflows?ref={tip}"] = json.dumps(
+            [{"type": "file", "path": p} for p in (self.LEAN, self.CI)])
+        answers[f"repos/o/r/contents/{self.CI}?ref={tip}"] = "name: ci\non: push\n"
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn(f"{self.CI} changed, and its push runs are not judged here", out)
 
     def test_a_changed_workflow_refuses_when_the_tips_directory_did_not_read(self) -> None:
         _, answers = self._edited({2: [{"filename": ".github/workflows/other.yml"}]})
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
-        self.assertIn("other.yml changed, and its push runs are not read here", out)
+        self.assertIn("other.yml changed, and its push runs are not judged here", out)
 
     def test_no_refusal_is_carried_into_the_next_call(self) -> None:
         commits, answers = self._edited({2: [{"filename": self.LEAN}]})

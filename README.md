@@ -1610,7 +1610,7 @@ first-parent diff, everything the push carried — and after a force-push the ju
 ancestor at all, which `behind_by` says. The one filter read has to be the one that applied, too —
 so no commit on the path may touch that workflow's own file (the refusal names the file and the
 commit; an edit to another workflow is a path like any other, unless that workflow may owe the tip a
-push run this read does not cover, #1951), and each commit's files are read across every page, since
+push run this read does not judge, #1951), and each commit's files are read across every page, since
 that endpoint serves 300 at a time by default. The cases pin both directions
 — a source file in the range, a source change reverted inside it, a workflow file changed inside
 it, a judged commit that is not an ancestor, a merge reached through its second parent, a range
