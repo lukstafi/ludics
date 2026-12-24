@@ -502,7 +502,7 @@ class Pieces(unittest.TestCase):
                 return proc.Completed(0, f"{h2}\t2026-11-27T11:15:53Z\n", "")
             return proc.Completed(1, "", "gh: no answer\n")
 
-        def hold(age: int, seen: float = now - 1800) -> int | None:
+        def armed(seen: float = now - 1800) -> Watch:
             session = GhSession(load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1",
                                              "SHIP_PR_API_BACKOFF": "0"}), run=run, sleep=lambda _s: None)
             ctx = Ctx(session, "o/r", "r", FuncClock(time=lambda: now), 2400, pickup=300)
@@ -512,9 +512,18 @@ class Pieces(unittest.TestCase):
             watch = Watch(ctx, "7", "0,0,500", cfg, round_gap=300, threshold="12")
             watch.polled.head = h2
             watch.first_seen[h2] = int(seen)
-            state = State("nudged", age, "clean", "7216797972|fresh review nudge; waiting for pickup")
+            return watch
+
+        def nudged(age: int) -> State:
+            return State("nudged", age, "clean", "7216797972|fresh review nudge; waiting for pickup")
+
+        def hold(age: int, seen: float = now - 1800) -> int | None:
             with contextlib.redirect_stderr(io.StringIO()):
-                return watch.nudge_hold(state)
+                return armed(seen).nudge_hold(nudged(age))
+
+        def remedy() -> str | int | None:
+            with contextlib.redirect_stderr(io.StringIO()):
+                return armed().nudge_or_remedy(nudged(1300), "due")
 
         self.assertEqual(hold(600), int(now) + 600, "an earlier head's request: held to the head's grace")
         self.assertIsNone(hold(1300), "past the grace and the pickup margin: nudged now")
@@ -523,6 +532,9 @@ class Pieces(unittest.TestCase):
         self.assertIsNone(hold(600), "control: a request on the head past its own grace holds nothing")
         asked_at[0] = "2026-11-27T11:50:00Z"
         self.assertEqual(hold(1300), int(now) + 600, "and one inside it holds, whatever the state's age")
+        self.assertEqual(remedy(), int(now) + 600, "nor does the remedy call it spent, asked without the hold")
+        asked_at[0] = "2026-11-27T11:20:00Z"
+        self.assertIn("so no second one", str(remedy()), "control: one past its grace is spent")
 
     def test_cut_keeps_a_line_without_the_delimiter(self) -> None:
         self.assertEqual((_cut_f12("a|run|text|more"), _cut_f12("plain")), ("a|run", "plain"))

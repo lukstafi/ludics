@@ -2736,7 +2736,7 @@ test_no_nudge_posts_nothing() {
 # request to post anywhere in what the watch printed. The control is test_no_nudge_posts_nothing.
 test_no_nudge_advises_no_request_the_watch_would_not_post() {
   local kind want rc
-  for kind in new-head in-grace in-grace-above in-grace-bare older-plain thumb spent draft dirty closed moved evidence nudged-evidence idle; do
+  for kind in new-head in-grace older-plain thumb spent draft dirty closed moved evidence nudged-evidence idle; do
     reset_fixture
     WATCH_FLAG=--no-nudge
     HEAD_AT=2026-09-01T00:00:00Z
@@ -2745,13 +2745,6 @@ test_no_nudge_advises_no_request_the_watch_would_not_post() {
     set -- 0,700,0 60 600
     case "$kind" in
     new-head) set -- 0,700,0 60 120 ;;
-    in-grace-above | in-grace-bare)
-      # Review of #1998: the request above the watermark, or with none given, reads `nudged`, whose
-      # grace used to extend the window.
-      schedule comments 0 "$(jq -cn --arg at "$(clock_at -100)" '[{id:700,user:{login:"me"},created_at:$at,body:"@codex review"}]')"
-      set -- 0,699,0 60 600
-      [ "$kind" = in-grace-above ] || set -- "" 60 600
-      ;;
     older-plain)
       # An expired plain request, and a fresh one the state does not read, being quoted.
       schedule comments 0 "$(jq -cn --arg old "$(clock_at -3000)" --arg new "$(clock_at -100)" '[
@@ -2796,7 +2789,7 @@ test_no_nudge_advises_no_request_the_watch_would_not_post() {
       ;;
     esac
     case "$kind" in
-    new-head | in-grace | in-grace-above | in-grace-bare | older-plain) want="--no-nudge: not nudged yet" rc=1 ;;
+    new-head | in-grace | older-plain) want="--no-nudge: not nudged yet" rc=1 ;;
     spent) want="so no second one" ;;
     moved) want="--no-nudge: not nudged yet — head" rc=1 ;;
     esac
@@ -2807,11 +2800,67 @@ test_no_nudge_advises_no_request_the_watch_would_not_post() {
     assert_not_contains "$WATCH_OUT$WATCH_ERR" "comment $REPO#7 '@codex review'" "$kind: nor its command printed"
     assert_eq "$(nudges_posted)" 0 "$kind: and nothing is posted"
     [ "$rc" = 0 ] || assert_not_contains "$WATCH_ERR" "extending watch" "$kind: inside the window the caller set"
-    case "$kind" in
-    in-grace-above | in-grace-bare)
-      assert_eq "$(sed -n 's/^watermark: //p' <<<"$WATCH_OUT" | tail -1)" 0,699,0 "$kind: the request stays pending"
-      ;;
-    esac
+  done
+}
+
+# Review of #1998, and the scope decision on #1623: a plain request the watch reads as pending buys
+# its one grace whoever posts, and through a poll or a state read that did not answer. It is
+# consumed from the watermark only once that grace is spent.
+test_a_pending_request_has_its_grace_in_both_modes_and_through_an_outage() {
+  local flag kind now
+  for flag in "" --no-nudge; do
+    for kind in above bare blind unread; do
+      reset_fixture
+      WATCH_FLAG="$flag"
+      HEAD_AT=2026-09-01T00:00:00Z
+      PR_CREATED_AT="$HEAD_AT"
+      now=$(clock_at -100)
+      schedule comments 0 "$(jq -cn --arg at "$now" '[{id:700,user:{login:"me"},created_at:$at,body:"@codex review"}]')"
+      set -- 0,699,0 60 0
+      case "$kind" in
+      bare) set -- "" 60 0 ;;
+      blind) FAIL_FEEDS_FROM=2 ;;
+      unread)
+        FAIL_REACTIONS_ROUND=2
+        set -- 0,699,0 60 60
+        ;;
+      esac
+      run_watch "$@"
+      assert_contains "$WATCH_ERR" "extending watch" "$kind '$flag': the request extends the window"
+      assert_eq "$(jq -n --arg now "$now" --arg end "$(clock_at)" --argjson grace "$GRACE" \
+        '($end | fromdate) - ($now | fromdate) >= $grace')" true "$kind '$flag': for its whole grace"
+      assert_eq "$(sed -n 's/^watermark: //p' <<<"$WATCH_OUT" | tail -1)" 0,700,0 "$kind '$flag': and is consumed then"
+      assert_eq "$(nudges_posted)" 0 "$kind '$flag': nothing is posted over it"
+      if [ "$kind" = blind ]; then
+        assert_eq "$WATCH_RC" 3 "$kind '$flag': the tail was not observed"
+      else
+        assert_eq "$WATCH_RC" 0 "$kind '$flag': the spent request is a verdict"
+        assert_contains "$WATCH_OUT" "drew no review in its grace, so no second one" "$kind '$flag': with its move"
+      fi
+    done
+  done
+}
+
+# Review of #1998: a fresh quoted request over an older plain one, on a PR no review can land. The
+# draft or the conflict is the move, and the fresh request is never called spent.
+test_a_draft_or_conflict_is_named_before_a_request_on_the_head() {
+  local flag merge
+  for flag in "" --no-nudge; do
+    for merge in draft dirty; do
+      reset_fixture
+      WATCH_FLAG="$flag"
+      HEAD_AT=2026-09-01T00:00:00Z
+      PR_CREATED_AT="$HEAD_AT"
+      MERGEABLE_STATE="$merge"
+      schedule comments 0 "$(jq -cn --arg old "$(clock_at -3000)" --arg new "$(clock_at -100)" '[
+        {id:700,user:{login:"me"},created_at:$old,body:"@codex review"},
+        {id:701,user:{login:"me"},created_at:$new,body:"Thanks, @codex review was requested earlier"}]')"
+      run_watch 0,699,0 60 600
+      assert_eq "$WATCH_RC" 0 "$merge '$flag': something to act on"
+      assert_contains "$WATCH_OUT" "a review of this head cannot land it" "$merge '$flag': the move is the PR's state"
+      assert_not_contains "$WATCH_OUT" "drew no review in its grace" "$merge '$flag': the request is not called spent"
+      assert_eq "$(nudges_posted)" 0 "$merge '$flag': nothing is posted"
+    done
   done
 }
 
@@ -3287,6 +3336,8 @@ tests=(
   test_no_nudge_failure_advice_reads_the_gate_first
   test_the_automatic_nudge_reads_the_thumb_s_push_and_the_newest_request
   test_a_first_failure_on_the_final_poll_keeps_its_move
+  test_a_pending_request_has_its_grace_in_both_modes_and_through_an_outage
+  test_a_draft_or_conflict_is_named_before_a_request_on_the_head
   test_a_head_with_a_verdict_is_never_nudged
   test_a_head_is_nudged_once_across_re_armed_watches
   test_a_nudge_that_did_not_post_is_not_retried
