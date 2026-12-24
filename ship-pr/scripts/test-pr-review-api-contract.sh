@@ -7,9 +7,13 @@
 #
 #   - SOURCED with CONTRACT_TEST_SOURCE_ONLY=1, in a child bash, which loads the helpers, the
 #     scratch directory and the EXIT trap and stops before the first read: the helper cases.
-#   - RUN whole, as its own process, with a fixture `gh` and `sleep` first on PATH: the world
-#     cases. The contract is a script that sources pr-review.sh itself and runs under its own
-#     errexit, so its `gh` has to be a command, not a function of this shell.
+#   - RUN, as its own process, with a fixture `gh` and `sleep` first on PATH: the world cases. The
+#     healthy case runs it whole; a case that doctors a response runs the sections that read that
+#     response (CONTRACT_SECTIONS), every one of them where it claims a pin moved ALONE, since the
+#     whole contract per case was most of this suite's time (ludics#1639). That a section alone says
+#     what it says in a whole run is a case of its own. The contract is a script that sources
+#     pr-review.sh itself and runs under its own errexit, so its `gh` has to be a command, not a
+#     function of this shell.
 #
 # The fixture `gh` answers `gh api <endpoint>` from one file per endpoint in a world directory,
 # and nothing else — the boundary is a fail-closed allowlist: an endpoint with no file is a 404
@@ -239,9 +243,14 @@ runner_log() { # [padding lines ahead of the Runner Image group, pushing it out 
 # red run whose red job is on the SECOND page of its jobs (so only a joined `pages` sees it), a
 # re-run on the tip, a renamed file in the anchor compare, a reply to an inline finding, a migrated
 # anchor on each inline feed, and a merged PR whose findings review precedes its Completed row.
+# Built once, dozens of jq starts, and copied for each case to doctor (ludics#1639).
 world_healthy() {
-  local R="repos/$REPO" tip_runs inline threads
+  [ -d "$WORLD.healthy" ] || build_healthy_world
   rm -rf "$WORLD"
+  cp -R "$WORLD.healthy" "$WORLD"
+}
+build_healthy_world() {
+  local R="repos/$REPO" WORLD="$WORLD.building" tip_runs inline threads
   mkdir -p "$WORLD"
   answer "$R" '{"default_branch":"main"}'
   answer "$R/commits/main" "{\"sha\":\"$TIP\",\"commit\":{\"committer\":{\"date\":\"2026-09-30T10:00:00Z\"}}}"
@@ -332,6 +341,7 @@ world_healthy() {
        body:"<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Review trigger |\n| --- | --- | --- | --- |\n| 📝 **Code Review** | ✅ **Completed** <relative-time datetime=\"2026-09-19T09:05:00.25Z\">x</relative-time> | — | PR opened |"}]')"
   answer "$R/pulls/7/reviews?per_page=100" "$(jq -cn --arg bot "$BOT" --arg h "$H7" \
     '[{id:72, user:{login:$bot}, state:"COMMENTED", commit_id:$h, submitted_at:"2026-09-20T09:10:08Z", body:"findings"}]')"
+  mv "$WORLD" "${WORLD%.building}.healthy" # whole or not at all: a build that failed is no world
 }
 
 # --- running it ----------------------------------------------------------------------------------
@@ -360,7 +370,7 @@ run_contract() { # [VAR=value...]: extra environment for this run
   (
     unexport_functions
     exec env -u GITHUB_ACTIONS -u GITHUB_RUN_ID -u CONTRACT_OWN_HEAD -u CONTRACT_BASE -u GITHUB_REPOSITORY -u GITHUB_EVENT_NAME \
-      -u CONTRACT_SUMMARY_SAMPLE -u CONTRACT_TEST_SOURCE_ONLY -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED \
+      -u CONTRACT_SUMMARY_SAMPLE -u CONTRACT_SECTIONS -u CONTRACT_TEST_SOURCE_ONLY -u CONTRACT_FIXTURE_FAIL -u CONTRACT_FIXTURE_RANGE_IGNORED \
       -u CONTRACT_FIXTURE_FAIL_LINE -u CONTRACT_FIXTURE_FAIL_STDOUT \
       PATH="$BIN:$PATH" TMPDIR="$tmp" REVIEWER="$REVIEWER" \
       CONTRACT_STALE_BASE_PR=7 CONTRACT_REVIEWED_PR=9 CONTRACT_THREADS_PR=9 CONTRACT_OPEN_PR=12 \
@@ -685,11 +695,58 @@ test_a_healthy_world_pins_what_it_can_and_skips_the_rest() {
   assert_eq "$asked" "$world" "every answer in the healthy world should be read, and nothing else"
 }
 
+# What lets a doctored case run one section: alone, each says exactly what it says in a whole run,
+# and nothing of another's but the anchors it stands on. The names, asked of the contract, cover
+# every section a whole run prints.
+section_text() { # <a run's output> <a section's header line>: the lines under it
+  local rest="${1#*"$2"$'\n'}"
+  printf '%s\n' "${rest%%$'\n== '*}"
+}
+test_each_section_alone_says_what_it_says_in_a_whole_run() {
+  local whole headers sec sections own seen="" anchors
+  world_healthy
+  run_contract
+  whole=$CONTRACT_OUT
+  assert_not_contains "$whole" "PARTIAL:" "a whole run should not call itself partial"
+  sourced 'printf "%s\n" "$SECTIONS"'
+  sections=$SOURCED_OUT
+  anchors="== anchors on $REPO"
+  for sec in $sections; do
+    run_contract CONTRACT_SECTIONS="$sec"
+    assert_eq "$CONTRACT_RC" 0 "section $sec alone should hold on the healthy world ($CONTRACT_ERR)"
+    headers=$(grep '^== ' <<<"$CONTRACT_OUT")
+    [ "$sec" = anchors ] || headers=$(grep -vxF "$anchors" <<<"$headers")
+    own=${headers%%$'\n'*}
+    assert_eq "$headers" "$own"$'\n== verdict' "section $sec alone should run no section but its own and the anchors"
+    assert_eq "$(section_text "$CONTRACT_OUT" "$own")" "$(section_text "$whole" "$own")" "section $sec alone should say what it says in a whole run"
+    assert_contains "$CONTRACT_OUT" "PARTIAL: CONTRACT_SECTIONS selected $sec; of the others, only what these read for themselves was checked" \
+      "a partial run's verdict should name the selection"
+    assert_nothing_left "section $sec alone"
+    seen="$seen$own"$'\n'
+  done
+  assert_eq "$seen== verdict" "$(grep '^== ' <<<"$whole")" "the names should cover every section of a whole run, in its order"
+}
+
+test_a_section_the_contract_does_not_have_is_refused() {
+  local names
+  world_healthy
+  for names in surprise "pulls surprise" "*" "tip_runs"; do
+    run_contract CONTRACT_SECTIONS="$names"
+    assert_eq "$CONTRACT_RC" 2 "CONTRACT_SECTIONS='$names' should be refused ($CONTRACT_ERR)"
+    assert_contains "$CONTRACT_ERR" "CONTRACT_SECTIONS names a section there is not" "the refusal should say why"
+    assert_eq "$(cat "$TEST_ROOT/calls")" "" "the refused run should make no read"
+    assert_nothing_left "a refused section"
+  done
+  run_contract CONTRACT_SECTIONS=" "
+  assert_eq "$CONTRACT_RC" 2 "a blank CONTRACT_SECTIONS should be refused, not run nothing green ($CONTRACT_ERR)"
+  assert_contains "$CONTRACT_ERR" "CONTRACT_SECTIONS names no section" "the refusal should say why"
+}
+
 test_a_squash_merged_anchor_skips_the_second_parent_claims() {
   world_healthy
   doctor "repos/$REPO/commits/$M7" '.parents |= .[0:1]'
   unanswer "repos/$REPO/commits/$M7/pulls?per_page=100"
-  run_contract
+  run_contract CONTRACT_SECTIONS=pulls
   assert_eq "$CONTRACT_RC" 0 "a one-parent anchor should not move a belief ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "skip  a merged PR's head.sha is the head it merged at: the merge commit's second parent (confirm()'s merged-head check) — #7 was squash- or rebase-merged" \
     "a one-parent anchor should skip the second-parent claim, saying why"
@@ -706,7 +763,7 @@ test_a_squash_merged_anchor_skips_the_second_parent_claims() {
 test_a_merged_anchor_s_uncomputed_mergeability_still_holds() {
   world_healthy
   doctor "repos/$REPO/pulls/7" '.mergeable = null | .mergeable_state = "unknown"'
-  run_contract
+  run_contract CONTRACT_SECTIONS=pulls
   assert_eq "$CONTRACT_RC" 0 "a merged anchor answering null/'unknown' should move no belief ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "ok    a merged PR's mergeability never reads as a conflict" "the merged-mergeability claim should pin"
   assert_nothing_left "an uncomputed-anchor run"
@@ -719,7 +776,7 @@ test_the_open_pr_anchor_keeps_the_open_pr_claims_made() {
   # The anchor alone: the open list's page is empty, and the claims are still made, on it.
   world_healthy
   answer "$R/pulls?state=open&per_page=10" '[]'
-  run_contract
+  run_contract CONTRACT_SECTIONS=pulls
   assert_eq "$CONTRACT_RC" 0 "an open anchor with nothing else open should move no belief ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "ok    an open PR's pulls/<n> read carries head.sha, base.ref, updated_at, and mergeable" \
     "the open-PR claims should be made on the anchor"
@@ -732,7 +789,7 @@ test_the_open_pr_anchor_keeps_the_open_pr_claims_made() {
   world_healthy
   answer "$R/pulls?state=open&per_page=10" '[]'
   doctor "$R/pulls/12" '.state = "closed"'
-  run_contract
+  run_contract CONTRACT_SECTIONS=pulls
   assert_eq "$CONTRACT_RC" 1 "a closed anchor should end the run 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED the open-PR anchor #12 is open and a draft" "a closed anchor should be a MOVED that names it"
   assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the closed anchor should be the one MOVED"
@@ -748,7 +805,7 @@ test_the_open_pr_anchor_keeps_the_open_pr_claims_made() {
     \"updated_at\":\"2026-09-30T09:30:00Z\",\"mergeable\":true,\"mergeable_state\":\"clean\"}"
   doctor "repos/o/n/activity?ref=refs/heads/topic&per_page=1" ".[0].after = \"$H13\""
   doctor "$R/pulls/12" '.state = "closed" | .mergeable_state = "surprise"'
-  run_contract
+  run_contract CONTRACT_SECTIONS=pulls
   assert_eq "$CONTRACT_RC" 1 "a closed anchor beside an open PR should end the run 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED the open-PR anchor #12 is open and a draft" "the closed anchor should be the MOVED"
   assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "a closed anchor's own fields should not be judged as an open PR's"
@@ -759,12 +816,12 @@ test_the_open_pr_anchor_keeps_the_open_pr_claims_made() {
   # No anchor named (another repository's run): a skip that says what to set, and the open list's
   # own PRs judged as before.
   world_healthy
-  run_contract CONTRACT_OPEN_PR=
+  run_contract CONTRACT_SECTIONS=pulls CONTRACT_OPEN_PR=
   assert_eq "$CONTRACT_RC" 0 "a run naming no anchor should move no belief ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "skip  the open-PR anchor is an open draft — set CONTRACT_OPEN_PR to a long-lived draft PR" \
     "a run naming no anchor should say so"
   assert_contains "$(verdicts)" "ok    an open PR's pulls/<n> read carries" "the listed open PR should still be judged"
-  run_contract CONTRACT_OPEN_PR=12x
+  run_contract CONTRACT_SECTIONS=pulls CONTRACT_OPEN_PR=12x
   assert_eq "$CONTRACT_RC" 2 "an anchor that is not a PR number should be refused ($CONTRACT_ERR)"
   assert_contains "$CONTRACT_ERR" "CONTRACT_OPEN_PR must be a PR number, got '12x'" "the refusal should name the value"
   assert_nothing_left "a refused-anchor run"
@@ -778,12 +835,12 @@ test_the_review_trigger_claim_is_the_gate_s_vocabulary() {
   words=$("$GATE_PY" -c 'import sys; sys.stdout.reconfigure(newline="\n")
 from ludics.prreview.state import REVIEW_TRIGGERS; print(", ".join(REVIEW_TRIGGERS))')
   world_healthy
-  run_contract
+  run_contract CONTRACT_SECTIONS=summary
   assert_contains "$(verdicts)" "ok    every Code Review row's Review trigger cell is a word the gate knows, $words (" \
     "the claim should name the gate's vocabulary"
   world_healthy
   doctor "$R/issues/7/comments?per_page=100" '.[0:1]'
-  run_contract
+  run_contract CONTRACT_SECTIONS=summary
   assert_eq "$CONTRACT_RC" 0 "a sample with no commit-less row should move no belief ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "ok    every Code Review row's Review trigger cell is a word the gate knows, $words (_receipt_binding approves a commit-less receipt only on the first two; 1 rows, 0 of them Completed naming no commit)" \
     "the claim should still be made on the stamped rows"
@@ -793,46 +850,48 @@ from ludics.prreview.state import REVIEW_TRIGGERS; print(", ".join(REVIEW_TRIGGE
 }
 
 # One response moved at a time, each a field or a word some projection reads: the pin that names
-# it must say MOVED, and it alone, and the run must end 1 with every other claim still made.
+# it must say MOVED, and it alone, and the run must end 1 with every other claim still made. A row
+# starts with the sections that read the endpoint it doctors, all of them, so "alone" is judged on
+# every claim the response could move.
 # The review-state row is the #278 shape: a vocabulary pin that cannot fail passed {state:
 # "surprise"}; this one must not.
 test_a_doctored_response_moves_its_pin_and_only_it() {
-  local row endpoint filter belief R="repos/$REPO"
+  local row sections endpoint filter belief R="repos/$REPO"
   for row in \
-    "$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[1] |= del(.created_at)^MOVED every row carries the fields the fold indexes" \
-    "$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= (.status = \"surprise\" | .conclusion = null)^MOVED status strings are in the known vocabulary" \
-    "$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= del(.conclusion)^MOVED every row carries conclusion (present, null until completed) and it is in the vocabulary" \
-    "$R/actions/workflows?per_page=100^.workflows[0].state = \"paused\"^MOVED every workflow carries a state drawn from the vocabulary" \
-    "$R/actions/runs/201/jobs?per_page=100^.jobs[0] |= del(.completed_at)^MOVED jobs[] rows carry an ISO created_at, and every finished job an ISO completed_at" \
-    "$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[0].conclusion = \"surprise\"^MOVED check-run conclusions are in the vocabulary" \
-    "$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[1].conclusion = null^MOVED every check run carries a status string, never \"completed\" while its conclusion is null" \
-    "$R/git/ref/heads/main^.object.sha = \"$H12\"^MOVED git/ref/heads/<encode_ref branch> answers one ref" \
-    "$R/git/ref/heads/main^[.]^MOVED git/ref/heads/<encode_ref branch> answers one ref" \
-    "$R/pulls/12^.head.repo = null^MOVED ... and head.ref and head.repo.full_name" \
-    "repos/o/n/activity?ref=refs/heads/topic&per_page=1^.[0].after = \"$TIP\"^MOVED activity?ref=refs/heads/<encode_ref branch>" \
-    "repos/o/n/activity?ref=refs/heads/topic&per_page=1^.[0] |= del(.timestamp)^MOVED activity?ref=refs/heads/<encode_ref branch>" \
-    "$R/commits/$M7^.commit.verification.verified = false^MOVED GitHub's merge commit is committed by noreply@github.com" \
-    "$R/pulls/7^.mergeable = false^MOVED a merged PR's mergeability never reads as a conflict" \
-    "$R/pulls/7^.mergeable_state = \"dirty\"^MOVED a merged PR's mergeability never reads as a conflict" \
-    "$R/pulls/7^del(.mergeable)^MOVED a merged PR's mergeability never reads as a conflict" \
-    "$R/pulls/7^.mergeable_state = \"surprise\"^MOVED a merged PR's mergeability never reads as a conflict" \
-    "$R/pulls/12^.mergeable_state = \"surprise\"^MOVED ... and a mergeable_state in the vocabulary" \
-    "$R/pulls/12^.draft = false^MOVED the open-PR anchor #12 is open and a draft" \
-    "$R/issues/7/comments?per_page=100^.[0].body |= sub(\"New commits\"; \"Ready for review\")^MOVED every Code Review row's Review trigger cell is a word the gate knows" \
-    "$R/issues/7/comments?per_page=100^.[1].body |= sub(\" [|] PR opened [|]\"; \" |\")^MOVED every Code Review row's Review trigger cell is a word the gate knows" \
-    "$R/pulls/9/reviews?per_page=100^.[2].state = \"surprise\"^MOVED the app's review states are in the vocabulary" \
-    "$R/pulls/9/comments?per_page=100^.[1] |= del(.original_line)^MOVED inline comments carry numeric id" \
-    "$R/pulls/9/reviews/31/comments?per_page=100^.[1] |= del(.original_position)^MOVED the per-review rows carry what poll renders" \
-    "graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[0].isResolved = \"true\"^MOVED every thread carries a non-empty node id (resolve's threadId) and isResolved as a boolean" \
-    "graphql?pr=9&first=2&after=c2^.data.repository.pullRequest.reviewThreads.totalCount = 4^MOVED ... and the pages add up: each states the verbatim read's totalCount (3)" \
-    "graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0].databaseId = 2147483647^MOVED databaseId is not clamped past 2^31" \
-    "graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[1].comments.nodes[0].originalCommit = null^MOVED every thread's first comment carries originalCommit.oid as a 40-hex SHA" \
-    "graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[2].comments.nodes[0].commit = {oid: \"abc1234\"}^MOVED every thread's first comment carries originalCommit.oid as a 40-hex SHA" \
-    "repos/$WIDE_REPO/commits/$WIDE^.files |= .[:30]^MOVED an unpaginated commits/<sha> read answers ONE default page"; do
-    IFS='^' read -r endpoint filter belief <<<"$row"
+    "tip-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[1] |= del(.created_at)^MOVED every row carries the fields the fold indexes" \
+    "tip-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= (.status = \"surprise\" | .conclusion = null)^MOVED status strings are in the known vocabulary" \
+    "tip-runs^$R/actions/runs?head_sha=$TIP&per_page=100^.workflow_runs[0] |= del(.conclusion)^MOVED every row carries conclusion (present, null until completed) and it is in the vocabulary" \
+    "base-runs^$R/actions/workflows?per_page=100^.workflows[0].state = \"paused\"^MOVED every workflow carries a state drawn from the vocabulary" \
+    "run-jobs check-runs^$R/actions/runs/201/jobs?per_page=100^.jobs[0] |= del(.completed_at)^MOVED jobs[] rows carry an ISO created_at, and every finished job an ISO completed_at" \
+    "check-runs^$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[0].conclusion = \"surprise\"^MOVED check-run conclusions are in the vocabulary" \
+    "check-runs^$R/commits/$TIP/check-runs?filter=latest&per_page=100^.check_runs[1].conclusion = null^MOVED every check run carries a status string, never \"completed\" while its conclusion is null" \
+    "anchors^$R/git/ref/heads/main^.object.sha = \"$H12\"^MOVED git/ref/heads/<encode_ref branch> answers one ref" \
+    "anchors^$R/git/ref/heads/main^[.]^MOVED git/ref/heads/<encode_ref branch> answers one ref" \
+    "pulls^$R/pulls/12^.head.repo = null^MOVED ... and head.ref and head.repo.full_name" \
+    "pulls^repos/o/n/activity?ref=refs/heads/topic&per_page=1^.[0].after = \"$TIP\"^MOVED activity?ref=refs/heads/<encode_ref branch>" \
+    "pulls^repos/o/n/activity?ref=refs/heads/topic&per_page=1^.[0] |= del(.timestamp)^MOVED activity?ref=refs/heads/<encode_ref branch>" \
+    "pulls^$R/commits/$M7^.commit.verification.verified = false^MOVED GitHub's merge commit is committed by noreply@github.com" \
+    "pulls^$R/pulls/7^.mergeable = false^MOVED a merged PR's mergeability never reads as a conflict" \
+    "pulls^$R/pulls/7^.mergeable_state = \"dirty\"^MOVED a merged PR's mergeability never reads as a conflict" \
+    "pulls^$R/pulls/7^del(.mergeable)^MOVED a merged PR's mergeability never reads as a conflict" \
+    "pulls^$R/pulls/7^.mergeable_state = \"surprise\"^MOVED a merged PR's mergeability never reads as a conflict" \
+    "pulls^$R/pulls/12^.mergeable_state = \"surprise\"^MOVED ... and a mergeable_state in the vocabulary" \
+    "pulls^$R/pulls/12^.draft = false^MOVED the open-PR anchor #12 is open and a draft" \
+    "summary^$R/issues/7/comments?per_page=100^.[0].body |= sub(\"New commits\"; \"Ready for review\")^MOVED every Code Review row's Review trigger cell is a word the gate knows" \
+    "summary^$R/issues/7/comments?per_page=100^.[1].body |= sub(\" [|] PR opened [|]\"; \" |\")^MOVED every Code Review row's Review trigger cell is a word the gate knows" \
+    "reviewer^$R/pulls/9/reviews?per_page=100^.[2].state = \"surprise\"^MOVED the app's review states are in the vocabulary" \
+    "reviewer^$R/pulls/9/comments?per_page=100^.[1] |= del(.original_line)^MOVED inline comments carry numeric id" \
+    "reviewer^$R/pulls/9/reviews/31/comments?per_page=100^.[1] |= del(.original_position)^MOVED the per-review rows carry what poll renders" \
+    "threads^graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[0].isResolved = \"true\"^MOVED every thread carries a non-empty node id (resolve's threadId) and isResolved as a boolean" \
+    "threads^graphql?pr=9&first=2&after=c2^.data.repository.pullRequest.reviewThreads.totalCount = 4^MOVED ... and the pages add up: each states the verbatim read's totalCount (3)" \
+    "threads^graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes[0].databaseId = 2147483647^MOVED databaseId is not clamped past 2^31" \
+    "threads^graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[1].comments.nodes[0].originalCommit = null^MOVED every thread's first comment carries originalCommit.oid as a 40-hex SHA" \
+    "threads^graphql?pr=9&first=100&after=-^.data.repository.pullRequest.reviewThreads.nodes[2].comments.nodes[0].commit = {oid: \"abc1234\"}^MOVED every thread's first comment carries originalCommit.oid as a 40-hex SHA" \
+    "commit-files^repos/$WIDE_REPO/commits/$WIDE^.files |= .[:30]^MOVED an unpaginated commits/<sha> read answers ONE default page"; do
+    IFS='^' read -r sections endpoint filter belief <<<"$row"
     world_healthy
     doctor "$endpoint" "$filter"
-    run_contract
+    run_contract CONTRACT_SECTIONS="$sections"
     assert_eq "$CONTRACT_RC" 1 "doctoring $endpoint with '$filter' should end the run 1 ($CONTRACT_ERR)"
     assert_contains "$(verdicts)" "$belief" "doctoring $endpoint with '$filter' should move its pin"
     assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "doctoring $endpoint with '$filter' should move that pin alone"
@@ -888,9 +947,12 @@ sample_log() { # <the sample job's log>
   answer_log "repos/$REPO/actions/jobs/503/logs" "$1"
 }
 moves_alone() { # <the MOVED belief's prefix> <another verdict line's prefix> [VAR=value...]
-  local moved="$1" stated="$2"
+  local moved="$1" stated="$2" sections=green-job
   shift 2
-  run_contract "$@"
+  case "$moved" in
+  "$RUNS_WRAPPER_CLAIM" | "$RUNS_ROW_CLAIM") sections="run-jobs green-job" ;; # the feed's two readers
+  esac
+  run_contract CONTRACT_SECTIONS="$sections" "$@"
   assert_eq "$CONTRACT_RC" 1 "the doctored sample should end the run 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED $moved" "the doctored sample should move its pin"
   assert_contains "$(verdicts)" "$stated" "the doctored sample should leave the other claims as stated"
@@ -962,7 +1024,7 @@ test_an_ignored_range_does_not_let_an_image_past_the_head_pass() {
   local log
   log=$(runner_log 50)
   sample_log "${log//$'\033'/}"
-  run_contract CONTRACT_FIXTURE_RANGE_IGNORED=1
+  run_contract CONTRACT_SECTIONS=green-job CONTRACT_FIXTURE_RANGE_IGNORED=1
   assert_eq "$CONTRACT_RC" 1 "the run should end 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED $RANGE_CLAIM" "the Range claim should move"
   assert_contains "$(verdicts)" "MOVED $IMAGE_CLAIM" "an Image line past the head should not pass"
@@ -1092,7 +1154,7 @@ test_a_moved_wrapper_is_one_moved_and_its_rows_skip() {
   local R="repos/$REPO"
   world_healthy
   doctor "$R/actions/runs?head_sha=$TIP&per_page=100" 'del(.workflow_runs)'
-  run_contract
+  run_contract CONTRACT_SECTIONS=tip-runs
   assert_eq "$CONTRACT_RC" 1 "a moved runs wrapper should end the run 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED the feed is workflow_runs[]" "the wrapper claim should record the move"
   assert_contains "$(verdicts)" "skip  the row-level claims on the tip's runs — its input is not usable — see the MOVED above" \
@@ -1105,10 +1167,12 @@ test_a_moved_wrapper_is_one_moved_and_its_rows_skip() {
   world_healthy
   answer "$R/actions/runs/201/jobs?per_page=100" \
     '{"total_count":2,"jobs":[{"name":"test","status":"completed","conclusion":"failure"}]}' '{"total_count":2}'
-  run_contract
+  run_contract CONTRACT_SECTIONS="run-jobs check-runs" # both read run 201's jobs
   assert_eq "$CONTRACT_RC" 1 "a jobs page without its wrapper should end the run 1 ($CONTRACT_ERR)"
   assert_contains "$(verdicts)" "MOVED the feed is jobs[] (run 201, the latest red run: failure)" \
     "a wrapper missing from the second page should move the feed claim"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the jobs page without its wrapper should be the one MOVED"
+  assert_contains "$CONTRACT_OUT" ", 1 moved," "both readers should reach the verdict"
 }
 
 # Exit 3 is transport, not drift, and it ends the run at once — after the retries, with the
@@ -1127,7 +1191,7 @@ test_an_unanswered_api_exits_3_and_leaves_nothing_behind() {
   assert_nothing_left "an exit 5"
   world_healthy
   unanswer "repos/$REPO/pulls/12"
-  run_contract
+  run_contract CONTRACT_SECTIONS=pulls
   assert_eq "$CONTRACT_RC" 4 "a read the API answers 404 should end the run 4 ($CONTRACT_ERR)"
   assert_contains "$CONTRACT_ERR" "answered 4xx (retired, renamed, or a wrong anchor): gh api repos/$REPO/pulls/12" \
     "the message should name the endpoint"
@@ -1184,6 +1248,8 @@ tests=(
   test_the_instant_def_answers_as_the_gate_s_instant
   test_the_exit_trap_cleans_up_and_names_an_unchosen_exit
   test_a_healthy_world_pins_what_it_can_and_skips_the_rest
+  test_each_section_alone_says_what_it_says_in_a_whole_run
+  test_a_section_the_contract_does_not_have_is_refused
   test_a_squash_merged_anchor_skips_the_second_parent_claims
   test_a_merged_anchor_s_uncomputed_mergeability_still_holds
   test_the_open_pr_anchor_keeps_the_open_pr_claims_made

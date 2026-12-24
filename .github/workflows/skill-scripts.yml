@@ -371,10 +371,10 @@ jobs:
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' pr-review-2 ') }}
     runs-on: ubuntu-latest
     # Part 1's other half (ludics#974): these suites' p90s summed to 561s, x1.5. Above the floor
-    # since ludics#975's PR: the job's p90 over its 19 latest green runs (2026-12-07) was 885s,
-    # already at the old 15-minute cap, and that PR's api-contract cases (17 to 37; 80s to 139s
-    # locally) add about 75s, so ceil(1.5 x 960s) = 24.
-    timeout-minutes: 24
+    # since ludics#975's PR, and 23 since ludics#1639's: the p90 over 47 green runs of 2026-12-24
+    # was 1087s, 882s of it the four suites beside api-contract (merge alone 504s), whose cases now
+    # run one section of the contract each, under a fifth of its 206s: ceil(1.5 x 919s) = 23.
+    timeout-minutes: 23
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-jq
