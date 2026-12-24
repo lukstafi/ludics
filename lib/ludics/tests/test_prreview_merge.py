@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 import unittest
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -123,6 +123,41 @@ class RetryGates(unittest.TestCase):
         ):
             self.merge.confirm("head-sha")
         cancel.assert_not_called()
+
+    def test_the_post_merge_command_runs_only_on_a_landing_of_the_gated_head(self) -> None:
+        """#1864: last, after the lease's release, and never for a refusal or an unjudged landing;
+        a merge that built nothing runs it too."""
+        steps: list[str] = []
+
+        @contextlib.contextmanager
+        def held(_lease: object, _clock: object) -> Generator[None]:
+            yield
+            steps.append("released")
+
+        def ran(*_: object) -> None:
+            steps.append("ran")
+
+        landed_at = mock.call("o/r", "7", "head-sha", "mc", "tools/prune", "/clone")
+        for mode, lease, want in (("judged", False, ["ran"]), ("judged", True, ["released", "ran"]),
+                                  ("unjudged", True, ["released"]), ("unmerged", False, []), ("unknown", False, [])):
+            with self.subTest(mode=mode, lease=lease):
+                steps.clear()
+                merge = Merge(self.session, "o/r", "7", load_gate_config({}), FuncClock(), Options("7", checkout="/clone"))
+                build = self._build_verdict(fleet_lease=True) if lease else None
+                config = BuildConfig("make", ("*.c",), fleet_lease=lease, post_merge="tools/prune")
+                with (
+                    mock.patch.object(merge, "merge_call"),
+                    mock.patch.object(mergelease.MergeLease, "held", held),
+                    mock.patch.object(self.session, "retry", return_value=PROBES[mode]),
+                    mock.patch.object(merge_mod, "post_merge", side_effect=ran) as post,
+                ):
+                    try:
+                        rc = self._run_merge_in_process(merge, build=build, config=config)[0]
+                    except cli.Exit as exc:
+                        rc = exc.rc
+                self.assertEqual(rc, {"judged": 0, "unknown": 3}.get(mode, 1))
+                self.assertEqual(steps, want)
+                self.assertEqual(post.call_args_list, [landed_at] if "ran" in want else [])
 
     def test_a_regate_before_the_first_write_does_not_probe_for_a_landing(self) -> None:
         refusal = cli.Exit(1, "a thread still needs resolution")
@@ -288,6 +323,7 @@ class RetryGates(unittest.TestCase):
         merge: Merge,
         *,
         build: BuildVerdict | None = None,
+        config: BuildConfig | None = None,
         judged_head: str = "head-sha",
     ) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -302,6 +338,7 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(merge, "branch_tip_gate"),
             mock.patch.object(merge, "judge", side_effect=settle_gate),
             mock.patch.object(merge, "drift", return_value=Drift(0, "main", judged_head, "b1" * 20)),
+            mock.patch.object(merge_mod, "read_config", return_value=config),
             mock.patch.object(merge_mod, "merge_build", return_value=build),
             # The landing's own subject; the cancel after it (#873) is test_prreview_rerun.py's.
             mock.patch.object(merge_mod, "cancel_merged", return_value=0),

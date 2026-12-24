@@ -28,7 +28,8 @@ review round:
   waived red, a merge-build failure the base alone shares, an unread signal), announced once, after every refusal before the first call has
   passed; then the call, bound to the gated head (``--match-head-commit``), and the merged state confirmed
   over REST, with the head it merged at (``confirm``, ludics#823); merged at the gated head, the cancel of
-  that head's ``pull_request`` runs the merge made moot (rerun.py's AFTER A MERGE, #873), which never
+  that head's ``pull_request`` runs the merge made moot (rerun.py's AFTER A MERGE, #873), then the
+  config's ``post-merge`` command (mergebuild.py's AFTER THE LANDING, #1864), neither of which
   changes the exit.
 
 POST-WRITE LANDING CONFIRMATION -- the recovery boundary (#1289, #1340). Once a first ``gh pr merge``
@@ -151,8 +152,8 @@ from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
-    BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build, refresh_build, retained_build_logs,
-    slot_override,
+    BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build, post_merge, read_config, refresh_build,
+    retained_build_logs, slot_override,
 )
 from ludics.prreview.mergelease import MergeLease
 from ludics.prreview import measurement
@@ -871,6 +872,9 @@ class Merge:
         self.over_measurement_noted = False
         self.measurement_unread: set[str] = set()
         self.measurement_owned: set[str] = set()
+        # The merge-build config that judges this merge, once run() has read it: confirm() runs its
+        # post-merge command.
+        self.build_config: BuildConfig | None = None
 
     def drift(self) -> Drift:
         return read_base_drift(self.session, self.repo, self.num, self.config.stale_base)
@@ -1796,6 +1800,8 @@ class Merge:
                 cancel_merged(self.session, repo, pr, head, released, self.gate.run_inflight_hold)
             except cli.Exit as stopped:  # GhRefusedOwn among them: the landing stands, exit 0.
                 warn(f"after the merge, the cancel of {repo}#{pr}'s moot runs stopped: {stopped.message}")
+            if self.build_config is not None and self.build_config.post_merge is not None:
+                post_merge(repo, pr, head, landed, self.build_config.post_merge, self.opts.checkout)
             return 0
         if already_merged:
             fail(
@@ -1889,10 +1895,12 @@ class Merge:
         drift = self.drift()
         # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
         # ludics-lite#611): after the drift read it is decided on, before the merge call.
+        # The copy of its config read here is also what a landing runs (AFTER THE LANDING).
         # Under --override it may go over a failure the base alone shares (mergebuild.py's THE
         # BASE ALONE, #860), announced with the gate's override, just before the call.
+        self.build_config = read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
         build = merge_build(
-            self.session, self.repo, self.num, judged_head, drift, self.config.limits.contents_dir_cap,
+            self.session, self.repo, self.num, judged_head, drift, self.build_config,
             checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=self.slot_wait(),
             clock=self.clock,
         )

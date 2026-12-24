@@ -907,16 +907,17 @@ comparison after a failure, the hosts and clones it needs (a full clone on a POS
 statuses, and where each attempt's logs are kept (`log_dir` in its receipt). What is yours:
 
 - **A refused build is yours to fix.** When the refusal says the failure is the merge's own (the
-  base alone passes, or fails differently; the merge's lines the base's output lacks are shown as
-  `+` lines, which is where to look), no flag goes over it: merge the base in, fix the clash,
-  push. When the refusal says a build printed no nonblank line and it cannot tell whether the base
-  shares the failure, no flag goes over it either: make the command say what failed, push, and
+  base alone passes, or fails differently: look at the `+` lines, which the base's output lacks),
+  no flag goes over it: merge the base in, fix the clash, push. Nor over a build that printed no
+  nonblank line, which cannot be compared: make the command say what failed, push, and
   merge again. When it says the
   failure is the base's, only `--override` goes over it (*The
   override*); without it, that merge waits for the base's fix. A red shared on a refreshed base
   needs a fresh override reason citing the new base SHA and failure.
 - **A plan's `unadmitted` refusal** (a build that owes a run it does not make, #1218) is not
-  overridable: record or waive what it names, then merge again.
+  overridable: record or waive what it names, then merge again. In OCANNL's contract
+  (`tools/owed-run.sh check`), a `run` record from any OS admits `runtest`, `train` and `slow` needs
+  on any box, but never a `linux:*` need, whose record is an `os=Linux` `linux-shell` receipt.
 - **`NOT re-tested`** (#1726): the CI jobs the config's `merge-ref-job` lines name passed on this very
   merge, so only `merge-ref-rest` is left to run (THE MERGE REF). A green PR alone never skips a build.
 - **An overrun** (exit 4) says whether a re-run will likely repeat it; when it says so, raise
@@ -924,25 +925,25 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
 - **Your own measurement window** (exit 4, "conclude your EXECUTION_RESULT first"): the build
   would wait for a window only your result concludes. Report the result, then merge again.
 - **Running elsewhere:** `pr-review.sh merge -C <clone> owner/name#<n>` names the clone the build
-  uses, for a `merge` started outside it (a `bg-run.sh spawn`); the PR stays
-  `owner/name#<n>`. The default branch's copy of the config judges every PR, never
-  the PR's own (THE CONFIG NOTE).
+  uses, for a `merge` started outside it (a `bg-run.sh spawn`). The default branch's copy of the
+  config judges every PR, never the PR's own (THE CONFIG NOTE).
+- **Once merged**, the config's `post-merge` command runs (AFTER THE LANDING). A `WARNING` that it
+  failed or did not run changes neither the merge nor its exit: run it by hand.
 - **Trying a config change:** `pr-review.sh merge-build --base <rev> --head <rev> --config <file>`
   (or `--repo owner/name` for the default branch's copy) in a full clone holding both commits runs
   the build step as `merge` would, merging nothing (`prreview/mergedry.py`). A config change's
   negative control is that run on a pair the config must refuse.
 - **Rolling a config out to a fleet:** add a line only once every merging box's skills checkout
-  has its reader. A reader older than `trigger always` refuses the config with exit 2 on a merge
-  whose sides both changed something, but reads no config where a side changed
-  nothing, and lands that merge UNBUILT (#936). A reader with `trigger always`
-  refuses any later line it does not know, with exit 2. `trigger always` makes the build the repository's merge gate; such a repository
+  has its reader. An older one refuses the config with exit 2, and one older than `trigger always`
+  lands a merge UNBUILT where a side changed nothing (#936). `trigger always` makes the build the
+  repository's merge gate; such a repository
   may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
   does not (another platform, a clean-room install). `lease fleet` goes only alongside `trigger
-  always`. Before enabling it (it serializes the final checks and merge calls across boxes; `merge.py`'s MERGE LEASE), drain any
+  always`. Before enabling it (`merge.py`'s MERGE LEASE), drain any
   in-flight merges and enable it only once `pr-review.sh lease-preflight <owner/repo>` passes
   across every merging box: it also refuses a box that rejects the line, is unreachable, or
-  resolves a different anchor, and boxes on different anchors do not serialize
-  (`prreview/leasepreflight.py` states what its snapshot cannot see). A `comments <glob>` line
+  resolves a different anchor (`prreview/leasepreflight.py` states what its snapshot cannot see). A
+  `comments <glob>` line
   names only paths whose comments the command does not read.
 
 **Standalone use does not watch CI at all**: trailing failures on the merged base belong to the

@@ -28,11 +28,11 @@ own checkout, ``unversioned`` with no such file, ``unavailable`` when it names n
 ``VERSION = <n>`` line in exactly that shape: the refresh reads it with a line pattern.
 """
 
-VERSION = 4
+VERSION = 5
 
 # directive word -> the grammar version that introduced it, for each file's directives after grammar 1
 FLEET_LEG_SINCE: dict[str, int] = {"run-writes-gib": 3}
-MERGE_BUILD_SINCE: dict[str, int] = {"merge-ref-job": 2, "merge-ref-rest": 2, "guard": 4, "guard-input": 4}
+MERGE_BUILD_SINCE: dict[str, int] = {"merge-ref-job": 2, "merge-ref-rest": 2, "guard": 4, "guard-input": 4, "post-merge": 5}
 
 HEADER = "requires-grammar"
 MAX_DIGITS = 3  # N is 1..999: bounded so the shell's arithmetic never sees an overflowing value
