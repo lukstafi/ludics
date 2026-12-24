@@ -174,7 +174,8 @@
 #                          # other batch's, and is ended at 1800 s (ludics#1749, slot.py THE SHORT LANE)
 #                          # hold one of THIS box's run-time correctness slots around a suite or
 #                          # batch (no lease needed), a GPU token unless it declares --cpu, which
-#                          # never takes one;
+#                          # takes one only on a box FLEET_BOX_CPU_ON_TOKENS names, when no other
+#                          # slot it may take is free;
 #                          # inside a slot already held (FLEET_SLOT_HELD) it runs under that one;
 #                          # --wait-window waits out a measurement on this box (bare: to the
 #                          # window's recorded deadline, else 3600 s, and refused at once, LONG WINDOW, when it

@@ -2235,11 +2235,12 @@ class ShortLane(unittest.TestCase):
         self.assertIn("slot 1 of 4, GPU token 1 of 2 held for", err)
 
     # THE SHARED TOKENS (ludics#1981): tuf-amd-linux's shape, 5 slots and 3 tokens.
-    def shared_take(self, root: str, cpu: bool, short: bool = False) -> tuple[int, str]:
-        """One take on that shape under ``root``, kept: the slot it got (0 when refused) and what it said."""
+    def shared_take(self, root: str, cpu: bool, short: bool = False, cap: int = 5, tokens: int = 3,
+                    shared: bool = True) -> tuple[int, str]:
+        """One take on that shape, or another, under ``root``, kept: the slot it got (0 when refused) and what it said."""
         with mock.patch.object(self, "dir", root):
-            rc, out, err = self.take(5, short=short, cpu=cpu, tokens=3, keep=True, shared=True)
-        got = re.search(r": slot (\d) of 5", err)
+            rc, out, err = self.take(cap, short=short, cpu=cpu, tokens=tokens, keep=True, shared=shared)
+        got = re.search(rf": slot (\d) of {cap}", err)
         self.assertEqual(rc, 0 if got else 1)
         return (int(got[1]) if got else 0), out + err
 
@@ -2256,10 +2257,7 @@ class ShortLane(unittest.TestCase):
         shared = box_cpu_on_tokens(site, box)
 
         def got(root: str, cpu: bool, short: bool = False) -> int:
-            with mock.patch.object(self, "dir", root):
-                _, _, err = self.take(cap, short=short, cpu=cpu, tokens=tokens, keep=True, shared=shared)
-            held = re.search(rf": slot (\d) of {cap}", err)
-            return int(held[1]) if held else 0
+            return self.shared_take(root, cpu, short, cap, tokens, shared)[0]
 
         for mix in itertools.product((True, False), repeat=cap - 1):
             with self.subTest(cpu=mix):

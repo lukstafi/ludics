@@ -94,8 +94,9 @@ bounds how many may be outstanding on a box, never how many runs the box carries
 **Nested slots.** A project runner may take the slot itself: OCANNL's `tools/test-run.sh` does,
 declaring `--cpu` when the backend it resolves is a CPU one. An `execution slot` inside a held
 slot runs its command under the enclosing one and takes no second, so a worker's wrapper around
-such a runner is harmless. A GPU batch inside a slot taken as `--cpu` is refused, so a wrapper
-around a runner that may hold the GPU must not declare `--cpu`. Two reads take nothing:
+such a runner is harmless. A GPU batch is refused inside a slot that is no GPU token, as a
+`--cpu` batch's may be, so a wrapper around a runner that may hold the GPU must not
+declare `--cpu`. Two reads take nothing:
 `execution slot --probe`, the box's slots and tokens, which a runner asks first; and `execution
 slot --holders`, who holds the box's slots now and which batches wait for them, one JSON line
 each (the fields are in `holders.py`'s header).

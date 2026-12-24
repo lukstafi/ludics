@@ -103,7 +103,8 @@ brief:
   box of two has its slot 2 as the lane while no slot reservation is outstanding there, and no lane
   while one is (its one other slot is the workers' pool); a box of one has none. Where tokens bind,
   a lane past them yields the same way when it would leave an ordinary ``--cpu`` batch no slot: on a
-  box of four with two tokens, while a slot reservation is outstanding (ludics#1750). The lane is a
+  box of four with two tokens, while a slot reservation is outstanding (ludics#1750), but not under THE
+  SHARED TOKENS, which leave that batch the tokens. The lane is a
   slot index, not a count of long holders, so the slot's own flock is the whole admission (no box-wide
   lock), THE QUEUE needs nothing new (an ordinary waiter's published ``order`` never names the lane,
   so no ordinary waiter ahead is allotted it), and no holder record is read to decide it. An
@@ -208,8 +209,8 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # three concurrent cuda batches ran out of device memory, while two ran clean beside two cc
 # batches. So where FLEET_BOX_GPU_TOKENS gives a box T tokens, fewer than its slots, the first T
 # slot files are its GPU tokens: a GPU batch may take only slot.1..slot.T, and a batch declared
-# `--cpu` only the slots past them, the highest free one first. Two properties follow, and both
-# are why this is not a second lock pool beside the slots:
+# `--cpu` only the slots past them, the highest free one first, and a token after those only under
+# THE SHARED TOKENS. Two properties follow, and both are why this is not a second lock pool beside the slots:
 #   - fail-closed: a batch is a GPU batch unless it declares `--cpu` (`--gpu` says the default),
 #     so one whose caller forgot to declare it is still held to T, and a CPU batch that forgot
 #     only waits longer;
@@ -246,7 +247,7 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # and a GPU batch is refused only inside a slot past the token count (one only a --cpu batch can
 # take): the enclosing declaration was wrong, and running would put a GPU batch past the tokens.
 # On a box with as many tokens as slots every slot is a token, and a --cpu enclosing batch admits a
-# GPU batch inside it.
+# GPU batch inside it, as one that got a token under THE SHARED TOKENS does.
 #
 # The measurement check is a point-in-time gate read from the anchor's registry, exactly as
 # `execution dispatch` is: it refuses to start a batch beside an outstanding measurement, and

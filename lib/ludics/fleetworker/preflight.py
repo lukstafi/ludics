@@ -444,8 +444,8 @@ def slots_report(cfg: Config) -> None:
     with no reservation outstanding) names the lane's slot, ``<box>=<slots>(lane=<slot>)`` or
     ``<box>=<slots>(gpu=<tokens>,lane=<slot>)``: only a ``--short`` batch takes that slot, so the box
     runs one ordinary batch fewer than its count (#1780). The lane of a two-slot box, or of one with
-    two slots past its GPU tokens, yields to an outstanding slot reservation, which this line does not
-    read (``fleet-worker.sh status <box>`` does). Never changes the preflight's verdict."""
+    two slots past its GPU tokens and no ``cpu-on-tokens``, yields to an outstanding slot
+    reservation, which this line does not read (``fleet-worker.sh status <box>`` does). Never changes the preflight's verdict."""
     from ludics.fleetworker.slot import lane_slot  # slot.py imports execution.py, which imports this module
 
     out = ""
