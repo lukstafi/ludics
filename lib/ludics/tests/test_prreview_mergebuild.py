@@ -3829,6 +3829,15 @@ class PostMerge(Repo):
         time.sleep(3)
         self.assertFalse(os.path.exists(self.seen), "what it left running was ended with it")
 
+    def test_windows_is_a_warning_before_any_signal_handler(self) -> None:
+        err = io.StringIO()
+        with (
+            mock.patch.object(os, "name", "nt"), contextlib.redirect_stderr(err),
+            mock.patch.object(mergebuild._INTERRUPTS, "installed", side_effect=AttributeError("SIGHUP")),  # pyright: ignore[reportPrivateUsage]
+        ):
+            mergebuild.post_merge("owner/repo", "7", self.head, self.landed, "true", None)
+        self.assertIn("post-merge command did not run: it needs a POSIX host. The PR stays merged", err.getvalue())
+
     def test_a_signal_to_merge_says_the_pr_is_merged(self) -> None:
         with self.assertRaises(cli.Exit) as caught:
             self.after(f"kill -TERM {os.getpid()}; sleep 30")

@@ -1470,8 +1470,9 @@ def merge_build(
     slot_wait: SlotOverride | None = None, clock: Clock | None = None,
 ) -> BuildVerdict | None:
     """Build the would-be merge commit when ``config`` (``read_config``'s: read on every merge, since
-    its trigger may be ``always``) and the drift read ask for it (the module docstring); return to merge, or end the command with its refusal. ``checkout`` is ``merge
-    -C``'s clone (None: the working directory); ``override`` is ``--override``'s reason;
+    its trigger may be ``always``) and the drift read ask for it (the module docstring); return to
+    merge, or end the command with its refusal. ``checkout`` is ``merge -C``'s clone (None: the
+    working directory); ``override`` is ``--override``'s reason;
     ``slot_wait`` THE SLOT WAIT's override; ``clock`` dates THE MERGE REF's jobs (None: the
     environment's). A skip carries a verdict only for a PR touching a guard input."""
     touched = config_touched(drift)
@@ -3031,11 +3032,14 @@ def post_merge(repo: str, pr: str, head: str, landed: str, command: str, checkou
     ``landed`` (``-`` or "" when GitHub named none), in the clone ``checkout`` names (None: the
     working directory's). Only a signal to merge raises out of it."""
     label = f"after the merge, {repo}#{pr}'s post-merge command"
-    with _INTERRUPTS.installed(label, f"and {repo}#{pr} stays MERGED"):
-        try:
-            missed = _post_merge(repo, pr, head, landed, command, checkout, label)
-        except (OSError, ValueError) as exc:
-            missed = f"could not run ({exc})"
+    if os.name == "nt":  # before the handlers: Windows has no SIGHUP
+        missed = "did not run: it needs a POSIX host"
+    else:
+        with _INTERRUPTS.installed(label, f"and {repo}#{pr} stays MERGED"):
+            try:
+                missed = _post_merge(repo, pr, head, landed, command, checkout, label)
+            except (OSError, ValueError) as exc:
+                missed = f"could not run ({exc})"
     if missed:
         warn(f"WARNING: {label} {missed}. The PR stays merged and this exit is the merge's; run it by hand: {command}")
     else:
@@ -3044,8 +3048,6 @@ def post_merge(repo: str, pr: str, head: str, landed: str, command: str, checkou
 
 def _post_merge(repo: str, pr: str, head: str, landed: str, command: str, checkout: str | None, label: str) -> str:
     """``post_merge``'s run: what stopped it, or ""."""
-    if os.name == "nt":
-        return "did not run: it needs a POSIX host"
     if not FULL_SHA.fullmatch(landed):
         return "did not run: GitHub's answer named no merge commit"
     where = checkout or os.getcwd()
