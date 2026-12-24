@@ -1439,7 +1439,7 @@ class SuiteMapTest(Case):
 # --- the brief template (ludics#1072) ------------------------------------------------------------
 
 
-BRIEF_OK = "ok: the brief template (14 parts) renders, its references exist, and it holds no retired step"
+BRIEF_OK = "ok: the brief template (14 parts) renders, its references exist, it holds no retired step, and its shared parts name no runtime"
 BRIEF_OWN = ("who.md", "tests.md", "blocking.md", "context.md")
 BRIEF_SHARED = ("where.md", "startup.md", "task.md", "requests.md", "landing.md", "checkpoint.md", "after-merge.md")
 BRIEF_COMMON = """\
@@ -1608,6 +1608,38 @@ class BriefTemplateTest(Case):
                 damage()
                 result = self.expect(f"{label} is refused", 1, want)
                 self.lacks(label, BRIEF_OK, result)
+
+    def test_t1631_a_shared_part_names_no_runtime(self) -> None:
+        R, S = self.root, "issue-wave/templates/shared/"
+        cases: tuple[tuple[str, str, str, int, str], ...] = (
+            ("#1597's sentence", "landing.md",
+             "  refspec. Claude Code's auto mode allows this push on a `claude/w*` branch only.\n", 2, "Claude, claude"),
+            ("a parenthesis for one kind", "requests.md", "Use `start` (a Codex worker: `wait`).\n", 2, "Codex"),
+            ("a planning part", "planning-paired.md", "Gemini posts first.\n", 4, "Gemini"),
+            ("the gemini kind's other names", "task.md", "Antigravity runs `agy`.\n", 2, "Antigravity, agy"),
+            ("a name inside a longer word", "startup.md", "Read $CODEX_HOME.\n", 2, "CODEX"),
+            ("a kind's reference past an allowed prefix", "task.md",
+             "Ask `~/.claude/skills/issue-wave/references/*codex*`.\n", 2, "codex"),
+            ("an allowed phrase without its quotes", "landing.md", "Run a Local Codex review.\n", 2, "Codex"),
+            ("another directory of the runtime's", "where.md", "Edit ~/.claude/settings.json.\n", 2, "claude"),
+        )
+        for label, part, line, number, names in cases:
+            with self.subTest(case=label):
+                brief_tree(R)
+                append(os.path.join(R, S, part), line)
+                result = self.expect(f"{label} is refused in a shared part", 1,
+                                     f"FAIL: {S}{part}: line {number} names a runtime ({names}), but every worker kind's brief")
+                self.lacks(label, BRIEF_OK, result)
+
+    def test_t1631_the_runtime_name_boundary(self) -> None:
+        brief_tree(self.root)
+        append(os.path.join(self.root, "issue-wave", "templates", "shared", "landing.md"),
+               "Run `~/.claude/skills/issue-wave/scripts/bg-run.sh`, fill \"Local Codex review\", post '@codex review'.\n")
+        # The parts outside shared/, and what is no runtime's name.
+        append(os.path.join(self.root, self.T, "who.md"), "Claude Code runs you; Codex reviews.\n")
+        append(os.path.join(self.root, ".github", "wave-brief.md"), "Every worker here is Claude Code.\n")
+        append(os.path.join(self.root, "issue-wave", "templates", "shared", "task.md"), "Opus and GPT differ.\n")
+        self.expect("allowed strings, other parts and model names pass", 0, BRIEF_OK)
 
     def test_the_review_parts_are_held_to_their_own_files_and_names(self) -> None:
         R, V = self.root, "issue-wave/templates/review/"

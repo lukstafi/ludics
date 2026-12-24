@@ -885,8 +885,9 @@ brief template `wave prep` renders, `issue-wave/templates/`, with this repositor
 `.github/wave-brief.md` (#1072): the template directory holds exactly the parts prep looks up;
 every placeholder is a NAME prep gives that part; every `~/.claude/skills/`, `~/ludics/` or
 tree-rooted path in a backticked span exists, as does the heading a `.md` path followed by
-`, *Heading*` names; and no line holds a step a PR retired from SKILL.md's *The brief* (the list
-and the boundary are in its `brieftemplate` module's header). It holds every `SKILL.md` and
+`, *Heading*` names; no line holds a step a PR retired from SKILL.md's *The brief*; and no part in
+`shared/`, which every worker kind's brief renders, names a runtime (#1631; the lists and the
+boundary are in its `brieftemplate` module's header). It holds every `SKILL.md` and
 `references/*.md` to a word ceiling, one line a file in `scripts/prompt-word-ceilings.txt`, a
 blank line between entries so that sibling branches' edits merge (#1732), counted as
 `LC_ALL=C wc -w` counts (#1479): a file over its line, or with none, is refused, so a PR that

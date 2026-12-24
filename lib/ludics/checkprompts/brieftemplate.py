@@ -41,6 +41,11 @@ without it has no template to keep, as the suites' trees of copied prompts do no
 - RETIRED. No part holds a line containing one of ``RETIRED``'s strings: the worker steps a PR
   retired from the brief, each with that PR. The PR that retires a brief step adds its
   string here.
+- RUNTIME NAMES (#1631). Every worker kind's brief renders the parts in ``shared/``, so what only one
+  runtime's worker needs goes in that kind's own directory. No line of a shared part (planning parts
+  included) holds one of ``RUNTIMES``, in any case and also inside a longer word (``CODEX_HOME``,
+  ``claude/w1``), outside the exact strings of ``RUNTIME_ALLOWED``. Both lists are closed: an allowed
+  string in another spelling, or broken across lines, is refused.
 - REQUIRED. Each shipped part or project part named in ``REQUIRED`` that is present in the tree
   contains its exact pinned text after whitespace normalization. The allowlist covers handoff-marker
   rules, the checkpoint's detector exemptions, convergence and design handoff, Gemini's
@@ -48,7 +53,10 @@ without it has no template to keep, as the suites' trees of copied prompts do no
   prescription. It reads presence only, regardless of Markdown context, and leaves other wording
   and runtime behavior to review.
 
-What it deliberately does NOT read: the prose's meaning outside ``REQUIRED``; whether the template
+What it deliberately does NOT read: the prose's meaning outside ``REQUIRED``; a runtime's name in any
+part outside ``shared/`` (a kind's own parts, the project part, ``review``, ``ab``,
+``critique-audit``); in a shared part, a vendor or model name, a name split by markup or a line break,
+or a sentence that fits one runtime without naming it; whether the template
 states each other rule a worker needs (the template is where those rules live, and SKILL.md's *The
 brief* only says what a task part adds: that is the review of the diff that changes either); a word
 of any other shape (an absolute path, a relative ``../``, a placeholder-built path); a heading named
@@ -88,6 +96,14 @@ RETIRED: tuple[tuple[str, str], ...] = (
     ("auto_fix", "#1078 retired the worker's Auto-fix step"),
     ("FLEET_AUTOFIX_OFF", "#1078 retired the worker's Auto-fix step"),
     ("Auto-fix off", "#1078 retired the worker's Auto-fix step"),
+)
+# The runtimes that run a worker: each kind, and the names the gemini kind's CLI goes by.
+RUNTIMES = (*KINDS, "antigravity", "agy")
+RUNTIME = re.compile("|".join(RUNTIMES), re.IGNORECASE)
+RUNTIME_ALLOWED: tuple[str, ...] = (
+    "~/.claude/skills/",  # where every kind's worker finds the skills
+    '"Local Codex review"',  # the PR body section named after the reviewer, whoever the worker is
+    "'@codex review'",  # the comment that asks the PR's reviewer for a round
 )
 REQUIRED: tuple[tuple[str, str, str], ...] = (
     (f"{TEMPLATES}/cli-gemini/who.md",
@@ -158,11 +174,12 @@ def check_brief_template(report: Report, tree: Tree, *, prep: str) -> None:
             bad = True
             continue
         for problem in (name_problems(rel, text, allowed) + reference_problems(tree, text)
-                        + retired_problems(text) + required_problems(rel, text)):
+                        + retired_problems(text) + runtime_problems(rel, text) + required_problems(rel, text)):
             report.ko(rel, problem)
             bad = True
     if not bad:
-        report.ok(f"the brief template ({len(parts)} parts) renders, its references exist, and it holds no retired step")
+        report.ok(f"the brief template ({len(parts)} parts) renders, its references exist, it holds no retired step,"
+                  " and its shared parts name no runtime")
 
 
 def template_files(report: Report, tree: Tree, prep: str) -> list[tuple[str, frozenset[str]]] | None:
@@ -263,6 +280,21 @@ def retired_problems(text: str) -> list[str]:
         for needle, why in RETIRED:
             if needle in line:
                 problems.append(f"line {number} holds {needle!r}, a retired brief step ({why})")
+    return problems
+
+
+def runtime_problems(rel: str, text: str) -> list[str]:
+    if not rel.startswith(f"{TEMPLATES}/{SHARED_DIR}/"):
+        return []
+    problems: list[str] = []
+    for number, line in enumerate(text.split("\n"), 1):
+        for allowed in RUNTIME_ALLOWED:
+            # Blanks, not nothing: the text around an allowed string must not join into a name.
+            line = line.replace(allowed, " " * len(allowed))
+        found = dict.fromkeys(match.group() for match in RUNTIME.finditer(line))
+        if found:
+            problems.append(f"line {number} names a runtime ({', '.join(found)}), but every worker kind's brief renders"
+                            " this part: say it without the name, or in that kind's own parts (#1631)")
     return problems
 
 
