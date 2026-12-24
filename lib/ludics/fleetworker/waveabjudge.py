@@ -106,6 +106,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import agy, claude, proc
+from ludics.fleetworker.briefparts import AB_PART_NAMES as AB_PART_NAMES
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err

@@ -202,6 +202,7 @@ from typing import Any, cast
 
 from ludics import agy, claude, cli, proc
 from ludics.checkprompts.ceilings import CEILINGS, ceiling_raises, words
+from ludics.fleetworker.briefparts import REVIEW_NAMES, REVIEW_PART_NAMES
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
@@ -224,6 +225,9 @@ from ludics.prreview.measurement import hits, measures, unmatched
 KINDS = ("at-open", "confirm")
 SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "confirm.md",
            "measurement.md", "verdict.md")
+# This module's names for the leaf's review tables.
+COMMON_NAMES = REVIEW_NAMES
+PART_NAMES = REVIEW_PART_NAMES
 # The confirm round from which a blocking confirm's message steers a recurring invariant to a simpler enforcement,
 # a stuck parser to accepting less (ludics#1447).
 STEER_ROUND = 3

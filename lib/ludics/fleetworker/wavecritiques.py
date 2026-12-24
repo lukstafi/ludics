@@ -143,6 +143,7 @@ from typing import Any, assert_never, cast
 
 from ludics import agy, bgrun, claude as claude_cli, cli, proc
 from ludics.fleetworker import takeover, waveab, waveabpairs, wavedrive, wavereview
+from ludics.fleetworker.briefparts import CRITIQUE_AUDIT_PART_NAMES as CRITIQUE_AUDIT_PART_NAMES
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.transport import err

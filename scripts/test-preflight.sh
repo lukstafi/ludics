@@ -1485,17 +1485,17 @@ if [ "$t1540" != "$live_table" ]; then
 else
   ko "the #1540 control removed nothing: the routines guard's trigger no longer names lib/ludics/fleetworker/briefparts.py as this file expects"
 fi
-# What `reads` buys (#1625), on the live table: with them named as part of the trigger, the shim the
-# prompt suites only copy owes the whole launcher, and the suites suite-foot only reads are refused.
-reads_as_trigger() { # reads_as_trigger <guard>: the live table with that guard's reads in its trigger
-  awk -F'\t' -v g="$1" 'BEGIN { OFS = "\t" } $1 == g { $3 = $3 " " $4; $4 = "" } { print }' <<<"$live_table"
+# What `reads` buys (#1625), on the live table: named in the trigger instead, the shim the prompt
+# suites only copy owes the whole launcher, and the launcher's suite, one suite-foot reads, is refused.
+add_spec() { # add_spec <guard> <pathspec>: the live table with that pathspec in that guard's trigger
+  awk -F'\t' -v g="$1" -v s="$2" 'BEGIN { OFS = "\t" } $1 == g { $3 = $3 " " s } { print }' <<<"$live_table"
 }
 expect "THE #1625 TABLE: fleet-worker.sh in the prompt guard's trigger owes the launcher's closure" \
   1 'FAIL: prompt-fixtures: lib/ludics/fleetworker/__main__.py, run by issue-wave/scripts/fleet-worker.sh as -m ludics.fleetworker, is not matched by its trigger' \
-  -- closure_judge "$ROOT" "$(reads_as_trigger prompt-fixtures)"
+  -- closure_judge "$ROOT" "$(add_spec prompt-fixtures issue-wave/scripts/fleet-worker.sh)"
 expect "...and test-fleet-worker.sh in suite-foot's trigger is refused for its dotted -m" \
   2 'suite-foot: issue-wave/scripts/test-fleet-worker.sh: -m ludics.fleetworker.suitecalls is unsupported' \
-  -- closure_judge "$ROOT" "$(reads_as_trigger suite-foot)"
+  -- closure_judge "$ROOT" "$(add_spec suite-foot issue-wave/scripts/test-fleet-worker.sh)"
 # A trigger that keeps every checker module but the entry point check-prompts.sh runs: no module
 # imports __main__.py, so only the shim's `-m` word makes it a root (local review). The exclusion
 # is a pathspec of the row itself, so the rest of the package stays matched by the same glob.

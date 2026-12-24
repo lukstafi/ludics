@@ -298,7 +298,7 @@ from typing import Any, cast
 from ludics import cli, proc
 from ludics.fleetworker.board import place_key, placements_field, row_placements
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside
-from ludics.fleetworker.briefparts import COMMON, OWN as OWN, PLANNING, SHARED as SHARED
+from ludics.fleetworker.briefparts import COMMON, OWN as OWN, PLANNING, SHARED as SHARED, SHIPPED_VARS as SHIPPED_VARS
 from ludics.fleetworker.config import SHORT_BOUND, Config, in_roster
 from ludics.fleetworker.execution import BATCH_SLOT_WAIT, gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
