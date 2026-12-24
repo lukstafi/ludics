@@ -1305,8 +1305,13 @@ def wave_branches(directory: str) -> set[str] | str:
 
 
 def github(cfg: Config) -> GhSession:
-    """THE PRS IT HOLDS' reads: one bounded attempt each, since the count is only advice."""
-    run = functools.partial(proc.run_tool, stdin=subprocess.DEVNULL, timeout=execution.gh_timeout(cfg))
+    """THE PRS IT HOLDS' reads, every one a ``gh api`` call: one bounded attempt each, since the count is
+    only advice, and of github.com whatever GH_HOST names, as the revisions beside it are read."""
+    timeout = execution.gh_timeout(cfg)
+
+    def run(name: str, args: Sequence[str]) -> proc.Completed:
+        return proc.run_tool(name, [args[0], "--hostname", "github.com", *args[1:]], stdin=subprocess.DEVNULL, timeout=timeout)
+
     return GhSession(replace(load_pr_config(cfg.env), api_attempts=1), run=run)
 
 

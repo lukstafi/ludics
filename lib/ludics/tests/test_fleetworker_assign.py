@@ -22,6 +22,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.tests import test_prreview_measurement as gh
+from ludics.tests.fake import Answer, FakeTool, When
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement, revision
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
@@ -1892,6 +1893,7 @@ class InputDrift(AssignHarness):
         self.measured = self.commit({"notes": "worker"}, self.fork)
         self.tip = self.fork
         self.head = self.enterContext(mock.patch.object(revision, "branch_head", side_effect=self.resolve))
+        self.adapter = assign.github
         self.session = self.enterContext(mock.patch.object(assign, "github"))
 
     def resolve(self, repo: str, branch: str, timeout: float) -> str:
@@ -2125,6 +2127,23 @@ class InputDrift(AssignHarness):
         self.assertEqual(rc, 0, err)
         self.assertTrue(self.hold_line(err).endswith("1 of the wave's 3 other open PRs change its declared inputs (#3);"
                                                      " a PR that does waits until it concludes"), err)
+
+    def test_the_count_asks_github_com_whatever_host_the_caller_selects(self) -> None:
+        """The real adapter over a fake gh: another server's empty listing would read as no PR held."""
+        self.prepared("w/2")
+        self.session.side_effect = self.adapter
+        row = {**gh.pr(ref="w/2"), "state": "open", "number": 2}
+        pull = "repos/o/r/pulls/2"
+        routes: dict[str, Any] = {gh.OPEN: [row], pull: row, pull + "/files?per_page=100": [{"filename": "run"}], gh.COMPARE: {"n": 0, "r": []}}
+        with FakeTool("gh") as fake, mock.patch.dict(os.environ, {"GH_HOST": "ghe.example.com"}):
+            fake.route(*((When(prefix=("api", "--hostname", "github.com"), has=(path,)), Answer(stdout=json.dumps(doc)))
+                         for path, doc in routes.items()),
+                       otherwise=Answer(stdout="[]"))
+            rc, _, err = self.ask(self.request("run"))
+            self.assertEqual(rc, 0, err)
+            self.assertIn("1 of the wave's 1 other open PRs change its declared inputs (#2)", self.hold_line(err))
+            self.assertTrue(fake.calls())
+            self.assertTrue(all(call[:3] == ["api", "--hostname", "github.com"] for call in fake.calls()), fake.calls())
 
     def test_an_uncounted_pr_is_said_and_never_holds_the_assignment(self) -> None:
         note = "ASSIGN NOTE m: the wave's open PRs were not counted against its declared inputs"
