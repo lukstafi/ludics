@@ -343,6 +343,10 @@ that one PR is the measurement's own. Both are refused on a correctness request,
 without `inputs`, and both are fixed for the record's life, a retry naming others refused. What
 reads them is `pr-review.sh merge` (prreview/measurement.py): the owner's PR alone
 may change them while active, and after a pass until the owner merges or closes (ludics#1741).
+`settings_only`, `true` beside `inputs` or absent, is the request's word that the measurement only
+chooses a setting, so the gate stops protecting its inputs when it concludes, whatever the verdict
+(ludics#1923); like them it is refused without `inputs` and fixed for the record's life. A gate from
+before it ignores it, and holds longer.
 The merge gate's internal list option `inputs: true` includes concluded declarations in an active
 listing. The gate decides which still hold. A copy from before this field refuses a payload carrying it (it
 copies an unknown payload key into the request and validates it as new) and ignores it on a
@@ -825,6 +829,15 @@ def owner_branch_ok(value: Any, inputs: list[str] | None) -> str:
     return value
 
 
+def settings_only_ok(value: Any, inputs: list[str] | None) -> bool:
+    """THE MEASUREMENT'S INPUTS' release at conclusion: ``true``, beside declared inputs only."""
+    if inputs is None:
+        refuse("settings_only releases a measurement's inputs when it concludes: it needs inputs")
+    if value is not True:
+        refuse(f"settings_only {json.dumps(value)} must be true, or absent")
+    return True
+
+
 BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 LOOP_PURPOSE = re.compile(r"GPU integration loop, ([A-Za-z0-9][A-Za-z0-9_.-]*):")   # tiprun.py's
 
@@ -1192,11 +1205,13 @@ def validate_record(data: Any, path: Path) -> Record:
             triage_boxes_ok(record["triage_boxes"], record["request"])
         except ValueError:
             refuse(f"invalid triage boxes: {path}")
-    if "inputs" in record or "owner_branch" in record:
+    if "inputs" in record or "owner_branch" in record or "settings_only" in record:
         try:
             stored = inputs_ok(record["inputs"], record["request"]) if "inputs" in record else None
             if "owner_branch" in record:
                 owner_branch_ok(record["owner_branch"], stored)
+            if "settings_only" in record:
+                settings_only_ok(record["settings_only"], stored)
         except ValueError:
             refuse(f"invalid measurement inputs: {path}")
     if "placed_for" in record:
@@ -2147,11 +2162,12 @@ def main(argv: list[str]) -> None:
         # THE MEASUREMENT'S INPUTS and their owner ride beside the request too (see the header).
         inputs: list[str] | None = data.get("inputs")
         owner_branch: str | None = data.get("owner_branch")
+        settings_only: bool | None = data.get("settings_only")
         # THE PLACED REQUEST's original id rides beside the request too (see the header).
         placed_for: str | None = data.get("placed_for")
         request = {k: v for k, v in data.items()
                    if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by",
-                                "inputs", "owner_branch", "placed_for"}}
+                                "inputs", "owner_branch", "settings_only", "placed_for"}}
         # THE APPOINTED TRIAGE (see the header): resolved before any check reads the request.
         appointed_away = False
         if "triage_halt" in data:
@@ -2199,6 +2215,8 @@ def main(argv: list[str]) -> None:
             inputs = inputs_ok(inputs, request)
         if "owner_branch" in data:
             owner_branch = owner_branch_ok(owner_branch, inputs)
+        if "settings_only" in data:
+            settings_only = settings_only_ok(settings_only, inputs)
         if "placed_for" in data:
             try:
                 placed_for = placed_for_ok(placed_for, action, request)
@@ -2229,7 +2247,7 @@ def main(argv: list[str]) -> None:
             if record.get("reserved_by") != reserved_by:
                 raise AssignmentInput(f"request_id already names a different reserved_by ({json.dumps(record.get('reserved_by'))});"
                                       f" a record's reserved_by is fixed when it is taken")
-            for key, value in (("inputs", inputs), ("owner_branch", owner_branch)):
+            for key, value in (("inputs", inputs), ("owner_branch", owner_branch), ("settings_only", settings_only)):
                 if record.get(key) != value:
                     raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
                                           f" a measurement's {key} is fixed when it is taken")
@@ -2342,11 +2360,14 @@ def main(argv: list[str]) -> None:
                 record["inputs"] = inputs
             if owner_branch is not None:
                 record["owner_branch"] = owner_branch
+            if settings_only:
+                record["settings_only"] = True
             if placed_for is not None:
                 record["placed_for"] = placed_for
             beside = {k: v for k, v in (("checkout", checkout), ("triage_boxes", triage_boxes), ("tip_run", tip_run),
                                         ("slot_reservation", slot_reservation), ("reserved_by", reserved_by),
-                                        ("inputs", inputs), ("owner_branch", owner_branch), ("placed_for", placed_for))
+                                        ("inputs", inputs), ("owner_branch", owner_branch),
+                                        ("settings_only", settings_only), ("placed_for", placed_for))
                       if v is not None}
             events.append(("reserve", {**request, **beside}))
         if dispatch:

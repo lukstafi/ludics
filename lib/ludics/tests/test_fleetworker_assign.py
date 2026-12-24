@@ -21,6 +21,8 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics.tests import test_prreview_measurement as gh
+from ludics.tests.fake import Answer, FakeTool, When
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement, revision
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
@@ -459,6 +461,12 @@ class Composition(unittest.TestCase):
         for bad in ([], "bench/", ["/abs"], ["a/../b"], ["a", "a"]):
             with self.subTest(bad=bad):
                 self.assertIsNotNone(block_problem(block("m", kind="measurement", inputs=bad)))
+        self.assertIsNone(block_problem(block("m", kind="measurement", inputs=["x"], settings_only=False)))
+        self.assertIn("true or false", block_problem(block("m", kind="measurement", inputs=["x"], settings_only="yes")) or "")
+        self.assertIn("settings_only is a measurement's", block_problem(block("c", settings_only=True)) or "")
+        self.assertEqual(payload_of(BASE, block("m", kind="measurement", command="x", settings_only=True)).get("settings_only"), None)
+        kept = payload_of(BASE, block("m", kind="measurement", command="x", inputs=["x"], settings_only=False))
+        self.assertNotIn("settings_only", kept)
         self.assertIn("owner_branch", block_problem(block("m", kind="measurement", owner_branch="x")) or "",
                       "a block names no owner: that is the coordinator's base")
 
@@ -1925,6 +1933,8 @@ class InputDrift(AssignHarness):
         self.measured = self.commit({"notes": "worker"}, self.fork)
         self.tip = self.fork
         self.head = self.enterContext(mock.patch.object(revision, "branch_head", side_effect=self.resolve))
+        self.adapter = assign.github
+        self.session = self.enterContext(mock.patch.object(assign, "github"))
 
     def resolve(self, repo: str, branch: str, timeout: float) -> str:
         self.assertEqual(repo, BASE["repository"])
@@ -2117,6 +2127,95 @@ class InputDrift(AssignHarness):
         with self.assertRaisesRegex(cli.Exit, "65 patterns"):
             self.ask(block("c", host="tuf"), self.request("run"))
         self.assertEqual(self.events, [])
+
+    def prepared(self, *branches: str) -> None:
+        prep = os.path.join(self.dir, "prep")
+        if not os.path.isdir(prep):
+            os.mkdir(prep)
+            self.addCleanup(shutil.rmtree, prep)
+        for n, branch in enumerate(branches):
+            self.write(f"prep/t{n}.json", json.dumps({"task": f"t{n}", "branch": branch}))
+
+    def hold_line(self, err: str) -> str:
+        [line] = [line for line in err.splitlines() if line.startswith("ASSIGN INPUTS HOLD m: ")]
+        return line
+
+    def github(self, *pulls: tuple[int, str, gh.GhResult], listing: gh.GhResult | None = None) -> None:
+        """The wave's PRs as merge's gate reads them: (number, head branch, the answer to its files)."""
+        rows = [{**gh.pr(ref=branch), "state": "open", "number": number} for number, branch, _ in pulls]
+        answers: dict[str, Sequence[gh.GhResult]] = {gh.OPEN: [listing or gh.ok(rows)]}
+        for row, (number, _, listed) in zip(rows, pulls, strict=True):
+            answers |= {f"repos/o/r/pulls/{number}": [gh.ok(row)], f"repos/o/r/pulls/{number}/files?per_page=100": [listed]}
+        self.session.return_value = gh.Session(answers)
+
+    def test_the_waves_prs_the_inputs_would_hold_are_counted_before_the_window(self) -> None:
+        """ludics#1923: the wave's own open PRs only, never the measuring worker's."""
+        self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic"}))
+        self.prepared("topic", "w/2", "w/3", "w/4", "w/5")
+        run, docs = gh.files({"filename": "run"}), gh.files({"filename": "docs"})
+        moved = gh.files({"filename": "lib/a", "previous_filename": "src/a"})
+        self.github((1, "topic", run), (2, "w/2", run), (3, "w/3", docs), (4, "w/4", moved), (5, "other-wave", run))
+        requests = self.write("r.txt", message(self.request("run", "src/")))
+        rc, _, err = self.assign([self.base, requests, "--wave", self.wave],
+                                 {"m": StepResult(0, json.dumps({"resolved_revision": self.measured}))}, step_err="WINDOW TAKEN\n")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.hold_line(err), "ASSIGN INPUTS HOLD m: 2 of the wave's 3 other open PRs change its declared inputs"
+                         " (#2 #4); a PR that does waits until it concludes and, after a pass, until its own PR merges or closes"
+                         " (with none opened, until its worker hands back)")
+        self.assertLess(err.index("ASSIGN INPUTS HOLD"), err.index("WINDOW TAKEN"))
+        rc, _, err = self.ask({**self.request("docs"), "settings_only": True})
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(self.hold_line(err).endswith("1 of the wave's 3 other open PRs change its declared inputs (#3);"
+                                                     " a PR that does waits until it concludes"), err)
+
+    def test_the_count_asks_github_com_whatever_host_the_caller_selects(self) -> None:
+        """The real adapter over a fake gh: another server's empty listing would read as no PR held."""
+        self.prepared("w/2")
+        self.session.side_effect = self.adapter
+        row = {**gh.pr(ref="w/2"), "state": "open", "number": 2}
+        pull = "repos/o/r/pulls/2"
+        routes: dict[str, Any] = {gh.OPEN: [row], pull: row, pull + "/files?per_page=100": [{"filename": "run"}], gh.COMPARE: {"n": 0, "r": []}}
+        with FakeTool("gh") as fake, mock.patch.dict(os.environ, {"GH_HOST": "ghe.example.com"}):
+            fake.route(*((When(prefix=("api", "--hostname", "github.com"), has=(path,)), Answer(stdout=json.dumps(doc)))
+                         for path, doc in routes.items()),
+                       otherwise=Answer(stdout="[]"))
+            rc, _, err = self.ask(self.request("run"))
+            self.assertEqual(rc, 0, err)
+            self.assertIn("1 of the wave's 1 other open PRs change its declared inputs (#2)", self.hold_line(err))
+            self.assertTrue(fake.calls())
+            self.assertTrue(all(call[:3] == ["api", "--hostname", "github.com"] for call in fake.calls()), fake.calls())
+
+    def test_an_uncounted_pr_is_said_and_never_holds_the_assignment(self) -> None:
+        note = "ASSIGN NOTE m: the wave's open PRs were not counted against its declared inputs"
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note in err, "holds no prep manifest" in err), (0, True, True), err)
+        self.prepared("w/2", "w/3")
+        self.github((2, "w/2", gh.GhFailed()), (3, "w/3", gh.files({"filename": "run"})))
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("1 of the wave's 2 other open PRs change its declared inputs (#3)", self.hold_line(err))
+        self.assertIn("#2 is not established (the PR's files could not be read (gh: boom))", self.hold_line(err))
+        self.github(listing=gh.GhFailed())
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note + " (gh: boom)" in err), (0, True), err)
+        self.session.side_effect = cli.Exit(2, "a setting it refuses")
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note + " (a setting it refuses)" in err), (0, True), err)
+        self.write("prep/t1.json", "{")
+        rc, _, err = self.ask(self.request("run"))
+        self.assertEqual((rc, note + " (no branch could be read off" in err), (0, True), err)
+
+    def test_settings_only_covers_the_combined_declaration_and_is_fixed(self) -> None:
+        self.base = self.write("base.json", json.dumps({**BASE, "branch": "topic", "inputs": ["src/"]}))
+        asked = {**self.request("run"), "settings_only": True}
+        rc, _, err = self.ask(asked)
+        self.assertEqual(rc, 0, err)
+        stored = {"inputs": ["run", "src/"], "owner_branch": "topic", "settings_only": True}
+        self.assertEqual({key: self.payloads[0].get(key) for key in stored}, stored)
+        record = {"request_id": "m", "state": "launching", **stored,
+                  "request": {**BASE, "execution_host": "rog", "kind": "measurement"}}
+        self.assertNotIn("ASSIGN INPUTS DIFFER", self.ask(asked, records=[record])[2])
+        self.assertIn("ASSIGN INPUTS DIFFER", self.ask(self.request("run"), records=[record])[2])
 
     def test_no_inputs_warns_and_assigns_without_reading_git(self) -> None:
         rc, out, err = self.ask(self.request(), wave=False)

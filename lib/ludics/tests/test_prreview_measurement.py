@@ -89,6 +89,8 @@ class Candidates(unittest.TestCase):
         self.assertEqual(m.candidates([*records, passed], "O/R"), [keep, passed])
         for state in ("reserved", "launching", "running", "uncertain", "suspended"):
             self.assertEqual(len(m.candidates([record(state=state, inputs=["x"])], "o/r")), 1, state)
+            self.assertEqual(len(m.candidates([record(state=state, inputs=["x"], settings_only=True)], "o/r")), 1, state)
+        self.assertEqual(m.candidates([record(state="concluded", inputs=["x"], verdict="pass", settings_only=True)], "o/r"), [])
 
     def test_measures_reads_kind_and_repository_alone(self) -> None:
         self.assertTrue(m.measures(record(state="concluded"), "O/R"))
@@ -270,6 +272,37 @@ class Gate(unittest.TestCase):
         for name, session in cases.items():
             with self.subTest(name):
                 self.assertIsInstance(self.outcome(rec, session), m.Unknown)
+
+    def test_the_count_reads_an_open_pr_as_the_gate_would(self) -> None:
+        """ludics#1923: Git's own merge answers the first two otherwise (a rename/delete conflict changes no
+        file, a file/directory one displaces ``bench``), and GitHub's caps leave the last two unknown."""
+        docs = files({"filename": "docs/a"})
+        cases: dict[str, tuple[str, dict[str, Any], GhOk, dict[str, Any], type[m.Held | m.Clear | m.Unknown]]] = {
+            "a deletion of a file the base renamed": ("bench/", pr(), files({"filename": "tools/run.py", "status": "removed"}),
+                                                      {"n": 1, "r": [["tools/run.py", "bench/run.py"]]}, m.Held),
+            "a directory where the base added a file": ("bench", pr(), files({"filename": "bench/run.py", "status": "added"}),
+                                                        {"n": 1, "r": []}, m.Clear),
+            "more files than GitHub lists": ("bench/", pr(changed=m.FILES_CAP + 1), docs, {"n": 0, "r": []}, m.Unknown),
+            "a base compare at its cap": ("bench/", pr(), docs, {"n": m.COMPARE_CAP, "r": []}, m.Unknown),
+        }
+        for name, (pattern, pull, listed, compared, want) in cases.items():
+            with self.subTest(name):
+                answers: dict[str, Sequence[GhResult]] = {
+                    PULL: [ok(pull)], FILES: [listed], COMPARE: [ok(compared)],
+                    OPEN: [ok([{**pull, "state": "open", "number": 7}])]}
+                self.assertIsInstance(self.outcome([record(inputs=[pattern])], Session(answers)), want)
+                read = m.open_rows(Session(answers), "o/r", {"topic"})  # type: ignore[arg-type]
+                assert isinstance(read, dict)
+                rows = read[7]
+                counted = m.Unknown if isinstance(rows, str) else m.Held if m.hits(rows, [pattern]) else m.Clear
+                self.assertIs(counted, want)
+
+    def test_the_count_reads_only_the_named_branches_of_this_repository(self) -> None:
+        rows = [{**pr(ref=ref, head_repo=origin), "state": "open", "number": n}
+                for n, ref, origin in ((7, "topic", "O/R"), (8, "other", "o/r"), (9, "topic", "fork/r"))]
+        session = Session({OPEN: [ok(rows)], PULL: [ok(pr())], FILES: [files({"filename": "docs/a"})]})
+        self.assertEqual(m.open_rows(session, "o/r", {"topic"}), {7: [("docs/a",)]})  # type: ignore[arg-type]
+        self.assertEqual(m.open_rows(Session({OPEN: [GhFailed()]}), "o/r", {"topic"}), "gh: boom")  # type: ignore[arg-type]
 
 
 class Wording(unittest.TestCase):

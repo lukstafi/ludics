@@ -16,7 +16,8 @@ WHAT IS READ -- the boundary, a fail-closed allowlist:
     merge on every machine to ssh). Bounded by ``TIMEOUT`` seconds, read afresh on every call.
   - candidates are measurements of this repository (case insensitive) with nonempty top-level
     ``inputs``. Every unconcluded one counts, even overdue. After conclusion only a ``pass`` with
-    ``owner_branch`` can count, while a same-repository PR on that exact branch is open.
+    ``owner_branch`` can count, while a same-repository PR on that exact branch is open, and never one
+    marked ``settings_only`` (ludics#1923: a changed input leaves the setting it chose usable).
   - owner reads: all pages of open pulls once, then all states by head for each absent branch
     with a live worker (an unconcluded standing reservation of this repository, wave and worker).
     Read only state, number, closed_at, head ref and both repositories. A closure at or after
@@ -60,6 +61,10 @@ THE OTHER READER. ``wave review`` (wavereview.py's MEASURED INPUTS, ludics#1761)
 measurement whether its declared inputs changed up to the reviewed head, with this module's
 ``measures``, ``matches`` and ``hits``, also used by execution assign for drift and conflicts (ludics#1828).
 Both readers use ``unmatched`` for the exact-head warning.
+
+THE COUNT (ludics#1923): before a window is taken, execution assign asks ``open_rows`` what this gate
+would read of the wave's open PRs, and matches it with ``hits``. One path construction serves both, so
+a PR counted is a PR held, and one the gate would call ``Unknown`` is said to be unestablished.
 """
 
 import fnmatch
@@ -202,7 +207,8 @@ def candidates(records: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]
     """The records whose inputs a PR to ``repo`` must not change (WHAT IS READ)."""
     return [record for record in records if measures(record, repo) and isinstance(record.get("inputs"), list)
             and record["inputs"] and (record.get("state") != "concluded"
-                                     or (record.get("verdict") == "pass" and record.get("owner_branch")))]
+                                     or (record.get("verdict") == "pass" and record.get("owner_branch")
+                                         and record.get("settings_only") is not True))]
 
 
 def matches(name: str, pattern: str) -> bool:
@@ -394,6 +400,54 @@ def _read_base_renames(session: GhSession, repo: str, head: str, base_sha: str) 
     return moved
 
 
+def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict[str, Any]) -> list[tuple[str, ...]] | str:
+    """Every name the merge of ``repo#num`` at ``head`` changes, a row a file for ``hits`` (WHAT IS READ),
+    or why they could not be established. ``before`` is the PR as read first."""
+    pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
+    if pr_head != head:
+        return f"the PR's head is {_text(pr_head)}, not the gated {head}"
+    count = before.get("changed_files")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        return "the PR's read gives no changed_files count"
+    if count > FILES_CAP:
+        return f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}"
+    rows = _read_rows(session, repo, num)
+    if isinstance(rows, str):
+        return rows
+    base_sha = cast(dict[str, Any], before.get("base") or {}).get("sha")
+    if not isinstance(base_sha, str) or not base_sha:
+        return "the PR's read names no base SHA"
+    moved = _read_base_renames(session, repo, head, base_sha)
+    if isinstance(moved, str):
+        return moved
+    after = _read_pr(session, repo, num)
+    if isinstance(after, str):
+        return after
+    if _identity(after) != _identity(before):
+        return "the PR's head, base or file count moved while its files were read"
+    if len(rows) != count:
+        return f"GitHub listed {len(rows)} of the PR's {count} changed files"
+    return [(*names, *(moved[n] for n in names if n in moved and moved[n] not in names)) for names in rows]
+
+
+def open_rows(session: GhSession, repo: str, branches: set[str]) -> dict[int, list[tuple[str, ...]] | str] | str:
+    """THE COUNT: by number, what the gate would read of each open PR of ``repo`` from one of its own
+    ``branches``, or why that one could not be established; one string when the listing was not read."""
+    opened = _owner_pulls(session, repo)
+    if isinstance(opened, str):
+        return opened
+    found: dict[int, list[tuple[str, ...]] | str] = {}
+    for pull in opened:
+        origin = cast(dict[str, Any], pull["head"].get("repo") or {}).get("full_name")
+        if pull["head"]["ref"] not in branches or not isinstance(origin, str) or origin.lower() != repo.lower():
+            continue
+        num = str(pull["number"])
+        before = _read_pr(session, repo, num)
+        found[pull["number"]] = before if isinstance(before, str) else _merge_rows(
+            session, repo, num, _text(cast(dict[str, Any], before.get("head") or {}).get("sha")), before)
+    return found
+
+
 def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, str] | None = None) -> Outcome:
     """THE OUTCOMES (see the module docstring) for ``repo#num`` at the gated ``head``."""
     records = read_records(os.environ if env is None else env)
@@ -412,31 +466,9 @@ def gate(session: GhSession, repo: str, num: str, head: str, env: Mapping[str, s
     standing = [r for r in standing if not owns(r, before)]
     if not standing:
         return Clear(owned, unread)
-    pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
-    if pr_head != head:
-        return Unknown(f"the PR's head is {_text(pr_head)}, not the gated {head}", unread)
-    count = before.get("changed_files")
-    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-        return Unknown("the PR's read gives no changed_files count", unread)
-    if count > FILES_CAP:
-        return Unknown(f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}", unread)
-    rows = _read_rows(session, repo, num)
+    rows = _merge_rows(session, repo, num, head, before)
     if isinstance(rows, str):
         return Unknown(rows, unread)
-    base_sha = cast(dict[str, Any], before.get("base") or {}).get("sha")
-    if not isinstance(base_sha, str) or not base_sha:
-        return Unknown("the PR's read names no base SHA", unread)
-    moved = _read_base_renames(session, repo, head, base_sha)
-    if isinstance(moved, str):
-        return Unknown(moved, unread)
-    after = _read_pr(session, repo, num)
-    if isinstance(after, str):
-        return Unknown(after, unread)
-    if _identity(after) != _identity(before):
-        return Unknown("the PR's head, base or file count moved while its files were read", unread)
-    if len(rows) != count:
-        return Unknown(f"GitHub listed {len(rows)} of the PR's {count} changed files", unread)
-    rows = [(*names, *(moved[n] for n in names if n in moved and moved[n] not in names)) for names in rows]
     held = tuple(Hold(r, found, pending.get(describe_id(r))) for r in standing
                  if (found := hits(rows, cast(list[Any], r["inputs"]))))
     return Held(held, unread) if held else Clear(owned, unread)

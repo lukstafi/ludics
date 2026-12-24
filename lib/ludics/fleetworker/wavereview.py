@@ -88,7 +88,8 @@ WHAT IT DOES, in this order:
    line says an input is unchanged only when the request declared inputs, every declared pattern
    names a file at the measured commit (``src`` for ``src/`` names none) and no changed path matches
    one. Everything else leaves the exact-head rule: no launch record (the registry is not read), no
-   such record, no ``inputs``, a pattern naming no file, a measured commit that cannot be fetched.
+   such record, no ``inputs``, a ``settings_only`` request (ludics#1923: its inputs were released when
+   it concluded), a pattern naming no file, a measured commit that cannot be fetched.
    Not read: whether the measured tree was clean, whether the declared inputs are complete (the line
    lists the other changed paths for the reviewer to judge that), what a symbolic link points to, and
    what the base changed after ``<sha>``. A registry that does not answer, or a comparison git does
@@ -1025,11 +1026,13 @@ def measured_lines(cfg: Config, call: Call) -> str:
     changed_since = functools.cache(functools.partial(changed_paths, call))
     files = functools.cache(functools.partial(files_at, call))
 
-    def status(number: int, measured: str, inputs: list[str]) -> str:
+    def status(number: int, measured: str, inputs: list[str], settings_only: bool) -> str:
         if measured == call.sha:
             return "AT HEAD: it measured the reviewed head"
         if not inputs:
             return "EXACT HEAD ONLY: its request declared no inputs, so nothing bounds what it depended on"
+        if settings_only:
+            return "EXACT HEAD ONLY: its request said settings_only, so its inputs were released when it concluded"
         changed = changed_since(measured)
         if changed is None:
             return "EXACT HEAD ONLY: the measured commit could not be fetched, so nothing was compared"
@@ -1049,8 +1052,9 @@ def measured_lines(cfg: Config, call: Call) -> str:
         if (measures(record, call.wave.repository) and record.get("state") == "concluded" and record.get("verdict") == "pass"
                 and field(record, "request", "wave") == call.wave.wave and field(record, "request", "worker") == call.worker):
             measured = str(record.get("observed_sha"))
+            said = status(len(lines) + 1, measured, cast(list[str], record.get("inputs") or []), record.get("settings_only") is True)
             lines.append(f"- `{record.get('request_id')}` on {field(record, 'request', 'execution_host')}, measured at"
-                         f" `{measured}`: {status(len(lines) + 1, measured, cast(list[str], record.get('inputs') or []))}.")
+                         f" `{measured}`: {said}.")
     return "\n".join(lines) or (f"- EXACT HEAD ONLY: the registry holds no concluded, passing measurement of worker"
                                 f" `{call.worker}` in this wave.")
 
