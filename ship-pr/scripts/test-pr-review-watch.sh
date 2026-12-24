@@ -899,6 +899,46 @@ test_a_first_failure_on_the_final_poll_is_answered_in_the_window() {
   assert_contains "$WATCH_OUT" "--- review id=502" "extension: its round is waited for past the spent deadline"
 }
 
+# One request per head and process, whichever path attempts it (review of #2014): the feed may not
+# show an attempt that failed ambiguously, or one it has not caught up with, so a failure after a
+# stall's or an overdue head's request draws no second, nor does a stall after a failure's.
+test_no_path_repeats_another_path_s_request() {
+  local last
+  hung_round_fixture
+  FAIL_POST=1
+  run_watch 0,0,0 60 900
+  last=$(poll_rounds)
+  hung_round_fixture
+  FAIL_POST=1
+  schedule comments "$last" "[$(running_summary 100 "$(clock_at -55)" "${H2:0:7}"),$(summary_comment 101 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 1 "a failed post over the stall is the head's one attempt"
+  assert_contains "$WATCH_OUT" "over the stalled round on head ${H2:0:7} did not go through" "its remedy stands"
+  assert_contains "$WATCH_OUT" "--- summary id=101" "beside the failure"
+
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z HIDE_POSTED=1
+  run_watch 0,0,0 60 900
+  last=$(poll_rounds)
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z HIDE_POSTED=1
+  schedule comments "$last" "[$(summary_comment 101 "$(clock_at)" "$ENV_FAILURE_BODY")]"
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 1 "an overdue head's request the feed does not show is not repeated"
+  assert_contains "$WATCH_OUT" "does not read in the comments feed yet" "the exit says what stands"
+  assert_not_contains "$WATCH_OUT" "is not answered yet" "and does not call the failure unanswered"
+
+  reset_fixture
+  retune STALL=30
+  HIDE_POSTED=1
+  schedule comments 2 "[$(summary_comment 101 "$(clock_at -10)" "$ENV_FAILURE_BODY")]"
+  schedule reactions 3 "[$(reaction eyes "$(clock_at 1)")]"
+  run_watch 0,0,0 60 0
+  assert_contains "$WATCH_ERR" "STALLED" "control: the round after the failure's request stalls"
+  assert_eq "$(nudges_posted)" 1 "a stall after the failure's request draws no second"
+  assert_contains "$WATCH_OUT" "drew no finished round, and a second is never posted automatically" "the remedy names the one"
+}
+
 # ludics#1256: a watch re-armed with no watermark ended at once on the failure comment though the
 # request had been made since. The request answers the failure, so the comment ends no wait: not in
 # the loop, and not on the final poll. One no request has answered since still does.
@@ -3474,6 +3514,7 @@ tests=(
   test_the_missing_environment_under_a_standing_thumb_posts_nothing
   test_a_first_failure_on_the_final_poll_is_answered_in_the_window
   test_a_failure_answered_by_a_request_ends_no_wait
+  test_no_path_repeats_another_path_s_request
   test_the_connector_thread_reply_opens_no_round
   test_an_extension_holds_through_unknown_status
   test_a_nudge_buys_exactly_one_window

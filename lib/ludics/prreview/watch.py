@@ -402,9 +402,10 @@ class Watch:
         self.rounds_now = Rounds(None, "")
         self.rounds_before = Rounds(None, "")
         self.nudge = nudge
-        # The heads this process posted its automatic nudge on, and when: the in-process half of
-        # the once-per-head record (the feed is the other, nudge_read), which also covers a comments
-        # feed that has not caught up with the post yet.
+        # The heads (seven digits, as the state names one) this process posted its request on, over a
+        # stall, a failure or an overdue round, and when: the in-process half of the once-per-head
+        # record (the feed is the other, nudge_read), which also covers a comments feed that has not
+        # caught up with the post yet.
         self.own_nudges: dict[str, int] = {}
         # When this process first read each head (round()), reset per arrival for pickup grace.
         self.first_seen: dict[str, int] = {}
@@ -416,10 +417,9 @@ class Watch:
         # through, with the failure line the window's end prints: an attempt is once per head as a
         # post is, but it buys no request grace (review of #770, round 1).
         self.stall_failed: dict[str, str] = {}
-        # The head whose first failure this watch answered with its request, as the state names it.
-        self.rerequested = ""
-        # The final poll's round is the loop's next one (_REOPENED), to be answered, not polled again.
-        self.reopened = False
+        # The state that read the final poll's round as only a first failure (_REOPENED): the loop
+        # takes that round and this state as its next, and polls neither again.
+        self.reopened: State | None = None
         # This round's branch-tip read (#960), read only where something is reported on it.
         self.tip_read: Tip | None = None
 
@@ -566,7 +566,7 @@ class Watch:
         if p.init_n == 0 or p.init_n != p.on_n or state.tok != "failed":
             return False
         fsha = _upto(state.detail, "|")
-        return _upto(_after(state.detail, "|"), "|") in _FIRST_FAILURES and self.rerequested != fsha
+        return _upto(_after(state.detail, "|"), "|") in _FIRST_FAILURES and not self.asked(fsha)
 
     def note_init_failure(self) -> None:
         p = self.polled
@@ -712,8 +712,16 @@ class Watch:
         answers one itself, but not one that came with other items about the head."""
         fsha, _, rest = state.detail.partition("|")
         kind = _upto(rest, "|")
-        if state.tok != "failed" or kind not in _FIRST_FAILURES or self.rerequested == fsha:
+        if state.tok != "failed" or kind not in _FIRST_FAILURES:
             return ""
+        if fsha in self.stall_failed:
+            return self.stall_failed[fsha]
+        if fsha in self.own_nudges:
+            return (
+                f"this watch's own '@codex review' on head {fsha},"
+                f" {fmt_age(self.clock.now() - self.own_nudges[fsha])} ago, does not read in the comments"
+                " feed yet, so this failure may be its answer: re-arm the watch before any nudge"
+            )
         if not self.nudge:
             return self.failure_advice(fsha, kind)
         what = "run" if kind == "run" else "initialization"
@@ -750,7 +758,7 @@ class Watch:
         if self.polled.on_n != 0:
             state = gated_state(self.ctx, self.pr)
             if self.only_init_failure(state):
-                self.reopened = True
+                self.reopened = state
                 return _REOPENED
             self.act(state)
             return 1
@@ -865,7 +873,7 @@ class Watch:
             case NudgeBarred(why=why):
                 return why
             case NudgeClear(head=head):
-                if head in self.own_nudges or head in self.stall_failed:
+                if self.asked(head):
                     return f"this watch already nudged head {head[:7]}"
                 pr_state, now_head = self.write_gate()
                 if pr_state != "open":
@@ -874,13 +882,13 @@ class Watch:
                     return "the head moved while the nudge was being read"
                 posted, post_err = self.post_request()
                 if not posted:
-                    self.stall_failed[head] = (
+                    self.stall_failed[head[:7]] = (
                         f"the automatic '@codex review' over the stalled round on head {head[:7]} did"
                         f" not go through ({post_err}): read the PR's comments before posting it by"
                         " hand, since a request that failed ambiguously may have landed"
                     )
-                    return self.stall_failed[head]
-                self.own_nudges[head] = self.clock.now()
+                    return self.stall_failed[head[:7]]
+                self.own_nudges[head[:7]] = self.clock.now()
                 warn(
                     f"PR {self.repo}#{self.pr}: posted '@codex review' on head {head[:7]} — the round"
                     " on it STALLED, with no 👍, no verdict and no request on the head; one automatic"
@@ -943,7 +951,7 @@ class Watch:
 
     def stall_remedy(self) -> str:
         """What a stall still standing at the window's end says to do, from the final read."""
-        failed = self.stall_failed.get(self.polled.head)
+        failed = self.stall_failed.get(self.polled.head[:7])
         if failed is not None:
             return failed
         own = self.own_nudge()
@@ -982,8 +990,13 @@ class Watch:
 
     def own_nudge(self) -> int | None:
         """When this process nudged the head the last round read, if it did."""
-        head = self.polled.head
-        return self.own_nudges.get(head) if head else None
+        return self.own_nudges.get(self.polled.head[:7])
+
+    def asked(self, head: str) -> bool:
+        """Has this process attempted its one request on this head, whichever of a stall, a failure
+        or an overdue round drew it? It attempts no second, though the feed may show none: the
+        attempt may have landed all the same, or not read there yet."""
+        return head[:7] in self.own_nudges or head[:7] in self.stall_failed
 
     def nudge_or_remedy(self, state: State, verdict: str) -> str | int | None:
         """The remedy a due head's verdict prints, or None when the watch posted the nudge itself
@@ -994,7 +1007,7 @@ class Watch:
         ``--no-nudge`` goes the same way up to the post, and prints the command there."""
         where = f"PR {self.repo}#{self.pr}"
         unposted = "not nudged automatically" if self.nudge else "--no-nudge: not nudged"
-        failed = self.stall_failed.get(self.polled.head)
+        failed = self.stall_failed.get(self.polled.head[:7])
         if failed is not None:
             # This process already attempted the head's one request, over its stall.
             return f" — {failed}"
@@ -1059,7 +1072,7 @@ class Watch:
                         f" {head[:7]}, so post it once ({self.post_command()}) and re-arm the watch"
                     )
                 # Recorded before the post: it is sent once whatever its error (it may have landed).
-                self.own_nudges[head] = self.clock.now()
+                self.own_nudges[head[:7]] = self.clock.now()
                 posted, post_err = self.post_request()
                 if not posted:
                     return (
@@ -1139,7 +1152,7 @@ class Watch:
         head = self.polled.head
         if (
             state.tok not in ("expected", "nudged") or state.merge in ("dirty", "draft")
-            or not head or self.own_nudge() is not None or head in self.stall_failed
+            or not head or self.asked(head)
         ):
             return None
         read: NudgeRead | None = None
@@ -1253,7 +1266,6 @@ class Watch:
         extension_end: int | None = None
         extension_kind = ""
         extension_mark = ""
-        rerequest_end: int | None = None
         last_key: str | None = None
         last_pause: int | None = None
         ctx.nudge_after = mark_of(self.mark, 2)
@@ -1276,8 +1288,8 @@ class Watch:
         )
 
         while True:
-            reopened, self.reopened = self.reopened, False
-            if not reopened:
+            reopened, self.reopened = self.reopened, None
+            if reopened is None:
                 self.round()
             self.mark = self.polled.mark
             if self.polled.rc == 0:
@@ -1286,14 +1298,14 @@ class Watch:
             else:
                 self.blind += 1
 
-            state = gated_state(ctx, pr)
+            state = gated_state(ctx, pr) if reopened is None else reopened
             tok = state.tok
             # Decided on the state that read the failure: one that moves on under the fresh read below
             # (a request posted meanwhile, a 👀) leaves the comment no more of a round.
-            failure_only = reopened or self.only_init_failure(state)
+            failure_only = self.only_init_failure(state)
             if tok == "failed":
                 fkind = _cut_f12(state.detail)
-                if _after(fkind, "|") in _FIRST_FAILURES and self.rerequested != _upto(fkind, "|"):
+                if _after(fkind, "|") in _FIRST_FAILURES and not self.asked(_upto(fkind, "|")):
                     ctx.snap.drop()
                     state = gated_state(ctx, pr)
                     tok = state.tok
@@ -1367,12 +1379,17 @@ class Watch:
                     fsha = _upto(detail, "|")
                     fkind = _upto(_after(detail, "|"), "|")
                     first = fkind in _FIRST_FAILURES
-                    if first and self.rerequested != fsha and not self.nudge:
+                    if first and fsha in self.stall_failed:
+                        rc = self.end(tok, self.stall_failed[fsha])
+                        if rc == _REOPENED:
+                            continue
+                        return rc
+                    if first and not self.asked(fsha) and not self.nudge:
                         rc = self.end(tok, "", remedy="failed-run")
                         if rc == _REOPENED:
                             continue
                         return rc
-                    if first and self.rerequested != fsha and fkind != "run":
+                    if first and not self.asked(fsha) and fkind != "run":
                         refused = self.init_failure_gate(fsha)
                         if refused is not None:
                             rc = self.end(
@@ -1383,12 +1400,11 @@ class Watch:
                             if rc == _REOPENED:
                                 continue
                             return rc
-                    if first and self.rerequested != fsha:
+                    if first and not self.asked(fsha):
                         posted, post_err = self.post_request()
                         if posted:
-                            self.rerequested = fsha
-                            rerequest_end = self.clock.now() + cfg.grace
-                            candidate_end = rerequest_end
+                            self.own_nudges[fsha] = self.clock.now()
+                            candidate_end = self.own_nudges[fsha] + cfg.grace
                             candidate_kind = "nudged"
                             if extension_end is not None:
                                 extension_end = candidate_end
@@ -1414,7 +1430,7 @@ class Watch:
                         was = tok
                         quiet = 0
                     elif first:
-                        candidate_end = rerequest_end
+                        candidate_end = self.own_nudges[fsha] + cfg.grace
                         candidate_kind = "nudged"
                         was = tok
                         quiet = 0
