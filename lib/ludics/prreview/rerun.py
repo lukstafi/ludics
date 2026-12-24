@@ -93,6 +93,8 @@ rerun or a push. One call sends one ``gh run rerun --job``, never resent on a ga
 GitHub also repeats dependent jobs. Pick a leaf for an isolated repeat. After the new attempt
 appears and succeeds, read ``jobs`` for the next id. A red repeat of a required job makes
 the head red. This does not inspect workflow dependencies or change advisory policy.
+A re-run refused for a successful run of a PR's head names this form (#1934); a tip's, a
+skipped or a neutral run's does not, since ``repeat`` refuses those.
 
 THE TIP FORM (#1489), for a run that is no PR's: what ``base`` names when a branch's tip is left
 with only a cancelled run (two pushes raced into its concurrency group). The head is the branch's
@@ -391,6 +393,7 @@ def run(session: GhSession, args: list[str]) -> int:
         cli.say(f"rerun: head={sha} sent=0")
         return 0
     refused: list[str] = []
+    repeats: list[str] = []
     for rid in ids:
         found = by_id.get(rid)
         if found is None:
@@ -401,12 +404,18 @@ def run(session: GhSession, args: list[str]) -> int:
             why = found.cancel_refusal() if action == "cancel" else found.refusal()
             if why:
                 refused.append(f"run {rid} ({found.name}): {why}")
+                # Only what ``_check_repeat`` takes: a completed success, and never the tip form.
+                if action != "cancel" and not tip and found.state() == "completed/success":
+                    repeats.append(f"To repeat one successful job of run {rid}: `{lister} repeat {rid} <job-id>`"
+                                   f" (`{lister} jobs {rid}` lists the ids; a red repeat of a required job"
+                                   " makes the head red).")
     done = "cancelled" if action == "cancel" else "re-run"
     if refused:
         fail(
             1,
             f"rerun: REFUSING, nothing was {done}: {'; '.join(refused)}.",
             f"`{lister}` lists the {'tip' if tip else 'head'}'s runs.",
+            *repeats,
         )
     if action == "cancel":
         _check_cancel_jobs(session, repo, ids, force)
