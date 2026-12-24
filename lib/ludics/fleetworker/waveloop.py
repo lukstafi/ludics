@@ -135,6 +135,17 @@ The boundary: the driver reads only its loop's runs and reservations, decides a 
 exit statuses alone (never their words), and warms nothing: the standby checkout is warm as long as
 failovers run there; the first one after a cold clone builds it.
 
+THE LEG (ludics#964). A loop whose entry names ``leg`` (wave.py: it needs ``integration``) is one of the
+integration legs its repository declares (ludics/integrationlegs.py): each start passes ``--leg <leg>``
+to tip-run, which starts only the command the tip declares for it (tiprun.py, THE LEG). So the slot
+reservation and ``--rerun`` name none, and only a run marked with the leg makes a tip judged.
+
+THE WAKE (ludics#964). With ``wake``, a start first wakes the box it goes to, home or standby, by
+assign.py's THE WAKE ROUTINE in the foreground, unless the box is this one or was asked within
+``WAKE_AGAIN``: a driver between tips wakes nothing. A wake that fails (tuf's always does: it has no
+waking NIC) is a ``NOTE`` and the start goes on, so a box still asleep refuses it as ever and FAILOVER
+applies.
+
 THE STATEMENT (ludics#1705). A loop whose entry names ``backend`` (wave.py: it needs ``integration``)
 publishes in its repository the ref ``refs/integration-loop/<backend>/<tip>``, which says, to a
 reader with only the repository, that the loop is live, which tip its last full-loop run judged and
@@ -172,7 +183,7 @@ from dataclasses import dataclass
 from typing import Any, TextIO
 
 from ludics import cli
-from ludics.fleetworker import gate, loopstatement, revision, tiprun
+from ludics.fleetworker import assign, gate, loopstatement, revision, tiprun
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
 from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
@@ -180,7 +191,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import one_line
 from ludics.fleetworker.slot import Reservation, lane_slot, slot_order
 from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, running_at, started_run
-from ludics.fleetworker.transport import Done, run
+from ludics.fleetworker.transport import Done, is_local, run
 from ludics.fleetworker.wave import USAGE, Loop, Wave, acquire_startup_lock, load_wave, loop_lock, loop_log, shim
 from ludics.fleetworker.wavebrief import write_atomically
 
@@ -194,6 +205,7 @@ CONCLUDED = re.compile(r"TIP-RUN CONCLUDED (\S+) (\S+) (\S+) (\S+) (\S.*)")  # a
 sleep: Callable[[float], None] = time.sleep  # the tests' seam
 clock: Callable[[], float] = time.monotonic  # the failover streak's clock, the tests' seam too
 wall: Callable[[], float] = time.time  # THE STATEMENT's clock (written, valid-until, the heartbeat)
+WAKE_AGAIN = 900  # seconds before a box is woken again: under the idle policy's 30 minutes
 STATEMENT_READ = 60  # seconds a statement write's registry read may take (a stalled anchor: the facts it has)
 
 
@@ -238,6 +250,7 @@ class Driver:
     home_slot: str = ""  # THE RESERVED SLOT: the home box's reservation id
     standby_slot: str = ""  # the standby's, while failed over
     down_since: float | None = None  # the failover streak's start (clock)
+    woken: dict[str, float] = dataclasses.field(default_factory=dict[str, float])  # THE WAKE: each box's last (clock)
     # THE STATEMENT (loopstatement.py): the last live write (wall), whether one is owed, the red span's
     # green, and the registry snapshot THE RECOVERY read.
     written_at: float | None = None
@@ -548,7 +561,8 @@ class Driver:
         # A statement loop takes as judged only a run its statement may credit (WHO WRITES): a tip an
         # older command, branch or pin judged is run again, so only a matching run satisfies it.
         judged = [r for r in mine if r.get("state") == "concluded" and r.get("verdict") in JUDGED
-                  and isinstance(r.get("observed_sha"), str) and (not self.loop.backend or self.eligible(r))]
+                  and isinstance(r.get("observed_sha"), str) and (not self.loop.backend or self.eligible(r))
+                  and (not self.loop.leg or r.get("integration_leg") == self.loop.leg)]
         self.last = str(judged[-1]["observed_sha"]) if judged else ""
         if judged and judged[-1].get("verdict") == "pass":
             self.report_unlogged(judged[-1], str(judged[-2]["observed_sha"]) if len(judged) > 1 else "")
@@ -627,11 +641,22 @@ class Driver:
                                           separators=(",", ":")) + "\n")
         return self.start_on(tip, standby.box, standby.checkout, path, self.standby_slot)
 
+    def rouse(self, box: str) -> None:
+        """THE WAKE (the header)."""
+        if is_local(self.cfg, box) or clock() - self.woken.get(box, -math.inf) < WAKE_AGAIN:
+            return
+        self.woken[box] = clock()
+        rc, why = assign.wake(self.cfg, box)
+        if rc != 0:
+            self.say(f"NOTE: {box} was not woken ({why or f'the wake exited {rc}'}); starting there as it is")
+
     def start_on(self, tip: str, box: str, checkout: str, payload: str, reserved: str) -> str | None:
         """One tip-run on ``box``: the started run's id, or None after a yield."""
+        if self.loop.wake:
+            self.rouse(box)
         args = ["execution", "tip-run", payload, "--tip", self.loop.tip, "--id-prefix", self.prefix,
                 "--checkout", checkout, *(["--cpu"] if self.loop.cpu else []),
-                *(["--reserved", reserved] if reserved else []),
+                *(["--reserved", reserved] if reserved else []), *(["--leg", self.loop.leg] if self.loop.leg else []),
                 *(["--full-loop"] if self.loop.purpose.startswith(GPU_LOOP) else []),
                 *(["--pin-backend", self.loop.backend, "--credit"] if self.loop.backend and not self.loop.purpose.startswith(GPU_LOOP)
                   else ["--pin-backend", self.loop.backend] if self.loop.backend else []), "--", *self.loop.command]

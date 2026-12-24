@@ -4802,6 +4802,20 @@ out=$("${FWX[@]}" execution integration-records example/project --verdict pass -
 [ "$rc" = 0 ] && [ "$out" = "$ran" ] && ok "...and --verdict pass --shas the SHA alone" || ko "integration-records --shas (rc=$rc): $out"
 expect "...and an anchor that does not answer is exit 3, unknown" 3 "could not be read; unknown, not empty" -- \
   env FLEET_ANCHOR=far-anchor "${FWX[@]}" execution integration-records example/project --shas
+# An integration leg's record (ludics#964) goes to the checker with its leg and its box, a timeout too,
+# which for a leg is a red; and a last-green read over legs must name one.
+for spec in "int-l linux pass" "int-m macos timeout"; do
+  read -r int_id int_leg int_v <<<"$spec"
+  jq --arg leg "$int_leg" '. + {tip_run: true, integration_leg: $leg}' "$(intreq "$int_id" coordinator example/project true)" > "$TMP/$int_id-leg.json"
+  "${FWX[@]}" execution run "$TMP/$int_id-leg.json" >/dev/null || ko "could not reserve $int_id (setup)"
+  intdone "$int_id" "$int_v"
+done
+: > "$BASE_CALL_LOG"
+expect "the gate hands the checker each integration leg's record" 0 "BASE GREEN" -- "$FW" gate --target-repo example/project
+grep -q "^records: $ran	pass	int-l	[^	]*	linux	testbox$" "$BASE_CALL_LOG" && grep -q "^records: $ran	timeout	int-m	[^	]*	macos	testbox$" "$BASE_CALL_LOG" \
+  && ok "...with its leg and box, a timed-out leg's too" || ko "wrong leg records offered: $(cat "$BASE_CALL_LOG")"
+expect "a last-green read over legs without --leg is refused" 2 "name one with --leg" -- \
+  "${FWX[@]}" execution integration-records example/project --verdict pass --shas
 # (With no record for the target, the call carries no flag at all: the "base gate" section's
 # exact call lines above pin that, since its gates ran before any record existed.)
 # A record concluding while the checker reads is one its verdict did not see, so that green is not

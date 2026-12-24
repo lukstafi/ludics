@@ -69,13 +69,12 @@ class Selections(unittest.TestCase):
         self.assertIn(f"{BASH} ship-pr/scripts/test-pr-review-lib.sh", lines)
         self.assertFalse(any("*" in line for line in lines))
 
-    def test_special_hosts_and_lock(self) -> None:
+    def test_special_hosts(self) -> None:
         lines = self.select("issue-wave/scripts/test-windows-driver.ps1", "scripts/test-workflow-reporters.py",
-                            "ship-pr/scripts/test-pr-review-hostile.py", "scripts/test-wake-lab.sh")
+                            "ship-pr/scripts/test-pr-review-hostile.py")
         self.assertIn("# CI (windows): issue-wave/scripts/test-windows-driver.ps1", lines)
         self.assertIn("# CI (ubuntu): scripts/test-workflow-reporters.py", lines)
         self.assertIn("# CI (ubuntu): ship-pr/scripts/test-pr-review-hostile.py", lines)
-        self.assertTrue(any("test-wake-lab.sh" in line and "host-local lock" in line for line in lines))
         self.assertFalse(any(line.startswith(BASH) for line in lines))
 
 
@@ -201,9 +200,10 @@ class CommittedRange(unittest.TestCase):
     def test_files_outside_the_package(self) -> None:
         self.assertEqual(self.select("scripts/wake-lab.sh", "\n", "\n# edit\n"), [
             f"{BASH} scripts/test-wake-lab-linux.sh",
-            "# scripts/test-wake-lab.sh requires bg-run.sh spawn and the wave's host-local lock (see wave brief)"])
+            f"{BASH} scripts/test-wake-lab.sh"])
         self.assertEqual(self.select(".github/workflows/macos-weekly.yml", "\n", "\n# edit\n"), [
             f"{LAUNCH} 'shard selection'",
+            "scripts/py -m unittest ludics.tests.test_localci",
             "scripts/py -m unittest ludics.tests.test_prreview_base",
             "# CI (ubuntu): scripts/test-workflow-reporters.py",
             f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"])

@@ -352,7 +352,9 @@
 #                                          # A workflow that no longer runs on push is judged at
 #                                          # the tip by a NAMED source or not at all (ludics-lite
 #                                          # #401): the merged PR's head run, or a coordinator's
-#                                          # [--integration-records <file>] (fleet-worker gate)
+#                                          # [--integration-records <file>] (fleet-worker gate),
+#                                          # which also judge a push workflow whose legs the tip
+#                                          # declares in .github/integration-legs (ludics#964)
 #                                          # [--advisory-red <out-file>] (the gate's; base WRITES
 #                                          # it): a workflow red only in jobs the default
 #                                          # branch's .github/ship-pr-advisory-checks names is

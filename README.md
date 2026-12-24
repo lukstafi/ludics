@@ -750,11 +750,20 @@ every suite its change reaches (`.github/wave-brief.md`; issue-wave's SKILL.md, 
 `scripts/run-bash32.sh` prepends `/bin` to `PATH`, asserts `env bash --version` reports Bash 3.2
 (refusing with exit 2 otherwise), and execs the suite so both the outer file and every
 `#!/usr/bin/env bash` child script run under 3.2 instead of picking up Homebrew Bash 5 ahead of
-`/bin` on `PATH` (#1385); `scripts/test-run-bash32.sh` pins it and its negative control. Nothing runs the full macOS set per merge
-or at the merged tip until local per-tip runs become a base-gate source (ludics#964); the weekly
-run is what catches image drift and a suite a change reached unnoticed, and a red there opens an
+`/bin` on `PATH` (#1385); `scripts/test-run-bash32.sh` pins it and its negative control. While a wave runs, its integration loop runs the full
+set at the merged tip on a fleet mac (below); the weekly run is what catches image drift and,
+between waves, a suite a change reached unnoticed, and a red there opens an
 issue, since `base` reads push runs only. When a PR dispatches that workflow, and that `merge` does
 not wait for it, is in its header's *WHEN TO DISPATCH*.
+
+**A wave judges the merged tip locally, in two legs** (ludics#964). `.github/integration-legs` declares
+them: `scripts/py -m ludics.localci --platform ubuntu` runs `skill-scripts.yml`'s jobs on a Linux
+box and `--platform macos` runs `macos-weekly.yml`'s on a mac, several jobs at once. The runner
+reads the workflow files themselves at the commit, so a step added there is run here, and a step
+form it does not know refuses the leg before anything runs; `--list` prints the plan with what only
+the hosted run does. Both legs' passes at the tip are the base gate's green without `main`'s push
+run, and one's failure is its red (`lib/ludics/prreview/base.py`, *THE INTEGRATION LEGS*);
+`lib/ludics/tests/test_localci.py` holds the live workflows to the runner.
 
 **The Bash 5 record is CI's Ubuntu jobs** (#754): each suite's job in `skill-scripts.yml` runs it
 under the Ubuntu image's Bash 5. So a PR cites, for each suite its change reaches, the job that runs
@@ -1680,7 +1689,7 @@ to wait through; without `--wait` the same failure costs only the "not the tip" 
 base's. Such a workflow's push rows are now history, and the tip's verdict for it
 comes from a NAMED source or not at all: a coordinator's integration record (a registry record
 marked `"integration": true`, including a credited pass) concluded at exactly the tip (`fleet-worker.sh gate` hands them in
-as `--integration-records`), else the merged PR's
+as `--integration-records`; the legs' case, for a workflow still on push, is here too), else the merged PR's
 head run under the roll-forward rule — the tip must be GitHub's own signed merge commit of one PR
 into this branch, with that PR's head as its second parent, and the retired workflow's OWN run at
 that head a success with at least one non-advisory job that succeeded (the head's aggregate green

@@ -158,7 +158,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, assert_never
 
-from ludics import cli, proc
+from ludics import cli, integrationlegs, proc
 from ludics.prreview import jqsem
 from ludics.prreview import knobs
 from ludics.prreview.ere import Matcher
@@ -445,15 +445,22 @@ def advisory_only(jobs: Sequence[tuple[str, str]],
 
 @dataclass(frozen=True)
 class Record:
-    """One integration record ``fleet-worker.sh gate`` handed in."""
+    """One integration record ``fleet-worker.sh gate`` handed in; ``leg`` and ``box`` are a leg's
+    (THE INTEGRATION LEGS), "" on any other."""
 
     sha: str
     verdict: str
     rid: str
     when: str
+    leg: str = ""
+    box: str = ""
 
     def line(self) -> str:
         return "\t".join((self.sha, self.verdict, self.rid, self.when))
+
+    @property
+    def said(self) -> str:
+        return f"{self.leg} {self.rid} on {self.box}" if self.leg else self.rid
 
 
 _RECORD_SHA = re.compile(r"[0-9a-f]{40}")
@@ -476,17 +483,19 @@ def load_records(path: str) -> list[Record]:
     records: list[Record] = []
     for index, line in enumerate(lines):
         last = index == len(lines) - 1
-        sha, verdict, rid, when = tab_fields(line, 4)
+        sha, verdict, rid, when, leg, box = tab_fields(line, 6)
         # `read || [ -n "$rsha" ]`: an unterminated last line is a row when it has a first field.
         if last and not sha:
             continue
         if not (sha + verdict + rid + when):
             continue
-        if not (_RECORD_SHA.fullmatch(sha) and verdict in ("pass", "fail")
-                and _RECORD_RID.fullmatch(rid) and _RECORD_WHEN.fullmatch(when)):
+        if not (_RECORD_SHA.fullmatch(sha) and _RECORD_RID.fullmatch(rid) and _RECORD_WHEN.fullmatch(when)
+                and (verdict in ("pass", "fail", "timeout") and integrationlegs.NAME.fullmatch(leg)
+                     and _RECORD_RID.fullmatch(box) if leg else verdict in ("pass", "fail"))):
             die("base: --integration-records: a row is not <sha> <pass|fail> <request id> <concluded at>,"
-                f" tab-separated: {shell_quote(sha + chr(9) + verdict + chr(9) + rid + chr(9) + when)}")
-        records.append(Record(sha, verdict, rid, when))
+                " or a leg's <sha> <pass|fail|timeout> <request id> <concluded at> <leg> <box>,"
+                f" tab-separated: {shell_quote(chr(9).join((sha, verdict, rid, when, leg, box)).rstrip(chr(9)))}")
+        records.append(Record(sha, verdict, rid, when, leg, box))
     return records
 
 
@@ -500,7 +509,8 @@ def load_records(path: str) -> list[Record]:
 #
 #   (b) an INTEGRATION RECORD: a wave coordinator's own run concluded at exactly the tip, handed in
 #       by `fleet-worker.sh gate` as `--integration-records <file>`. About the tip's own tree, so
-#       it goes first, and a failed one is RED.
+#       it goes first, and a failed one is RED. Where the commit declares integration legs, the
+#       source is every leg's pass together (THE INTEGRATION LEGS, below).
 #   (a) the MERGED PR'S HEAD RUN under the roll-forward rule: the tip is GitHub's own merge commit
 #       of one merged pull request into this branch, its second parent is that PR's head, and the
 #       head's build signal -- the one `merge` gated on -- is green (or red).
@@ -517,7 +527,38 @@ def load_records(path: str) -> list[Record]:
 # head's build signal is an aggregate, and on a docs-only PR a retired workflow can be filtered out
 # by its `pull_request` paths-ignore while another workflow passes (review rounds 1 and 2).
 
+#
+# THE INTEGRATION LEGS (ludics#964). `.github/integration-legs` AT THE JUDGED COMMIT declares the legs
+# that together judge it for one push workflow (ludics/integrationlegs.py). `Base.judged_at` is the
+# one reader of the records at a commit, for the tip and for a chain's link:
+#   - the newest record of each leg counts, by its conclusion time, a red winning a tie;
+#   - a leg's `fail` or `timeout` is red, beside a green push run too, and so is a failed record
+#     naming no leg;
+#   - every declared leg's pass is green, for the declared workflow alone, matched by its file's path;
+#   - fewer legs, or a pass that names no leg, is nothing: the other sources answer as before.
+# Records at different commits never combine. A commit that declares none reads as before the legs:
+# its newest record, for any workflow. The file is read only where a record stands at the commit, and
+# one that cannot be read, or is malformed, is UNKNOWN (exit 3).
+#
+# At the tip that green stands in for a push run that has not judged it -- queued, in flight, stopped
+# or absent -- and older runs in flight do not hold it (`Wait.legs_stand`). A JUDGED push red holds,
+# the tip's or an older commit's, until a push run answers it: a leg runs the jobs its box can, not
+# the workflow's others (a Windows one), so its pass is no answer to them. A workflow no push run of
+# which stands on the branch is not covered. Before such a green, the tip's run is read again by id,
+# since one that finished meanwhile is the tip's verdict (`Wait.recheck`).
+
 type SourceVerdict = Literal["green", "red", "pending", "none"]
+
+
+@dataclass(frozen=True)
+class Judged:
+    """``Base.judged_at``'s answer: the records' verdict on a commit, the records in a few words, the
+    sentence, and the one workflow file it speaks for ("" where the commit declares no legs)."""
+
+    verdict: Literal["green", "red", "none"]
+    name: str = ""
+    why: str = ""
+    workflow: str = ""
 
 
 @dataclass(frozen=True)
@@ -549,7 +590,7 @@ class Source:
 @dataclass(frozen=True)
 class Link:
     """One merge of the interim's chain below the tip (#1016): its SHA, the PR it merged and that
-    PR's head, the source sentence that judged it, and the workflows whose runs at it are in
+    PR's head (or ``source``), the source sentence that judged it, and the workflows whose runs at it are in
     flight and excused by it (none for a merge whose runs ended)."""
 
     sha: str
@@ -557,6 +598,11 @@ class Link:
     head: str
     why: str
     excused: tuple[str, ...]
+    source: str = ""  # judged by integration legs, its own or a later link's: their words, and no PR
+
+    @property
+    def said(self) -> str:
+        return f"{self.sha[:8]} ({self.source or f'PR #{self.num}, head {self.head[:8]}'})"
 
 
 @dataclass(frozen=True)
@@ -613,6 +659,12 @@ class _Round:
     # The ids of the workflows ``judge`` spoke for: listed ones it skipped are not here.
     judged: set[str] = field(default_factory=lambda: set())
     pushless: list[Want] = field(default_factory=lambda: [])
+    # THE INTEGRATION LEGS: the workflow they judge at the tip, and its runs in flight there, by id.
+    legs: list[Want] = field(default_factory=lambda: [])
+    legsfly: list[tuple[str, str]] = field(default_factory=lambda: [])
+    legs_red: bool = False
+    legs_name: str = ""
+    moved: bool = False
     # Owned by this round: never retain a PR head signal across tip reads (#1094).
     tip_proofs: dict[tuple[str, str, str], TipPr | None] = field(default_factory=lambda: {})
     src_pending: bool = False
@@ -635,6 +687,10 @@ class _Round:
     @property
     def pushless_names(self) -> str:
         return ", ".join(name for _, name in self.pushless)
+
+    @property
+    def legs_names(self) -> str:
+        return ", ".join(name for _, name in self.legs)
 
     @property
     def tipfly_names(self) -> str:
@@ -684,6 +740,7 @@ class Base:
         self._filter_cache: dict[tuple[str, str, str, frozenset[str]], FilterResult] = {}
         # The list ``workflow_list`` last read: each workflow's id, its file, whether it is disabled.
         self._listed: list[tuple[str, str, bool]] = []
+        self._legs_cache: dict[str, integrationlegs.Legs | Literal["none"]] = {}
 
     # --- gh ---
 
@@ -1199,32 +1256,73 @@ class Base:
 
     def named_source(self, branch: str, sha: str, wants: Sequence[Want], *,
                      proofs: dict[tuple[str, str, str], TipPr | None] | None = None) -> Source | None:
-        """``tip_named_source``: (b) the newest integration record at the tip, by its conclusion
-        time, else (a). Nothing is remembered between rounds: a PR head's runs can be re-run."""
-        rec = self.record_at(sha)
-        if rec is not None:
-            return Source(
-                "green" if rec.verdict == "pass" else "red",
-                f"source (b): integration record {rec.rid} judged the tip {rec.sha[:8]} and concluded"
-                f" {rec.verdict} ({rec.when})",
-                f"integration record {rec.rid}",
-            )
+        """``tip_named_source``: (b) the integration records at the tip (``judged_at``), where they
+        speak for every workflow wanted or are red, else (a). Nothing is remembered between rounds: a PR head's runs can be re-run."""
+        rec = self.judged_at(sha)
+        if rec is None:
+            return None
+        if rec.verdict == "red" or (rec.verdict == "green" and self.speaks_for(rec, wants)):
+            return Source("green" if rec.verdict == "green" else "red", f"source (b): {rec.why}", rec.name)
         tp = self.tip_pr_head_verdict(branch, sha, wants, proofs=proofs)
         if tp is None:
             return None
         name = f"PR #{tp.num}'s head run (roll-forward rule)"
         if tp.verdict == "none":
-            return Source(tp.verdict, f"no integration record judged the tip {sha[:8]}, and {tp.why}", name)
+            return Source(tp.verdict, f"{rec.why or f'no integration record judged the tip {sha[:8]}'}, and {tp.why}", name)
         return Source(tp.verdict, f"source (a): {tp.why}", name, tp.first)
 
-    def record_at(self, sha: str) -> Record | None:
-        """The newest integration record at the commit, by its conclusion time, or None."""
+    def legs_at(self, sha: str) -> integrationlegs.Legs | Literal["none"] | None:
+        """The legs the commit declares, or None when that could not be read."""
+        if sha in self._legs_cache:
+            return self._legs_cache[sha]
+        body = self.reads.workflow_body(integrationlegs.PATH, sha)
+        legs: integrationlegs.Legs | Literal["none"]
+        if body is None:
+            if "HTTP 404" not in self.session.err_line() or not self.reads.absent_at(
+                    integrationlegs.DIRECTORY, integrationlegs.LEAF, sha):
+                return None
+            legs = "none"
+        else:
+            read = integrationlegs.parse(body)
+            if isinstance(read, str):
+                fail(3, f"{self.repo} at {sha[:8]}: {read}; what judges that commit is UNKNOWN, which is NOT 'green'.")
+            legs = read
+        self._legs_cache[sha] = legs
+        return legs
+
+    def judged_at(self, sha: str, noun: str = "the tip") -> Judged | None:
+        """What the integration records say of the commit (THE INTEGRATION LEGS), or None when the
+        legs it declares could not be read."""
         at = [r for r in self.records if r.sha == sha]
         if not at:
+            return Judged("none")
+        legs = self.legs_at(sha)
+        if legs is None:
             return None
-        at.sort(key=lambda r: r.line().encode("utf-8", "surrogateescape"))
-        at.sort(key=lambda r: r.when.encode("utf-8", "surrogateescape"), reverse=True)
-        return at[0]
+        # Oldest first and a red after a pass of the same time, so the last of each leg stands.
+        at.sort(key=lambda r: (r.when.encode("utf-8", "surrogateescape"), r.verdict != "pass",
+                               r.line().encode("utf-8", "surrogateescape")))
+        newest = {r.leg: r for r in at}
+        workflow = "" if legs == "none" else legs.workflow
+        reds = [r for r in at if newest[r.leg] is r and r.verdict != "pass"]
+        if reds:
+            rec = reds[-1]
+            return Judged("red", f"integration record {rec.said}", f"integration record {rec.said} judged"
+                          f" {noun} {sha[:8]} and concluded {rec.verdict} ({rec.when})", workflow)
+        wanted = [""] if legs == "none" else list(legs.commands)
+        missing = [leg for leg in wanted if leg not in newest]
+        if missing:
+            return Judged("none", why=f"no integration record judged {noun} {sha[:8]} for its leg(s) {', '.join(missing)}"
+                          if legs != "none" else "", workflow=workflow)
+        passed = [newest[leg] for leg in wanted]
+        name = ("integration legs " if workflow else "integration record ") + ", ".join(r.said for r in passed)
+        return Judged("green", name, f"{name} judged {noun} {sha[:8]} and concluded pass"
+                      f" ({', '.join(r.when for r in passed)})", workflow)
+
+    def speaks_for(self, judged: Judged, wants: Iterable[Want]) -> bool:
+        """Whether the records' verdict is about each of these workflows."""
+        paths = {wid: path for wid, path, _ in self._listed}
+        return not judged.workflow or all(paths.get(wid) == judged.workflow for wid, _ in wants)
 
     # --- the interim's chain (#1016) ---
 
@@ -1810,14 +1908,14 @@ class Wait:
                 rnd.uncovered = 1
             else:
                 self.allruns = raw
-                self.judge(rnd, tip, raw)
+                self.judge(rnd, tip, raw, snap_at)
             if rnd.inconsistent:
                 rnd.out += ("           (this round's runs page contradicts an earlier round's: "
                             + "; ".join(rnd.inconsistent)
                             + " — a stale read, so nothing is settled on it; read again, ludics-lite#550)\n")
             # An interim green rests on the page as much as a settle does: none on a stale one.
-            if self.args.interim and not rnd.inconsistent:
-                outcome = self.interim(rnd, tip, snap_at)
+            if (self.args.interim or rnd.moved) and not rnd.inconsistent:
+                outcome = "reround" if rnd.moved and self.rerounds < 2 else self.interim(rnd, tip, snap_at)
                 if outcome == "green":
                     interim_green = True
                 elif outcome == "reround":
@@ -2075,11 +2173,21 @@ class Wait:
             return
         warn(f"base: this settle on absence kept the runs pages it read in {path} (ludics-lite#550)")
 
-    def judge(self, rnd: _Round, tip: str, raw: list[RunRow]) -> None:
+    def judge(self, rnd: _Round, tip: str, raw: list[RunRow], snap_at: int) -> None:
         """The fold's verdict per workflow, the report's lines, and the round's counts."""
         b, repo, branch = self.b, self.repo, self.branch
         rnd.folded = fold(raw)
         out: list[str] = []
+        legs = b.judged_at(tip) if tip else Judged("none")
+        if legs is None:
+            fail(3, f"could not read {integrationlegs.PATH} at the tip {tip} ({b.err_line()}), where an"
+                 " integration record stands:", "what judges the tip is UNKNOWN, which is NOT 'green'.")
+        rnd.legs_name = legs.name
+        if legs.workflow and legs.verdict == "red":
+            rnd.legs_red = True
+            rnd.red += 1
+            rnd.red_at_tip += 1
+            out.append(f"  RED      integration legs — {legs.why}\n")
         for f in rnd.folded:
             name, status, sha = f.name, f.status, f.sha
             concl, csha, cwhen, curl = f.concl, f.csha, f.cwhen, f.curl
@@ -2130,6 +2238,11 @@ class Wait:
                         pass
                     case _:
                         assert_never(trigger.kind)
+            if tip and vsha != tip and self.legs_stand(rnd, legs, f):
+                rnd.legs.append((f.wfid, name))
+                rnd.legsfly += [(name, r.run_id) for r in raw
+                                if r.wid == f.wfid and r.head_sha == tip and r.status != "completed"]
+                continue
             if status != "completed":
                 rnd.inflight += 1
             # The tip's OWN run in flight: what a merge burst leaves on every tip (#308).
@@ -2272,7 +2385,90 @@ class Wait:
                 case _:
                     assert_never(src.verdict)
             self.pushless_name = src.name
+        if rnd.legs:
+            names = rnd.legs_names
+            why, rnd.moved = self.recheck(tip, snap_at, rnd.norun_ids, rnd.legsfly)
+            if why:
+                rnd.pend += 1
+                rnd.src_pending = True
+                out.append(f"  no verdict  {names} — not yet: {legs.why}, but {why}\n")
+            else:
+                out.append(f"  green    {names} — source (b): {legs.why}; no push run of it has judged the tip\n")
+            if rnd.legsfly:
+                out.append(f"           ({names} is running now at {tip[:8]})\n")
         rnd.out += "".join(out)
+
+    def legs_stand(self, rnd: _Round, legs: Judged, f: Folded) -> bool:
+        """Whether the integration legs' green judges this workflow at the tip, which no push run of
+        its own has judged (THE INTEGRATION LEGS): it is the declared one, and its newest judged push
+        run is green, or red only in advisory jobs under ``--advisory-red``. A read that found no
+        judged run within its hundred cannot tell a standing red from none, so nothing stands in."""
+        if (legs.verdict != "green" or not legs.workflow or not self.b.speaks_for(legs, [(f.wfid, f.name)])
+                or f.wfid in rnd.exhausted_wids):
+            return False
+        if conclusion_class(f.vconcl) != "red":
+            return True
+        if not self.args.advisory_red:
+            return False
+        jobs, _ = self.b.advisory_red(f.vrun, f.vattempt)
+        rnd.advisory_red.extend((f.name, f.vsha, f.vrun, job, concl) for job, concl in jobs)
+        return bool(jobs)
+
+    def recheck(self, tip: str, snap_at: int, norun: Sequence[Want], flying: Sequence[tuple[str, str]],
+                excused: Sequence[RunRow] = ()) -> tuple[str, bool]:
+        """The last reads before a green that a source gives over what the tip's push runs have not
+        said: no push workflow new to the branch may still get its first run, each of the tip's runs
+        ``flying`` and each run the interim's chain ``excused`` is read again by id, and the tip has
+        not moved. Why the green must wait, or ""; and whether another round would read past it."""
+        b, repo, branch = self.b, self.repo, self.branch
+        grace = b.knobs.absent_grace
+        for wid, wname in norun:
+            trigger = b.push_trigger(wid, tip)
+            if trigger is None:
+                return (f"whether {wname}, which has no push run on {branch}, runs on push could not"
+                        f" be read ({b.err_line()})"), False
+            if trigger.kind == "pushless":
+                continue
+            seen = ""
+            for r in self.allruns:
+                if r.head_sha == tip and r.created_at > seen:
+                    seen = r.created_at
+            at = iso_seconds(seen)
+            if at is None:
+                return (f"{wname} may run on push and has no run on {branch}, and the tip's age could"
+                        " not be read"), False
+            age = max(0, math.floor(snap_at - at))
+            if age < grace:
+                return (f"{wname} may run on push and has no run on {branch} yet, and the tip is"
+                        f" {age}s old, inside the {grace}s window its first run may still appear in"), False
+        # The tip's runs read again, by id: one that finished meanwhile is the tip's verdict.
+        for wname, rid in flying:
+            status = ""
+            if _DIGITS.fullmatch(rid):
+                doc = b.gh_json(["api", f"repos/{repo}/actions/runs/{rid}"])
+                if not isinstance(doc, (GhFailed, GhUnanswered)):
+                    status = tsv(alt(get(doc, "status"), "-"))
+            if not status:
+                return f"the tip's run of {wname} could not be read again after the source ({b.err_line()})", False
+            if status == "completed":
+                return (f"the tip's run of {wname} finished while the source was read, so it is"
+                        " the tip's verdict"), True
+        # And each run the chain excused, by id: one that finished or was re-run meanwhile is
+        # read as itself on the next round, not excused on this one's reading of it (#1016).
+        for r in excused:
+            doc = (b.gh_json(["api", f"repos/{repo}/actions/runs/{r.run_id}"])
+                   if _DIGITS.fullmatch(r.run_id) else GhFailed())
+            status = "" if isinstance(doc, (GhFailed, GhUnanswered)) else tsv(alt(get(doc, "status"), "-"))
+            attempt = 0 if isinstance(doc, (GhFailed, GhUnanswered)) else _attempt(get(doc, "run_attempt"))
+            at_link = f"run {r.run_id} of {r.name} at {r.head_sha[:8]}"
+            if not status:
+                return f"the {at_link}, which the chain excused, could not be read again ({b.err_line()})", False
+            if status == "completed" or (attempt and r.attempt and attempt != r.attempt):
+                return (f"the {at_link} finished or was re-run while the chain was read, so its own"
+                        " result is read next"), True
+        if self.tip_read() != tip:
+            return "the tip moved while the source was read", True
+        return "", False
 
     def interim(self, rnd: _Round, tip: str, snap_at: int) -> Literal["green", "reround", "no"]:
         """The INTERIM verdict (ludics-lite#308), under --interim only: nothing red, every workflow
@@ -2281,17 +2477,17 @@ class Wait:
         advisory list names is not, #659: ``held_by``) unless the chain below the tip excuses it
         (#1016: ``chain``) -- then a named source's green for exactly those workflows is an
         interim green. A failed integration record at the tip is the tip's red, read first."""
-        b, repo, branch = self.b, self.repo, self.branch
-        if not rnd.tipfly:
+        b, branch = self.b, self.branch
+        if not rnd.tipfly or not self.args.interim:
             return "no"
         names = rnd.tipfly_names
-        if any(r.sha == tip for r in self.records):
+        if any(r.sha == tip for r in self.records) and not rnd.legs_red:
             src = b.named_source(branch, tip, rnd.tipfly, proofs=rnd.tip_proofs)
             if src is not None and src.verdict == "red":
                 rnd.red += 1
                 rnd.red_at_tip += 1
                 rnd.out += f"  RED      {names} — its push run is still in flight, but {src.why}\n"
-        pushless_wids = {wid for wid, _ in rnd.pushless}
+        pushless_wids = {wid for wid, _ in [*rnd.pushless, *rnd.legs]}
         self.interim_links = []
         # EVERY row read, not the fold's newest per workflow: an older run beside the tip's. A run
         # that holds is kept aside (``held``) rather than refusing at once: the chain below may
@@ -2361,69 +2557,8 @@ class Wait:
                         f" ({hold}) — excused by the chain of green roll-forwards below)\n")
             self.interim_links = links
         self.interim_name, self.interim_why = src.name, src.why
-        hold_why = ""
-        moved = False
-        grace = b.knobs.absent_grace
-        for wid, wname in rnd.norun_ids:
-            trigger = b.push_trigger(wid, tip)
-            if trigger is None:
-                hold_why = (f"whether {wname}, which has no push run on {branch}, runs on push could not"
-                            f" be read ({b.err_line()})")
-                break
-            if trigger.kind == "pushless":
-                continue
-            seen = ""
-            for r in self.allruns:
-                if r.head_sha == tip and r.created_at > seen:
-                    seen = r.created_at
-            at = iso_seconds(seen)
-            if at is None:
-                hold_why = (f"{wname} may run on push and has no run on {branch}, and the tip's age could"
-                            " not be read")
-                break
-            age = max(0, math.floor(snap_at - at))
-            if age < grace:
-                hold_why = (f"{wname} may run on push and has no run on {branch} yet, and the tip is"
-                            f" {age}s old, inside the {grace}s window its first run may still appear in")
-                break
-        if not hold_why:
-            # The tip's runs read again, by id: one that finished meanwhile is the tip's verdict.
-            for wid, wname in rnd.tipfly:
-                rid = next((r.run_id for r in self.allruns if r.wid == wid), "")
-                status = ""
-                if _DIGITS.fullmatch(rid):
-                    doc = b.gh_json(["api", f"repos/{repo}/actions/runs/{rid}"])
-                    if not isinstance(doc, (GhFailed, GhUnanswered)):
-                        status = tsv(alt(get(doc, "status"), "-"))
-                if not status:
-                    hold_why = (f"the tip's run of {wname} could not be read again after the source"
-                                f" ({b.err_line()})")
-                    break
-                if status == "completed":
-                    hold_why = (f"the tip's run of {wname} finished while the source was read, so it is"
-                                " the tip's verdict")
-                    moved = True
-                    break
-        if not hold_why:
-            # And each run the chain excused, by id: one that finished or was re-run meanwhile is
-            # read as itself on the next round, not excused on this one's reading of it (#1016).
-            for r in excused:
-                doc = (b.gh_json(["api", f"repos/{repo}/actions/runs/{r.run_id}"])
-                       if _DIGITS.fullmatch(r.run_id) else GhFailed())
-                status = "" if isinstance(doc, (GhFailed, GhUnanswered)) else tsv(alt(get(doc, "status"), "-"))
-                attempt = 0 if isinstance(doc, (GhFailed, GhUnanswered)) else _attempt(get(doc, "run_attempt"))
-                at = f"run {r.run_id} of {r.name} at {r.head_sha[:8]}"
-                if not status:
-                    hold_why = f"the {at}, which the chain excused, could not be read again ({b.err_line()})"
-                    break
-                if status == "completed" or (attempt and r.attempt and attempt != r.attempt):
-                    hold_why = (f"the {at} finished or was re-run while the chain was read, so its own"
-                                " result is read next")
-                    moved = True
-                    break
-        if not hold_why and self.tip_read() != tip:
-            hold_why = "the tip moved while the source was read"
-            moved = True
+        flying = [(wname, next((r.run_id for r in self.allruns if r.wid == wid), "")) for wid, wname in rnd.tipfly]
+        hold_why, moved = self.recheck(tip, snap_at, rnd.norun_ids, [*flying, *rnd.legsfly], excused)
         if not hold_why:
             return "green"
         if moved and self.rerounds < 2:
@@ -2440,7 +2575,10 @@ class Wait:
         merge of one PR into this branch whose head built green each workflow ``excused`` holds
         (``tip_pr_head_verdict``, the tip's own proof), with no integration record at it but a pass,
         and no push run at it red (the run's latest attempt; under ``--advisory-red`` an
-        advisory-only red is released and recorded, as the newest judged run's is). The links,
+        advisory-only red is released and recorded, as the newest judged run's is). A merge whose
+        integration legs all passed needs no PR head, where they speak for every workflow held
+        (THE INTEGRATION LEGS), and nor does a merge below it: that tree holds them, so the steps
+        below only show each excused commit is an ancestor (#964). The links,
         newest first, or why there is no chain. Fail closed: a read that fails, a parent that is
         not a SHA, a commit met twice, a root, or more than INTERIM_CHAIN_DEPTH steps before every
         excused commit is met is no chain. Each commit is read once (#1037): a step's parent is the
@@ -2457,6 +2595,7 @@ class Wait:
         reds: list[tuple[str, str, str, str, str]] = []
         seen = {tip}
         cur = tip
+        above = ""  # the nearest merge walked whose integration legs judged every tree below it
         while owed:
             if len(links) >= INTERIM_CHAIN_DEPTH:
                 return [], (f"the run(s) in flight at {', '.join(sorted(s[:8] for s in owed))} are not"
@@ -2475,11 +2614,19 @@ class Wait:
             here = tuple(sorted({r.name for r in excused if r.head_sha == parent}))
             flying = (f"{', '.join(here)} in flight at the merge {c8}" if here
                       else f"the merge {c8} between the tip and the run(s) in flight")
-            rec = b.record_at(parent)
-            if rec is not None and rec.verdict != "pass":
-                return [], (f"{flying}: integration record {rec.rid} ran it and concluded {rec.verdict}"
-                            f" ({rec.when})")
-            tp = b.tip_pr_head_verdict(branch, parent, wants, noun="the merge")
+            if above:
+                links.append(Link(parent, "", "", f"the tree {above} judged holds this merge", here, f"below {above}"))
+                owed.discard(parent)
+                cur, first = parent, None
+                continue
+            rec = b.judged_at(parent, "the merge")
+            if rec is None:
+                return [], f"{flying}: the integration legs it declares could not be read ({b.err_line()})"
+            if rec.verdict == "red":
+                return [], f"{flying}: {rec.why}"
+            legs = rec.verdict == "green" and rec.workflow and b.speaks_for(rec, wants)
+            tp = (TipPr("green", rec.why) if legs else
+                  b.tip_pr_head_verdict(branch, parent, wants, noun="the merge"))
             if tp is None:
                 return [], f"{flying}: its PR head could not be judged ({b.err_line()})"
             if tp.verdict != "green":
@@ -2498,7 +2645,8 @@ class Wait:
                     return [], (f"{flying}: its push run {r.run_id} of {r.name} concluded {r.conclusion},"
                                 f" a red in the span (not an advisory-only red: {standing})")
                 return [], f"{flying}: its push run {r.run_id} of {r.name} concluded {r.conclusion}, a red in the span"
-            links.append(Link(parent, tp.num, tp.head, tp.why, here))
+            links.append(Link(parent, tp.num, tp.head, tp.why, here, rec.name if legs else ""))
+            above = f"{c8}'s legs" if legs else ""
             owed.discard(parent)
             cur, first = parent, tp.first
         seen_red = {(run, job) for _, _, run, job, _ in rnd.advisory_red}
@@ -2551,6 +2699,11 @@ class Wait:
             fail(3, f"base: could not write --advisory-red's file {shell_quote(path)} ({e.strerror});",
                  "the verdict is UNKNOWN, which is NOT 'green'.")
 
+    def sources(self, rnd: _Round) -> list[str]:
+        """The verdict line's words for each source but a push run that judged workflows at the tip."""
+        return ([f"{rnd.pushless_names} judged by {self.pushless_name}"] if rnd.pushless else []) + (
+            [f"{rnd.legs_names} judged by {rnd.legs_name}"] if rnd.legs else [])
+
     def report(self, rnd: _Round, tip: str, waited_note: str, no_tip_verdict: bool,
                interim_green: bool) -> int:
         repo, branch, out = self.repo, self.branch, rnd.out
@@ -2571,12 +2724,12 @@ class Wait:
             return 4
         if interim_green:
             self.write_advisory_red(rnd)
-            judged = f"; {rnd.pushless_names} judged by {self.pushless_name}" if rnd.pushless else ""
+            judged = "".join(f"; {x}" for x in self.sources(rnd))
             # Every link of the chain, oldest first, on the verdict line itself (#1016): an interim
             # over older runs in flight is weaker evidence than one over the tip's run alone.
             links = list(reversed(self.interim_links))
             chained = ("; older runs in flight, every merge below the tip to them a green roll-forward: "
-                       + ", ".join(f"{k.sha[:8]} (PR #{k.num}, head {k.head[:8]})" for k in links)
+                       + ", ".join(k.said for k in links)
                        if links else "")
             cli.say(f"{repo} {branch}: green, interim (tip {t8}; {rnd.tipfly_names} still running at"
                     f" the tip, judged meanwhile by {self.interim_name}{judged}{chained})")
@@ -2584,7 +2737,7 @@ class Wait:
                              f" {self.interim_why}\n")
             for k in links:
                 flying = f"{', '.join(k.excused)} in flight there" if k.excused else "no run in flight there"
-                sys.stdout.write(f"  chain    {k.sha[:8]} — {flying}; source (a): {k.why}\n")
+                sys.stdout.write(f"  chain    {k.sha[:8]} — {flying}; source ({'b' if k.source else 'a'}): {k.why}\n")
             return 0
         if rnd.red > 0:
             cli.say(f"!!! {repo} {branch} is RED — {rnd.red} workflow(s) failed on the tip you are about"
@@ -2606,6 +2759,11 @@ class Wait:
                     " further back is not seen; not green, not red")
             sys.stdout.write(out)
             return 4
+        if rnd.legs and rnd.src_pending and not rnd.pushless:
+            cli.say(f"{repo} {branch}: NO VERDICT (tip {t8}) — {rnd.legs_name} passed, and the last"
+                    " read before that is taken did not hold (see below); not green, not red")
+            sys.stdout.write(out)
+            return 4
         if rnd.src_none or rnd.src_pending:
             cli.say(f"{repo} {branch}: NO VERDICT (tip {t8}) — {rnd.pushless_names} no longer run(s) on"
                     " push, and no named source has judged the tip; an older verdict is not the tip's"
@@ -2623,9 +2781,8 @@ class Wait:
             sys.stdout.write(out)
             return 4
         self.write_advisory_red(rnd)
-        if rnd.pushless:
-            cli.say(f"{repo} {branch}: green (tip {t8}; {rnd.pushless_names} judged by"
-                    f" {self.pushless_name})")
+        if sources := self.sources(rnd):
+            cli.say(f"{repo} {branch}: green (tip {t8}; {'; '.join(sources)})")
         else:
             cli.say(f"{repo} {branch}: green{at_tip}")
         sys.stdout.write(out)

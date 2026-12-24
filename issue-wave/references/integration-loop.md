@@ -11,29 +11,34 @@ the tip halts launches at once.
 
 The merge gate is ship-pr's (*How stale the base has grown*): a merge waits on a build verdict for
 the PR's own head, never on the base's tip. The complement is the coordinator's **integration
-loop**, whose value is a verdict that keeps pace with the merges. **It runs at the merged tip, never
+loop**. **It runs at the merged tip, never
 once per merge**: when an integration run finishes, the next one runs at the current tip, and its
 verdict covers every merge since the last one as a span. That holds for a CI-verdict repository (a
-push workflow that keeps one running run and only the newest pending one, as this repository's
-`skill-scripts.yml` does) and for a local integration run like OCANNL's alike. A local loop starts
+push workflow that keeps one running run and only the newest pending one) and for a local
+integration run alike. A local loop starts
 its next run as soon as the tip has moved past the last one judged, which is launch latency too,
 since its record at the tip is a base-gate source (SKILL.md's *Base gate*); a CI-verdict loop writes
 no record, so arming its `base --wait` sooner moves no verdict.
 
-A local run goes on a quiet, strong box with the whole board in view (`fleet-worker.sh load`; a box
-already running this wave's GPU measurement is NOT quiet whatever its CPU says; the maintainer's
+A local run goes on a quiet, strong box with the whole board in view (`fleet-worker.sh load`; one
+running this wave's GPU measurement is NOT quiet whatever its CPU says; the maintainer's
 default is macbook-pro). It runs the MERGED repository's own full integration suite to completion,
-in a clean checkout standing at the remote master just merged, under an execution reservation
+in a clean checkout at the merged master, under an execution reservation
 carrying `"integration": true` (a record without the field is a targeted batch to the gate, not a
 verdict source). `wave loop` does all of that from the loop's entry in the wave file (*One call per
 run*, below), and it marks the reservation only when that entry says `"integration": true` itself:
-the default is false. For OCANNL the suite is the `@runtest @train` aliases through its
-`tools/test-run.sh`, as its AGENTS.md says. For a repo whose CI already is its fullest suite
-(ludics-classic, flotilla, this one), the merged tip's CI run is the verdict, awaited with
-`pr-review.sh base owner/repo --wait`, never `--interim`, rather than re-run locally. Either way the
-loop's verdict is the tip's own run, or an integration record at it: a `base --wait` that settled on
+the default is false. OCANNL's suite is in its AGENTS.md. For a repo whose CI is its fullest suite
+(ludics-classic, flotilla), the merged tip's CI run is the verdict, awaited with
+`pr-review.sh base owner/repo --wait`, never `--interim`. A `base --wait` that settled on
 absence (a tip with no run of its own, past the grace) reports an older commit's verdict, which
-judges no merge the tip added. Which source judges a tip whose workflow no longer runs on push is
+judges no merge the tip added.
+
+**This repository's loop is two legs** (#964), one `loops` entry each, their commands declared in
+`.github/integration-legs`: `leg` `linux` on tuf-amd-linux (standby minix-amd-linux) and `macos`
+on macbook-pro (standby mac-studio), both with `integration`, `cpu`, `reserve_slot` and `wake`. Both
+passes at the tip are the gate's green without main's push run, which nobody cancels; either red is
+its red, as the cc loop's.
+ Which source judges a tip whose workflow no longer runs on push is
 said in SKILL.md's *Base gate*. Two pushes racing into a workflow's concurrency group can leave the
 tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green, and names
 the `rerun tip` that puts the tip back in line.

@@ -21,8 +21,7 @@ env.get("KEY", default), and optionally a new DEFAULT_NAME string assignment
 used there. Require one modified mapped module with a direct .name load in
 its new blob. Include that module's whole line. This does not look through
 getattr, infer receiver types or search unchanged files for other readers.
-No alias or import resolution. The fixture register marks CI-only runs and
-the wave brief supplies the lock for scripts/test-wake-lab.sh.
+No alias or import resolution. The fixture register marks CI-only runs.
 Fleet sections require suitecalls' exact column-zero headers in SECTIONS order
 and a standalone closing } completing the group under bash -n. Everything
 between groups, setup, helpers and SECTIONS itself is shared. Ambiguity selects
@@ -345,9 +344,6 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         platforms = platforms_of(path)
         if "macos" not in platforms:
             result.append(f"# CI ({', '.join(platforms)}): " + shell_quote(u(path)))
-            continue
-        if path == "scripts/test-wake-lab.sh":
-            result.append(f"# {path} requires bg-run.sh spawn and the wave's host-local lock (see wave brief)")
             continue
         prefix = ["scripts/run-bash32.sh"]
         if path.endswith(".py"):

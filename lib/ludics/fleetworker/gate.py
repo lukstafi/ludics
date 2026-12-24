@@ -79,6 +79,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple, cast
 
 from ludics import cli
+from ludics.integrationlegs import NAME as LEG_NAME
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.execution import field, listing, records_of
 from ludics.fleetworker.identity import die
@@ -151,13 +152,13 @@ def _text(value: Any) -> str:
 
 
 def _loop_run(r: dict[str, Any], repo: str) -> bool:
-    """A coordinator's loop run that judged the repository: concluded, pass or fail at an exact
-    observed SHA, a non-standing correctness run of transport ``coordinator``, the repository
+    """A coordinator's loop run that judged the repository: concluded, pass or fail (or, an
+    integration leg's, timeout: a leg that did not finish is a red one) at an exact observed SHA, a non-standing correctness run of transport ``coordinator``, the repository
     compared without case."""
     sha = r.get("observed_sha")
     return bool(
         r.get("state") == "concluded"
-        and r.get("verdict") in ("pass", "fail")
+        and r.get("verdict") in (("pass", "fail", "timeout") if "integration_leg" in r else ("pass", "fail"))
         and field(r, "request", "transport") == "coordinator"
         and field(r, "request", "kind") == "correctness"
         and isinstance(field(r, "request", "repository"), str)
@@ -169,7 +170,8 @@ def _loop_run(r: dict[str, Any], repo: str) -> bool:
 
 
 def _row(r: dict[str, Any]) -> str:
-    return _tsv([_text(r.get("observed_sha")), _text(r.get("verdict")), _text(r.get("request_id")), _text(r.get("updated_at"))])
+    leg = [_text(r["integration_leg"]), _text(field(r, "request", "execution_host"))] if "integration_leg" in r else []
+    return _tsv([_text(r.get("observed_sha")), _text(r.get("verdict")), _text(r.get("request_id")), _text(r.get("updated_at")), *leg])
 
 
 def loop_records(records: list[dict[str, Any]], repo: str, backend: str = "") -> list[dict[str, Any]]:
@@ -190,7 +192,8 @@ def loop_records(records: list[dict[str, Any]], repo: str, backend: str = "") ->
 
 def integration_rows(records: list[dict[str, Any]], repo: str) -> str:
     """The registry's INTEGRATION RECORDS for the repository (ludics-lite#401), the cc loop's
-    (``loop_records``): one ``<sha>\\t<verdict>\\t<request id>\\t<concluded at>`` row each."""
+    (``loop_records``): one ``<sha>\\t<verdict>\\t<request id>\\t<concluded at>`` row each, an integration
+    leg's with ``\\t<leg>\\t<box>`` after it (registry.py, THE INTEGRATION LEG)."""
     return "\n".join(_row(r) for r in loop_records(records, repo))
 
 
@@ -207,7 +210,7 @@ def integration_records(cfg: Config, repo: str) -> str | None:
     return None if records is None else integration_rows(records, repo)
 
 
-RECORDS_USAGE = "execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend>] [--shas]"
+RECORDS_USAGE = "execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend> | --leg <leg>] [--shas]"
 
 
 def cmd_integration_records(cfg: Config, args: list[str]) -> int:
@@ -215,7 +218,9 @@ def cmd_integration_records(cfg: Config, args: list[str]) -> int:
     a last-green read takes the gate's own selection instead of a second, hand-written one. A read:
     no lease, no write. ``--verdict`` keeps one verdict's rows, ``--pinned-backend`` reads the GPU
     loop's full-loop records of that backend instead of the cc loop's (``loop_records``), and ``--shas`` prints the SHA column
-    alone, one per line, the shape ``pr-review.sh base --last-green <red> --greens`` reads.
+    alone, one per line, the shape ``pr-review.sh base --last-green <red> --greens`` reads. ``--leg``
+    keeps one integration leg's rows. ``--shas`` over legs' records without it is refused: a commit one
+    leg passed is no green, and the column would not say which leg that was.
 
     Exit 0 with the rows (none is an empty output), 2 usage, 3 when the registry could not be read:
     unknown, never an empty list, so a caller saving the output first cannot take an unread
@@ -223,7 +228,7 @@ def cmd_integration_records(cfg: Config, args: list[str]) -> int:
     if not args or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args[0]):
         die(RECORDS_USAGE)
     repo, rest = args[0], args[1:]
-    verdict, backend, shas = "", "", False
+    verdict, backend, leg, shas = "", "", "", False
     while rest:
         arg, rest = rest[0], rest[1:]
         if arg == "--shas":
@@ -232,13 +237,21 @@ def cmd_integration_records(cfg: Config, args: list[str]) -> int:
             verdict, rest = rest[0], rest[1:]
         elif arg == "--pinned-backend" and rest and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", rest[0]):
             backend, rest = rest[0], rest[1:]
+        elif arg == "--leg" and rest and LEG_NAME.fullmatch(rest[0]):
+            leg, rest = rest[0], rest[1:]
         else:
             die(RECORDS_USAGE)
+    if backend and leg:
+        die(RECORDS_USAGE)
     records = registry_records(cfg)
     if records is None:
         err(f"EXECUTION INTEGRATION-RECORDS: the registry on {cfg.anchor} could not be read; unknown, not empty")
         return 3
-    kept = [r for r in loop_records(records, repo, backend) if not verdict or r.get("verdict") == verdict]
+    kept = [r for r in loop_records(records, repo, backend)
+            if (not verdict or r.get("verdict") == verdict) and (not leg or r.get("integration_leg") == leg)]
+    if shas and not leg and (legs := sorted({_text(r["integration_leg"]) for r in kept if "integration_leg" in r})):
+        die(f"execution integration-records: --shas over the records of integration legs {', '.join(legs)}:"
+            " name one with --leg (a commit one leg passed is not green)")
     cli.emit("\n".join(_text(r.get("observed_sha")) if shas else _row(r) for r in kept))
     return 0
 

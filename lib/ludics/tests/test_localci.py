@@ -1,0 +1,269 @@
+"""The integration loop's legs (ludics#964): what the runner takes from the live workflows, what it
+refuses to read, and how it runs a plan."""
+
+import contextlib
+import io
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics import cli, localci
+from ludics.checkprompts.registers import MACOS_WEEKLY, SKILL_SCRIPTS
+
+ROOT = Path(__file__).resolve().parents[3]
+WORKFLOW = """\
+name: w
+on: push
+jobs:
+  one:
+    name: the one
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: first
+        run: echo first
+      # a comment
+      - name: second
+        if: ${{ !cancelled() }}
+        env:
+          WORD: 'two words'
+        run: |
+          echo "$WORD"
+
+          # kept
+          echo done
+"""
+
+
+def live(workflow: str) -> str:
+    return (ROOT / workflow).read_text(encoding="utf-8")
+
+
+def plan(text: str, platform: str = "ubuntu", workflow: str = "w.yml") -> localci.Plan:
+    return localci.read_plan(platform, workflow, text, "/tmp/r")
+
+
+def refusal(text: str, platform: str = "ubuntu", workflow: str = "w.yml") -> str:
+    try:
+        plan(text, platform, workflow)
+    except cli.Exit as end:
+        return f"{end.rc} {end.message}"
+    return ""
+
+
+def scanned(text: str) -> dict[str, list[str]]:
+    """Each job's step items by a scan that shares nothing with the reader: a line that opens a list
+    item at six blanks under ``jobs:``, given as its whole item's text."""
+    found: dict[str, list[str]] = {}
+    job = ""
+    for line in text.split("\njobs:\n", 1)[1].split("\n"):
+        if re.match(r"  [^ #]", line):
+            job = line.strip().rstrip(":")
+            found[job] = []
+        elif line.startswith("      - "):
+            found[job].append(line)
+        elif found.get(job) and not line.lstrip().startswith("#"):
+            found[job][-1] += "\n" + line
+    return found
+
+
+class Extraction(unittest.TestCase):
+    """The issue's fixture: every step of the live workflows is in the plan, stood in for by a check
+    of the box, or on the printed hosted-only list."""
+
+    def unaccounted(self, platform: str, text: str) -> list[str]:
+        workflow = localci.WORKFLOWS[platform]
+        read = plan(text, platform, workflow)
+        jobs = {job.key.split("/")[0]: job for job in read.jobs}
+        left: list[str] = []
+        for key, items in scanned(text).items():
+            if key not in jobs:
+                left += [] if (workflow, key) in localci.HOSTED_JOBS else [key]
+                continue
+            commands = [step.run for step in jobs[key].steps]
+            for item in items:
+                run = re.search(r"(?:^      - |\n        )run: (.*)", item)
+                uses = re.search(r"(?:^      - |\n        )uses: (\S+)", item)
+                if uses:
+                    known = uses[1] in localci.ACTIONS
+                elif run and run[1] == "|":
+                    body = "".join(line[10:] + "\n" for line in item.split("\nBODY")[0].split("\n") if line.startswith(" " * 10))
+                    known = any(body.endswith(command) for command in [*commands, *localci.PROVISIONED])
+                else:
+                    known = run is not None and (any(run[1] in (c, re.sub(r'"\d+/\d+"', SHARD, c)) for c in commands)
+                                                 or (workflow, key, run[1]) in localci.HOSTED_STEPS)
+                if not known:
+                    left.append(item)
+        return left
+
+    def test_every_step_of_the_live_workflows_is_accounted_for(self) -> None:
+        for platform, workflow in localci.WORKFLOWS.items():
+            text = live(workflow)
+            self.assertGreater(sum(map(len, scanned(text).values())), 30)
+            self.assertEqual(self.unaccounted(platform, text), [])
+
+    def test_a_step_or_a_job_added_to_a_workflow_is_in_the_plan(self) -> None:
+        for platform, workflow, anchor in (
+            ("ubuntu", SKILL_SCRIPTS, "      - name: Exercise the idle-sleep job\n"),
+            ("macos", MACOS_WEEKLY, "      - name: wake-lab idle\n"),
+        ):
+            text = live(workflow)
+            self.assertEqual(text.count(anchor), 1)
+            more = text.replace(anchor, "      - name: new\n        run: scripts/test-new.sh\n" + anchor)
+            before, after = plan(text, platform, workflow), plan(more, platform, workflow)
+            new = [step.run for job in after.jobs for step in job.steps]
+            self.assertIn("scripts/test-new.sh", new)
+            self.assertEqual(len(new), 1 + sum(len(job.steps) for job in before.jobs))
+            job = (f"\n  added:\n    runs-on: {platform}-latest\n    timeout-minutes: 5\n    steps:\n"
+                   "      - uses: actions/checkout@v4\n      - run: scripts/test-new.sh\n")
+            self.assertEqual([j.key for j in plan(text.rstrip("\n") + job, platform, workflow).jobs][-1], "added")
+
+    def test_the_hosted_only_list_cannot_outlive_what_it_excuses(self) -> None:
+        text = live(SKILL_SCRIPTS)
+        for gone, instead in (("  windows-driver:\n", "  windows-again:\n"),
+                              ("--require-tools powershell", "--require-tools pwsh")):
+            self.assertIn(gone, text)
+            self.assertIn("no longer has" if "driver" in gone else "HOSTED_STEPS names a step", refusal(
+                text.replace(gone, instead), "ubuntu", SKILL_SCRIPTS))
+
+    def test_the_matrix_rows_carry_their_own_shard(self) -> None:
+        shards = [step.run for job in plan(live(MACOS_WEEKLY), "macos", MACOS_WEEKLY).jobs
+                  for step in job.steps if job.key.startswith("fleet-worker/")]
+        self.assertEqual([re.findall(r'"(\d+/\d+)"', run) for run in shards], [[f"{n}/6"] for n in range(6)])
+
+
+SHARD = '"${{ strategy.job-index }}/${{ strategy.job-total }}"'
+
+
+class Boundary(unittest.TestCase):
+    def test_the_fixture_itself_reads(self) -> None:
+        job, = plan(WORKFLOW).jobs
+        self.assertEqual(job.steps, [
+            localci.Step("first", False, {}, "echo first"),
+            localci.Step("second", True, {"WORD": "two words"}, 'echo "$WORD"\n\n# kept\necho done\n')])
+
+    def test_what_the_grammar_does_not_hold_is_refused(self) -> None:
+        for old, new in (
+            ("jobs:\n", "env:\n  A: b\njobs:\n"),
+            ("jobs:\n", "defaults:\n  run:\n    shell: sh\njobs:\n"),
+            ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    continue-on-error: true\n"),
+            ("    timeout-minutes: 5\n", ""),
+            ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    timeout-minutes: 6\n"),
+            ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    if: github.ref == 'x'\n"),
+            ("    timeout-minutes: 5\n", "    timeout-minutes: 5\n    needs: other\n"),
+            ("ubuntu-latest", "ubuntu-24.04"),
+            ("ubuntu-latest", "macos-latest"),
+            ("actions/checkout@v4", "actions/checkout@v5"),
+            ("actions/checkout@v4", "someone/else@v1"),
+            ("actions/checkout@v4\n", "actions/checkout@v4\n        with:\n          ref: other\n"),
+            ("        run: echo first\n", "        run: echo first\n        shell: sh\n"),
+            ("        run: echo first\n", "        run: echo first\n        working-directory: x\n"),
+            ("        run: echo first\n", "        run: echo first\n          and more\n"),
+            ("        run: echo first\n", "        run: >\n          echo first\n"),
+            ("        run: echo first\n", "        run: |-\n          echo first\n"),
+            ("        run: echo first\n", '        run: "echo \\"first\\""\n'),
+            ("        run: echo first\n", "        run: *first\n"),
+            ("        run: echo first\n", ""),
+            ("run: echo first", "run: echo ${{ github.sha }}"),
+            ("run: echo first", "run: echo $GITHUB_SHA"),
+            ("run: echo first", "run: brew install tmux"),
+            ("run: echo first", "run: sudo apt-get install -y tmux"),
+            ("if: ${{ !cancelled() }}", "if: ${{ always() }}"),
+            ("if: ${{ !cancelled() }}", "if: failure() || cancelled()"),
+            ("  one:\n", '  "one":\n'),
+            ("  one:\n", "  one: # the first\n"),
+            ("    name: the one\n", "\tname: the one\n"),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, WORKFLOW)
+                self.assertRegex(refusal(WORKFLOW.replace(old, new, 1)), r"\A2 .*nothing was run")
+
+    def test_setup_is_checked_on_the_box_and_never_run(self) -> None:
+        tmux = next(text for text, check in localci.PROVISIONED.items() if check == localci.TMUX)
+        block = "        run: |\n" + "".join(f"          {line}\n" for line in tmux.splitlines())
+        read = plan(WORKFLOW.replace("        run: echo first\n", block).replace(
+            "      - name: first\n", "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.13'\n"
+            "      - name: first\n"))
+        self.assertEqual([step.name for step in read.jobs[0].steps], ["second"])
+        self.assertEqual(read.checks, [localci.PYTHON.format(3, 12), localci.PYTHON.format(3, 13), localci.TMUX])
+        self.assertIn("a command that provisions", refusal(WORKFLOW.replace(
+            "        run: echo first\n", block + "          brew install jq\n")))
+
+
+class Run(unittest.TestCase):
+    def drive(self, text: str, *args: str, system: str = "Linux", checks: str = "true") -> tuple[int, str]:
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="utf-8")
+        tree = mock.Mock()
+        tree.return_value.read.return_value = text
+        with contextlib.chdir(ROOT), mock.patch.object(localci, "Tree", tree), \
+                mock.patch.dict(localci.WORKFLOWS, ubuntu="w.yml"), mock.patch.object(localci, "PYTHON", checks), \
+                mock.patch.object(localci.host, "system", return_value=system), contextlib.redirect_stdout(out):
+            rc = cli.main_guard("local-ci", localci.run, ["--platform", "ubuntu", *args])
+            out.flush()
+        return rc, raw.getvalue().decode()
+
+    def test_a_pass_ends_with_the_runner_sentinel_and_leaves_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(tempfile, "tempdir", temp):
+            rc, out = self.drive(WORKFLOW)
+            self.assertEqual(os.listdir(temp), [])
+        self.assertEqual((rc, out.splitlines()[-1]), (0, "local-ci: exit: 0"), out)
+        self.assertIn("two words\ndone\n", out)
+
+    def test_a_failed_step_skips_the_next_plain_one_and_is_named(self) -> None:
+        text = WORKFLOW.replace("run: echo first", "run: echo first; false").replace(
+            "      # a comment\n", "      - name: skipped one\n        run: echo never-printed\n")
+        rc, out = self.drive(text)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out.splitlines()[-2:], ["local-ci: FAILED one: first (exit 1)", "local-ci: exit: 1"])
+        self.assertNotIn("\nnever-printed", out)
+        self.assertIn("two words", out, "an !cancelled() step runs whatever failed")
+
+    def test_a_steps_first_failing_line_ends_it(self) -> None:
+        rc, out = self.drive(WORKFLOW.replace('          echo "$WORD"\n', "          false\n"))
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("\ndone\n", out)
+
+    def test_each_job_is_printed_whole_in_the_plans_order(self) -> None:
+        job = WORKFLOW[WORKFLOW.index("    name: the one"):]
+        text = WORKFLOW.replace("run: echo first", "run: sleep 1; echo slow") + "  two:\n" + job
+        rc, out = self.drive(text, "--jobs", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertLess(out.index("local-ci: two passed"), out.index("local-ci: one passed"))
+        self.assertLess(out.index("\nslow\n"), out.index("==== two"))
+
+    def test_a_job_past_its_cap_is_ended_with_its_tree_and_failed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, contextlib.chdir(ROOT), \
+                mock.patch.object(localci, "CAP", 1 / 60), contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+            pid = os.path.join(temp, "pid")
+            step = localci.Step("stuck", False, {}, f"sleep 300 & echo $! > {pid}; wait")
+            failed = localci.run_jobs([localci.Job("one", 1, {}, [step])], 1, temp)
+            with open(pid, encoding="utf-8") as f:
+                child = int(f.read())
+        self.assertEqual(len(failed), 1)
+        self.assertRegex(failed[0], r"\Aone: ")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
+    def test_a_box_that_fails_a_check_runs_no_job(self) -> None:
+        rc, out = self.drive(WORKFLOW, checks="echo python3 is too old; false")
+        self.assertEqual((rc, out.splitlines()[-1]), (1, "local-ci: exit: 1"), out)
+        self.assertIn("local-ci: FAILED box check: echo python3 is too old", out)
+        self.assertNotIn("==== one", out)
+
+    def test_another_boxs_platform_is_refused(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            rc, out = self.drive(WORKFLOW, system="Darwin")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("runs on Linux, and this box is Darwin", err.getvalue())
+        self.assertNotIn("exit: ", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

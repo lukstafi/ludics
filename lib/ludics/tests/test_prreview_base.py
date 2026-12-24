@@ -15,10 +15,11 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 
 from ludics import cli, proc
+from ludics.fleetworker import gate as fleet_gate
 from ludics.prreview import base
 from ludics.prreview.ere import Matcher
 from ludics.prreview.workflows import Reads, RecognitionLimits
@@ -1624,6 +1625,8 @@ class InterimChain(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             args = ["main", "--wait=120", "--interim", *flags]
             if records:
+                # No commit declares integration legs, unless the case answers for one.
+                answers = {**{f"repos/o/r/contents/.github?ref={sha}": '[{"name": "workflows"}]' for sha in (A, B, C)}, **answers}
                 path = os.path.join(d, "records")
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(records)
@@ -1720,11 +1723,40 @@ class InterimChain(unittest.TestCase):
         """A failed record at a link holds; a passed one does not stand in for the link's head."""
         rc, out, _ = self._base(self._world(), records=f"{B}\tfail\treq-1\t2026-11-10T09:00:00Z\n")
         self.assertEqual(rc, 4, out)
-        self.assertIn(f"ci in flight at the merge {B[:8]}: integration record req-1 ran it and concluded fail", out)
+        self.assertIn(f"ci in flight at the merge {B[:8]}: integration record req-1 judged the merge {B[:8]} and concluded fail", out)
         rc, out, _ = self._base(self._world(), verdicts={"6": "red"},
                                 records=f"{B}\tpass\treq-1\t2026-11-10T09:00:00Z\n")
         self.assertEqual(rc, 4, out)
         self.assertIn(f"ci in flight at the merge {B[:8]} is not a green roll-forward", out)
+
+    def test_a_link_whose_integration_legs_passed_needs_no_green_head(self) -> None:
+        """#964: a complete set at B stands in for B's head and for A's below it; an incomplete one,
+        or a red leg, does not; and a red push run at B still holds."""
+        both = "".join(leg_row(leg, sha=B) for leg in ("linux", "macos"))
+        legs: dict[str, Answer] = {f"repos/o/r/contents/.github/integration-legs?ref={B}": LEGS}
+        listed: dict[str, Answer] = {"repos/o/r/actions/workflows?per_page=100": json.dumps(
+            {"workflows": [{"id": 1, "name": "ci", "path": CI_YML}]})}
+        red_heads = {"5": "red", "6": "red"}
+        rc, out, gh = self._base({**self._world(), **legs, **listed}, verdicts=red_heads, records=both)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"{A[:8]} (below {B[:8]}'s legs), {B[:8]} (integration legs linux w-linux-9 on tuf,"
+                      " macos w-macos-9 on mac-studio))", out)
+        self.assertNotIn(f"repos/o/r/commits/{A}/pulls?per_page=100", gh.asked)
+        cases: list[tuple[str, str, dict[str, Answer], str]] = [
+            ("one leg", leg_row("linux", sha=B), {}, "is not a green roll-forward"),
+            ("a red leg", both + leg_row("macos", "fail", sha=B, hour=10), {}, "macos w-macos-10 on mac-studio judged the merge"),
+            ("a red push run there", both, {self.at(B): runs({"head_sha": B, "id": 99, "conclusion": "failure"})}, "a red in the span"),
+            ("a workflow they do not speak for", both, {f"repos/o/r/contents/.github/integration-legs?ref={B}":
+                                                       LEGS.replace("ci.yml", "other.yml")}, "is not a green roll-forward"),
+            ("legs that cannot be read", both, {f"repos/o/r/contents/.github/integration-legs?ref={B}": (1, "gh: HTTP 502")},
+             "could not be read"),
+        ]
+        for name, records, more, why in cases:
+            with self.subTest(name):
+                answers: dict[str, Answer] = {**self._world(), **legs, **listed, **more}
+                rc, out, _ = self._base(answers, verdicts=red_heads, records=records)
+                self.assertEqual(rc, 4, out)
+                self.assertIn(why, out)
 
     def test_the_walk_fails_closed(self) -> None:
         cases: list[tuple[str, dict[str, Answer], str]] = [
@@ -1835,6 +1867,226 @@ class InterimChain(unittest.TestCase):
 # during the rerun, a DESCENDANT of R whose push run went green -- the newest successful push run,
 # which the old recipe (`gh run list --status success --limit 1`) took as the last green.
 R, P1, P2, P3, X, D = ("1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40, "6" * 40)
+CI_YML = ".github/workflows/ci.yml"
+LEGS = f"workflow {CI_YML}\nleg linux run linux\nleg macos run macos\n"
+
+
+def leg_row(leg: str, verdict: str = "pass", sha: str = C, hour: int = 9, rid: str = "") -> str:
+    box = {"linux": "tuf", "macos": "mac-studio"}.get(leg, "box")
+    return f"{sha}\t{verdict}\t{rid or f'w-{leg}-{hour}'}\t2026-11-10T{hour:02d}:00:00Z\t{leg}\t{box}\n"
+
+
+BOTH = leg_row("linux") + leg_row("macos")
+
+
+class IntegrationLegs(unittest.TestCase):
+    """THE INTEGRATION LEGS (ludics#964): every declared leg's pass at the tip stands in for a push
+    run of the declared workflow that has not judged it; any leg's fail is red whatever else is."""
+
+    OLDER: dict[str, object] = {"conclusion": "success", "head_sha": A, "id": 1}
+    FLYING: dict[str, object] = {"status": "in_progress", "conclusion": None}
+
+    def _world(self, *read: Mapping[str, object], legs: str = LEGS, more: Mapping[str, Answer] | None = None) -> dict[str, Answer]:
+        rows = [dict(r) for r in read]
+        answers = world(C, runs(*rows))
+        answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps(
+            {"workflows": [{"id": 1, "name": "ci", "path": CI_YML}]})
+        answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=100"] = runs(*rows)
+        for r in rows:
+            answers[f"repos/o/r/actions/runs/{r.get('id')}"] = json.dumps({"status": r.get("status", "completed"), "run_attempt": 1})
+        # The tip is a direct push, so no merged PR's head judges it either.
+        answers[f"repos/o/r/commits/{C}"] = json.dumps({"parents": [{"sha": B}]})
+        answers[f"repos/o/r/commits/{C}/pulls?per_page=100"] = "[]"
+        if legs:
+            answers[f"repos/o/r/contents/.github/integration-legs?ref={C}"] = legs
+        else:
+            answers[f"repos/o/r/contents/.github?ref={C}"] = '[{"name": "workflows"}]'
+        answers.update(more or {})
+        return answers
+
+    def _base(self, answers: dict[str, Answer], records: str, *flags: str, clock: FakeClock | None = None) -> tuple[int, str, Endpoints]:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "records")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(records)
+            args = ["main", "--integration-records", path, *(flags or ("--wait=0", "--snapshot", "--interim"))]
+            rc, out, err, gh = base_run(answers, [a.replace("@DIR@", d) for a in args], clock=clock or FakeClock(),
+                                        gate=gate_stub("red", "o/r#7: red"))
+        return rc, out + err, gh
+
+    def test_both_legs_stand_in_for_a_push_run_that_has_not_judged_the_tip(self) -> None:
+        line = (f"o/r main: green (tip {C[:8]}; ci judged by integration legs linux w-linux-9 on tuf,"
+                " macos w-macos-9 on mac-studio)")
+        for shape, rows in (
+            ("absent", [self.OLDER]),
+            ("queued", [{"status": "queued", "conclusion": None, "head_sha": C, "id": 9}, self.OLDER]),
+            ("in flight behind an older run", [{**self.FLYING, "head_sha": C, "id": 9}, {**self.FLYING, "head_sha": B, "id": 8}, self.OLDER]),
+            ("cancelled", [{"conclusion": "cancelled", "head_sha": C, "id": 9}, self.OLDER]),
+        ):
+            for order in (BOTH, leg_row("macos") + leg_row("linux")):
+                for flags in ((), ("--wait=0",), ("--wait=120",)):
+                    with self.subTest(shape, flags=flags):
+                        rc, out, _ = self._base(self._world(*rows), order, *flags)
+                        self.assertEqual(rc, 0, out)
+                        self.assertIn(line, out)
+            with self.subTest(shape, records="none"):
+                rc, out, _ = self._base(self._world(*rows), leg_row("linux", sha=A) + leg_row("macos", sha=B))
+                self.assertEqual(rc, 4, f"legs at other commits judge nothing here: {out}")
+
+    def test_an_incomplete_set_judges_nothing(self) -> None:
+        rows = [{**self.FLYING, "head_sha": C, "id": 9}, self.OLDER]
+        for name, records in (("one leg", leg_row("linux")), ("the other", leg_row("macos")),
+                              ("an unmarked pass", f"{C}\tpass\treq-1\t2026-11-10T09:00:00Z\n"),
+                              ("one leg and an unmarked pass", leg_row("linux") + f"{C}\tpass\treq-1\t2026-11-10T09:00:00Z\n"),
+                              ("one leg twice", leg_row("linux") + leg_row("linux", hour=10))):
+            with self.subTest(name):
+                rc, out, _ = self._base(self._world(*rows), records)
+                self.assertEqual(rc, 4, out)
+                self.assertNotIn("green (tip", out)
+        rc, out, _ = self._base(self._world(*rows), leg_row("linux"))
+        self.assertIn(f"no integration record judged the tip {C[:8]} for its leg(s) macos, and", out)
+
+    def test_a_red_leg_is_red_whatever_else_passed(self) -> None:
+        green = {"conclusion": "success", "head_sha": C, "id": 9}
+        for name, records, said in (
+            ("a later pass of the other leg", leg_row("macos", "fail") + leg_row("linux", hour=11), "macos w-macos-9 on mac-studio"),
+            ("a timeout", leg_row("macos", "timeout") + leg_row("linux", hour=11), "concluded timeout"),
+            ("one leg alone", leg_row("linux", "fail"), "linux w-linux-9 on tuf"),
+            ("a tie in time", leg_row("macos") + leg_row("macos", "fail", rid="w-z") + leg_row("linux"), "macos w-z"),
+            ("a tie, the other order", leg_row("macos", "fail", rid="w-a") + leg_row("macos") + leg_row("linux"), "macos w-a"),
+            ("an unmarked fail", BOTH + f"{C}\tfail\treq-1\t2026-11-10T01:00:00Z\n", "integration record req-1"),
+        ):
+            for rows in ([green], [self.OLDER], [{**self.FLYING, "head_sha": C, "id": 9}, self.OLDER]):
+                with self.subTest(name, rows=rows):
+                    rc, out, _ = self._base(self._world(*rows), records)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn("RED      integration legs — ", out)
+                    self.assertIn(said, out)
+                    self.assertIn("1 workflow(s) failed", out)
+        rc, out, _ = self._base(self._world(green), leg_row("macos", "fail") + BOTH.replace("T09", "T10"))
+        self.assertEqual(rc, 0, f"a leg's later pass answers its own red: {out}")
+
+    def test_a_judged_push_red_holds_whatever_the_legs_say(self) -> None:
+        red = {"conclusion": "failure", "id": 5}
+        for name, rows in (("at the tip", [{**red, "head_sha": C}]),
+                           ("at an older commit", [{**red, "head_sha": B}, self.OLDER]),
+                           ("at an older commit, the tip's run in flight", [{**self.FLYING, "head_sha": C, "id": 9}, {**red, "head_sha": B}]),
+                           ("under the tip's newer run", [{**self.FLYING, "head_sha": C, "id": 9}, {**red, "head_sha": C}])):
+            with self.subTest(name):
+                rc, out, _ = self._base(self._world(*rows), BOTH)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("  RED      ci — failure at ", out)
+                rc, out, _ = self._base(self._world(*rows), BOTH, "--wait=0")
+                self.assertEqual(rc, 1, out)
+
+    def test_an_older_red_in_advisory_jobs_alone_does_not_hold(self) -> None:
+        answers = self._world({"conclusion": "failure", "head_sha": B, "id": 5, "run_attempt": 1})
+        answers["repos/o/r/contents/.github/ship-pr-advisory-checks"] = ADVISORY
+        for mac, linux, expected in (("failure", "success", 0), ("success", "failure", 4)):
+            answers["repos/o/r/actions/runs/5/attempts/1/jobs?per_page=100"] = json.dumps(
+                {"jobs": [job(UBUNTU, linux), job(MAC, mac)]})
+            with self.subTest(expected=expected):
+                rc, out, _ = self._base(answers, BOTH, "--wait=0", "--snapshot", "--advisory-red", "@DIR@/adv.json")
+                self.assertEqual(rc, expected, out)
+
+    def test_the_tips_run_is_read_again_before_the_legs_are_taken(self) -> None:
+        """A run that finished while the source was read is the tip's verdict: one more round reads it."""
+        flying = [{**self.FLYING, "head_sha": C, "id": 9}, self.OLDER]
+        done = json.dumps({"status": "completed", "run_attempt": 1})
+        for conclusion, expected in (("failure", 1), ("success", 0)):
+            answers = self._world(*flying)
+            answers["repos/o/r/actions/runs/9"] = done
+            answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = [
+                runs(*flying), runs({"conclusion": conclusion, "head_sha": C, "id": 9}, self.OLDER)]
+            with self.subTest(conclusion):
+                rc, out, _ = self._base(answers, BOTH)
+                self.assertEqual(rc, expected, out)
+                self.assertIn(f"  {'green   ' if expected == 0 else 'RED     '} ci — {conclusion} at {C[:8]}", out)
+        # A list that never catches up is no green either, and nor is a run that cannot be read.
+        for answer in (done, (1, "gh: HTTP 502")):
+            answers = self._world(*flying)
+            answers["repos/o/r/actions/runs/9"] = answer
+            rc, out, _ = self._base(answers, BOTH)
+            self.assertEqual(rc, 4, out)
+            self.assertIn("  no verdict  ci — not yet: ", out)
+
+    def test_a_tip_that_moved_is_not_green(self) -> None:
+        answers = self._world(self.OLDER)
+        answers["repos/o/r/commits/main"] = [json.dumps({"sha": C}), json.dumps({"sha": D})]
+        answers[f"repos/o/r/contents/.github/workflows/ci.yml?ref={D}"] = DOCS_IGNORED
+        rc, out, _ = self._base(answers, BOTH)
+        self.assertEqual(rc, 4, out)
+
+    def test_an_undeclared_push_workflow_needs_its_own_verdict(self) -> None:
+        for conclusion, sha, expected in (("success", C, 0), ("success", A, 4), ("failure", C, 1)):
+            answers = self._world(self.OLDER)
+            answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+                {"id": 1, "name": "ci", "path": CI_YML}, {"id": 2, "name": "ci", "path": ".github/workflows/other.yml"}]})
+            answers["repos/o/r/actions/workflows/2"] = json.dumps({"path": ".github/workflows/other.yml"})
+            answers[f"repos/o/r/contents/.github/workflows/other.yml?ref={C}"] = "on: push\n"
+            answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+                {"workflow_id": 2, "conclusion": conclusion, "head_sha": sha, "id": 7})
+            with self.subTest(conclusion, sha=sha[:8]):
+                rc, out, _ = self._base(answers, BOTH)
+                self.assertEqual(rc, expected, out)
+        # One with no run on the branch yet may still get its first.
+        answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs()
+        rc, out, _ = self._base(answers, BOTH)
+        self.assertEqual(rc, 4, out)
+        self.assertIn("may run on push and has no run on main", out)
+        answers[f"repos/o/r/contents/.github/workflows/other.yml?ref={C}"] = "on: workflow_dispatch\n"
+        self.assertEqual(self._base(answers, BOTH)[0], 0)
+
+    def test_what_the_commit_declares_must_be_read(self) -> None:
+        path = f"repos/o/r/contents/.github/integration-legs?ref={C}"
+        rows = {"conclusion": "success", "head_sha": C, "id": 9}
+        cases: list[tuple[str, dict[str, Answer]]] = [("a failed read", {path: (1, "gh: HTTP 502")}),
+                           ("a 404 the listing does not confirm", {path: (1, "gh: Not Found (HTTP 404)"),
+                                                                   f"repos/o/r/contents/.github?ref={C}": '[{"name": "integration-legs"}]'}),
+                           ("a malformed file", {path: "workflow ci.yml\n"})]
+        for name, more in cases:
+            with self.subTest(name):
+                rc, out, _ = self._base(self._world(rows, more=more), BOTH)
+                self.assertEqual(rc, 3, out)
+                self.assertIn("UNKNOWN", out)
+        rc, out, gh = self._base(self._world(rows), leg_row("linux", sha=A))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(path, gh.asked, "it is read only where a record stands")
+
+    def test_a_commit_that_declares_none_reads_as_before(self) -> None:
+        flying = [{**self.FLYING, "head_sha": C, "id": 9}, self.OLDER]
+        one = f"{C}\tpass\treq-1\t2026-11-10T09:00:00Z\n"
+        rc, out, _ = self._base(self._world(*flying, legs=""), one)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"green, interim (tip {C[:8]}; ci still running at the tip, judged meanwhile by integration record req-1", out)
+        rc, out, _ = self._base(self._world(self.OLDER, legs=""), one)
+        self.assertEqual(rc, 4, f"a record still stands in for no absent push run there: {out}")
+        rc, out, _ = self._base(self._world(*flying, legs=""), BOTH)
+        self.assertEqual(rc, 4, f"legs nobody declared judge nothing: {out}")
+
+    def test_a_row_of_neither_shape_is_refused_whole(self) -> None:
+        good = {"conclusion": "success", "head_sha": C, "id": 9}
+        for row in (f"{C}\ttimeout\treq-1\t2026-11-10T09:00:00Z", f"{C}\tpass\treq-1\t2026-11-10T09:00:00Z\tlinux",
+                    leg_row("linux").rstrip() + "\tmore", leg_row("Linux").rstrip(), leg_row("linux", "cancelled").rstrip()):
+            with self.subTest(row):
+                rc, out, _ = self._base(self._world(good), BOTH + row + "\n")
+                self.assertEqual(rc, 2, out)
+                self.assertIn("a row is not", out)
+
+    def test_the_gates_own_rows_are_read(self) -> None:
+        """The registry's records through ``gate.integration_rows``, as the gate stages them."""
+        def record(leg: str, verdict: str) -> dict[str, object]:
+            return {"request_id": f"w-{leg}-1", "state": "concluded", "verdict": verdict, "observed_sha": C,
+                    "updated_at": "2026-11-10T09:00:00+00:00", "tip_run": True, "integration_leg": leg,
+                    "request": {"transport": "coordinator", "kind": "correctness", "repository": "O/r",
+                                "integration": True, "execution_host": f"{leg}-box"}}
+        for verdict, expected in (("pass", 0), ("fail", 1), ("timeout", 1), ("cancelled", 4)):
+            rows = fleet_gate.integration_rows([record("macos", verdict), record("linux", "pass")], "o/r")
+            with self.subTest(verdict):
+                rc, out, _ = self._base(self._world(self.OLDER), rows + "\n")
+                self.assertEqual(rc, expected, out)
+
+
 RED_AT = "2026-09-10T01:00:00Z"
 RED_PAGE = f"repos/o/r/actions/workflows/1/runs?branch=main&event=push&head_sha={R}&per_page=100"
 GREEN_PAGE = ("repos/o/r/actions/workflows/1/runs?branch=main&event=push&status=success"

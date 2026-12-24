@@ -86,7 +86,8 @@ A coordinator's correctness request may carry `"integration": true` (ludics-lite
 the repository's full integration suite at a merged tip, and once concluded pass or fail at an
 exact `observed_sha` it is the verdict source `fleet-worker.sh gate` offers `pr-review.sh base`
 for a default branch without push CI. The field is what tells it from a targeted batch, which is
-a correctness run too; the gate reads no record without it. It is the repository's verdict, so a
+a correctness run too; the gate reads no record without it. Where the repository declares integration
+legs, the run is one of them, and only all of them together are that source (THE INTEGRATION LEG). It is the repository's verdict, so a
 new one is admitted only for a repository in the caller's lease (ludics#1429: its repositories in
 THE LEASE FACTS, the caller's lease being FLEET_LEASE; a direct call of this module, with none, is
 not checked).
@@ -446,6 +447,13 @@ triage request, held to THE HALT'S TRIAGE. The mark is the lease holder's statem
 `integration` is: it does not verify that the command is a loop's suite, and `execution tip-run`'s
 own yield (a loop run yields to every non-standing record on its box) stays tip-run's.
 
+THE INTEGRATION LEG (ludics#964). `execution tip-run --leg <name>` adds `"integration_leg": "<name>"`
+BESIDE the request, for THE CHECKOUT's reason, and the record keeps it for its life. Its shape: a leg's
+name (LEG_NAME), on `run`, beside the `tip_run` mark and `"integration": true`. That the
+run's command is the one the tested commit declares for that leg is tip-run's statement (tiprun.py,
+THE LEG), not checked here. The gate hands the leg and the box to `pr-review.sh base`, which takes the
+legs together (prreview/base.py, THE INTEGRATION LEGS).
+
 THE OWED RUN (ludics#1965). A halt keeps new work off a red base; the correctness run that an open
 PR in review already owes is no new work and changes nothing on the base branch, so the coordinator
 may let it run. `execution assign --owed <id>` sends `"owed_run": true` BESIDE the request of its
@@ -682,6 +690,7 @@ ISSUE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*")
 STATES = {"reserved", "launching", "running", "uncertain", "suspended", "concluded"}
 SUSPENDABLE = STATES - {"suspended", "concluded"}   # what `suspended_from` may name
 HEAD_OF = "head-of:"
+LEG_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")  # integrationlegs.NAME, which this self-contained module cannot import
 OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -970,6 +979,16 @@ def reserved_by_ok(value: Any, tip_run: bool | None) -> str:
         refuse("reserved_by must be the slot reservation's request id")
     if not tip_run:
         refuse("reserved_by names the slot an execution tip-run loop run takes, so it goes with the tip_run mark only")
+    return value
+
+
+def integration_leg_ok(value: Any, tip_run: bool | None, request: Record) -> str:
+    """THE INTEGRATION LEG's mark (see the header), by its shape."""
+    if not (isinstance(value, str) and LEG_NAME.fullmatch(value)):
+        refuse("integration_leg must be a leg's name ([a-z0-9][a-z0-9-]*)")
+    if not tip_run or request.get("integration") is not True:
+        refuse("integration_leg names the leg an execution tip-run integration run is, so it goes with the tip_run"
+               " mark and integration: true only")
     return value
 
 
@@ -1278,6 +1297,11 @@ def validate_record(data: Any, path: Path) -> Record:
         refuse(f"invalid slot_reservation mark: {path}")
     if "reserved_by" in record and not (isinstance(record["reserved_by"], str) and record.get("tip_run") is True):
         refuse(f"invalid reserved_by: {path}")
+    if "integration_leg" in record:
+        try:
+            integration_leg_ok(record["integration_leg"], record.get("tip_run"), record["request"])
+        except ValueError:
+            refuse(f"invalid integration_leg: {path}")
     if "credit" in record:
         check_credit(record)
     if "pinned_backend" in record:
@@ -2232,6 +2256,7 @@ def main(argv: list[str]) -> None:
         # THE SLOT RESERVATION's mark rides beside the request as well (see the header).
         slot_reservation: bool | None = data.get("slot_reservation")
         reserved_by: str | None = data.get("reserved_by")
+        integration_leg: str | None = data.get("integration_leg")
         # THE MEASUREMENT'S INPUTS and their owner ride beside the request too (see the header).
         inputs: list[str] | None = data.get("inputs")
         owner_branch: str | None = data.get("owner_branch")
@@ -2242,7 +2267,7 @@ def main(argv: list[str]) -> None:
         owed = "owed_run" in data
         request = {k: v for k, v in data.items()
                    if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by",
-                                "inputs", "owner_branch", "settings_only", "placed_for", "owed_run"}}
+                                "integration_leg", "inputs", "owner_branch", "settings_only", "placed_for", "owed_run"}}
         # THE APPOINTED TRIAGE (see the header): resolved before any check reads the request.
         appointed_away = False
         if "triage_halt" in data:
@@ -2289,6 +2314,8 @@ def main(argv: list[str]) -> None:
         if "reserved_by" in data:
             reserved_by = reserved_by_ok(reserved_by, tip_run)
             check_reserved_by(reserved_by, records, request["execution_host"])
+        if "integration_leg" in data:
+            integration_leg = integration_leg_ok(integration_leg, tip_run, request)
         if "inputs" in data:
             inputs = inputs_ok(inputs, request)
         if "owner_branch" in data:
@@ -2325,6 +2352,9 @@ def main(argv: list[str]) -> None:
             if record.get("reserved_by") != reserved_by:
                 raise AssignmentInput(f"request_id already names a different reserved_by ({json.dumps(record.get('reserved_by'))});"
                                       f" a record's reserved_by is fixed when it is taken")
+            if record.get("integration_leg") != integration_leg:
+                raise AssignmentInput(f"request_id already names a different integration_leg"
+                                      f" ({json.dumps(record.get('integration_leg'))}); a record's integration_leg is fixed when it is taken")
             for key, value in (("inputs", inputs), ("owner_branch", owner_branch), ("settings_only", settings_only)):
                 if record.get(key) != value:
                     raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
@@ -2432,6 +2462,8 @@ def main(argv: list[str]) -> None:
                 record["slot_reservation"] = True
             if reserved_by is not None:
                 record["reserved_by"] = reserved_by
+            if integration_leg is not None:
+                record["integration_leg"] = integration_leg
             if inputs is not None:
                 record["inputs"] = inputs
             if owner_branch is not None:
@@ -2442,7 +2474,7 @@ def main(argv: list[str]) -> None:
                 record["placed_for"] = placed_for
             beside = {k: v for k, v in (("checkout", checkout), ("triage_boxes", triage_boxes), ("tip_run", tip_run),
                                         ("slot_reservation", slot_reservation), ("reserved_by", reserved_by),
-                                        ("inputs", inputs), ("owner_branch", owner_branch),
+                                        ("integration_leg", integration_leg), ("inputs", inputs), ("owner_branch", owner_branch),
                                         ("settings_only", settings_only), ("placed_for", placed_for))
                       if v is not None}
             events.append(("reserve", {**request, **beside}))

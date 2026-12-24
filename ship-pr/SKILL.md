@@ -202,13 +202,15 @@ concludes `cancelled` and judges nothing, so a verdict covers a span of merges);
 the tip's where each push has its own. With `--interim` such a tip is green meanwhile when it is GitHub's clean merge of
 a PR whose head built that workflow green and no run at an older commit is still in flight (that
 run judges base changes the PR head may never have met), unless every merge from the tip's first
-parent down to that run's commit is such a green roll-forward too, with no push run there red
+parent down to that run's commit is such a green roll-forward, no push run there red
 (#1016, at most 10 deep, an unreadable link refuses); the verdict line says `green, interim` and
-names its source and every link. An integration record at the tip, which the wave gate hands in, is read
-before the PR head (a `pass` is the interim's source, a `fail` the tip's red), and under the
+names its source and every link. An integration record the wave gate hands in for the tip is read
+before the PR head (a `pass` is the interim's source, a `fail` the tip's red; with
+`.github/integration-legs`, every leg's pass is its green), and under the
 gate's `--advisory-red` a merged head or older run going only on advisory jobs holds nothing
-(issue-wave's *Base gate*). That is the wave gate's opt-in and the base watch's; it is never the tip's own verdict, so a
-read that needs that (`base --wait` after a merge) does not pass it.
+(issue-wave's *Base gate*). That opt-in is the wave gate's and the
+base watch's, never the tip's own verdict; a read needing that (`base --wait` after a merge) does not
+pass it.
 
 ## Open
 

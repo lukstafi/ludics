@@ -18,7 +18,7 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import cli
+from ludics import cli, proc
 from ludics.fleetworker import farside, lease, leg, tiprun
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.tiprun import (concluded_line, far_facts, loop_backend, next_id, parse, parse_wait, request_problem,
@@ -571,6 +571,64 @@ class Tip(unittest.TestCase):
         self.assertEqual(rc, 1, "nothing was reserved, so nothing is left to reconcile")
         self.assertIn("EXECUTION UNVERIFIED github.com: x", out.getvalue())
         self.assertIn("TIP-RUN NOT STARTED w-gpu-rog-1: the tip of main in o/r could not be read (above); nothing reserved", out.getvalue())
+
+
+class Leg(unittest.TestCase):
+    """THE LEG (ludics#964): --leg starts only the command the tested commit declares for that leg."""
+
+    LEGS = "workflow .github/workflows/ci.yml\nleg linux run --all linux\nleg macos run --all macos\n"
+
+    def drive(self, answer: proc.Completed, leg_name: str, *command: str, **fields: object) -> tuple[int, str, list[dict[str, Any]], mock.Mock]:
+        cfg = load_config(SCRIPT, {}, host="h")
+        bodies: list[dict[str, Any]] = []
+
+        def worker(_cfg: object, args: list[str], body: dict[str, Any] | None = None, **_: object) -> int:
+            bodies.append(body or {})
+            return 1  # refused: the test stops at the reservation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "req.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(request(**{"integration": True, **fields}), f)
+            with mock.patch.object(tiprun.proc, "run_tool", return_value=answer) as gh, \
+                    mock.patch.object(tiprun, "listing", return_value=Done(0, "[]")), \
+                    mock.patch.object(tiprun, "pending_windows", return_value=Done(0, "[]")), \
+                    mock.patch.object(tiprun, "fleet_worker", side_effect=worker), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                rc = tiprun.cmd_tip_run(cfg, [path, "--leg", leg_name, "--checkout", "/co", "--", *command])
+        return rc, out.getvalue(), bodies, gh
+
+    def test_the_declared_command_is_reserved_with_its_leg_beside_the_request(self) -> None:
+        _, _, bodies, gh = self.drive(proc.Completed(0, self.LEGS, ""), "macos", "run", "--all", "macos")
+        self.assertEqual(bodies, [{**request(integration=True), "tip_run": True, "integration_leg": "macos"}])
+        self.assertIn(f"repos/o/r/contents/.github/integration-legs?ref={SHA}", gh.call_args.args[1])
+
+    def test_anything_else_reserves_nothing(self) -> None:
+        good = proc.Completed(0, self.LEGS, "")
+        for answer, name, command, why in (
+            (good, "macos", ("run", "--all", "linux"), "the command is not leg macos's"),  # the other leg's
+            (good, "macos", ("run", "macos"), "the command is not leg macos's"),
+            (good, "windows", ("run", "--all", "macos"), "declares no leg windows (it has linux, macos)"),
+            (proc.Completed(0, "leg macos run\n", ""), "macos", ("run",), "names no workflow"),
+            (proc.Completed(1, "", "gh: Not Found (HTTP 404)\n"), "macos", ("run",), "could not be read (gh: Not Found (HTTP 404))"),
+        ):
+            with self.subTest(why, command=command):
+                rc, out, bodies, _ = self.drive(answer, name, *command)
+                self.assertEqual((rc, bodies), (1, []), out)
+                self.assertIn("TIP-RUN NOT STARTED w-gpu-rog-1: ", out)
+                self.assertIn(f"{why}", out)
+                self.assertTrue(out.endswith("; nothing reserved\n"), out)
+
+    def test_it_is_an_integration_runs_and_pins_nothing(self) -> None:
+        with self.assertRaises(cli.Exit) as caught:
+            self.drive(proc.Completed(0, self.LEGS, ""), "macos", "run", integration=False)
+        self.assertIn("--leg requires an integration request", caught.exception.message)
+        for more in (["--pin-backend", "cc"], ["--full-loop"]):
+            with self.assertRaises(cli.Exit) as caught:
+                parse(["p", "--checkout", "/co", "--leg", "macos", *more, "--", "x"])
+            self.assertEqual(caught.exception.rc, 2)
+        with self.assertRaises(cli.Exit):
+            parse(["p", "--checkout", "/co", "--leg", "Mac OS", "--", "x"])
 
 
 class Allocate(unittest.TestCase):

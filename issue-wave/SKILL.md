@@ -576,11 +576,12 @@ policy and its own pinned clocks, and prints the complete verdict with its faili
 first-red-commit diagnostics. A CI refusal is fleet exit 1; exit 4 stays a worker-box transport
 failure. Unknown, no verdict and a missing checker never mean green. What a verdict rests on - the
 settle on a tip with no run of its own, `--interim` through a merge burst, the roll-forward chain
-past an older run still going (#1016), the integration records for a workflow retired from push,
+past an older run still going (#1016), the integration records for a workflow retired from push
+or whose declared legs all ran (#964),
 and the advisory file's jobs (`ADVISORY-RED`) - is ship-pr's *Read the base before you branch* and
 `lib/ludics/fleetworker/gate.py`'s header, and the verdict line names the source it used. A branch
-can carry both kinds (OCANNL's master: `ci-env` on push, `ci` retired from push): it is green only
-with each workflow's own source, and `ci-env`'s green never speaks for `ci`. The integration loop
+can carry both kinds (OCANNL's master: `ci-env` on push, `ci` retired): each workflow needs its
+own source. The integration loop
 reads `base --wait` WITHOUT `--interim`: an interim is never its verdict
 ([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)).
 
@@ -905,8 +906,8 @@ The merge gate is ship-pr's (*How stale the
 base has grown*): a merge waits on a build verdict for the PR's own head, never on the base's
 tip. The complement is the coordinator's **integration loop**, whose value is a verdict that
 keeps pace with the merges: the merged repository's full suite at the merged tip, as a local run
-that `fleet-worker.sh wave loop <wave.json> <name>` drives (OCANNL's cc loop, and the GPU loops
-beside it) or, where CI already is the fullest suite, as the tip's own CI run awaited with
+that `fleet-worker.sh wave loop <wave.json> <name>` drives (OCANNL's cc loop, the GPU loops
+beside it, this repository's legs) or, where only CI is full, as the tip's own CI run awaited with
 `pr-review.sh base owner/repo --wait`. Beside each verdict, green too, it runs `pr-review.sh
 advisory-reds owner/repo <branch> --post`
 ([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)).

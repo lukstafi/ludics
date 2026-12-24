@@ -359,6 +359,20 @@ class Reads:
         files = [line for line in raw.split("\n") if re.search(r"\.ya?ml$", line)]
         return files or None
 
+    def absent_at(self, directory: str, leaf: str, ref: str) -> bool:
+        """Whether ``<directory>/<leaf>`` is established not to be at the ref, for a file whose read
+        answered 404 (also GitHub's answer to a token without Contents access): a listing that
+        answered leaves it out, the directory's own or, where that is missing, the root's."""
+        for path, name in ((f"/{directory}", leaf), ("", directory)):
+            raw = self.read(["api", f"repos/{self.repo}/contents{path}?ref={ref}", "--jq",
+                             'if type == "array" then ((length | tostring), (.[].name)) else empty end'])
+            if raw:
+                count, names = head_line(raw), after_line(raw).split("\n")
+                return is_digits(count) and int(count) < self.limits.contents_dir_cap and name not in names
+            if "HTTP 404" not in self.session.err_line():
+                return False
+        return False
+
     def commit_files(self, sha: str) -> CommitFiles | None:
         """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``."""
         raw = self.read(

@@ -566,6 +566,52 @@ class ReservedLoop(unittest.TestCase):
         with open(os.path.join(self.dir, "logs", "loop-cc-rerun.json")) as f:
             self.assertEqual(json.load(f)["execution_host"], "tuf")
 
+    def test_a_leg_is_named_on_every_start_and_only_there(self) -> None:
+        """THE LEG (ludics#964): not on the slot reservation, nor on a targeted rerun."""
+        self.edit(leg="macos")
+        # The tip judged by a run that carried no leg is not judged for this one.
+        self.records = [rec(1, "concluded", "pass", A)]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n"), Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")]
+        rc, out = self.drive([A], [0, 700], 1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([c[c.index("--leg") + 1] for c in self.starts()], ["macos"])
+        self.assertNotIn("integration_leg", self.payloads[0])
+        self.records = [{**rec(1, "concluded", "pass", A), "integration_leg": "macos"}, *self.records[1:]]
+        self.calls.clear()
+        os.unlink(os.path.join(self.dir, "loops.stop"))
+        rc, out = self.drive([A], [0], 1)
+        self.assertEqual((rc, self.starts()), (0, []), out)
+        self.records = [{**rec(1, "concluded", "fail", A), "integration_leg": "macos"}, *self.records[1:]]
+        self.answers = [Done(0, "TIP-RUN STARTED x rog " + A + " /r\n")]
+        self.assertEqual(self.drive([], [], 1, "--rerun", "wv-cc-1", "--", "one")[0], 0)
+        self.assertNotIn("--leg", self.starts()[0])
+
+    def test_a_start_wakes_the_box_it_goes_to_and_an_idle_step_wakes_none(self) -> None:
+        """THE WAKE (ludics#964)."""
+        self.edit(wake=True)
+        self.records = [rec(1, "concluded", "pass", A)]
+        busy = Done(1, "TIP-RUN NOT STARTED wv-cc-2: asleep\n")
+        with mock.patch.object(waveloop.assign, "wake", return_value=(3, "")) as wake:
+            rc, out = self.drive([A], [], 1)
+            self.assertEqual((rc, wake.call_count), (0, 0), out)
+            os.unlink(os.path.join(self.dir, "loops.stop"))
+            # At 0 home is woken; at 100 it was just asked; at 1000 it is asked again, and refusing for
+            # longer than failover_after, the start goes to the standby, woken in its turn.
+            self.answers = [busy, busy, busy, busy]
+            rc, out = self.drive([B, B, B], [0, 0, 0, 100, 100, 1000, 1000, 1000, 1000, 1000], 3)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([c.args[1] for c in wake.call_args_list], ["rog", "rog", "tuf"], out)
+        self.assertEqual(len(self.starts()), 4, "a wake that failed stops no start")
+        self.assertIn("NOTE: tuf was not woken (the wake exited 3); starting there as it is", out)
+
+    def test_a_start_on_the_drivers_own_box_wakes_nothing(self) -> None:
+        self.edit(wake=True)
+        self.records = [rec(1, "concluded", "pass", A)]
+        self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: busy\n")]
+        with mock.patch.object(waveloop.assign, "wake") as wake, mock.patch.object(waveloop, "is_local", return_value=True):
+            self.assertEqual(self.drive([B], [0, 0, 0], 1)[0], 0)
+        wake.assert_not_called()
+
     def test_the_wave_files_reservation_keys(self) -> None:
         good = wave_data("/tmp/x")
         cc = good["loops"]["cc"]
@@ -579,7 +625,11 @@ class ReservedLoop(unittest.TestCase):
                            ({**cc, "reserve_slot": True, "standby": {"box": "tuf", "checkout": "/s"}, "failover_after": 0},
                             "positive whole number"),
                            ({**cc, "red_lines": " "}, "one non-blank line"), ({**cc, "red_lines": "a\nb"}, "one non-blank line"),
-                           ({**cc, "reserve_slot": "yes"}, "true or false")):
+                           ({**cc, "reserve_slot": "yes"}, "true or false"),
+                           ({**cc, "wake": "yes"}, "true or false"),
+                           ({**cc, "leg": "Mac OS"}, "must be an integration leg's name"),
+                           ({**cc, "leg": "macos", "integration": False}, "needs integration: true"),
+                           ({**cc, "leg": "macos", "backend": "cc"}, "no backend")):
             with self.subTest(entry=entry):
                 with self.assertRaises(ValueError) as caught:
                     wave.parse_wave("/tmp/x/wave.json", {**good, "loops": {"cc": entry}})

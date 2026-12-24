@@ -1485,6 +1485,24 @@ class SlotReservation(RegistryCase):
                           " (the box holds none)", err)
         self.assertIn("(the box holds w-cc-slot-mac-1)", self.run_("w-cc-9", tip_run=True, reserved_by="w-other")[2])
 
+    def test_an_integration_leg_is_kept_beside_the_request_of_a_tip_run_integration_run_only(self) -> None:
+        rc, record, err = self.run_("w-mac-1", tip_run=True, integration=True, integration_leg="macos")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(record["integration_leg"], "macos")
+        self.assertNotIn("integration_leg", record["request"], "beside the request, never in it")
+        for kwargs, why in (({"integration": True, "integration_leg": "linux"}, "different integration_leg"),
+                            ({"integration": True}, "different integration_leg")):
+            self.assertIn(why, self.run_("w-mac-1", tip_run=True, **kwargs)[2])  # pyright: ignore[reportArgumentType]
+        for kwargs, why in (({"tip_run": True, "integration": True, "integration_leg": "Mac OS"}, "must be a leg's name"),
+                            ({"tip_run": True, "integration": True, "integration_leg": True}, "must be a leg's name"),
+                            ({"tip_run": True, "integration_leg": "macos"}, "and integration: true only"),
+                            ({"worker": "coordinator", "transport": "coordinator", "integration": True,
+                              "integration_leg": "macos"}, "goes with the tip_run mark")):
+            with self.subTest(kwargs=kwargs):
+                rc, _, err = self.run_("w-mac-2", **kwargs)  # pyright: ignore[reportArgumentType]
+                self.assertEqual(rc, 1)
+                self.assertIn(why, err)
+
     def test_without_a_reservation_the_cap_is_as_before(self) -> None:
         for n in (1, 2, 3, 4):
             self.assertEqual(self.run_(f"leg-{n}")[0], 0)

@@ -156,10 +156,11 @@
 #   fleet-worker.sh load
 #   fleet-worker.sh execution list [--active] [--compact] [--host <box>]   # --host: one box's
 #                          # records, an alias (rog) selecting its roster entry's (rog-nv-linux)
-#   fleet-worker.sh execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend>] [--shas]
+#   fleet-worker.sh execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend>] [--leg <leg>] [--shas]
 #                          # the cc loop's records the base gate reads (or, with --pinned-backend,
 #                          # the GPU loop's full-loop runs of that backend), one
-#                          # sha/verdict/id/time row each,
+#                          # sha/verdict/id/time row each (an integration leg's also names its leg
+#                          # and box; --leg keeps one leg's, and --shas over legs needs it),
 #                          # --shas the SHAs alone for base --last-green --greens; exit 3 unread
 #   fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>
 #                          # read a repository's published integration-loop statement with git
@@ -264,7 +265,7 @@
 #                          # read off the checkout; the verdict the run record's, else --verdict (no
 #                          # default); the record's dirty list, launch head and gone worktree go into
 #                          # the evidence, not a refusal (executions.md, Standing iteration reservation)
-#   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--pin-backend <backend>] [--credit] -- <command...>
+#   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--pin-backend <backend>] [--leg <leg>] [--credit] -- <command...>
 #                          # one integration-loop run (ludics-lite#615): yield to anything outstanding
 #                          # on the box but standing reservations, `execution run` the request (its
 #                          # requested_revision one full SHA, or with --tip the branch's head on

@@ -1,0 +1,6 @@
+# The local runs that together judge a merged tip for a push workflow, without waiting for its push
+# run (ludics#964). Grammar and readers: lib/ludics/integrationlegs.py. The boxes and the loops that
+# run them are the wave file's: issue-wave/references/integration-loop.md.
+workflow .github/workflows/skill-scripts.yml
+leg linux scripts/py -m ludics.localci --platform ubuntu
+leg macos scripts/run-bash32.sh scripts/py -m ludics.localci --platform macos
