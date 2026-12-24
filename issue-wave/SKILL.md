@@ -687,11 +687,11 @@ What no template can know is the coordinator's, written in the task's part (`tas
 
 A wave directory may override a shipped part (`common/<part>`, `project.md`,
 `planning-<mode>.md`: the kit's *The wave directory*). A wave that overrides a kind's own part
-states what the shipped kinds' parts state in that transport's form: the slot-wrapped batch ([which
-form](references/executions.md#exclusivity-and-the-run-time-slots)), the commit gate read off the
+states what the shipped kinds' parts state in that transport's form: the slot-wrapped batch
+([which form](references/executions.md#exclusivity-and-the-run-time-slots)), the commit gate read off the
 batch's own status, never a pipe, and blocking on every run before yielding
-([native-codex.md](references/native-codex.md#local-managed-command-sessions), [Blocking in a
-headless turn](references/cli-claude.md#blocking-in-a-headless-turn)). Every tool name in a brief
+([native-codex.md](references/native-codex.md#local-managed-command-sessions),
+[Blocking in a headless turn](references/cli-claude.md#blocking-in-a-headless-turn)). Every tool name in a brief
 is one the worker's runtime exposes ([native-workers.md](references/native-workers.md)).
 
 - Landing: the shipped `landing.md` points the worker to the staged reading list that opens
@@ -743,8 +743,7 @@ CLI worker, Claude, Codex or Gemini, that a marker names
 ([coordinator-kit.md](references/coordinator-kit.md#when-to-call-each-verb), step 9, lists the
 markers and the answers; `lib/ludics/fleetworker/wavedrive.py`'s header). Everything else is yours,
 with the same verbs: each attention line the driver writes, a `WINDOWS_WITNESS_REQUEST` among them
-([executions.md, *Coordinator recipe for a worker's Windows
-witness*](references/executions.md#coordinator-recipe-for-a-workers-windows-witness)), every turn
+([executions.md, *Coordinator recipe for a worker's Windows witness*](references/executions.md#coordinator-recipe-for-a-workers-windows-witness)), every turn
 of a native worker, and every turn while no driver runs (`wave turn <wave.json> <task>` answers
 one, once). An attention turn is final for the driver: answer it by hand, or, when the reply must
 wait for an execution, task merge, measurement window or signal, queue it with `fleet-worker.sh
@@ -923,14 +922,14 @@ The rest is [integration-loop.md](references/integration-loop.md), read when it 
 - **writing a wave file's `loops`**: the local run's box and reservation, the cc loop's reserved
   slot and standby, the GPU loops' boxes, priority and command;
 - **a `base --wait` that did not judge the current tip** (it settled on an older commit's run,
-  or the tip has only a `cancelled` run): [*Roll-forward merges and the integration
-  loop*](references/integration-loop.md#roll-forward-merges-and-the-integration-loop), for what
+  or the tip has only a `cancelled` run):
+  [*Roll-forward merges and the integration loop*](references/integration-loop.md#roll-forward-merges-and-the-integration-loop), for what
   the loop's verdict must be about and the rerun, before the merged span counts as judged;
-- **a `LOOP RED`, or a red CI run at the tip**: [*On a red at the
-  tip*](references/integration-loop.md#on-a-red-at-the-tip), from the later-merge check through
+- **a `LOOP RED`, or a red CI run at the tip**:
+  [*On a red at the tip*](references/integration-loop.md#on-a-red-at-the-tip), from the later-merge check through
   the rerun, attribution, bisect and the fix-forward under the halt;
-- **a regression**: [*On a regression, stop the
-  world*](references/integration-loop.md#on-a-regression-stop-the-world), the notice to the
+- **a regression**:
+  [*On a regression, stop the world*](references/integration-loop.md#on-a-regression-stop-the-world), the notice to the
   running workers, the one triage owner, and what `resume-launches` waits for;
 - **close-out**: the reserved slot's `wave loop <wave.json> <name> --release`, and a GPU backend
   left uncovered, which goes in the wave summary.
@@ -941,8 +940,8 @@ When the user pauses the wave (a token budget about to run out),
 a halt would refuse the workers' own reservations. Message each worker instead, through its
 transport's channel: commit, push what has passed its tests, start no run, stop its own review
 watch and merge wait (a merge wait left running merges with nobody there to close out) - a
-`bg-run.sh spawn` run with `bg-run.sh stop <dir>` ([Blocking on a
-run](references/native-claude.md#blocking-on-a-run)), a harness task or a managed command
+`bg-run.sh spawn` run with `bg-run.sh stop <dir>`
+([Blocking on a run](references/native-claude.md#blocking-on-a-run)), a harness task or a managed command
 session through that runtime's own stop - and end
 the turn with a status block - head, PR state, runs in flight, next step. On resume, read each
 PR's state from GitHub before handing a worker its next step, as after any interruption: a
@@ -1100,8 +1099,8 @@ For a wave with native Claude workers, put the summary of
 `~/.claude/skills/issue-wave/scripts/cache-misses.py --since <the wave's start date> --session
 <coordinator session id>` in the
 report: its exit 1 means a worker turn after a block rewrote the worker's whole context, which a
-coordinator host without the 1-hour subagent cache does after any wait past 5 minutes ([Blocking on a
-run](references/native-claude.md#blocking-on-a-run)), and its `--list` lines name the transcript
+coordinator host without the 1-hour subagent cache does after any wait past 5 minutes
+([Blocking on a run](references/native-claude.md#blocking-on-a-run)), and its `--list` lines name the transcript
 and the command. Its `resume` line counts the misses after a worker sat idle, its `compactions:`
 line the workers the harness compacted instead ([Idle workers](references/native-claude.md#idle-workers)), and its
 `cost:` line splits the workers' bill into reads, writes and output (*Wave mode*). For a wave with

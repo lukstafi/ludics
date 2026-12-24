@@ -845,8 +845,10 @@ one fixed shape, spelled out in the header of the checker's `links` module: a pa
 bracketed label, on one line, with no blank in it, a path half ending in `.md`, and the whole
 target spelled in ordinary path characters. Anything else — a URL, a title after the target, a
 site-absolute path, a bare anchor, a percent escape or other spelling it would have to decode, a
-reference-style link, a target that wrapped onto the next line — is not checked rather than
-guessed at. What it will not do is answer about the machine instead of the prompts: a path that
+reference-style link — is not checked rather than guessed at. A link split across lines, in its
+label or its target, is not checked either, and in the prompts and their reference files (not in
+the two READMEs) it is refused, so a reflow cannot take a link out of the check in silence. What it
+will not do is answer about the machine instead of the prompts: a path that
 spells its way out of the checkout, and one that walks out through a symbolic link, are both
 refused on the path rather than probed, so no file beside the checkout can make an outside link
 read as resolving; and a path is checked against the spelling the checkout actually has, since a

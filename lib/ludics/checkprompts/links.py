@@ -13,6 +13,15 @@ not checked rather than guessed at: a URI scheme or a leading ``/``, a titled li
 anchor, a non-``.md`` target, a percent escape, an angle-bracket destination, a reference-style
 link, a link split across lines.
 
+A SPLIT link is still never looked up, but in the prompt files (``PROMPT_FILE_GLOBS``) it is
+refused, whatever its target, since a reflow that splits one would otherwise take it out of the
+check in silence (#1641). What counts as split is a ``](`` the file does not escape, whose label
+opens on an earlier line of the same paragraph (the lines since the last blank one), or whose
+line ends inside the target: no closing parenthesis, and at most the destination after the ``](``.
+The boundary: the two READMEs are read for links but not for splits; a target with a title begun
+on its line and a reference-style link are outside the shape, split or not; and with no block
+model, a ``](`` in a fence or between backticks counts like any other.
+
 What the scan will not do is answer about the MACHINE instead of the prompts: a path spelling its
 way out of the checkout, one walking out through a symbolic link, and one whose spelling the
 checkout has only on a case-insensitive filesystem are all refused on the path -- never probed --
@@ -28,7 +37,14 @@ that did). A link written inside a fence or between backticks is read like any o
 import re
 from dataclasses import dataclass, field
 
-from ludics.checkprompts.bytes_view import WS_CLASS, ascii_lower, awk_records, is_alnum
+from ludics.checkprompts.bytes_view import (
+    WS,
+    WS_CLASS,
+    ascii_lower,
+    awk_records,
+    is_alnum,
+    ws_split,
+)
 from ludics.checkprompts.tree import Report, Tree
 
 # The prompts and the reference files they delegate to; the word ceilings read the same set.
@@ -87,43 +103,51 @@ def resolve(directory: str, path: str) -> str:
     return "/".join(out)
 
 
+def label_opens(text: str, i: int) -> bool:
+    """Whether the ``]`` at the 1-based ``i`` closes a bracket ``text`` opens before it: walked
+    backwards, counting the pairs that close on the way; a bracket a backslash made literal is
+    text."""
+    depth = 0
+    for k in range(i - 1, 0, -1):
+        c = text[k - 1]
+        if c not in "[]" or escaped(text, k):
+            continue
+        if c == "]":
+            depth += 1
+        elif depth == 0:
+            return True
+        else:
+            depth -= 1
+    return False
+
+
+def target_close(text: str) -> int:
+    """The 1-based place of the paren that CLOSES the one the link opened just before ``text``,
+    or 0 when ``text`` ends first. A paren a backslash made literal is text."""
+    depth = 1
+    for k, c in enumerate(text, start=1):
+        if c not in "()" or escaped(text, k):
+            continue
+        if c == "(":
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return k
+    return 0
+
+
 def md_links(rel: str, directory: str, text: str) -> list[Link]:
     found: list[Link] = []
     for line in awk_records(text):
         while (i := line.find("](") + 1) > 0:
-            # A link opens with a LABEL: the bracket THIS `]` closes, walked backwards, counting
-            # the pairs that close on the way; a bracket a backslash made literal is text.
-            if escaped(line, i):
-                line = line[i + 1 :]
-                continue
-            label = False
-            depth = 0
-            for k in range(i - 1, 0, -1):
-                c = line[k - 1]
-                if c not in "[]" or escaped(line, k):
-                    continue
-                if c == "]":
-                    depth += 1
-                elif depth == 0:
-                    label = True
-                    break
-                else:
-                    depth -= 1
+            # A link opens with a LABEL: the bracket THIS `]` closes. A candidate that is not
+            # accepted leaves the cursor just past its `](`.
+            label = not escaped(line, i) and label_opens(line, i)
             line = line[i + 1 :]
             if not label:
                 continue
-            # The target ends at the paren that CLOSES the one the link opened. A candidate that
-            # is not accepted leaves the cursor just past its `](`.
-            depth = 1
-            j = 0
-            for k, c in enumerate(line, start=1):
-                if c == "(":
-                    depth += 1
-                elif c == ")":
-                    depth -= 1
-                    if depth == 0:
-                        j = k
-                        break
+            j = target_close(line)
             if j == 0:
                 continue
             target = line[: j - 1]
@@ -134,6 +158,30 @@ def md_links(rel: str, directory: str, text: str) -> list[Link]:
                 continue
             line = line[j:]  # accepted: the cursor may pass the whole link
             found.append(Link(rel, target, resolve(directory, path), anchor))
+    return found
+
+
+def split_links(text: str) -> list[int]:
+    """The 1-based line of every ``](`` whose link is split across lines (see the header)."""
+    found: list[int] = []
+    above = ""  # the paragraph's earlier lines: a blank line ends a label
+    for n, line in enumerate(awk_records(text), start=1):
+        if not line.strip(WS):
+            above = ""
+            continue
+        for m in re.finditer(r"\]\(", line):
+            i = m.start() + 1
+            if escaped(line, i):
+                continue
+            if label_opens(line, i):
+                rest = line[m.end() :]
+                # A destination holds no blank, so a second word is a title's.
+                split = target_close(rest) == 0 and len(ws_split(rest.strip(WS))) < 2
+            else:
+                split = label_opens(above + line, len(above) + i)
+            if split:
+                found.append(n)
+        above += line + "\n"
     return found
 
 
@@ -376,6 +424,7 @@ def outside(resolved: str) -> bool:
 def check_links(report: Report, tree: Tree) -> None:
     links: list[Link] = []
     bad = False
+    prompts = set(tree.files(*PROMPT_FILE_GLOBS))
     for rel in link_files(tree):
         # The same guard the targets get, on the READING side: a prompt file that is a symlink is
         # a defect in the checkout, reported rather than read or skipped in silence.
@@ -384,7 +433,15 @@ def check_links(report: Report, tree: Tree) -> None:
             bad = True
             continue
         directory = rel.rsplit("/", 1)[0] if "/" in rel else "."
-        links.extend(md_links(rel, directory, tree.read(rel) or ""))
+        text = tree.read(rel) or ""
+        links.extend(md_links(rel, directory, text))
+        for n in split_links(text) if rel in prompts else ():
+            report.ko(
+                rel,
+                f"line {n}: a link is split across lines, so its target is not checked;"
+                " write `[label](target)` on one line",
+            )
+            bad = True
     # No link is no verdict on the links: the obligation comes from a link.
     if not links:
         return
