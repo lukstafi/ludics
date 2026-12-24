@@ -2,6 +2,7 @@
 
 import unittest
 
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.prreview import evidence
 from ludics.prreview.checkpoint import headed, heading
 from ludics.prreview.comment import coordinator_footer
