@@ -373,9 +373,16 @@ names no issue (`owner/name#post-1`, `<repo> integration`) is refused when a req
 run, window). The ledger keeps the free-text spellings recorded before, and a retry of such a request
 still answers with its record: what a record holds is validated only as a nonempty string.
 
-THE HALT'S TRIAGE (ludics-lite#796). While a halt stops the caller (the fleet-wide HALT marker under
-the state root, else the HALT of the caller's own lease: lease.py), a new
-reservation (reserve, run, window) is admitted only when its request carries `triage_reason`, and
+WHAT A HALT ADMITS. While a halt stops the caller (the fleet-wide HALT marker under the state root,
+else the HALT of the caller's own lease: lease.py), a new reservation (reserve, run, window) and a
+dispatch are admitted for these four alone, each defined in its section below: THE HALT'S TRIAGE, THE
+LOOP RUN UNDER A HALT, THE SLOT RESERVATION and THE OWED RUN. Every other request is ordinary,
+whoever makes it, and refused as AssignmentInput, since no retry admits it while the halt stands;
+a new one before its box is looked at. The refusal names THE OWED RUN's route where it has one. Every
+other check (lease, cap, measurement exclusivity, a window's suspension) applies to the four as to any.
+
+THE HALT'S TRIAGE (ludics-lite#796). A new reservation under a halt whose request carries
+`triage_reason` is a triage one, and
 the record keeps the halt's generation as `halt_identity`; a dispatch of a triage record from
 another or an ended halt is refused. The halt's TRIAGE is every record not concluded whose
 `halt_identity` is the current generation. One owner holds it, on several boxes: a payload may
@@ -427,16 +434,9 @@ THE CHECKOUT is, and for its reason), and the record keeps it as a top-level `ti
 the record's life (a retry carries the same mark or is refused). The mark's shape, checked on every
 new reservation whether or not a halt stands: exactly `true`, only on `run` (tip-run's own verb;
 `reserve` and `window` refuse it), and only beside a non-standing `correctness` request of
-transport `coordinator`. Under a halt, a NEW reservation is admitted when its request carries
-`triage_reason` (THE HALT'S TRIAGE, unchanged) or its payload carries that mark; a DISPATCH (the
-one inside `run`, and the `dispatch` action) is admitted for a triage record of the current halt or
-a record holding the mark. An admitted marked record's dispatch evidence names the halt's
-generation and quotes its reason (`halt_reason`), so the record says it ran under the halt. The
-boundary, and nothing else: it admits exactly those marked records. A request without
-the mark is refused as before -- a worker's reservation (transport `subagent`, `app` or `cli`, which
-the mark's shape refuses outright) and the coordinator's own ordinary one alike -- and every other
-check (lease, cap, measurement exclusivity, a window's suspension) applies to a marked one as to
-any. A marked record takes no `halt_identity`, so it is never a member of the halt's triage, whose
+transport `coordinator`. Under a halt the mark admits the new reservation, and the marked record's
+dispatch (the one inside `run`, and the `dispatch` action), whose evidence names the halt's
+generation and quotes its reason (`halt_reason`), so the record says it ran under the halt. A marked record takes no `halt_identity`, so it is never a member of the halt's triage, whose
 one-owner rule it neither joins nor blocks; a marked request that also carries `triage_reason` is a
 triage request, held to THE HALT'S TRIAGE. The mark is the lease holder's statement, as
 `integration` is: it does not verify that the command is a loop's suite, and `execution tip-run`'s
@@ -451,9 +451,7 @@ still-`reserved` record's too), and the record's `owed_halt` is the generation i
 under, its dispatch evidence also quoting the halt's reason. With no halt it changes nothing, and a
 later dispatch outside a halt drops `owed_halt`. An owed record is no member of the halt's triage;
 a marked request that also carries `triage_reason` is a triage request, held to THE HALT'S TRIAGE.
-Every other check applies as to any run. Any other ordinary request is refused as AssignmentInput
-(no retry admits it while the halt stands), before the box is looked at, and the refusal names this
-route. The boundary: the mark is the coordinator's statement; nothing here reads the PR. It is no
+The boundary: the mark is the coordinator's statement; nothing here reads the PR. It is no
 route for a measurement, whose window would suspend the triage owner's standing records on the box,
 nor for a standing record, which starts new work.
 
@@ -1116,11 +1114,14 @@ def other_wave(repository: str) -> str | None:
 
 
 def halt_reason(marker: str) -> str:
-    """The reason a HALT marker states now: its last line's text after the stamp (and id), or the
-    line itself when it has neither shape."""
+    """The reason a HALT marker states now, whole: all the text after the stamp and id, which each
+    `halt` rewrites (lease.py). A legacy marker, with no id, has its updates appended: its last line's
+    text after the stamp, or the line itself when it has no such shape."""
+    if found := re.match(r"^\S+ id=\S+ ", marker):
+        return marker[found.end():].rstrip("\n")
     lines = [line for line in marker.splitlines() if line.strip()]
     last = lines[-1] if lines else ""
-    found = re.match(r"^\S+ id=\S+ (.*)$", last) or re.match(r"^update \S+ (.*)$", last)
+    found = re.match(r"^update \S+ (.*)$", last)
     return found.group(1) if found else last
 
 

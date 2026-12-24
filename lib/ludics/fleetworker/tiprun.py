@@ -241,7 +241,8 @@ THE HALT NOTE (ludics#1064). Three loops (cc, CUDA, HIP) once reported one backe
 that a halt already owned, as three. So a concluded answer whose verdict is red (``fail`` or
 ``timeout``) is followed, when a halt stands, by one line saying how the red matches the halt's
 reason, before any ``TIP-RUN TIP`` line: ``TIP-RUN HALT <id> matches the standing halt: <fact>[;
-<fact>...]; the halt's reason: <reason>``. It is a note and nothing else: it changes no verdict, no
+<fact>...]; the halt's reason: <reason>``, a reason of several lines escaped onto it
+(``one_line``). It is a note and nothing else: it changes no verdict, no
 exit status, no record and no halt. What it reads, a fail-closed allowlist:
   - the halt that stops the caller (lease.py's ``standing_halt``: the fleet-wide one, else its
     wave's; HALT_READ), absent only as the registry's
@@ -1198,7 +1199,7 @@ def halt_note(cfg: Config, record: dict[str, Any]) -> None:
             missing = [f"test={t}" for t in tests if t not in named]
     if facts:
         absent = f"; its log does not name {', '.join(missing)}" if missing else ""
-        cli.say(f"TIP-RUN HALT {request_id} matches the standing halt: {'; '.join(facts)}{absent}; the halt's reason: {reason}")
+        cli.say(f"TIP-RUN HALT {request_id} matches the standing halt: {'; '.join(facts)}{absent}; the halt's reason: {one_line(reason)}")
 
 
 def next_tip(cfg: Config, record: dict[str, Any], branch: str) -> int:

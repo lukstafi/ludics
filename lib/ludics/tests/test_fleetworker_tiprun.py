@@ -1261,6 +1261,10 @@ class HaltNote(unittest.TestCase):
                          " which the reason names (inside the halt's span); its log does not name test=gold;"
                          f" the halt's reason: red at {self.OTHER[:8]}, test=gold")
 
+    def test_a_reason_of_several_lines_is_read_whole_and_noted_on_one_line(self) -> None:
+        out = self.wait(self.red(), f"red at {SHA[:8]}\nowner t42")[1]
+        self.assertIn(f"its commit {SHA} is {SHA[:8]}, which the reason names; the halt's reason: red at {SHA[:8]}\\u000aowner t42\n", out)
+
     def test_a_red_outside_the_halt_s_match_is_not_noted(self) -> None:
         for compare in ((0, "diverged"), (0, "behind")):
             rc, out, err, logs, _ = self.wait(self.red(), f"red at {self.OTHER[:8]}, test=golden_einsum", compare=compare)

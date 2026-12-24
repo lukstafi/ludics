@@ -2722,6 +2722,8 @@ class LoopRunUnderHalt(RegistryCase):
 
     def test_the_halts_reason_is_its_current_one(self) -> None:
         self.assertEqual(registry.halt_reason("2026-11-11T00:00:00Z id=h1 cuda red at abc\n"), "cuda red at abc")
+        self.assertEqual(registry.halt_reason("2026-11-11T00:00:00Z id=h1 cuda red at abc\nupdate: owner t42\n"),
+                         "cuda red at abc\nupdate: owner t42", "every line of a reason lease.py wrote")
         legacy = "2026-09-01T00:00:00Z legacy reason\nupdate 2026-09-02T00:00:00Z newer reason\n"
         self.assertEqual(registry.halt_reason(legacy), "newer reason")
         self.assertEqual(registry.halt_reason("2026-09-01T00:00:00Z legacy reason\n"), "2026-09-01T00:00:00Z legacy reason")
@@ -2752,6 +2754,13 @@ class OwedRun(RegistryCase):
         self.assertEqual(self.call("list", {})[1][0]["owed_halt"], "h1", "a stored record reads back")
         rc, _, err = self.call("run", request("t", worker="t1", execution_host="rog", triage_reason="red"), boxes=self.BOXES)
         self.assertEqual(rc, 0, "the triage is still free for its owner: " + err)
+
+    def test_its_evidence_keeps_every_line_of_the_halts_reason(self) -> None:
+        with open(os.path.join(self.root, "HALT"), "w") as f:
+            f.write("2026-12-24T00:00:00Z id=h1 CUDA regression at abc\nowner t42\n")
+        rc, out, err = self.owed()
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out["history"][-1]["data"]["evidence"].endswith("the halt's reason: CUDA regression at abc\nowner t42"))
 
     def test_without_a_halt_the_mark_changes_nothing(self) -> None:
         rc, out, err = self.owed()
