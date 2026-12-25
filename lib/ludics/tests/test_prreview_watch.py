@@ -557,7 +557,7 @@ class Pieces(unittest.TestCase):
 
         def hold(age: int, seen: float = now - 1800) -> int | None:
             with contextlib.redirect_stderr(io.StringIO()):
-                return armed(seen).nudge_hold(nudged(age))
+                return armed(seen).nudge_hold(nudged(age), aged=True)
 
         def remedy() -> str | int | None:
             with contextlib.redirect_stderr(io.StringIO()):

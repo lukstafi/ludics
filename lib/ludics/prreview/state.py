@@ -310,6 +310,14 @@ def _push_unread(head: Head, push: Push) -> str:
     return f"when head {_short(head.sha)} was pushed does not read ({push.why})"
 
 
+def push_unread(ctx: Ctx, pr: str) -> str:
+    """Why the newest push of the PR's head does not read, as the round's own read of it says, or ""
+    when it reads."""
+    head = state_head_read(ctx, pr)
+    push = _due_push(ctx, head)
+    return "" if push.at else _push_unread(head, push)
+
+
 def _not_an_approval(ctx: Ctx, head: Head, plus_at: str) -> str:
     """Why the clock does not make the 👍 at ``plus_at`` the head's approval, or "" when it does: the
     👍 is in a later second than the head's push. A push kept from an earlier round is read again
@@ -1215,7 +1223,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
 def _due_age(ctx: Ctx, head: Head, *others: str) -> int | None:
     """How long a round for the head has been due: the smallest age of its push, the PR's creation
     and the ``others`` that read. None while the push does not read: the rest can be days older than
-    it, and ``watch`` requests a review on this age (``Watch.due_for`` counts for itself then)."""
+    it, and ``watch`` requests a review on this age."""
     pushed = _due_push(ctx, head).at
     return freshest_age(pushed, head.created, *others, now=ctx.clock.time()) if pushed else None
 

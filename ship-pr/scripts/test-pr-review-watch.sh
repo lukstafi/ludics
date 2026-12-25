@@ -1473,30 +1473,58 @@ test_a_clockless_expected_state_says_so_rather_than_guessing() {
 }
 
 # ludics#2034: a head whose push does not read may be newer than every other clock, so its state has
-# no age, and the watch counts it due from its own first sight of it. The window stays open to that,
-# or no window shorter than the grace would ever request the review.
-test_a_head_whose_push_does_not_read_is_due_from_its_first_sight() {
-  local seen
+# no age and it is never due, however long the watch sees it. The window is not lengthened for it, and
+# ends naming the unread push and the move by hand.
+test_a_head_whose_push_does_not_read_is_never_due() {
+  local flag
+  for flag in "" --no-nudge; do
+    reset_fixture
+    WATCH_FLAG=$flag
+    HEAD_AT=2026-09-01T00:00:00Z
+    PR_CREATED_AT="$HEAD_AT"
+    PUSH_LOG=down
+    run_watch 0,0,0 60 1800
+    assert_eq "$(nudges_posted)" 0 "'$flag': no request past a whole grace of watching"
+    assert_eq "$WATCH_RC" 1 "'$flag': the window ends quiet"
+    assert_not_contains "$WATCH_ERR" "extending watch" "'$flag': at the time the caller set"
+    assert_contains "$WATCH_OUT" "while its head's push is unread: when head ${H2:0:7} was pushed does not read (gh: 503" \
+      "'$flag': naming the unread push"
+    assert_contains "$WATCH_OUT" "post the request yourself, once, when the head has stood for 20m (pr-review.sh comment $REPO#7 '@codex review')" \
+      "'$flag': and the move by hand"
+  done
+  # A push that reads again makes the head due as ever.
   reset_fixture
   HEAD_AT=2026-09-01T00:00:00Z
   PR_CREATED_AT="$HEAD_AT"
-  PUSH_LOG=down
-  seen=$(cat "$SHIP_PR_TEST_CLOCK")
+  schedule push_log 0 down
+  schedule push_log 3 up
   NUDGE_ANSWER=502
   run_watch 0,0,0 60 900
   NUDGE_ANSWER=""
-  assert_eq "$(nudges_posted)" 1 "the head gets its one request"
-  [ "$(($(cat "$SHIP_PR_TEST_CLOCK") - seen))" -ge 1200 ] || bail "and not before a whole grace from its first sight"
-  assert_contains "$WATCH_ERR" "extending watch" "for which the window stayed open"
-  assert_contains "$WATCH_ERR" "when head ${H2:0:7} was pushed does not read (gh: 503" "and the state names the unread push"
-  # --no-nudge does not extend its caller's window: it says what it could not read, and to re-arm.
-  reset_fixture
-  WATCH_FLAG=--no-nudge
-  PR_CREATED_AT=2026-09-01T00:00:00Z
-  PUSH_LOG=down
-  run_watch 0,0,0 60 900
-  assert_eq "$WATCH_RC" 1 "the window ends quiet"
-  assert_contains "$WATCH_OUT" "when head ${H2:0:7} was pushed does not read (gh: 503" "naming the unread push"
+  assert_eq "$(nudges_posted)" 1 "control: the head whose push reads gets its one request"
+}
+
+# The same for a head that reads `nudged` by an earlier head's request, whose age counts from that
+# request and says nothing of the push.
+test_an_earlier_request_does_not_date_an_unread_push() {
+  local log
+  for log in down up; do
+    reset_fixture
+    PUSHED_AT=$(clock_at -1800)
+    PR_CREATED_AT=$(clock_at -9000)
+    schedule comments 0 "$(jq -cn --arg at "$(clock_at -2400)" '[{id:700,user:{login:"me"},created_at:$at,body:"@codex review"}]')"
+    schedule push_log 0 up
+    schedule push_log 2 "$log"
+    NUDGE_ANSWER=502
+    run_watch 0,699,0 60 900
+    NUDGE_ANSWER=""
+    if [ "$log" = down ]; then
+      assert_eq "$(nudges_posted)" 0 "no request while the push does not read"
+      assert_contains "$WATCH_OUT" "while its head's push is unread" "and the exit says so"
+    else
+      assert_eq "$(nudges_posted)" 1 "control: the same head with its push read"
+    fi
+  done
 }
 
 # ludics#2034: a 👍 the push cannot date does not end the wait as an approval, and no request is posted
@@ -1565,6 +1593,31 @@ test_a_head_that_came_back_is_due_from_its_return() {
     assert_eq "$(nudges_posted)" 0 "$thumb: no request inside the returned head's grace"
     assert_contains "$WATCH_OUT" "due for 10m" "$thumb: the age is the return's"
   done
+}
+
+# The two ways past that clock (the confirm review of #2092): a return only the verdict's final poll
+# reads (round 5, the verdict being round 4's), and a push that stops reading after a return the watch
+# had read, when the watch has seen the head for longer than the grace.
+test_a_return_the_final_poll_reads_is_not_nudged() {
+  reset_fixture
+  PR_CREATED_AT=$(clock_at -9000)
+  schedule pushed_at 0 "$(clock_at -1800)"
+  schedule pushed_at 5 "$(clock_at 400)"
+  run_watch 0,0,0 60 900
+  assert_eq "$(nudges_posted)" 0 "no request inside the returned head's grace"
+}
+
+test_a_push_unread_after_a_return_is_not_nudged() {
+  reset_fixture
+  retune REVIEW_POLL_CAP=60
+  PR_CREATED_AT=$(clock_at -9000)
+  schedule pushed_at 0 "$(clock_at -60)"
+  schedule pushed_at 15 "$(clock_at 840)"
+  schedule push_log 0 up
+  schedule push_log 21 down
+  run_watch 0,0,0 60 1800
+  assert_eq "$(nudges_posted)" 0 "no request inside the returned head's grace"
+  assert_contains "$WATCH_OUT" "while its head's push is unread" "and the exit names the unread push"
 }
 
 # --- duplicated inline threads ----------------------------------------------------------------
@@ -3138,11 +3191,10 @@ test_no_nudge_advises_no_request_the_watch_would_not_post() {
       set -- 0,699,0 60 600
       ;;
     thumb)
-      # A 👍 no push dates, in a window past the grace the watch counts for itself.
+      # A 👍 no push dates: the head is never due, and the window's end says what stands.
       PUSH_LOG=down
       schedule reactions 0 "[$(reaction +1 "$(clock_at -2900)")]"
-      set -- 0,700,0 60 1500
-      want="--no-nudge: not nudged (a 👍 from $REVIEWER"
+      want="--no-nudge: not nudged (a 👍 from $REVIEWER" rc=1
       ;;
     in-grace | spent)
       local at=-100
@@ -3806,10 +3858,13 @@ tests=(
   test_the_review_clock_starts_no_earlier_than_the_pr
   test_the_review_clock_is_the_push_not_the_commit_date
   test_a_clockless_expected_state_says_so_rather_than_guessing
-  test_a_head_whose_push_does_not_read_is_due_from_its_first_sight
+  test_a_head_whose_push_does_not_read_is_never_due
+  test_an_earlier_request_does_not_date_an_unread_push
   test_a_thumbs_up_waits_for_the_push_to_read
   test_a_kept_push_does_not_approve_a_head_that_came_back
   test_a_head_that_came_back_is_due_from_its_return
+  test_a_return_the_final_poll_reads_is_not_nudged
+  test_a_push_unread_after_a_return_is_not_nudged
   test_an_approval_over_findings_scrolled_past_is_not_clean
   test_the_exit_counts_threads_by_head
   test_an_approval_landing_in_the_final_poll_is_checked_too
