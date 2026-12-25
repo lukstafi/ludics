@@ -1648,6 +1648,31 @@ if [ "$rc" -eq 125 ] && grep -qF 'unittest could not load toy.tests.test_imports
 else
   ko "unloadable name in the command form: rc=$rc -- $out"
 fi
+# A program that a test, or its module as it is imported, starts in the same process is not the run's.
+cat >"$P/lib/toy/tests/test_inner.py" <<'EOF'
+import sys
+import unittest
+
+
+def inner(main):
+    program = main(module=None, argv=["inner", "absent_module"], exit=False)
+    return len(program.result.errors)
+
+
+IMPORTED = inner(unittest.main)
+
+
+class T(unittest.TestCase):
+    def test_inner(self):
+        self.assertEqual((IMPORTED, inner(unittest.main), inner(sys.modules["unittest.main"].main)), (1, 1, 1))
+EOF
+run_py --command --also lib/toy/tests/test_inner.py -- scripts/py -m unittest toy.tests.test_inner
+if [ "$rc" -eq 0 ] && grep -qF 'exit 0 on origin/main: OK' <<<"$out"; then
+  ok "...and leaves a unittest program that a test starts itself alone"
+else
+  ko "an inner unittest.main in the command form: rc=$rc -- $out"
+fi
+rm -f "$P/lib/toy/tests/test_inner.py"
 run_py --command --base fixed -- scripts/py -m unittest discover -s lib -t lib -p 'test_*.py'
 if [ "$rc" -eq 0 ] && grep -qF 'Ran 1 test' <<<"$out"; then ok "...and still discovers"; else ko "discover in the command form: rc=$rc -- $out"; fi
 run_py --command --also lib/toy/tests/test_imports.py -- sh -c 'scripts/py -m unittest toy.tests.test_imports.T.test_module'

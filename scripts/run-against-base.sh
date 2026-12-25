@@ -1351,20 +1351,28 @@ fi
 # reason is left to run as unittest runs it. After the run <mark>.red has the red tests that an import
 # error ended (AN IMPORT IS NO TEST, in the header), two lines each -- the test, then the error, for a
 # module that could not be imported the one inside it -- and last a line with the count of all the red
-# tests. A result of the tests' own, a runner they start in this process, is not this run's.
+# tests. All of it is subclasses that only `python -m unittest`'s own call gets: `unittest.main` stays what
+# it was for the tests, so a program or a runner that they start in this process is none of this run's.
 UNITTEST_MAIN='import runpy, sys
 mark = sys.argv.pop(1)
 open(mark, "w").close()
 import re, unittest
-ended = []
-def noting(method):
-    def note(result, *args):
-        if args[-1] is not None and args[-1][0] in (ImportError, ModuleNotFoundError):
-            ended.append((result, args[-2], args[-1][1]))
-        return method(result, *args)
-    return note
-for method in "addError", "addSubTest":
-    setattr(unittest.TestResult, method, noting(getattr(unittest.TestResult, method)))
+program_module = sys.modules["unittest.main"]
+class Result(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ended = []
+    def note(self, test, err):
+        if err is not None and err[0] in (ImportError, ModuleNotFoundError):
+            self.ended.append((test, err[1]))
+    def addError(self, test, err):
+        self.note(test, err)
+        super().addError(test, err)
+    def addSubTest(self, test, subtest, err):
+        self.note(subtest, err)
+        super().addSubTest(test, subtest, err)
+class Runner(unittest.TextTestRunner):
+    resultclass = Result
 def tests(suite):
     for test in suite:
         yield from tests(test) if isinstance(test, unittest.TestSuite) else [test]
@@ -1380,23 +1388,27 @@ def reason(error):
     inside = re.findall(r"^(?:ImportError|ModuleNotFoundError): .*", str(error), re.M)
     return inside[-1] if inside else type(error).__name__ + ": " + str(error)
 def write_red(result):
-    lines = [line for whose, test, error in ended if whose is result for line in (str(test), reason(error))]
+    lines = [line for test, error in result.ended for line in (str(test), reason(error))]
     lines.append(str(len(result.errors) + len(result.failures) + len(result.unexpectedSuccesses)))
     with open(mark + ".red", "w") as out:
         out.writelines(" ".join(line.split()) + "\n" for line in lines)
-run = unittest.TestProgram.runTests
-def run_loaded(program):
-    for name, loaded in zip(getattr(program, "testNames", None) or (), program.test):
-        if any(missing(name, test) for test in tests([loaded])):
-            with open(mark, "w") as out:
-                out.write(name)
-            sys.exit(1)
-    try:
-        run(program)
-    finally:
-        if getattr(program, "result", None) is not None:
-            write_red(program.result)
-unittest.TestProgram.runTests = run_loaded
+class Program(unittest.TestProgram):
+    result = None
+    def __init__(self, *args, **kwargs):
+        program_module.main = unittest.TestProgram
+        super().__init__(*args, testRunner=Runner, **kwargs)
+    def runTests(self):
+        for name, loaded in zip(getattr(self, "testNames", None) or (), self.test):
+            if any(missing(name, test) for test in tests([loaded])):
+                with open(mark, "w") as out:
+                    out.write(name)
+                sys.exit(1)
+        try:
+            super().runTests()
+        finally:
+            if self.result is not None:
+                write_red(self.result)
+program_module.main = Program
 runpy.run_module("unittest", run_name="__main__", alter_sys=True)'
 py_note=
 started=
