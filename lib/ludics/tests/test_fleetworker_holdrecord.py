@@ -185,7 +185,7 @@ class Ended(Scratch):
                 self.assertRaises(cli.Exit) as raised, contextlib.redirect_stderr(err):
             slot.run_command(slot.HOLD_PREFIX, "box", ["true"], None, "", None, record=record)
         self.assertIsInstance(seen.get("output"), int)
-        self.assertIs(seen.get("reap"), True)
+        self.assertEqual(seen.get("reap"), "--record")
         probed.assert_called_with(4242)
         if running:
             self.assertIn("still runs after it was ended", err.getvalue())

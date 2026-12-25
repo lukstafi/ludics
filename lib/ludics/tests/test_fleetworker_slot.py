@@ -2053,8 +2053,8 @@ class RegistryUnread(unittest.TestCase):
                                                    " last few minutes may only need its ssh to far-anchor"))
         self.assertIn("retry", unread.lines[1])
         self.assertIn("wake-lab.sh --wait", unread.lines[1])
-        # ...qualified: wake-lab asks a native-Linux box's leg and never a WSL guest's.
-        self.assertIn("on a native-Linux box", unread.lines[1])
+        # ...qualified: wake-lab asks a native-Linux or macOS box's leg and never a WSL guest's.
+        self.assertIn("(on a native-Linux or macOS box, ", unread.lines[1])
         # ...and naming this anchor, since wake-lab's own default would ask a different one.
         self.assertIn("WAKE_LAB_ANCHOR=far-anchor wake-lab.sh --wait testbox waits", unread.lines[1])
 

@@ -243,14 +243,15 @@ def _await_exit(pid: int, timeout: float) -> None:
 
 def run(command: Sequence[str], deadline: float | None, label: str,
         say: Callable[[str], None], grace: float = GRACE,
-        started: Callable[[int], None] | None = None, output: int | None = None, reap: bool = False) -> Outcome:
+        started: Callable[[int], None] | None = None, output: int | None = None, reap: str = "") -> Outcome:
     """Run ``command`` as a session leader, wait for it under the deadline and the forwarded
     signals, and say (through ``say``, prefixed with ``label``) whenever this wrapper ended the
     group. ``started`` is told the group's id once the command runs (a measurement's hold leaves
     that group out of its GPU co-tenants, ``cotenants.py``). ``output``, when given, is a descriptor
     to be the command's stdout and stderr (a hold's run record, ``holdrecord.py``); else it inherits
-    this wrapper's. ``reap`` ends what is left of the group once its leader has exited, as a
-    deadline does (a hold's run record: its published exit means no process of the command remains).
+    this wrapper's. ``reap``, when given, ends what is left of the group once its leader has exited,
+    as a deadline does (a hold's run record: its published exit means no process of the command
+    remains); it is the caller's reason for that, which the line saying so gives.
     Raises OSError when the command cannot be started (nothing is left running then)."""
     received: list[int] = []  # every forwarded signal taken, in order
     armed = [False]  # whether the handler raises (only while the leader is waited for)
@@ -317,8 +318,8 @@ def run(command: Sequence[str], deadline: float | None, label: str,
             code = leader.wait()  # reaped already: its status
             outcome = Killed(-code) if code < 0 else Exited(code)
             if (deadline or reap) and group_alive(pgid):
-                why = "--deadline" if deadline else "--record"
-                say(f"{label}: the command ended, and its process group {pgid} still runs: ending it ({why})")
+                say(f"{label}: the command ended, and its process group {pgid} still runs: ending it"
+                    f" ({reap or '--deadline'})")
                 end_group(pgid, grace, None)
         # Every signal the handler took while armed ended the wait above, so one recorded beyond
         # that came while the group was being ended. The wrapper was signalled all the same, and

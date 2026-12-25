@@ -134,9 +134,10 @@ class Conclusions(unittest.TestCase):
     def test_an_owned_listing_ends_what_its_transport_left_running(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
         with mock.patch.object(execution, "far_argv", return_value=["bash", "-c", "sleep 60 & echo $!; exit 9"]), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(io.StringIO()) as err:
             done = execution.listing(cfg, owned=True)
         self.assertEqual(done.rc, 9)
+        self.assertIn("still runs: ending it (a registry read leaves nothing running)", err.getvalue())
         pid = int(done.out)
         try:
             for _ in range(100):  # the orphan's new parent reaps it a moment after the kill

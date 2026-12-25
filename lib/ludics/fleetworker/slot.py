@@ -990,7 +990,7 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     grace = graces.seconds(graces.NESTED if nested else graces.WRAPPER, os.environ)
     try:
         outcome = group.run(command, deadline, f"{prefix} {box}", errline, grace=grace, started=started, output=output,
-                              reap=record is not None)
+                              reap="" if record is None else "--record")
     except OSError as exc:
         # A script whose interpreter is missing passes the lookup above and fails here.
         refuse_unrunnable(prefix, box, command, exc)
@@ -1731,7 +1731,7 @@ def unreachable_lines(anchor: str, caller: str, voice: Voice = SLOT_VOICE) -> tu
     retry = (f"{voice.prefix} UNREACHABLE {anchor}: a box woken in the last few minutes may only need its"
              f" ssh to {anchor} to come up; retry in a minute")
     if WAKE_LAB_ANCHOR.fullmatch(anchor):
-        retry += (f" (on a native-Linux box, WAKE_LAB_ANCHOR={anchor} wake-lab.sh --wait {box} waits for that"
+        retry += (f" (on a native-Linux or macOS box, WAKE_LAB_ANCHOR={anchor} wake-lab.sh --wait {box} waits for that"
                   " leg; it does not ask a WSL guest's)")
     else:
         retry += ", once its route to the anchor is up"
@@ -1747,7 +1747,7 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
         # answer is the answer. The first minute after a wake is the exception (ludics-lite#617):
         # the box's sshd answers before its own ssh to the anchor does, so the second line tells
         # the caller that a retry may be all it needs, and -- for an anchor wake-lab accepts, on a
-        # native-Linux box -- that `wake-lab.sh --wait` waits for it. The command names this
+        # native-Linux or macOS box -- that `wake-lab.sh --wait` waits for it. The command names this
         # anchor, this box's spelling of it, as WAKE_LAB_ANCHOR wants: wake-lab's own default
         # (mac-studio) is FLEET_ANCHOR's default, not whatever this one is. The box it names is this
         # host, whose ssh failed: a leg's ``box`` is its execution host, which made no read here.
