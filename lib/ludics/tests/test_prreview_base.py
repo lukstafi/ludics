@@ -1379,6 +1379,64 @@ class AdvisoryStopped(unittest.TestCase):
         self.assertEqual(rc, 4, out)
         self.assertIn("none of its newest 100 push runs", out)
 
+    def test_a_released_stop_excuses_its_own_run_alone(self) -> None:
+        """#2043: the tip's own judged run under the released stop is read, wherever it stands in the
+        rows; its red is the tip's unless advisory jobs alone explain it. An older commit's red is
+        answered by the released run, whose required jobs passed, as by a green one."""
+        jobs_of = {"stopped": ("cancelled", "success", "cancelled"), "required": ("failure", "failure", "success"),
+                   "advisory": ("failure", "success", "failure"), "green": ("success", "success", "success")}
+
+        def page(*under: tuple[str, str]) -> dict[str, Answer]:
+            rows: list[dict[str, object]] = []
+            more: dict[str, Answer] = {"repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}
+            for n, (sha, state) in enumerate(((C, "stopped"), *under)):
+                concl, ubuntu, mac = jobs_of[state]
+                rows.append({"head_sha": sha, "conclusion": concl, "id": 1000 + n, "run_attempt": 1})
+                for of in ("", "/attempts/1"):
+                    more[f"repos/o/r/actions/runs/{1000 + n}{of}/jobs?per_page=100"] = json.dumps(
+                        {"jobs": [job(UBUNTU, ubuntu), job(MAC, mac)]})
+            return world(C, runs(*rows), **more)
+
+        stopped_line = f"  advisory-stopped  ci — cancelled at {C[:8]}"
+        for name, under in (("next", [(C, "required")]),
+                            ("under a second stop", [(C, "stopped"), (C, "required")]),
+                            ("under another commit's green", [(A, "green"), (C, "required")]),
+                            ("under another commit's red", [(A, "advisory"), (C, "required"), (A, "green")])):
+            for flags in ((), ("--snapshot",), ("--wait=900",)):
+                with self.subTest(name, flags=flags):
+                    rc, out, _, record = self._base(page(*under), *flags)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn("1 workflow(s) failed", out)
+                    self.assertIn(stopped_line, out)
+                    self.assertIn(f"  RED      ci — failure at {C[:8]}", out)
+                    self.assertIn(f"failed job(s): {UBUNTU} (failure)\n", out)
+                    self.assertNotIn(f"{MAC} (failure)", out, "the detail is the tip's run's, not a newer commit's")
+                    self.assertIn(f"(not an advisory-only red: {UBUNTU} (failure) is not advisory)", out)
+                    self.assertIsNone(record, "the file is written at a green alone")
+        with self.subTest("without the flag"):
+            rc, out, _, _ = self._base(page((C, "required")), advisory=False)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"failed job(s): {UBUNTU} (failure)\n", out)
+        with self.subTest("an advisory failure of the tip's"):
+            rc, out, _, record = self._base(page((C, "advisory")), "--wait=900")
+            self.assertEqual(rc, 0, out)
+            self.assertIn(stopped_line, out)
+            self.assertIn(f"  advisory-red  ci — failure at {C[:8]}", out)
+            self.assertEqual(record, [{"workflow": "ci", "sha": C, "run": "1001", "job": MAC, "conclusion": "failure"}])
+        for name, under in (("the tip's own green", [(C, "green"), (C, "required")]), ("an older red", [(A, "required")]),
+                            ("a second stop", [(C, "stopped")])):
+            with self.subTest(name):
+                rc, out, _, record = self._base(page(*under), "--wait=900")
+                self.assertEqual(rc, 0, out)
+                self.assertNotIn("  RED  ", out)
+                self.assertEqual(record, [])
+        with self.subTest("the red run's jobs unread"):
+            answers = page((C, "advisory"))
+            answers["repos/o/r/actions/runs/1001/attempts/1/jobs?per_page=100"] = (1, "gh: Bad Gateway (HTTP 502)")
+            rc, out, _, _ = self._base(answers)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("which job failed is UNKNOWN", out)
+
     def test_any_other_cancel_keeps_the_no_tip_verdict_end(self) -> None:
         """The release is not widened: a required job cancelled, red or unfinished, no advisory job
         stopped, a jobs or list read that fails, or a stop that is not ``cancelled``."""
@@ -2131,17 +2189,15 @@ class IntegrationLegs(unittest.TestCase):
     def test_no_listing_of_two_runs_is_green_over_a_standing_red(self) -> None:
         """Every listing of one or two push runs over the tip and another commit. A red stands when the
         newest judged run, of the branch or of the tip, failed and no advisory release excuses it.
-
-        BOUNDARY: under ``--advisory-red`` a listing that opens with the tip's own run stopped only in
-        advisory jobs is not asked. That release (#967) reads no older run, with or without legs."""
+        Under ``--advisory-red`` a listing that opens with the tip's own run stopped only in advisory
+        jobs is judged at the tip, so the tip's next judged run alone is asked (#2043)."""
         kinds = [(sha, state) for sha in (A, C) for state in self.STATES]
         greens = 0
         for flags in ((), ("--advisory-red", "@DIR@/adv.json")):
             for listing in [(run,) for run in kinds] + [(run, under) for run in kinds for under in kinds]:
-                if flags and listing[0] == (C, "stopped"):
-                    continue
+                released = bool(flags) and listing[0] == (C, "stopped")
                 judged = [run for run in listing if run[1] in ("green", "required", "advisory")]
-                newest = [*judged[:1], *[run for run in judged if run[0] == C][:1]]
+                newest = [*([] if released else judged[:1]), *[run for run in judged if run[0] == C][:1]]
                 standing = any(state == "required" or (state == "advisory" and not flags) for _, state in newest)
                 rc, out = self._listed(listing, *flags)
                 greens += rc == 0

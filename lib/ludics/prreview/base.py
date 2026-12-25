@@ -109,6 +109,11 @@ required job red, cancelled or unfinished, no advisory job stopped, or a list or
 fails, keeps today's reading, with a note naming why. A released run is the tip's verdict even
 when none of the workflow's newest 100 runs judged the branch: no history past it is needed. The jobs read is the gate's, the run's latest
 attempt, as ``checks`` reads it; no stopped job is written to the file, which records reds.
+The release excuses its own run alone (#2043): the tip's newest JUDGED run of the workflow in the rows
+read, whatever runs stand between, is read under it, and its red is the tip's red unless it is in
+advisory jobs alone. BOUNDARY: another commit's older red does not hold a released tip, whose required
+jobs all passed, as it does not hold a green one; and a stopped run under the release judged nothing,
+as anywhere here, whatever its jobs say.
 
 The flag's file is an OUTPUT: ``base`` writes it, and never reads it as the advisory list -- the
 list is the default branch's, over the API (#704: a coordinator passed the checkout's
@@ -2312,8 +2317,9 @@ class Wait:
             # --advisory-red (#967): the tip's own newest run, completed and concluded cancelled,
             # whose stop the repository's advisory jobs alone explain (``Base.stopped_hold``, the
             # release ``checks``/``merge`` give a head's run, #958), is the tip's verdict: green for
-            # the wait and the report, on an ``advisory-stopped`` line of its own. A run it does not
-            # release is read as without the flag, with a note saying why.
+            # the wait and the report, on an ``advisory-stopped`` line of its own, unless the tip's own
+            # judged run under it is red (#2043, below). A run it does not release is read as
+            # without the flag, with a note saying why.
             released = False
             stopped_standing = ""
             if (self.args.advisory_red and tip and status == "completed" and f.csha == tip
@@ -2402,10 +2408,18 @@ class Wait:
                 tip_rerun = (f"           (the tip's own run was cancelled; put the tip back in line with:"
                              f" {tip_whole_run_advice(f.crun, repo, branch)})\n")
             crun, cattempt = f.crun, f.cattempt
+            history: Sequence[RunRow] = self.allruns
             if released:
                 out.append(f"  advisory-stopped  {name} — {concl} at {csha[:8]} ({cwhen}), stopped only in"
                            " jobs the repository's advisory list names, every other job of it passed"
                            f"  {curl}\n")
+                # The release excuses its own run alone (#2043): a red of the tip's under it is judged
+                # below as any red is, its detail read from that run down, not from a newer commit's.
+                own = judged_run(raw, f.wfid, tip)
+                if own is not None and conclusion_class(own.conclusion) == "red":
+                    concl, csha, cwhen, curl = own.conclusion, own.head_sha, own.created_at, own.url
+                    crun, cattempt = own.run_id, own.attempt
+                    history = raw[raw.index(own):]
             elif conclusion_class(concl) == "nogo" and f.vsha != "-":
                 stopped_note = (f"           (newest completed run: {concl} at {csha[:8]}, stopped not"
                                 " judged — verdict above is the newest judged run)\n")
@@ -2426,7 +2440,7 @@ class Wait:
                                f" advisory job(s): {jobs}  {curl}\n")
                     advisory = True
             match klass:
-                case _ if released:
+                case "nogo" if released:
                     pass
                 case "red" if advisory:
                     pass
@@ -2435,7 +2449,7 @@ class Wait:
                     if tip and csha == tip:
                         rnd.red_at_tip += 1
                     out.append(f"  RED      {name} — {concl} at {csha[:8]} ({cwhen})  {curl}\n")
-                    out.append(b.red_detail(f.wfid, self.allruns))
+                    out.append(b.red_detail(f.wfid, history))
                     if standing:
                         out.append(f"           (not an advisory-only red: {standing})\n")
                 case "green":
@@ -2464,7 +2478,7 @@ class Wait:
                 stopped_note += (f"           (the tip's cancelled run is not stopped only in advisory jobs:"
                                  f" {stopped_standing})\n")
             out.append(stopped_note + older_active + tip_rerun + trig_note)
-            # A released tip run is the tip's verdict, so no history past it is needed.
+            # A released tip run judges the tip, so no history past the rows read is needed.
             if f.wfid in rnd.exhausted_wids and not released:
                 rnd.exhausted.append(name)
                 out.append(f"           ({name}: none of its newest 100 push runs on {branch} judged it,"
