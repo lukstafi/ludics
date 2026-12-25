@@ -218,7 +218,8 @@ loop run is on its box finds one token fewer for at most that run.
 Alternation needs both backends' boxes free at some start. When one backend's boxes stay down or
 busy (outstanding workers' runs, which the loop yields to), the loop runs only the others, and that
 backend's reds reach master unseen. `fleet-worker.sh execution tip-run --coverage <wave.json>`
-prints `overdue=yes` for a backend once another has run twice since its newest run that ran, and the
+prints `overdue=yes` for a backend once another has run twice since its newest run that ran (or
+since the wave's first merge), and the
 coordinator makes room for its run. Down: it wakes that backend's box (`wake-lab.sh --wait <box>`:
 rog for CUDA, minix for HIP) and asks the user to wake tuf when only tuf would do. The loop itself
 still wakes nothing. Busy: when the overdue backend's box next has no outstanding record but a

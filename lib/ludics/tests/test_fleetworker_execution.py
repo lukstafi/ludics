@@ -1371,7 +1371,7 @@ class IntegrationRecordsVerb(unittest.TestCase):
 
     def test_covering_names_the_pass_that_first_covered_a_landing(self) -> None:
         def row(tip: str, rid: str, hour: int) -> tuple[int, str, str]:
-            return 0, f"{tip}\tpass\t{rid}\t2026-10-05T{hour:02}:00:00+00:00\tbg-run:tuf:/runs/{rid}\n", ""
+            return 0, f"{tip}\tpass\t{rid}\t2026-10-05T{hour:02}:00:00+00:00\ttuf:/runs/{rid}\n", ""
         self.assertEqual(self.covering(self.L[1]), row(self.L[1], "cc-1", 1), "a pass at the landing itself covers it")
         self.assertEqual(self.covering(self.L[2]), row(self.L[3], "cc-3", 3), "a red covers nothing, the next tip's first pass does")
         self.assertEqual(self.covering(self.L[0]), row(self.L[1], "cc-1", 1), "every page is read")
@@ -1390,13 +1390,22 @@ class IntegrationRecordsVerb(unittest.TestCase):
         with self.subTest("a page short of its own total"), mock.patch.object(self, "github", side_effect=short):
             self.assertEqual(self.covering(self.L[1])[:2], (3, ""))
 
+    def test_a_credited_pass_keeps_its_tip_and_names_the_execution_it_cites(self) -> None:
+        ran = record("cc-1", observed_sha=self.L[1], handle="bg-run:tuf:/runs/one")
+        for citation, where in (("cc-1", "tuf:/runs/one"), ("worker:/runs/two", "worker:/runs/two")):
+            with self.subTest(citation):
+                credit = record("cc-2", observed_sha=self.L[3], handle=f"credit:{citation}", updated_at="2026-10-05T03:00:00+00:00",
+                                credit={"sha": self.L[1], "record": citation})
+                self.assertEqual(self.covering(self.L[2], records=[ran, credit]),
+                                 (0, f"{self.L[3]}\tpass\tcc-2\t2026-10-05T03:00:00+00:00\tcredit:{citation}\t{where}\n", ""))
+
     def test_covering_takes_one_leg_and_no_red(self) -> None:
-        legs = [record("leg-a", integration_leg="linux", observed_sha=self.L[4], handle="credit:x", request={"execution_host": "tuf"})]
+        legs = [record("leg-a", integration_leg="linux", observed_sha=self.L[4], handle="test-run:x", request={"execution_host": "tuf"})]
         with self.assertRaises(cli.Exit) as caught:
             self.covering(self.L[1], records=legs)
         self.assertIn("--covering over the records of integration legs linux", caught.exception.message)
         self.assertEqual(self.covering(self.L[1], "--leg", "linux", records=legs)[1],
-                         f"{self.L[4]}\tpass\tleg-a\t2026-10-05T00:00:00+00:00\tlinux\ttuf\tcredit:x\n")
+                         f"{self.L[4]}\tpass\tleg-a\t2026-10-05T00:00:00+00:00\tlinux\ttuf\ttest-run:x\n")
         for bad in (["--covering", "abc123"], ["--covering", self.L[1], "--verdict", "fail"]):
             with self.subTest(bad), self.assertRaises(cli.Exit) as caught, contextlib.redirect_stderr(io.StringIO()):
                 gate.cmd_integration_records(load_config("/nonexistent/x/scripts/fleet-worker.sh", {}, host="t"), ["example/project", *bad])

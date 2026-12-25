@@ -292,7 +292,8 @@
 #   fleet-worker.sh execution tip-run --coverage <wave.json>
 #                          # for each backend of the wave's GPU loop, and each box of it: its newest
 #                          # full-loop run that passed or failed, how many each other backend has had
-#                          # since, and whether that makes it overdue (tiprun.py, THE COVERAGE)
+#                          # since (or since the wave's first merge, with no run of its own), and
+#                          # whether that makes it overdue (tiprun.py, THE COVERAGE)
 #   fleet-worker.sh execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap]
 #                          [--deadline <seconds>] [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]...
 #                          [--wave <wave.json>] [--wake] [--message <file>]

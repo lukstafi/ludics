@@ -12,6 +12,7 @@ import signal
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -19,7 +20,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
-from ludics.fleetworker import farside, lease, leg, tiprun
+from ludics.fleetworker import farside, gate, lease, leg, tiprun
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.tiprun import (concluded_line, far_facts, loop_backend, next_id, parse, parse_wait, request_problem,
                                        started_run, yielding_to)
@@ -208,14 +209,17 @@ class Coverage(unittest.TestCase):
         return {"request_id": f"wv-{backend}-{n}", "request": req, "state": "concluded", "verdict": verdict, "observed_sha": SHA,
                 "created_at": f"2026-12-25T10:{minute:02}:00+00:00", "pinned_backend": backend, "full_loop": True, **more}
 
-    def coverage(self, records: list[dict[str, Any]] | None, loops: dict[str, Any] | None = None) -> tuple[int, list[str]]:
+    def coverage(self, records: list[dict[str, Any]] | None, loops: dict[str, Any] | None = None,
+                 merged: list[str] | str = ["2026-12-25T10:00:30Z"]) -> tuple[int, list[str]]:
         path = os.path.join(self.dir, "wave.json")
         cc = {**self.loop("cc", "tuf"), "purpose": "cc integration loop", "cpu": True, "integration": True}
         loops = {"a": self.loop("cuda", "rog"), "b": self.loop("metal", "studio"), "c": self.loop("multidev_cc", "minix")} if loops is None else loops
         Path(path).write_text(json.dumps(wave_data(self.dir, loops={"cc": cc, **loops})))
         listed = Done(1, "") if records is None else Done(0, json.dumps(records))
-        with mock.patch("ludics.fleetworker.gate.listing", return_value=listed):
+        with mock.patch("ludics.fleetworker.gate.listing", return_value=listed), \
+                mock.patch.object(gate, "github", return_value=merged) as asked:
             rc, out, _ = captured(tiprun.cmd_tip_run, self.cfg, ["--coverage", path])
+        self.asked = [call.args[0] for call in asked.call_args_list]
         return rc, out.splitlines()
 
     def overdue(self, records: list[dict[str, Any]]) -> dict[str, str]:
@@ -241,6 +245,27 @@ class Coverage(unittest.TestCase):
         one_each = [self.ran("cuda", 1, 2), self.ran("metal", 1, 3)]
         self.assertEqual(self.overdue(one_each), {"cuda": "overdue=no", "metal": "overdue=no", "multidev_cc": "overdue=no"})
         self.assertEqual(self.overdue([*one_each, self.ran("cuda", 2, 4)])["multidev_cc"], "overdue=yes")
+
+    def test_a_backend_never_covered_counts_from_the_waves_first_merge(self) -> None:
+        before, after, second = self.ran("cuda", 1, 2), self.ran("cuda", 2, 6), self.ran("cuda", 3, 9)
+        def metal(records: list[dict[str, Any]], merged: list[str]) -> str:
+            row = next(line for line in self.coverage(records, merged=merged)[1] if line.startswith("TIP-RUN COVERAGE metal overdue="))
+            return f"{row.split()[3]} {row.split()[-1]}"
+        at = ["2026-12-25T10:05:00Z"]
+        self.assertEqual(metal([before, after], at), "overdue=no since=cuda:1,multidev_cc:0")
+        self.assertEqual(metal([before, after, second], at), "overdue=yes since=cuda:2,multidev_cc:0")
+        self.assertEqual(metal([before, after, second], [""]), "overdue=no since=cuda:0,multidev_cc:0", "nothing merged, nothing to cover")
+        self.assertEqual(metal([self.ran("metal", 1, 1, "studio"), before, after], at), "overdue=yes since=cuda:2,multidev_cc:0",
+                         "a backend that ran counts from its own run")
+        self.assertEqual([urllib.parse.unquote(path) for path in self.asked], [
+            "search/issues?q=repo:o/staging is:pr is:merged head:claude/w1- head:codex/w1- head:gemini/w1-&sort=created&order=asc&per_page=100"])
+
+    def test_a_standby_is_listed_before_its_first_run_and_after(self) -> None:
+        loops = {"m": {**self.loop("multidev_cc", "rog"), "cpu": True, "reserve_slot": True, "standby": {"box": "minix", "checkout": "/s"}}}
+        row = "TIP-RUN COVERAGE multidev_cc box=minix newest="
+        self.assertIn(row + "- verdict=- sha=- reserved=- since=-", self.coverage([], loops)[1])
+        rows = self.coverage([self.ran("multidev_cc", 1, 4, "minix")], loops)[1]
+        self.assertEqual([line.split(" verdict=")[0] for line in rows if line.startswith(row)], [row + "wv-multidev_cc-1"])
 
     def test_only_a_full_run_of_this_wave_that_judged_counts(self) -> None:
         foreign = self.ran("cuda", 8, 9)
@@ -271,6 +296,8 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.coverage([], {}), (0, ["TIP-RUN COVERAGE none: wv names no GPU loop and has no run of one"]))
         rc, out = self.coverage(None)
         self.assertEqual((rc, out[0].startswith("TIP-RUN UNKNOWN coverage of wv: ")), (4, True), out)
+        self.assertEqual(self.coverage([], merged="gh: HTTP 502"),
+                         (4, ["TIP-RUN UNKNOWN coverage of wv: its first merge in o/staging could not be read (gh: HTTP 502)"]))
         for args in ([], ["--x"], ["/a", "/b"]):
             with self.subTest(args):
                 self.assertEqual(captured(tiprun.cmd_tip_run, self.cfg, ["--coverage", *args])[0], 2)

@@ -555,8 +555,7 @@ class Driver:
 
     def boxes(self) -> list[tuple[str, str]]:
         """The loop's (box, checkout) pairs: home, then the standby."""
-        standby = self.loop.standby
-        return [(self.loop.box, self.loop.checkout), *([(standby.box, standby.checkout)] if standby else [])]
+        return self.loop.places()
 
     def of_leg(self, record: dict[str, Any]) -> bool:
         """Whether the run judges a tip for this loop's leg (THE LEG); any run does where it has none."""

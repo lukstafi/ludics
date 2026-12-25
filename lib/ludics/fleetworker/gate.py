@@ -28,9 +28,10 @@ listing, never a write.
 THE COVERING TIP (ludics#941). ``integration-records ... --covering <sha>`` prints one row, the pass
 that first covered the landing <sha> (one full SHA, a commit on the first-parent chain of the
 repository's default branch, where the loops' tips are): of the passes the same options list, those
-at <sha> or a later commit of that chain, the one concluded first. The row is that record's, with one
-more column, its ``handle``: ``bg-run:<box>:<run directory>`` for a run ``tip-run`` started,
-``credit:<citation>`` for a credited pass. The chain is GitHub's (``compare``, every page), so
+at <sha> or a later commit of that chain, the one concluded first. The row is that record's, and its
+last column is the run that executed, ``<box>:<run directory>``. A credited pass (tiprun.py, THE
+CREDIT) keeps its own tip, id and time, has ``credit:<citation>`` in the column before the last, and
+names there the execution it cites. A record of a handle in no ``bg-run:`` form has that handle. The chain is GitHub's (``compare``, every page), so
 neither clocks nor the records' order decide what a tip covers. A pull request's own head is on no
 such chain unless it was fast-forwarded: name the commit that landed it. Exit 1, printing no row, says that no pass
 covers <sha> or that <sha> is no landing there, stderr saying which; 3 that the registry or GitHub
@@ -93,7 +94,7 @@ from typing import Any, NamedTuple, cast
 from ludics import cli, proc
 from ludics.integrationlegs import NAME as LEG_NAME
 from ludics.fleetworker.config import Config
-from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
+from ludics.fleetworker.execution import field, gh_timeout, listing, record_of, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, pinned_red_reason
 from ludics.fleetworker.revision import REPOSITORY
@@ -222,6 +223,16 @@ def integration_records(cfg: Config, repo: str) -> str | None:
     return None if records is None else integration_rows(records, repo)
 
 
+def executed(r: dict[str, Any], records: list[dict[str, Any]]) -> list[str]:
+    """THE COVERING TIP's last columns: the pass's citation where it is a credit, then its run."""
+    handle = _text(r.get("handle"))
+    if "credit" not in r:
+        return [handle.removeprefix("bg-run:")]
+    citation = handle.removeprefix("credit:")  # <box>:<dir> itself, or this loop's executed pass
+    cited = None if ":" in citation else record_of(records, citation)
+    return [handle, _text(cited.get("handle")).removeprefix("bg-run:") if cited else citation]
+
+
 RECORDS_USAGE = "execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend> | --leg <leg>] [--shas] [--covering <sha>]"
 
 
@@ -316,7 +327,7 @@ def cmd_integration_records(cfg: Config, args: list[str]) -> int:
                 " chain): name the commit that landed it there")
             return 1
         if not shas:
-            cli.emit(_row(kept[0]) + "\t" + _tsv([_text(kept[0].get("handle"))]))
+            cli.emit(_row(kept[0]) + "\t" + _tsv(executed(kept[0], records)))
             return 0
     cli.emit("\n".join(_text(r.get("observed_sha")) if shas else _row(r) for r in kept))
     return 0
