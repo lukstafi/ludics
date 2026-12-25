@@ -25,8 +25,9 @@ rule*), which takes its own slot:
 
     ~/.claude/skills/ship-pr/scripts/pr-review.sh --repo @@REPO@@ merge-build --recheck-only --base refs/remotes/origin/@@MAIN@@ --head HEAD
 
-It runs the project's `recheck` command on the merged tree. Only exit 0 lets you send the request or
-the rebind: `PASSED`, or a project without that command (`no recheck`, `no build`). Exit 1 is a clash:
+It runs the project's `recheck` command on the merged tree, after its `guard` where both sides changed
+what that guard reads. Only exit 0 lets you send the request or the rebind: `PASSED`, or a project with
+neither to run (`no recheck`, `no build`). Exit 1 is a clash:
 fix it and check again. Any other exit (the config unread, no free slot, a timeout) is no verdict:
 clear its cause and run it again. Where you cannot, or where the output says @@MAIN@@ alone fails the
 same way, end your turn with what it printed and no request: the coordinator decides.

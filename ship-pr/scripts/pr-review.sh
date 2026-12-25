@@ -327,8 +327,9 @@
 #                                          # 0 admitted, nothing owed or no plan; 1 unadmitted or
 #                                          # conflict; 2 usage/prerequisite; 3 no verdict or read failure.
 #                                          # --recheck-only builds with the config's `recheck` command
-#                                          # alone, before a long owed run (#1963): 0 also where the
-#                                          # config has none.
+#                                          # before a long owed run (#1963) or a confirm, after its
+#                                          # `guard` where merge would run that (#2030): 0 also where
+#                                          # neither is there to run.
 #   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
 #                                          # read each box's lease support, anchor identity, and
 #                                          # recognizable in-flight ship-pr merge processes
@@ -1032,7 +1033,7 @@ main() {
                                              # merge's build of the would-be merge commit alone,
                                              # a dry run: no PR read, no fetch, no merge
                                              # --plan-only reports the plan before the build slot
-                                             # --recheck-only runs only the config's recheck command
+                                             # --recheck-only runs only the config's due guard and recheck
   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
                                              # compare served readers, anchor directories, and in-flight merges
   pr-review.sh local-review <base> [--out <dir>] [-C <dir>]  # the local Codex review before the

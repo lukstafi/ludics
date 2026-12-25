@@ -808,7 +808,8 @@ This repository also declares a merge build
 sides changed a `lib/*.py` path, `pr-review.sh merge` runs the package's unit tests on the PR
 merged with `main`'s tip and refuses the merge when they fail, as the merge of #700 and #698 would
 have been refused. Independently, when each side changed a skill, reference or the word-ceiling
-register, it runs `scripts/check-prompts.sh` on that merge before taking any slot (#1826).
+register, it runs `scripts/check-prompts.sh` on that merge before taking any slot (#1826), and
+`merge-build --recheck-only`, which a wave's worker runs before it asks for a confirm, runs it too (#2030).
 `.github/ship-pr-merge-turns` makes this repository's merges take turns: each holds the fleet merge
 lease from its read of `main` to its merge call, so no other `pr-review.sh merge` lands during its
 build (#1921).
