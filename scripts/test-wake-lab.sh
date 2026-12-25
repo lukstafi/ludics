@@ -602,7 +602,7 @@ grep -q 'wsl.exe -d Ubuntu' "$SSH_LOG" \
   && ko "a start was issued after the shutdown failed, onto the old VM: $(cat "$SSH_LOG")" \
   || ok "...and no start is issued onto the VM the shutdown left standing"
 grep -q 'wsl restart FAILED on: rog' <<<"${out##*$'\n'}" \
-  && ok "...with the failure as the last line, where the sweep routine reads its verdict" \
+  && ok "...with the failure as the last line, where the sweep skill reads its verdict" \
   || ko "the failure is not the last line -- $out"
 # The kick keeps its meaning -- start if not running -- so a `--wait --wsl` on a box the user is
 # working on never kills a live VM; `--restart-wsl` is the spelling that does.
@@ -878,7 +878,7 @@ out=$(env WAKE_LAB_HOSTS="$TMP/hosts.sh" WAKE_LAB_WSL_WAIT_SECONDS=1 WAKE_LAB_HO
   && ok "a fresh VM whose hold failed is shut down again rather than left for the sweep (rc=$rc)" \
   || ko "an unheld fresh VM was left running (rc=$rc) -- $out; $(cat "$SSH_LOG")"
 grep -q 'so it was shut down again: those units record no coverage' <<<"${out##*$'\n'}" \
-  && ok "...and the verdict line says the VM is gone, which is what the routine reads" \
+  && ok "...and the verdict line says the VM is gone, which is what the sweep skill reads" \
   || ko "the verdict did not report the shutdown -- $out"
 # The cleanup tries every alias, not just the one the start went out on: that alias is often
 # exactly what went wrong during the hold, and one endpoint going quiet must not leave a reachable
@@ -902,7 +902,7 @@ out=$(held_kick "rog-lan rog-nv-wsl" "$HOLDER_SILENT" 2>&1); rc=$?
   && ok "...while a plain kick-wsl --hold never shuts down a VM it did not create (rc=$rc)" \
   || ko "a failed hold shut down a VM this run did not create (rc=$rc) -- $(cat "$SSH_LOG")"
 # ...and then the verdict must NOT claim a shutdown that did not happen. This is the sweep
-# routine's own retry command: an operator told the VM is gone leaves a reachable unheld guest for
+# skill's own retry command: an operator told the VM is gone leaves a reachable unheld guest for
 # the lanes to find, and its unit dies mid-run.
 grep -q 'the VM is up and UNHELD and was not shut down: do not sweep that box' <<<"${out##*$'\n'}" \
   && ! grep -q 'shut down again' <<<"$out" \
@@ -1477,7 +1477,7 @@ grep -q 'stopped being RESERVED' <<<"$out" \
 [ ! -f "$TMP/state/hold-rog.pid" ] && ok "...and its stale pid file is cleared" \
   || ko "a dead holder's pid file survived unhold"
 # An unhold is not atomic -- it kills the holder, then removes the record -- so an interruption
-# between the two (or a second unhold overlapping the first, which the routine now invites by
+# between the two (or a second unhold overlapping the first, which the sweep skill invites by
 # telling a run whose unhold has not come back to chase it) leaves a record naming a pid that
 # unhold itself deliberately ended. Reporting that as a lost holder would mark valid lane results
 # suspect, so the release writes its intent down BEFORE the kill and a retry reads it.
@@ -1639,9 +1639,9 @@ esac
 
 # The point of the split (ludics-lite#224): a hold says "do not destroy this VM", never "nobody
 # else may work here", so the LANE lock -- the one a sweep takes, and the one `lock-path` answers
-# -- is left FREE by a hold. The routine holds both boxes in step 1 and sweeps them in step 2 of
+# -- is left FREE by a hold. The sweep skill holds both boxes in step 1 and sweeps them in step 2 of
 # the same session; while one file said both things, every remote lane waited out its 300s
-# LAB_LOCK_WAIT against that routine's own holder and skipped, and three backends went uncovered.
+# LAB_LOCK_WAIT against that session's own holder and skipped, and three backends went uncovered.
 lane_lock=$(env WAKE_LAB_HOSTS="$TMP/absent.sh" WAKE_LAB_LOCK_DIR="$WAKE_LAB_LOCK_DIR" "$WL" lock-path rog)
 [ "$lane_lock" = "$WAKE_LAB_LOCK_DIR/rog.lock" ] \
   && ok "...and lock-path answers the LANE lock, which is the one a harness takes" \
@@ -1749,7 +1749,7 @@ out=$(wake_hold "$HOLDER_ANSWERS" 2>&1); rc=$?
 [ "$rc" -eq 0 ] && grep -q 'wsl holder observed on rog' <<<"$out" && grep -q '^all up$' <<<"${out##*$'\n'}" \
   && ok "--wait --restart-wsl --hold ends in all up with the holder observed (rc=$rc)" \
   || ko "the wake path did not hold the fresh VM (rc=$rc) -- $out"
-# And this is step 1 of the cross-machine sweep routine, verbatim, so the state it leaves behind is
+# And this is step 1 of the `ocannl-sweep` skill on a WSL box, so the state it leaves behind is
 # what step 2 meets: the LANE lock free for the sweep, the HOLD lock carried by the holder. The
 # restart itself takes both -- it is a destroyer -- so the lane lock has to be given back when the
 # restart returns AND must not have travelled to the holder it spawned, which inherits every
@@ -2717,11 +2717,11 @@ done
 #
 # Three things make this a check and not a restatement.
 #
-# It reads the revision the sweep routine RUNS, which is `origin/master`: that routine extracts
+# It reads the revision a sweep RUNS by default, which is `origin/master`: the skill extracts
 # `tools` and `benchmarks` from it with `git archive` precisely because the checkout is often on a
-# WIP branch (routines/ocannl-cross-machine-sweep/SKILL.md, "Always use origin/master's copy"). So
-# the checkout is located as a GIT REPOSITORY and `git show` decides whether the file exists -- a
-# WIP branch that moved or deleted `tools/sweep.sh` must not read as "no sweep here".
+# WIP branch (ocannl-sweep/SKILL.md, step 2). So the checkout is located
+# as a GIT REPOSITORY and `git show` decides whether the file exists -- a WIP branch that moved or
+# deleted `tools/sweep.sh` must not read as "no sweep here".
 #
 # It RUNS the sweep's own `take_lab_lock` rather than rebuilding its path from snippets, under a
 # HOME of its own, and looks at which file appeared. A reconstruction agrees with itself even when
@@ -2985,7 +2985,7 @@ $STAGING (set OCANNL_STAGING)"
 elif ! git -C "$STAGING" show origin/master:tools/sweep.sh >"$TMP/sweep-master.sh" \
      2>"$TMP/sweep-master.err"; then
   ko "cannot read origin/master:tools/sweep.sh out of $STAGING, which is the revision the sweep \
-routine archives and runs -- $(tr -d '\000-\037' <"$TMP/sweep-master.err")"
+skill archives and runs -- $(tr -d '\000-\037' <"$TMP/sweep-master.err")"
 else
   # The sweep's text is tools/sweep.sh plus the tools/lab-map.sh it sources (staging 3ec51c31e moved
   # lab_map, lab_box_of and lab_contract_check there; ludics-lite#706). Which files make it up is
@@ -3088,7 +3088,7 @@ $(cat "$TMP/sweep-holder.log" 2>/dev/null)"
     while ! lock_free rog && [ "$SECONDS" -lt "$sweep_deadline" ]; do sleep 1; done
 
     # The negative fact, added when the lock split in two (ludics-lite#224), checked as BEHAVIOUR.
-    # The sweep must not honour `<box>.hold.lock`: the cross-machine routine holds both GPU boxes
+    # The sweep must not honour `<box>.hold.lock`: the sweep skill holds both GPU boxes
     # with `--hold` and then sweeps them, so a sweep that waited for the hold lock would wait out
     # its own caller. That is #224, and it presented as three backends with zero coverage rather
     # than as a lock bug. Hold the hold lock exactly as a holder does -- a descriptor kept open,
@@ -3109,7 +3109,7 @@ $(cat "$TMP/sweep-holder.log" 2>/dev/null)"
         ok "the sweep still takes its lane lock while the box's HOLD lock is held, as #224 requires"
       else
         ko "the sweep does not hold rog's LANE lock while rog.hold.lock is held: it is honouring \
-the hold lock, so a box the routine holds can no longer sweep itself and its lanes skip \
+the hold lock, so a box the skill holds can no longer sweep itself and its lanes skip \
 (ludics-lite#224). $(cat "$TMP/sweep-holder.log" 2>/dev/null)"
       fi
       sweep_hold_stop

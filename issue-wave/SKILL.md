@@ -1,6 +1,6 @@
 ---
 name: issue-wave
-description: Run a delegation wave over the issue backlog with one coordinator per set of repositories, on a fleet several waves share - read the daily sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning), launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog.
+description: Run a delegation wave over the issue backlog with one coordinator per set of repositories, on a fleet several waves share - read the sequencing plan, propose a scope of D1-D3 issues (a D3 with paired planning), launch one worker per issue in its own worktree using native workers (the runtime's own subagents) or CLI workers, each shipping via ship-pr, and supervise the wave to full merge. Use when asked to burn down issues, run a wave, or work the backlog.
 ---
 
 # Issue wave
@@ -9,7 +9,7 @@ Runs: plan -> scope -> decision gate -> launch -> supervise -> close out. Each w
 lifecycle is implement -> ship-pr -> issue close; the wave coordinator never implements, only
 sequences, briefs, places, unsticks, and reports.
 
-Regular waves still use the daily sequencing plans by default, or the user's explicit task list.
+Regular waves still use the sequencing plans by default, or the user's explicit task list.
 At close-out, **task chips** have two modes, independent of worker transport:
 
 - **Post-wave coordination loop (default)**: the same coordinator recursively runs this
@@ -106,8 +106,8 @@ script; they are what the coordinator tells its workers.
 
 - **The plan**: `~/self-improve/plans/<core>.md`, one per project group, named after the
   group's core project (`ocannl`, `ludics`, `invargent`, `deep-schema`, `lukstafi.github.io`,
-  `ppx_minidebug`; the repositories in each are listed in the `daily-issue-planning` routine), maintained daily by
-  the Daily Issue Planning task (an old date: no activity since). A wave is bound to one
+  `ppx_minidebug`; the `issue-planning` skill lists the repositories in each and updates the plan
+  when a session runs it, so an old date does not say that nothing moved). A wave is bound to one
   repository by its `wave.json`, so read the plan of the group holding that repository live at every
   invocation, never from a remembered copy. Asked for a wave with no project named, read them all
   to choose the repository, then scope from that one. It supplies difficulty classes (D1/D2/D3), a dependency graph,
@@ -122,7 +122,7 @@ script; they are what the coordinator tells its workers.
   slot, the bridge's `-j 2` cap and the [WSL setup](references/wsl-boxes.md); not a measurement
   box; four CUDA stanzas red there at every width, ahrefs/ocannl#2609).
   The site's `FLEET_BOXES` and `FLEET_HOSTNAME_MAP` must use the OS endpoint that `kind_of` and
-  `wake-lab.sh status` report. The daily plan may still spell the same physical ROG or Minix
+  `wake-lab.sh status` report. The plan may still spell the same physical ROG or Minix
   box with its former `-wsl` suffix, and so may a worker's `EXECUTION_REQUEST`: translate only
   that suffix to the current `-linux` alias in the roster before dispatch and in the request
   before reserving it, and record the translation in the wave board. Never translate
@@ -143,7 +143,7 @@ script; they are what the coordinator tells its workers.
   Ryzen 7 7435HS (16 threads), 30 GB RAM, Ubuntu 26.04.1. It exists in the plan to develop and
   benchmark HIP against discrete device memory: minix's `gfx1151` shares system memory with the
   CPU, which can mask host↔device transfer, buffer-placement and pinned/zero-copy bugs that a
-  discrete card exposes. So the daily plan names TUF for HIP work whose behaviour depends on the
+  discrete card exposes. So the plan names TUF for HIP work whose behaviour depends on the
   memory model, or gives it a TUF leg beside minix's, and a HIP measurement says which memory
   model it ran on. It is
   cabled, but none of its NICs wakes it on LAN, so neither `wake-lab.sh` nor flotilla's wake can
@@ -536,7 +536,7 @@ repairs: an expired Claude login needs an interactive `claude auth login` on tha
 GitHub token needs the fleet PAT in the box's `~/.config/fleet/gh-token.sh` replaced from the
 anchor's and stored in gh there (the refusal prints both commands; no session exports the token,
 ludics-lite#567); missing `~/.codex/skills` links need the README loop run once on that box. A box
-the fleet only executes on hosts no launch, so every `execution run`/`dispatch` and the daily
+the fleet only executes on hosts no launch, so every `execution run`/`dispatch` and the
 sweep's wake step run `fleet-worker.sh refresh <box>...`, this same freshness check alone, which
 reports a divergent checkout without resetting it (ludics-lite#362,
 [executions.md](references/executions.md)).
@@ -1070,7 +1070,7 @@ worked in batches when someone is nearby, and nothing presses to drain it.
 It takes `process`, if the tracker has that milestone, when all three hold: a release's users could
 not tell whether it is fixed, no release claim rests on it, and more of its kind will keep being
 filed. Otherwise it takes the lowest open versioned milestone whose scope fits. This is the one
-statement of the rule; daily planning applies it too.
+statement of the rule; planning applies it too.
 **File judiciously.** There is no cap on what a worker may propose, and an item that could change
 a result is always an issue. So is a checklist box that adds a command-line option or changes
 an error path or a diagnostic (lukstafi/invargent#459). A proposal that is polish goes to the
@@ -1138,7 +1138,7 @@ bounding the box's load; an integration-loop run is `execution tip-run`, conclud
 them until it concludes (executions.md, *The measurement window*, which also says how to batch a
 box's pending measurements); the deadline is the window's expected end, and without it the
 briefs' waiters give up after an hour. `load` is an observation, not ownership, and neither it nor these
-cooperative reservations stops unrelated processes from using a machine; OCANNL's daily sweep
+cooperative reservations stops unrelated processes from using a machine; OCANNL's sweep
 defers to an outstanding `measurement` reservation, and to nothing else, while a `measurement`
 refuses a box a sweep lane holds and `wake-lab.sh`'s destroyers refuse a measured box
 (executions.md).

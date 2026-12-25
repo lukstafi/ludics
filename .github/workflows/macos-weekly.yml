@@ -191,7 +191,7 @@ jobs:
   repo:
     name: bash 3.2 suites, repo guards (macos)
     runs-on: macos-latest
-    # The repository's own guards: sync-routines, the prompt checker, the text and parse guards,
+    # The repository's own guards: the prompt checker, the text and parse guards,
     # preflight, the helpers around it and the background-run waiter took up to 715s including
     # setup (THE SHAPE), still within the existing cap.
     timeout-minutes: 21
@@ -213,9 +213,6 @@ jobs:
           command -v tmux && command -v jq
       # Every suite step below runs whether or not an earlier one failed, and a failure names
       # its suite in the run's annotations; the job's conclusion is red if any step's is.
-      - name: sync-routines
-        if: ${{ !cancelled() }}
-        run: scripts/test-sync-routines.sh || { echo '::error title=macOS suite failed::test-sync-routines.sh'; exit 1; }
       - name: prompt checker fixtures
         if: ${{ !cancelled() }}
         run: scripts/py -m unittest ludics.tests.test_checkprompts_cli || { echo '::error title=macOS suite failed::test_checkprompts_cli.py'; exit 1; }

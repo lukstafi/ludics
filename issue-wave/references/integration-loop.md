@@ -205,14 +205,20 @@ previous run *on that backend* as a span - and differs in four ways.
       fleet-worker.sh execution integration-records <owner/repo> --pinned-backend hip --verdict pass --shas > <greens>
       pr-review.sh base <owner/repo> --last-green <red tip> --greens <greens>
 
-  Exit 4 falls back to the daily sweep's last green on that backend, checked the same way (its
-  SHA the one candidate). A nonzero `integration-records`, or exit 3, is unknown, not absent:
-  read again rather than fall back.
+  These records are every wave's, so an earlier wave's green serves. Only exit 4 falls back, to the
+  OCANNL sweep's passes, all of them candidates for the same `--last-green` call: the newest may
+  be the red tip itself, or off its chain. On the lab host, in bash:
 
-The daily cross-machine sweep stays the thorough check: every backend on every box, where the
-loop covers one backend per run and only shortens the time to detection. Neither may starve the
-workers: the loop does not start on a box a sweep lane holds, and a lane that starts while a
-loop run is on its box finds one token fewer for at most that run.
+      (set -o pipefail; awk -F '\t' '$3 == "hip" && $5 == "pass" && $7 == "<all>" { print $4 }' ~/.ocannl-sweep/history.tsv |
+        sort -u | xargs -n1 git -C ~/ocannl-staging rev-parse --verify) > <greens>
+
+  The sweep is weekly, so the span may be over a week of merges. Exit 4 again means no green is
+  known: the triage owner runs the pinned command at older first-parent commits until one passes,
+  and bisects from there. A nonzero list command, or exit 3, is unknown, not absent: read again
+  rather than fall back.
+
+The weekly cross-machine sweep stays the thorough check: every backend on every box, where the
+loop covers one backend per run and only shortens the time to detection.
 
 ### Metal, and a backend that needs no GPU
 
@@ -243,7 +249,7 @@ The loop itself still wakes nothing. Busy: when the overdue backend's box next h
 standing reservation (which the loop never yields to), the coordinator starts the loop run there
 before assigning that box's next queued worker leg. That is the loop taking a worker's place in
 line, not pre-empting one. A backend still uncovered at close-out goes in the wave summary with its
-uncovered span (`<its newest pass>..<tip>`), for the next daily sweep.
+uncovered span (`<its newest pass>..<tip>`), for the next weekly sweep.
 
 ## On a regression, stop the world
 

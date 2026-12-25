@@ -94,12 +94,12 @@ When it fails, read both refs and see which one moved:
 - **`origin/main` holds your commit** (`git -C <tree> merge-base --is-ancestor HEAD origin/main`): the push went through and only its answer was lost. Go on as after a push.
 - **The claim is not yours any more** (`ls-remote` answered with another commit, or with exit 0 and no line): do not push your plan, and stop as *Losing the claim* (section 1) says.
 - **`main` moved, and `git -C <tree> diff --stat HEAD~1 origin/main -- plans/<core>.md` prints nothing**: `git -C <tree> rebase origin/main` and push again.
-- **`main` moved, and that command names your plan**: look at who wrote it, `git -C <tree> log --format=%B HEAD~1..origin/main -- plans/<core>.md`. A `Plans-checked:` trailer there is a whole planning run that takes no claim (the older `daily-issue-planning` routine): its plan stands, so give the claim up, remove the tree, bring up *The served copy* and report it. Otherwise somebody edited the plan by hand while you worked. Read their change (`git -C <tree> diff HEAD~1 origin/main -- plans/<core>.md`), carry it into your plan, and push again after a rebase whose result holds both. A hand edit is the maintainer's word: where it and your text disagree, it wins.
+- **`main` moved, and that command names your plan**: somebody edited the plan by hand while you worked. Read their change (`git -C <tree> diff HEAD~1 origin/main -- plans/<core>.md`), carry it into your plan, and push again after a rebase whose result holds both. A hand edit is the maintainer's word: where it and your text disagree, it wins.
 - **Neither moved**: push once more; if it fails again, end as in the first case.
 
 After the push, remove the tree and bring up the served copy.
 
-**The served copy.** Waves read `~/self-improve/plans/<core>.md` live, so every run that ends with a published plan, its own, one it found current or the older routine's, ends by bringing this box's copy to it:
+**The served copy.** Waves read `~/self-improve/plans/<core>.md` live, so every run that ends with a published plan, its own or one it found current, ends by bringing this box's copy to it:
 
     git -C ~/self-improve branch --show-current
     git -C ~/self-improve fetch origin main

@@ -1536,7 +1536,7 @@ tracked_sh_verdict=$(uncovered_shell_files "$guard_clone")
 [ "$tracked_sh_verdict" = " bash-n:scratch-probe.sh shellcheck:scratch-probe.sh" ] \
   && ok "...while a tracked shell script no lint glob covers trips it" \
   || ko "the lint-coverage guard missed a tracked uncovered shell script (verdict:$tracked_sh_verdict)"
-rm "$guard_clone/scratch-probe.sh" "$guard_clone/scripts/sync-routines.sh" \
+rm "$guard_clone/scratch-probe.sh" "$guard_clone/scripts/age-check.sh" \
   || ko "could not remove the guard clone's shell scripts (setup, not the launcher)"
 missing_sh_verdict=$(uncovered_shell_files "$guard_clone")
 [ "$missing_sh_verdict" = " bash-n:scratch-probe.sh shellcheck:scratch-probe.sh" ] \

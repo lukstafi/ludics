@@ -20,12 +20,11 @@ the original project's `ludics#N` or `gh-ludics-N` from before that date is `lud
 | `issue-wave` | Run a wave with one coordinator per set of repositories, several waves sharing the fleet: pick issues from a sequencing plan, launch one worker per issue in its own worktree on a chosen box, and supervise the wave to full merge. |
 | `ocannl-sweep` | Run the weekly OCANNL test sweep over every backend and box, whole or in parts as boxes come free, from the lab host, and report what changed. |
 
-The `routines/` directory holds the prompts of the scheduled runs that feed these skills: the
-daily sequencing plans `issue-wave` reads, the OCANNL test sweep, and the CI-red
-triage cloud routine. See [routines/README.md](routines/README.md).
+The `routines/` directory holds the prompt of the one run that events start, the CI-red triage
+cloud routine. See [routines/README.md](routines/README.md).
 
 Design decisions a wave takes without the maintainer in the loop are listed, one row each, in
-`docs/design/decisions.md`, the ledger issue-wave's close-out adds to and the daily plan's
+`docs/design/decisions.md`, the ledger issue-wave's close-out adds to and each plan's
 "Decisions taken" section reads.
 
 The skills were extracted from a private repository with their full history. Its issues were
@@ -48,9 +47,9 @@ for s in "$HOME"/ludics/*/; do
 done
 ```
 
-The loop skips `routines/`, whose contents are scheduled-task prompts rather than skills, and
+The loop skips `routines/`, whose contents are cloud-routine prompts rather than skills, and
 `scripts/`, which holds the lab script and the native-Linux bootstrap
-([scripts/install-linux.md](scripts/install-linux.md)); both are installed separately, see the
+([scripts/install-linux.md](scripts/install-linux.md)); neither holds a skill to link, see the
 Routines and Lab script sections. It skips `lib/` too: that is the Python package the scripts
 run through `scripts/py` (ludics-lite#403), reached from the checkout, never as a skill, and
 `docs/`, which holds the design decisions ledger. Rerun the loop after adding a skill. The
@@ -134,7 +133,7 @@ list. The ones you will need to set for your own fleet:
 | `FLEET_ANCHOR_STATE` | State directory on the anchor for the leases and halts; every coordinator must resolve it to the same directory there. |
 
 The defaults encode the author's fleet and will not work anywhere else. The prose of
-`issue-wave/SKILL.md` names that fleet too, along with daily sequencing plan files and the
+`issue-wave/SKILL.md` names that fleet too, along with the sequencing plan files and the
 project the waves run over; its opening "Site configuration" section lists what to edit.
 
 `ship-pr` assumes the [Codex](https://github.com/openai/codex) GitHub app reviews every PR: its
@@ -200,23 +199,11 @@ box that runs batches (the per-box preflight checks it).
 
 ## Routines
 
-`routines/` carries the scheduled-task prompts, but not the way the skill directories carry
-skills: since desktop app 1.46388.4 the scheduler refuses a task file reached through a symlink,
-so the two local ones install as copies under `~/.claude/scheduled-tasks`, pushed and pulled by
-`scripts/sync-routines.sh` (`status` after a merge that touched a prompt, `push` to install it).
-The desktop app's registry (cron, working directory, model) is not in the repository and is
-recorded in [routines/README.md](routines/README.md), which also carries the install order and the
-symptoms of an unreadable prompt. That push is manual and is part of landing any PR that
-touches a prompt — merging moves this checkout, never the scheduler's copy — so after such a merge,
-on `mac-studio`, through the chained recipe in [routines/README.md](routines/README.md): put the
-checkout on `main`, prove it is level with `origin/main` and clean where it matters — only such a
-checkout may be installed from, since `push` installs whatever it holds — then
-`scripts/sync-routines.sh` to read the direction, and `push`, or `pull` on the rarer drift whose
-newer text is the installed copy. Forgetting it is silent (the routine keeps firing the old prompt and its
-record looks normal), so both live prompts open by running `scripts/sync-routines.sh` and reporting
-their own drift, and `daily-issue-planning` reports every routine's verdict once a day
-(ludics-lite#199). The third, the CI-red triage routine `ship-pr` defers master's
-trailing failures to, runs in the cloud and is synced by hand.
+`routines/` carries the prompts of Claude Code cloud routines, today one: the CI-red triage that
+`ship-pr` defers OCANNL master's trailing failures to. The cloud holds the live copy, and it is
+synced by hand: [routines/README.md](routines/README.md) says how. Planning and the OCANNL sweep are
+skills, `issue-planning` and `ocannl-sweep`, which a session starts; `scripts/age-check.sh` (Tests,
+below) tells when one is overdue.
 
 ## The lab script
 
@@ -288,7 +275,7 @@ caller's own, an unreadable registry refuses, and `--force` skips the check with
 other direction is the registry's: a measurement is refused on a box whose lane lock is held. The OCANNL cross-machine sweep reserves each box's
 lane lock for the length of its lane — on 2026-09-16, before any of this existed, a restart issued
 mid-sweep destroyed both GPU boxes' VMs and cost that run both GPU units. The split into two locks
-came later, on 2026-09-18: while one lock said both things, the sweep routine's own `--hold` in
+came later, on 2026-09-18: while one lock said both things, the sweep session's own `--hold` in
 step 1 reserved the boxes against its own sweep in step 2, and three backends went uncovered.
 
 That interlock spans two repositories, and neither side enforces all of it: the sweep takes the
@@ -297,7 +284,7 @@ facts must stay equal across the two — the directory, the `<box>.lock` name, t
 one, that the sweep must never take or honour the **hold** lock. The first three fail open (the two
 sides quietly stop meeting and the interlock is gone) and the fourth fails closed (a held box can
 no longer sweep itself). `test-wake-lab.sh` compares all four against the sweep's own code. It
-reads the revision the sweep routine actually runs — `origin/master` of
+reads the revision a sweep runs unless it is given another — `origin/master` of
 `${OCANNL_STAGING:-$HOME/ocannl-staging}`, since that checkout is often on a WIP branch — as
 `tools/sweep.sh` plus the `tools/lab-map.sh` it sources, when its source line says it does, and it
 runs the sweep's own `take_lab_lock` under a HOME of its own rather than rebuilding the path,
@@ -402,11 +389,10 @@ cannot drift, and `scripts/test-preflight.sh` pins that they have not.
 
 It also runs CI's small-guards suites, as its *guards* (`preflight.sh guards` lists them), because
 a skill-text edit can pass every lint step and still fail one (ludics-lite#553). With no step
-named, the guards a Markdown edit can break — the prompt checker's suite on any `*.md`,
-`test-sync-routines.sh` on `routines/*.md`, each also on the checker and the live scripts its suite
-reads — and `test-suite-foot.sh` on any `test-*.sh`, run when a tracked file matching them differs from the
-merge base with `origin/main` (`--base <ref>` for another; a base that cannot be resolved runs
-them), adding a minute or two. `--guards all` runs every small-guards suite, `--guards none` none,
+named, the guards a Markdown edit can break — the prompt checker's two suites, on any `*.md`,
+the checker and the live scripts they read — and `test-suite-foot.sh` on any `test-*.sh`, run when a
+tracked file matching them differs from the merge base with `origin/main` (`--base <ref>` for
+another; a base that cannot be resolved runs them), adding a minute or two. `--guards all` runs every small-guards suite, `--guards none` none,
 and a guard named on the command line runs alone. `scripts/test-preflight.sh` pins the guard table
 to the small-guards job's steps, and each trigger to the `ludics` import closure of the code its
 guard runs (`scripts/guard-import-closure.py`, #1540). A file a guard's suite only reads as text goes
@@ -593,7 +579,6 @@ scripts/test-check-bidi-controls.sh
 scripts/test-check-mkdir-claims.sh
 scripts/test-check-ps-pipes.sh
 scripts/test-preflight.sh
-scripts/test-sync-routines.sh
 scripts/test-run-against-base.sh
 scripts/test-py.sh
 scripts/test-run-bash32.sh
@@ -704,8 +689,7 @@ guard cannot verify.
 **`routines/*/SKILL.md` are Markdown prompts read by an agent, not shell scripts.** Nothing execs
 the file and no shell parses it: `bash -n`, shellcheck, `check-jq-shapes.sh` and
 `check-scratch-dirs.sh` all sweep `*.sh`, and `check-prompts.sh` reads a routine prompt as text —
-its frontmatter, its row in `routines/README.md`, the indented line that is this checkout's
-`sync-routines.sh` invocation and nothing else, and the correctness-slot count where a file states
+its frontmatter, its row in `routines/README.md`, and the correctness-slot count where a file states
 it. So a finding whose consequence comes from parsing the whole document as a program describes
 something nothing does: a `: <<'X'` … `X` pair around a line does not swallow it, and a trailing
 backslash on the line above does not join it to the next. Both were rebutted in ludics-lite#211, two
@@ -840,9 +824,7 @@ those suites read (this README, whose install loops the fleet suite executes,
 every head regardless, the lint and the small guards, so every PR's merge gate reads a verdict
 rather than `ABSENT`, a prompt-only PR included. The small guards job gathers the prompt hygiene
 check (`scripts/check-prompts.sh`) and the Ubuntu suites short enough not to deserve a runner of
-their own, the sync-routines suite among them, which is unconditional for a reason of its own: the
-routines-table pin it carries is broken by exactly the all-Markdown PR the classification calls
-prompt-only. Every job's `timeout-minutes` is sized from measured runs, by the rule the workflow
+their own. Every job's `timeout-minutes` is sized from measured runs, by the rule the workflow
 states at its head (ludics-lite#474), since a green job that crosses its cap concludes with no
 verdict.
 
@@ -924,7 +906,7 @@ rest to that, over a fail-closed allowlist of comparison shapes its `verdicts` m
 (an `==`/`!=`, a `test` `=`, a `grep -x`, an anchored grep, a `case` arm, each against an exact
 verdict token). A green scan says no line of those shapes is there, not that every reader reads the
 first word: a comparison of another shape is outside it. It also holds the two prose lists of the
-fleet roster, the daily planner's box-name sentence and issue-wave's fleet bullet, to
+fleet roster, the planner's box-name sentence and issue-wave's fleet bullet, to
 `DEFAULT_BOXES` in `lib/ludics/fleetworker/config.py` (#853): each names every default box and no
 other, read as the backticked names at parenthesis depth zero in the one sentence after a fixed
 anchor, the allowlist its `roster` module's header states. And it reads the reference worker
@@ -1002,7 +984,7 @@ post-merge-cleanup.sh's two dozen scratch paths under its canonicalized `TEMP_RO
 line each. A comment and a `trap` body are not uses: the first is where the resolution gets
 explained, the second runs at exit. `test-check-scratch-dirs.sh` runs it against a scratch file per
 shape with the passing shape beside each, against scratch checkouts that pin the default sweep's
-scope, and finally against the three suites that rediscovered the fix, each with its resolution
+scope, and finally against two of the suites that rediscovered the fix, each with its resolution
 line removed, where the guard must find what their authors found by accident.
 Its second rule (#1538) is the scratch-git one: a test that names git clears git's
 repository-local variables first, since a git hook or `git rebase --exec` exports `GIT_DIR`,
@@ -1162,7 +1144,7 @@ place.
 
 `age-check.sh`, run once a day by a launchd agent on the machine that keeps the sweep's records,
 tells when no session has run the slow sweep on a backend and box, or planned a project that has
-moved, for more than eight days. It opens one issue, keeps its text current, and closes it when
+moved, for more than ten days. It opens one issue, keeps its text current, and closes it when
 everything reads fresh; what it could not read is listed there too, never taken as fresh. The script's
 header has the installation, `scripts/age-check.conf` what is watched, and
 `lib/ludics/agecheck.py`'s header what is read. `ludics.tests.test_agecheck` runs it whole against a
@@ -1207,63 +1189,6 @@ and it pins the Windows Update active-hours warning together with its quiet path
 that warned under the 6-to-0 window the boxes pin is one nobody would read. Finally it compares
 the lab lock contract against the ocannl sweep's code where that checkout is present, as described
 under [The lab script](#the-lab-script), and prints a counted `SKIP:` line where it is not.
-
-`test-sync-routines.sh` runs `scripts/sync-routines.sh` against scratch trees, with
-`CLAUDE_SCHEDULED_TASKS_DIR` pointed at them and over a byte-identical copy of the script inside a
-scratch checkout, so a `pull` case can never reach the real `routines/`. It pins the four states
-`status` reports and the exit code of each — in sync, drift, installed as a symlink, no prompt
-directory — that `push` replaces a symlinked installation with a real directory instead of writing
-through it, and that a destination reached through a link at any component *above* the routine
-directory is refused too: a symlinked `~/.claude` leaves every task directory real and the whole
-tree unreadable. A missing final LF in the top-level `SKILL.md` counts as in sync for `status`
-when the rest of the tree matches. It pins that a directory which exists and is
-still not a usable prompt — a link anywhere inside it, no `SKILL.md`, or a `SKILL.md` that is
-empty or carries no readable frontmatter — is refused rather than certified in sync or pulled over
-the checkout, in both directions and before any branch that would publish it, with legal but unusual prompts
-as passing controls. Frontmatter validation delegates to `check-prompts.sh --one <dir>`, including
-optional fields and the checker's LF-only grammar: CRLF prompts are now refused consistently
-with repository validation. Single-directory mode skips README indexing and name/directory
-equality, so installed task IDs may differ from prompt names; repository mode keeps both checks.
-Sync separately requires a nonempty Markdown body. The suite also checks missing-validator
-refusal, a description quoting the former parser's markers, and this repository's own prompts; that the two
-roots must be disjoint however the overlap is spelled, since a destination under `routines/` has
-the publisher walk the tree it is writing; that publishing replaces what stands in its way rather than following or
-entering it (a linked directory at either end, a directory or a link to one where `SKILL.md`
-belongs, a file where a directory belongs), checks every step, and reads its own
-result afterwards — that the destination now HOLDS the source, not merely that a `SKILL.md` is
-there, which a failed copy leaves standing. Two copies of the script, each with one guard deleted
-between markers in the source, are what keep that post-condition honest: without the file-kind
-guard it must catch an unusable destination, without the pruning pass it must catch a destination
-that is not the source, and each has the control that the same copy publishes cleanly when
-nothing is in its way. It pins that `pull` is the repair in the other direction, restoring a
-checkout routine that was deleted or linked away, and that it does not take the empty-diff
-shortcut over a linked `SKILL.md` whose bytes already match; that a RETIRED routine still
-installed on a box is reported in every mode and removed by nobody, since deleting a prompt
-directory here retires nothing where the registry entry still names it and the install loop reads
-this repository's list rather than the destination; including the dangling link an
-upgraded box is left with, which a plain existence test calls absent; that publishing through a
-symlinked ancestor is refused at either root while reading through one is only warned about, so a
-linked destination root refuses a `push` and a linked `routines/` refuses a `pull`, each letting
-the other direction through; and that `--help` states both halves of that, since it is the
-contract a caller reads exit codes out of; that a push never
-leaves the installed prompt absent or half-written, sampled by a reader running flat out across
-twelve of them, with a control that the reader can report an absence; and that two modes in one
-invocation are a usage error, since `push` and `pull` write in opposite directions and the last
-token used to win. It pins that
-`--dry-run` copies nothing in any mode, the usage exits, and that nothing infers a registration
-state from a missing prompt directory — the registry is the desktop
-app's and unreadable here, so `push` says to check the task list rather than reporting what is in
-it. It also pins what ludics-lite#77 found unpinned: that the script's `LOCAL_ROUTINES` lists
-exactly the rows of `routines/README.md` whose Kind is `local scheduled task`. That comparison
-reads the table narrowly and refuses an empty read, so a mangled table cannot pass it vacuously,
-and four negative controls show it can fail; `check-prompts.sh` keeps its per-directory lookup and
-gains no table model. Two last cases pin what the comparison is worth: that the workflow job
-running this suite carries no `if:`/`needs:`, since an all-Markdown PR is both what the diff
-classification calls prompt-only and the one shape that can break the pin, and that the tracked
-mode of `sync-routines.sh` is 755, which a `> tmp && mv` rewrite drops silently. Its assertions read
-strings rather than piping them into `grep -q`, which exits at the first match and can SIGPIPE the
-writer under `pipefail`: a pin that fails one run in many is worse than no pin, and the one it
-carries decides whether an unconditional CI job is worth having.
 
 `test-pr-review-checks-absent.sh` drives the build gate against a canned Actions API, one answer
 per polling round, and pins everything the check list alone cannot say about a head. Exit 4 (no

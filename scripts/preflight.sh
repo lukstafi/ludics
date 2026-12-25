@@ -66,13 +66,11 @@
 #                          ship-pr/SKILL.md's shape -- wider than the
 #                          ship-pr/, issue-wave/ and routines/ the issue named, which miss the
 #                          root README and the other skills. Also on the checker's code and the
-#                          live scripts the suite reads: fleet-worker.sh's SLOTS, sync-routines.sh's
-#                          LOCAL_ROUTINES, post-merge-cleanup's usage (the table names them)
+#                          live scripts the suite reads: fleet-worker.sh's SLOTS,
+#                          post-merge-cleanup's usage (the table names them)
 #   - prompt-checks-fixtures lib/ludics/tests/test_checkprompts_cli_checks.py, the same triggers,
 #                          for the second half of the prompt-checker CLI suite (#1336); its
 #                          ReferenceDiscoveryTest imports the first half's classes (#1444)
-#   - routines-fixtures    scripts/test-sync-routines.sh, on routines/*.md: its pin compares the
-#                          routines table with sync-routines.sh; and on that script and the checker
 #   - reporters            scripts/test-workflow-reporters.py   } no file trigger: a Markdown
 #   - nudge-fixtures       ship-pr/hooks/test-ship-pr-nudge.py  } edit cannot break them, so they
 #   - base-helper-fixtures scripts/test-run-against-base.sh     } run under --guards all or by
@@ -190,13 +188,12 @@ STEPS=(
 # trigger is pinned to its import closure by scripts/guard-import-closure.py, which
 # scripts/test-preflight.sh runs.
 # PROMPT_READS: the live files both prompt suites copy or search (checkprompts_cli_harness.py's
-# WORKER and drift(), test_checkprompts_cli.py's ROSTER_SOURCE, INSTALLER and PEERS).
+# WORKER, test_checkprompts_cli.py's ROSTER_SOURCE, INSTALLER and PEERS).
 CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/fs.py lib/ludics/proc.py lib/ludics/shellquote.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/__init__.py lib/ludics/fleetworker/briefparts.py'
-PROMPT_READS='issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh scripts/install-linux.sh scripts/fleet-peers.py lib/ludics/fleetworker/config.py'
+PROMPT_READS='issue-wave/scripts/fleet-worker.sh scripts/install-linux.sh scripts/fleet-peers.py lib/ludics/fleetworker/config.py'
 GUARDS=(
   "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/*:$PROMPT_READS"
   "prompt-checks-fixtures:lib/ludics/tests/test_checkprompts_cli_checks.py:*.md scripts/prompt-word-ceilings.txt lib/ludics/tests/test_checkprompts_cli_checks.py lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/*:$PROMPT_READS lib/ludics/fleetworker/gate.py lib/ludics/fleetworker/supervision.py lib/ludics/fleetworker/tiprun.py lib/ludics/fleetworker/waveloop.py"
-  "routines-fixtures:scripts/test-sync-routines.sh:routines/*.md scripts/test-sync-routines.sh scripts/sync-routines.sh $CHECKER"
   'reporters:scripts/test-workflow-reporters.py:'
   'nudge-fixtures:ship-pr/hooks/test-ship-pr-nudge.py:'
   'base-helper-fixtures:scripts/test-run-against-base.sh:'

@@ -576,11 +576,6 @@ class EntryTest(unittest.TestCase):
             self.assertIn("within its word ceiling in scripts/prompt-word-ceilings.txt", out)
             self.assertEqual(self.run_checker("--ceilings"), self.run_checker("--ceilings", self.root))
 
-    def test_one_mode(self) -> None:
-        self.write("task/SKILL.md", "---\nname: other\ndescription: Installed.\n---\n")
-        rc, out = self.run_checker("--one", os.path.join(self.root, "task") + "/")
-        self.assertEqual((rc, out.splitlines()[-1]), (0, "check-prompts: 1 passed, 0 failed"))
-
     def test_brieftemplate_imports_lazily_only_when_waveprep_exists(self) -> None:
         self.write("alpha/SKILL.md", "---\nname: alpha\ndescription: A skill.\n---\n")
         self.write("README.md", "| `alpha` | x |\n")

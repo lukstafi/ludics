@@ -1303,13 +1303,13 @@ class T(unittest.TestCase):
 EOF
   cp "$ROOT/ship-pr/SKILL.md" "$T/ship-pr/SKILL.md"
   printf '# routines\n' >"$T/routines/README.md"
-  # Non-Markdown inputs of the prompt and routines suites: the checker's code, and a script whose
-  # text the prompt checker's suite reads from the live checkout.
+  # Non-Markdown inputs of the prompt suites: the checker's code, and a script whose text they read
+  # from the live checkout.
   mkdir -p "$T/lib/ludics/checkprompts"
   printf '# checker\n' >"$T/lib/ludics/checkprompts/tree.py"
   printf '# checker\n' >"$T/lib/ludics/cli.py"
-  printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/sync-routines.sh"
-  chmod +x "$T/scripts/sync-routines.sh"
+  printf '#!/usr/bin/env bash\ntrue\n' >"$T/scripts/install-linux.sh"
+  chmod +x "$T/scripts/install-linux.sh"
   printf '# notes\n' >"$T/notes.txt"
   git -C "$T" init -q -b main >/dev/null 2>&1 &&
     git -C "$T" add -A &&
@@ -1339,14 +1339,12 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
   expect "...nor does a change to a file no trigger matches" \
     0 'prompt-fixtures: not run' -- "$PF" --root "$T" --guards changed --base main syntax
   # The suites read more than Markdown (review of ludics-lite#553): the checker they run, and live
-  # files such as sync-routines.sh's LOCAL_ROUTINES. An edit there can break them as surely.
+  # files such as install-linux.sh's roster line. An edit there can break them as surely.
   printf '# edited\n' >>"$T/lib/ludics/checkprompts/tree.py"
   expect_line "a change to the checker's code runs the prompt guard, though no Markdown changed" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   expect_line "...and its split companion prompt guard" \
     0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect_line "...and the routines guard, whose suite runs the same checker" \
-    0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" checkout -q -- lib/ludics/checkprompts/tree.py
   # ReferenceDiscoveryTest in the split half imports the first half's test classes (#1444).
   printf '# edited\n' >>"$T/lib/ludics/tests/test_checkprompts_cli.py"
@@ -1359,16 +1357,14 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
   expect_line "a change confined to the word-ceiling register runs the split companion prompt guard, whose suite reads it" \
     0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" rm -q scripts/prompt-word-ceilings.txt && gcommit "no word-ceiling register"
-  printf '# edited\n' >>"$T/scripts/sync-routines.sh"
-  expect_line "a change to sync-routines.sh runs the routines guard" \
-    0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect_line "...and the prompt guard, whose suite reads its LOCAL_ROUTINES" \
+  printf '# edited\n' >>"$T/scripts/install-linux.sh"
+  expect_line "a change to install-linux.sh runs the prompt guard, whose suite copies its roster" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   expect_line "...and its split companion prompt guard" \
     0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  git -C "$T" checkout -q -- scripts/sync-routines.sh
-  expect "...and with both reverted, neither runs" \
-    0 'routines-fixtures: not run' -- "$PF" --root "$T" --guards changed --base main syntax
+  git -C "$T" checkout -q -- scripts/install-linux.sh
+  expect "...and with it reverted, neither runs" \
+    0 'prompt-checks-fixtures: not run' -- "$PF" --root "$T" --guards changed --base main syntax
   # A guard's `reads` (#1625): the files its suite opens as text make it due like the ones it runs.
   printf '# edited\n' >>"$T/scripts/test-py.sh"
   expect_line "a change to a flat suite runs the suite-foot guard, which plants an early exit in it" \
@@ -1388,8 +1384,8 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
     git -C "$T" add "lib/ludics/$narrow"
     guard_out=$("$PF" --root "$T" --guards changed --base main syntax 2>&1)
     if grep -qF "python-shards: due (lib/ludics/$narrow" <<<"$guard_out" &&
-      ! grep -qE '^ran-(prompt|routines)-' <<<"$guard_out"; then
-      ok "a change to $narrow runs neither the prompt guards nor the routines guard"
+      ! grep -qE '^ran-prompt-' <<<"$guard_out"; then
+      ok "a change to $narrow runs neither prompt guard"
     else
       ko "a change to $narrow ran a prompt guard, or was not seen at all -- $guard_out"
     fi
@@ -1415,8 +1411,8 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
     1 'prompt-fixtures: FAIL' -- env GIT_NOGLOB_PATHSPECS=1 "$PF" --root "$T" --guards changed --base main syntax
   expect "...and the file list under the same environment still finds the tracked scripts" \
     1 'syntax: PASS' -- env GIT_LITERAL_PATHSPECS=1 "$PF" --root "$T" --guards changed --base main syntax
-  expect "...and the routines guard, whose trigger did not fire, is not run" \
-    1 "routines-fixtures: not run (no tracked file its trigger matches differs" \
+  expect "...and a guard whose trigger did not fire is not run" \
+    1 "bash32-wrapper: not run (no tracked file its trigger matches differs" \
     -- "$PF" --root "$T" --guards changed --base main syntax
   # The default run is the changed mode: every step, then the due guards. The scratch tree lacks
   # the steps' scripts, so the run is red anyway; what is asserted is that the guard is decided
@@ -1450,8 +1446,8 @@ if gtree guards_imports; then
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" checkout -q -- lib/ludics/tests/__init__.py
   printf '# edited\n' >>"$T/lib/ludics/cli.py"
-  expect_line "...and a change to ludics.cli runs the routines guard, whose suite runs the checker that imports it" \
-    0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  expect_line "...and a change to ludics.cli runs it too, whose suite runs the checker that imports it" \
+    0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
 else
   ko "could not build the import-trigger controls' repository: these cases would prove nothing"
 fi
@@ -1467,7 +1463,7 @@ live_table=$("$PF" guards)
 expect "every guard trigger matches the import closure of the lib/ code its guard runs" \
   0 'PASS: prompt-checks-fixtures: ' -- closure_judge "$ROOT" "$live_table"
 expect "...the checker's guards included, whose closure is check-prompts' brief-template imports" \
-  0 'PASS: routines-fixtures: ' -- closure_judge "$ROOT" "$live_table"
+  0 'PASS: prompt-fixtures: ' -- closure_judge "$ROOT" "$live_table"
 # The negative controls are the live table with one pathspec taken out, so each proves the pin
 # would have refused the table as it stood before its fix.
 drop_spec() { # drop_spec <guard> <pathspec>: the live table without that pathspec in that guard's trigger
@@ -1483,13 +1479,13 @@ if [ "$t1444" != "$live_table" ]; then
 else
   ko "the #1444 control removed nothing: the split prompt guard's trigger no longer names test_checkprompts_cli.py as this file expects"
 fi
-t1540=$(drop_spec routines-fixtures lib/ludics/fleetworker/briefparts.py)
+t1540=$(drop_spec prompt-fixtures lib/ludics/fleetworker/briefparts.py)
 if [ "$t1540" != "$live_table" ]; then
   expect "THE #1540 TABLE: a checker trigger without the wave module the brief-template check imports is refused" \
-    1 'FAIL: routines-fixtures: lib/ludics/fleetworker/briefparts.py, imported by lib/ludics/checkprompts/brieftemplate.py, is not matched by its trigger' \
+    1 'FAIL: prompt-fixtures: lib/ludics/fleetworker/briefparts.py, imported by lib/ludics/checkprompts/brieftemplate.py, is not matched by its trigger' \
     -- closure_judge "$ROOT" "$t1540"
 else
-  ko "the #1540 control removed nothing: the routines guard's trigger no longer names lib/ludics/fleetworker/briefparts.py as this file expects"
+  ko "the #1540 control removed nothing: the prompt guard's trigger no longer names lib/ludics/fleetworker/briefparts.py as this file expects"
 fi
 # What `reads` buys (#1625), on the live table: named in the trigger instead, the shim the prompt
 # suites only copy owes the whole launcher, and the launcher's suite, one suite-foot reads, is refused.
@@ -1505,11 +1501,11 @@ expect "...and test-fleet-worker.sh in suite-foot's trigger is refused for its d
 # A trigger that keeps every checker module but the entry point check-prompts.sh runs: no module
 # imports __main__.py, so only the shim's `-m` word makes it a root (local review). The exclusion
 # is a pathspec of the row itself, so the rest of the package stays matched by the same glob.
-t_main=$(awk -F'\t' 'BEGIN { OFS = "\t" } $1 == "routines-fixtures" { $3 = $3 " :(exclude)lib/ludics/checkprompts/__main__.py" } { print }' <<<"$live_table")
+t_main=$(awk -F'\t' 'BEGIN { OFS = "\t" } $1 == "prompt-fixtures" { $3 = $3 " :(exclude)lib/ludics/checkprompts/__main__.py" } { print }' <<<"$live_table")
 main_out=$(closure_judge "$ROOT" "$t_main" 2>&1)
 main_rc=$?
-main_fails=$(grep '^FAIL: routines-fixtures: ' <<<"$main_out")
-[ "$main_rc" -eq 1 ] && [ "$main_fails" = 'FAIL: routines-fixtures: lib/ludics/checkprompts/__main__.py, run by scripts/check-prompts.sh as -m ludics.checkprompts, is not matched by its trigger' ] \
+main_fails=$(grep '^FAIL: prompt-fixtures: ' <<<"$main_out")
+[ "$main_rc" -eq 1 ] && [ "$main_fails" = 'FAIL: prompt-fixtures: lib/ludics/checkprompts/__main__.py, run by scripts/check-prompts.sh as -m ludics.checkprompts, is not matched by its trigger' ] \
   && ok "...and so is one that matches every checker module but the entry point check-prompts.sh runs, that one alone" \
   || ko "a trigger without the checker's entry point was not refused for exactly that file (rc=$main_rc) -- $main_out"
 # The grammar, on a scratch package. Each case's trigger names exactly the files it means to
@@ -1618,11 +1614,13 @@ if gtree guards_scope; then
   git -C "$T" add ship-pr/notes.md
   expect_line "...and the same file staged is" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  # Alone in the diff: beside the staged file, the case above would answer for this one.
+  git -C "$T" rm -qf ship-pr/notes.md
   printf 'edited\n' >>"$T/routines/README.md"
-  expect_line "a routines/ Markdown edit runs the routines guard" \
-    0 'ran-routines-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
-  expect_line "...and the prompt guard beside it, since its trigger is every *.md" \
+  expect_line "a routines/ Markdown edit alone runs the prompt guard, since its trigger is every *.md" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  expect_line "...and its split companion prompt guard, since its own trigger is too" \
+    0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   expect "a base that cannot be resolved runs the triggered guards rather than guessing" \
     0 'prompt-fixtures: due (cannot tell what changed: no such commit: nosuch' \
     -- "$PF" --root "$T" --guards changed --base nosuch syntax

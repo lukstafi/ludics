@@ -237,8 +237,8 @@ the formatter check if it has one — its AGENTS.md or CLAUDE.md names it — an
 job rather than a reconstruction of it (shell syntax, the mode bits, shellcheck at error
 severity, the PowerShell parse, the parse guard and the prompt, jq-shape and scratch-directory
 guards). Run with no step named, it also runs the small-guards suites a Markdown edit can break
-(the prompt checker's suite, and `test-sync-routines.sh` for `routines/`) whenever Markdown differs
-from the merge base with `origin/main` (`--base <ref>` for another); `--guards all` runs every
+(the prompt checker's suites) whenever Markdown differs from the merge base with `origin/main`
+(`--base <ref>` for another); `--guards all` runs every
 suite of CI's small-guards job (ludics-lite#553). A push that CI reds on a syntax error or a lost mode bit costs a CI round and, since
 automated reviews fire on every push, a review round — and after the reviewer has approved it
 costs the approval too, which is the round ludics-lite#221 was filed for. A round's fixes are

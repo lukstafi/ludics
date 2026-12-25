@@ -5,7 +5,7 @@ nobody would notice. launchd runs this once a day. It opens ONE issue when somet
 keeps its text to what is overdue now, and closes it when everything reads fresh. A day with nothing
 to say prints nothing and writes nothing.
 
-OVERDUE is more than ``LIMIT`` (8 days, the weekly pause and a day of slack), for both ages:
+OVERDUE is more than ``LIMIT`` (10 days; the reason stands beside it), for both ages:
 
 - a slow sweep: per backend and box, the start of the last one that ran there;
 - a plan: the time its last planning run read GitHub, and one of the project's repositories has
@@ -88,7 +88,10 @@ from ludics.shellquote import shell_quote
 PROG = "age-check.sh"
 USAGE = "usage: age-check.sh [--dry-run] [--config FILE]"
 CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "age-check.conf")
-LIMIT = timedelta(days=8)
+# Both are due once a week, at the weekly pause, which has a day but no hour: the sweep starts once the
+# last live wave has closed, and waves have run up to 41 h. So two on schedule can end about nine days
+# apart (the maintainer's decision on #2055), and one day more is slack.
+LIMIT = timedelta(days=10)
 MARK = "<!-- ludics-age-check -->"
 LABEL = "age-check"
 TITLE = "Age check: a slow sweep or a plan is overdue, or could not be checked"

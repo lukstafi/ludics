@@ -161,8 +161,9 @@ HOLD_LEAK=0
 # a release may remove the record -- an unverified teardown keeps the guest pid and token, which
 # are the only things a later unhold could finish the job with.
 HOLD_CONFIRM=""
-# The local-time hours on the Windows box that the unattended sweep occupies: the routine's 07:20
-# launch plus its longest lane. Written `<start>-<end>`, end exclusive, and it may wrap midnight.
+# The local-time hours on the Windows box that the sweep occupies. The sweep starts at no
+# fixed hour, so its skill gives the hours with the wake; the default is a morning's. Written
+# `<start>-<end>`, end exclusive, and it may wrap midnight.
 SWEEP_HOURS=${WAKE_LAB_SWEEP_HOURS:-7-11}
 # Caps for the two remote commands of the kick/restart path, which are the ones observed to wedge.
 # Sized to be generous against how long each really takes — a `wsl --shutdown` is seconds and a
@@ -1046,7 +1047,7 @@ release_hold() { # release_hold <box> — end the recorded holder; always rc 0 (
   # first box would decide what is kept or removed for the second.
   HOLD_CONFIRM=""
   # An unhold is not atomic: it kills the holder and then removes the record, and between those
-  # two it can be interrupted (or a second unhold can overlap it -- which the routine now invites,
+  # two it can be interrupted (or a second unhold can overlap it -- which the sweep skill invites,
   # since it tells a run whose unhold has not come back to chase it). The record left behind then
   # names a pid that IS dead, and without this marker the retry would read a deliberate release as
   # a holder the lane lost and call valid results suspect. So intent is written down BEFORE the

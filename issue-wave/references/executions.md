@@ -265,7 +265,7 @@ users or applications, so before a timing experiment inspect external activity a
 would compromise the measurement. Three interlocks read a `measurement` reservation, and none a
 correctness one:
 
-- OCANNL's daily `tools/sweep.sh` skips a unit whose box an outstanding `measurement` names, on
+- OCANNL's `tools/sweep.sh` skips a unit whose box an outstanding `measurement` names, on
   any of the box's endpoints, and defers to nothing else. It holds no reservation and takes no
   slot.
 - A `measurement` reserve, run or dispatch refuses a lab box whose lane lock a sweep lane holds,

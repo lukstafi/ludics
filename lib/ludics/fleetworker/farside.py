@@ -727,7 +727,7 @@ tmux_restart_advice() {
 # when there is no checkout at all, else 0.
 # checkout_lock <wait> <label> goes first: the lock that serializes everything that fetches or
 # fast-forwards the checkout. It lives in the checkout's own git directory, so every caller on the
-# box meets the same lock whatever its ISSUE_WAVE_STATE (per coordinator; the daily sweep may run
+# box meets the same lock whatever its ISSUE_WAVE_STATE (per coordinator; OCANNL's sweep may run
 # under another), which a lock under that state directory did not give (PR #379 review). Sets repo
 # and plock and arms the release; prints the refusal and returns 1 on timeout, 2 with no checkout.
 FRESHNESS = r"""checkout_lock() {

@@ -34,7 +34,6 @@ from ludics.tests.checkprompts_cli_harness import (
     append,
     clean,
     copy_prompts,
-    drift_tree,
     fixture_tree,
     fresh,
     nul_edit,
@@ -1002,11 +1001,6 @@ class ShellReadingsTest(Case):
         fixture_tree(R)
         nul_edit(R, "README.md", containing="alpha/scripts/test-shell.sh", where="suffix")
         self.expect("a register line reads up to a NUL", 0, "fixture command register and required CI platforms agree")
-        # A sed reading keeps the NUL, and the command substitution around it then drops it: the
-        # routine names read off LOCAL_ROUTINES are the ones with the NUL taken out.
-        drift_tree(R)
-        rewrite(R, "scripts/sync-routines.sh", pattern='^LOCAL_ROUTINES="', repl='LOCAL_ROUTINES="\0')
-        self.expect("a NUL in LOCAL_ROUTINES is dropped from the names", 0, "runs it to read its own drift")
 
     # A count is bash arithmetic's, which wraps at 64 bits: 2^64 + n is n, and 2^64 is zero.
     def test_counts_wrap_at_64_bits(self) -> None:
@@ -1074,17 +1068,6 @@ class ShellReadingsTest(Case):
             'cd "$1" && exec "$2" lnk/../root',
             "_",
             d,
-            CP,
-        )
-        self.expect(
-            "...and so does --one",
-            0,
-            "1 passed, 0 failed",
-            BASH,
-            "-c",
-            'cd "$1" && exec "$2" --one ../root/alpha',
-            "_",
-            f"{d}/lnk",
             CP,
         )
 
@@ -1846,11 +1829,9 @@ class ReferenceDiscoveryTest(Case):
     def make_fake_src(self) -> str:
         cli.slots()
         cli.roster()
-        cli.drift()
         cli.cleanup()
         fake_src = os.path.join(self.base, "checkout")
-        drift_tree(fake_src)
-        copy_prompts(fake_src, WORKER, cli.ROSTER_SOURCE, cli.PLANNER, cli.ROUTINE_PLANNER)
+        copy_prompts(fake_src, "README.md", "routines/README.md", *harness.link_targets(), WORKER, cli.ROSTER_SOURCE, cli.PLANNER)
         return fake_src
 
     def unused_ref_name(self, fake_src: str, stem: str, suffix: str = ".md") -> str:
@@ -1895,7 +1876,6 @@ class ReferenceDiscoveryTest(Case):
             cli.RosterListsTest("test_the_lists_and_the_roster_agree"),
             cli.ReadingListTest("test_the_list_and_the_headings_agree"),
             cli.ReadingListTest("test_obligations"),
-            cli.DriftGuardTest("test_every_installed_routine_runs_the_drift_check"),
             cli.CleanupOptionsTest("test_the_prompt_and_the_helper_agree"),
         )
         with unittest.mock.patch.object(harness, "SRC", fake_src):
