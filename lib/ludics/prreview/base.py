@@ -51,6 +51,16 @@ what a launch or a GO names), then one line per workflow (and its notes). Exit: 
 green under --interim included); 1 red; 2 usage or configuration; 3 UNKNOWN (a read the verdict
 rests on failed); 4 no verdict (nothing ran, nothing judged the tip, or --wait ran out).
 
+THE ACTIVITY LINE (ludics#2032). Under ``--snapshot`` a no verdict also says, for a program, what may
+still settle the tip: one line ``  activity <word> <the tip's full sha>``, below the verdict line, the word one
+of ``Activity``'s: ``tip`` a run in flight at the tip, ``older`` one at another commit alone, ``source`` a named
+source still pending, ``none`` none of these. The first that holds is said, in that order. It is computed
+from the round's counts, so it covers what the report covers: the newest run per workflow, and an older one
+only at the tip under a newer stopped run. Its reader is ``read_activity``, which takes the last such line (one
+gate call can print two reports) and reads no other. BOUNDARY: a red, a green and an UNKNOWN carry none,
+nor does a read without ``--snapshot``. A ``wave drive`` started before the line reads the report's own words
+instead (its RUN STATUS then), so those stay as they are.
+
 CHANGED WORKFLOW FILES (ludics#1951). The push path filter proof for one workflow is refused, by
 the file's name and commit, when its range changed that workflow's own file. When it changed
 another workflow's, the proof stands only for one of three reasons, a closed list: this round
@@ -175,6 +185,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Literal, NamedTuple, assert_never
 
 from ludics import cli, integrationlegs, proc
@@ -668,6 +679,24 @@ type Want = tuple[str, str]  # (workflow id, display name)
 # --- one `base` invocation --------------------------------------------------------------------------
 
 
+class Activity(Enum):
+    """THE ACTIVITY LINE's words (the header)."""
+
+    TIP = "tip"
+    OLDER = "older"
+    SOURCE = "source"
+    NONE = "none"
+
+
+def read_activity(report: str, tip: str) -> Activity | None:
+    """What the last activity line of ``report`` says of ``tip``; None with no such line, one about another
+    commit, or a word this reader does not know."""
+    said = re.findall(r"^  activity ([a-z]+) ([0-9a-f]{40})$", report, re.M)
+    if not said or said[-1][1] != tip:
+        return None
+    return next((a for a in Activity if a.value == said[-1][0]), None)
+
+
 @dataclass
 class _Round:
     """What one round of the wait read and folded: the counts its breaks read, each workflow's
@@ -712,6 +741,15 @@ class _Round:
     names: dict[str, str] = field(default_factory=lambda: {})
     pages: list[tuple[str, str]] = field(default_factory=lambda: [])
     inconsistent: list[str] = field(default_factory=lambda: [])
+    # An older run in flight at the tip under its workflow's newer stopped run (#1929).
+    under_stop: bool = False
+
+    @property
+    def activity(self) -> "Activity":
+        """THE ACTIVITY LINE's word. ``inflight`` counts ``tipfly``, so with that empty it is runs elsewhere."""
+        if self.tipfly or self.legsfly or self.under_stop:
+            return Activity.TIP
+        return Activity.OLDER if self.inflight else Activity.SOURCE if self.src_pending else Activity.NONE
 
     @property
     def pushless_names(self) -> str:
@@ -2390,14 +2428,15 @@ class Wait:
             stopped_note = ""
             # #1929: the fold reads a workflow's newest run, so a stop at the tip hides an older run
             # still active there, a stop --advisory-red released included: the release is that run's
-            # verdict and says nothing of the older one. The driver's RUN STATUS (wavedrive.py)
-            # reads this line's ending, as it does the newest run's below.
+            # verdict and says nothing of the older one. An older driver reads this line's ending, as it
+            # does the newest run's below (THE ACTIVITY LINE).
             older_active = ""
             if status == "completed" and conclusion_class(concl) == "nogo" and tip and csha == tip:
                 older_active = "".join(
                     f"           (older run {r.run_id} of {shell_quote(name)}, under the {concl} run {f.crun},"
                     f" is running now at {tip[:8]})\n"
                     for r in raw if r.wid == f.wfid and r.head_sha == tip and r.status != "completed")
+                rnd.under_stop = rnd.under_stop or bool(older_active)
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip
             # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
@@ -2860,8 +2899,9 @@ class Wait:
         t8 = tip[:8]
         at_tip = f" (tip {t8})" if tip else ""
         # On every report the fleet-worker gate can pass over: a green, an interim, and a red that
-        # --allow-red-base admits. The driver reads the NO VERDICT lines by their words, so none there.
+        # --allow-red-base admits. A no verdict has THE ACTIVITY LINE, which names the tip too.
         full_tip = f"  tip      {tip}\n" if tip else ""
+        activity = f"  activity {rnd.activity.value} {tip}\n" if self.args.snapshot and tip else ""
         if waited_note:
             cli.say(waited_note)
         # A wait that ended WITHOUT the tip's verdict says so before the red branch: an older
@@ -2873,7 +2913,7 @@ class Wait:
             else:
                 cli.say(f"{repo} {branch}: NO VERDICT for the tip{' ' + t8 if tip else ''} — not green,"
                         " not red (see above)")
-            sys.stdout.write(out)
+            sys.stdout.write(activity + out)
             return 4
         if interim_green:
             self.write_advisory_red(rnd)
@@ -2905,33 +2945,34 @@ class Wait:
         if not out:
             cli.say(f"{repo} {branch}: no build workflow has run on it (nothing to read, not a green"
                     " light)")
+            sys.stdout.write(activity)
             return 4
         if rnd.exhausted:
             cli.say(f"{repo} {branch}: NO VERDICT{at_tip} — none of the newest 100 push runs of"
                     f" {', '.join(rnd.exhausted)} judged the branch, and the read stops there; a red"
                     " further back is not seen; not green, not red")
-            sys.stdout.write(out)
+            sys.stdout.write(activity + out)
             return 4
         if rnd.legs and rnd.src_pending and not rnd.pushless:
             cli.say(f"{repo} {branch}: NO VERDICT (tip {t8}) — {rnd.legs_name} passed, and the last"
                     " read before that is taken did not hold (see below); not green, not red")
-            sys.stdout.write(out)
+            sys.stdout.write(activity + out)
             return 4
         if rnd.src_none or rnd.src_pending:
             cli.say(f"{repo} {branch}: NO VERDICT (tip {t8}) — {rnd.pushless_names} no longer run(s) on"
                     " push, and no named source has judged the tip; an older verdict is not the tip's"
                     " (see below)")
-            sys.stdout.write(out)
+            sys.stdout.write(activity + out)
             return 4
         if rnd.pend > 0 and rnd.pend_fly == rnd.pend:
             cli.say(f"{repo} {branch}: NO VERDICT YET{at_tip} — pending: a run is in flight, and no"
                     " finished run in the window judged the branch; not green, not red")
-            sys.stdout.write(out)
+            sys.stdout.write(activity + out)
             return 4
         if rnd.pend > 0:
             cli.say(f"{repo} {branch}: NO VERDICT{at_tip} — some workflow was never judged here; not"
                     " green, not red")
-            sys.stdout.write(out)
+            sys.stdout.write(activity + out)
             return 4
         self.write_advisory_red(rnd)
         if sources := self.sources(rnd):

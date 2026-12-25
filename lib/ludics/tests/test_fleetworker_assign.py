@@ -1571,10 +1571,20 @@ class Placement(AssignHarness):
         full, took, status = StepResult(ASSIGN_CAPACITY, ""), StepResult(0, "{}"), os.path.join(self.dir, "status.json")
         plain = {k: v for k, v in owed("a").items() if k != "needs"}
         three = [{**plain, "request_id": i} for i in "abc"]
-        measured = StepResult(ASSIGN_CAPACITY, json.dumps({"held": [{"id": "m", "left": 60, "facts": "window m"}]}))
+        held = json.dumps({"held": [{"id": "m", "left": 60, "facts": "window m"}]})
+        measured = StepResult(ASSIGN_CAPACITY, held)
+        window = {**plain, "request_id": "w", "kind": "measurement"}
+        pending = StepResult(3, json.dumps({"pending": {"box": "tuf", "id": "w", "blockers": ["a"]}}))
         cases: list[tuple[str, list[dict[str, Any]], dict[str, StepResult], list[str], list[str] | None]] = [
             ("one box, full after the first", three, {"a": took, "b": full, "c": full}, ["--queue"], ["b", "c"]),
             ("a measurement holds it", three[:2], {"a": took, "b": measured}, ["--queue"], ["b"]),
+            # ludics#2032: a window waits for the run this call assigned, or for the one that is open.
+            ("a window pending behind the first", [plain, window], {"a": took, "w": pending}, ["--queue"], ["w"]),
+            ("a window behind another", [plain, window], {"a": took, "w": StepResult(1, held)}, ["--queue"], ["w"]),
+            ("a window and a full box", [plain, window, three[1]], {"a": took, "w": pending, "b": full}, ["--queue"], ["w", "b"]),
+            ("a pending window, not asked to queue", [plain, window], {"a": took, "w": pending}, [], None),
+            ("a pending window, nothing assigned", [plain, window], {"a": full, "w": pending}, ["--queue"], None),
+            ("a window refused otherwise", [plain, window], {"a": took, "w": StepResult(1, "")}, ["--queue"], None),
             ("every box of a need full", [plain, owed("n")],
              {"a": took, "n": full, "n.on-rog": full, "n.on-minix": full}, ["--queue"], ["n"]),
             ("not asked to queue", three, {"a": took, "b": full, "c": full}, [], None),
@@ -1588,7 +1598,7 @@ class Placement(AssignHarness):
                 self.assertEqual((rc, self.status(status).get("queued")), (4 if "unknown" in name else 1, queued), err)
                 self.assertEqual("EXECUTION_QUEUED" in out, queued is not None, out)
                 if queued:
-                    self.assertIn(f"EXECUTION_QUEUED {' '.join(queued)}: no slot is free for", out)
+                    self.assertIn(f"EXECUTION_QUEUED {' '.join(queued)}: no slot or window is free for", out)
                     self.assertIn("Run only the 1 assignment above", out)
 
     def test_the_base_note_is_a_line_of_each_assignment(self) -> None:

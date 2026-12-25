@@ -294,6 +294,26 @@ class DrivePlacement(DriveCase):
         self.assertEqual([p["request_id"] for p in self.payloads], ["a", "a.on-minix", "a"])
         self.assertEqual(self.attention(), [])
 
+    def test_a_window_behind_its_turns_own_run_is_queued_with_the_worker_and_then_waits_as_any_window(self) -> None:
+        """ludics#2032: one block assigned and a window pending behind it. The turn is answered, and the block sent
+        again next turn is THE WINDOW'S WAIT's, then assigned; the coordinator is never asked."""
+        run, window = self.request(needs=None), self.request(request_id="w", kind="measurement", needs=None)
+        pending = (3, json.dumps({"pending": {"box": "tuf", "id": "w", "blockers": ["a"]}}))
+        self.answers = {"a": [(0, json.dumps({"resolved_revision": C}))], "w": [pending, pending, (0, json.dumps({"resolved_revision": C}))]}
+        self.message = run + window
+        with self.world():
+            self.assertIn("no free slot or window yet for w, which the worker was told to send again", self.once()[1])
+            with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assigned.md") as f:
+                sent = f.read()
+            self.assertIn("EXECUTION_ASSIGNED a\n", sent)
+            self.assertIn("EXECUTION_QUEUED w: no slot or window is free for it yet", sent)
+            self.resumes, self.message = 1, window
+            self.assertIn("a measurement holds the request back, no try spent", self.once()[1])
+            self.clock += wavedrive.RETRY
+            self.assertIn("request answered: assigned and resumed", self.once()[1])
+        self.assertEqual(self.ledger(), [(0, "request", "answered"), (1, "request", "retry"), (1, "request", "answered")])
+        self.assertEqual(self.attention(), [])
+
     def test_a_measurement_refused_on_its_box_is_retried_there_and_never_moved(self) -> None:
         """Done when (ludics#1694): a free eligible box beside it changes nothing for a measurement."""
         self.message = self.request(kind="measurement", needs=None)
@@ -330,6 +350,14 @@ class Queue(DriveCase):
     def queue(self, *tasks: dict[str, Any], capacity: dict[str, int] | None = None) -> None:
         with open(os.path.join(self.wavedir, "queue.json"), "w") as f:
             json.dump({"capacity": capacity or {"far": 2, "mac": 1}, "tasks": list(tasks)}, f)
+
+    def legs(self, *boxes: str) -> None:
+        """Add legs to the wave file on disk, as a coordinator's edit does."""
+        with open(self.path) as f:
+            data = json.load(f)
+        data["legs"].update({box: {**data["legs"]["gpu-box"], "suffix": box} for box in boxes})
+        with open(self.path, "w") as f:
+            json.dump(data, f)
 
     def launched(self) -> list[list[str]]:
         return [c for c in self.calls if c[0] == "wave"]
@@ -599,17 +627,17 @@ class Queue(DriveCase):
         driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
         self.rc["gate"] = 4
         self.out["git ls-remote"] = B + "\trefs/heads/main\n"
-        idle = f"o/staging main: NO VERDICT for the tip {B[:8]} — not green, not red (see above)\n"
+        idle = f"o/staging main: NO VERDICT for the tip {B[:8]} — not green, not red (see above)\n  activity none {B}\n"
         with self.world():
             for elapsed, report in ((0, idle), (600, idle), (1799, "the anchor did not answer\n"),
-                                    (1800, idle), (3599, idle.replace(B[:8], A[:8])), (3600, idle)):
+                                    (1800, idle), (3599, idle.replace(B, A)), (3600, idle)):
                 self.clock = 1000 + elapsed
                 self.out["gate stderr"] = report
                 self.assertFalse(driver.gate_open(slot))
             self.assertEqual(len(self.attention()), 1)
             self.assertIn("snapshot reports no run in flight", self.attention()[0])
             self.clock += 1800
-            self.out["gate stderr"] = idle + f"           (ci is running now at {A[:8]})\n"
+            self.out["gate stderr"] = idle + f"  activity older {B}\n"  # a second report's: the last is read
             self.assertFalse(driver.gate_open(slot))
             self.assertEqual(len(self.attention()), 1, "an earlier run could still settle the tip")
             self.out["gate stderr"] = idle
@@ -621,7 +649,7 @@ class Queue(DriveCase):
             self.assertIn("cannot judge", self.attention()[-1])
             self.clock += 1800
             self.out["git ls-remote"] = A + "\trefs/heads/main\n"
-            self.out["gate stderr"] = idle.replace(B[:8], A[:8])
+            self.out["gate stderr"] = idle.replace(B, A)
             self.assertFalse(driver.gate_open(slot))
             self.assertEqual(len(self.attention()), 2, "a new tip starts its own interval")
 
@@ -888,6 +916,7 @@ class Queue(DriveCase):
             self.assertIn("launch", [c[1] for c in self.launched()])
 
     def test_hosts_names_the_boxes_a_task_may_be_placed_on_and_a_leg_is_never_its_host(self) -> None:
+        self.legs("far")
         self.queue({"task": "t50", "profile": "sol", "hosts": ["mac", "far"]},
                    {"task": "t51", "profile": "sol", "hosts": ["mac", "far"], "legs": ["far"]},
                    {"task": "t52", "profile": "sol", "hosts": ["mac"]},
@@ -899,6 +928,7 @@ class Queue(DriveCase):
                              "t52 and t53 may go to mac alone, which is full: far's free places are not theirs")
 
     def test_a_comma_joined_leg_is_refused_and_never_placed_on_its_own_leg(self) -> None:
+        self.legs("far")
         for entry in ({"task": "t50", "profile": "sol"}, {"task": "t50", "profile": "sol", "hosts": ["far", "mac"]}):
             with self.subTest(entry=entry), self.world():
                 self.calls.clear()
@@ -910,6 +940,21 @@ class Queue(DriveCase):
         with self.world():
             self.once()
             self.assertEqual(self.placed(), ["mac"], "the same legs, one to an element, leave the task mac")
+
+    def test_a_leg_the_wave_file_gained_while_the_driver_runs_is_known(self) -> None:
+        """ludics#2032: prep reads the file afresh for its legs, so the queue is judged by the file, not the driver's copy."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
+        self.queue({"task": "t50", "profile": "sol", "host": "far", "legs": ["rog"]})
+        with self.world():
+            self.assertIn("DRIVE QUEUE REFUSED wv: ", captured(lambda: driver.round())[1])
+            self.assertEqual(self.launched(), [])
+            self.legs("rog")
+            captured(lambda: driver.round())
+            self.assertEqual([c[c.index("--legs") + 1] for c in self.launched() if c[1] == "prep"], ["rog"])
+        with open(self.path, "w") as f:
+            f.write("{")
+        self.assertEqual(list(wavedrive.legs_now(driver.wave)), ["gpu-box"], "a file that does not read is told elsewhere")
 
     def test_a_box_whose_gpu_tokens_bind_its_slots_takes_only_the_tasks_that_name_it(self) -> None:
         """Such a box runs one ordinary CPU batch at a time (slot.py's THE GPU TOKENS), so a task that states no need of it is
@@ -1221,6 +1266,7 @@ class Queue(DriveCase):
     def test_a_task_prepared_on_a_box_no_placement_would_choose_still_launches_there(self) -> None:
         """A prepared task is placed no second time: its box is asked for a capacity, and for nothing a new placement asks.
         (PR #1861, round 1: with the one capacity box token-bound, the prepared task refused the whole queue.)"""
+        self.legs("far")
         self.cfg = dataclasses.replace(self.cfg, boxes="mac far", slots="far=3", gpu_tokens="far=1", cpu_on_tokens="")
         self.manifest("t50", "far", B)
         self.manifest("t52", "far", B)
@@ -1314,6 +1360,7 @@ class Queue(DriveCase):
             self.assertEqual(self.launched(), [])
 
     def test_drained_leg_warns_once_and_prep_keeps_the_leg_even_without_a_capacity(self) -> None:
+        self.legs("other")
         self.queue({"task": "t50", "profile": "sol", "host": "far", "legs": ["gpu-box"]},
                    {"task": "t51", "profile": "sol", "host": "far", "legs": ["other"]},
                    capacity={"far": 2, "gpu-box": 0})
@@ -1327,6 +1374,7 @@ class Queue(DriveCase):
         self.assertEqual([c[c.index("--legs") + 1] for c in self.launched() if c[1] == "prep"], ["gpu-box", "other"])
 
     def test_drained_legs_are_told_per_due_task_and_box_across_ticks(self) -> None:
+        self.legs("mac")
         tasks = [{"task": "t50", "profile": "sol", "host": "far", "legs": ["mac", "gpu-box"]},
                  {"task": "t51", "profile": "sol", "host": "far", "legs": ["mac"], "after": ["t42"]}]
         self.queue(*tasks, capacity={"far": 2, "mac": 0, "gpu-box": 0})
@@ -1592,6 +1640,7 @@ class Queue(DriveCase):
         self.assertEqual(self.ledger(), [(-1, "launch", "attention"), (-1, "launch", "attention")], "final: each told once")
 
     def test_drained_legs_and_triage_boxes_warn_once_per_box_only_at_the_cue(self) -> None:
+        self.legs("mac")
         self.queue({"task": "t51", "profile": "sol", "host": "far", "triage": self.REASON,
                     "legs": ["gpu-box", "mac"], "triage_boxes": ["gpu-box", "other"]},
                    {"task": "t54", "profile": "opus", "triage": "native red", "triage_boxes": ["gpu-box"]},
@@ -2432,6 +2481,7 @@ class Queue(DriveCase):
         return [r for r in records if r.get("task") == "queue.json"]
 
     def test_the_queue_file_is_a_fail_closed_allowlist_said_once(self) -> None:
+        self.legs("far")
         good = {"task": "t50", "profile": "sol", "host": "far"}
         with self.world():
             self.assertEqual(self.once()[1], "", "no queue file: nothing is launched")
@@ -2445,6 +2495,9 @@ class Queue(DriveCase):
                                          ([{**good, "legs": ["mac,gpu-box"]}], None, "legs is a list of box names, one to an element, not"
                                                                                      " 'mac,gpu-box'"),
                                          ([{**good, "legs": ["gpu-box", " mac"]}], None, "one to an element, not ' mac'"),
+                                         ([{**good, "legs": ["gpu-box", "gpu-box"]}], None, "legs names a box twice"),
+                                         ([{**good, "legs": ["gpu-box", "rog"]}], None, "legs names 'rog', which the wave file's legs"
+                                                                                       " do not (it has: gpu-box, far)"),
                                          ([{**good, "host": ""}], None, "host is a box name; leave it out for the driver to place the task"),
                                          ([{"task": "t50", "profile": "sol", "hosts": ["far", "rog"]}], None, "host 'rog' has no capacity"),
                                          ([{"task": "t50", "profile": "sol", "hosts": ["far", "rog"]}], {"far": 1, "rog": 1},

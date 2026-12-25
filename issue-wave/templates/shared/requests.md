@@ -147,7 +147,7 @@ You will be resumed with one of:
   For an `EXECUTION LEG UNREACHABLE` leg (exit 4), give the `observed_sha=` its log printed, or
   `null` when it printed none.
   An unreported finished run holds the box's reservation and blocks a sibling.
-- `EXECUTION_QUEUED <request_id>...`, below assignments: no slot is free for those yet. Run what was
+- `EXECUTION_QUEUED <request_id>...`, below assignments: no slot or window is free for those yet. Run what was
   assigned and report it. Once that is answered, send the queued blocks again, unchanged.
 - `EXECUTION_REFUSED <reason>` (sometimes with an offer of another box): keep implementing, or send
   a new request built for the offered box.

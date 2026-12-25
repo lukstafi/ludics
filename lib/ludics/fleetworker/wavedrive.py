@@ -161,8 +161,8 @@ THE ANSWERS:
             message has resumed the worker with those, so it is attention at once for the
             unassigned blocks. Do not replay the assigned blocks. Not so an exit 1 whose status names
             ``queued`` blocks (assign.py's THE QUEUE, ludics#1967: full boxes alone kept them back, and the message
-            told the worker to send them again): the turn is answered, unless an earlier call dispatched
-            some of its blocks. Exit 5 with no message is
+            told the worker to send them again; a measurement that holds one back is the same, ludics#2032): the turn is
+            answered, unless an earlier call dispatched some of its blocks. Exit 5 with no message is
             attention at once. Its note copies the final line of assign's stderr only when
             framed by ``ASSIGN ACTION REQUIRED ``. Earlier stderr lines, stdout and the worker's
             request text supply no detail to that note.
@@ -192,7 +192,8 @@ THE ANSWERS:
             such answer writes the whole map, an empty one included, before anything else is decided
             on it (``time_windows``), so no wake or attention hides a change.
             The boundary: a measurement with no deadline recorded, and a turn any other cause also
-            refused, spend tries; a turn partly assigned is attention, as above. The clock only
+            refused, spend tries; a turn partly assigned is answered as THE QUEUE answers it, and the block its worker
+            sends again is this wait's from its own turn on. The clock only
             times a notice to the coordinator: it ends no wait of the registry's and cancels nothing.
   result    each line needs ``request_id``, an absolute ``run`` and a 40-hex ``observed_sha``, and is
             concluded off the run record: ``execution conclude --from-run``, and when that refuses,
@@ -279,6 +280,8 @@ even without a resume command. A ``paired+critique`` second plan after a first t
 attention (the coordinator answered it by hand) is critiqued all the same: ``critique`` reads the
 planning run's verdict itself. A Claude worker that begins a turn of its own while its relay
 waits is A REVIEW OUTRUN's: the planning and critiquing lines are open runs as a review is.
+The mode is the one the run's ledger line recorded at the first PLAN_READY, here as in THE LAST STAGE, so a
+board edit of ``planning`` after it changes neither what plan is expected next nor the clean (ludics#2032).
 THE LAST STAGE has one answer (``last_stage``), for the clean before a relay and for the clean a notice
 names: the critique is the last, and the first plan is in ``paired``, by the mode the run's ledger line
 recorded at its PLAN_READY, so a board edit of the mode after that changes neither. A line with no mode
@@ -519,7 +522,9 @@ other key, a task named twice, a profile that is no profile of the wave file, a 
 whole number of at least 0 (A DRAINED BOX, below), a ``host`` that is no box name, a ``hosts`` that is no
 nonempty list of distinct box names or stands beside a ``host``, a ``legs`` element that is no box name
 (ludics#1941: prep splits its ``--legs`` on commas, so ``"a,b"`` was two legs there and none to the
-placement, which could choose either as the worker's box), a box a CLI entry not yet launched
+placement, which could choose either as the worker's box), is named twice or is no key of the wave file's
+``legs`` (ludics#2032; the file as it stands now, not the driver's copy: prep reads it afresh for its
+legs, so one added while the driver runs counts), a box a CLI entry not yet launched
 may launch on with no ``capacity`` (the box a prepared one's pending row names, alone; else each box it
 may be placed on), an entry not yet prepared with no box at all (THE PLACEMENT AT LAUNCH,
 below), a ``tier`` that is no tier of ``wave prep --tier`` (waveprep.py's THE TIER),
@@ -728,15 +733,11 @@ run in flight or pending source reported wakes it again. A running, source-pendi
 sample breaks this second interval.
 Both clocks are in memory and reset on any non-4 exit, a changed tip sample (including
 readable↔unreadable), or a driver restart. Neither notice admits anything or changes a retry.
-RUN STATUS (#1860). Read gate stderr for the snapshot's NO VERDICT header for this repo,
-branch and sampled eight-digit tip. After the generic unjudged-tip header, also read the
-checker's indented ``(... is running now at <sha8>)`` and ``no verdict  ... — not yet:``
-source lines. Either can still settle the tip, through a push filter or a merged PR's checks.
-The checker reports the newest run per workflow, and an older one only at the tip under a newer
-stopped run (#1929); an older run at another commit can be omitted.
-An unreadable tip, unmatched report or unanswered anchor leaves run status unknown.
-The non-waiting report's ``NO VERDICT YET`` header requires a pending run in flight.
-A snapshot with one takes the unjudged-tip exit first (or reports red at the tip).
+RUN STATUS (#1860). Read off gate's stderr, from the last line of ``prreview/base.py``'s THE ACTIVITY LINE
+there and nothing else of the report (ludics#2032): a run in flight at the tip, one at an older commit or
+a pending source can each still settle the tip, through a push filter or a merged PR's checks.
+No such line, one about another commit than the sampled tip, a word this driver does not know, an
+unreadable tip or an unanswered anchor leaves run status unknown.
 Only pending reads sample ``git ls-remote origin refs/heads/<MAIN>`` (10 s timeout);
 this diagnostic sample observes changes between ticks, not moves away and back between reads,
 and is never an admission proof. A tick with no gate read leaves the sample unchanged; elapsed wall time includes those gaps;
@@ -818,6 +819,7 @@ import glob
 import json
 import os
 import re
+import select
 import shlex
 import subprocess
 import sys
@@ -825,7 +827,6 @@ import tempfile
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
-from enum import Enum
 from typing import Any, cast
 
 from ludics import bgrun, cli
@@ -856,6 +857,7 @@ from ludics.fleetworker.waveprep import (
 from ludics.fleetworker.waveunprep import FENCE, HOST_READ_LINE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
 from ludics.peerplan.plan import plan_text
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
+from ludics.prreview.base import Activity, read_activity
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
 from ludics.prreview.evidence import names_problem
 
@@ -865,22 +867,55 @@ now: Callable[[], float] = time.time
 
 def execute(argv: Sequence[str], timeout: float | None = None) -> tuple[int, str, str]:
     """A command's status, stdout and stderr (the tests' seam for every command the driver runs). Its
-    stderr is passed on to ours, so a verb's own lines stay in the driver's output. With ``timeout``
-    (seconds), a command still running then is killed and completes 124, timeout(1)'s status."""
-    try:
-        done = subprocess.run(list(argv), capture_output=True, check=False, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return 124, "", f"{argv[0]}: no answer in {timeout}s\n"
-    except OSError as exc:
-        return 127, "", f"{argv[0]}: {exc.strerror}\n"
-    err = done.stderr.decode("utf-8", "replace")
-    # Flushed at once, our stdout first: a stream that carries both (a ``bg-run.sh`` log, a ``2>&1``)
-    # then reads in write order, the verb's own lines above the driver's line about them. The
-    # package's stderr is block-buffered (cli.setup_streams), which put every DRIVE line first.
+    stderr is passed on to ours line by line as it arrives and kept for the caller, so a verb's own
+    lines stay in the driver's output and are read while it still works (assign's ``ASSIGN INPUTS HOLD``
+    before its window step, ludics#2032). With ``timeout`` (seconds), a command still running then is
+    killed and completes 124, timeout(1)'s status."""
+    # Our stdout first: a stream that carries both (a ``bg-run.sh`` log, a ``2>&1``) then reads in write
+    # order, the verb's own lines above the driver's line about them.
     sys.stdout.flush()
-    sys.stderr.write(err)
-    sys.stderr.flush()
-    return done.returncode, done.stdout.decode("utf-8", "replace"), err
+    deadline = None if timeout is None else time.monotonic() + timeout
+    # stdout is spooled, so a large answer cannot block the child while its stderr is read.
+    with tempfile.TemporaryFile() as spool:
+        try:
+            child = subprocess.Popen(list(argv), stdout=spool, stderr=subprocess.PIPE)
+        except OSError as exc:
+            return 127, "", f"{argv[0]}: {exc.strerror}\n"
+        with child:
+            try:
+                err = "".join(stderr_lines(child, deadline))
+                rc = child.wait(None if deadline is None else max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                child.kill()
+                return 124, "", f"{argv[0]}: no answer in {timeout}s\n"
+            except BaseException:
+                child.kill()  # as subprocess.run: a driver stopped here leaves no command behind
+                raise
+        spool.seek(0)
+        return rc, spool.read().decode("utf-8", "replace"), err
+
+
+def stderr_lines(child: subprocess.Popen[bytes], deadline: float | None) -> Iterator[str]:
+    """The child's stderr by whole lines, each written to ours before it is yielded. ``deadline`` (monotonic)
+    bounds the reads themselves, since a grandchild can hold the pipe open past the child's end."""
+    assert child.stderr is not None
+    fd, held = child.stderr.fileno(), list[bytes]()  # held: the last line's pieces, no newline among them
+    while True:
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and (left <= 0 or not select.select([fd], [], [], left)[0]):
+            raise subprocess.TimeoutExpired(child.args, left)
+        chunk = os.read(fd, 65536)
+        end = chunk.rfind(b"\n") + 1
+        if end or not chunk:
+            text = b"".join([*held, chunk[:end]]).decode("utf-8", "replace")
+            held.clear()
+            sys.stderr.write(text)
+            sys.stderr.flush()
+            yield text
+        if not chunk:
+            return
+        held.append(chunk[end:])
+
 
 POLL = 30
 ATTACH_WAIT = 60.0  # attach answers at once for an exited worker; one that started running since is left for the next tick
@@ -974,12 +1009,13 @@ CUED = "cued"  # a native entry's ledger status once its cue was told: never tol
 BEGUN = (*FINAL, CUED, "launching")  # a launch line of a task that is past "not yet launched" (A DRAINED BOX, the header)
 
 
-class GateActivity(Enum):
-    TIP = "snapshot reports runs in flight at the tip"
-    OLDER = "snapshot reports a run in flight at an older commit"
-    SOURCE = "snapshot reports a pending verdict source"
-    IDLE = "snapshot reports no run in flight or pending verdict source"
-    UNKNOWN = "no verdict, or the anchor did not answer"
+GATE_ACTIVITY = {  # RUN STATUS (the header), in the pending gate's notice; None: no line about the sampled tip
+    Activity.TIP: "snapshot reports runs in flight at the tip",
+    Activity.OLDER: "snapshot reports a run in flight at an older commit",
+    Activity.SOURCE: "snapshot reports a pending verdict source",
+    Activity.NONE: "snapshot reports no run in flight or pending verdict source",
+    None: "no verdict, or the anchor did not answer",
+}
 
 
 @dataclass(frozen=True)
@@ -1018,6 +1054,16 @@ def launch_attempt_id(wave_name: str, task: str, attempt: int) -> str:
     return candidate
 
 
+def legs_now(wave: Wave) -> Collection[str]:
+    """The boxes of the wave file's ``legs`` as the file stands; the loaded copy's when it does not read, which is
+    THE DRIVER'S CONFIG's to tell."""
+    try:
+        with open(wave.path, encoding="utf-8") as f:
+            return parse_wave(wave.path, json.load(f)).legs
+    except (OSError, ValueError):
+        return wave.legs
+
+
 def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
     """THE QUEUE (the header): the capacities and the tasks, None with no file, or why it is refused.
     A host with no capacity is the driver's to refuse (``Driver.unplaced``): it takes the board's rows."""
@@ -1041,6 +1087,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         if not WORD.fullmatch(box) or not isinstance(n, int) or isinstance(n, bool) or n < 0:
             return f"{path}: capacity.{box} must be a whole number of workers, at least 0 (0 drains the box)"
         capacity[box] = n
+    known_legs = legs_now(wave)
     tasks: list[Queued] = []
     later: set[str] = set()  # the tasks an entry so far comes after: none of them may be queued from here on, or be the entry
     for entry in cast(list[Any], raw_tasks):
@@ -1086,6 +1133,10 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         for leg in cast(list[str], lists["legs"]):
             if not WORD.fullmatch(leg):
                 return f"{what}: legs is a list of box names, one to an element, not {leg!r}"
+            if leg not in known_legs:
+                return f"{what}: legs names {leg!r}, which the wave file's legs do not (it has: {', '.join(known_legs) or 'none'})"
+        if len(set(lists["legs"])) != len(lists["legs"]):
+            return f"{what}: legs names a box twice"
         if texts["issue"] and texts["source"]:
             return f"{what} names both an issue and a source"
         if "tier" in item and texts["tier"] not in TIERS:
@@ -2003,7 +2054,7 @@ class Driver:
         if done.rc == 0:
             return self.note(worker, turn, "request", "answered", f"assigned and resumed with {out}{counted}")
         if done.rc == 1 and status is not None and status["queued"] and not earlier:
-            return self.note(worker, turn, "request", "answered", f"assigned and resumed with {out}; no free slot yet for"
+            return self.note(worker, turn, "request", "answered", f"assigned and resumed with {out}; no free slot or window yet for"
                              f" {', '.join(status['queued'])}, which the worker was told to send again{counted}")
         if done.rc in (1, ASSIGN_ACTION_REQUIRED) and done.out.strip():
             return self.attention(worker, turn, "request", "execution assign refused some of the turn's blocks and resumed the"
@@ -2312,11 +2363,14 @@ class Driver:
     def plan(self, worker: Worker, turn: int, message: str) -> None:
         """A PLAN_READY turn: the first plan saved and the planner's run waited on, or, in
         ``paired+critique``, the reconciled plan saved and the critique started on it."""
-        mode, d = worker.fields.get("planning", ""), worker.fields.get("plan_dir", "")
-        stages = {e.get("stage") for e in self.ledger
-                  if e.get("task") == worker.task and e.get("worker") == worker.name and e.get("session") == worker.session
-                  and e.get("count", "resumes") == worker.count and e.get("kind") == "plan"
-                  and type(e.get("turn")) is int and 0 <= e["turn"] < turn}
+        plans = [e for e in self.ledger
+                 if e.get("task") == worker.task and e.get("worker") == worker.name and e.get("session") == worker.session
+                 and e.get("count", "resumes") == worker.count and e.get("kind") == "plan"
+                 and type(e.get("turn")) is int and 0 <= e["turn"] < turn]
+        stages = {e.get("stage") for e in plans}
+        # The mode recorded at the first PLAN_READY; the row's before it, and over a ledger that predates the record.
+        recorded = next((str(e["planning"]) for e in plans if e.get("stage") == "first" and e.get("planning")), "")
+        mode, d = recorded or worker.fields.get("planning", ""), worker.fields.get("plan_dir", "")
         stage = "first" if "first" not in stages else "reconciled" if mode == "paired+critique" and "reconciled" not in stages else ""
         unpaired, held = "", ""  # held: the stage a PLAN_READY is read as again (THE STAGE, the header)
         origin = os.path.join(d, "claude-plan.from") if os.path.isabs(d) else ""
@@ -2354,7 +2408,7 @@ class Driver:
         run = read_text(marker).strip()
         if not run.startswith("/"):
             return self.attention(worker, turn, "plan", f"{marker} names no run to wait on; the worker waits, and it is yours",
-                                  message, stage=stage)
+                                  message, stage=stage, planning=mode)
         status, who = ("planning", "peer planner") if stage == "first" else ("critiquing", "critic")
         self.note(worker, turn, "plan", status, f"the {who}'s run {run} waited on for the {stage} plan", run=run, stage=stage,
                   plan_dir=d, planning=mode, since=now())
@@ -3149,36 +3203,6 @@ class Driver:
         expected = reassignment_of(self.wave.wave, reason, issue, source, self.wave.profiles[queued.profile], host)
         return expected if expected == approval else None
 
-    def gate_activity(self, sha: str) -> GateActivity:
-        """RUN STATUS. The checker's report uses the tip's own runs (tipfly) for the snapshot header.
-        The parenthesized NO VERDICT forms follow settlement with no newest run in flight; an older
-        run at the tip can still be named under them (#1929)."""
-        if not sha:
-            return GateActivity.UNKNOWN
-        prefix = f"{self.wave.repository} {self.wave.vars['MAIN']}: NO VERDICT"
-        tip = f"{prefix} for the tip {sha[:8]} — "
-        lines = iter(self.err.split("\n"))
-        for line in lines:
-            if line.startswith(tip + "pending: its own run of "):
-                return GateActivity.TIP
-            if (line == tip + "not green, not red (see above)"
-                    or line.startswith(f"{prefix} (tip {sha[:8]}) — ")):
-                # A run at the tip outranks what another workflow's line said before it.
-                activity = GateActivity.IDLE
-                for detail in lines:
-                    if running := re.fullmatch(r"           \(.+ is running now at ([0-9a-f]{8})\)", detail):
-                        if running[1] == sha[:8]:
-                            return GateActivity.TIP
-                        found = GateActivity.OLDER
-                    elif detail.startswith("  no verdict  ") and " — not yet: source (a): " in detail:
-                        found = GateActivity.SOURCE
-                    else:
-                        continue
-                    if activity is GateActivity.IDLE:
-                        activity = found
-                return activity
-        return GateActivity.UNKNOWN
-
     def gate_open(self, slot: Worker) -> bool:
         """THE GATE (the header)."""
         if now() < self.gate_next:
@@ -3200,8 +3224,8 @@ class Driver:
             if sha != self.gate_pending_tip:
                 self.gate_pending_tip, self.gate_pending_since, self.gate_pending_told = sha, stamp, False
                 self.gate_idle_since = None
-            activity = self.gate_activity(sha)
-            if activity is not GateActivity.IDLE:
+            activity = read_activity(self.err, sha)
+            if activity is not Activity.NONE:
                 self.gate_idle_since = None
             elif self.gate_idle_since is None:
                 self.gate_idle_since = stamp
@@ -3211,7 +3235,7 @@ class Driver:
                 self.gate_idle_since = stamp
                 self.gate_pending_told = True
             elif not self.gate_pending_told and stamp - self.gate_pending_since >= 600:
-                self.tell(slot, LAUNCH, f"the launch gate has stayed pending ({activity.value}) for at least 600 s;"
+                self.tell(slot, LAUNCH, f"the launch gate has stayed pending ({GATE_ACTIVITY[activity]}) for at least 600 s;"
                           f" tip sample {sha or 'unreadable'};"
                           " no queued task is admitted; retrying next tick")
                 self.gate_pending_told = True
