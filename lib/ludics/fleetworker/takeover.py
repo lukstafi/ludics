@@ -36,8 +36,9 @@ THE EXECUTION HOSTS (ludics#1646): the boxes a row's executions are placed on or
 the row is read (``exec_hosts``, which ``status --json`` prints too): the box of each placement the
 UNCONFIRMED hold does not name, then the ``execution_host`` of each registry record of the wave and the
 row's ``worker`` that is not concluded, each box once. So a leg whose reservation failed names no host.
-The ``exec_hosts`` text stored on a row is never read or printed: it can name such a leg, and it is
-written only for a reader outside this repository (boardstore's ``placement``). Printed as one
+Neither verb reads or prints the ``exec_hosts`` text stored on a row: it can name such a leg, and is kept
+for a reader outside this repository (boardstore's ``placement``). ``board show`` prints a row's fields as
+stored, that text included, so its column can still name such a leg. Printed here as one
 ``- exec_hosts:`` line, which says so when the registry or the worker key could not be read and the
 placements alone answered.
 
@@ -295,22 +296,19 @@ def placement_lines(row: dict[str, Any], fields: dict[str, str]) -> list[str]:
 
 def open_records(records: list[dict[str, Any]], wave: str, worker: str | None) -> list[dict[str, Any]]:
     """The registry's records of this wave and worker that are not concluded; none without a worker."""
-    out: list[dict[str, Any]] = []
-    for record in records:
-        request: Any = record.get("request")
-        if worker is None or record.get("state") == "concluded" or not isinstance(request, dict):
-            continue
-        asked = cast(dict[str, Any], request)
-        if asked.get("wave") == wave and asked.get("worker") == worker:
-            out.append(record)
-    return out
+    from ludics.fleetworker.execution import field
+
+    return [r for r in records if worker is not None and field(r, "request", "wave") == wave
+            and field(r, "request", "worker") == worker and r.get("state") != "concluded"]
 
 
 def exec_hosts(row: dict[str, Any], wave: str, worker: str | None, records: list[dict[str, Any]]) -> list[str]:
     """THE EXECUTION HOSTS (the header) of one board row, from its placements and the registry's records."""
+    from ludics.fleetworker.execution import field
+
     held = unconfirmed_of(row)
     boxes: list[Any] = [box for box, path in placements_of(row) if (box, path) not in held]
-    boxes += [record["request"].get("execution_host") for record in open_records(records, wave, worker)]
+    boxes += [field(record, "request", "execution_host") for record in open_records(records, wave, worker)]
     return list(dict.fromkeys(box for box in boxes if isinstance(box, str)))
 
 
@@ -337,7 +335,7 @@ def checked(fields: dict[str, str]) -> tuple[dict[str, str], list[str]]:
             lines.append(f"- {key}: {value}")
         else:
             lines.append(f"- {key}: invalid: {value} ({why})")
-    known = {key for key, _ in KEYS} | {"exec_hosts"}  # the stored copy: never read (THE EXECUTION HOSTS)
+    known = {key for key, _ in KEYS} | {"exec_hosts"}  # the stored copy, not printed here (THE EXECUTION HOSTS)
     for key, value in fields.items():
         if key not in known:
             lines.append(f"- {key} (another key of the row): {value}")

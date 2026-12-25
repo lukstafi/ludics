@@ -128,11 +128,13 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         unique worker row, in one publish under the same lease lock as set. With the lease held, no
         board or no matching row is a no-op (assign also serves work without a wave board);
         ambiguous worker rows refuse. exec_hosts accepts commas or whitespace and is written
-        comma-separated, its existing words in order, duplicates and the placeholder none gone; no
-        reader here uses it (takeover.py's THE EXECUTION HOSTS), and it and prep's first value stay
-        only for Flotilla, which reads it in the board files until lukstafi/flotilla#13. A
-        pair outside THE PLACEMENTS' shape refuses before either changes. A row's legacy
-        ``farside`` field is left as it is: this adds one checkout, it does not state the row's list.
+        comma-separated, its existing words in order, duplicates and the placeholder none gone. It
+        and prep's first value stay only for Flotilla, which reads them in the board files until
+        lukstafi/flotilla#13: ``status --json`` and ``board takeover`` derive the hosts instead
+        (takeover.py's THE EXECUTION HOSTS), while ``show`` prints this text as stored, so it can still
+        name a leg whose reservation failed. A pair outside THE PLACEMENTS' shape refuses before either
+        changes. A row's legacy ``farside`` field is left as it is: this adds one checkout, it does not
+        state the row's list.
         No row or board is created.
   forget {"wave", "task", "worker", "state"[, "expected_fields"]} internal to ``wave unprep``
         (waveunprep.py): remove the task's row, a compare-and-delete under the same lease lock as
