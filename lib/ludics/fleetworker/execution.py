@@ -1683,13 +1683,13 @@ def execution_refresh(cfg: Config, record_text: str) -> None:
 LIST_USAGE = "execution list: expected --active, --compact or --host <box>"
 USAGE = (
     "execution: list, slot -- <command>, hold -- <command>,"
-    " integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend>] [--shas],"
+    " integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend>] [--shas] [--covering <sha>],"
     " loop-statement <owner/repo> <backend> <branch>, leg --request <id> ... -- <runner>,"
     " run|reserve|dispatch|record|reconcile|rebind|conclude <json-file>, window [--no-gap] [--deadline <s>]"
     " [--wait-pending <s>] <box> <json-file>,"
     " conclude --from-run|--from-bg-run <run-dir> --request <id>, conclude --standing-handback --request <id> ...,"
     " conclude --unreached-leg <run-dir> --request <id> [--box <box>], conclude <id> --never-started,"
-    " tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> -- <command>, tip-run --wait <id>,"
+    " tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> -- <command>, tip-run --wait <id>, tip-run --coverage <wave.json>,"
     " assign <base.json> <requests file|-> [--request <id>]... [--wake] [--message <file>] [--unstick <box> <name>] [--status <file>],"
     " or windows-witness <base.json> <message file|-> --site <site.json> --transcript <path> --script <file>"
 )

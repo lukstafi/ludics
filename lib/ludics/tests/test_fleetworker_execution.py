@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -17,7 +18,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli, proc
-from ludics.fleetworker import execution, leg, revision
+from ludics.fleetworker import execution, gate, leg, revision
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.execution import (
     Payload,
@@ -1335,6 +1336,80 @@ class IntegrationRecordsVerb(unittest.TestCase):
                          "a narrowed red is no row of the backend's either")
         self.assertEqual(self.run_verb(["example/project"], done)[1], integration_rows(self.records(), "example/project") + "\n",
                          "the cc loop's rows are unchanged")
+
+    # THE COVERING TIP (ludics#941). The default branch's landings, oldest first: L0 (the older history),
+    # L1, L2 (which merged the pull request's commit PR), L3, L4 (its head).
+    L = [f"{n}" * 40 for n in range(5)]
+    PR = "9" * 40
+    PARENTS = {L[1]: L[0], PR: L[0], L[2]: L[1], L[3]: L[2], L[4]: L[3]}
+
+    def github(self, path: str, _query: str, _timeout: float) -> list[str] | str:
+        """GitHub's compare of ``PARENTS``, two commits a page whatever per_page asks."""
+        if path.endswith("/commits/HEAD"):
+            return [self.L[4]]
+        found = re.fullmatch(r"repos/example/project/compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})\?per_page=100&page=([0-9]+)", path)
+        assert found, path
+        sha, head, page = found.group(1), found.group(2), int(found.group(3))
+        self.assertEqual(head, self.L[4], "every page is of one head")
+        after = {self.L[0]: [self.L[1], self.PR, *self.L[2:]], self.L[1]: [self.PR, *self.L[2:]], self.L[2]: self.L[3:],
+                 self.L[3]: [self.L[4]], self.L[4]: [], self.PR: [self.L[1], *self.L[2:]]}
+        if sha not in after:
+            return "gh: Not Found (HTTP 404)" if sha == "e" * 40 else ["diverged", "3", "x y"]
+        return ["ahead" if after[sha] else "identical", str(len(after[sha])),
+                *(f"{c} {self.PARENTS[c]}" for c in after[sha][2 * page - 2:2 * page])]
+
+    def covering(self, sha: str, *args: str, records: list[dict[str, Any]] | None = None) -> tuple[int, str, str]:
+        def judged(rid: str, tip: str, hour: int, **more: Any) -> dict[str, Any]:
+            return record(rid, observed_sha=tip, handle=f"bg-run:tuf:/runs/{rid}", updated_at=f"2026-10-05T{hour:02}:00:00+00:00", **more)
+        gpu: dict[str, object] = {"integration": None, "purpose": "GPU integration loop, metal: tip"}
+        held = records if records is not None else [
+            judged("cc-9", self.L[3], 9),  # listed first, concluded last
+            judged("cc-1", self.L[1], 1), judged("cc-2", self.L[2], 2, verdict="fail"), judged("cc-3", self.L[3], 3),
+            judged("branch", "7" * 40, 2), judged("metal-1", self.L[4], 4, request=gpu, pinned_backend="metal", full_loop=True)]
+        with mock.patch.object(gate, "github", side_effect=self.github):
+            return self.run_verb(["example/project", "--covering", sha, *args], Done(0, json.dumps(held)))
+
+    def test_covering_names_the_pass_that_first_covered_a_landing(self) -> None:
+        def row(tip: str, rid: str, hour: int) -> tuple[int, str, str]:
+            return 0, f"{tip}\tpass\t{rid}\t2026-10-05T{hour:02}:00:00+00:00\ttuf:/runs/{rid}\n", ""
+        self.assertEqual(self.covering(self.L[1]), row(self.L[1], "cc-1", 1), "a pass at the landing itself covers it")
+        self.assertEqual(self.covering(self.L[2]), row(self.L[3], "cc-3", 3), "a red covers nothing, the next tip's first pass does")
+        self.assertEqual(self.covering(self.L[0]), row(self.L[1], "cc-1", 1), "every page is read")
+        self.assertEqual(self.covering(self.L[2], "--shas"), (0, self.L[3] + "\n", ""))
+        self.assertEqual(self.covering(self.L[1], "--pinned-backend", "metal"), row(self.L[4], "metal-1", 4), "a backend is any name")
+
+    def test_covering_tells_not_yet_no_landing_and_unread_apart(self) -> None:
+        for sha, rc, why in ((self.L[4], 1, "no pass covers"), (self.PR, 1, "is no landing"), ("d" * 40, 1, "is no landing"),
+                             ("e" * 40, 3, "is unknown")):
+            with self.subTest(sha=sha):
+                got = self.covering(sha)
+                self.assertEqual(got[:2], (rc, ""))
+                self.assertIn(why, got[2])
+        def short(path: str, *_: object) -> list[str]:
+            return [self.L[4]] if path.endswith("/commits/HEAD") else ["ahead", "3"]
+        with self.subTest("a page short of its own total"), mock.patch.object(self, "github", side_effect=short):
+            self.assertEqual(self.covering(self.L[1])[:2], (3, ""))
+
+    def test_a_credited_pass_keeps_its_tip_and_names_the_execution_it_cites(self) -> None:
+        ran = record("cc-1", observed_sha=self.L[1], handle="bg-run:tuf:/runs/one")
+        for citation, where in (("cc-1", "tuf:/runs/one"), ("worker:/runs/two", "worker:/runs/two")):
+            with self.subTest(citation):
+                credit = record("cc-2", observed_sha=self.L[3], handle=f"credit:{citation}", updated_at="2026-10-05T03:00:00+00:00",
+                                credit={"sha": self.L[1], "record": citation})
+                self.assertEqual(self.covering(self.L[2], records=[ran, credit]),
+                                 (0, f"{self.L[3]}\tpass\tcc-2\t2026-10-05T03:00:00+00:00\tcredit:{citation}\t{where}\n", ""))
+
+    def test_covering_takes_one_leg_and_no_red(self) -> None:
+        legs = [record("leg-a", integration_leg="linux", observed_sha=self.L[4], handle="test-run:x", request={"execution_host": "tuf"})]
+        with self.assertRaises(cli.Exit) as caught:
+            self.covering(self.L[1], records=legs)
+        self.assertIn("--covering over the records of integration legs linux", caught.exception.message)
+        self.assertEqual(self.covering(self.L[1], "--leg", "linux", records=legs)[1],
+                         f"{self.L[4]}\tpass\tleg-a\t2026-10-05T00:00:00+00:00\tlinux\ttuf\ttest-run:x\n")
+        for bad in (["--covering", "abc123"], ["--covering", self.L[1], "--verdict", "fail"]):
+            with self.subTest(bad), self.assertRaises(cli.Exit) as caught, contextlib.redirect_stderr(io.StringIO()):
+                gate.cmd_integration_records(load_config("/nonexistent/x/scripts/fleet-worker.sh", {}, host="t"), ["example/project", *bad])
+            self.assertEqual(caught.exception.rc, 2)
 
     def test_a_last_green_read_over_legs_names_the_leg(self) -> None:
         """A commit one leg passed is not green, so --shas over legs is refused without --leg (ludics#964)."""

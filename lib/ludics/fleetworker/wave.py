@@ -446,6 +446,10 @@ class Loop:
     leg: str = ""  # THE LEG (waveloop.py): the declared integration leg the loop's command is
     wake: bool = False  # THE WAKE (waveloop.py): a start wakes its box first
 
+    def places(self) -> list[tuple[str, str]]:
+        """The (box, checkout) pairs its runs may start in: home, then the standby."""
+        return [(self.box, self.checkout), *([(self.standby.box, self.standby.checkout)] if self.standby else [])]
+
 
 @dataclass(frozen=True)
 class Standby:

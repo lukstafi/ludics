@@ -156,12 +156,14 @@
 #   fleet-worker.sh load
 #   fleet-worker.sh execution list [--active] [--compact] [--host <box>]   # --host: one box's
 #                          # records, an alias (rog) selecting its roster entry's (rog-nv-linux)
-#   fleet-worker.sh execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend>] [--leg <leg>] [--shas]
+#   fleet-worker.sh execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend>] [--leg <leg>] [--shas] [--covering <sha>]
 #                          # the cc loop's records the base gate reads (or, with --pinned-backend,
 #                          # the GPU loop's full-loop runs of that backend), one
 #                          # sha/verdict/id/time row each (an integration leg's also names its leg
 #                          # and box; --leg keeps one leg's, and --shas over legs needs it),
-#                          # --shas the SHAs alone for base --last-green --greens; exit 3 unread
+#                          # --shas the SHAs alone for base --last-green --greens; exit 3 unread.
+#                          # --covering: the one pass that first covered that landing, with its run
+#                          # directory after the row; exit 1 when none has (gate.py, THE COVERING TIP)
 #   fleet-worker.sh execution loop-statement <owner/repo> <backend> <branch>
 #                          # read a repository's published integration-loop statement with git
 #                          # alone (no lease, anchor, registry or gh), through loopstatement.py's
@@ -288,6 +290,11 @@
 #                          # --from-bg-run: TIP-RUN CONCLUDED <id> <verdict> <box> <sha> <dir> (exit
 #                          # 0; with --tip also TIP-RUN TIP <branch> <sha> moved|current), TIP-RUN
 #                          # RUNNING ... (exit 3: re-issue) (lib/ludics/fleetworker/tiprun.py)
+#   fleet-worker.sh execution tip-run --coverage <wave.json>
+#                          # for each backend of the wave's GPU loop, and each box of it: its newest
+#                          # full-loop run that passed or failed, how many each other backend has had
+#                          # since (or since the wave's first merge, with no run of its own), and
+#                          # whether that makes it overdue (tiprun.py, THE COVERAGE)
 #   fleet-worker.sh execution assign <base.json> <requests file|-> [--request <id>]... [--no-gap]
 #                          [--deadline <seconds>] [--allow-suspend <id>]... [--allow-drift <id>]... [--owed <id>]...
 #                          [--wave <wave.json>] [--wake] [--message <file>]

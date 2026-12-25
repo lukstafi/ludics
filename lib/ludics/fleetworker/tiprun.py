@@ -287,6 +287,32 @@ the halt's span or its log names the halt's test, not that its failure is only t
 the reason is the coordinator's text, so a commit or test it does not spell in those shapes is not
 compared. Issue-wave's references/integration-loop.md, *On a red at the tip*, says how the halt's
 reason spells them.
+
+THE COVERAGE (ludics#941): ``execution tip-run --coverage <wave.json>`` answers which backend of the
+wave's GPU loop is overdue (issue-wave's references/integration-loop.md, *A backend the loop has not
+covered*). It reads the wave file, the registry and GitHub, and writes nothing. For each backend, then for each
+box of it, one line:
+  ``TIP-RUN COVERAGE <backend> overdue=<yes|no> newest=<id> verdict=<v> sha=<sha> reserved=<time> since=<other>:<n>,... [running=<id>]``
+  ``TIP-RUN COVERAGE <backend> box=<box> newest=...``, the same facts of that box's runs
+``newest`` is the last full-loop run of the backend that passed or failed, exactly the records
+``integration-records --pinned-backend`` lists (gate.py's ``loop_records``), of this wave and its
+repository; ``-`` in it and the three facts after it says none did. ``since`` counts, for each other
+backend, such runs reserved after it, or with none after THE FIRST MERGE, ``-`` with no other backend. A backend
+is overdue when any one of those counts is at least ``OVERDUE`` and no full-loop run of its own is
+outstanding (``running``). A backend is any name: those the wave file's loops name in their purpose
+(``GPU integration loop, <backend>:``), each with its box and its standby's, so one that never ran is listed, and those
+of the wave's own marked records, with theirs, so a loop run by hand is too. The boundary: a run that timed out or was
+cancelled covered nothing; the cc loop, whose purpose names no backend, has no line and counts
+against none. THE FIRST MERGE is the earliest merge, by GitHub's search, of a pull request whose head
+branch is a worker's of this wave (``<kind>/<worker_prefix>-...``, waveprep.py; of the 100 opened
+first): a run before it covered nothing the wave landed, so it makes no backend overdue, and with
+none merged every such count is 0. A pull request the wave adopted under another branch name is not
+seen. Times are compared as instants, never as text (GitHub's end in ``Z``, the registry's in an
+offset). The decided boundary, two cases within seconds of that one merge, each off by the runs
+reserved there: the times are GitHub's and the anchor's, so their clocks' skew may put a run on the
+wrong side; and a run whose tip was read before the merge and which was reserved after it is
+counted, though its commit lacks the merge. Exit 0; 2 usage, the wave file's included; 4 ``TIP-RUN UNKNOWN``, the
+registry or GitHub unread.
 """
 
 import json
@@ -297,17 +323,19 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from ludics import bgrun, cli, integrationlegs, proc
 from ludics.fleetworker.config import Config, fetch_timeout_s
-from ludics.fleetworker import lease, revision
+from ludics.fleetworker import gate, lease, revision
 from ludics.fleetworker.execution import field, gh_timeout, listing, pending_windows, record_of, records_of, same_checkout
 from ludics.fleetworker.identity import die, my_token
 from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_free_gib
 from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import bound_commit, credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
+from ludics.fleetworker.wave import KINDS, Wave, load_wave
 from ludics.fleetworker.transport import (
     bg_run_path,
     bg_run_source,
@@ -322,7 +350,7 @@ USAGE = (
     "execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop]"
     " [--pin-backend <backend>] [--credit]"
     " [--reserved <id>] [--leg <leg>] -- <command> [args...],"
-    " or tip-run --wait <id> [--within <s>] [--tip <branch>]"
+    " or tip-run --wait <id> [--within <s>] [--tip <branch>], or tip-run --coverage <wave.json>"
 )
 SHA40 = re.compile(r"[0-9a-f]{40}")
 IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # the registry's request_id grammar
@@ -330,6 +358,7 @@ LOOP = "GPU integration loop"
 LOOP_PURPOSE = re.compile(r"GPU integration loop, ([A-Za-z0-9][A-Za-z0-9_.-]*):")
 BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 SETTLE = 60  # seconds the far side waits for the slot's answer; `--wait 0` answers in about one registry read
+OVERDUE = 2  # THE COVERAGE: runs one other backend has had since a backend's newest
 WITHIN = 480  # --wait's default bound on the box: under the 600 s tool cap with the calls around it
 HANDLE = re.compile(r"bg-run:([^:]+):(/.*)", re.DOTALL)
 RED = ("fail", "timeout")  # THE HALT NOTE's verdicts
@@ -666,6 +695,69 @@ def numbered(prefix: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [r for _, r in sorted(numbered, key=lambda pair: pair[0])]
 
 
+def first_merge(wave: Wave, timeout: float) -> str | tuple[str]:
+    """THE FIRST MERGE's time, "" with none yet, or (why,) when GitHub was not read."""
+    heads = " ".join(f"head:{kind}/{wave.worker_prefix}-" for kind in KINDS)  # one qualifier repeated is an OR
+    asked = gate.uri(f"repo:{wave.repository} is:pr is:merged {heads}")
+    read = gate.github(f"search/issues?q={asked}&sort=created&order=asc&per_page=100",
+                       'if .incomplete_results then error("incomplete results") else [.items[].pull_request.merged_at] | min // "" end', timeout)
+    return (read,) if isinstance(read, str) else "".join(read)
+
+
+def reserved_at(record: dict[str, Any]) -> datetime:
+    return datetime.fromisoformat(record["created_at"])
+
+
+def coverage_lines(records: list[dict[str, Any]], wave: str, repository: str, declared: list[tuple[str, str]],
+                   merged: str) -> list[str]:
+    """THE COVERAGE's lines, ``declared`` being the (backend, box) of each loop the wave file names and
+    ``merged`` THE FIRST MERGE, "" for none."""
+    mine = [r for r in records if field(r, "request", "wave") == wave
+            and str(field(r, "request", "repository")).lower() == repository.lower()]
+    marked = [(b, str(field(r, "request", "execution_host"))) for r in mine if isinstance(b := r.get("pinned_backend"), str)]
+    places = list(dict.fromkeys([*declared, *marked]))
+    since_merge = datetime.fromisoformat(merged) if merged else None
+    ran = {b: sorted(gate.loop_records(mine, repository, b), key=reserved_at)
+           for b in dict.fromkeys(b for b, _ in places)}
+    lines: list[str] = []
+    for backend, runs in ran.items():
+        live = [r for r in mine if r.get("pinned_backend") == backend and r.get("full_loop", True) is True and r.get("state") != "concluded"]
+
+        def facts(own: list[dict[str, Any]]) -> tuple[str, int]:
+            newest = own[-1] if own else {}
+            start = reserved_at(newest) if own else since_merge
+            since = {b: sum(reserved_at(r) > start for r in other) if start else 0 for b, other in ran.items() if b != backend}
+            shown = " ".join(f"{name}={newest.get(key, '-')}" for name, key in (
+                ("newest", "request_id"), ("verdict", "verdict"), ("sha", "observed_sha"), ("reserved", "created_at")))
+            return f"{shown} since={','.join(f'{b}:{n}' for b, n in since.items()) or '-'}", max(since.values(), default=0)
+
+        shown, most = facts(runs)
+        overdue = "yes" if most >= OVERDUE and not live else "no"
+        lines.append(f"TIP-RUN COVERAGE {backend} overdue={overdue} {shown}" + "".join(f" running={r['request_id']}" for r in live))
+        for box in (box for b, box in places if b == backend):
+            lines.append(f"TIP-RUN COVERAGE {backend} box={box} "
+                         + facts([r for r in runs if field(r, "request", "execution_host") == box])[0])
+    return lines
+
+
+def cmd_coverage(cfg: Config, args: list[str]) -> int:
+    if len(args) != 1 or not args[0] or args[0].startswith("-"):
+        die("execution tip-run --coverage <wave.json>")
+    wave = load_wave(args[0], "file (tip-run --coverage)")
+    declared = [(b, box) for loop in wave.loops.values() if (b := loop_backend({"purpose": loop.purpose})) for box, _ in loop.places()]
+    records = gate.registry_records(cfg)
+    if records is None:
+        cli.say(f"TIP-RUN UNKNOWN coverage of {wave.wave}: the registry on {cfg.anchor} could not be read")
+        return 4
+    merged = first_merge(wave, gh_timeout(cfg))
+    if isinstance(merged, tuple):
+        cli.say(f"TIP-RUN UNKNOWN coverage of {wave.wave}: its first merge in {wave.repository} could not be read ({merged[0]})")
+        return 4
+    lines = coverage_lines(records, wave.wave, wave.repository, declared, merged)
+    cli.say("\n".join(lines) or f"TIP-RUN COVERAGE none: {wave.wave} names no GPU loop and has no run of one")
+    return 0
+
+
 def credit_evidence(command: list[str], box: str, sha: str, tip: str, backend: str) -> str:
     return f"tip-run: credited {shlex.join(command)} on {box} at {sha} (tip of {tip})" + pin_checked(backend)
 
@@ -851,6 +943,8 @@ def not_started(cfg: Config, request_id: str, why: str, log: str, *, verb: str =
 def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     if args and args[0] == "--wait":
         return cmd_wait(cfg, parse_wait(args))
+    if args and args[0] == "--coverage":
+        return cmd_coverage(cfg, args[1:])
     parsed = parse(args)
     try:
         with open(parsed.payload, encoding="utf-8", errors="surrogateescape") as f:

@@ -13,7 +13,8 @@ The merge gate is ship-pr's (*How stale the base has grown*): a merge waits on a
 the PR's own head, never on the base's tip. The complement is the coordinator's **integration
 loop**. **It runs at the merged tip, never
 once per merge**: when an integration run finishes, the next one runs at the current tip, and its
-verdict covers every merge since the last one as a span. That holds for a CI-verdict repository (a
+verdict covers every merge since the last one as a span (`execution integration-records
+<owner/repo> --covering <merge sha>` names the pass that first covered one). That holds for a CI-verdict repository (a
 push workflow that keeps one running run and only the newest pending one) and for a local
 integration run alike. A local loop starts
 its next run as soon as the tip has moved past the last one judged, which is launch latency too,
@@ -157,9 +158,8 @@ previous run *on that backend* as a span - and differs in four ways.
 - **Where, and at what priority: a worker's or lower.** Among the GPU boxes free when it can
   start, the one whose backend was least recently covered at a tip, so CUDA and HIP
   alternate when both are free, and the HIP pick between tuf (discrete) and minix (unified
-  memory) follows the same rule per box (the newest loop record per backend, or per box,
-  that ran: read as below with `pass` or `fail` for the verdict, since a `not-launched` or
-  `cancelled` record covered nothing). A box is free when it is up - tuf only while it
+  memory) follows the same rule per box (`execution tip-run --coverage` prints both; a
+  `not-launched` or `cancelled` record covered nothing). A box is free when it is up - tuf only while it
   already is: the loop never wakes a box - and no sweep lane holds it (`wake-lab.sh status
   <box>`). `execution tip-run` checks the rest, and starts nothing where it would take from a
   worker or a measurement
@@ -216,9 +216,10 @@ loop run is on its box finds one token fewer for at most that run.
 ### A backend the loop has not covered
 
 Alternation needs both backends' boxes free at some start. When one backend's boxes stay down or
-busy (outstanding workers' runs, which the loop yields to), the loop runs only the other, and that
-backend's reds reach master unseen. So once the loop has run twice on one backend since the other's
-newest run that ran (or since the wave's first merge), that other backend is overdue, and the
+busy (outstanding workers' runs, which the loop yields to), the loop runs only the others, and that
+backend's reds reach master unseen. `fleet-worker.sh execution tip-run --coverage <wave.json>`
+prints `overdue=yes` for a backend once another has run twice since its newest run that ran (or
+since the wave's first merge), and the
 coordinator makes room for its run. Down: it wakes that backend's box (`wake-lab.sh --wait <box>`:
 rog for CUDA, minix for HIP) and asks the user to wake tuf when only tuf would do. The loop itself
 still wakes nothing. Busy: when the overdue backend's box next has no outstanding record but a

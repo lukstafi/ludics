@@ -5184,6 +5184,18 @@ marks=$("$FW" execution list | jq -r '[.[] | select(.request_id | test("^(w-gpu-
 [ "$marks" = "tip-i=-,- tip-k=-,- w-gpu-testbox-1=-,- w-gpu-testbox-3=-,- w-gpu-testbox-4=cuda,true w-gpu-testbox-5=cuda,false" ] && ok "...marked pinned_backend cuda with its coverage, and no run not started or not a GPU loop's is" || ko "the backend marks: $marks"
 out=$("${FWT[@]}" execution integration-records o/r --pinned-backend cuda --verdict pass 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$(cut -f3 <<<"$out")" = "w-gpu-testbox-4" ] && ok "...and the backend's last-green candidates are the full-loop pass alone" || ko "integration-records --pinned-backend cuda (rc=$rc): $out"
+# ludics#941 (tiprun.py, THE COVERAGE): the same runs read back, the narrowed one never counted.
+jq -n --arg d "$TMP" '{wave:"w",repository:"o/r",checkout:($d+"/none"),worker_prefix:"w",agent_host:"testbox",transport:"subagent",kind:"claude",
+  standing_purpose:"x",loops:{m:{box:"testbox",purpose:"GPU integration loop, metal: tip",checkout:"/c",tip:"main",command:["x"]}}}' > "$TMP/coverage.json"
+# GitHub's search for the wave's first merge (THE FIRST MERGE): FIRST_MERGE, or none yet.
+mkdir "$TMP/coverage-bin" && cat > "$TMP/coverage-bin/gh" <<'COVERAGE_GH' && chmod +x "$TMP/coverage-bin/gh" || ko "could not write the search's gh (setup)"
+#!/usr/bin/env bash
+case "$*" in "api --hostname github.com search/issues?q="*"is%3Amerged%20head%3Aclaude%2Fw-%20"*) printf '%s\n' "${FIRST_MERGE:-}" ;; *) echo "coverage gh: unexpected call: $*" >&2; exit 2 ;; esac
+COVERAGE_GH
+expect "tip-run --coverage counts the full-loop run alone" 0 "^TIP-RUN COVERAGE metal overdue=no newest=- .* since=cuda:1$" -- \
+  env PATH="$TMP/coverage-bin:$PATH" FIRST_MERGE=2000-01-01T00:00:00Z "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
+expect "...and none before the wave's first merge" 0 "^TIP-RUN COVERAGE metal overdue=no newest=- .* since=cuda:0$" -- \
+  env PATH="$TMP/coverage-bin:$PATH" "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
 expect "--id-prefix beside a named request id is refused" 2 "--id-prefix allocates the request id, so the payload names no request_id" -- \
   "${FWT[@]}" execution tip-run "$(loopreq tip-l "$pinned" cuda)" --checkout "$tco" --id-prefix w-gpu-testbox -- echo never
 expect "a GPU-loop purpose that does not name its backend is refused" 2 "names its backend, as 'GPU integration loop, <backend>: ...'" -- \

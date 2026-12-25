@@ -25,6 +25,18 @@ last-green reads (issue-wave's references/integration-loop.md, *On a red at the 
 integration loop*) take the gate's selection rather than a hand-written second one: a read of the
 listing, never a write.
 
+THE COVERING TIP (ludics#941). ``integration-records ... --covering <sha>`` prints one row, the pass
+that first covered the landing <sha> (one full SHA, a commit on the first-parent chain of the
+repository's default branch, where the loops' tips are): of the passes the same options list, those
+at <sha> or a later commit of that chain, the one concluded first. The row is that record's, and its
+last column is the run that executed, ``<box>:<run directory>``. A credited pass (tiprun.py, THE
+CREDIT) keeps its own tip, id and time, has ``credit:<citation>`` in the column before the last, and
+names there the execution it cites. A record of a handle in no ``bg-run:`` form has that handle. The chain is GitHub's (``compare``, every page), so
+neither clocks nor the records' order decide what a tip covers. A pull request's own head is on no
+such chain unless it was fast-forwarded: name the commit that landed it. Exit 1, printing no row, says that no pass
+covers <sha> or that <sha> is no landing there, stderr saying which; 3 that the registry or GitHub
+was not read. It says which commit's tree the run judged, not that what <sha> changed is still there.
+
 SINGLE READ (#1154). ``gate --no-wait`` gives the base checker ``--wait=0 --snapshot``:
 the waiting gate's admission checks, with no polling pause and no base observer claim. It may read beside the coordinator's waiting
 observer, as any one-shot ``base`` does; it never becomes a second polling observer. No saved gate verdict
@@ -71,6 +83,7 @@ import json
 import os
 import shlex
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -78,10 +91,10 @@ import urllib.parse
 from collections.abc import Callable
 from typing import Any, NamedTuple, cast
 
-from ludics import cli
+from ludics import cli, proc
 from ludics.integrationlegs import NAME as LEG_NAME
 from ludics.fleetworker.config import Config
-from ludics.fleetworker.execution import field, listing, records_of
+from ludics.fleetworker.execution import field, gh_timeout, listing, record_of, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate, pinned_red_reason
 from ludics.fleetworker.revision import REPOSITORY
@@ -210,7 +223,53 @@ def integration_records(cfg: Config, repo: str) -> str | None:
     return None if records is None else integration_rows(records, repo)
 
 
-RECORDS_USAGE = "execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend> | --leg <leg>] [--shas]"
+def executed(r: dict[str, Any], records: list[dict[str, Any]]) -> list[str]:
+    """THE COVERING TIP's last columns: the pass's citation where it is a credit, then its run."""
+    handle = _text(r.get("handle"))
+    if "credit" not in r:
+        return [handle.removeprefix("bg-run:")]
+    citation = handle.removeprefix("credit:")  # <box>:<dir> itself, or this loop's executed pass
+    cited = None if ":" in citation else record_of(records, citation)
+    return [handle, _text(cited.get("handle")).removeprefix("bg-run:") if cited else citation]
+
+
+RECORDS_USAGE = "execution integration-records <owner/repo> [--verdict pass|fail] [--pinned-backend <backend> | --leg <leg>] [--shas] [--covering <sha>]"
+
+
+def github(path: str, query: str, timeout: float) -> list[str] | str:
+    """The lines ``gh api <path> -q <query>`` prints, or why there are none (the tests' seam)."""
+    done = proc.run_tool("gh", ["api", "--hostname", "github.com", path, "-q", query], stdin=subprocess.DEVNULL, timeout=timeout)
+    if done.rc == 0:
+        return done.stdout.splitlines()
+    return (done.stderr.strip().splitlines() or [f"gh exit {done.rc}"])[-1].strip()
+
+
+def landings_from(repo: str, sha: str, timeout: float) -> set[str] | None | str:
+    """THE COVERING TIP's chain: ``sha`` and every later commit on the first-parent chain of the default
+    branch, None when ``sha`` is not on it, or what could not be read."""
+    head = github(f"repos/{repo}/commits/HEAD", ".sha", timeout)
+    if isinstance(head, str) or len(head) != 1:
+        return f"the head of {repo}: {head}"
+    parents: dict[str, str] = {}  # each commit the head has and sha has not, with its first parent
+    page, total = 1, 1
+    while len(parents) < total:
+        # One pinned head for every page: a branch that moves between two would shift the pages.
+        read = github(f"repos/{repo}/compare/{sha}...{head[0]}?per_page=100&page={page}",
+                      '.status, .total_commits, (.commits[] | "\\(.sha) \\(.parents[0].sha // "")")', timeout)
+        if isinstance(read, str) or len(read) < 2 or not read[1].isdigit():
+            return f"what {repo} landed since {sha}: {read}"
+        status, total, held = read[0], int(read[1]), len(parents)
+        if status in ("behind", "diverged"):
+            return None
+        parents.update((commit, parent) for commit, _, parent in (line.partition(" ") for line in read[2:]))
+        if len(parents) == held and held < total:
+            return f"what {repo} landed since {sha}: GitHub listed {held} of {total} commits"
+        page += 1
+    chain, at = {sha}, head[0]
+    while at in parents:
+        chain.add(at)
+        at = parents[at]
+    return chain if at == sha else None
 
 
 def cmd_integration_records(cfg: Config, args: list[str]) -> int:
@@ -220,7 +279,8 @@ def cmd_integration_records(cfg: Config, args: list[str]) -> int:
     loop's full-loop records of that backend instead of the cc loop's (``loop_records``), and ``--shas`` prints the SHA column
     alone, one per line, the shape ``pr-review.sh base --last-green <red> --greens`` reads. ``--leg``
     keeps one integration leg's rows. ``--shas`` over legs' records without it is refused: a commit one
-    leg passed is no green, and the column would not say which leg that was.
+    leg passed is no green, and the column would not say which leg that was. So is ``--covering``
+    (THE COVERING TIP), which keeps one pass.
 
     Exit 0 with the rows (none is an empty output), 2 usage, 3 when the registry could not be read:
     unknown, never an empty list, so a caller saving the output first cannot take an unread
@@ -228,7 +288,7 @@ def cmd_integration_records(cfg: Config, args: list[str]) -> int:
     if not args or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args[0]):
         die(RECORDS_USAGE)
     repo, rest = args[0], args[1:]
-    verdict, backend, leg, shas = "", "", "", False
+    verdict, backend, leg, shas, covering = "", "", "", False, ""
     while rest:
         arg, rest = rest[0], rest[1:]
         if arg == "--shas":
@@ -239,19 +299,36 @@ def cmd_integration_records(cfg: Config, args: list[str]) -> int:
             backend, rest = rest[0], rest[1:]
         elif arg == "--leg" and rest and LEG_NAME.fullmatch(rest[0]):
             leg, rest = rest[0], rest[1:]
+        elif arg == "--covering" and rest and re.fullmatch(r"[0-9a-f]{40}", rest[0]):
+            covering, rest = rest[0], rest[1:]
         else:
             die(RECORDS_USAGE)
-    if backend and leg:
+    if (backend and leg) or (covering and verdict == "fail"):
         die(RECORDS_USAGE)
+    verdict = "pass" if covering else verdict
     records = registry_records(cfg)
     if records is None:
         err(f"EXECUTION INTEGRATION-RECORDS: the registry on {cfg.anchor} could not be read; unknown, not empty")
         return 3
     kept = [r for r in loop_records(records, repo, backend)
             if (not verdict or r.get("verdict") == verdict) and (not leg or r.get("integration_leg") == leg)]
-    if shas and not leg and (legs := sorted({_text(r["integration_leg"]) for r in kept if "integration_leg" in r})):
-        die(f"execution integration-records: --shas over the records of integration legs {', '.join(legs)}:"
+    if (shas or covering) and not leg and (legs := sorted({_text(r["integration_leg"]) for r in kept if "integration_leg" in r})):
+        die(f"execution integration-records: {'--covering' if covering else '--shas'} over the records of integration legs {', '.join(legs)}:"
             " name one with --leg (a commit one leg passed is not green)")
+    if covering:
+        chain = landings_from(repo, covering, gh_timeout(cfg))
+        if isinstance(chain, str):
+            err(f"EXECUTION INTEGRATION-RECORDS: {chain}; whether a pass covers {covering} is unknown")
+            return 3
+        kept = sorted((r for r in kept if r.get("observed_sha") in (chain or ())), key=lambda r: _text(r.get("updated_at")))[:1]
+        if not kept:
+            err(f"EXECUTION INTEGRATION-RECORDS: no pass covers {covering} in {repo} yet" if chain else
+                f"EXECUTION INTEGRATION-RECORDS: {covering} is no landing on {repo}'s default branch (its first-parent"
+                " chain): name the commit that landed it there")
+            return 1
+        if not shas:
+            cli.emit(_row(kept[0]) + "\t" + _tsv(executed(kept[0], records)))
+            return 0
     cli.emit("\n".join(_text(r.get("observed_sha")) if shas else _row(r) for r in kept))
     return 0
 
