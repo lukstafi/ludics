@@ -51,7 +51,9 @@
 # carried in but the files named with --also. The options follow `--command` (or precede it, or
 # both: `--base <ref> --command ...`), and a `--` is required to end them: every word after it
 # is the command's argv, verbatim (an option name or another `--` included); any other word
-# before it is refused. The program is one of two forms, and nothing else is accepted:
+# before it is refused. (`scripts/py -m unittest` is started inside a few lines of this helper's
+# own, AN IMPORT IS NO TEST below; its arguments are still verbatim.) The program is one of two
+# forms, and nothing else is accepted:
 #   - a word with no `/`: a program on PATH (`sh`, `dune`), which must be found here as a file
 #     (`type -P`, the search the exec makes), through an absolute PATH entry, and outside this
 #     checkout -- one inside it is the live working tree's copy, so name it by its path instead.
@@ -117,8 +119,9 @@
 # fix that lives inside the suite; ludics-lite#501). The warning compares path sets only, never
 # the changes' contents; a branch that changes anything not carried gets none. The exit status is
 # not affected.
-#   --timeout <s>    stop the suite after <s> whole seconds (default RUN_AGAINST_BASE_TIMEOUT, or
-#                    0: none). On expiry its process group gets TERM, then KILL after the grace,
+#   --timeout <s>    stop the suite after <s> whole seconds (default RUN_AGAINST_BASE_TIMEOUT; 0 is
+#                    none, and so is neither, but for a spec's mutants: THE CAP). On expiry its
+#                    process group gets TERM, then KILL after the grace,
 #                    and the run is reported as the base FAILING, exit 124: a hang is a valid
 #                    negative control for a fix that ends one, not a refusal (ludics-lite#501).
 #   --tally <ERE>    the result line's verdict is the LAST output line matching this extended
@@ -134,8 +137,12 @@
 # `*.toml` file is a SPEC instead (#1622): exact `old` and `new` text in place of sed, in one file or
 # several, or paths as an earlier commit had them, each mutant with the test it must turn red. Its
 # closed list of forms and its boundary are the head of lib/ludics/mutants.py. A spec's batch first
-# runs the tree with no mutant, where each mutant is checked to apply and the command must pass. In
-# the other form a line is `<file> <sed-expr>`: the file is the first word (a path with no blank in
+# runs the tree with no mutant, where each mutant is checked to apply and the command must pass.
+# THE CAP (#2027): with no timeout given, by the flag or the variable, each mutant of a spec is
+# stopped after 5 times what the run with no mutant took, and never before 60 s
+# (RUN_AGAINST_BASE_CAP_FLOOR), as --timeout would stop it; the batch prints the seconds. An explicit
+# 0 is no cap. The run with no mutant has none, nor has the other form, which makes no such run. In
+# that other form a line is `<file> <sed-expr>`: the file is the first word (a path with no blank in
 # it; name one that has one with --mutate), the expression is the rest of the line after the blanks that follow it,
 # verbatim. A blank line, or one whose first non-blank is `#`, is skipped; a line with a carriage
 # return, with no expression, naming a file --mutate would refuse, or with an expression sed
@@ -156,6 +163,7 @@
 # BOUNDARY of the report: these lines, after every run, and nothing else --
 #   run-against-base: batch: [<k>] <file>: <sed-expr>: <verdict>
 #   run-against-base: batch: [<k>]   <red line>          (at most 10, then `... <n> more red lines`)
+#   run-against-base: batch: [<k>]   note: <n> of <m> red tests stopped at an import...   (AN IMPORT)
 #   run-against-base: batch: <a> killed, <b> survived, <c> refused, of <n>[; survived: [k]...][; refused: [k]...]
 #   a Markdown table of the same verdicts for a PR body, between blank lines, under a line naming
 #   the tree as the batch started (HEAD's full commit, and whether anything was uncommitted) and,
@@ -168,6 +176,21 @@
 # <r> red...` when its run failed without the red line it must turn, or timed out. The batch exits
 # 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the reverse sense
 # of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
+# AN IMPORT IS NO TEST (#2027). A test that ends in an ImportError on the base, for want of a module or
+# a name there, tested nothing, though unittest counts it as an ERROR and its verdict is FAILED. After
+# the result line, a run that failed names each such ERROR, whose traceback is in unittest's report
+# above, then says how many of the red tests they are. The exit status and the result line stay what
+# they were. BOUNDARY:
+#   - the runs read are unittest's own main under scripts/py: a lib/ suite, and the command form's
+#     `scripts/py -m unittest ...`. Each is started with a few lines of this helper around that main,
+#     which note the exceptions its result is given; no printed text is read. Any other run gets no
+#     note: plain python3, another command or runner, a shell suite, a run the timeout stopped, and a
+#     module that raises anything but an ImportError as it is imported, which ends unittest itself;
+#   - a test (or a class's or module's set-up) that unittest itself lists among its errors, not its
+#     failures, when the exception that ended it is an ImportError or ModuleNotFoundError itself: no
+#     subclass, and no member of an exception group. Its message is not read.
+# The file --also would carry is the reader's to name: which one an import reaches is Python's to say.
+# Whether the import is itself what the change repairs is the reader's to judge.
 # A suite that is not a `*.py` file runs as itself (it must be executable). A `*.py` suite is run
 # the way CI runs it, so the base run is the one CI would make:
 #   - a file under lib/ (a `lib/ludics/tests/test_*.py` unit file) runs through the BASE's
@@ -182,7 +205,11 @@
 #     When scripts/py finds no Python >= 3.12 (or does not find one inside --timeout) the suite
 #     never runs, and that is this helper's 125, not the base's result. When the scripts/py
 #     unittest runner exits 5 (`NO TESTS RAN`, e.g. a `-k` filter matched nothing), that is refused
-#     as 125 too with the corrected command, never reported as a base failure (#1338);
+#     as 125 too with the corrected command, never reported as a base failure (#1338). A test name
+#     in the suite args that unittest cannot load is refused once every name is loaded, before any
+#     test runs (#2027), and so in the command form's `scripts/py -m unittest ...`; in any other
+#     command, and under a base with no scripts/py, the same refusal is read from the output after
+#     the run;
 #   - a base older than scripts/py (before 2026-10-05) has none: the file then runs under plain
 #     `python3 <file>`, as it did before, and the run says so;
 #   - a `*.py` file outside lib/ (issue-wave/scripts/test-fleet-execution.py, say) runs under plain
@@ -267,7 +294,8 @@ case "$1" in
   ;;
 esac
 base=
-TIMEOUT=${RUN_AGAINST_BASE_TIMEOUT:-0}
+TIMEOUT=${RUN_AGAINST_BASE_TIMEOUT:-}
+TIMEOUT_GIVEN=$TIMEOUT
 ALSO_ARGS=()
 MUT_ARGS=()
 MUT_EXPRS=()
@@ -335,6 +363,7 @@ while [ $# -gt 0 ]; do
   --timeout)
     [ $# -ge 2 ] || die "--timeout needs whole seconds"
     TIMEOUT=$2
+    TIMEOUT_GIVEN=1
     OPTS+=(--timeout "$2")
     shift 2
     ;;
@@ -387,6 +416,7 @@ check_ere() {
 [ -z "$TALLY" ] || check_ere "the tally pattern (--tally, RUN_AGAINST_BASE_TALLY)" "$TALLY"
 [ -z "$MUTANTS_FILE" ] || check_ere "the red pattern (--red, RUN_AGAINST_BASE_RED)" "$RED"
 # Whole seconds, checked before anything is allocated, like the grace below; 0 is no timeout.
+[ -n "$TIMEOUT_GIVEN" ] || TIMEOUT=0
 case "$TIMEOUT" in '' | *[!0-9]*) die "the timeout must be whole seconds (--timeout, RUN_AGAINST_BASE_TIMEOUT): $TIMEOUT" ;; esac
 TIMEOUT=$((10#$TIMEOUT))
 
@@ -890,6 +920,11 @@ GRACE=$((10#$GRACE))
 TEE_DRAIN=${RUN_AGAINST_BASE_TEE_DRAIN:-30}
 case "$TEE_DRAIN" in '' | *[!0-9]*) die "RUN_AGAINST_BASE_TEE_DRAIN must be whole seconds: $TEE_DRAIN" ;; esac
 TEE_DRAIN=$((10#$TEE_DRAIN))
+# CAP_FLOOR: the least cap of a spec's mutant (THE CAP): a mutant may well wait out a time limit of
+# the test's own, which a fast suite's multiple would not cover. A test lowers it.
+CAP_FLOOR=${RUN_AGAINST_BASE_CAP_FLOOR:-60}
+case "$CAP_FLOOR" in '' | *[!0-9]*) die "RUN_AGAINST_BASE_CAP_FLOOR must be whole seconds: $CAP_FLOOR" ;; esac
+CAP_FLOOR=$((10#$CAP_FLOOR))
 
 # The cleanup is armed before the scratch directory exists, so no signal can land between the
 # allocation and the trap; until SCRATCH is set it has nothing to do.
@@ -1062,7 +1097,9 @@ SCRATCH=$(mktemp -d "$TMP_ROOT/run-against-base.$$.XXXXXX") \
   || die "cannot make a directory under $(printf '%q' "$TMP_ROOT") for the base tree; name another in RUN_AGAINST_BASE_DIR"
 # Before git is run: under a umask of 0100 it would leave an unusable .git/worktrees in the checkout.
 [ -x "$SCRATCH" ] || die "cannot enter the directory just made under $(printf '%q' "$TMP_ROOT") (umask $(umask))"
-WT="$SCRATCH/base"
+# The scratch directory's unique suffix is in the worktree's own name too: git names its administrative
+# directory by that last component, and `git worktree add`s that run at once race for a shared one (#2027).
+WT="$SCRATCH/base.${SCRATCH##*/run-against-base.}"
 
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
 # from the one commit resolved above, with the --revert commits as resolved above too (a moving
@@ -1070,7 +1107,7 @@ WT="$SCRATCH/base"
 # shape. The runs go in the background with signals deferred across the launch, as the suite's
 # does below, so a TERM to this shell reaches the mutant run in flight (stop_inner) at once.
 if [ -n "$MUTANTS_FILE" ]; then
-  common=(--base "$sha" --timeout "$TIMEOUT")
+  common=(--base "$sha")
   [ -z "$TALLY" ] || common+=(--tally "$TALLY")
   i=0
   while [ "$i" -lt "${#ALSO_ARGS[@]}" ]; do
@@ -1115,9 +1152,10 @@ if [ -n "$MUTANTS_FILE" ]; then
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
   BM_RC=()
+  cap=$TIMEOUT
   k=$first
   while [ "$k" -le "$nm" ]; do
-    run=("${common[@]}")
+    run=("${common[@]}" --timeout "$cap")
     [ -n "$BM_SPEC" ] || run+=(--mutate "${BM_ARG[$((k - 1))]}" "${BM_EXPR[$((k - 1))]}")
     if [ -n "$CMD_MODE" ]; then run=(--command "${run[@]}" -- "$cmd_word" "$@"); else run=("$suite_abs" "${run[@]}" "$@"); fi
     if [ "$k" -eq 0 ]; then
@@ -1136,6 +1174,7 @@ if [ -n "$MUTANTS_FILE" ]; then
     # ignored, a disposition nothing it starts could trap or reset, so without it every mutant run
     # would run its suite with INT ignored -- and a case that signals a child of its own would go
     # red on every mutant alike, hiding the survivors (it did, in this helper's own batch).
+    began=$SECONDS
     set -m
     RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$k} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" "$BASH" "$SCRATCH/helper" "${run[@]}" >"$SCRATCH/fifo" 2>&1 </dev/null &
     inner_pid=$!
@@ -1160,12 +1199,19 @@ if [ -n "$MUTANTS_FILE" ]; then
       BM_RC+=("$inner_rc")
     elif [ "$inner_rc" -ne 0 ]; then
       die "batch: the run with no mutant $([ "$inner_rc" -eq 125 ] && printf 'was refused' || printf '%s' "fails, exit $inner_rc") (see above): no mutant was run, since none would be its own failure's cause"
+    elif [ -z "$TIMEOUT_GIVEN" ]; then
+      # SECONDS counts whole seconds, so the run may have taken one more than the difference.
+      took=$((SECONDS - began + 1))
+      cap=$((5 * took))
+      [ "$cap" -ge "$CAP_FLOOR" ] || cap=$CAP_FLOOR
+      [ "$cap" -gt 0 ] || cap=1
+      say "batch: the run with no mutant took ${took}s, so each mutant is stopped after ${cap}s (--timeout <s> sets another limit, 0 none)"
     fi
     k=$((k + 1))
   done
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
-  mutants "$SCRATCH" report "$RED" "$TIMEOUT" \
+  mutants "$SCRATCH" report "$RED" "$cap" \
     "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
@@ -1290,6 +1336,70 @@ fi
 # never the base's result. The mark is made inside the suite's own run, so whatever scripts/py's
 # interpreter search does (a candidate that hangs, a relative one) is bounded by --timeout and
 # resolved from the base worktree, exactly as the run is.
+#
+# unittest loads every name before it runs any test, and stands a `_FailedTest` in for one it cannot
+# load. Between the two, a name whose own target is missing ends the run, written to the mark: the rule
+# of `unloaded` (below), read from the exceptions instead of the log. A `_FailedTest` of any other
+# reason is left to run as unittest runs it. After the run <mark>.red has the red tests that an import
+# error ended (AN IMPORT IS NO TEST, in the header), a line each, after a line with the count of all
+# the red tests. All of it is subclasses that only `python -m unittest`'s own call gets:
+# `unittest.main` stays what it was for the tests, so a program or a runner that they start in this
+# process is none of this run's.
+UNITTEST_MAIN='import runpy, sys
+mark = sys.argv.pop(1)
+open(mark, "w").close()
+import re, unittest
+program_module = sys.modules["unittest.main"]
+class Result(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ended = []
+    # Whether it is an error or a failure is for unittest to say: it is noted when `errors` grew.
+    def note(self, test, err, add, *args):
+        before = len(self.errors)
+        add(*args)
+        if len(self.errors) > before and err[0] in (ImportError, ModuleNotFoundError):
+            self.ended.append(test)
+    def addError(self, test, err):
+        self.note(test, err, super().addError, test, err)
+    def addSubTest(self, test, subtest, err):
+        self.note(subtest, err, super().addSubTest, test, subtest, err)
+class Runner(unittest.TextTestRunner):
+    resultclass = Result
+def tests(suite):
+    for test in suite:
+        yield from tests(test) if isinstance(test, unittest.TestSuite) else [test]
+def missing(name, test):
+    error = getattr(test, "_exception", None)
+    if type(test).__name__ != "_FailedTest":
+        return False
+    if isinstance(error, AttributeError):
+        return error.name == test._testMethodName and error.name in name.split(".")
+    absent = re.findall(r"^ModuleNotFoundError: No module named \x27(.*?)\x27", str(error), re.M)
+    return any((name + ".").startswith(module + ".") for module in absent)
+def write_red(result):
+    red = len(result.errors) + len(result.failures) + len(result.unexpectedSuccesses)
+    lines = [str(red), *map(str, result.ended)]
+    with open(mark + ".red", "w", errors="backslashreplace") as out:
+        out.writelines(" ".join(line.splitlines()) + "\n" for line in lines)
+class Program(unittest.TestProgram):
+    result = None
+    def __init__(self, *args, **kwargs):
+        program_module.main = unittest.TestProgram
+        super().__init__(*args, testRunner=Runner, **kwargs)
+    def runTests(self):
+        for name, loaded in zip(getattr(self, "testNames", None) or (), self.test):
+            if any(missing(name, test) for test in tests([loaded])):
+                with open(mark, "w") as out:
+                    out.write(name)
+                sys.exit(1)
+        try:
+            super().runTests()
+        finally:
+            if self.result is not None:
+                write_red(self.result)
+program_module.main = Program
+runpy.run_module("unittest", run_name="__main__", alter_sys=True)'
 py_note=
 started=
 if [ -n "$module" ]; then
@@ -1297,9 +1407,7 @@ if [ -n "$module" ]; then
     started="$SCRATCH/started"
     # `-m unittest <module>`, spelled through runpy so the mark comes first; unittest's __main__
     # then reads sys.argv[1:] (the module and the suite args) as `python -m unittest` would.
-    RUN=(./scripts/py -c 'import runpy, sys
-open(sys.argv.pop(1), "w").close()
-runpy.run_module("unittest", run_name="__main__", alter_sys=True)' "$started" "$module")
+    RUN=(./scripts/py -c "$UNITTEST_MAIN" "$started" "$module")
     RUN_SHOWN="./scripts/py -m unittest $module"
   elif [ -e "$WT/scripts/py" ] || [ -L "$WT/scripts/py" ]; then
     # Only a base with no scripts/py at all predates it. One that is there but cannot run (not
@@ -1317,6 +1425,13 @@ if [ -n "$CMD_MODE" ]; then
   shown=$(printf '%q ' "${RUN[@]}" "$@")
   where="from PATH"
   [ -z "$CMD_PATH" ] || where="the run tree's copy"
+  # The same main, with the mark: scripts/py is the launcher the suite form uses. One that never makes
+  # the mark ran no unittest, which is 125 as it is there.
+  if [ -n "$CMD_PATH" ] && [ "$rel" = scripts/py ] && [ "${1-}" = -m ] && [ "${2-}" = unittest ]; then
+    shift 2
+    started="$SCRATCH/started"
+    RUN=(./scripts/py -c "$UNITTEST_MAIN" "$started")
+  fi
   say "command: ${shown% } ($where) against $base ($(git -C "$TOP" rev-parse --short "$sha"))"
 else
   say "$rel (working tree) against $base ($(git -C "$TOP" rev-parse --short "$sha"))"
@@ -1543,7 +1658,7 @@ refuse_unittest_no_tests() {
 }
 # Gate on `started` (the `scripts/py -m unittest` runner), not just `module`, so an old base
 # falling back to plain `python3 ./<file>` keeps its own exit 5.
-if [ -n "$started" ] && [ -z "$timed_out" ] && [ "$rc" -eq 5 ]; then
+if [ -n "$module" ] && [ -n "$started" ] && [ -z "$timed_out" ] && [ "$rc" -eq 5 ]; then
   refuse_unittest_no_tests "$@"
 fi
 
@@ -1573,8 +1688,14 @@ unloaded() { # <word>...: the first word named by such a block
     /^ModuleNotFoundError: No module named / { print "head " $2 }')
   return 1
 }
+refuse_unloaded() { # <word> <what was seen>
+  die "unittest could not load $(printf '%q' "$1") in $base ($2): that test never ran, so this is not a negative control -- name a test in full (<package>.<module>.<Class>.<test>) or pick it with -k, and carry a test file the run's tree lacks with --also"
+}
+if [ -n "$started" ] && [ -s "$started" ]; then
+  refuse_unloaded "$(cat "$started")" "checked before any test ran"
+fi
 if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && word=$(unloaded ${@+"$@"}); then
-  die "unittest could not load $(printf '%q' "$word") in $base (_FailedTest, see above): that test never ran, so this is not a negative control -- name a test in full (<package>.<module>.<Class>.<test>) or pick it with -k, and carry a test file the run's tree lacks with --also"
+  refuse_unloaded "$word" "_FailedTest, see above"
 fi
 
 # -a: a NUL byte in the output would otherwise make grep call the log binary and print no line.
@@ -1598,6 +1719,21 @@ if [ -z "$timed_out" ] && [ -n "$ENV_UNCHECKED" ]; then
 fi
 [ "$uninit_subs" -eq 0 ] \
   || say "note: $base has $uninit_subs submodule(s), not checked out here; a failure that reaches into one is not the base's"
+# AN IMPORT IS NO TEST (header).
+if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && [ -n "$started" ] && [ -f "$started.red" ]; then
+  n=0
+  {
+    read -r red
+    while IFS= read -r line; do
+      n=$((n + 1))
+      say "note: ERROR $line stopped at an import and tested nothing: its traceback is in unittest's report above"
+    done
+  } <"$started.red"
+  if [ "$n" -gt 0 ]; then
+    if [ "$n" -eq "$red" ]; then none=" -- nothing was tested, so this run is NO control"; else none=" -- those are no control"; fi
+    say "note: $n of $red red tests stopped at an import$none: if the change adds or changes that module, --also <its file> carries it (for the code under test itself, take --mutate or --revert instead)"
+  fi
+fi
 # 125 is this helper's own "could not run it"; a suite that returns it failed, and says so as 1.
 [ "$rc" -eq 125 ] && rc=1
 # ...and with a timeout armed, 124 is the helper's "it hung"; the suite's own 124 exits 1 the same way.

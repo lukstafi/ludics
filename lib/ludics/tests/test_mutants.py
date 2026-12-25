@@ -237,6 +237,24 @@ class Report(Case):
             ],
         )
 
+    def test_a_note_of_import_errors_is_repeated_beside_the_verdict(self) -> None:
+        note = "run-against-base: note: 1 of 1 red tests stopped at an import -- nothing was tested"
+        log = f"ERROR: t (m.C.t)\nrun-against-base: exit 1 on b: FAILED\nrun-against-base: note: other\n{note}\n"
+        lines, status = self.report([Mutant("a", ["t"], [Edit("f", "x", "y")])], (1, log))
+        prefix = "run-against-base: batch: "
+        self.assertEqual(
+            (lines[:4], status),
+            (
+                [
+                    f"{prefix}[1] a: killed, exit 1, 1 red",
+                    f"{prefix}[1]   ERROR: t (m.C.t)",
+                    f"{prefix}[1]   {note.removeprefix('run-against-base: ')}",
+                    f"{prefix}1 killed, 0 survived, 0 missed, 0 refused, of 1",
+                ],
+                0,
+            ),
+        )
+
     def test_the_exit_status(self) -> None:
         one = [Mutant("a", ["t"], [Edit("f", "x", "y")])]
         self.assertEqual(self.report(one, (1, "FAIL: t\n"))[1], 0)

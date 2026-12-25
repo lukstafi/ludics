@@ -53,8 +53,9 @@ BOUNDARY:
 - A mutant is ``killed`` when its run fails and each string of ``red`` stands in some red line (a
   line ``--red`` matches) as whole words: ``test_a`` is not named by ``test_a_b``. A run that fails
   otherwise is ``MISSED``: a build error, a filter that selected no test, another test. So is a run
-  that ``--timeout`` stopped, whatever it printed first. Whether the red line came of the reason the
-  author has in mind is the reader's to judge.
+  that ``--timeout``, or the helper's own cap where none is given, stopped, whatever it printed
+  first. Whether the red line came of the reason the author has in mind is the reader's to judge;
+  what the helper noted of red tests that stopped at an import is repeated below the red lines.
 - The table names each mutant, path and required test in full; only a quoted log line is clipped.
 - A line of the ``sed`` form names no test, so any failure kills its mutant, a timeout included.
 
@@ -77,6 +78,7 @@ from typing import cast
 LISTED = 10  # the red lines listed per mutant
 CELL = 160  # the characters of a red line quoted in the table
 OWN = b"run-against-base: "  # the helper's own lines, a nested run's included: never red
+IMPORTS = re.compile(r"note: [0-9]+ of [0-9]+ red tests stopped at an import")  # one of them, by its start
 
 
 class Refused(Exception):
@@ -399,6 +401,7 @@ def report(directory: Path, pattern: str, timed: bool, heading: str, statuses: l
         lines += [f"{tag}   {line}" for line in verdict.red[:LISTED]]
         if len(verdict.red) > LISTED:
             lines.append(f"{tag}   ... {len(verdict.red) - LISTED} more red lines")
+        lines += [f"{tag}   {line}" for line in own if IMPORTS.match(line)]
     kinds = ["killed", "survived", *(["missed"] if spec else []), "refused"]
     count = tally(verdicts, kinds)
     lines.append(f"run-against-base: batch: {count}")
@@ -413,7 +416,7 @@ def report(directory: Path, pattern: str, timed: bool, heading: str, statuses: l
 def main(argv: list[str]) -> int:
     """``spec <dir> <file> <checkout>``, ``lines <dir> <label>...``: write the plan; ``spec``
     prints the names. ``check <dir> <tree>``, ``apply <dir> <k> <tree>``. ``report <dir> <red ERE>
-    <timeout> <heading> <status>...``. A refusal is printed on stdout, exit 3."""
+    <timeout or cap> <heading> <status>...``. A refusal is printed on stdout, exit 3."""
     cast(io.TextIOWrapper, sys.stdout).reconfigure(errors="surrogateescape")
     verb, directory, rest = argv[0], Path(argv[1]), argv[2:]
     try:
