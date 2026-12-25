@@ -487,6 +487,13 @@ print(json.dumps([[job.workflow, job.name] for job in config.merge_ref_jobs]))
         with self.assertRaises(ValueError):
             shards.select(["a", "b", "c"], ["b", "c"], "0/2")
 
+    def test_a_shard_out_of_range_is_told_the_numbering(self):
+        for shard in ("3/3", "0/2"):
+            with self.subTest(shard=shard), self.assertRaises(ValueError) as caught:
+                shards.select(["a", "b", "c"], ["b", "c"], shard)
+            self.assertEqual(str(caught.exception), f"shard '{shard}' does not match 2 cuts:"
+                                                    " shards are numbered from 0 (0/3 to 2/3)")
+
     def test_bad_cuts_refuse(self):
         for cuts in (["absent"], ["a"], ["c", "b"], ["b", "b"]):
             with self.subTest(cuts=cuts), self.assertRaises(ValueError):

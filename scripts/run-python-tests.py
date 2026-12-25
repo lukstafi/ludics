@@ -231,7 +231,8 @@ def select(all_modules: list[str], cuts: list[str], shard: str) -> list[str]:
         raise ValueError(f"want 0-based I/N, got {shard!r}")
     index, total = map(int, shard.split("/"))
     if total != len(cuts) + 1 or not 0 <= index < total:
-        raise ValueError(f"shard {shard!r} does not match {len(cuts)} cuts")
+        raise ValueError(f"shard {shard!r} does not match {len(cuts)} cuts: shards are numbered from 0"
+                         f" (0/{len(cuts) + 1} to {len(cuts)}/{len(cuts) + 1})")
     positions = [0]
     for cut in cuts:
         if cut not in all_modules:

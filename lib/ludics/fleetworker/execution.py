@@ -264,7 +264,8 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
             for stream in (source, result):
                 os.set_inheritable(stream.fileno(), True)
             command = ["bash", "-c", OWNED_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
-            outcome = group.run(command, timeout, "registry read", err, grace=1, reap=True)
+            outcome = group.run(command, timeout, "registry read", err, grace=1,
+                                reap="a registry read leaves nothing running", bound="its time limit of")
             if isinstance(outcome, group.Interrupted):
                 group.die_of(outcome.signum)
             if not isinstance(outcome, group.Exited):
@@ -923,7 +924,9 @@ def bg_run_verdict(facts: dict[str, str], run_dir: str, box: str) -> bgrun.Verdi
         # DIED is never a conclusion: bg-run.sh's header names a window where it is wrong (a wrapper
         # killed alone before its command published `cpid`), and no pause bounds how late the
         # command may still publish and run. The coordinator checks for the run's processes itself.
-        why = ("bg-run.sh wait: DIED -- the task was killed before the command returned; bg-run cannot rule out"
+        # Nor does it say how the task ended: a full volume loses a finished command's rc as a kill
+        # does (THE LOST RESULT there), so wait's line is given whole, with what it adds about that.
+        why = (f"bg-run.sh wait: {said} -- the task ended with no exit status published; bg-run cannot rule out"
                " a command that outlived it unpublished, so make sure no process of the run remains, then conclude"
                " it with a JSON payload (cancelled)")
     elif verdict.word is bgrun.Word.RC and facts["log"] != "1":

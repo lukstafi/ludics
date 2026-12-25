@@ -45,6 +45,7 @@ from ludics.fleetworker.slot import (
 )
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.tests import fake
+from ludics.tests.test_fleetworker_leg import stopped_caller_ends_its_reader
 
 
 class PipelineWarning(unittest.TestCase):
@@ -1077,6 +1078,15 @@ class WindowWait(unittest.TestCase):
         result, out, _ = self.wait([measurement("win")], [unread] * 10000, bound=1)
         self.assertEqual((result, out), (4, "EXECUTION SLOT UNREACHABLE anchor: registry unread, no slot taken\n"))
 
+    def test_a_stopped_caller_ends_its_reader_on_the_first_read_and_in_the_wait(self) -> None:
+        verb = """
+cfg = load_config('/x/issue-wave/scripts/fleet-worker.sh',
+                  {'FLEET_LOCAL_BOX': 'testbox', 'FLEET_BOXES': 'testbox', 'FLEET_SLOT_STATE': state,
+                   'FLEET_SLOT_WINDOW_POLL': '0.05'}, host='testbox')
+sys.exit(slot.cmd_slot(cfg, ['--wait-window=50', '--', 'true']))
+"""
+        stopped_caller_ends_its_reader(self, verb, (("first read", []), ("the wait's poll", [[measurement("win")]])))
+
 
 class WindowDeadline(unittest.TestCase):
     """THE WINDOW'S DEADLINE (ludics-lite#737): a bare --wait-window gives up at the window's own
@@ -1999,8 +2009,8 @@ class RegistryUnread(unittest.TestCase):
                                                    " last few minutes may only need its ssh to far-anchor"))
         self.assertIn("retry", unread.lines[1])
         self.assertIn("wake-lab.sh --wait", unread.lines[1])
-        # ...qualified: wake-lab asks a native-Linux box's leg and never a WSL guest's.
-        self.assertIn("on a native-Linux box", unread.lines[1])
+        # ...qualified: wake-lab asks a native-Linux or macOS box's leg and never a WSL guest's.
+        self.assertIn("(on a native-Linux or macOS box, ", unread.lines[1])
         # ...and naming this anchor, since wake-lab's own default would ask a different one.
         self.assertIn("WAKE_LAB_ANCHOR=far-anchor wake-lab.sh --wait testbox waits", unread.lines[1])
 

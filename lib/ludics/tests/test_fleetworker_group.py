@@ -93,6 +93,17 @@ class Group(unittest.TestCase):
         self.assertTrue(gone(mark), "the leftover outlived its command under a deadline")
         self.assertIn("still runs: ending it (--deadline)", self.lines[0])
 
+    def test_a_reaped_leftover_is_said_with_the_callers_reason_a_deadline_or_not(self) -> None:
+        for deadline in (None, 60):
+            with self.subTest(deadline=deadline):
+                mark = self.mark()
+                self.lines.clear()
+                self.assertEqual(group.run(["bash", "-c", f"sleep {mark} >/dev/null 2>&1 &"], deadline, "T",
+                                           self.lines.append, 2.0, reap="the caller's reason"), group.Exited(0))
+                self.assertTrue(gone(mark), "the leftover outlived its command under reap")
+                self.assertEqual(len(self.lines), 1)
+                self.assertIn("still runs: ending it (the caller's reason)", self.lines[0])
+
     def test_a_signal_to_the_wrapper_ends_the_group(self) -> None:
         mark = self.mark()
         before = signal.getsignal(signal.SIGTERM)

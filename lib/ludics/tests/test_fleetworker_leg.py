@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -1663,22 +1664,7 @@ class WindowWait(unittest.TestCase):
                 self.assertIn("inside a slot on testbox", out.getvalue())
 
     def test_a_stopped_caller_ends_its_reader_on_either_attempt(self) -> None:
-        # The whole verb over a stand-in transport: its read number <stall> starts a descendant,
-        # publishes both pids and hangs; the reads before it answer. The caller alone is signalled.
-        script = """import json, os, sys
-from ludics.fleetworker import execution, leg, slot, transport
-from ludics.fleetworker.config import load_config
-pids, stall, answers = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
-count = 0
-def far(*_):
-    global count
-    count += 1
-    if count == stall:
-        return ['bash', '-c', 'sleep 60 & echo "$$ $!" > "$1.new"; mv "$1.new" "$1"; wait', '_', pids]
-    return ['bash', '-c', 'cat > /dev/null; printf %s "$1"', '_', json.dumps(answers[count - 1])]
-for module in (execution, slot, transport):  # wherever a reader takes its transport from
-    if hasattr(module, 'far_argv'):
-        module.far_argv = far
+        verb = """
 slot.release_waiter = lambda *_: None
 runs = []
 def run_leg(*_, **__):
@@ -1691,34 +1677,8 @@ sys.exit(leg.leg_command(cfg, ['--request', 'it', '--rev', 'main', '--checkout',
                                '--wait-window=50', '--', 'true']))
 """
         held, free = [standing(), window("w1")], [running()]
-        for stage, stall, answers in (("first listing", 1, []), ("first poll", 2, [held]),
-                                      ("retry listing", 2, [free]), ("retry poll", 3, [free, held])):
-            for signum in (signal.SIGTERM, signal.SIGKILL):
-                with self.subTest(stage=stage, signum=signum), tempfile.TemporaryDirectory() as tmp:
-                    pidfile = Path(tmp, "reader")
-                    pids: list[int] = []
-                    caller = subprocess.Popen([PY, "-c", script, str(pidfile), str(stall), json.dumps(answers)],
-                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    try:
-                        for _ in range(400):
-                            if pidfile.exists():
-                                break
-                            time.sleep(.05)
-                        pids = [int(n) for n in pidfile.read_text().split()]
-                        self.assertTrue(all(running_pid(pid) for pid in pids))
-                        caller.send_signal(signum)
-                        self.assertEqual(caller.wait(timeout=10), -signum)
-                        for _ in range(100):  # a killed caller's guardian ends the group just after it
-                            if not any(running_pid(pid) for pid in pids):
-                                break
-                            time.sleep(.05)
-                        self.assertEqual([pid for pid in pids if running_pid(pid)], [])
-                    finally:
-                        caller.kill()
-                        caller.wait(timeout=10)
-                        for pid in pids:
-                            with contextlib.suppress(ProcessLookupError):
-                                os.kill(pid, signal.SIGKILL)
+        stopped_caller_ends_its_reader(self, verb, (("first listing", []), ("first poll", [held]),
+                                                    ("retry listing", [free]), ("retry poll", [free, held])))
 
     def in_hold(self, listings: list[list[dict[str, Any]]], *, marker: str = "testbox w1", lock: str = "held",
                 local: str = "testbox") -> tuple[int, int, int, str, str]:
@@ -2790,6 +2750,60 @@ def running_pid(pid: int) -> bool:
         return False
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith("Z")
+
+
+# A caller over a stand-in transport: the read after its <answers> starts a descendant, publishes
+# both pids and hangs; the reads before it answer.
+STALLED_READER = """import json, sys
+from ludics.fleetworker import execution, leg, slot, transport
+from ludics.fleetworker.config import load_config
+pids, answers, state = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+count = 0
+def far(*_):
+    global count
+    count += 1
+    if count > len(answers):
+        return ['bash', '-c', 'sleep 60 & echo "$$ $!" > "$1.new"; mv "$1.new" "$1"; wait', '_', pids]
+    return ['bash', '-c', 'cat > /dev/null; printf %s "$1"', '_', json.dumps(answers[count - 1])]
+for module in (execution, slot, transport):  # wherever a reader takes its transport from
+    if hasattr(module, 'far_argv'):
+        module.far_argv = far
+"""
+
+
+def stopped_caller_ends_its_reader(test: unittest.TestCase, verb: str, stages: Sequence[tuple[str, list[Any]]]) -> None:
+    """``verb``, the Python that calls a waiting verb after ``STALLED_READER`` (its ``state`` is a
+    scratch directory), leaves no process of its registry reader when it is stopped mid-read: at each
+    stage, named with the registry reads answered before the one that stalls, by SIGTERM and by
+    SIGKILL. The caller alone is signalled."""
+    env = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")}
+    for stage, answers in stages:
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            with test.subTest(stage=stage, signum=signum), tempfile.TemporaryDirectory() as tmp:
+                pidfile = Path(tmp, "reader")
+                pids: list[int] = []
+                caller = subprocess.Popen([PY, "-c", STALLED_READER + verb, str(pidfile), json.dumps(answers), tmp],
+                                          env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    for _ in range(400):
+                        if pidfile.exists():
+                            break
+                        time.sleep(.05)
+                    pids = [int(n) for n in pidfile.read_text().split()]
+                    test.assertTrue(all(running_pid(pid) for pid in pids))
+                    caller.send_signal(signum)
+                    test.assertEqual(caller.wait(timeout=10), -signum)
+                    for _ in range(100):  # a killed caller's guardian ends the group just after it
+                        if not any(running_pid(pid) for pid in pids):
+                            break
+                        time.sleep(.05)
+                    test.assertEqual([pid for pid in pids if running_pid(pid)], [])
+                finally:
+                    caller.kill()
+                    caller.wait(timeout=10)
+                    for pid in pids:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGKILL)
 
 
 if __name__ == "__main__":
