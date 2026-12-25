@@ -633,7 +633,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
     '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$s}}]')
   run_gate
   assert_eq "$GATE_RC" 4 "a page that may miss the last merge is no sample ($GATE_OUTPUT)"
-  # The same full page with a merge as late as its oldest update holds the last one.
+  # Times are to the second, so a merge in the page's oldest one may have a later one below the page.
   reset_fixture
   COMMIT_AGE=20
   no_workflow
@@ -641,7 +641,24 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
     '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
      | .[7] |= (.merged_at = "2026-09-20T00:00:00Z" | .head.sha = $s)')
   run_gate
+  assert_eq "$GATE_RC" 4 "a merge in the page's oldest second is no sample ($GATE_OUTPUT)"
+  # A second later, it is the last one.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
+     | .[0] |= (.merged_at = "2026-09-20T00:00:01Z" | .updated_at = .merged_at | .head.sha = $s)')
+  run_gate
   assert_eq "$GATE_RC" 0 "a full page that holds the last merge is one ($GATE_OUTPUT)"
+  # Two merged in one second: neither is known to be the last, whichever carries the checks.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(2) | {merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$s}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "two merges in one second are no sample ($GATE_OUTPUT)"
   reset_fixture
   COMMIT_AGE=20
   no_workflow

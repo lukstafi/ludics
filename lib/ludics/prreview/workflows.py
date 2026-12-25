@@ -487,17 +487,19 @@ class Reads:
     def merged_sample(self) -> str | None:
         """The head of the pull request merged last: "" when none was ever merged, None when the read
         did not answer or its page does not establish which. The page lists the closed ones updated
-        last, not merged last. No pull request below a full page was merged later than that page's
-        oldest update, so a merge at or after it is the last one; an older merge, or none, proves
-        nothing."""
+        last, not merged last, to the second. No pull request below a full page was merged later than
+        that page's oldest update, so a merge strictly after it, alone in its second, is the last
+        one; any other, or none, proves nothing."""
         sample = self.read(
             [
                 "api",
                 f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=20",
                 "--jq",
                 "(map(select(.merged_at != null)) | max_by(.merged_at)) as $last\n"
-                '          | if length == 20 and ($last == null or $last.merged_at < .[-1].updated_at) then "-"\n'
-                '            elif $last == null then "" else ($last.head.sha // "-") end',
+                '          | if length == 20 and ($last == null or $last.merged_at <= .[-1].updated_at) then "-"\n'
+                '            elif $last == null then ""\n'
+                '            elif (map(select(.merged_at == $last.merged_at)) | length) > 1 then "-"\n'
+                '            else ($last.head.sha // "-") end',
             ]
         )
         return None if sample is None or re.search(r"[^0-9a-f]", sample) else sample
