@@ -441,6 +441,19 @@ arg:[-x]"
   && ok "-- permits a leading-dash command and preserves spaces, empty args, and flags" \
   || ko "-- passthrough: rc=$rc out='$out' want='$want'"
 
+# --jobs hands over to run-suites.sh: each suite and its child under 3.2, one failing status for all.
+out=$(PATH="$TMP/shadow-bash-bin:$PATH" RUN_BASH32_BIN_DIR="$active_bin_dir" "$HELPER" --jobs 2 \
+  "$TMP/suite-bash4-child.sh" "/bin/sh -c 'command -v bash'" 2>&1)
+rc=$?
+case "$out" in
+*"CHILD_OK=from-bash4plus"*) ko "--jobs let a suite's child run under Bash 4+ -- $out" ;;
+*"declare: -A: invalid option"*)
+  [ "$rc" -eq 1 ] && grep -qxF "$active_bin_dir/bash" <<<"$out" && [ "$(tail -n 1 <<<"$out")" = "run-suites: exit: 1" ] &&
+    ok "--jobs runs several suites under Bash 3.2 and fails when one does" || ko "--jobs: rc=$rc -- $out"
+  ;;
+*) ko "--jobs: rc=$rc -- $out" ;;
+esac
+
 # Empty PATH produces no trailing colon and still finds /usr/bin/env.
 out=$(PATH="" RUN_BASH32_BIN_DIR="$active_bin_dir" "$HELPER" /bin/sh -c 'printf "%s" "$PATH"' 2>&1)
 rc=$?

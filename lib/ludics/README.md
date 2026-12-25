@@ -309,7 +309,9 @@ the committed diff from the merge base to HEAD. Add `--head REF` to inspect anot
 the checkout's current map. Use `--paths PATH ...` instead for checkout-relative paths without
 hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
 The files that are no module and may have a line are `FILES` in `checkprompts/suitemap.py`.
-A `#` line is a note, every other line a command. The notes name uncovered paths for a person to
+A `#` line is a note, every other line a command, and a line that ends in a backslash goes on in the
+next. The suites a Mac runs come last, as one `scripts/run-bash32.sh --jobs` command that runs them
+side by side (#217). The notes name uncovered paths for a person to
 assess, where two versions of a module that has parts first differ outside them, and uncommitted
 changes, which are not read. See `owed.py` for the exact boundaries.
 CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips

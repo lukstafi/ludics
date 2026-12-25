@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Exercises scripts/run-suites.sh (ludics#217): the verdict of each command, what runs at once, the
+# TMPDIR and log of each, a command past its time, a signal to the runner, and the refusals. That
+# `run-bash32.sh --jobs` reaches it under Bash 3.2 is scripts/test-run-bash32.sh's to show.
+#
+# Usage: test-run-suites.sh   (exit 0 all pass, 1 otherwise)
+
+set -uo pipefail
+
+# One brace group, so bash parses this file WHOLE before its first line runs and an edit landing
+# while a run is in flight cannot resume the shell at a shifted offset; the `exit` at the foot
+# means the shell never comes back to the file for a next command. Two lines here and two at the
+# foot, with the body's own indentation untouched (ludics-lite#10, #247); scripts/check-parse-guards.sh
+# checks the shape.
+{
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+RUN="$HERE/run-suites.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/test-run-suites.XXXXXX") || exit 1
+TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
+# ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
+# stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
+# Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
+# Cleared first, so an exported SUITE_AT_FOOT cannot stand in for the foot.
+SUITE_AT_FOOT=""
+suite_foot() {
+  [ "$1" -ne 0 ] || [ -n "${SUITE_AT_FOOT:-}" ] || {
+    printf '%s\n' "FAIL: the suite exited 0 before its foot, so its cases did not all run (ludics#925)" >&2
+    exit 1
+  }
+}
+# end_strays: the processes of the commands below, which a broken runner may leave behind.
+end_strays() {
+  local f
+  for f in "$TMP"/*.pid; do [ ! -s "$f" ] || kill -KILL "$(cat "$f")" 2>/dev/null; done
+}
+trap 'suite_rc=$?; end_strays; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
+
+pass=0
+fail=0
+ok() {
+  pass=$((pass + 1))
+  printf 'PASS: %s\n' "$*"
+}
+ko() {
+  fail=$((fail + 1))
+  printf 'FAIL: %s\n' "$*"
+}
+# check <label> <detail> <command>...: the case's label is the same red and green.
+check() {
+  local label=$1 detail=$2
+  shift 2
+  if "$@"; then ok "$label"; else ko "$label: $detail"; fi
+}
+has() { grep -q -- "$1" <<<"$2"; }
+# ended <pid>: its status in rc, or a failure when it does not end in time: a hang is no verdict.
+ended() {
+  local tries=0
+  while kill -0 "$1" 2>/dev/null && [ "$tries" -lt 200 ]; do sleep 0.1; tries=$((tries + 1)); done
+  ! kill -KILL "$1" 2>/dev/null || ko "a run did not end within 20 s"
+  wait "$1" 2>/dev/null
+  rc=$?
+}
+# holds <label> <text> <line>...: each line is a whole line of the text.
+holds() {
+  local label=$1 text=$2 line
+  shift 2
+  for line in "$@"; do
+    grep -qxF -- "$line" <<<"$text" || {
+      ko "$label: no line '$line' -- $text"
+      return
+    }
+  done
+  ok "$label"
+}
+# The runner's scratch goes here, so that what it leaves can be read.
+mkdir "$TMP/tmp"
+export TMPDIR="$TMP/tmp"
+cd "$TMP" || exit 1
+# Every run whose length is a wait goes on beside the others and is read further down.
+"$RUN" --jobs 2 --timeout 1 'trap "" TERM; echo stuck; echo $$ >stuck.pid; while :; do sleep 0.2; done' \
+  'sleep 300 & echo $! >left.pid; echo leaving' >slow.out 2>&1 &
+slow=$!
+"$RUN" --jobs 2 'echo half; echo $$ >one.pid; sleep 300' 'echo $$ >two.pid; sleep 300' ': >third' >stopped.out 2>&1 &
+stopped=$!
+# Two that each wait for the other: they pass only side by side.
+meet='touch $0; for i in {1..50}; do [ ! -e $1 ] || exit 0; sleep 0.1; done; echo "FAIL: alone"; exit 1'
+"$RUN" --jobs 2 "bash -c '$meet' a1 a2" "bash -c '$meet' a2 a1" >pair.out 2>&1 &
+pair=$!
+"$RUN" --jobs 1 "bash -c '${meet/50/3}' b1 b2" "bash -c '${meet/50/3}' b2 b1" >single.out 2>&1 &
+single=$!
+
+# --- verdicts, one a kind -------------------------------------------------------------------------
+cat >suite.sh <<'SH'
+#!/usr/bin/env bash
+printf '%s|' "$@"; echo
+SH
+chmod +x suite.sh
+out=$("$RUN" --jobs 1 './suite.sh "two words" $((1 + 1))' 'echo "  FAIL: a case"; exit 3' \
+  'echo first; false; echo second' 'kill -KILL $$' 'false | true' './absent.sh' 2>/dev/null)
+rc=$?
+check "one that fails fails the run, exit 1" "rc=$rc -- $out" [ "$rc" -eq 1 ]
+summary=$(sed -n '/^===== end of \[5\] =====$/,$p' <<<"$out" | sed 's/, [0-9]*s)/)/; s/ in [0-9]*s / /')
+holds "an argument is a whole command line, and those after a failure still run" "$out" 'two words|2|'
+holds "a nonzero exit with a FAIL line is FAIL, with its status" "$summary" 'FAIL [1] (exit 3) echo "  FAIL: a case"; exit 3'
+holds "a death under set -e is named DIED, with the last line it printed" "$summary" \
+  'DIED [2] (exit 1) echo first; false; echo second: no FAIL line; its last line: first'
+holds "so is one by a signal" "$summary" 'DIED [3] (exit 137) kill -KILL $$: no FAIL line; its last line: none'
+holds "a failure ahead of a pipe is no pass" "$summary" 'DIED [4] (exit 1) false | true: no FAIL line; its last line: none'
+check "a missing suite is named" "$summary" has '^DIED \[5\] (exit .*\./absent.sh: No such file or directory' "$summary"
+holds "the count and the runner's own status close the output" "$(tail -n 2 <<<"$out" | sed 's/ in [0-9]*s / /')" \
+  'FAIL: 5 of 6 did not pass (--jobs 1)' 'run-suites: exit: 1'
+
+# --- a pass, and the TMPDIR of each ---------------------------------------------------------------
+out=$("$RUN" --jobs 2 'echo "exit: 1"; echo "at $TMPDIR"; : >"$TMPDIR/a b"; : >"$TMPDIR/.c"' \
+  'echo "at $TMPDIR"; read -r x || echo "stdin is empty"' 2>&1 </dev/zero)
+rc=$?
+check "all passing exits 0" "rc=$rc -- $out" [ "$rc" -eq 0 ]
+check "its own status line is the last, below a suite's" "$out" [ "$(tail -n 1 <<<"$out")" = 'run-suites: exit: 0' ]
+check "each has a TMPDIR of its own" "$out" [ "$(grep '^at /' <<<"$out" | sort -u | grep -c .)" = 2 ]
+check "what one left in its TMPDIR is named" "$out" has 'left in its TMPDIR: a\\ b \.c$' "$out"
+holds "stdin is /dev/null" "$out" 'stdin is empty'
+
+# --- side by side, bounded by --jobs --------------------------------------------------------------
+ended "$pair"
+check "--jobs 2 runs two at once" "rc=$rc -- $(cat pair.out)" [ "$rc" -eq 0 ]
+ended "$single"
+out=$(cat single.out)
+check "--jobs 1 starts the second only when the first has ended" "rc=$rc -- $out" \
+  eval '[ "$rc" -eq 1 ] && has "^FAIL \[0\]" "$out" && has "^PASS \[1\]" "$out"'
+
+# --- --logs ---------------------------------------------------------------------------------------
+"$RUN" --jobs 2 --logs kept 'echo zero' 'echo one; exit 4' >out 2>&1
+check "--logs keeps each output and exit status" "$(ls -A kept) -- $(cat out)" \
+  [ "$(cat kept/0.log kept/0.rc kept/1.log kept/1.rc)" = $'zero\n0\none\n4' ]
+
+# --- refusals: nothing runs -----------------------------------------------------------------------
+refused() {
+  local label=$1 want=$2 out rc=0
+  shift 2
+  rm -f ran
+  out=$("$RUN" "$@" 2>&1) || rc=$?
+  check "$label is refused" "rc=$rc -- $out" \
+    eval '[ "$rc" -eq 2 ] && [ ! -e ran ] && [ "${out%"$want; nothing was run"}" != "$out" ]'
+}
+refused "a run without --jobs" "--jobs N, 1 or more, is required" ': >ran'
+refused "--jobs 0" "--jobs N, 1 or more, is required" --jobs 0 ': >ran'
+refused "a count that is no number" "--jobs needs a whole number, got 2x" --jobs 2x ': >ran'
+refused "a missing value" "--timeout needs a value" --jobs 2 --timeout
+refused "an unknown option" "unknown option --job" --job 2 ': >ran'
+refused "no command" "no command given" --jobs 2
+refused "an empty command" "an empty command" --jobs 2 ': >ran' ' '
+refused "a command that does not parse" "a command that does not parse: echo\\ \\'" --jobs 2 ': >ran' "echo '"
+: >file
+mkdir directory
+ln -s nowhere dangling
+for kind in file directory dangling absent/below; do
+  refused "--logs at $kind" "--logs needs a path that does not exist yet, in a directory that does" \
+    --jobs 1 --logs "$kind" ': >ran'
+done
+
+# --- past its time, and a signal to the runner ----------------------------------------------------
+# gone <pid file>...: each was written, and its process is no more.
+gone() {
+  local f
+  for f in "$@"; do
+    [ -s "$f" ] && ! kill -0 "$(cat "$f")" 2>/dev/null || return
+  done
+}
+tries=0
+while { [ ! -s one.pid ] || [ ! -s two.pid ]; } && [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+kill -TERM "$stopped"
+ended "$stopped"
+out=$(sed 's/, [0-9]*s)/)/' stopped.out)
+check "a TERM ends what runs, starts nothing more and exits 130" "rc=$rc -- $out" \
+  eval '[ "$rc" -eq 130 ] && gone one.pid two.pid && [ ! -e third ]'
+holds "...and says so for each, with the output so far" "$out" half 'NOT STARTED [2] (no exit status) : >third' \
+  'INTERRUPTED [0] (exit 143) echo half; echo $$ >one.pid; sleep 300' 'run-suites: exit: 130'
+# The signal lands inside a pass: a stand-in for `awk`, which reads the last line of a log for a
+# DIED verdict, sends it while the other command still runs.
+mkdir fakes
+printf '#!/bin/sh\nkill -TERM "$(cat runner.pid)"\nsleep 0.5\n' >fakes/awk
+chmod +x fakes/awk
+PATH="$TMP/fakes:$PATH" bash -c 'echo $$ >runner.pid; exec "$@"' x "$RUN" --jobs 2 \
+  'sleep 0.5; false' 'echo $$ >mid.pid; sleep 300' >mid.out 2>&1 &
+ended "$!"
+out=$(cat mid.out)
+check "a signal while another command is being reported ends the rest too" "rc=$rc -- $out" \
+  eval '[ "$rc" -eq 130 ] && gone mid.pid && has "^INTERRUPTED \[1\] (exit 143, " "$out"'
+ended "$slow"
+out=$(cat slow.out)
+check "one past --timeout that ignores TERM is killed and fails" "rc=$rc -- $out" \
+  eval '[ "$rc" -eq 1 ] && has "^TIMED OUT \[0\] (exit 137, " "$out" && gone stuck.pid'
+check "a process a finished one left running is ended" "$out" eval 'has "^PASS \[1\]" "$out" && gone left.pid'
+
+left=$(ls -A "$TMP/tmp")
+check "no run left its scratch behind" "$left" [ -z "$left" ]
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+SUITE_AT_FOOT=1
+[ "$fail" -eq 0 ]
+exit "$?"
+}

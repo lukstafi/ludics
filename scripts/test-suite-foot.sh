@@ -79,6 +79,7 @@ FLAT=(
   scripts/test-py.sh
   scripts/test-run-against-base.sh
   scripts/test-run-bash32.sh
+  scripts/test-run-suites.sh
   scripts/test-suite-foot.sh
   scripts/test-sync-routines.sh
   scripts/test-wake-lab.sh

@@ -588,6 +588,7 @@ scripts/test-sync-routines.sh
 scripts/test-run-against-base.sh
 scripts/test-py.sh
 scripts/test-run-bash32.sh
+scripts/test-run-suites.sh
 scripts/test-suite-foot.sh
 python3 scripts/test-python-shards.py
 ```
@@ -765,7 +766,10 @@ every suite its change reaches (`.github/wave-brief.md`; issue-wave's SKILL.md, 
 `scripts/run-bash32.sh` prepends `/bin` to `PATH`, asserts `env bash --version` reports Bash 3.2
 (refusing with exit 2 otherwise), and execs the suite so both the outer file and every
 `#!/usr/bin/env bash` child script run under 3.2 instead of picking up Homebrew Bash 5 ahead of
-`/bin` on `PATH` (#1385); `scripts/test-run-bash32.sh` pins it and its negative control. The weekly run is what
+`/bin` on `PATH` (#1385); `scripts/test-run-bash32.sh` pins it and its negative control. With
+`--jobs N` it runs several suites side by side, one argument each, through `scripts/run-suites.sh`
+(call that one directly on Linux): each has a log, an exit status and a TMPDIR of its own, and any
+red one fails the run (#217). The weekly run is what
 catches image drift and a suite a change reached unnoticed, and a red there opens an
 issue, since `base` reads push runs only. When a PR dispatches that workflow, and that `merge` does
 not wait for it, is in its header's *WHEN TO DISPATCH*.

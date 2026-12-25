@@ -32,6 +32,8 @@ between groups, setup, helpers and SECTIONS itself is shared. Ambiguity selects
 the whole file. A # note says only what was computed here: for a whole selection of a
 file that has parts, the old and new line where the versions first differ outside them,
 never which edit that was. One fixed note names the suites that judge the checkout.
+The suites a Mac runs under Bash 3.2 are one command of run-bash32.sh, side by side when
+there are several (#217). A line that ends in a backslash goes on in the next one.
 This reports selection only, never coverage or green carry.
 """
 
@@ -54,6 +56,7 @@ DISPATCH = "fleetworker/__main__.py:run_verb"
 CONFIG = "fleetworker/config.py"
 CONFIG_PARTS = [CONFIG + ":Config", CONFIG + ":load_config"]
 UNITS = sm.PACKAGE + "/tests/"
+BASH32 = "scripts/run-bash32.sh"
 # Unquoted, so the pasting shell expands it: the count is the running box's.
 JOBS = '--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
 # Two lines: an interactive zsh reads a trailing comment as arguments.
@@ -348,6 +351,19 @@ def guards(tree: Tree, path: str) -> list[str]:
             if any(fnmatchcase(path, spec) for spec in " ".join(row[2:]).split())]
 
 
+def quoted(word: str) -> str:
+    """The word for a shell line that is itself an argument, whose own quotes are single ones."""
+    plain = shlex.quote(word) == word or set("'\"$`\\!") & set(word)
+    return shlex.quote(word) if plain else f'"{word}"'
+
+
+def bash32(lines: list[str]) -> list[str]:
+    """One command that runs these shell lines under Bash 3.2, several side by side."""
+    if len(lines) < 2:
+        return [f"{BASH32} {line}" for line in lines]
+    return [" \\\n  ".join([f"{BASH32} {JOBS}", *(shlex.quote(line) for line in lines)])]
+
+
 def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
     known = set(sm.suites(tree))
     runs: dict[str, set[str]] = {}
@@ -395,6 +411,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         result += OPTIONS
     if package:
         result += ["npx --yes pyright@1.1.414", UNIT_NOTE]
+    mac: list[str] = []
     for path, args in sorted(runs.items()):
         if path.startswith(UNITS):
             module = "ludics.tests." + u(path[len(UNITS):-3])
@@ -404,14 +421,13 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         if "macos" not in platforms:
             result.append(f"# CI ({', '.join(platforms)}): " + shell_quote(u(path)))
             continue
-        prefix = ["scripts/run-bash32.sh"]
+        words = [quoted(u(path)), *([JOBS] if path == FLEET else []), *sorted(quoted(u(arg)) for arg in args)]
         if path.endswith(".py"):
-            prefix.append("python3")
+            words.insert(0, "python3")
         elif path == "ship-pr/scripts/test-post-merge-cleanup.sh":
-            prefix = ["env", "SHIP_PR_TEST_JOBS=4", *prefix]
-        words = [shlex.join([*prefix, u(path)]), *([JOBS] if path == FLEET else []),
-                 *sorted(shlex.quote(u(arg)) for arg in args)]
-        result.append(" ".join(words))
+            words.insert(0, "env SHIP_PR_TEST_JOBS=4")
+        mac.append(" ".join(words))
+    result += bash32(mac)
     return [*result, SWEEP_NOTE, CARRY_NOTE] if diff else result
 
 

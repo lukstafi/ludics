@@ -2,6 +2,7 @@
 # scripts/run-bash32.sh: run a suite or command with Bash 3.2 first on PATH (ludics#1385).
 #
 # Usage: scripts/run-bash32.sh [--] <command> [args...]
+#        scripts/run-bash32.sh --jobs N [option...] <command>...
 #        scripts/run-bash32.sh -h | --help
 #
 # Bare `/bin/bash <suite>` runs only the outer script under Bash 3.2: every child script started
@@ -9,6 +10,9 @@
 # `/opt/homebrew/bin` precedes `/bin`. This helper puts `/bin` first on PATH and proves that
 # `env bash --version` reports Bash 3.2 before exec'ing the command, so both the outer suite and
 # every `#!/usr/bin/env bash` child run under Bash 3.2 (or the run is refused fail-closed).
+#
+# The --jobs form runs several suites side by side: it is scripts/run-suites.sh with these same
+# arguments, whose header says how each is read and what is printed (ludics#217).
 #
 # Environment:
 #   RUN_BASH32_BIN_DIR  Overrides the directory prepended to PATH (default: `/bin`). Used by
@@ -62,6 +66,11 @@ case "$1" in
     printf '%s\n' 'run-bash32.sh: missing command after -- (usage: scripts/run-bash32.sh [--] <command> [args...])' >&2
     exit 2
   fi
+  ;;
+--jobs)
+  # Resolved before PATH changes, and a path with a slash, so nothing looks it up.
+  here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
+  set -- "$here/run-suites.sh" "$@"
   ;;
 -*)
   printf 'run-bash32.sh: unknown option %q (use -- before a command starting with -)\n' "$1" >&2
