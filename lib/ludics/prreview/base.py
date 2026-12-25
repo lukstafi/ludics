@@ -45,7 +45,8 @@ nothing else will judge the tip. An older run of that workflow still active at t
 stopped run (``cancelled``, released or not, ``stale``, ``action_required``) would hide, is named on a
 line of its own (#1929): a report only, which moves no verdict, no wait and no re-run advice.
 
-Stdout: the verdict line, then one line per workflow (and its notes). Exit: 0 green (an interim
+Stdout: the verdict line, then on a green or a red the full SHA of the tip read (``  tip      <sha>``,
+what a launch or a GO names), then one line per workflow (and its notes). Exit: 0 green (an interim
 green under --interim included); 1 red; 2 usage or configuration; 3 UNKNOWN (a read the verdict
 rests on failed); 4 no verdict (nothing ran, nothing judged the tip, or --wait ran out).
 
@@ -2732,6 +2733,9 @@ class Wait:
         repo, branch, out = self.repo, self.branch, rnd.out
         t8 = tip[:8]
         at_tip = f" (tip {t8})" if tip else ""
+        # On every report the fleet-worker gate can pass over: a green, an interim, and a red that
+        # --allow-red-base admits. The driver reads the NO VERDICT lines by their words, so none there.
+        full_tip = f"  tip      {tip}\n" if tip else ""
         if waited_note:
             cli.say(waited_note)
         # A wait that ended WITHOUT the tip's verdict says so before the red branch: an older
@@ -2756,7 +2760,7 @@ class Wait:
                        if links else "")
             cli.say(f"{repo} {branch}: green, interim (tip {t8}; {rnd.tipfly_names} still running at"
                     f" the tip, judged meanwhile by {self.interim_name}{judged}{chained})")
-            sys.stdout.write(out + f"  interim  {rnd.tipfly_names} — the tip's own run is in flight;"
+            sys.stdout.write(full_tip + out + f"  interim  {rnd.tipfly_names} — the tip's own run is in flight;"
                              f" {self.interim_why}\n")
             for k in links:
                 flying = f"{', '.join(k.excused)} in flight there" if k.excused else "no run in flight there"
@@ -2765,7 +2769,7 @@ class Wait:
         if rnd.red > 0:
             cli.say(f"!!! {repo} {branch} is RED — {rnd.red} workflow(s) failed on the tip you are about"
                     " to branch from")
-            sys.stdout.write(out)
+            sys.stdout.write(full_tip + out)
             cli.say("!!! Branching off a red base makes every later 'is this my change?' question"
                     " expensive.")
             cli.say("!!! Read the run above first: if it is already broken, say so before starting, and"
@@ -2808,5 +2812,5 @@ class Wait:
             cli.say(f"{repo} {branch}: green (tip {t8}; {'; '.join(sources)})")
         else:
             cli.say(f"{repo} {branch}: green{at_tip}")
-        sys.stdout.write(out)
+        sys.stdout.write(full_tip + out)
         return 0

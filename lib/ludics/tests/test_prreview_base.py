@@ -326,7 +326,7 @@ class WaitLoop(unittest.TestCase):
     def test_a_covered_tip_is_green_on_the_first_round(self) -> None:
         rc, out, _, gh = base_run(world(C, runs({"conclusion": "success", "head_sha": C})), ["main"])
         self.assertEqual(rc, 0)
-        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertNotIn("repos/o/r/actions/workflows/1", gh.asked, "a covered tip reads no file")
 
     def test_snapshot_needs_the_waiting_gates_admission_proof_without_polling(self) -> None:
@@ -607,7 +607,7 @@ class WaitLoop(unittest.TestCase):
         rc, out, _, _ = base_run(answers, ["main", "--wait=900"], clock=clock,
                                  knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
         self.assertEqual(rc, 0, out)
-        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertEqual(len(clock.slept), 2, "three rounds")
 
     def test_a_judged_run_older_than_an_earlier_rounds_contradicts_it(self) -> None:
@@ -648,7 +648,7 @@ class WaitLoop(unittest.TestCase):
         rc, out, _, _ = base_run(answers, ["main", "--wait=900"], clock=clock,
                                  knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
         self.assertEqual(rc, 0, out)
-        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertEqual(len(clock.slept), 2, "three rounds")
 
     def test_a_page_with_no_judged_run_where_one_was_contradicts_it(self) -> None:
@@ -774,7 +774,7 @@ class WaitLoop(unittest.TestCase):
             rc = cli.main_guard("pr-review.sh", lambda a: base.run(session, a, clock=clock, env=dict(KNOBS)),
                                 ["main", "--wait=900"])
         self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
-        self.assertEqual(out.getvalue(), f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out.getvalue(), f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertIn("a quota hold was waited out inside this round's reads; reading the round again",
                       err.getvalue())
         self.assertEqual(gh.asked.count(page), 2)
@@ -1644,6 +1644,24 @@ class InterimChain(unittest.TestCase):
                       f" them a green roll-forward: {A[:8]} (PR #5, head {G[:8]}), {B[:8]} (PR #6, head {F[:8]}))",
                       out)
         self.assertEqual(out.count("  chain    "), 2, out)
+
+    def test_a_report_the_gate_can_pass_names_the_full_tip_and_no_other_does(self) -> None:
+        """GO_IMPLEMENT and a launch name the full SHA, so the gate's report carries it on a line of its
+        own under the verdict; a NO VERDICT keeps the lines the wave driver reads."""
+        tip_line = f"  tip      {C}"
+        done: dict[str, object] = {"conclusion": "success", "head_sha": C}
+        for name, answers, flags, expected in (
+            ("green", world(C, runs(done)), (), 0),
+            ("interim", self._world(), ("--wait=0", "--snapshot", "--interim"), 0),
+            ("red", world(C, runs({**done, "conclusion": "failure"})), (), 1),
+            ("no verdict", self._world(), ("--wait=0", "--snapshot"), 4),
+        ):
+            with self.subTest(name):
+                rc, out, _, _ = base_run(answers, ["main", *flags], clock=FakeClock(), gate=gate_by({}),
+                                         knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
+                self.assertEqual(rc, expected, out)
+                self.assertEqual(out.splitlines()[1:2] == [tip_line], expected != 4, out)
+                self.assertEqual(out.count(C), int(expected != 4), out)
 
     def test_without_interim_nothing_of_the_chain_is_read(self) -> None:
         rc, out, _, gh = base_run(self._world(), ["main", "--wait=120"], clock=FakeClock(), gate=gate_by({}),
