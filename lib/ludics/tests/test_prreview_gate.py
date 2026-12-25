@@ -815,6 +815,20 @@ class GateLoop(unittest.TestCase):
         self.assertIn("held     workflow run 100 (ci): ", said[2])
         self.assertEqual(said[3], "2 check(s) running: a, b")
 
+    def test_a_selector_that_spells_the_age_does_not_hide_it(self) -> None:
+        # The selector stands before the age in the line: at "1m" it is not the age to leave out.
+        gh = FakeGh()
+        self.quiet_head(gh)
+        gh.on("actions/runs?head_sha=h1", out="")
+        gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+        gh.on("actions/workflows?per_page=100", out="1")
+        gate = make_gate(gh, FakeClock(t=1767225600.0 + 30), select="linux-1m", SHIP_PR_CHECKS_HEARTBEAT="86400")
+        self.assertEqual(gate.check("7", 240), 4)
+        said = self.reasons()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("matches --check linux-1m yet", said[0])
+        self.assertIn("at most 30s", said[0])
+
     def test_a_heartbeat_that_carries_the_reason_is_not_doubled(self) -> None:
         gh = FakeGh()
         self.quiet_head(gh, checks="a\tpending\tu\t1\tin_progress")

@@ -613,6 +613,35 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   run_gate
   assert_eq "$GATE_RC" 4 "a full page with none merged is no sample ($GATE_OUTPUT)"
   buildkite=$(check_runs_json '[{"name":"buildkite","app":{"slug":"buildkite"}}]')
+  # The page is in update order, and the sample is the last MERGE: an older one commented on since
+  # stands first and is not it (its own check runs, unlisted here, would fail the case).
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  SAMPLE_CHECKS_JSON="$buildkite"
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" --arg old "$HEAD_SHA" \
+    '[{merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$old}},
+      {merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$s}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "the last merge is sampled, not the last update ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "another app's check may still appear" "and its app is seen"
+  # A full page whose merges are all older than its oldest update: a later merge may lie below it.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$s}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "a page that may miss the last merge is no sample ($GATE_OUTPUT)"
+  # The same full page with a merge as late as its oldest update holds the last one.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
+     | .[7] |= (.merged_at = "2026-09-20T00:00:00Z" | .head.sha = $s)')
+  run_gate
+  assert_eq "$GATE_RC" 0 "a full page that holds the last merge is one ($GATE_OUTPUT)"
   reset_fixture
   COMMIT_AGE=20
   no_workflow

@@ -58,6 +58,7 @@ import stat
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import NamedTuple, cast
 
 from ludics.prreview.core import GhOk, GhSession, GhUnanswered, shell_quote
@@ -484,15 +485,19 @@ class Reads:
         return [f for f in out if f]
 
     def merged_sample(self) -> str | None:
-        """The head of the pull request merged last, as the closed list's first page has it: "" when
-        no pull request was ever merged, None when that is not established -- the read did not
-        answer, or a full page holds none, and one below it may."""
+        """The head of the pull request merged last: "" when none was ever merged, None when the read
+        did not answer or its page does not establish which. The page lists the closed ones updated
+        last, not merged last. No pull request below a full page was merged later than that page's
+        oldest update, so a merge at or after it is the last one; an older merge, or none, proves
+        nothing."""
         sample = self.read(
             [
                 "api",
                 f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=20",
                 "--jq",
-                '([.[] | select(.merged_at != null) | .head.sha][0]) // (if length < 20 then "" else "-" end)',
+                "(map(select(.merged_at != null)) | max_by(.merged_at)) as $last\n"
+                '          | if length == 20 and ($last == null or $last.merged_at < .[-1].updated_at) then "-"\n'
+                '            elif $last == null then "" else ($last.head.sha // "-") end',
             ]
         )
         return None if sample is None or re.search(r"[^0-9a-f]", sample) else sample
@@ -518,9 +523,15 @@ class Reads:
         rows = [tab_fields(line, 2) for line in listed.split("\n")]
         return [slug for name, slug in rows if name and not self.is_advisory(name)]
 
-    def providers_are_actions_only(self) -> bool:
+    @cached_property
+    def merged_apps(self) -> list[str] | None:
+        """``check_apps`` of the pull request merged last, [] when none ever was, None when either
+        read does not say. Read once, so that a round's two questions rest on the same answer."""
         sample = self.merged_sample()
-        apps = self.check_apps(sample) if sample else None
+        return self.check_apps(sample) if sample else None if sample is None else []
+
+    def providers_are_actions_only(self) -> bool:
+        apps = self.merged_apps
         return bool(apps) and all(app == "github-actions" for app in apps)
 
     def no_check_provider(self, base: str) -> bool:
@@ -530,10 +541,7 @@ class Reads:
         were each read whole and carry none. Unlike ``providers_are_actions_only`` an empty sample
         is the answer here: with no workflow, no Actions check is missing from it. BOUNDARY: an app
         installed since those commits, or one that skipped both, is not seen."""
-        if self.check_apps(base) != []:
-            return False
-        sample = self.merged_sample()
-        return sample is not None and (not sample or self.check_apps(sample) == [])
+        return self.merged_apps == [] and self.check_apps(base) == []
 
 
 def head_within_paths_ignore(reads: Reads, pr: str, head: str, base: str, ref: str) -> str | None:

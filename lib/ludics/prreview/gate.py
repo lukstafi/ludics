@@ -279,6 +279,11 @@ class RunSignal:
     # On a 1: the ids of the red runs counted, in the run list's order (``Gate.red_runs``).
     red_ids: list[str] = field(default_factory=lambda: list[str]())
 
+    @property
+    def topic(self) -> str:
+        """``reason`` without the head's age: equal while a wait waits for the same thing."""
+        return self.reason.replace(self.age, "", 1)
+
 
 # `gate_checks` (with build_checks, summarize_checks, run_signal, apply_waiver), ported once: `checks`,
 # `merge`, and `base`'s tip_pr_head_verdict (a merged PR's head) judge through this gate.
@@ -1604,7 +1609,7 @@ class Gate:
             last_pause = self._pause(pr, deadline, last_pause, False)
         self.check_sha = sha
         beat = started
-        run_why = run_age = ""
+        run_why = run_topic = ""
         told = ""
         last_sig = ""
         quiet_since: float | None = None
@@ -1673,7 +1678,7 @@ class Gate:
                     case 4 if not sig.stopped:
                         self.verdict = "unjudged"
                         run_why = f"no check run matches --check {shlex.quote(self.select)} yet — {sig.reason}"
-                        run_age = sig.age
+                        run_topic = sig.topic
                         run_holds = sig.holds
                         self.check_lines += run_holds
                         self.check_holds = run_holds
@@ -1687,7 +1692,7 @@ class Gate:
             elif self.verdict != "red":
                 sig = self.run_signal(sha, pr_at, self.check_total, base_sha, head_ref, pr)
                 run_why = sig.reason
-                run_age = sig.age
+                run_topic = sig.topic
                 run_holds = sig.holds
                 for waived in sig.waived_runs:
                     self.run_waived += 1
@@ -1863,7 +1868,7 @@ class Gate:
             # #1065) speaks for a round with no check left running, whose list would be empty.
             if self.verdict == "unjudged":
                 note = "; ".join([run_why, *(h.strip() for h in herestring_lines(run_holds) if h)])
-                topic = run_why.replace(run_age, "", 1)
+                topic = run_topic
             elif self.check_pending == 0:
                 note = topic = held or "build recovery"
             else:
