@@ -61,10 +61,11 @@ next push run of the workflow being proven clears either refusal, and so does a 
 A file the range left alone is not asked about.
 
 A MANUAL RUN AS THE PROOF'S START. Where the range since the judged push run proves nothing, the
-workflow's newest judged ``workflow_dispatch`` run on the branch may start it instead: the range from
+workflow's newest ``workflow_dispatch`` run on the branch that was not stopped may start it: the range from
 that run's commit to the tip is proven by the same rules, and a run at the tip itself leaves none to
-prove. BOUNDARY, fail closed: the run concluded ``success`` with every job of it ``success`` (a skipped
-job was not run), and the workflow's file at its commit was read, declares ``workflow_dispatch`` and
+prove. BOUNDARY, fail closed: no newer manual run is going, nor did an earlier round of this wait read
+one; the run concluded ``success`` with every job of it, the whole list read, ``success`` (a skipped
+job was not run); and the workflow's file at its commit was read, declares ``workflow_dispatch`` and
 nowhere says ``inputs``, so no input narrowed it. A step a job skips on its own ``if`` is not seen. It
 starts that proof and does nothing else: a push run's red stands, a workflow no push run on the branch
 has judged stays unjudged, a push run at the tip that has not judged it is waited for, and a manual red
@@ -773,6 +774,8 @@ class Base:
         # The list ``workflow_list`` last read: each workflow's id, its file, whether it is disabled.
         self._listed: list[tuple[str, str, bool]] = []
         self._legs_cache: dict[str, integrationlegs.Legs | Literal["none"]] = {}
+        # The newest manual run each workflow's page has shown, and its attempt (``manual_start``).
+        self._manual_seen: dict[str, tuple[tuple[float, int], int]] = {}
 
     # --- gh ---
 
@@ -1085,20 +1088,28 @@ class Base:
 
     def manual_start(self, wfid: str, branch: str) -> tuple[RunRow | None, str]:
         """The manual run a path-filter proof may start at (the module header's A MANUAL RUN), or
-        None and, where a judged one stands on the branch, why it may not. Read afresh each round: a
-        manual run can end during a wait. A runs page that cannot be read offers no run."""
+        None and, where one stands on the branch, why it may not. Read afresh each round: a manual
+        run can end during a wait, and a page older than an earlier round's (ludics-lite#550) offers
+        none. Nor does a runs page that cannot be read."""
         doc = self.gh_json(["api", f"repos/{self.repo}/actions/workflows/{wfid}/runs"
                             f"?branch={encode_ref(branch)}&event=workflow_dispatch&per_page=10"])
         items = None if isinstance(doc, (GhFailed, GhUnanswered)) else _items(get(doc, "workflow_runs"))
         # The page is the server's filter; what it answered is checked, not trusted.
         rows = [_run_row(r) for r in items or []
                 if get(r, "event") == "workflow_dispatch" and get(r, "head_branch") == branch]
-        rows = [r for r in rows if r.status == "completed" and r.conclusion in _JUDGED
-                and _FULL_SHA.fullmatch(r.head_sha) and _DIGITS.fullmatch(r.run_id)]
+        rows = [r for r in rows if r.status != "completed" or r.conclusion in _JUDGED]
         if not rows:
             return None, ""
         run = newest_first(rows, lambda r: r.created_at, lambda r: r.run_id, lambda r: r.line())[0]
         said = f"its manual run {run.run_id} at {run.head_sha[:8]} does not stand in: "
+        key = _row_key(run)
+        if key is None or not _FULL_SHA.fullmatch(run.head_sha) or not _DIGITS.fullmatch(run.run_id):
+            return None, f"{said}its id, commit or time could not be read"
+        if (key, run.attempt) < self._manual_seen.get(wfid, (key, 0)):
+            return None, f"{said}an earlier round read a newer one, so this page is stale"
+        self._manual_seen[wfid] = (key, run.attempt)
+        if run.status != "completed":
+            return None, f"{said}it is still running"
         if run.conclusion != "success":
             return None, f"{said}it concluded {run.conclusion}"
         trigger = self.push_trigger(wfid, run.head_sha)
@@ -1106,12 +1117,27 @@ class Base:
             return None, f"{said}its workflow file there could not be read for a manual trigger"
         if "inputs" in trigger.body:
             return None, f"{said}its workflow file names inputs, which can narrow a run"
-        jobs = self.run_jobs(run.run_id, run.attempt)
+        jobs = self.whole_jobs(run)
         if not jobs:
-            return None, f"{said}its jobs could not be read"
+            return None, f"{said}its jobs could not be read whole"
         if short := next(((name, concl) for name, concl in jobs if concl != "success"), None):
             return None, f"{said}its job {shell_quote(tsv(short[0]))} concluded {tsv(short[1])}"
         return run, ""
+
+    def whole_jobs(self, run: RunRow) -> list[tuple[str, str]] | None:
+        """``run_jobs`` for a claim about EVERY job: None unless each page is a jobs page and they
+        hold as many as each says the attempt has."""
+        pages = self.gh_pages(["api", "--paginate", f"repos/{self.repo}/actions/runs/{run.run_id}/attempts/"
+                               f"{run.attempt}/jobs?per_page=100"])
+        if isinstance(pages, (GhFailed, GhUnanswered)):
+            return None
+        jobs: list[tuple[str, str]] = []
+        for page in pages:
+            items = _items(get(page, "jobs"))
+            if items is None:
+                return None
+            jobs += [(jq_raw(get(job, "name")), jq_raw(alt(get(job, "conclusion"), "pending"))) for job in items]
+        return jobs if all(get(page, "total_count") == len(jobs) for page in pages) else None
 
     def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], branch: str, tip: str,
                      judged: frozenset[str]) -> Filtered:

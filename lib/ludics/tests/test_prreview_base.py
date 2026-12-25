@@ -3002,7 +3002,7 @@ class LongRangePathFilterCache(unittest.TestCase):
         answers[self.MANUAL_PAGE] = runs({**row, **run})
         answers[f"repos/o/r/contents/{self.LEAN}?ref={commits[at]}"] = text or self.MANUAL_YAML
         answers["repos/o/r/actions/runs/77/attempts/1/jobs?per_page=100"] = json.dumps(
-            {"jobs": [{"name": name, "conclusion": concl} for name, concl in jobs]})
+            {"total_count": len(jobs), "jobs": [{"name": name, "conclusion": concl} for name, concl in jobs]})
         rows = [{"sha": c, "parents": [{"sha": p}]} for p, c in zip([A, *commits], commits)][at + 1:]
         answers[f"repos/o/r/compare/{commits[at]}...{commits[-1]}?per_page=250"] = json.dumps(
             {"total_commits": len(rows), "behind_by": 0, "commits": rows})
@@ -3030,11 +3030,11 @@ class LongRangePathFilterCache(unittest.TestCase):
         cases: tuple[tuple[str, dict[str, Any], str], ...] = (
             ("red", {"conclusion": "failure"}, "it concluded failure"),
             ("a job skipped", {"jobs": (("proofs", "success"), ("publish", "skipped"))}, "its job publish concluded skipped"),
-            ("no job read", {"jobs": ()}, "its jobs could not be read"),
+            ("no job read", {"jobs": ()}, "its jobs could not be read whole"),
             ("inputs", {"text": narrowed}, "its workflow file names inputs, which can narrow a run"),
             ("no manual trigger", {"text": self.LEAN_YAML}, "could not be read for a manual trigger"),
             ("cancelled", {"conclusion": "cancelled"}, ""),
-            ("still running", {"status": "in_progress", "conclusion": None}, ""),
+            ("still running", {"status": "in_progress", "conclusion": None}, "it is still running"),
             ("another branch", {"head_branch": "side"}, ""),
             ("another event", {"event": "schedule"}, ""),
         )
@@ -3056,6 +3056,35 @@ class LongRangePathFilterCache(unittest.TestCase):
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
         self.assertIn("its manual run 78", out)
+
+    def test_a_page_older_than_an_earlier_rounds_starts_nothing(self) -> None:
+        # Round one reads a newer manual run, red or going, or a later attempt; round two's page lacks it.
+        for case, newer in (("red", {"id": 78, "conclusion": "failure"}), ("going", {"id": 78, "status": "queued"}),
+                            ("a later attempt", {"conclusion": "failure", "run_attempt": 2})):
+            with self.subTest(case=case):
+                commits, answers = self._manual(4)
+                green: dict[str, object] = {"id": 77, "conclusion": "success", "run_attempt": 1,
+                                            "head_sha": commits[4], "event": "workflow_dispatch",
+                                            "head_branch": "main", "created_at": "2026-09-10T00:58:00Z"}
+                first: dict[str, object] = {**green, **newer}
+                if first["id"] == 78:
+                    first["created_at"] = "2026-09-10T00:59:00Z"
+                answers[self.MANUAL_PAGE] = [runs(first, green) if first["id"] == 78 else runs(first), runs(green)]
+                rc, out, err, gh = base_run(answers, ["main", "--wait=120"], clock=FakeClock())
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("an earlier round read a newer one", out)
+                self.assertGreater(gh.asked.count(self.MANUAL_PAGE), 1)
+
+    def test_a_job_list_not_read_whole_starts_nothing(self) -> None:
+        one = {"name": "proofs", "conclusion": "success"}
+        for pages in ([{"total_count": 2, "jobs": [one]}], [{"jobs": [one]}],
+                      [{"total_count": 1, "jobs": [one]}, {"message": "x"}]):
+            with self.subTest(pages=pages):
+                _, answers = self._manual(4)
+                answers["repos/o/r/actions/runs/77/attempts/1/jobs?per_page=100"] = "\n".join(map(json.dumps, pages))
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("its jobs could not be read whole", out)
 
     def test_the_range_past_a_manual_run_keeps_the_same_rules(self) -> None:
         for path, named in (("lean/Proof.lean", False), (self.LEAN, True)):

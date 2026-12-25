@@ -50,8 +50,8 @@ UNITS = sm.PACKAGE + "/tests/"
 JOBS = '--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
 # Two lines: an interactive zsh reads a trailing comment as arguments.
 # The map names shell suites first: a module's own unit module is the author's to add.
-UNIT_NOTE = ("# the unit modules your change reaches: scripts/py scripts/run-python-tests.py --modules <module>..."
-             " (the full run is CI's, python-unit)")
+# No quote, bracket or operator: an interactive zsh may read the line as a command.
+UNIT_NOTE = "# also the unit modules the change reaches, by run-python-tests.py --modules, and CI runs the full set"
 OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] | --paths PATH ...)"
