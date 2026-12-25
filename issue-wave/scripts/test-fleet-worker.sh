@@ -1042,6 +1042,12 @@ if [ "$model" = gpt-unservable ]; then printf '{"type":"thread.started","thread_
 if [ -n "${SHIM_CODEX_SILENT_RESUME:-}" ] && [ "$1" != "" ] 2>/dev/null; then :; fi
 if [ -n "${SHIM_CODEX_SILENT_RESUME:-}" ] && [ -n "$resumed" ]; then exit 0; fi
 printf '{"type":"thread.started","thread_id":"%s"}\n{"type":"turn.started"}\n' "$tid"
+# A message holding HOLD-WITH-TOOL runs codex-tool.sh beside the shims as codex runs a tool command: a
+# session of its own, CODEX_SESSION_ID in its environment and no inherited descriptor. The turn then
+# stays open for 60 s, and its end leaves the tool running (ludics#1927).
+case "$brief" in *HOLD-WITH-TOOL*)
+  CODEX_SESSION_ID="$tid" perl -MPOSIX -e 'POSIX::setsid(); POSIX::close($_) for 3 .. 255; exec @ARGV' bash "${0%/*}/codex-tool.sh" > /dev/null 2>&1 < /dev/null &
+  sleep 60 & hold=$!; trap 'kill "$hold" 2>/dev/null; exit 143' TERM HUP INT; wait "$hold" ;; esac
 sleep 1
 text="codex did: $(LC_ALL=C; printf '%s' "${brief:0:40}" | tr '\n' ' ')"
 # SHIM_CODEX_SAY names a file whose content is this turn's final message, whole (a marker a driver reads).
@@ -3587,6 +3593,31 @@ expect "with no model flag, meta takes the config's top-level model and effort" 
   "$FW" launch testbox c4 --target-repo example/project --kind codex --brief "$brief" --cwd "$proj" --no-cross
 grep -qx 'model_from=config' "$ISSUE_WAVE_STATE/workers/c4/meta" && ok "...and says so (model_from=config)" || ko "c4 meta: $(cat "$ISSUE_WAVE_STATE/workers/c4/meta")"
 rm -f "$HOME/.codex/config.toml"
+within c4 "$FW" attach testbox c4 --interval 1 >/dev/null
+# ludics#1927, THE CODEX SIGNS (farside.py): --kill stops the CLI alone, and a resume waits for what it
+# started: a tool command below it, and one that had left its tree, known by its CODEX_SESSION_ID. That
+# one is a python, whose environment macOS shows.
+cat > "$TMP/bin/codex-tool.sh" <<EOF
+perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' $(printf '%q' "$(command -v python3)") -c 'import os, sys, time
+open(sys.argv[1] + ".new", "w").write(str(os.getpid())); os.rename(sys.argv[1] + ".new", sys.argv[1]); time.sleep(120)' $(printf '%q' "$TMP/cx-detached.pid")
+echo "\$\$" > $(printf '%q' "$TMP/cx-tool.new") && mv $(printf '%q' "$TMP/cx-tool.new") $(printf '%q' "$TMP/cx-tool.pid")
+exec sleep 120
+EOF
+printf 'HOLD-WITH-TOOL: this turn runs a tool command\n' > "$TMP/cx-brief.md"
+setup_step "could not resume c4 with a tool command (setup)" "$FW" unstick testbox c4 --message "$TMP/cx-brief.md"
+for _ in $(seq 1 150); do [ -s "$TMP/cx-tool.pid" ] && [ -s "$TMP/cx-detached.pid" ] && break; sleep 0.2; done
+cx_tool=$(cat "$TMP/cx-tool.pid"); cx_left=$(cat "$TMP/cx-detached.pid")
+expect "codex --kill refuses the resume beside the turn's tool commands and prints the way past it" 1 \
+  "^UNSTICK REFUSED testbox/c4: .* still runs: .*pid $cx_tool (sleep 120).* first run on testbox: rm .*interrupted$" -- \
+  "$FW" unstick testbox c4 --kill --message "$TMP/msg.md"
+grep -q "still runs: .*pid $cx_left (" <<<"$out" && ok "...the detached one named too" || ko "the detached tool $cx_left: $out"
+"$FW" status testbox c4 | grep -q '^RUNNING ' && ko "c4's CLI survived --kill" || { proc_alive "$cx_tool" && proc_alive "$cx_left" && ok "...the CLI stopped and neither tool signalled"; } || ko "--kill signalled a tool: $cx_tool $cx_left"
+kill "$cx_tool"
+expect "...a plain retry still refuses beside the detached one alone" 1 "^UNSTICK REFUSED testbox/c4: .* still runs: pid $cx_left (" -- \
+  "$FW" unstick testbox c4 --message "$TMP/msg.md"
+! grep -q "pid $cx_tool " <<<"$out" || ko "the stopped tool $cx_tool is still named: $out"
+kill "$cx_left"
+expect "...and resumes once it stops" 0 "^RESUMED testbox/c4 kind=codex " -- "$FW" unstick testbox c4 --message "$TMP/msg.md"
 within c4 "$FW" attach testbox c4 --interval 1 >/dev/null
 }
 

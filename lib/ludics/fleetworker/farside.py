@@ -33,7 +33,7 @@ composition the near side does around it:
   STATUS_TREE, STATUS_SLOTS  ``status --tree`` / ``--slots``'s lines, each before STATUS (ludics#1745)
   HOLDERS_READ the box's ``execution slot --holders`` listing, for STATUS_SLOTS and OWN_HOLDS
   OWN_HOLDS    the slots held for a worker's own checkout, for UNSTICK's gemini interrupt (ludics#1756)
-  TURN_LOCK    whether anything an interrupted gemini turn started still runs, for UNSTICK (ludics#1789)
+  TURN_LOCK    whether anything a stopped gemini or codex turn started still runs, for UNSTICK (ludics#1789, #1927)
   TARGET_READER the meta's `target_repo=` line, for RECORD_TARGET, UNSTICK and CLOSE
   RECORD_TARGET the worker's GitHub repository, read under its lock by unstick and close before their lease gate
 
@@ -2004,7 +2004,7 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 # left its tool commands reparented and running: a batch waiting for a slot then took one and ran beside
 # the resumed turn. So a gemini turn's run.sh (agy_run) holds a shared flock on the record's `turn.lock`.
 # agy 1.5.31 on macOS and Linux passes descriptor 7 to its tool commands, even detached ones. codex
-# exec 0.177.4 on macOS does not. THE RULE: after either stop, a resume is clear only when an exclusive,
+# exec does not (THE CODEX SIGNS, below). THE RULE: after either stop, a resume is clear only when an exclusive,
 # non-blocking flock on that file succeeds. Held, missing, not to be
 # opened or any other error refuses. `$d/interrupted` marks the record from before the first signal
 # until a resume is clear, so each later one asks the same. Under the worker lock in the private record,
@@ -2028,15 +2028,138 @@ OWN_HOLDS = HOLDERS_READ + r"""own_holds() {
 # through its local ssh or leg process, and a batch that something other than the turn started for the
 # same checkout. A turn started by a run.sh from before the lock has none, so its resume after either stop refuses; and
 # a daemon the turn started refuses the resume until it is stopped or the marker is removed.
+#
+# THE CODEX SIGNS (ludics#1927), for UNSTICK's codex --kill, which stops only the CLI. codex exec 0.179.0
+# closes descriptor 7 before a tool command, on macOS and Linux, and its tools outlive it there. The
+# marker asks THE RULE's question of two signs instead, and either one refuses:
+#   - the marker's lines, `<pid> <start token>`: the CLI's processes and all below them, listed before the stop;
+#   - the worker's session as CODEX_SESSION_ID or CODEX_THREAD_ID in a process's environment: codex sets
+#     both for every tool command, and a detached one keeps them. A sub-agent's tool carries the
+#     worker's session in the first alone.
+# Neither is enough alone: a `bg-run.sh spawn`ed run has left the tree, and macOS shows nobody the
+# environment of a program it ships (/bin/bash, /bin/sleep). A read that fails refuses.
+# Not seen: a tool that had left the tree by the listing, or started after it, and shows neither variable
+# (cleared, of a process Linux lets nobody inspect, or on macOS of a program Apple ships); a tool that hands
+# over to a new child during each of codex_left's two scans; work on another box.
 TURN_LOCK = r"""turn_mark() {
-  # --interrupt sets kill too. Even if the CLI has just exited, its children can still hold the lock.
-  [ "$kind" = gemini ] && [ "$kill" = 1 ] || return 0
+  # --interrupt sets kill too. Even if the CLI has just exited, its children can still run.
+  case "$kind" in gemini|codex) [ "$kill" = 1 ] || return 0 ;; *) return 0 ;; esac
   perl -MFcntl=:DEFAULT -e '
     exit 0 if lstat($ARGV[0]) && -f _;
     sysopen(my $f, $ARGV[0], O_WRONLY | O_CREAT | O_EXCL) or exit 1' "$d/interrupted" || {
     printf 'UNSTICK REFUSED %s/%s: cannot write %q; nothing was stopped\n' "$BOX" "$name" "$d/interrupted"
     exit 1
   }
+  [ "$kind" != codex ] || codex_note || {
+    printf 'UNSTICK REFUSED %s/%s: cannot list its processes in %q; nothing was stopped\n' "$BOX" "$name" "$d/interrupted"
+    exit 1
+  }
+}
+# codex_procs note <root pid>...: `<pid> <start token>` of those and all below them, for the marker.
+# codex_procs left <session>: the pids that carry either sign. Both fail unless every read answered: only
+# a process that has departed is passed over, and one whose environment is not ours to read.
+# One read of the table gives each process's parent, state and start together. One that has ended and
+# waits to be reaped keeps its start, and is no longer running. macOS joins arguments and environment in
+# `ps -E`, so there the kernel's own block is read, whose strings end in NUL (sysctl KERN_PROCARGS2: argc,
+# the program, padding, argc arguments, the environment); only Apple's perl has the syscall.
+codex_procs() {
+  local perl=perl; [ -d /proc/self/fd ] || perl=/usr/bin/perl
+  "$perl" -MErrno -e '
+    use strict;
+    my ($mode, $marker, @args) = @ARGV;
+    my ($linux, %parent, %start, %owner) = (-d "/proc/self/fd");
+    sub slurp {
+      my ($all, $n, $part) = ("");
+      open(my $f, "<", $_[0]) or return undef;
+      while ($n = sysread($f, $part, 65536)) { $all .= $part }
+      return defined $n ? $all : undef;
+    }
+    sub passed_over { $!{ENOENT} || $!{ESRCH} || $!{EACCES} || $!{EPERM} }
+    if ($linux) {
+      opendir(my $proc, "/proc") or exit 1;
+      for my $p (grep { /^[0-9]+$/ } readdir $proc) {
+        my $stat = slurp("/proc/$p/stat");
+        if (!defined $stat) { passed_over() ? next : exit 1 }
+        $stat =~ s/.*\) //s;
+        my @f = split " ", $stat;
+        @f >= 20 or exit 1;
+        ($parent{$p}, $start{$p}) = @f[1, 19] if $f[0] !~ /^[ZX]/;
+      }
+    } else {
+      @ENV{"LC_ALL", "TZ"} = ("C", "UTC");
+      open(my $ps, "-|", "ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "uid=", "-o", "stat=", "-o", "lstart=") or exit 1;
+      while (<$ps>) {
+        my ($p, $up, $uid, $state, @at) = split;
+        @at == 5 or exit 1;
+        ($parent{$p}, $owner{$p}, $start{$p}) = ($up, $uid, "@at") if $state !~ /^Z/;
+      }
+      close($ps) or exit 1;
+    }
+    exists $start{$$} or exit 1;
+    if ($mode eq "note") {
+      my (%kids, %seen);
+      push @{$kids{$parent{$_}}}, $_ for keys %parent;
+      while (defined(my $p = shift @args)) {
+        next if $seen{$p}++;
+        push @args, @{$kids{$p} || []};
+        print "$p $start{$p}\n" if exists $start{$p};
+      }
+      close(STDOUT) or exit 1;
+      exit 0;
+    }
+    my %sign = map { ("$_=$args[0]", 1) } qw(CODEX_SESSION_ID CODEX_THREAD_ID);
+    my $listed = slurp($marker);
+    defined $listed or exit 1;
+    my %left;
+    for (split /\n/, $listed) { my ($p, $at) = split / /, $_, 2; $left{$p} = 1 if defined $start{$p} && $start{$p} eq $at }
+    my $block = "\0" x (1 << 20);
+    PROC: for my $p (keys %start) {
+      my $env;
+      if ($linux) {
+        $env = slurp("/proc/$p/environ");
+        if (!defined $env) { passed_over() ? next : exit 1 }
+      } else {
+        next if $owner{$p} != $<;
+        my ($size, $tries) = (pack("Q", length $block), 0);
+        until (syscall(202, pack("i3", 1, 49, $p), 3, $block, $size, 0, 0) == 0) {
+          # It may have ended since the table was read: gone, unreaped, or on its way there.
+          next PROC if !kill(0, $p) && $!{ESRCH} || qx{ps -o stat= -p $p} =~ /^\s*Z/;
+          $tries++ < 3 or exit 1;
+          select(undef, undef, undef, 0.05);
+          $size = pack("Q", length $block);
+        }
+        # The arguments begin at the 8-byte boundary after the program path, so an empty first one is not
+        # padding. That is macOS 27 on arm64: a system that pads differently refuses here, or has arguments
+        # read as environment, and misses no tool. A process that has overwritten its own argument area is
+        # read as the kernel returns it.
+        my $argc = unpack("i", $block);
+        my $strings = substr($block, 4, unpack("Q", $size) - 4);
+        my $end = index($strings, "\0");
+        my $begin = ($end + 8) & ~7;
+        $end >= 0 && $begin <= length $strings && substr($strings, $end, $begin - $end) !~ /[^\0]/ or exit 1;
+        my @words = split /\0/, substr($strings, $begin), -1;
+        @words > $argc or exit 1;
+        $env = join "\0", @words[$argc .. $#words];
+      }
+      $left{$p} = 1 if grep { $sign{$_} } split /\0/, $env;
+    }
+    print join(" ", sort { $a <=> $b } keys %left);
+    close(STDOUT) or exit 1' "$1" "$d/interrupted" "${@:2}"
+}
+codex_note() {
+  local roots
+  roots=$(pgrep -f -- "$(live_pat "$name")" 2>/dev/null)
+  case $? in 0) ;; 1) return 0 ;; *) return 1 ;; esac   # 1: no such process
+  codex_procs note $roots >> "$d/interrupted"
+}
+# codex_left: the pids that carry either sign, none without a marker; nonzero when that cannot be told. None
+# only when a second scan finds none too: a tool can hand over to a child that the first one's table lacks.
+codex_left() {
+  local left
+  [ -e "$d/interrupted" ] || return 0
+  left=$(codex_procs left "$sid") || return 1
+  [ -n "$left" ] || left=$(codex_procs left "$sid") || return 1
+  printf '%s' "$left"
 }
 lock_pids() {
   local f
@@ -2060,26 +2183,33 @@ turn_stop() {
     done
 }
 lock_holders() {
-  local pids; pids=$(lock_pids); pids=${pids% }
+  local pids="$1"; [ "$kind" = codex ] || pids=$(lock_pids); pids=${pids% }
   [ -z "$pids" ] || ps -ww -o pid= -o args= -p "${pids// /,}" 2>/dev/null | while read -r p args; do printf 'pid %s (%s); ' "$p" "$(cut -c1-300 <<< "$args")"; done
 }
 turn_clear() {
-  local why names tries=0
+  local why names="" left tries=0 lock="$d/turn.lock"
+  # A codex turn holds no lock: its marker stands in for one, always free, once no process shows a sign.
+  [ "$kind" != codex ] || lock="$d/interrupted"
   while :; do
-    why=$(perl -MFcntl=:flock -MErrno -e '
+    why=""
+    if [ "$kind" = codex ]; then
+      if ! names=$(codex_left); then why="its processes cannot be listed"; elif [ -n "$names" ]; then why=held; fi
+    fi
+    [ -n "$why" ] || { why=$(perl -MFcntl=:flock -MErrno -e '
       my ($marker, $lock) = @ARGV;
       sub refuse { print @_; exit 1 }
       if (!lstat($marker)) { exit 0 if $!{ENOENT}; refuse("$marker cannot be looked up: $!") }
       open(my $f, "<", $lock) or refuse("$lock cannot be opened: $!");
       flock($f, LOCK_EX | LOCK_NB) or refuse($!{EWOULDBLOCK} ? "held" : "$lock cannot be tested: $!");
-      unlink($marker) or refuse("nothing holds $lock, but $marker cannot be removed: $!")' "$d/interrupted" "$d/turn.lock" 2>&1) && return 0
-    [ "$why" = held ] && [ "$tries" -lt 20 ] || break
+      unlink($marker) or refuse("nothing holds $lock, but $marker cannot be removed: $!")' "$d/interrupted" "$lock" 2>&1) && return 0; }
+    { [ "$why" = held ] || [ "$kind" = codex ]; } && [ "$tries" -lt 20 ] || break
     tries=$((tries + 1)); sleep 0.5
   done
   if [ "$why" = held ]; then
-    names=$(lock_holders); names=${names%; }
-    why="its turn was interrupted, and something it started still runs: ${names:-its processes could not be listed, but they hold $d/turn.lock}"
-  else why="whether an interrupted turn of its left something running cannot be told: ${why:-$d/turn.lock cannot be tested}"; fi
+    left=$names; names=$(lock_holders "$left"); names=${names%; }
+    [ "$kind" != codex ] || names=${names:-pids $left}
+    why="its turn was interrupted, and something it started still runs: ${names:-its processes could not be listed, but they hold $lock}"
+  else why="whether an interrupted turn of its left something running cannot be told: ${why:-$lock cannot be tested}"; fi
   echo "UNSTICK REFUSED $BOX/$name: $why -- a resume beside it gives the worktree two writers; nothing was resumed. Look, and stop what should stop (\`bg-run.sh stop <dir>\` for a \`bg-run.sh start <dir>\`), then \`unstick --message\`; to resume all the same, first run on $BOX: rm $(printf '%q' "$d/interrupted")"
   exit 1
 }
