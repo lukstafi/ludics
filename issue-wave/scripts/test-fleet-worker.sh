@@ -430,6 +430,12 @@ group_alive() {
   if [ "$PROC_READING" = kill ]; then kill -0 -- "-$1" 2>/dev/null; return; fi
   ps -A -o pgid=,stat= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }' # ps-pipe-ok: awk reads to its END; only its -v operand expands
 }
+# group_list <pgid>: what is running in it, one `pid elapsed command` line each; nothing where ps has
+# no -o. -ww: BSD ps otherwise cuts the command at the terminal's width.
+group_list() {
+  [ "$PROC_READING" = ps ] || return 0
+  ps -A -ww -o pgid=,stat=,pid=,etime=,command= 2>/dev/null | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { sub(/^ *[0-9]+ +[^ ]+ +/, "  "); print }' # ps-pipe-ok: awk reads every line, no exit; only its -v operand expands
+}
 proc_pgid() {
   if [ "$PROC_READING" = kill ]; then cat "/proc/$1/pgid" 2>/dev/null; return; fi
   ps -o pgid= -p "$1" 2>/dev/null | tr -d ' ' # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
@@ -532,7 +538,8 @@ if [ -z "${TEST_FLEET_WORKER_WATCH:-}" ] && { [ "$SECTION_TIMEOUT" -gt 0 ] || [ 
     rc=1
   fi
   if group_alive "$child"; then
-    echo "note: the run left processes in its process group; the section watchdog stopped them"
+    echo "note: the run left processes in its process group; the section watchdog stopped them (pid, elapsed time, command):"
+    group_list "$child"
   fi
   watch_end "$rc"
 fi
@@ -10600,6 +10607,22 @@ if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
 else
   ko "could not plant the second-host leak in the copy of the suite (setup)"
 fi
+# A process the run leaves in its group is named in the watchdog's note, since the section that
+# leaked it is over by then; the run's own status stands.
+plant="sleep 3573 >/dev/null 2>&1 </dev/null & echo \$! > $(printf '%q' "$lc/left.pid")"
+PLANT="$plant" awk '{ print } $0 == "section \"load\" && {" { print ENVIRON["PLANT"] }' "$HERE/test-fleet-worker.sh" \
+  > "$mir/issue-wave/scripts/test-fleet-worker.sh"
+if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
+  env -u TEST_FLEET_WORKER_WATCH PATH="$SUITE_PATH" TMPDIR="$lc/tmp" FLEET_WORKER_TEST_SECTION_TIMEOUT=600 \
+    "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" load > "$lc/out" 2>&1 </dev/null; rc=$?
+  left=$(cat "$lc/left.pid" 2>/dev/null)
+  out=$(grep -A 1 '^note: the run left processes in its process group; .* (pid, elapsed time, command):$' "$lc/out")
+  if [ "$rc" -eq 0 ] && [ -n "$left" ] && grep -qE "^  *$left  *[0-9:.-]+  *sleep 3573\$" <<<"$out"; then
+    ok "the watchdog's leftover note names the process: pid, elapsed time and command, exit 0"
+  else ko "the leftover note did not name the planted process ${left:-(none)} (rc=$rc) -- $(cat "$lc/out")"; fi
+  if [ -n "$left" ] && ! proc_alive "$left"; then ok "...and the process it named was stopped"
+  else ko "the planted leftover ${left:-(never ran)} outlived the run"; [ -z "$left" ] || kill -KILL "$left" 2>/dev/null; fi
+else ko "could not plant the leftover process in the copy of the suite (setup)"; fi
 }
 
 section "section watchdog" && {
