@@ -1284,10 +1284,6 @@ if [ "$#" -eq 6 ] && [ "$1 $2 $3 $5 $6" = "api --hostname github.com -q .sha" ];
   esac
   printf '%s\n' "$sha"; exit 0
 fi
-# The search for a wave's first merge (tiprun.py, THE FIRST MERGE): SHIM_GH_FIRST_MERGE, or none yet.
-if [[ "$*" == "api --hostname github.com search/issues?q="*"is%3Amerged%20head%3Aclaude%2Fw-%20"* ]]; then
-  printf '%s\n' "${SHIM_GH_FIRST_MERGE:-}"; exit 0
-fi
 # `pr list`: the file SHIM_GH_PR_LIST names, only when it is set (wave prep's rival read, #1047).
 if [ "$1 $2" = "pr list" ] && [ -n "${SHIM_GH_PR_LIST:-}" ]; then
   printf '%s\n' "$*" >> "$SHIM_GH_PR_LIST.calls"
@@ -5128,10 +5124,15 @@ out=$("${FWT[@]}" execution integration-records o/r --pinned-backend cuda --verd
 # ludics#941 (tiprun.py, THE COVERAGE): the same runs read back, the narrowed one never counted.
 jq -n --arg d "$TMP" '{wave:"w",repository:"o/r",checkout:($d+"/none"),worker_prefix:"w",agent_host:"testbox",transport:"subagent",kind:"claude",
   standing_purpose:"x",loops:{m:{box:"testbox",purpose:"GPU integration loop, metal: tip",checkout:"/c",tip:"main",command:["x"]}}}' > "$TMP/coverage.json"
+# GitHub's search for the wave's first merge (THE FIRST MERGE): FIRST_MERGE, or none yet.
+mkdir "$TMP/coverage-bin" && cat > "$TMP/coverage-bin/gh" <<'COVERAGE_GH' && chmod +x "$TMP/coverage-bin/gh" || ko "could not write the search's gh (setup)"
+#!/usr/bin/env bash
+case "$*" in "api --hostname github.com search/issues?q="*"is%3Amerged%20head%3Aclaude%2Fw-%20"*) printf '%s\n' "${FIRST_MERGE:-}" ;; *) echo "coverage gh: unexpected call: $*" >&2; exit 2 ;; esac
+COVERAGE_GH
 expect "tip-run --coverage counts the full-loop run alone" 0 "^TIP-RUN COVERAGE metal overdue=no newest=- .* since=cuda:1$" -- \
-  env SHIM_GH_FIRST_MERGE=2000-01-01T00:00:00Z "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
+  env PATH="$TMP/coverage-bin:$PATH" FIRST_MERGE=2000-01-01T00:00:00Z "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
 expect "...and none before the wave's first merge" 0 "^TIP-RUN COVERAGE metal overdue=no newest=- .* since=cuda:0$" -- \
-  "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
+  env PATH="$TMP/coverage-bin:$PATH" "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
 expect "--id-prefix beside a named request id is refused" 2 "--id-prefix allocates the request id, so the payload names no request_id" -- \
   "${FWT[@]}" execution tip-run "$(loopreq tip-l "$pinned" cuda)" --checkout "$tco" --id-prefix w-gpu-testbox -- echo never
 expect "a GPU-loop purpose that does not name its backend is refused" 2 "names its backend, as 'GPU integration loop, <backend>: ...'" -- \
