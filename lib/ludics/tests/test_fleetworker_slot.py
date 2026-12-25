@@ -1093,14 +1093,24 @@ import fcntl, os
 cfg = load_config('/x/issue-wave/scripts/fleet-worker.sh',
                   {'FLEET_LOCAL_BOX': 'testbox', 'FLEET_BOXES': 'testbox', 'FLEET_SLOT_STATE': state},
                   host='testbox')
-slot.OWN_POLL = 0
+slot.OWN_POLL = .5
+# No read after the first may come before the slot has its place in the queue.
+places, queue, stalled = [], slot.WaitingRecord.queue, execution.far_argv
+def queueing(record, order):
+    places.append(queue(record, order))
+    return places[-1]
+def far_once_queued(*args):
+    if count and not any(places):
+        sys.exit('a registry read before the slot queued')
+    return stalled(*args)
+slot.WaitingRecord.queue, execution.far_argv = queueing, far_once_queued
 os.mkdir(os.path.join(state, 'testbox'))
 held = os.open(os.path.join(state, 'testbox', 'slot.1'), os.O_CREAT | os.O_RDWR, 0o644)
 fcntl.flock(held, fcntl.LOCK_EX)
 sys.exit(slot.cmd_slot(cfg, [%s, '--', 'true']))
 """
         for stage, flags in (("the own-measurement read", "'--wait', '50', '--own-checkout', '/wt/a'"),
-                             ("the read at the slot wait's timeout", "'--wait', '0'")):
+                             ("the read at the slot wait's timeout", "'--wait', '1'")):
             stopped_caller_ends_its_reader(self, queued % flags, ((stage, [[]]),))
 
 
