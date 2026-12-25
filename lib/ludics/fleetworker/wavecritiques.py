@@ -101,7 +101,8 @@ WHICH MODEL JUDGED (ludics#2041):
     ``judge_model_ran`` is the id the judge's answer reports (``wavereview.judge_model_ran``: a claude
     answer whose ``modelUsage`` names exactly one model), else "". An empty or absent
     ``judge_model_ran`` (every codex and gemini judge, an entry or frozen packet from before the
-    field) reads ``unknown`` in the report, never as the alias.
+    field) reads ``unknown`` in the report, never as the alias. A packet frozen as roles and keys
+    alone is shown from the ledger's current entries with both models ``unknown``.
 
 CROSS-WAVE LEDGER, THRESHOLD, AND SPOT-CHECK:
   - Versioned JSON ledger (default ``<cfg.state>/critique-audit.json``, locked with ``fcntl.flock``
@@ -1920,7 +1921,8 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
             e = entry_by_key.get(str(item.get("key", "")))
             if e is None:
                 continue
-            spot_details.append(_spot_snapshot(str(item["role"]), e))
+            # A --force re-audit keeps the key, so this entry's judge may be a later one than the packet's.
+            spot_details.append({**_spot_snapshot(str(item["role"]), e), "judge_model": "", "judge_model_ran": ""})
 
     return {
         "version": VERSION,

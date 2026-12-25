@@ -364,6 +364,19 @@ class LedgerAndSpotCheckTests(unittest.TestCase):
                                              newly_audited=[], reused=[], omissions=[], errors=[])
         self.assertIn("judge=gemini (unknown, ran unknown)", report)
 
+    def test_a_key_only_packet_never_takes_a_later_audits_judge(self) -> None:
+        ledger = wavecritiques.empty_ledger()
+        entry = _make_ledger_entry("w1", "t11", "gemini-4-neon-high", 4, 1, 2)
+        ledger["entries"] = [entry]
+        # The first writer's packet: each selection a role and a key.
+        ledger["spot_check"] = {"id": "spot-1", "seed": 1, "decision": None, "selections": [{"role": "highest", "key": entry["key"]}]}
+        ledger["entries"] = wavecritiques.upsert_entry(ledger["entries"], {**entry, "judge_model_ran": "claude-opus-5-6"})
+        summary = wavecritiques.summarize_ledger(ledger, seed=1)
+        report = wavecritiques.format_report(mock.Mock(wave="w1"), "t", summary,
+                                             newly_audited=[], reused=[], omissions=[], errors=[])
+        self.assertIn("judge=claude (unknown, ran unknown)", report)
+        self.assertIn("judge models gemini-4-neon-high: claude (opus, ran claude-opus-5-6): 1", report)
+
 
 class ReconciledCommentTests(unittest.TestCase):
     def test_a_sibling_stages_plan_on_the_same_issue_is_never_this_tasks(self) -> None:
