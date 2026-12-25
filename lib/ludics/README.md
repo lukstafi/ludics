@@ -278,9 +278,11 @@ module reading the attribute. See its header for the exact forms. Other config e
 keep the whole module line. In particular a change to validation can affect every verb.
 
 The other parts of `fleetworker/config.py` and `transport.py` name the sections and unit modules that
-call them, by a trace of each (ludics#2026). A site default is read under the default roster alone, so its
-line is the sections that run with no `FLEET_BOXES`. What the launcher suite's shared setup calls
-(the prelude, `run_on`, the registry's program) has no part: every section reaches it.
+read them, by a trace of each (ludics#2026). A site default is read when the roster is the default
+one, `FLEET_BOXES` unset or naming the same boxes, and its own knob is unset. Runs that only carry the
+value to the registry, which parses it for a reservation alone, are not on its line. What the launcher
+suite's shared setup calls (the prelude, `run_on`, the registry's program) has no part: every section
+reaches it.
 
 In `prreview/knobs.py`, the gate loads its knobs together for base, checks and merge,
 even when only one verb uses a value. Watch also reads `stale_base`. The polling caps
@@ -312,6 +314,9 @@ CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull 
 (#938), so a line that is too short also skips the suite there, until `main`'s full run.
 So give a module the suites of every job that runs its code, not only of its own command:
 `merge` loads the fleet configuration, and `prs` reads a merge build's lock.
+Importing a module runs it too. `prs` and `test-python-shards.py` import the build gate's modules
+through `mergebuild.py`. Every fleet verb imports `prreview/checkruns.py` at start-up, through
+`advisoryreds.py`, and calls nothing in it, so "usage" and `test-cache-misses.py` stand for the rest.
 
 A new `pr-review` option must be classified in `test_prreview_pathargs`. `owed` prints that module
 first for any `prreview/` change, a check of seconds ahead of the full run, which stays required.
@@ -344,9 +349,10 @@ The inputs of the other suites that copy the package (ludics#2026), each with it
 - `test-post-merge-cleanup.sh`, `scripts/test-py.sh` and CI's `run-pr-review-hostile.sh` copy all of
   `lib/`, so any edit there, a unit test's included, voids their greens.
 
-The suites of the lint guards sweep the checkout: an edit to a tracked shell file voids the green of
-each one `owed` names in its note, and `check-bidi-controls.sh` reads every tracked text file,
-`check-mkdir-claims.sh` every Python file too.
+The suites of the lint guards sweep the checkout, each by its guard's scope. An edit voids the green
+of each one `owed` names in its note: `test-check-bidi-controls.sh` for every text file,
+`test-suite-foot.sh` for the shell suites alone. `test-wake-lab.sh` looks for a hardware address in
+every tracked file. `sweepers` in `owed.py` holds the scopes.
 
 ```
 issue-wave/templates/
@@ -362,6 +368,9 @@ scripts/wake-lab.sh
     scripts/test-wake-lab-linux.sh
     scripts/test-wake-lab.sh
     issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
 
 scripts/wake-lab-wsl.sh
     scripts/test-wake-lab-linux.sh
@@ -387,6 +396,16 @@ ship-pr/scripts/pr-review-api-contract.sh
 
 ship-pr/scripts/pr-review.sh
     ship-pr/scripts/test-pr-review-*.sh
+    lib/ludics/tests/test_prreview_base.py
+    lib/ludics/tests/test_prreview_body.py
+    lib/ludics/tests/test_prreview_localreview.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_pathargs.py
+    lib/ludics/tests/test_prreview_scan.py
+    lib/ludics/tests/test_prreview_watch.py
+    lib/ludics/tests/test_prreview_writers.py
 
 issue-wave/scripts/fleet-worker.sh
     issue-wave/scripts/test-fleet-worker.sh usage "execution slot" "the real checkout"
@@ -394,6 +413,13 @@ issue-wave/scripts/fleet-worker.sh
     issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_fleetworker_loopstatement.py
+    lib/ludics/tests/test_fleetworker_stream.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
+    lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_peerplan_runs.py
+    lib/ludics/tests/test_prreview_mergebuild.py
 
 scripts/py
     scripts/test-py.sh
@@ -405,6 +431,9 @@ scripts/py
     scripts/test-check-bidi-controls.sh
     scripts/test-check-mkdir-claims.sh
     scripts/test-check-ps-pipes.sh
+    scripts/test-check-scratch-dirs.sh
+    scripts/test-preflight.sh
+    scripts/test-python-shards.py
     scripts/test-run-against-base.sh
     scripts/test-sync-routines.sh
 
@@ -414,15 +443,21 @@ README.md
 lib/ludics/README.md
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
 
 .github/wave-brief.md
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
 
 scripts/prompt-word-ceilings.txt
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
-scripts/python-test-cuts.txt scripts/python-timings.py scripts/run-python-tests.py
+scripts/python-test-cuts.txt scripts/python-timings.py
     scripts/test-python-shards.py
+
+scripts/run-python-tests.py
+    scripts/test-python-shards.py
+    lib/ludics/tests/test_prreview_mergebuild.py
 
 owed.py
     lib/ludics/tests/test_owed.py
@@ -551,6 +586,7 @@ checkmkdir/__main__.py checkmkdir/scanner.py
     lib/ludics/tests/test_checkmkdir.py
     scripts/test-check-ps-pipes.sh
     lib/ludics/tests/test_checkpspipe.py
+    lib/ludics/tests/test_owed.py
 
 checkpspipe/__main__.py checkpspipe/scanner.py
     scripts/test-check-ps-pipes.sh
@@ -626,22 +662,37 @@ fleetworker/__main__.py:VERBS
 fleetworker/config.py:Config fleetworker/config.py:load_config
     lib/ludics/tests/test_fleetworker_config.py
 
-fleetworker/config.py:DEFAULT_SLOTS fleetworker/config.py:GPU_TOKENS_DEFAULT
-fleetworker/config.py:CPU_ON_TOKENS_DEFAULT
+fleetworker/config.py:DEFAULT_SLOTS
+    issue-wave/scripts/test-fleet-worker.sh preflight "execution slot" "the real checkout"
+    issue-wave/scripts/test-fleet-execution.py
+    lib/ludics/tests/test_fleetworker_config.py
+    lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_transport.py
+    lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+fleetworker/config.py:GPU_TOKENS_DEFAULT fleetworker/config.py:CPU_ON_TOKENS_DEFAULT
     issue-wave/scripts/test-fleet-worker.sh preflight "execution slot" "the real checkout"
     lib/ludics/tests/test_fleetworker_config.py
     lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_transport.py
     lib/ludics/tests/test_fleetworker_workers.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_checkprompts_cli.py
 
 fleetworker/config.py:SHORT_BOUND
-    issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" load board "wave kit"
-    ship-pr/scripts/test-pr-review-merge.sh
+    issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" "wave kit"
     lib/ludics/tests/test_fleetworker_slot.py
     lib/ludics/tests/test_fleetworker_leg.py
     lib/ludics/tests/test_fleetworker_status.py
     lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_fleetworker_wave_decide.py
+    lib/ludics/tests/test_fleetworker_wave_launch.py
+    lib/ludics/tests/test_fleetworker_wave_prep.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
+    lib/ludics/tests/test_fleetworker_wave_unprep.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/config.py:SpecError fleetworker/config.py:box_spec_text fleetworker/config.py:box_spec_count
@@ -1250,7 +1301,7 @@ prreview/closekw.py
     lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_wave_unprep.py
 
-prreview/gate.py prreview/ere.py prreview/checkruns.py
+prreview/gate.py prreview/ere.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-base-*.sh
@@ -1259,6 +1310,22 @@ prreview/gate.py prreview/ere.py prreview/checkruns.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-status.sh
     ship-pr/scripts/test-pr-review-watch.sh
+    issue-wave/scripts/test-fleet-worker.sh "prs ("
+    scripts/test-python-shards.py
+
+prreview/checkruns.py
+    ship-pr/scripts/test-pr-review-api-contract.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-lib.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    issue-wave/scripts/test-fleet-worker.sh usage "prs ("
+    issue-wave/scripts/test-cache-misses.py
+    scripts/test-python-shards.py
 
 prreview/images.py
     ship-pr/scripts/test-pr-review-api-contract.sh
@@ -1270,6 +1337,8 @@ prreview/images.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-status.sh
     ship-pr/scripts/test-pr-review-watch.sh
+    issue-wave/scripts/test-fleet-worker.sh "prs ("
+    scripts/test-python-shards.py
 
 prreview/workflows.py prreview/workflow_yaml.py
     ship-pr/scripts/test-pr-review-base-*.sh

@@ -41,7 +41,9 @@ class Live(unittest.TestCase):
             ("lib/ludics/postmergecleanup/transaction.py", {"cleanup"} | UNITS),
             ("lib/ludics/postmergecleanup/cleanup.py", {"cleanup"} | UNITS),
             ("ship-pr/scripts/test-post-merge-cleanup.sh", {"cleanup"} | UNITS),
-            ("lib/ludics/prreview/gate.py", PR_REVIEW | UNITS),
+            ("lib/ludics/prreview/gate.py", PR_REVIEW | {"fleet-worker"} | UNITS),  # prs imports it, by mergebuild.py
+            ("lib/ludics/prreview/images.py", PR_REVIEW | {"fleet-worker"} | UNITS),
+            ("lib/ludics/prreview/checkruns.py", PR_REVIEW | FLEET | UNITS),  # every fleet verb, at start-up
             ("lib/ludics/prreview/mergedry.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
             ("lib/ludics/fleetworker/board.py", {"fleet-worker"} | UNITS),
             ("lib/ludics/proc.py", EVERY - {"wake-lab", "windows-driver"}),
@@ -98,6 +100,25 @@ class Live(unittest.TestCase):
             with self.subTest(module):
                 self.assertLessEqual(jobs, self.runs("lib/ludics/" + module))
         self.assertLessEqual(merge | FLEET, self.runs("issue-wave/scripts/fleet-worker.sh"))
+
+    def test_an_edit_to_a_part_runs_the_jobs_of_its_line(self) -> None:
+        tree = Tree(str(ROOT))
+        mapping = suitemap.read_suite_map(Report(actions=False), tree)
+        assert mapping is not None
+        jobs = cijobs.read_jobs(tree)
+        config = "lib/ludics/fleetworker/config.py"
+        text = (ROOT / config).read_text(encoding="utf-8")
+        for name, want in (
+            ("DEFAULT_SLOTS", FLEET),  # test-fleet-execution.py reserves under it
+            ("GPU_TOKENS_DEFAULT", {"fleet-worker"}),
+            ("CPU_ON_TOKENS_DEFAULT", {"fleet-worker"}),
+            ("SHORT_BOUND", {"fleet-worker"}),
+        ):
+            edited = re.sub(rf"(?m)^{name} = .*$", f"{name} = None", text)
+            with self.subTest(name), patch.object(owed.Change, "sources", return_value=(text, edited)):
+                self.assertNotEqual(edited, text)
+                skipped = cijobs.skippable([owed.Change(config, ("a", "b"))], tree, mapping, jobs)
+                self.assertEqual(EVERY - {*skipped}, want | UNITS)
 
     def test_a_suite_others_source_runs_their_jobs(self) -> None:
         # Its own line in the workflow is in part 1 alone; every pr-review suite sources it.
