@@ -289,7 +289,7 @@ the run is expected to finish there: runtimes.py's THE EXPECTED FINISH, the wait
 median of that project's passes of that command on that box. They are sorted among the places they hold
 in THE PLACEMENT's order, a tie as there; a box with no recorded time keeps its place, so with none
 at all the order is THE PLACEMENT's. The assignment's ``placed:`` line says which of the two rules
-placed the run, with the numbers. The time ranks and does nothing else: every check above and ``run``
+placed the run, with the numbers, or why its box has none (``rule_said``). The time ranks and does nothing else: every check above and ``run``
 itself decide as before, and a block's own box is still asked first.
   What is read, once a call for each box, all at once, each under THE PROBE's bound (``read_box``): the
 box's clock, ``execution slot --holders`` of its served fleet-worker.sh, and the last MiB of its batch log;
@@ -299,7 +299,7 @@ alternates that answer it or are asleep. Nothing is read for fewer than two alte
 to answer, nor for a command with no kind (runtimes.py), nor where nothing is placed. A box
 that could not be read keeps its place, with an ``ASSIGN NOTE``; nothing is refused for it.
   The boundary: an assigned run is known to have started by its request id, or by its checkout, in
-the box's slots or log (batchlog.py's ``is_workers``), so a batch of the worker's own in that checkout
+the box's slots or log (batchlog.py's ``is_workers``), and a loop's by its record (``waiting_to_start``), so a batch of the worker's own in that checkout
 reads as it; and where a batch there does not say which it is (an older fleet-worker's), only the runs
 of this call are counted.
 
@@ -1671,7 +1671,7 @@ class Asked:
     cramped: list[str] = field(default_factory=lambda: list[str]())
     skipped: list[str] = field(default_factory=lambda: list[str]())
     dozing: list[str] = field(default_factory=lambda: list[str]())  # the skipped ones that are asleep, reported only when no box takes the block
-    ranked: dict[str, runtimes.Estimate] | None = None  # THE RANKING's estimates; none when it was not made
+    ranked: dict[str, runtimes.Estimate | str] | None = None  # THE RANKING's estimates, or why a box has none; none when it was not made
 
 
 def placement_write(cfg: Config, base: dict[str, Any], status: Status, block: dict[str, Any],
@@ -1711,9 +1711,11 @@ def cpu_of(block: dict[str, Any]) -> bool | None:
 
 
 def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box) -> int:
-    """THE RANKING: the correctness runs the registry has assigned to ``box`` that have not started: no batch
-    running, waiting or since ended there names their request or their checkout. None are counted
-    where a batch does not say which it is, as it may be one of them."""
+    """THE RANKING: the correctness runs the registry has assigned to ``box`` that have still to take an
+    ordinary slot: no batch running, waiting or since ended there names their request or their checkout. None
+    are counted where a batch does not say which it is, as it may be one of them. A loop's run
+    (``execution tip-run``) names neither to its slot: one in the reserved slot (``reserved_by``) takes no
+    other, and any other has its slot once its record is ``running``, which tip-run writes when it sees that."""
     live = seen.live()
     if live is None:
         return 0
@@ -1721,7 +1723,8 @@ def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box
     for record in records:
         if (record.get("state") in ("concluded", "suspended") or execution.field(record, "request", "execution_host") != box
                 or execution.field(record, "request", "kind") != "correctness" or execution.field(record, "request", "standing")
-                or record.get("slot_reservation")):
+                or record.get("slot_reservation") or record.get("reserved_by")
+                or record.get("tip_run") and record.get("state") == "running"):
             continue
         request, checkout, created = str(record.get("request_id")), execution.recorded_checkout(record), str(record.get("created_at", ""))
         try:
@@ -1750,12 +1753,14 @@ def ranking(cfg: Config, call: Admitted, turn: Turn, question: Question, asked: 
     for box in asking:
         read = turn.read[box]
         if isinstance(read, str):
-            err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} keeps its place, unranked: its batch log and slots were not read ({read})")
+            asked.ranked[box] = "its batch log and slots were not read"
+            err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} keeps its place, unranked: {asked.ranked[box]} ({read})")
             continue
         try:
             cap, tokens = box_correctness_slots(cfg, box), box_gpu_tokens(cfg, box)
             shared = box_cpu_on_tokens(cfg, box)
         except SpecError as exc:
+            asked.ranked[box] = "its slot settings were not read"
             err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} keeps its place, unranked: {exc}")
             continue
         tokens = 0 if tokens >= cap else tokens
@@ -1764,20 +1769,25 @@ def ranking(cfg: Config, call: Admitted, turn: Turn, question: Question, asked: 
         lane = slot.lane_slot(cap, tokens, reservation, shared)
         slots_of = functools.partial(slot.slot_order, cap, tokens, reservation=reservation, lane=lane, short=False, cpu_on_tokens=shared)
         pending = [*([None] * waiting_to_start(call.records, box, read)), *turn.ahead.get(box, [])]
-        found = runtimes.estimate(read, call.facts.clones.get(box, ""), command, cap, slots_of, cpu_of(question.block), pending)
-        if found is not None:
-            asked.ranked[box] = found
-    return runtimes.ranked(boxes, {box: found.finish for box, found in asked.ranked.items()})
+        asked.ranked[box] = runtimes.estimate(read, call.facts.clones.get(box, ""), command, cap, slots_of, cpu_of(question.block), pending)
+    return runtimes.ranked(boxes, {box: found.finish for box, found in asked.ranked.items() if isinstance(found, runtimes.Estimate)})
 
 
 def rule_said(asked: Asked, box: str, tried: str, need: str) -> str:
-    """Why ``box`` was asked when it was, for the ``placed:`` line: what was tried before it, then THE RANKING's rule."""
-    if asked.ranked is None:
-        return tried or f"the first box of need {need}'s order"
-    if box in asked.ranked:
-        among = "of those left, " if tried else ""
-        return f"{tried}; " * bool(tried) + f"{among}expected to finish first, {asked.ranked[box].said()}"
-    return (tried or f"the first box of need {need}'s order") + "; no recorded time of this command there"
+    """Why ``box`` was asked when it was, for the ``placed:`` line: what was tried before it, then THE RANKING's
+    rule. The times placed the run only where they were compared, with another box's not tried yet; else the order
+    did, and what is known of this box's time is added."""
+    ordered = tried or f"the first box of need {need}'s order"
+    if asked.ranked is None or box not in asked.ranked:
+        return ordered
+    found = asked.ranked[box]
+    if isinstance(found, str):
+        return f"{ordered}; {found}"
+    gone = {*asked.full, *asked.cramped, *asked.skipped}
+    left = sum(isinstance(other, runtimes.Estimate) for name, other in asked.ranked.items() if name not in gone)
+    if left < 2:
+        return f"{ordered}; no other box{' left' * bool(tried)} has an estimate to compare; expected to finish {found.said()}"
+    return f"{tried}; of those left, " * bool(tried) + f"expected to finish first of the {left} boxes with an estimate, {found.said()}"
 
 
 def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, take: Step, ask: Probe) -> Asked:

@@ -390,7 +390,6 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 
 import contextlib
 import fcntl
-import json
 import math
 import os
 import re
@@ -1963,7 +1962,7 @@ class WaitingRecord:
     """THE WAITING RECORD (ludics-lite#719): ``<slot directory>/waiting.<pid>``, one JSON object
     (``pid``, ``command``, ``argv``, ``since``, ``phase`` -- ``window`` while it waits out a
     measurement, ``slot`` while it waits for a free slot -- and ``kind``, the slot it asks for, and ``short``, whether it declared ``--short`` (THE SHORT
-    LANE), and ``batch``, which batch it is (batchlog.py's THE IDENTITY); in phase ``slot``, THE QUEUE's ``queued``, ``order`` and ``polled`` too), flocked by this process for as long as it waits. ``command`` is text for a person, the words
+    LANE), and ``batch``, which batch it is (batchlog.py's THE IDENTITY), left out where a reader's limit has no room for it; in phase ``slot``, THE QUEUE's ``queued``, ``order`` and ``polled`` too), flocked by this process for as long as it waits. ``command`` is text for a person, the words
     joined with no quoting and cut to 300 characters; ``argv`` is those words whole, for a reader
     that has to tell them apart (``holders.waiting_records``: a merge build's PR is its last word).
     ``slot --holders`` lists a record only while its flock is held,
@@ -2030,7 +2029,7 @@ class WaitingRecord:
         # surrogates, which a UTF-8 encode would refuse.
         # One pwrite over the old text, never a truncate first: a reader of THE QUEUE then never finds
         # the record empty between the two, and blanks pad a shorter text (JSON ignores them).
-        text = json.dumps(self.fields, separators=(",", ":")).encode("ascii")
+        text = slotrecord.record_text(self.fields, (",", ":"))[:-1]
         text = text.ljust(self.written - 1) + b"\n"
         with contextlib.suppress(OSError):
             os.pwrite(self.descriptor, text, 0)

@@ -1,9 +1,11 @@
 """``fleetworker/runtimes.py``: THE EXPECTED FINISH of a run on a box (ludics#2055)."""
 
 import functools
+import os
 import unittest
 from datetime import datetime, timezone
 from typing import Any
+from unittest import mock
 
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.fleetworker import batchlog, runtimes, slot
@@ -121,6 +123,14 @@ class Wait(unittest.TestCase):
         self.assertEqual(self.wait(held(1, 1, "make", other), mine=(1,), lines=(ran(30), ran(20, command="make", where="/srv/o"))), 19)
         self.assertEqual(self.wait(held(1, 4, "make", other), mine=(1,), lines=(ran(30, command="make", where="/srv/p"),)), 4)
 
+    def test_a_legs_slot_plan_is_no_batch_of_the_legs_kind(self) -> None:
+        tree = f"{CLONE}-placed/x"
+        for marks, minutes in ((batchlog.NO_MARKS, 2), ("/tmp/marks", 28)):
+            with mock.patch.dict(os.environ, {batchlog.LEG_ENV: f"r\n1\n{marks}\n{tree}"}):
+                line = held(1, 2)
+                line["record"]["batch"] = batchlog.BatchLine("/x", "b", ["gate", "make"], "cpu", "", "").identity()
+            self.assertEqual(self.wait(line, mine=(1,), lines=(ran(30, command="make"),)), minutes)
+
     def test_a_holder_past_its_median_or_just_started_is_not_free(self) -> None:
         self.assertEqual(self.wait(held(1, 45, SUITE, CLONE), mine=(1,), lines=(ran(30),)), 15)
         for age in (30, 29.9):
@@ -170,17 +180,17 @@ class Wait(unittest.TestCase):
 
 class Finish(unittest.TestCase):
     def estimate(self, read: runtimes.Box, cap: int = 5, tokens: int = 3, cpu: bool | None = None,
-                 pending: tuple[bool | None, ...] = ()) -> runtimes.Estimate | None:
+                 pending: tuple[bool | None, ...] = ()) -> runtimes.Estimate | str:
         slots_of = functools.partial(slot.slot_order, cap, tokens, reservation=None, lane=None, short=False)
         return runtimes.estimate(read, CLONE, SUITE, cap, slots_of, cpu, pending)
 
     def test_the_finish_is_the_wait_and_the_run(self) -> None:
         found = self.estimate(box(ran(30), ran(34), slots=[held(4, 5), held(5, 7)]))
-        assert found is not None
+        assert isinstance(found, runtimes.Estimate)
         self.assertEqual((found.runs, found.run / 60, found.wait / 60, found.finish / 60), (2, 32, 5, 37))
         self.assertEqual(found.said(), "in about 37 min (median of 2 runs 32 min, wait 5.0 min)")
-        self.assertIsNone(self.estimate(box(ran(30, code=1))))
-        self.assertIsNone(self.estimate(box(ran(30), slots=[held(4, 5, verdict="unknown"), held(5, 7, verdict="unknown")])))
+        self.assertEqual(self.estimate(box(ran(30, code=1))), runtimes.NO_TIME)
+        self.assertEqual(self.estimate(box(ran(30), slots=[held(4, 5, verdict="unknown"), held(5, 7, verdict="unknown")])), runtimes.NO_SLOT)
 
     def test_a_request_that_says_neither_cpu_nor_gpu_takes_its_passes_word(self) -> None:
         tokens = [held(1, 9), held(2, 9), held(3, 9)]
@@ -188,13 +198,13 @@ class Finish(unittest.TestCase):
                                  (["cpu"], False, 9), (["gpu"], True, 0)):
             with self.subTest(kinds=kinds, cpu=cpu):
                 found = self.estimate(box(*(ran(30, n, kind=kind) for n, kind in enumerate(kinds)), slots=tokens), cpu=cpu)
-                assert found is not None
+                assert isinstance(found, runtimes.Estimate)
                 self.assertEqual(found.wait / 60, wait)
 
     def test_a_pending_run_takes_the_slots_of_its_own_class(self) -> None:
         for pending, wait in (((False, False), 0), ((None, None), 30), ((True, True), 30)):
             found = self.estimate(box(ran(30)), pending=pending)
-            assert found is not None
+            assert isinstance(found, runtimes.Estimate)
             self.assertEqual(found.wait / 60, wait)
 
 

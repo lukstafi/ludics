@@ -202,7 +202,7 @@ class DrivePlacement(DriveCase):
             sent = f.read()
         self.assertIn("EXECUTION_ASSIGNED a.on-tuf\n", sent)
         self.assertIn(f"--request a.on-tuf --rev {C} --checkout /srv/tuf/r --worktree /srv/tuf/r-placed/w1-42-1", sent)
-        self.assertIn("placed: tuf (request a; expected to finish first, in about 30 min (median of 1 run 30 min, wait 0 min))", sent)
+        self.assertIn("placed: tuf (request a; expected to finish first of the 3 boxes with an estimate, in about 30 min (median of 1 run 30 min, wait 0 min))", sent)
         self.assertEqual(self.board_row()["placements"], [{"box": "tuf", "path": "/srv/tuf/r-placed/w1-42-1"}])
         self.assertIn("DRIVE t42 turn 0: request answered", out)
 
@@ -221,7 +221,7 @@ class DrivePlacement(DriveCase):
                 sent = f.read()
             self.assertIn("EXECUTION_ASSIGNED a.on-rog\n", sent)
             self.assertIn(f"--request a.on-rog --rev {C} --checkout /srv/rog/r --worktree /srv/rog/r-placed/w1-42-1", sent)
-            self.assertIn("placed: rog (request a; full: tuf minix; no recorded time of this command there)", sent)
+            self.assertIn("placed: rog (request a; full: tuf minix; its batch log and slots were not read)", sent)
             row = self.board_row()
             self.assertEqual((row["placements"], row["fields"]["exec_hosts"]),
                              ([{"box": "rog", "path": "/srv/rog/r-placed/w1-42-1"}], "far,rog"), "persisted, the row's own")

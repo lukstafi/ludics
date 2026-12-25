@@ -1720,7 +1720,7 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
     plan_bound=${nest[1]}
     [ "$plan_bound" -le "$short_bound" ] 2>/dev/null || plan_bound=$short_bound
     cd "$wt" || refuse "cannot enter $wt for the slot plan"
-    # No runner starts in this slot, so its batch line has no mark to find (batchlog.py, LEG_ENV).
+    # No runner starts in this slot, so its batch line has no mark to find (batchlog.py, LEG_ENV and NO_MARKS).
     FLEET_SLOT_LEG="$request"$'\n'"$#"$'\n'/dev/null$'\n'"$wt" \
       fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" --cpu --short --deadline "$plan_bound" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
     cd "$here" || cd / || refuse "cannot leave $wt after the slot plan"

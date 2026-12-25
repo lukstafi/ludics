@@ -26,7 +26,7 @@ from typing import Any, cast
 # (slot.py, ludics#1749): ``short`` (whether the batch declared ``--short``) and ``lane`` (whether the
 # slot it took is the box's short-batch lane), each absent or a JSON boolean; a record without them
 # (one written before #1749) is read as neither; and ``batch`` (batchlog.py's THE IDENTITY, ludics#2055),
-# an object, else read as absent, as in a record written before it. Any other key is not read. A file that is
+# an object, else read as absent, as in a record written before it and in one it would make too long. Any other key is not read. A file that is
 # empty, longer, not that shape, or not readable is no record ("left no record"), never a partial one.
 
 HOLDER_READ = 65536
@@ -46,6 +46,15 @@ class Holder:
     batch: Mapping[str, Any] | None = None  # which batch it is, as its line of the batch log will say
 
 
+def record_text(record: Mapping[str, Any], separators: tuple[str, str] | None = None) -> bytes:
+    """A holder or waiting record's line, without its ``batch`` where that alone would take it past
+    ``HOLDER_READ``: a reader then finds what it found before the field, not no record."""
+    data = (json.dumps(record, separators=separators) + "\n").encode("ascii")
+    if len(data) <= HOLDER_READ or "batch" not in record:
+        return data
+    return record_text({key: value for key, value in record.items() if key != "batch"}, separators)
+
+
 def record_holder(descriptor: int, command: Sequence[str], deadline: int | None,
                   expires: float | None = None, started: float | None = None,
                   own_checkout: str | None = None, short: bool = False, lane: bool = False,
@@ -59,7 +68,7 @@ def record_holder(descriptor: int, command: Sequence[str], deadline: int | None,
                               "expires": expires, "own_checkout": own_checkout or None, "short": short, "lane": lane}
     if batch is not None:
         record["batch"] = dict(batch)
-    data = (json.dumps(record) + "\n").encode("utf-8", "backslashreplace")
+    data = record_text(record)
     try:
         os.ftruncate(descriptor, 0)
         os.pwrite(descriptor, data, 0)

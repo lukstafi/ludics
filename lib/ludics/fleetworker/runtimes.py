@@ -54,6 +54,8 @@ from ludics.fleetworker.registry import checkout_key
 
 FRESH = 14 * 86400  # seconds a pass counts for: past a weekly pause, short enough to follow a changing suite
 REUSED = 2  # A RERUN IN A BUILT TREE
+NO_TIME = "no recorded time of this command there"  # why a box has no estimate
+NO_SLOT = "no slot there is known to come free"
 FLOOR = 60  # seconds a held slot is expected to stay held, at least
 
 
@@ -212,20 +214,20 @@ def minutes(value: float) -> str:
 
 
 def estimate(box: Box, clone: str, command: str, cap: int, slots_of: Callable[[bool], Sequence[int]], cpu: bool | None,
-             pending: Iterable[bool | None]) -> Estimate | None:
-    """This run's estimate, or None with no counted pass or no slot known to come free. ``slots_of`` gives the
+             pending: Iterable[bool | None]) -> Estimate | str:
+    """This run's estimate, or why there is none: ``NO_TIME``, no counted pass, or ``NO_SLOT``. ``slots_of`` gives the
     slots a cpu or gpu batch may take there; ``cpu`` is what the request says it is, None when it says
     neither: then what its counted passes declared, gpu unless they all said cpu. ``pending``: the same of
     each run assigned here that has not started, None for one like this run."""
     counted = box.log.passes(checkout_key(clone), command)
     if not counted:
-        return None
+        return NO_TIME
     run = median(map(seconds, counted))
     if cpu is None:
         cpu = all(batch.kind == "cpu" for batch in counted)
     mine = slots_of(cpu)
     waits = wait(box, cap, mine, [mine if one is None else slots_of(one) for one in pending], run)
-    return Estimate(len(counted), run, waits) if math.isfinite(waits) else None
+    return Estimate(len(counted), run, waits) if math.isfinite(waits) else NO_SLOT
 
 
 def ranked(boxes: Sequence[str], finishes: Mapping[str, float]) -> list[str]:

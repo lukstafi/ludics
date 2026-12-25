@@ -55,7 +55,9 @@ The file is never trimmed: a line is about 400 bytes.
 THE IDENTITY (ludics#2055): the fields that say which batch it is (``IDENTITY``) are also in the
 holder and waiting records of a batch still running or queued (slotrecord.py, slot.py), as the line
 will have them, so that a reader can match it to the lines of earlier ones (runtimes.py). A leg's
-slot would otherwise show only its gate script.
+slot would otherwise show only its gate script. A leg's slot plan (leg.py's THE SLOT PLAN, which names
+``NO_MARKS``) runs before the leg's own slot and is not its run: its identity is the slot's own words,
+with no request, checkout or directory, so it is taken neither for the run nor for a batch of its kind.
 """
 
 import contextlib
@@ -79,6 +81,7 @@ COMMAND_WIDTH = 1000  # characters of a command kept: a `sh -c` script can be an
 # ignores this.
 LEG_ENV = "FLEET_SLOT_LEG"
 LEG_STARTED = "main-started"  # the mark a leg's shell writes right before it execs its main runner
+NO_MARKS = "/dev/null"  # the marks of a leg's slot in which no runner starts: its slot plan's
 IDENTITY = ("request", "command", "checkout", "cwd", "kind")  # THE IDENTITY
 SHOWN_COMMAND = 120  # characters of a command a listing keeps
 SHOWN_WIDTH = 4000  # characters of a listing: every read of the registry carries its records' evidence
@@ -117,11 +120,13 @@ class BatchLine:
         except OSError:
             cwd = None
         words = list(command)
+        self.plan = ""  # a slot plan's own words
         # Taken out of the environment: what the command starts is not this leg's slot.
         named = os.environ.pop(LEG_ENV, "").split("\n", 3)
         self.marks = ""  # a leg's: the file that says whether its runner started
         if len(named) == 4 and named[1].isascii() and named[1].isdecimal() and 0 < int(named[1]) <= len(words):
             request, self.marks, checkout = named[0], named[2], named[3]
+            self.plan = shlex.join(words) if self.marks == NO_MARKS else ""
             cwd, words = checkout, words[-int(named[1]) :]
         self.fields: dict[str, Any] = {
             "box": box, "pid": os.getpid(), "request": request or None, "command": cut(shlex.join(words), COMMAND_WIDTH),
@@ -129,6 +134,8 @@ class BatchLine:
 
     def identity(self) -> dict[str, Any]:
         """THE IDENTITY, for the batch's holder and waiting records."""
+        if self.plan:
+            return {**dict.fromkeys(IDENTITY), "command": cut(self.plan, COMMAND_WIDTH), "kind": self.fields["kind"]}
         return {key: self.fields[key] for key in IDENTITY}
 
     def took(self, index: int, when: float) -> None:

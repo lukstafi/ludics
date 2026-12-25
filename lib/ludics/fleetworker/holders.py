@@ -42,7 +42,7 @@ One line per held slot file, its fields:
   ``lane`` (the slot it took is the box's short-batch lane; slot.py, ludics#1749), each ``false`` for
   a record from before them, and ``batch`` (batchlog.py's THE IDENTITY: ``request``, ``command``,
   ``checkout``, ``cwd`` and ``kind`` as the batch's log line will have them, so a leg shows its runner
-  and not its gate; ``null`` for a record from before it, and for a hold's); each of those eight is
+  and not its gate; ``null`` for a record from before it, for a hold's, and where the command left it no room); each of those eight is
   ``null`` otherwise. ``own_checkout`` is a STABLE
   name, read by ``wave drive``'s A STALL (wavedrive.py: a confirmed hold of the worker's own checkout
   explains its quiet) and by the interrupt guard of ludics#1756: renaming it breaks both. It is the
