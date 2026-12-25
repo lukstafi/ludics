@@ -14,7 +14,7 @@ import time
 import unittest
 from unittest import mock
 
-from ludics.fleetworker import supervision
+from ludics.fleetworker import supervision, wave
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
 from ludics.prreview.core import Json
@@ -251,11 +251,46 @@ class PrsTally(unittest.TestCase):
         rc, lines = self.prs()
         self.assertEqual(rc, 4, lines)
         self.assertEqual(lines[-2:], [
-            "PRS UNREACHABLE: the head dates of o/r #7 #9 did not answer (held by the polling budget: quota hold"
-            " until 12:00:00Z; no call was made), so head= there is the PR's own age",
+            "PRS UNREACHABLE: reads of o/r #7 (head date) #9 (head date) were held by the polling budget: quota hold"
+            " until 12:00:00Z; no call was made. What such a read did not fill is unread, and head= without its"
+            " head date is the PR's own age",
             "PRS o/r: 2 open PRs listed above: #7 #9"])
         self.assertEqual(supervision.prs_sets(lines), (frozenset(), frozenset({"o/r#7", "o/r#9"})),
                          "the heartbeat's reader, an older one included, passes the line by")
+
+    def test_a_hold_that_ended_before_the_next_read_is_still_said(self) -> None:
+        """Each read's hold is that read's: one that answered after it does not hide it, a green build
+        whose branch comparison was held included."""
+        why = "quota hold until 12:00:00Z; no call was made"
+        read = Answer(stdout="green\nchecks: verdict=green branch=current\n")
+        self.helper.route(
+            (When(prefix=(*supervision.POLLED_READ, "pr", "list")),
+             Answer(stdout=json.dumps([pr(n, f"claude/issue-{n}") for n in (7, 9, 12)]))),
+            (When(prefix=("rounds", "o/r#7")),
+             Answer(rc=3, stdout=f"UNKNOWN\nrounds: held: {why}\nconfirms: n=2\nrounds: n=unknown threshold=off first=unknown\n")),
+            (When(prefix=("rounds",)), trailer()),
+            (When(prefix=("checks", "o/r#9")),
+             Answer(stdout=f"green\nunread\nchecks: held: {why}\nchecks: verdict=green branch=unread\n")),
+            (When(prefix=("checks",)), read),
+            (When(prefix=(*supervision.POLLED_READ, "api")), Answer(stdout="2026-11-10T16:48:32Z\n")),
+        )
+        rc, lines = self.prs()
+        self.assertEqual(rc, 4, lines)
+        self.assertRegex(lines[0], r"\Ao/r#7 rounds=\? confirms=2 ci=green branch=current ")
+        self.assertRegex(lines[1], r"\Ao/r#9 rounds=1 confirms=0 ci=green branch=unread ")
+        self.assertTrue(lines[3].startswith(f"PRS UNREACHABLE: reads of o/r #7 (rounds) #9 (checks) were held by the polling budget: {why}."), lines)
+        self.assertEqual(lines[4:], ["PRS o/r: 3 open PRs listed above: #7 #9 #12"])
+
+        self.helper.route(
+            (When(prefix=(*supervision.POLLED_READ, "pr", "list")), Answer(stdout=json.dumps([pr(9, "claude/issue-9")]))),
+            (When(prefix=("rounds",)), trailer()),
+            (When(prefix=("checks",)),
+             Answer(stdout=f"green\nunread\nchecks: held: {why}\nchecks: verdict=green branch=unread\n")),
+            (When(prefix=(*supervision.POLLED_READ, "api")), Answer(stdout="2026-11-10T16:48:32Z\n")),
+        )
+        rc, lines = self.prs()
+        self.assertEqual((rc, len(lines)), (4, 3), lines)
+        self.assertIn("#9 (checks)", lines[1])
 
 
 class HeldByTheBudget(unittest.TestCase):
@@ -300,15 +335,15 @@ class ClosingReferences(unittest.TestCase):
         self.addCleanup(self.gh.__exit__, None, None, None)
         self.wrapper = os.path.join(self.root, "ship-pr", "scripts", "pr-review.sh")
         with open(self.wrapper, "w", encoding="utf-8") as f:
-            f.write('#!/bin/sh\nshift 3\nexec gh "$@"\n')
+            f.write('#!/bin/sh\n[ "$1" != retry ] || shift 3\nexec gh "$@"\n')
         os.chmod(self.wrapper, 0o755)
         record = {"request": {"wave": "w", "issue": "o/r#42"}}
         self.registry = mock.patch.object(supervision, "listing", return_value=Done(0, json.dumps([record])))
         self.registry.start()
         self.addCleanup(self.registry.stop)
 
-    def page(self, numbers: list[int], more: bool = False, total: int = 1) -> dict[str, object]:
-        return {"data": {"repository": {"pullRequest": {"number": 7, "closingIssuesReferences": {
+    def page(self, numbers: list[int], more: bool = False, total: int = 1, of: int = 7) -> dict[str, object]:
+        return {"data": {"repository": {"pullRequest": {"number": of, "closingIssuesReferences": {
             "totalCount": total, "pageInfo": {"hasNextPage": more, "endCursor": "cursor" if more else None},
             "nodes": [{"number": n, "repository": {"name": "r", "owner": {"login": "o"}}} for n in numbers]}}}}}
 
@@ -325,7 +360,7 @@ class ClosingReferences(unittest.TestCase):
     def selection(self, limit: str = "1000") -> tuple[int, list[supervision.PrRow] | None, str]:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc, rows = supervision.open_prs(self.cfg, "SIBLING-SCAN", "o/r", "w", self.wrapper, limit)
+            rc, rows, _ = supervision.open_prs(self.cfg, "SIBLING-SCAN", "o/r", "w", self.wrapper, limit)
         return rc, rows, out.getvalue()
 
     def test_graphql_complete_population_selects_the_closing_pr(self) -> None:
@@ -375,6 +410,44 @@ class ClosingReferences(unittest.TestCase):
         rc, rows, out = self.selection()
         self.assertEqual((rc, rows), (4, []), out)
         self.assertIn(f"SIBLING-SCAN UNREACHABLE: the cross-references of o/r#42 {why}, so a PR", out)
+
+    def test_an_unanswered_cross_reference_read_leaves_the_list_open(self) -> None:
+        """The PR it would have named may be open, so neither closing line certifies the list: the
+        heartbeat would drop that PR's due keys (``wave.next_converge``)."""
+        held = Answer(rc=3, stdout="retry: held: quota hold until 12:00:00Z\n")
+        outage = Answer(rc=3)
+        refused = Answer(rc=1)
+        for closes, shown in (([], "none"), ([42], "#7")):
+            for name, xref in (("held", held), ("outage", outage), ("refused", refused)):
+                with self.subTest(shown=shown, xref=name):
+                    rows = [pr(7, "feature"), pr(8, "other")]
+                    for row in rows:
+                        del row["closingIssuesReferences"]
+                    self.gh.route(
+                        (When(prefix=("pr", "list")), Answer(stdout=json.dumps(rows))),
+                        (When(prefix=("api", "graphql"), text=("closingIssuesReferences", "number=7")),
+                         Answer(stdout=json.dumps(self.page(closes, total=len(closes))))),
+                        (When(prefix=("api", "graphql"), text=("closingIssuesReferences",)), Answer(stdout=json.dumps(self.page([], total=0, of=8)))),
+                        (When(prefix=("api", "graphql")), xref),
+                        (When(prefix=("rounds",)), trailer()),
+                        (When(prefix=("checks",)), Answer(stdout="checks: verdict=green branch=current\n")),
+                        (When(prefix=("api",)), Answer(stdout="2026-11-10T16:48:32Z\n")),
+                    )
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        rc = supervision.cmd_prs(self.cfg, ["o/r", "--wave", "w"])
+                    lines = out.getvalue().splitlines()
+                    self.assertEqual([line.split(" ")[0] for line in lines if line.startswith("o/r#")],
+                                     ["o/r#7"] if closes else [], lines)
+                    listed = supervision.prs_sets(lines)[1]
+                    if name == "refused":
+                        self.assertEqual((rc, listed), (1, frozenset({"o/r#7"} if closes else ())), lines)
+                        continue
+                    self.assertEqual((rc, listed), (4, None), lines)
+                    self.assertEqual(lines[-1], "PRS UNFINISHED o/r: a cross-reference read did not answer, so this is"
+                                                f" not the whole list; listed above: {shown}")
+                    due = frozenset({"o/r#8"})
+                    self.assertEqual(wave.next_converge(due, lines), due, "a PR due before stays due")
 
     def test_graphql_pagination_finds_a_reference_on_the_second_page(self) -> None:
         self.route([self.page([41], True, 2), self.page([42], total=2)])

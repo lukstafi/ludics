@@ -115,6 +115,12 @@ ENV_BUDGET_DIR = "LUDICS_PR_BUDGET_DIR"
 _DIGITS = re.compile(r"[0-9]+")
 
 
+def held_line(verb: str, why: str) -> str:
+    """What ``retry --read --budgeted``, ``rounds`` and ``checks`` print when the budget stopped one of
+    their reads, ``why`` being ``GhSession.held``'s or the call's own reason (supervision.py's HELD_LINE reads it)."""
+    return f"{verb}: held: {why}"
+
+
 def pause(base: int, cap: int, prev: int | None, changed: bool) -> int:
     """``budget_pause <interval> <cap> <previous pause> <changed>``: the next pause. The interval
     after a change (or first); otherwise the previous pause doubled, up to the cap. A cap below the

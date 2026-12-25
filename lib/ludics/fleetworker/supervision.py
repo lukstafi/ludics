@@ -172,16 +172,24 @@ def last_line(text: str) -> str:
 # A heartbeat repeats these reads on every tick, so each passes the polling budget as ``rounds`` and
 # ``checks`` do (ludics#1628): a standing quota hold stops them all.
 POLLED_READ = ("retry", "--read", "--budgeted")
-# The line such a read leaves on stdout, beside its exit 3, when the budget stopped it
-# (prreview/retry.py writes it).
-HELD_TRAILER = re.compile(r"retry: held: (.+)")
+# What a read leaves on stdout when the budget stopped it (prreview/budget.py's ``held_line``): a
+# ``POLLED_READ`` as its one line, beside exit 3; ``checks`` right above its trailer and ``rounds``
+# right above its confirm line, beside any exit, since another of its reads may have answered.
+HELD_LINE = re.compile(r"(?:retry|rounds|checks): held: (.+)")
+
+
+def held_why(out: str, below: int = 0) -> str:
+    """The reason on the ``held_line`` that has ``below`` lines under it in ``out``, or ""."""
+    lines = out.split("\n")
+    held = HELD_LINE.fullmatch(lines[-1 - below]) if len(lines) > below else None
+    return held.group(1) if held else ""
 
 
 def held_note(rc: int, out: str) -> str:
     """`` (held by the polling budget: <why>)`` for a ``POLLED_READ`` the budget stopped, "" for any
     other end: a hold is said, never read as no answer from GitHub or as an empty list."""
-    held = HELD_TRAILER.fullmatch(last_line(substitution(out))) if rc == 3 else None
-    return f" (held by the polling budget: {held.group(1)})" if held else ""
+    why = held_why(substitution(out)) if rc == 3 else ""
+    return f" (held by the polling budget: {why})" if why else ""
 
 
 def wave_records(records: Json, wave: str) -> list[Json]:
@@ -622,12 +630,22 @@ def merge_builds(cfg: Config, clock: float | None = None) -> dict[str, str]:
 # loses the oldest PRs, the ones most likely to be deep in review. A read that printed PRs therefore
 # ends with one line naming every PR it printed (`listed_line`). That line is the last thing `prs`
 # writes, so a tail that keeps any of the read keeps it, and a PR it names with no line above was
-# cut by the reader. A read that printed no PRs ends with its `no open PRs` line, as before.
+# cut by the reader. A read that printed no PRs ends with its `no open PRs` line, as before. Either
+# line says the list is whole, and a heartbeat drops the due PRs it does not name (wave.py's
+# `next_converge`): so a read whose selection a cross-reference read left open ends with
+# `unfinished_line` instead, which `prs_sets` takes for neither (ludics#1628).
 def listed_line(repo: str, numbers: list[str]) -> str:
     """``PRS <repo>: <n> open PR(s) listed above: #a #b ...``: the read's last line when it printed
     PR lines, naming each in the order printed (see the tally's header above)."""
     noun = "open PR" if len(numbers) == 1 else "open PRs"
     return f"PRS {repo}: {len(numbers)} {noun} listed above: " + " ".join(f"#{n}" for n in numbers)
+
+
+def unfinished_line(repo: str, numbers: list[str]) -> str:
+    """``PRS UNFINISHED <repo>: ...``: the last line of a read that may have missed a PR, naming each it
+    printed."""
+    shown = " ".join(f"#{n}" for n in numbers) or "none"
+    return f"PRS UNFINISHED {repo}: a cross-reference read did not answer, so this is not the whole list; listed above: {shown}"
 
 
 # The fields of a PR line that move with the clock alone (cmd_prs writes them: ``head=<age>``, a merge
@@ -668,11 +686,12 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     ``rounds``' confirm line right above it, never the prose above them. --wave keeps the PRs that close an issue some execution record of that wave
     names, and those that only reference one (its cross-reference timeline, one paged read per wave
     issue: see the boundary above WAVE_ISSUE), and those on a branch of one of its workers (the
-    boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050),
+    boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050,
+    or ``unfinished_line`` when a cross-reference read did not answer),
     and the line above it the PRs with a review-rounds note, when any has one (``converge_line``),
     above that the PRs with a confirms note (``confirms_line``), above that the PRs past the cap,
-    each with its round (``cap_line``), and above that the PRs whose head date the polling budget
-    held. Every read here passes that budget; a read it held says so and is one that did not answer.
+    each with its round (``cap_line``), and above that the PRs a read of which the polling budget
+    held, with those reads. Every read here passes that budget; one it held did not answer.
     Exit: 0 read | 1 a PR is at the flag, or refused |
     4 some read did not answer (a flag wins)."""
     repo = wave = ""
@@ -706,7 +725,7 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     if not (os.path.isfile(helper) and os.access(helper, os.X_OK)):
         cli.say(f"PRS REFUSED: ship-pr's pr-review.sh missing: {helper}")
         return 1
-    worst, selected = open_prs(cfg, "PRS", repo, wave, helper, limit)
+    worst, selected, finished = open_prs(cfg, "PRS", repo, wave, helper, limit)
     if selected is None:
         return worst
     rows = selected
@@ -714,8 +733,8 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     due: list[str] = []
     confirms_due: list[str] = []
     past_cap: list[tuple[str, str]] = []
-    undated: list[str] = []
-    held = ""
+    held: list[str] = []
+    held_for = ""
     cap = "off"
     for row in rows:
         n = row.number
@@ -734,9 +753,12 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         if ci == "unknown" and worst != 1:
             worst = 4
         date_rc, date = helper_read([helper, *POLLED_READ, "api", f"repos/{repo}/commits/{row.sha}", "--jq", ".commit.committer.date"])
-        if why := held_note(date_rc, date):
-            undated.append(n)
-            held = why
+        # Each read's own hold: it can end before the next read, which then answers.
+        holds = {"rounds": held_why(rounds_out, 2), "checks": held_why(checks_out, 1),
+                 "head date": held_why(date) if date_rc == 3 else ""}
+        if stopped := [name for name, why in holds.items() if why]:
+            held.append(f"#{n} ({', '.join(stopped)})")
+            held_for = held_for or holds[stopped[0]]
             if worst != 1:
                 worst = 4
         age = head_age(date if date_rc == 0 else "", row.created, time.time())
@@ -756,39 +778,44 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         build = building.get(f"{repo}#{n}".casefold())
         running = f"merge-build={build} " if build else ""
         cli.say(f"{repo}#{n} rounds={rounds} confirms={confirms} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
-    if undated:
-        cli.say(f"PRS UNREACHABLE: the head dates of {repo} {' '.join(f'#{n}' for n in undated)} did not answer{held},"
-                " so head= there is the PR's own age")
+    if held:
+        cli.say(f"PRS UNREACHABLE: reads of {repo} {' '.join(held)} were held by the polling budget: {held_for}."
+                " What such a read did not fill is unread, and head= without its head date is the PR's own age")
     if past_cap:
         cli.say(cap_line(repo, cap, past_cap))
     if confirms_due:
         cli.say(confirms_line(repo, confirms_due))
     if due:
         cli.say(converge_line(repo, due))
-    if rows:
-        cli.say(listed_line(repo, [row.number for row in rows]))
+    numbers = [row.number for row in rows]
+    if not finished:
+        cli.say(unfinished_line(repo, numbers))
+    elif rows:
+        cli.say(listed_line(repo, numbers))
     else:
         cli.say(f"PRS {repo}: no open PRs" + (f" closing or referencing an issue of wave {wave}, or on a branch of its workers" if wave else ""))
     return worst
 
 
-def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: str) -> tuple[int, list[PrRow] | None]:
+def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: str) -> tuple[int, list[PrRow] | None, bool]:
     """The open PRs of ``repo`` a supervision read is about, as ``pr_rows`` gives them: every one,
     or with ``wave`` the wave's (see cmd_prs and the boundaries above WAVE_ISSUE and WAVE_WORKER). Each line it says starts with ``label`` (``PRS``,
     ``SIBLING-SCAN``). With the rows, the worst status of the reads: 0 every read answered, 1 one was
     refused, 4 one did not answer or the list reached its cap. Rows of None, with that status: the
-    selection itself could not be made (the registry or the list unread), which a line said."""
+    selection itself could not be made (the registry or the list unread), which a line said. Last,
+    whether the selection finished: not when a cross-reference read did not answer, as a PR it would
+    have named is then missing. One GitHub refused is an answer: asking again changes nothing."""
     issues: list[Json] | None = None
     workers: tuple[str, ...] = ()
     if wave:
         done = listing(cfg)
         if done.unreachable:
             cli.say(f"{label} UNREACHABLE {cfg.anchor}: the registry naming wave {wave}'s issues did not answer")
-            return 4, None
+            return 4, None, False
         if done.rc != 0:
             cli.say(substitution(done.out))
             cli.say(f"{label} REFUSED: the anchor's registry could not be read")
-            return 1, None
+            return 1, None, False
         docs = json_stream(done.out)
         try:
             if docs is None or len(docs) != 1:
@@ -797,10 +824,10 @@ def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: 
             issues, workers = wave_issues(docs[0], wave), wave_workers(docs[0], wave, repo)
         except JqError:
             cli.say(f"{label} REFUSED: the anchor's registry did not parse")
-            return 1, None
+            return 1, None, False
         if not known:
             cli.say(f"{label} REFUSED: no execution record names wave {wave}, so its issues and workers are unknown")
-            return 1, None
+            return 1, None, False
     # `--limit` is a cap on what gh fetches, not a page size (it pages internally up to it), so a
     # list that reaches it may have lost PRs past it: said on its own line and read as exit 4.
     listed = run(
@@ -810,10 +837,10 @@ def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: 
     )  # fmt: skip
     if listed.rc == 3:
         cli.say(f"{label} UNREACHABLE: the open PRs of {repo} did not answer{held_note(listed.rc, listed.out)}")
-        return 4, None
+        return 4, None, False
     if listed.rc != 0:
         cli.say(f"{label} REFUSED: the open-PR list of {repo} was refused (pr-review.sh exit {listed.rc})")
-        return 1, None
+        return 1, None, False
     worst = 0
     docs = json_stream(listed.out)
     try:
@@ -837,12 +864,13 @@ def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: 
                             status = 4 if isinstance(exc, ConnectionError) else 1
                             state = "UNREACHABLE" if status == 4 else "REFUSED"
                             cli.say(f"{label} {state}: the closing references of {repo}#{jstr(number)}: {exc}")
-                            return status, None
+                            return status, None, False
         unkept = issues is not None and any(not (closes_one_of(pr, issues) or on_worker_branch(pr, workers))
                                             for page in pages for pr in page)
     except JqError:
         cli.say(f"{label} REFUSED: the open-PR list of {repo} did not parse")
-        return 1, None
+        return 1, None, False
+    finished = True
     referencing: set[int] = set()
     for issue in (issues or []) if unkept else []:
         read = referencing_read(helper, repo, issue, label)
@@ -850,6 +878,8 @@ def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: 
             referencing |= read
         else:
             cli.say(read[1])
+            if read[0] == 4:
+                finished = False
             if read[0] == 1:
                 worst = 1
             elif worst != 1:
@@ -859,5 +889,5 @@ def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: 
         rows = [row for page in pages for row in pr_rows(page, issues, frozenset(referencing), workers)]
     except JqError:
         cli.say(f"{label} REFUSED: the open-PR list of {repo} did not parse")
-        return 1, None
-    return worst, rows
+        return 1, None, False
+    return worst, rows, finished

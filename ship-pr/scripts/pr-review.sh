@@ -188,7 +188,10 @@
 #                                          # PR (heads the reviewer left comments on), against
 #                                          # SHIP_PR_ROUND_THRESHOLD; exit 1 past it; ends with a
 #                                          # `rounds: n=… threshold=… first=…` trailer (see prreview/rounds.py)
-#                                          # below a `confirms: n=…` line (checkpoint confirms)
+#                                          # below a `confirms: n=…` line (checkpoint confirms);
+#                                          # above both, `rounds: held: <why>` when the polling
+#                                          # budget stopped a read (`checks` says the same
+#                                          # right above its trailer)
 #   pr-review.sh checks <pr> [--wait] [--settle] [--check <ERE>]
 #                                          # the BUILD signal on the head commit: green / red /
 #                                          # no verdict yet / absent; ends with a

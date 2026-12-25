@@ -18,9 +18,10 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
-from ludics.prreview import budget, core, retry
+from ludics.prreview import budget, checks, core, retry, rounds, runwatch
 from ludics.prreview.budget import Budget, Hold, endpoint, pause
 from ludics.prreview.core import GhOk, GhSession, GhUnanswered
+from ludics.tests.fake import Answer, FakeTool, When
 
 T0 = 1_800_000_000
 
@@ -581,14 +582,79 @@ class BudgetedRetry(Scratch):
                      ["pr", "list", "--repo", "o/r", "--repo", "ghe/o/r"], ["pr", "list", "--repo", "o/r", "--repo=ghe/o/r"],
                      ["pr", "list", "--repo", "o/r", "-dR", "ghe/o/r"], ["api", "repos/{owner}/{repo}/issues"],
                      ["api", "--hostname", "ghe", "repos/o/r"], ["api", "repos/o/r", "--hostname=ghe"],
-                     ["api", "https://ghe/api/v3/repos/o/r"], ["api"], ["pr", "view", "7", "--repo", "o/r"]):
-            with self.subTest(args=args):
+                     ["api", "https://ghe/api/v3/repos/o/r"], ["api"], ["pr", "view", "7", "--repo", "o/r"],
+                     ["run", "watch", "o/r#7"], ["run", "watch", "7", "-R", "o/r"]):
+            with self.subTest(args=args), mock.patch.object(runwatch, "run", return_value=0):  # else it waits
                 rc, _, why = self.retry("--read", "--budgeted", *args)
                 self.assertEqual((rc, self.gh.calls), (2, []))
                 self.assertIn("--budgeted takes", why)
         rc, _, why = self.retry("--read", "--budgeted", "api", "repos/o/r", env={"GH_HOST": "ghe.example.com"})
         self.assertEqual((rc, self.gh.calls), (2, []))
         self.assertIn("GH_HOST names ghe.example.com", why)
+
+    def test_it_is_sent_to_github_com_whatever_server_gh_defaults_to(self) -> None:
+        """With no GH_HOST, a gh signed in to one other server sends a call there (#2041), and its
+        refusal would hold github.com's callers. A caller's unbudgeted call keeps gh's default."""
+        config = core.load_config({})
+        environ = {k: v for k, v in os.environ.items() if k != "GH_HOST"}
+        with mock.patch.dict(os.environ, environ, clear=True), FakeTool("gh") as gh:
+            gh.route((When(env=(("GH_HOST", "github.com"),)), Answer(stdout="github.com\n")),
+                     (When(), Answer(stdout="gh's default\n")))
+            for words, server in ((["--read", "--budgeted"], "github.com\n"), (["--read"], "gh's default\n")):
+                session = GhSession(config, sleep=self.clock.sleep, budget=self.budget())
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(retry.run(session, [*words, "api", "repos/o/r"]), 0)
+                self.assertEqual(out.getvalue(), server)
+
+
+class HeldReadsAreSaid(Scratch):
+    """``rounds`` and ``checks`` say a read the budget stopped, above the trailers their readers
+    match by place from the end (#1628)."""
+
+    REFUSED = proc.Completed(1, "", "gh: API rate limit exceeded for user\n")
+
+    def session(self) -> GhSession:
+        config = core.load_config({"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1", "SHIP_PR_API_BACKOFF": "0"})
+        return GhSession(config, run=self.gh, sleep=self.clock.sleep, budget=self.budget())
+
+    def reset(self) -> proc.Completed:
+        return headers("HTTP/2.0 403 Forbidden", "X-Ratelimit-Remaining: 0", f"X-Ratelimit-Reset: {T0 + 900}")
+
+    def test_the_session_keeps_the_first_stop_past_the_hold(self) -> None:
+        self.plant(T0 + 600, "graphql", 600)
+        self.gh = Gh(headers("HTTP/2.0 200 OK"), proc.Completed(0, "{}\n", ""))
+        session = self.session()
+        self.assertEqual(session.held(), "")
+        self.assertEqual(session.retry("read", ["api", "repos/o/r"]), GhUnanswered())
+        why = session.held()
+        self.assertRegex(why, r"\Aquota hold until ")
+        self.clock.t += 700
+        self.assertEqual(session.retry("read", ["api", "repos/o/r"]), GhOk("{}"))
+        self.assertEqual((session.quota_stopped(), session.held()), (False, why))
+
+    def test_a_transport_failure_is_no_hold(self) -> None:
+        self.gh = Gh(proc.Completed(1, "", "gh: HTTP 502\n"))
+        session = self.session()
+        self.assertEqual(session.retry("read", ["api", "repos/o/r"]), GhUnanswered())
+        self.assertEqual(session.held(), "")
+
+    def test_rounds_says_it_above_its_confirm_line(self) -> None:
+        self.gh = Gh(self.REFUSED, self.reset())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rounds.run(self.session(), ["o/r#7"]), 3)
+        self.assertEqual(out.getvalue().splitlines()[1:], [
+            "rounds: held: gh: API rate limit exceeded for user", "confirms: n=unknown",
+            "rounds: n=unknown threshold=6 first=unknown"])
+
+    def test_a_green_build_whose_branch_read_was_held_says_it_above_the_trailer(self) -> None:
+        self.gh = Gh(proc.Completed(0, "open\tc7\ttopic\to/r\n", ""), self.REFUSED, self.reset())
+        with mock.patch.object(checks, "Gate") as gate_type, contextlib.redirect_stdout(io.StringIO()) as out:
+            gate = gate_type.return_value
+            gate.advisory_policy.return_value = gate.check.return_value = 0
+            gate.verdict, gate.check_sha, gate.orphans = "green", "c7", []
+            self.assertEqual(checks.run(self.session(), ["o/r#7"]), 0)
+        self.assertEqual(out.getvalue().splitlines()[-2:], [
+            "checks: held: gh: API rate limit exceeded for user", "checks: verdict=green branch=unread"])
 
 
 class Environment(unittest.TestCase):

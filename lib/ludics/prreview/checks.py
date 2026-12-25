@@ -14,6 +14,8 @@ in that order, comma-joined (ludics#753): only on exit 4, the verdict's vocabula
 The final field is always ``branch=current|behind|unread`` (#1011): current means both reads
 agree on the gated SHA; disagreeing reads or agreement on another SHA means behind. No gated SHA
 or no compared tip (including a closed PR, Gone, Unread or a skipped comparison) means unread.
+Right above the trailer, ``checks: held: <why>`` when the polling budget stopped a read, whatever the
+exit: the build can read green and the branch comparison after it be the read that was held (#1628).
 
 Boundary (#990): immediately before the trailer, one fresh ``branchtip.read_tip`` compares the
 PR head with its branch and prints its warning, unless policy refused evaluation or the build
@@ -91,6 +93,7 @@ import shlex
 
 from ludics import cli
 from ludics.prreview import branchtip, ere
+from ludics.prreview.budget import held_line
 from ludics.prreview.clock import clock_from_env, fmt_age
 from ludics.prreview.core import GhSession, die, fail, pr_arg
 from ludics.prreview.gate import Gate, load_gate_config, running_list
@@ -210,5 +213,7 @@ def run(session: GhSession, args: list[str]) -> int:
         warning = branchtip.warning(tip, target.repo, target.num)
         if warning:
             cli.say(warning)
+    if session.held():
+        cli.say(held_line("checks", session.held()))
     cli.say(trailer(rc, verdict, kinds, branch))
     return rc

@@ -15,11 +15,13 @@ round 3). The confirm line is the PR's peer-confirm round, its review-checkpoint
 counted off the comments feed the count reads (``state.confirm_posts``, ludics#1543: ``prs`` shows
 it), known whenever that feed was read; a line of its own above the trailer, which keeps the shape
 a ``prs`` already running full-matches. An unread confirm round leaves the exit to the count.
+Right above the confirm line, ``rounds: held: <why>`` when the polling budget stopped a read (#1628).
 Exit: 0 at or under the threshold (or none set), 1 past it, 3 the count could not be read; an
 unread ``first`` alone leaves the exit to the count.
 """
 
 from ludics import cli
+from ludics.prreview.budget import held_line
 from ludics.prreview.core import GhSession, pr_arg
 from ludics.prreview.knobs import is_digits
 from ludics.prreview.feeds import Ctx, outside_watch
@@ -83,6 +85,8 @@ def run(session: GhSession, args: list[str]) -> int:
     result = as_result(rounds)
     line, rc = rounds_line(result, session.config.round_threshold)
     cli.say(line)
+    if session.held():
+        cli.say(held_line("rounds", session.held()))
     cli.say(f"confirms: n={rounds.confirms_token()}")
     cli.say(
         f"rounds: n={count_token(result)} threshold={threshold_text(session.config.round_threshold)}"
