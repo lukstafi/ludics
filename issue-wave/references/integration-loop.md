@@ -205,11 +205,17 @@ previous run *on that backend* as a span - and differs in four ways.
       fleet-worker.sh execution integration-records <owner/repo> --pinned-backend hip --verdict pass --shas > <greens>
       pr-review.sh base <owner/repo> --last-green <red tip> --greens <greens>
 
-  These records are every wave's, so an earlier wave's green serves. Only exit 4 falls back, to
-  the weekly sweep's last `pass` on that backend, target `<all>` (`~/.ocannl-sweep/history.tsv` on
-  the lab host), checked the same way: its `ref`, as a full SHA, is the one candidate. The span may
-  then be long, over a week of merges. A nonzero `integration-records`, or exit 3, is unknown, not absent: read
-  again rather than fall back.
+  These records are every wave's, so an earlier wave's green serves. Only exit 4 falls back, to the
+  OCANNL sweep's passes, all of them candidates for the same `--last-green` call: the newest may
+  be the red tip itself, or off its chain. On the lab host, in bash:
+
+      (set -o pipefail; awk -F '\t' '$3 == "hip" && $5 == "pass" && $7 == "<all>" { print $4 }' ~/.ocannl-sweep/history.tsv |
+        sort -u | xargs -n1 git -C ~/ocannl-staging rev-parse --verify) > <greens>
+
+  The sweep is weekly, so the span may be over a week of merges. Exit 4 again means no green is
+  known: the triage owner runs the pinned command at older first-parent commits until one passes,
+  and bisects from there. A nonzero list command, or exit 3, is unknown, not absent: read again
+  rather than fall back.
 
 The weekly cross-machine sweep stays the thorough check: every backend on every box, where the
 loop covers one backend per run and only shortens the time to detection.

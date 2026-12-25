@@ -553,7 +553,7 @@ def load_records(path: str) -> list[Record]:
 #       of one merged pull request into this branch, its second parent is that PR's head, and the
 #       head's build signal -- the one `merge` gated on -- is green (or red).
 #
-# Anything else is "no verdict", never an older green. Source (c), the latest daily sweep record
+# Anything else is "no verdict", never an older green. Source (c), the latest sweep record
 # at or after the tip, has no machine-readable form on this side and is not read (#414).
 #
 # "Clean merge" is established from the commit, not assumed: exactly two parents, committed by

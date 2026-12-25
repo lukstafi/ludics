@@ -92,7 +92,7 @@ new one is admitted only for a repository in the caller's lease (ludics#1429: it
 THE LEASE FACTS, the caller's lease being FLEET_LEASE; a direct call of this module, with none, is
 not checked).
 
-A measurement refuses a box a sweep lane holds (ludics-lite#445). OCANNL's daily sweep owns no
+A measurement refuses a box a sweep lane holds (ludics-lite#445). OCANNL's sweep owns no
 record here; what says a lane is running on a lab box is that box's LANE lock, the flock
 `<lock dir>/<box>.lock` it takes for the length of the lane (`wake-lab.sh`'s lab lock lore). So a
 `measurement` reserve, run or dispatch takes that lock SHARED and non-blocking, refuses naming the

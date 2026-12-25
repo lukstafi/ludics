@@ -984,7 +984,7 @@ post-merge-cleanup.sh's two dozen scratch paths under its canonicalized `TEMP_RO
 line each. A comment and a `trap` body are not uses: the first is where the resolution gets
 explained, the second runs at exit. `test-check-scratch-dirs.sh` runs it against a scratch file per
 shape with the passing shape beside each, against scratch checkouts that pin the default sweep's
-scope, and finally against the three suites that rediscovered the fix, each with its resolution
+scope, and finally against two of the suites that rediscovered the fix, each with its resolution
 line removed, where the guard must find what their authors found by accident.
 Its second rule (#1538) is the scratch-git one: a test that names git clears git's
 repository-local variables first, since a git hook or `git rebase --exec` exports `GIT_DIR`,

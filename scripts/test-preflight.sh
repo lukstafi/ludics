@@ -1614,9 +1614,13 @@ if gtree guards_scope; then
   git -C "$T" add ship-pr/notes.md
   expect_line "...and the same file staged is" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  # Alone in the diff: beside the staged file, the case above would answer for this one.
+  git -C "$T" rm -qf ship-pr/notes.md
   printf 'edited\n' >>"$T/routines/README.md"
-  expect_line "a routines/ Markdown edit runs the prompt guard, since its trigger is every *.md" \
+  expect_line "a routines/ Markdown edit alone runs the prompt guard, since its trigger is every *.md" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
+  expect_line "...and its split companion prompt guard, since its own trigger is too" \
+    0 'ran-prompt-checks-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   expect "a base that cannot be resolved runs the triggered guards rather than guessing" \
     0 'prompt-fixtures: due (cannot tell what changed: no such commit: nosuch' \
     -- "$PF" --root "$T" --guards changed --base nosuch syntax
