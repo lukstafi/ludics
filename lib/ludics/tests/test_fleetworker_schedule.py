@@ -194,14 +194,14 @@ class Document(Case):
         self.seed(doc)
         self.assertEqual(self.doc(), doc)
         view = self.call("schedule-show", {})[1]
-        self.assertIn('- cap: {"waves": 3}\n', view)
+        self.assertIn('- keeper box: mac\n- cap: {"waves": 3}\n', view)
         self.assertIn("| project | state | wave | shares | planned_at | updated_at | order |\n", view)
         self.assertIn('| ludics | paused | - | - | - | ' + STAMPED + ' | ["a\\|b", 1] |\n', view)
         self.write("ludics", "planned_at=now")
         doc["projects"]["ludics"]["planned_at"] = STAMPED
         self.assertEqual(self.doc(), doc)
         self.take("tuf/two")
-        self.assertEqual(self.doc()["cap"], {"waves": 3})
+        self.assertEqual(self.doc(), {**doc, "keeper": {"id": "tuf/two", "since": STAMPED, "box": "mac"}})
 
     def test_a_file_that_is_no_schedule_is_never_overwritten(self) -> None:
         self.take()
@@ -212,7 +212,8 @@ class Document(Case):
             [], {**good, "schedule": 2}, {**good, "schedule": True}, {**good, "keeper": "x"},
             {**good, "next_pause": "soon"}, {**good, "last_sweep_at": 5}, {**good, "projects": []},
             {**good, "projects": {"ludics": {**project, "shares": {"rog": "4"}}}},
-            {**good, "projects": {"ludics": {**project, "state": 1}}}]
+            {**good, "projects": {"ludics": {**project, "state": 1}}},
+            {**good, "projects": {"ludics": {**project, "state": "running"}}}]
         for bad in bads:
             self.seed(bad)
             before = self.bytes()

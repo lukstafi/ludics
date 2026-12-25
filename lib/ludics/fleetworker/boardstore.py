@@ -1010,6 +1010,8 @@ def schedule_ok(data: Any) -> Doc:
             text_ok(project.get(key), f"{name} {key}")
         if "wave" in project:
             wave_ok(project["wave"])
+        elif project["state"] in WITH_WAVE:
+            refuse(f"{name} is {project['state']}, which needs its wave")
         if "planned_at" in project:
             dated(project["planned_at"], STAMP, f"{name} planned_at")
         if "shares" in project:
@@ -1052,7 +1054,9 @@ def schedule_render(doc: Doc) -> str:
     known = ("schedule", "created_at", "updated_at", "keeper", *SCHEDULE_KEYS, "projects")
     out = ["# Schedule", "", f"- keeper: {lines(keeper['id'])} since {lines(keeper['since'])}"]
     out += [f"- {key}: {lines(shown(doc.get(key, '-')))}" for key in ("updated_at", *SCHEDULE_KEYS)]
-    out += [f"- {lines(key)}: {lines(shown(value))}" for key, value in doc.items() if key not in known]
+    later = {f"keeper {key}": value for key, value in keeper.items() if key not in ("id", "since")}
+    later |= {key: value for key, value in doc.items() if key not in known}
+    out += [f"- {lines(key)}: {lines(shown(value))}" for key, value in later.items()]
     columns = list(dict.fromkeys([*PROJECT_KEYS, "updated_at", *(key for entry in projects.values() for key in entry)]))
     out += ["", "| " + " | ".join(["project", *map(cell, columns)]) + " |", "|" + " --- |" * (len(columns) + 1)]
     for name, entry in projects.items():
@@ -1092,7 +1096,7 @@ def schedule_main(argv: list[str]) -> None:
                 print(f"SCHEDULE TAKEN already by {caller} since {was['since']}")
                 return
             said += f" -- was {lines(was['id'])} since {lines(was['since'])}, last written {lines(doc['updated_at'])}"
-        doc["keeper"] = {"id": caller, "since": now}
+        doc["keeper"] = {**doc.get("keeper", {}), "id": caller, "since": now}
     elif action == "schedule-set":
         if doc is None:
             refuse("no schedule on the anchor (schedule take starts it)")
@@ -1129,13 +1133,11 @@ def schedule_main(argv: list[str]) -> None:
         if name is not None:
             if "state" not in target:
                 refuse(f"a new project needs its state ({', '.join(SCHEDULE_STATES)}); nothing written")
-            if target["state"] in WITH_WAVE and "wave" not in target:
-                refuse(f"{name} is {target['state']}, which needs its wave; nothing written")
         said = f"SCHEDULE SET{'' if name is None else ' ' + name}: {' '.join(named)}"
     else:
         refuse(f"unknown action {action}")
     doc["updated_at"] = now
-    publish(path, doc)
+    publish(path, schedule_ok(doc))  # no writer leaves a file its readers refuse
     print(said)
 
 
