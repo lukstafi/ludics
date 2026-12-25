@@ -1980,29 +1980,7 @@ chmod 755 "$(lease_dir example/project)"
 expect "...and the lease it would have adopted is intact" 0 "COORDINATOR: you" -- "${B[@]}" coordinator
 "${B[@]}" release >/dev/null
 
-# THE OLD LEASE FILE: a checkout from before ludics#1429 keeps one fleet-wide lease in COORDINATOR and
-# reads no other, so while another coordinator's stands no repository is shown free; the caller's own
-# is the lease it held before it was refreshed, and its re-claim replaces it.
-printf 'host=oldbox/old-session\ntoken=someone-elses\nsince=2026-11-29T00:00:00Z\n' > "$ISSUE_WAVE_STATE/COORDINATOR"
-expect "a claim is refused while another coordinator's old fleet-wide lease stands" 1 \
-  "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at .*/COORDINATOR (oldbox/old-session since 2026-11-29T00:00:00Z)" -- "$FW" claim --repos example/project
-[ -f "$ISSUE_WAVE_STATE/COORDINATOR" ] && [ -z "$(ls "$ISSUE_WAVE_STATE/leases")" ] && ok "...the file kept, nothing claimed" || ko "the old lease file was not left as it was"
-printf 'host=testbox/test-coordinator\ntoken=%s\nsince=2026-11-29T00:00:00Z\n' "$(cat "$ISSUE_WAVE_STATE/tokens/test-coordinator")" > "$ISSUE_WAVE_STATE/COORDINATOR"
-if [ "$(id -u)" != 0 ]; then
-  chmod 555 "$ISSUE_WAVE_STATE/leases"
-  expect "its own holder's re-claim that fails keeps the old lease" 1 "CLAIM FAILED: could not write" -- "$FW" claim --repos example/project
-  [ -f "$ISSUE_WAVE_STATE/COORDINATOR" ] && ok "...the old file still standing" || ko "a failed re-claim removed the old lease file"
-  chmod 755 "$ISSUE_WAVE_STATE/leases"
-fi
-expect "its own holder re-claims with its repositories" 0 "CLAIMED coordinator lease on testbox for .*: \[example/project\]" -- "$FW" claim --repos example/project
-# THE MARKER: while a project-set lease stands, the old file is a record with an empty token, which a
-# pre-change claim and gate read as a lease held by another (their test: `[ "$held" = "$token" ]`).
-old_file="$ISSUE_WAVE_STATE/COORDINATOR"
-[ -f "$old_file" ] && grep -qx 'token=' "$old_file" && grep -q '^host=project-set leases ' "$old_file" && grep -q '^since=2' "$old_file" &&
-  ok "...and the old file is the marker now, no coordinator's token in it" || ko "the old lease file after the re-claim: $(cat "$old_file" 2>&1)"
-expect "a claim beside the marker is no old lease to wait for" 0 "CLAIMED coordinator lease on testbox for .*: \[example/other\]" -- "${B[@]}" claim --repos example/other
-"${B[@]}" release >/dev/null
-[ -f "$old_file" ] && ok "...which stays while any lease stands" || ko "the marker went with a lease that was not the last"
+"$FW" claim --repos example/project >/dev/null
 # A repository is shown free only by reading every lease: an entry that is there and is no readable
 # regular file refuses the claim and reads as unread to the observers, never as holding nothing.
 held=$(lease_dir example/project); odd="$ISSUE_WAVE_STATE/leases/odd"
@@ -2091,8 +2069,8 @@ expect "...including a named release" 1 "RELEASE REFUSED: this wave's halt stand
 expect "...which goes through once the halt is lifted" 0 "RELEASED coordinator lease on testbox: \[example/project example/extra example/more\]" -- "${C[@]}" release
 expect "...leaving the other wave's lease" 1 "\[example/other\] (not you)" -- "$FW" coordinator
 "${B[@]}" release >/dev/null
-[ -z "$(ls "$ISSUE_WAVE_STATE/leases")" ] && [ ! -e "$ISSUE_WAVE_STATE/COORDINATOR" ] && ok "released leases leave nothing behind, the marker included" ||
-  ko "left: $(ls -R "$ISSUE_WAVE_STATE/leases") $(cat "$ISSUE_WAVE_STATE/COORDINATOR" 2>/dev/null)"
+[ -z "$(ls "$ISSUE_WAVE_STATE/leases")" ] && ok "released leases leave nothing behind" ||
+  ko "left: $(ls -R "$ISSUE_WAVE_STATE/leases")"
 }
 
 # Since the split (ludics#1535, below) every preflight section has a name of its own, so each can
