@@ -5965,10 +5965,12 @@ test_runner_counts_a_stated_boundary() {
 # longer ran, which is what makes the passing legs a test of the isolation and not of the case.
 test_runner_isolates_ambient_git_config() {
   local tag="gc$$" copy="$TEST_ROOT/$COPY_DIR" out="$TEST_ROOT/copy.out" home="$TEST_ROOT/home"
-  local hooks="$TEST_ROOT/ambient-hooks" planted="$TEST_ROOT/ambient.gitconfig" leg leg_env patched rc
+  # Relative, and never made: Git runs no hook from it, and Git Bash does not respell it as it does
+  # an absolute path, so each leg's probe can compare exactly.
+  local hooks=ambient-no-hooks planted="$TEST_ROOT/ambient.gitconfig" leg leg_env patched rc
   local race=test_remote_master_lease
   local home_env=(env -u GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME=/dev/null HOME="$home")
-  mkdir -p "$home" "$hooks" "$TEST_ROOT/xdg/git"
+  mkdir -p "$home" "$TEST_ROOT/xdg/git"
   printf '%s\n' '*' >"$TEST_ROOT/xdg/git/ignore"
   git config --file "$planted" core.hooksPath "$hooks"
   cp "$planted" "$home/.gitconfig"
