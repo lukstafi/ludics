@@ -244,7 +244,7 @@ test_a_walk_past_the_read_cap_is_not_recognized() {
   assert_eq "$BASE_RC" 4 "a walk the cap stopped explains no absence"
   assert_not_contains "$BASE_OUTPUT" "within the paths-ignore of" "no recognition may be claimed"
   assert_contains "$BASE_OUTPUT" \
-    "path-filter proof for ci not attempted: the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at ${SHA_B:0:8}, in a range of 3 commits; reading again resumes from the commits cached so far; the proven workflow's next push run clears this" \
+    "path-filter proof for ci not attempted: the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at ${SHA_B:0:8}, in a range of 3 commits; reading again resumes from the commits cached so far; the proven workflow's next push run, or a full manual run of it, clears this" \
     "the refusal names the workflow, the cap, the commit it stopped at and what clears it"
   assert_eq "$(grep -c "commits/$SHA_B" "$REQUEST_LOG")" 0 "and it spends no read past the cap"
   retune IGNORE_MAX_COMMITS=3

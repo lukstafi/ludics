@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
-from ludics import proc
+from ludics import owed, proc
 from ludics.checkprompts import suitemap
 from ludics.checkprompts.tree import Report, Tree
 
@@ -55,7 +55,7 @@ class Selections(unittest.TestCase):
 
     def test_guards_templates_and_uncovered(self) -> None:
         self.assertEqual(self.select("lib/ludics/README.md")[-2:], [
-            "npx --yes pyright@1.1.414", "scripts/py scripts/run-python-tests.py --all"])
+            "npx --yes pyright@1.1.414", owed.UNIT_NOTE])
         lines = self.select("issue-wave/templates/shared/landing.md", "bad\nname")
         self.assertIn(f"{LAUNCH} 'wave kit'", lines)
         for name in ("fleetworker_wave", "fleetworker_wavecritiques", "fleetworker_waveabjudge",
@@ -91,8 +91,6 @@ class ReaderParts(unittest.TestCase):
         cls.mapping = mapping
 
     def select(self, edits: Mapping[str, tuple[str, str]]) -> list[str]:
-        from ludics import owed
-
         diff = [owed.Change("lib/ludics/" + module, ("a", "b")) for module in edits]
 
         def sources(change: owed.Change) -> tuple[str, str]:
@@ -110,7 +108,7 @@ class ReaderParts(unittest.TestCase):
         read = ("repo = ''", "repo = cfg.skills_repository")
         reader = {"fleetworker/lease.py": read}
         expected = self.select(reader)
-        expected.append("# included in --all: ludics.tests.test_fleetworker_config")
+        expected.append("scripts/py -m unittest ludics.tests.test_fleetworker_config")
         for addition in (new, new.replace("_or_default", "_unset_default"),
                          new.replace("_or_default(env, ", "env.get("),
                          new.split("\n", 1)[1].replace("DEFAULT_SKILLS_REPOSITORY", "''")):
@@ -149,7 +147,7 @@ class ReaderParts(unittest.TestCase):
                 self.assertEqual(f"{BASH} ship-pr/scripts/test-pr-review-watch.sh" in lines,
                                  name in ("stale_base", "review_clocks"))
                 self.assertNotIn(f"{BASH} ship-pr/scripts/test-pr-review-reply.sh", lines)
-                self.assertIn("# included in --all: ludics.tests.test_prreview_parity", lines)
+                self.assertIn("scripts/py -m unittest ludics.tests.test_prreview_parity", lines)
 
 
 class CommittedRange(unittest.TestCase):
@@ -193,7 +191,7 @@ class CommittedRange(unittest.TestCase):
                             "\ndef new(arg: str) -> bool:\n    return arg == '--new'\n\n\ndef run(")
         self.assertTrue(lines[0].startswith("# quick first check "), lines)
         self.assertEqual(lines[1], "scripts/py -m unittest ludics.tests.test_prreview_pathargs")
-        self.assertIn("scripts/py scripts/run-python-tests.py --all", lines)
+        self.assertIn(owed.UNIT_NOTE, lines)
         self.assertNotIn("test_prreview_pathargs", "\n".join(
             self.select("lib/ludics/fleetworker/slot.py", *WHOLE)))
 
@@ -228,7 +226,7 @@ class CommittedRange(unittest.TestCase):
                             'case "log":\n            return workers.cmd_log(cfg, rest)',
                             'case "log" | "logs":\n            from ludics.fleetworker import stream\n\n'
                             '            return stream.cmd_stream(cfg, rest)')
-        self.assertIn("# included in --all: ludics.tests.test_fleetworker_stream", lines)
+        self.assertIn("scripts/py -m unittest ludics.tests.test_fleetworker_stream", lines)
         self.assertNotIn(LAUNCH, lines)
 
     def test_one_part(self) -> None:
@@ -238,8 +236,6 @@ class CommittedRange(unittest.TestCase):
 
 class Narrowing(unittest.TestCase):
     def test_git_range(self) -> None:
-        from ludics import owed
-
         with tempfile.TemporaryDirectory() as tmp:
             git(tmp, "init", "-q", "-b", "main")
             path = Path(tmp) / "old\nname"
@@ -253,8 +249,6 @@ class Narrowing(unittest.TestCase):
             self.assertCountEqual([item.path for item in diff], ["old\nname", "new name"])
 
     def test_parts_both_sides(self) -> None:
-        from ludics import owed
-
         mapping: suitemap.SuiteMap = {key: [] for key in ("m.py", "m.py:f", "m.py:X")}
         change = owed.Change("lib/ludics/m.py", ("a", "b"))
         old = "import os\nX = 1\n@decorator\ndef f():\n    pass\n    return 1\n"
@@ -271,7 +265,6 @@ class Narrowing(unittest.TestCase):
             self.assertEqual(keys(mixed), ["m.py"])
 
     def test_dispatch_arm(self) -> None:
-        from ludics import owed
 
         module = "fleetworker/__main__.py"
         mapping: suitemap.SuiteMap = {key: [] for key in (module, owed.DISPATCH, "fleetworker/workers.py",
@@ -293,7 +286,6 @@ class Narrowing(unittest.TestCase):
             old = old.replace(f"case {pattern}", 'case "log"')
 
     def test_sections_and_shared_helpers(self) -> None:
-        from ludics import owed
 
         source = ('SECTIONS=(\n"first"\n"last"\n)\nsetup\nsection "first" && {\n'
                   'f() {\n  :\n}\ncat <<EOF\n}\nEOF\none\n}\nhelper() {\n  shared\n}\n'
@@ -310,7 +302,6 @@ class Narrowing(unittest.TestCase):
         self.assertEqual(selected(source.replace("shared", "other")), [])
 
     def test_live_sections(self) -> None:
-        from ludics import owed
 
         source = (ROOT / FLEET).read_bytes().decode("latin1")
         spans = owed.sections(source)

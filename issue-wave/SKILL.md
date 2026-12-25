@@ -907,7 +907,7 @@ base has grown*): a merge waits on a build verdict for the PR's own head, never 
 tip. The complement is the coordinator's **integration loop**, whose value is a verdict that
 keeps pace with the merges: the merged repository's full suite at the merged tip, as a local run
 that `fleet-worker.sh wave loop <wave.json> <name>` drives (OCANNL's cc loop, the GPU loops
-beside it, this repository's legs) or, where only CI is full, as the tip's own CI run awaited with
+beside it, this repository's legs while GitHub is slow) or, where CI is full, as the tip's own CI run awaited with
 `pr-review.sh base owner/repo --wait`. Beside each verdict, green too, it runs `pr-review.sh
 advisory-reds owner/repo <branch> --post`
 ([integration-loop.md](references/integration-loop.md#roll-forward-merges-and-the-integration-loop)).

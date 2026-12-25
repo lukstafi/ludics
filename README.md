@@ -752,14 +752,14 @@ every suite its change reaches (`.github/wave-brief.md`; issue-wave's SKILL.md, 
 `scripts/run-bash32.sh` prepends `/bin` to `PATH`, asserts `env bash --version` reports Bash 3.2
 (refusing with exit 2 otherwise), and execs the suite so both the outer file and every
 `#!/usr/bin/env bash` child script run under 3.2 instead of picking up Homebrew Bash 5 ahead of
-`/bin` on `PATH` (#1385); `scripts/test-run-bash32.sh` pins it and its negative control. While a wave runs, its integration loop runs the full
-set at the merged tip on a fleet mac (below); the weekly run is what catches image drift and,
-between waves, a suite a change reached unnoticed, and a red there opens an
+`/bin` on `PATH` (#1385); `scripts/test-run-bash32.sh` pins it and its negative control. The weekly run is what
+catches image drift and a suite a change reached unnoticed, and a red there opens an
 issue, since `base` reads push runs only. When a PR dispatches that workflow, and that `merge` does
 not wait for it, is in its header's *WHEN TO DISPATCH*.
 
-**A wave judges the merged tip locally, in two legs** (ludics#964). `.github/integration-legs` declares
-them: `scripts/py -m ludics.localci --platform ubuntu` runs `skill-scripts.yml`'s jobs on a Linux
+**While GitHub is slow or down, a wave can judge the merged tip locally, in two legs** (ludics#964);
+otherwise `main`'s push run is the verdict and no leg runs, since they repeat it and take longer
+(issue-wave's `references/integration-loop.md` says when). `.github/integration-legs` declares them: `scripts/py -m ludics.localci --platform ubuntu` runs `skill-scripts.yml`'s jobs on a Linux
 box and `--platform macos` runs `macos-weekly.yml`'s on a mac, several jobs at once. The runner
 reads the workflow files themselves at the commit, so a step added there is run here, and a step
 form it does not know refuses the leg before anything runs; `--list` prints the plan with what only

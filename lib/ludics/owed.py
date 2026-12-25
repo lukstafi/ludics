@@ -4,7 +4,7 @@ Recognised forms (closed). Read only checkprompts.suitemap's validated fenced
 paragraphs: module paths, module.py:NAME, the literal issue-wave/templates/ key
 and suitemap.FILES over exact suite paths, section substrings or argument-free
 globs. No other Markdown or call graph is inferred. Also select edited suites
-themselves and both package guards for lib/, and ahead of those the option
+themselves and, for lib/, pyright with a note on the unit modules, whose full run is CI's, and ahead of those the option
 classification for any prreview/ path, whether or not its options changed.
 Report every otherwise uncovered path.
 
@@ -49,7 +49,10 @@ UNITS = sm.PACKAGE + "/tests/"
 # Unquoted, so the pasting shell expands it: the count is the running box's.
 JOBS = '--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
 # Two lines: an interactive zsh reads a trailing comment as arguments.
-OPTIONS = ["# quick first check for a new pr-review option (--all stays required):",
+# The map names shell suites first: a module's own unit module is the author's to add.
+UNIT_NOTE = ("# the unit modules your change reaches: scripts/py scripts/run-python-tests.py --modules <module>..."
+             " (the full run is CI's, python-unit)")
+OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] | --paths PATH ...)"
 
@@ -332,14 +335,11 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
     if options:
         result += OPTIONS
     if package:
-        result += ["npx --yes pyright@1.1.414", "scripts/py scripts/run-python-tests.py --all"]
+        result += ["npx --yes pyright@1.1.414", UNIT_NOTE]
     for path, args in sorted(runs.items()):
         if path.startswith(UNITS):
             module = "ludics.tests." + u(path[len(UNITS):-3])
-            if package:
-                result.append("# included in --all: " + shell_quote(module))
-            else:
-                result.append(shlex.join(["scripts/py", "-m", "unittest", module]))
+            result.append(shlex.join(["scripts/py", "-m", "unittest", module]))
             continue
         platforms = platforms_of(path)
         if "macos" not in platforms:
