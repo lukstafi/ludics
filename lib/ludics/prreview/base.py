@@ -2192,6 +2192,7 @@ class Wait:
             rnd.red += 1
             rnd.red_at_tip += 1
             out.append(f"  RED      integration legs — {legs.why}\n")
+        tip_red: set[str] = set()  # the workflows `hidden_tip_red` found a standing red for
         for f in rnd.folded:
             name, status, sha = f.name, f.status, f.sha
             concl, csha, cwhen, curl = f.concl, f.csha, f.cwhen, f.curl
@@ -2243,7 +2244,8 @@ class Wait:
                     case _:
                         assert_never(trigger.kind)
             if tip and vsha != tip and legs.verdict == "green" and legs.workflow:
-                self.hidden_tip_red(rnd, out, tip, f, raw)
+                if self.hidden_tip_red(rnd, out, tip, f, raw):
+                    tip_red.add(f.wfid)
             if tip and vsha != tip and self.legs_stand(rnd, legs, f):
                 rnd.legs.append((f.wfid, name))
                 rnd.legsfly += [(name, r.run_id) for r in raw
@@ -2398,19 +2400,20 @@ class Wait:
                 rnd.pend += 1
                 rnd.src_pending = True
                 out.append(f"  no verdict  {names} — not yet: {legs.why}, but {why}\n")
-            else:
-                out.append(f"  green    {names} — source (b): {legs.why}; no push run of it has judged the tip\n")
+            elif green := ", ".join(name for wid, name in rnd.legs if wid not in tip_red):
+                out.append(f"  green    {green} — source (b): {legs.why}; no push run of it has judged the tip\n")
             if rnd.legsfly:
                 out.append(f"           ({names} is running now at {tip[:8]})\n")
         rnd.out += "".join(out)
 
-    def hidden_tip_red(self, rnd: _Round, out: list[str], tip: str, f: Folded, raw: Sequence[RunRow]) -> None:
+    def hidden_tip_red(self, rnd: _Round, out: list[str], tip: str, f: Folded, raw: Sequence[RunRow]) -> bool:
         """The tip's newest judged push run, where another commit's newer one is the fold's verdict:
-        its red is one more red of the round, never in place of the fold's."""
+        its red is one more red of the round, never in place of the fold's. Whether such a red
+        stands, no advisory release excusing it."""
         own = next((r for r in raw if r.wid == f.wfid and r.head_sha == tip and r.status == "completed"
                     and r.conclusion in _JUDGED), None)
         if own is None or conclusion_class(own.conclusion) != "red":
-            return
+            return False
         jobs = self.b.advisory_red(own.run_id, own.attempt)[0] if self.args.advisory_red else []
         rnd.advisory_red.extend((f.name, tip, own.run_id, job, concl) for job, concl in jobs)
         if not jobs:
@@ -2418,6 +2421,7 @@ class Wait:
             rnd.red_at_tip += 1
             out.append(f"  RED      {f.name} — {own.conclusion} at {tip[:8]} ({own.created_at}), under another"
                        f" commit's newer run  {own.url}\n")
+        return not jobs
 
     def legs_stand(self, rnd: _Round, legs: Judged, f: Folded) -> bool:
         """Whether the integration legs' green judges this workflow at the tip, which no push run of

@@ -2044,6 +2044,7 @@ class IntegrationLegs(unittest.TestCase):
                     rc, out, _ = self._base(self._world(*rows), BOTH, *flags)
                     self.assertEqual(rc, 1, out)
                     self.assertIn(f"  RED      ci — failure at {C[:8]}", out)
+                    self.assertNotIn("  green    ci", out, "the legs' line would say no push run judged the tip")
             answers = self._world(*rows)
             answers["repos/o/r/contents/.github/ship-pr-advisory-checks"] = ADVISORY
             answers["repos/o/r/actions/runs/5/attempts/1/jobs?per_page=100"] = json.dumps(
