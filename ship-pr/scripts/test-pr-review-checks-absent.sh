@@ -639,7 +639,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   no_workflow
   MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
     '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
-     | .[7] |= (.merged_at = "2026-09-20T00:00:00Z" | .head.sha = $s)')
+     | .[0] |= (.merged_at = "2026-09-20T00:00:00Z" | .head.sha = $s)')
   run_gate
   assert_eq "$GATE_RC" 4 "a merge in the page's oldest second is no sample ($GATE_OUTPUT)"
   # A second later, it is the last one.
