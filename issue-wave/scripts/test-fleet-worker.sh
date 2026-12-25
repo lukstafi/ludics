@@ -10593,7 +10593,7 @@ section "section leftover check" && {
 # it must not be falsely blamed for the same leftovers.
 lc="$TMP/leftover"; mir="$TMP/leftover/copy"
 mkdir -p "$mir/issue-wave/scripts" "$mir/scripts" "$lc/tmp"
-cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$mir/issue-wave/scripts/"
+cp "$HERE/fleet-worker.sh" "$HERE/bg-run.sh" "$HERE/windows-driver.ps1" "$mir/issue-wave/scripts/"
 [ ! -f "$HERE/fleet-execution.py" ] || cp "$HERE/fleet-execution.py" "$mir/issue-wave/scripts/"
 cp "$HERE/../../scripts/py" "$HERE/../../scripts/check-silent-setup.sh" "$mir/scripts/"
 copy_package "$mir/lib" || ko "could not copy the package into the mirror (setup)"
