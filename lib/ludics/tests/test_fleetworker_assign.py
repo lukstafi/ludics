@@ -1791,7 +1791,7 @@ class Placement(AssignHarness):
         loop = {"request_id": "loop-1", "state": "running", "tip_run": True, "created_at": "2026-12-25T11:00:00+00:00",
                 "remote_checkout": "/srv/rog/loop", "handle": "bg-run:rog:/srv/runs/run-1",
                 "request": {"execution_host": "rog", "kind": "correctness", "worker": "coordinator", "transport": "coordinator"}}
-        batch = self.busy(1, 9)
+        batch = self.busy(1, 20)  # long enough that a second copy of it, on the free slot, would lose to minix
         batch["record"]["batch"] |= {"checkout": None, "cwd": "/srv/rog/loop"}
         self.boxes = {"rog": self.timed(30, batch, box="rog"), "minix": self.timed(45, box="minix")}
         rc, _, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"), records=[loop], extra=["--skip", "tuf"])
