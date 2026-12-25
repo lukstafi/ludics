@@ -138,16 +138,100 @@ class TurnLock(unittest.TestCase):
             tool.wait()
             self.assertEqual(self.codex("turn_clear\n"), (0, ""))
 
-    def test_a_codex_process_table_that_does_not_read_refuses(self) -> None:
+    # A perl module that gets between codex_procs and one read about one process, $BREAK_PID: `open` of its
+    # file $BREAK under /proc, or macOS's sysctl. $BREAK_AS says what the read meets.
+    BREAK = r"""package Break;
+use strict; no strict "refs"; no warnings;
+sub meets {  # true: the read goes on
+  $ENV{BREAK_AS} eq "handover" or $! = 23, return 0;  # ENFILE
+  if (kill 0, $ENV{BREAK_PID}) { kill USR1 => $ENV{BREAK_PID}; select(undef, undef, undef, 0.05) while kill 0, $ENV{BREAK_PID} }
+  return 1;
+}
+BEGIN {
+  *CORE::GLOBAL::open = sub (*;$@) {
+    return CORE::open($_[0], $_[1]) if @_ == 2;
+    if ($_[2] eq "/proc/$ENV{BREAK_PID}/$ENV{BREAK}") {
+      return CORE::open($_[0], "<", "/") if $ENV{BREAK_AS} eq "read";  # opens, and does not read
+      meets() or return 0;
+    }
+    return CORE::open($_[0], $_[1], @_[2 .. $#_]);
+  };
+  *CORE::GLOBAL::syscall = sub ($@) {
+    (unpack "i3", $_[1])[2] != $ENV{BREAK_PID} or meets() or return -1;
+    return CORE::syscall($_[0], $_[1], $_[2], $_[3], $_[4], $_[5], $_[6]);
+  } if $^O eq "darwin";
+}
+1;
+"""
+
+    def broken(self, pid: int, file: str, how: str) -> str:
+        with open(os.path.join(self.dir, "Break.pm"), "w") as f:
+            f.write(self.BREAK)
+        return f"export PERL5LIB={shlex.quote(self.dir)} PERL5OPT=-MBreak BREAK_PID={pid} BREAK={file} BREAK_AS={how}\n"
+
+    def test_a_codex_listing_that_does_not_read_stops_nothing(self) -> None:
         cli = self.sleeper(*self.NAP, self.dir)
-        for broken in ("ps() { return 1; }", "pgrep() { return 2; }", "awk() { return 2; }"):
-            rc, said = self.codex(f"{broken}\nturn_mark\n", self.dir)
-            self.assertEqual((rc, "cannot list its processes in " in said, "nothing was stopped" in said), (1, True, True), said)
-        cli.kill()
+        broken = ["pgrep() { return 2; }\n"]
+        if sys.platform == "linux":
+            broken += [self.broken(cli.pid, "stat", how) for how in ("error", "read")]
+        else:
+            os.mkdir(os.path.join(self.dir, "bin"))
+            with open(os.path.join(self.dir, "bin", "ps"), "w") as f:
+                f.write('#!/bin/bash\n/bin/ps "$@"; exit 1\n')
+            os.chmod(f.name, 0o755)
+            broken.append(f"PATH={shlex.quote(self.dir)}/bin:$PATH\n")
+        for how in broken:
+            with self.subTest(how=how):
+                rc, said = self.codex(how + "turn_mark\n", self.dir)
+                self.assertEqual((rc, "cannot list its processes in " in said, "nothing was stopped" in said), (1, True, True), said)
+
+    def test_a_codex_scan_that_does_not_read_refuses(self) -> None:
+        refused = "cannot be told: its processes cannot be listed -- "
+        tool = self.sleeper(*self.NAP, self.dir, CODEX_SESSION_ID=self.sid)
+        self.assertEqual(self.codex("turn_mark\n", self.dir), (0, ""))
+        for file, how in (("stat", "error"), ("stat", "read"), ("environ", "error"), ("environ", "read")):
+            if sys.platform == "linux" or (file, how) == ("environ", "error"):
+                with self.subTest(file=file, how=how):
+                    rc, said = self.codex(self.broken(tool.pid, file, how) + "turn_clear\n")
+                    self.assertEqual((rc, refused in said), (1, True), said)
+        tool.kill()
+        tool.wait()
         os.chmod(self.marker, 0)
-        self.assertIn("cannot be told: its processes cannot be listed -- ", self.codex("turn_clear\n")[1])
+        self.assertIn(refused, self.codex("turn_clear\n")[1])
         os.chmod(self.marker, 0o644)
         self.assertEqual(self.codex("turn_clear\n"), (0, ""))
+
+    def test_the_session_in_an_argument_or_another_variable_is_no_sign(self) -> None:
+        sign = f"CODEX_SESSION_ID={self.sid}"
+        self.sleeper(*self.NAP, sign, NOTE=f"a {sign} b")
+        self.assertEqual(self.codex("turn_mark\nturn_clear\n"), (0, ""))
+
+    def test_a_tool_that_hands_over_during_the_scan_refuses(self) -> None:
+        # Below no CLI and reaped by init, it forks and exits after the scan listed it and before its
+        # environment is read: the first scan sees neither process.
+        said_at = os.path.join(self.dir, "pid")
+        tool = ("import os, signal, sys, time\n"
+                "def say(): open(sys.argv[1] + '.new', 'w').write(str(os.getpid())); os.rename(sys.argv[1] + '.new', sys.argv[1])\n"
+                "def over(*_):\n    if os.fork(): os._exit(0)\n    say()\n"
+                "signal.signal(signal.SIGUSR1, over); say()\n"
+                "for _ in range(600): time.sleep(0.1)\n")
+        subprocess.run(["/bin/sh", "-c", '"$@" > /dev/null 2>&1 &', "sh", sys.executable, "-c", tool, said_at],
+                       env={**os.environ, "CODEX_SESSION_ID": self.sid}, check=True)
+
+        def pid() -> int:
+            for _ in range(100):
+                if os.path.exists(said_at):
+                    break
+                time.sleep(0.1)
+            with open(said_at) as f:
+                return int(f.read())
+
+        first = pid()
+        self.addCleanup(lambda: subprocess.run(["kill", str(pid())], check=False))
+        self.assertEqual(self.codex("turn_mark\n"), (0, ""))
+        rc, said = self.codex(self.broken(first, "environ", "handover") + "turn_clear\n")
+        self.assertNotEqual(pid(), first)
+        self.assertEqual((rc, f"still runs: pid {pid()} (" in said), (1, True), said)
 
     def test_a_resume_is_clear_only_when_the_lock_is_free(self) -> None:
         # agy has ended; what it detached twice over, under no run of any kind, holds the lock.
