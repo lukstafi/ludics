@@ -410,7 +410,9 @@ contiguous parts of the case list, closing with `SHARD: part I of N, <n> of <m> 
 workflow that runs every I of the N. A suite hands its arguments to `run_tests "${tests[@]}" -- "$@"`, and a call without the
 `--` is refused, so a new suite cannot silently run whole when given case names. Every case `run_tests` is
 given must already be a defined function, or the run is refused before any case: PR #415 defined a
-case inside another case's body, which a full run reached but a subset could never select. A failed
+case inside another case's body, which a full run reached but a subset could never select. Every
+`test_*` function the suite defines must be on that list, or the run is refused by its name: PR #1988
+added a case without listing it, and the suite passed without running it. A failed
 case does not end the run (#809): `run_tests` runs each case in a subshell of its own, so a failure
 is tallied, the cases after it still run and report, and the run closes with `FAILED: <n> of <m>
 cases: <case>...` on stderr and exits with the first failed case's status. Nothing a case sets in
@@ -819,8 +821,7 @@ ship-pr's shell suites run a third time under Git Bash, in the `git-bash` job on
 boxes boot native Ubuntu a fleet leg there costs a reboot. That job is its own workflow,
 `windows-git-bash.yml`, run nightly and on dispatch rather than per push, since its suites take
 close to two hours of runner time (ludics-lite#339); since ludics#515 the job is a matrix of rows,
-each under 25 minutes, and the merge suite runs in two `SHIP_PR_TEST_SHARD` parts, the api-contract
-suite in three. A PR does not dispatch it by default; one whose change needs Windows
+each under 25 minutes, and the merge suite runs in two `SHIP_PR_TEST_SHARD` parts. A PR does not dispatch it by default; one whose change needs Windows
 evidence (it fixes a Windows failure, or changes behavior only Windows exercises) dispatches it,
 `gh workflow run windows-git-bash.yml --ref <branch> [-f suite=<fixture filename>]`, and cites the run.
 Select `test_fleetworker_winwitness_staging.py` to run the first-checkout case against Git for Windows.
@@ -1774,7 +1775,7 @@ conclusion string leaves every fixture green and the gate reading a head wrong (
 one jq read per belief, and reports each on its own line (`ok`, `MOVED` with the filter and the
 read, or `skip` with the reason it cannot be checked here), so a failure localizes to the field
 that moved; its exit code separates a moved belief (1), an addressed endpoint answering 4xx (4) and
-a read the token was refused (5) from the API not answering or throttling (3), and the reporter
+a read the token was refused (7) from the API not answering or throttling (3), and the reporter
 files everything but the last, naming which: the fields `run_signal`, `build_checks`, `run_jobs` (both advisory job reads), `pr_head_read`,
 `warn_base_drift` and `status_state` index; the workflow file `Base.push_trigger` reads under
 the raw media type (the base64 envelope arriving instead would cost every paths-ignore recognition

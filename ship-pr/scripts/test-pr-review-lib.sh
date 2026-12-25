@@ -69,7 +69,8 @@
 #                                       the snapshot below could not see
 #   run_tests <case>... -- "$@"         the guard below, then each case with a PASS line.
 #                                       A case that is not a defined function when run_tests is
-#                                       reached is refused before any case runs. Case names on
+#                                       reached is refused before any case runs, and so is a
+#                                       `test_*` function the call does not name. Case names on
 #                                       the suite's command line, or SHIP_PR_TEST_CASES="<case>
 #                                       <case>", run only those, and say so on a closing
 #                                       `SUBSET: n of m cases` line; a call without the `--`
@@ -1201,8 +1202,15 @@ check_shadows() {
 # was green, since the outer case defined the inner one before its turn came, but a subset naming
 # the inner case alone had nothing to call — and only the reviewer noticed. A name the register
 # carries and no function answers is a defect of the suite, whichever cases a run selects.
+#
+# The reverse is refused the same way: a `test_*` function no name in the list answers never runs,
+# and the suite passes without it (PR #1988). Boundary: it reads the functions defined when
+# run_tests is reached, by that prefix, so a suite makes one call with its whole list. The libraries' own (test_tmpdir) are in the snapshot and
+# exempt, and so is a function inherited from the environment, which bash records at line 0: the
+# suite defined neither. A case under any other name, or defined later, is not seen.
 run_tests() {
   local test_name cases=() listed=() wanted=() selected=() missing="" undefined="" from
+  local line unlisted=""
   local unchained="" errexit rc first_rc="" passed=0 partial="" shard shard_i shard_n lo hi
   LIB_AT_FOOT=""
   check_shadows
@@ -1221,6 +1229,18 @@ run_tests() {
   done
   [ -z "$undefined" ] || {
     echo "$LIB_BASENAME: REFUSING to run: run_tests names cases that are not defined functions:$undefined — define every case at the top level of the suite, where it exists before the first case runs (a case defined inside another case's body cannot be selected alone)" >&2
+    exit 2
+  }
+  while read -r test_name line _; do
+    case "$test_name" in test_*) ;; *) continue ;; esac
+    [ "$line" != 0 ] || continue
+    # Joined, not lib_is_one_of per name: every listed name is a function's by now, so one word.
+    case " ${cases[*]} " in *" $test_name "*) continue ;; esac
+    [ -z "$(lib_owner_of "$test_name" "$LIB_SNAPSHOT")" ] || continue
+    unlisted="$unlisted $(printf '%q' "$test_name")"
+  done <<<"$(lib_function_table)"
+  [ -z "$unlisted" ] || {
+    printf '%s\n' "$LIB_BASENAME: REFUSING to run: the suite defines test_* functions that run_tests is not given:$unlisted — a case missing from the list never runs and the suite passes without it: list each one, or name a helper without the test_ prefix" >&2
     exit 2
   }
   read -r -d '' -a listed <<<"${SHIP_PR_TEST_CASES:-}" || true
@@ -1430,11 +1450,14 @@ lib_refuse_trap() {
 # deliberate `fail` through. Hence the check under it, which is the same guard the constants probe
 # carries: this file's whole purpose is a refusal, and a refusal that quietly has nothing to say
 # is the failure mode it was written against.
+#
+# This file is matched as the shell recorded it too: executed by a relative path, its functions
+# carry that path and not the resolved one, and run_tests would take test_tmpdir for a case.
 LIB_SNAPSHOT=$(lib_function_table |
-  awk -v h="$HELPER" -v t="$TEST_LIB_FILE" '{
+  awk -v h="$HELPER" -v t="$TEST_LIB_FILE" -v s="${BASH_SOURCE[0]}" '{
     path = $0
     sub(/^[^ ]+ [^ ]+ /, "", path)
-    if (path == h || path == t) print
+    if (path == h || path == t || path == s) print
   }')
 case "$LIB_SNAPSHOT" in
 *[![:space:]]*) ;;
@@ -1770,13 +1793,13 @@ test_the_forward_leaves_nothing_in_tmpdir() {
   tmp="$root/tmpdir"
   mkdir "$tmp"
   control 'gh() { echo "{\"ok\":1}"; }' \
-    'test_forward() {' \
+    'forwards() {' \
     '  cmd_retry api repos/o/n/thing >/dev/null' \
     '  local rc=0' \
     '  (cmd_reply not-a-pr 1 body) 2>/dev/null || rc=$?' \
     '  assert_eq "$rc" 2 "a refused call is the Python exit, carried"' \
     '}' \
-    'test_forward'
+    'forwards'
   assert_eq "$CONTROL_RC" 0 "a forward through the bridge should run, both ways ($CONTROL_ERR)"
   # That ran under the suite's own TMPDIR; again, under one of this case's own.
   TMPDIR="$tmp" control_run "$CONTROL_FILE"
@@ -2241,6 +2264,26 @@ test_a_case_that_is_not_a_function_is_refused() {
   assert_eq "$CONTROL_OUT" "PASS: test_outer
 PASS: test_inner
 PASSED: 2 of 2 cases" "both cases run once the inner one is defined at the top level"
+}
+
+# The reverse of the case above, PR #1988's shape: a case nobody added to the list. The suite is
+# refused by the case's name, whichever cases the run selects.
+test_a_case_the_list_does_not_name_is_refused() {
+  local list
+  two_case_suite 'test_outer() { :; }' 'test_inner() { :; }' 'test_forgotten() { :; }' 'helper() { :; }'
+  for list in '' test_inner; do
+    SHIP_PR_TEST_CASES=$list control_run "$CONTROL_FILE"
+    assert_refused "a suite with an unlisted case (SHIP_PR_TEST_CASES='$list')"
+    assert_contains "$CONTROL_ERR" "that run_tests is not given: test_forgotten —" \
+      "the unlisted case should be named, alone: not a helper, nor the library's own test_tmpdir ($list)"
+  done
+  # A function the environment exported in is not the suite's.
+  two_case_suite 'test_outer() { :; }' 'test_inner() { :; }'
+  test_from_outside() { :; }
+  export -f test_from_outside
+  control_run "$CONTROL_FILE"
+  unset -f test_from_outside
+  assert_eq "$CONTROL_RC" 0 "an inherited test_* function does not refuse the suite ($CONTROL_ERR)"
 }
 
 test_a_subset_under_ci_is_refused() {
@@ -2850,7 +2893,7 @@ test_fixture_call_count_survives_a_command_substitution() {
   control "TEST_ROOT=$(printf '%q' "$root")" \
     'VAR=0' \
     'fixture() { VAR=$((VAR + 1)); fixture_call_count body; }' \
-    'test_counts() {' \
+    'counts() {' \
     '  local n' \
     '  n=$(fixture_call_total body); assert_eq "$n" 0 "a total before any count is 0, not a refusal"' \
     '  n=$(fixture); assert_eq "$n" 1 "the first call"' \
@@ -2867,9 +2910,9 @@ test_fixture_call_count_survives_a_command_substitution() {
     '  fixture_call_reset' \
     '  n=$(fixture_call_count other); assert_eq "$n" 1 "reset with no name zeroes them all"' \
     '}' \
-    'run_tests test_counts -- "$@"'
+    'run_tests counts -- "$@"'
   assert_eq "$CONTROL_RC" 0 "the counter should survive the substitution ($CONTROL_ERR)"
-  assert_contains "$CONTROL_OUT" "PASS: test_counts" "the throwaway case should run"
+  assert_contains "$CONTROL_OUT" "PASS: counts" "the throwaway case should run"
   control 'TEST_ROOT=' 'test_no_root() { fixture_call_count body; }' 'run_tests test_no_root -- "$@"'
   assert_eq "$CONTROL_RC" 1 "with no TEST_ROOT the count is refused, not written somewhere ($CONTROL_ERR)"
   assert_contains "$CONTROL_ERR" "TEST_ROOT is unset" "the refusal should say what is missing"
@@ -3150,6 +3193,7 @@ tests=(
   test_cases_named_on_the_command_line_select_like_the_list
   test_a_suite_that_does_not_forward_its_arguments_is_refused
   test_a_case_that_is_not_a_function_is_refused
+  test_a_case_the_list_does_not_name_is_refused
   test_a_second_library_is_protected_once_it_says_so
   test_protect_library_refuses_a_file_that_defines_nothing
   test_retune_moves_a_constant

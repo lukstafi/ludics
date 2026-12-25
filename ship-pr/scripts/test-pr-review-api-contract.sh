@@ -592,8 +592,8 @@ test_api_sorts_a_failed_read_by_its_status() {
     "HTTP 408|3|3|5 10" \
     "HTTP 425|3|3|5 10" \
     "API rate limit exceeded (HTTP 403)|3|3|5 10" \
-    "HTTP 401|5|1|" \
-    "HTTP 403|5|1|" \
+    "HTTP 401|7|1|" \
+    "HTTP 403|7|1|" \
     "HTTP 404|4|1|" \
     "HTTP 422|4|1|" \
     "Something went wrong while executing your query|3|3|5 10" \
@@ -638,10 +638,10 @@ test_the_exit_trap_cleans_up_and_names_an_unchosen_exit() {
   assert_eq "$SOURCED_RC" 3 "the planted exit should be the child's"
   assert_nothing_left "an exit 3"
   assert_not_contains "$SOURCED_ERR" "stopped early" "an exit the contract chose should not be called an early stop"
-  sourced "exit 7"
-  assert_eq "$SOURCED_RC" 7 "the planted exit should be the child's"
-  assert_nothing_left "an exit 7"
-  assert_contains "$SOURCED_ERR" "the contract stopped early with exit 7 after 0 beliefs (0 moved)" \
+  sourced "exit 9"
+  assert_eq "$SOURCED_RC" 9 "the planted exit should be the child's"
+  assert_nothing_left "an exit 9"
+  assert_contains "$SOURCED_ERR" "the contract stopped early with exit 9 after 0 beliefs (0 moved)" \
     "an exit the contract did not choose should be named"
   sourced "on_exit() { :; }; exit 3"
   assert_contains "$(ls -A "$RUN_TMP")" "pr-review-api-contract." \
@@ -1014,8 +1014,8 @@ test_a_doctored_response_moves_its_pin_and_only_it() {
 
 # One doctored case per feed read_feed reads (ludics#1638): a row that moved, in a field the contract
 # selects, joins or builds a request on, is that feed's own MOVED, made before the use -- never a skip
-# that calls the feed empty, another claim's MOVED, or a jq that stops on the row with exit 5, which
-# the contract's exits call a refused read. `again` ahead of the endpoint doctors its second read
+# that calls the feed empty, another claim's MOVED, or a jq that stops on the row and ends the run
+# there. `again` ahead of the endpoint doctors its second read
 # alone, the feed that moves while the contract runs. <then> is a line that shows what the moved feed
 # keeps from being claimed. The three feeds not here have cases of their own: the
 # repository-wide runs and the green run's check runs below, and this job's own head, read under
@@ -1441,6 +1441,41 @@ test_a_moved_wrapper_is_one_moved_and_its_rows_skip() {
   assert_contains "$CONTRACT_OUT" ", 2 moved," "both readers should reach the verdict"
 }
 
+# A single object is projected as it is read, with no feed's row claim ahead of it, so a jq stops on
+# one of another shape with exit 5, its own. That is a moved belief, named by its section and
+# annotated on a runner, and never a refused read, whose exit is another (the case below). The
+# stop's own counts are the verdict lines printed, a belief that moved before it included.
+test_a_projection_that_stops_on_a_response_is_a_moved_belief() {
+  local stopped="every response has the shape this contract projects it by: jq stopped on one, in the section pulls/<n> — pr_head_read"
+  world_healthy
+  doctor "repos/$REPO/pulls/12" '.head = "bad"'
+  run_contract CONTRACT_SECTIONS=pulls GITHUB_ACTIONS=true
+  assert_eq "$CONTRACT_RC" 1 "a PR whose head is a string should end the run 1 ($CONTRACT_ERR)"
+  assert_contains "$(verdicts)" "MOVED $stopped" "the stop should be a MOVED naming the section it was in"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 1 "the stop should be the one MOVED"
+  assert_contains "$CONTRACT_OUT" "::error::MOVED $stopped" "and an annotation, as pin's are"
+  assert_contains "$CONTRACT_ERR" "Cannot index string" "jq's own error should name what it met"
+  assert_contains "$CONTRACT_ERR" "nothing after it was checked" "the message should say the run is partial"
+  assert_not_contains "$CONTRACT_ERR" "refused the read" "the stop is not a refused read"
+  assert_not_contains "$CONTRACT_OUT" "beliefs checked" "no verdict should be claimed"
+  assert_nothing_left "a stopped projection"
+  stopped_counts_agree
+  # The same response moves a pin first, then stops the projection after it.
+  world_healthy
+  doctor "repos/$REPO" '[]'
+  run_contract CONTRACT_SECTIONS=anchors
+  assert_eq "$CONTRACT_RC" 1 "a repository read that is a list should end the run 1 ($CONTRACT_ERR)"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 2 "the pin and the stop should each be a MOVED"
+  stopped_counts_agree
+}
+stopped_counts_agree() {
+  local claims moved
+  claims=$(verdicts | grep -cE '^(ok    |MOVED )' || true)
+  moved=$(verdicts | grep -c '^MOVED ' || true)
+  assert_contains "$CONTRACT_ERR" "the contract stopped there, after $claims beliefs ($moved moved)" \
+    "the stop should count the beliefs the run printed"
+}
+
 # Exit 3 is transport, not drift, and it ends the run at once — after the retries, with the
 # scratch directory gone and no verdict claimed (ludics-lite#195's manual check, as a case).
 test_an_unanswered_api_exits_3_and_leaves_nothing_behind() {
@@ -1453,8 +1488,11 @@ test_an_unanswered_api_exits_3_and_leaves_nothing_behind() {
   assert_not_contains "$CONTRACT_ERR" "stopped early" "exit 3 is a chosen exit"
   assert_nothing_left "an exit 3"
   run_contract CONTRACT_FIXTURE_FAIL="HTTP 401"
-  assert_eq "$CONTRACT_RC" 5 "a refused read should end the run 5 ($CONTRACT_ERR)"
-  assert_nothing_left "an exit 5"
+  assert_eq "$CONTRACT_RC" 7 "a refused read should end the run 7 ($CONTRACT_ERR)"
+  assert_contains "$CONTRACT_ERR" "the API refused the read" "the message should say so"
+  assert_not_contains "$CONTRACT_OUT" "MOVED" "a refused read is no moved belief"
+  assert_not_contains "$CONTRACT_ERR" "stopped early" "exit 7 is a chosen exit"
+  assert_nothing_left "an exit 7"
   world_healthy
   unanswer "repos/$REPO/pulls/12"
   run_contract CONTRACT_SECTIONS=pulls
@@ -1565,6 +1603,7 @@ tests=(
   test_a_runs_row_that_is_not_an_object_moves_the_runs_row_claim
   test_a_red_run_with_a_string_id_moves_the_runs_row_claim_before_its_jobs_are_read
   test_a_moved_wrapper_is_one_moved_and_its_rows_skip
+  test_a_projection_that_stops_on_a_response_is_a_moved_belief
   test_an_unanswered_api_exits_3_and_leaves_nothing_behind
   test_a_gate_python_that_does_not_answer_exits_2
   test_a_gate_python_that_does_not_classify_a_failed_read_exits_2

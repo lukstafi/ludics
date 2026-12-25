@@ -59,15 +59,16 @@
 #   REVIEWER                 the review app's login without its [bot] suffix (pr-review.sh's)
 #
 # Exit 0: every checkable belief holds. 1: at least one MOVED (listed, all of them — the script
-# does not stop at the first). 3: the API did not answer (no answer, a 5xx, a request timeout —
+# does not stop at the first, except where a jq stops on a response's shape: that is a MOVED too,
+# and it ends the run there). 3: the API did not answer (no answer, a 5xx, a request timeout —
 # 408, 425 — or throttling — 429 or a 403 naming a rate limit — after retries), which is not a
 # moved belief and ends the run
 # at once — every read is an assignment under errexit, so a failed read cannot feed empty data
 # into the claims after it. 4: an endpoint or anchor the contract addresses answered a 4xx other
 # than those — the input was validated, so this is a retired or renamed endpoint (drift), or a
-# wrong anchor; it ends the run the same way. 5: the read was refused (401/403 that is not a rate
+# wrong anchor; it ends the run the same way. 7: the read was refused (401/403 that is not a rate
 # limit) — the token or the workflow's permissions, not a moved belief, but a red a schedule
-# would otherwise hide. Any other exit is the contract stopping early, and the EXIT trap says
+# would otherwise hide; not 5, which is jq's own exit when a program stops on its input. Any other exit is the contract stopping early, and the EXIT trap says
 # so; the workflow reports every exit but 0 and 3, naming which. A belief this repository
 # cannot check prints as `skip`, with the reason, so the unpinned set is visible in every run
 # rather than assumed away.
@@ -185,7 +186,7 @@ WRAPPER_CLAIMS=0
 # the EXIT trap names — reported either way, never a suppressed exit 3. The HTTP status sorts
 # the failures. Throttling (429, or a 403 naming a rate limit), a 5xx and no answer at all are
 # retried three times and are then transport — exit 3, not drift, left to the next run. 401 and
-# 403 otherwise are the token or the workflow's permissions refusing the read — exit 5, not
+# 403 otherwise are the token or the workflow's permissions refusing the read — exit 7, not
 # drift either, but reported. Any other 4xx is the API answering "no such thing" about an input
 # this script validated before asking: a retired or renamed endpoint, or a wrong anchor — exit
 # 4, drift, no retry. GraphQL answers a query it rejects — a field it no longer has, or a PR
@@ -228,7 +229,7 @@ print("withheld" if gh_withheld_escapes(sys.argv[1]) else "-")' "${err%%$'\n'*}"
     *"HTTP 429"* | *"HTTP 408"* | *"HTTP 425"* | *"rate limit"* | *"Rate limit"*) ;; # retried, transport if it persists
     *"HTTP 401"* | *"HTTP 403"*)
       echo "pr-review-api-contract.sh: the API refused the read (the token or the workflow's permissions, not a moved belief): gh api $* -> ${out##*$'\n'}" >&2
-      exit 5
+      exit 7
       ;;
     *"HTTP 4"[0-9][0-9]*)
       echo "pr-review-api-contract.sh: an endpoint the contract addresses answered 4xx (retired, renamed, or a wrong anchor): gh api $* -> ${out##*$'\n'}" >&2
@@ -265,16 +266,37 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/pr-review-api-contract.XXXXXX")
 # the same one spelled with `pwd -P` (ludics-lite#208).
 SCRATCH=$(CDPATH= cd "$SCRATCH" && pwd -P)
 
-# Any exit this script did not choose — a jq that cannot iterate a wrapper that moved, say — is
-# named here, so the log says what stopped and the workflow's reporter (every exit but 0 and 3)
-# has something to point at. Sourcing pr-review.sh installs no trap of its own for this one to
+# A MOVED belief on a GitHub runner is an error annotation too, so a reader of the job's log
+# (`pr-review.sh advisory-reds`, #920) names it rather than the runner's generic exit; % and line
+# breaks escaped as a workflow command's data requires.
+annotate_moved() { # <belief>
+  [ -n "${GITHUB_ACTIONS:-}" ] || return 0
+  local data="${1//'%'/%25}"
+  data="${data//$'\r'/%0D}"
+  printf '::error::MOVED %s\n' "${data//$'\n'/%0A}"
+}
+
+# Any exit this script did not choose is named here, so the log says what stopped and the workflow's
+# reporter (every exit but 0 and 3) has something to point at. Exit 5 is jq's alone, its runtime
+# error, since every exit this script chooses is another: a projection outside `pin` met a response
+# of another shape, `.head.sha` on a string say. That is a moved belief, so it is reported as one,
+# under the section it stopped in, and the run exits 1. Sourcing pr-review.sh installs no trap of its own for this one to
 # replace (it leaves nothing behind since its shell half was retired); when it did, this trap
 # called its cleanup by name rather than restating it (ludics-lite#195).
 on_exit() {
-  local rc=$?
+  local rc=$? belief
   rm -rf "$SCRATCH"
   case "$rc" in
-  0 | 1 | 2 | 3 | 4 | 5) ;;
+  0 | 1 | 2 | 3 | 4 | 7) ;;
+  5)
+    CLAIMS=$((CLAIMS + 1))
+    MOVED=$((MOVED + 1))
+    belief="every response has the shape this contract projects it by: jq stopped on one, in the section ${SECTION:-before the first}"
+    printf 'MOVED %s\n' "$belief"
+    annotate_moved "$belief"
+    echo "pr-review-api-contract.sh: the contract stopped there, after $CLAIMS beliefs ($MOVED moved): jq's own error above names the field, and nothing after it was checked" >&2
+    exit 1
+    ;;
   *) echo "pr-review-api-contract.sh: the contract stopped early with exit $rc after $CLAIMS beliefs ($MOVED moved): a shape it did not expect, most likely — read the log as drift until shown otherwise" >&2 ;;
   esac
 }
@@ -293,14 +315,7 @@ pin() {
     MOVED=$((MOVED + 1))
     printf 'MOVED %s\n      filter: %s\n      read:   %s\n' "$belief" "$filter" \
       "$(jq -c . <<<"$json" 2>/dev/null | cut -c1-400)"
-    # On a GitHub runner the moved belief is an error annotation too, so a reader of the job's
-    # log (`pr-review.sh advisory-reds`, #920) names it rather than the runner's generic exit;
-    # % and line breaks escaped as a workflow command's data requires.
-    if [ -n "${GITHUB_ACTIONS:-}" ]; then
-      local data="${belief//'%'/%25}"
-      data="${data//$'\r'/%0D}"
-      printf '::error::MOVED %s\n' "${data//$'\n'/%0A}"
-    fi
+    annotate_moved "$belief"
   fi
 }
 
@@ -322,7 +337,11 @@ skip() { # <belief> <why>
   printf 'skip  %s — %s\n' "$1" "$2"
 }
 
-section() { printf '\n== %s\n' "$*"; }
+SECTION="" # the last header printed, for the EXIT trap
+section() {
+  SECTION="$*"
+  printf '\n== %s\n' "$*"
+}
 
 # read_feed: how every feed is first read, and validated before anything is taken from it. A feed is a
 # REST list the contract takes a row, a field or a count from outside a claim, or makes several
@@ -335,8 +354,7 @@ section() { printf '\n== %s\n' "$*"; }
 # other side of the comparison.
 # (What the GATE's projections read off a row stays with the claims that name those projections.) So
 # drift in a feed is a MOVED naming the read, the row and the field: never a skip that calls a moved
-# list an empty one, nor a jq that stops on the row with exit 5, which this script's exits call a
-# refused read (ludics#1638).
+# list an empty one, nor a jq that stops on the row, which ends the run there (ludics#1638).
 #   FEED_OK    set when both claims hold; empty, the feed is read no further and the claims on it skip
 #   FEED       the rows, when one endpoint was read and FEED_OK; else []
 #   FEED_ROWS  how many rows, over every endpoint; with none, the row claim is not made: the consumer
