@@ -152,6 +152,8 @@ brief:
 - THE TREE LINES (ludics#2028, ``treestate.py``): ``slot --own-checkout <dir>`` also writes the
   commit and the state of that checkout to the batch's log, as its command starts and once it has
   ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
+- THE BATCH LOG (ludics#181, ``batchlog.py``): a batch that took a slot leaves one line in the box's
+  ``batches.jsonl`` once its command has ended: command, start, end, status, and how long it waited.
 - THE RUN'S BINDING (ludics#1933): ``slot --request <id>`` names the reservation the batch's
   bg-run.sh directory belongs to, as leg.py's THE RUN'S REQUEST does for a leg, so a close-out can
   tie the run to it (execution.py's THE RUN'S REQUEST). ``--bg`` passes it to the run it spawns;
@@ -417,7 +419,7 @@ from ludics.fleetworker.config import (
     in_roster,
     short_hostname,
 )
-from ludics.fleetworker import cotenants, graces, group, holders, idleleg, slotrecord, treestate
+from ludics.fleetworker import batchlog, cotenants, graces, group, holders, idleleg, slotrecord, treestate
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
@@ -942,7 +944,7 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
                 deadline: int | None, nested: bool = False,
                 recorder: "Recorder | None" = None, on_start: Callable[[], None] | None = None,
                 record: RunRecord | None = None, expired: str = "",
-                tree: treestate.TreeLines | None = None) -> NoReturn:
+                tree: treestate.TreeLines | None = None, logged: batchlog.BatchLine | None = None) -> NoReturn:
     """Run the command: resolved before the guard (a command that cannot be found takes no
     inhibitor), the guard beside it when there is one, then the command as the leader of a process
     group of its own, which a deadline or a signal to this wrapper ends (THE GROUP, ``group.py``).
@@ -962,7 +964,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     deadline starts to count. ``record`` (THE RUN RECORD, ``holdrecord.py``: a hold's ``--record``)
     takes the command's output and, once it has ended, its status. ``expired`` (THE SHORT LANE) is
     said once the deadline has ended the command, before the wrapper exits 124. ``tree`` (THE TREE
-    LINES) is a slot batch's, written around the command."""
+    LINES) is a slot batch's, written around the command; ``logged`` (THE BATCH LOG) is one's too,
+    appended once the command has ended."""
     if shutil.which(command[0]) is None:
         refuse_unrunnable(prefix, box, command, "no such executable")
     if prefix == SLOT_PREFIX and unguarded_pipeline(command):
@@ -1007,17 +1010,9 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     if recorder is not None and pgid:
         recorder.closed(pgid[0])
     if record is not None and pgid:
-        match outcome:
-            case group.Exited(code=code):
-                record.ended(pgid[0], code, "exited")
-            case group.Expired():
-                record.ended(pgid[0], 124, "deadline")
-            case group.Killed(signum=signum):
-                record.ended(pgid[0], 128 + signum, f"signal {signal_word(signum)}")
-            case group.Interrupted(signum=signum):
-                record.ended(pgid[0], 128 + signum, f"interrupted {signal_word(signum)}")
-            case _:
-                assert_never(outcome)
+        record.ended(pgid[0], *ending(outcome))
+    if logged is not None:
+        logged.ended(*ending(outcome))
     if tree is not None:
         tree.ended(f"SIG{signal_word(outcome.signum)}" if isinstance(outcome, group.Interrupted) else "")
     match outcome:
@@ -1029,6 +1024,22 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
             raise cli.Exit(124)
         case group.Killed(signum=signum) | group.Interrupted(signum=signum):
             group.die_of(signum)
+        case _:
+            assert_never(outcome)
+
+
+def ending(outcome: group.Outcome) -> tuple[int, str]:
+    """The shell status a command's end reads as, and a record's words for how it ended (holdrecord.py's
+    ``outcome``)."""
+    match outcome:
+        case group.Exited(code=code):
+            return code, "exited"
+        case group.Expired():
+            return 124, "deadline"
+        case group.Killed(signum=signum):
+            return 128 + signum, f"signal {signal_word(signum)}"
+        case group.Interrupted(signum=signum):
+            return 128 + signum, f"interrupted {signal_word(signum)}"
         case _:
             assert_never(outcome)
 
@@ -1259,7 +1270,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
               owed: Callable[[float], str | None] | None = None,
               measuring: Callable[[], str] | None = None, own_checkout: str = "",
               lane: int | None = None, short: bool = False, leg_read: LegRead | None = None,
-              cpu_on_tokens: bool = False) -> NoReturn:
+              cpu_on_tokens: bool = False, logged: batchlog.BatchLine | None = None) -> NoReturn:
     """Wait up to ``wait`` seconds for a slot (a GPU token unless ``cpu``), then run the command in it;
     from the first pass that finds none free, under a WaitingRecord (``waiting``, when the window
     wait already keeps one). ``owed`` (THE OWN MEASUREMENT) is asked every ``OWN_POLL`` seconds of
@@ -1275,7 +1286,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     by the caller) goes into the holder record, so ``--holders`` can say whose checkout a confirmed
     hold is (ludics#1745), and is the checkout THE TREE LINES read. ``lane`` is THE SHORT LANE's slot (``lane_slot``, resolved by the caller;
     None: no lane), ``short`` whether this batch declared ``--short``, ``cpu_on_tokens`` whether the
-    box is under THE SHARED TOKENS."""
+    box is under THE SHARED TOKENS. ``logged`` is THE BATCH LOG's, told when the slot is taken."""
     order = slot_order(cap, tokens, cpu, reservation, lane, short, cpu_on_tokens)
     # The lane as this batch's class sees it: an ordinary batch kept out of a slot of its legal order.
     kept_out = lane is not None and not short and lane in slot_order(cap, tokens, cpu, reservation, None, False,
@@ -1351,6 +1362,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             in_lane = index == lane
             taken = record_holder(descriptor, command, bound, own_checkout=own_checkout or None, short=short,
                                   lane=in_lane)
+            if logged is not None:
+                logged.took(index, taken)
 
             def counting() -> None:
                 if bound is not None:
@@ -1367,7 +1380,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             os.environ["FLEET_SLOT_HELD"] = f"{box} {index} {cap} {'gpu' if not tokens or index <= tokens else 'cpu'}"
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
                         on_start=counting, expired=short_expired(box, bound) if short else "",
-                        tree=treestate.TreeLines(f"{SLOT_PREFIX} {box}", own_checkout) if own_checkout else None)
+                        tree=treestate.TreeLines(f"{SLOT_PREFIX} {box}", own_checkout) if own_checkout else None,
+                        logged=logged)
         if leg_read is not None and waiting is not None and (left := deadline - time.monotonic()) > 0:
             try:
                 leg_read(left)
@@ -2487,6 +2501,8 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
             case _:
                 assert_never(verdict)
     own = parsed.own_checkout
+    # THE BATCH LOG: its wait counts from here, past this batch's own admission read.
+    logged = batchlog.BatchLine(directory, box, command, "cpu" if cpu else "gpu", parsed.request, own)
     if own and (line := own_measurement(records, box, own)) is not None:
         # THE OWN MEASUREMENT, at admission: refused at once, the window wait or not.
         release_waiter(cfg, waiter)
@@ -2578,7 +2594,8 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
               lambda: release_waiter(cfg, waiter), reservation, owed=owed_now if own else None,
               measuring=None if inside else measuring_now, leg_read=leg_read,
               own_checkout=os.path.realpath(own) if own else "",
-              lane=lane_slot(cap, tokens, reservation, cpu_on_tokens), short=parsed.short, cpu_on_tokens=cpu_on_tokens)
+              lane=lane_slot(cap, tokens, reservation, cpu_on_tokens), short=parsed.short, cpu_on_tokens=cpu_on_tokens,
+              logged=logged)
 
 
 def outstanding_at_timeout(records: list[dict[str, Any]], box: str) -> str:

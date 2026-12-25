@@ -1828,7 +1828,7 @@ class RetryRule(unittest.TestCase):
             payload = json.dumps({"request_id": "r", "evidence": evidence, "verdict": "pass"})
             with mock.patch.object(execution, "listing", return_value=listing), \
                     mock.patch.object(execution, "gpu_record_evidence", return_value="GPU co-tenants on rog (rog:/q): fresh") as fresh:
-                out = json.loads(execution.with_gpu_record(cfg, payload))
+                out = json.loads(execution.with_box_evidence(cfg, payload))
             out["fresh"] = fresh.called
             return out
         self.assertEqual(gpu(self.rec(), "ok")["evidence"], self.LANDED["evidence"])
@@ -2072,12 +2072,12 @@ class GpuClause(unittest.TestCase):
     def test_the_exact_evidence_then_a_clause_is_a_retry(self) -> None:
         for clause in ("GPU co-tenants on rog (rog:/p): x", "no GPU co-tenant record on rog (/p): y",
                        "GPU co-tenant record unread: rog did not answer"):
-            self.assertTrue(execution.gpu_clause("a; b", f"a; b; {clause}", "rog"), clause)
+            self.assertTrue(execution.box_clause("a; b", f"a; b; {clause}", "rog"), clause)
 
     def test_a_shorter_evidence_is_not(self) -> None:
-        self.assertFalse(execution.gpu_clause("a", "a; b; GPU co-tenants on rog (rog:/p): x", "rog"))
-        self.assertFalse(execution.gpu_clause("a", "a; GPU co-tenants on minix (minix:/p): x", "rog"))
-        self.assertFalse(execution.gpu_clause("a", "a", "rog"))
+        self.assertFalse(execution.box_clause("a", "a; b; GPU co-tenants on rog (rog:/p): x", "rog"))
+        self.assertFalse(execution.box_clause("a", "a; GPU co-tenants on minix (minix:/p): x", "rog"))
+        self.assertFalse(execution.box_clause("a", "a", "rog"))
 
 
 class LeftoverWarning(unittest.TestCase):

@@ -1720,7 +1720,9 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
     plan_bound=${nest[1]}
     [ "$plan_bound" -le "$short_bound" ] 2>/dev/null || plan_bound=$short_bound
     cd "$wt" || refuse "cannot enter $wt for the slot plan"
-    fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" --cpu --short --deadline "$plan_bound" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
+    # No runner starts in this slot, so its batch line has no mark to find (batchlog.py, LEG_ENV).
+    FLEET_SLOT_LEG="$request"$'\n'"$#"$'\n'/dev/null$'\n'"$wt" \
+      fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" --cpu --short --deadline "$plan_bound" -- "${gate[@]}" "" -- "./$pin_plan" "$@" </dev/null >"$planned"; plrc=$?
     cd "$here" || cd / || refuse "cannot leave $wt after the slot plan"
     # Only the plan's gate's go lets the leg go on: a plan's slot that refused before its gate (a
     # window at its admission, say) or a gate that left no verdict refuses the leg, whatever the
@@ -1918,7 +1920,10 @@ FLEET_LEG_RUNS
 # does not end it before the control is reverted and its files are removed.
 stop_asked=""
 trap 'stop_asked=1' TERM INT HUP
-fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$SKILLS_REPO/scripts/py" "$co" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
+# THE BATCH LOG (batchlog.py, LEG_ENV): whose slot this is, that its command ends in the runner's words,
+# and where the runner's start is marked: a leg refused at its gate leaves no line.
+FLEET_SLOT_LEG="$request"$'\n'"$#"$'\n'"$results"$'\n'"$wt" \
+  fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$SKILLS_REPO/scripts/py" "$co" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
 trap '' PIPE
 [ -z "$stop_asked" ] || say "stopped (a signal from the leg's stop, or its group's): the wrapper exit $wrc"
 # THE GATE's verdict, when the gate ran and the wrapper was not stopped (a stop is said as it was).
