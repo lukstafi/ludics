@@ -305,6 +305,25 @@ class Grammar(unittest.TestCase):
                 self.assertIn(named, err)
 
 
+class MergeTurns(unittest.TestCase):
+    """MERGE TURNS (#1921): the switch older readers never open."""
+
+    def test_only_the_one_line_switches_turns_on(self) -> None:
+        for text in ("lease fleet\n", "# why\n\n \tlease  fleet \r\n# end"):
+            self.assertTrue(mergebuild.parse_turns(text), text)
+        for text in ("", "# lease fleet\n", "lease local\n", "lease fleet now\n", "lease fleet\nlease fleet\n",
+                     "lease fleet # why\n", "requires-grammar 7\nlease fleet\n"):
+            self.assertFalse(mergebuild.parse_turns(text), text)
+
+    def test_this_repository_takes_turns_and_its_config_stays_readable_to_older_callers(self) -> None:
+        root = Path(__file__).resolve().parents[3]
+        self.assertTrue(mergebuild.parse_turns((root / mergebuild.TURNS_FILE).read_text(encoding="utf-8")))
+        config, err = parsed((root / mergebuild.CONFIG_FILE).read_text(encoding="utf-8"))
+        self.assertIsInstance(config, BuildConfig, err)
+        assert isinstance(config, BuildConfig)
+        self.assertFalse(config.fleet_lease, "a caller that started before #1921 refuses that line here")
+
+
 class GrammarFloor(unittest.TestCase):
     """THE GRAMMAR FLOOR (grammar.py, #936): a config requiring a grammar above this checkout's is
     AboveGrammar, read no further; a met floor reads the file as before."""
@@ -2028,6 +2047,46 @@ class OwnMeasurement(Repo):
         self.assertIn("--slot-wait <seconds>", out, "a slot refusal names the override (#1724)")
         self.assertNotIn("is your own", out)
         self.assertNotIn("conclude your", out)
+
+    def test_a_turns_refused_slot_says_what_to_run_again_and_its_waits_ignore_the_ceiling(self) -> None:
+        """MERGE TURNS (#1921): one line to act on, for a first build and a refresh alike."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        config = BuildConfig("true", ("*.sh",))
+        again = "pr-review.sh merge -C /c owner/repo#7 --wait"
+
+        def refused(turn: str, rc: int = 1, override: int | None = None, *, refresh: bool = False) -> cli.Exit:
+            with (
+                mock.patch.object(mergebuild, "_slot_runner", return_value=self.runner(rc)),
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(cli.Exit) as caught,
+            ):
+                mergebuild._build(  # pyright: ignore[reportPrivateUsage]
+                    "owner/repo", "7", head, "main", self.tip, config, "test", checkout=self.clone, turn=turn, refresh=refresh,
+                    ceiling=mergebuild.Ceiling(_Clock(1000), 1000 + 7200),
+                    slot_wait=None if override is None else mergebuild.SlotOverride(override, "--slot-wait"),
+                )
+            return caught.exception
+
+        def given() -> tuple[str, str]:
+            argv = Path(self.dir, "argv").read_text().split("\n")
+            return argv[argv.index("--wait") + 1], next(w for w in argv if w.startswith("--wait-window="))
+
+        for rc, override, refresh, waits, source in (
+            (1, None, False, "1800", "the default under a merge turn"), (4, None, True, "1800", "the default under a merge turn"),
+            (1, 5, False, "5", "--slot-wait"), (1, 3600, False, "3600", "--slot-wait"),
+        ):
+            with self.subTest(rc=rc, override=override, refresh=refresh):
+                exc = refused(again, rc, override, refresh=refresh)
+                self.assertEqual(given(), (waits, "--wait-window=1800"))
+                self.assertEqual(exc.rc, 3)
+                self.assertNotIn("\n", exc.message)
+                self.assertIn(f"did not start the build of its merge commit (exit {rc};", exc.message)
+                self.assertIn(f"Run the same merge again: {again} -- the merge lease is free", exc.message)
+                self.assertIn(f"{waits}s for a free slot ({source}) and 1800s for a measurement", exc.message)
+                self.assertIn("--slot-wait <seconds> lengthens the wait for a free slot", exc.message)
+        self.assertEqual(refused(again, mergebuild.OWN_STATUS).rc, 4, "the worker's own measurement is no turn's refusal")
+        self.assertNotIn("merge lease", refused("").message)
+        self.assertEqual(given(), ("7200", "--wait-window=7200"), "no turn: what is left of --wait, as before")
 
 
 class ShortLane(Repo):

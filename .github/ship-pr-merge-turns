@@ -1,0 +1,5 @@
+# This repository's merges take turns (ludics#1921): `pr-review.sh merge` holds the fleet merge lease
+# from its read of main to its merge call, so a merge build is not overtaken by another merge.
+# lib/ludics/prreview/mergebuild.py's MERGE TURNS has the grammar, and why this is not a line of
+# ship-pr-merge-build.
+lease fleet

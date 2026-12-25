@@ -110,13 +110,13 @@ N` for three threads that existed, because its paginated GraphQL lookup had 503'
 
 For the `gh` calls this skill makes outside the script — an ad-hoc `api` read, say — use
 `pr-review.sh retry [--read] <gh args…>` rather than hand-rolling a
-`for i in 1 2 3; do … && break; sleep; done` loop (which one outage session wrote five times).
+`for i in 1 2 3; do … && break; sleep; done` loop.
 Writes are retried only on gateway refusals (a 502 or 503, which no backend ran), so a merge or a
 comment cannot be sent twice; a 500 or a 504 (the gateway gave up waiting on a backend that may
 have finished) is never re-sent, and its exit 3 says `AMBIGUOUSLY`: read the state first. Do not
-route `gh pr comment` through `retry`, though: it is the one call that cannot take the
-`owner/name#<pr>` argument this skill standardizes on (it wants a bare number plus `--repo`, or a
-full URL), so it fails on the argument and invites hand-building a PR URL. Use `comment` below.
+route `gh pr comment` through `retry`, though: it cannot take
+`owner/name#<pr>` (it wants a bare number plus `--repo`, or a
+full URL). Use `comment` below.
 
 **Name the repo in the PR argument: `owner/name#<pr>`.** It works from any directory. A bare
 number works in one place only: the checkout whose branch is that PR's head, where every verb that
@@ -898,7 +898,7 @@ flight: a CI with `cancel-in-progress` cancels that run, and its verdict on the 
 **Where the repository asks, `merge` builds the merge commit first** (ludics-lite#611). A repository
 that names a build in `.github/ship-pr-merge-build` on its default branch gets the gated head built
 merged with the base's tip, locally (in the box's run-time slot where it has slots, waiting for one
-what is left of `--wait`, at least 30 min, or `--slot-wait <seconds>` (`SHIP_PR_MERGE_SLOT_WAIT`);
+what is left of `--wait`, at least 30 min (under merge turns, just that), or `--slot-wait <seconds>` (`SHIP_PR_MERGE_SLOT_WAIT`);
 with `timeout` at most 1800 s, in the short-batch lane too),
 before the merge, and the merge refused when that build fails. The merge still waits only on the head's
 own verdict, so roll-forward stands. `prreview/mergebuild.py`'s
@@ -922,7 +922,8 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   on any box, but never a `linux:*` need, whose record is an `os=Linux` `linux-shell` receipt.
 - **`NOT re-tested`** (#1726): the CI jobs the config's `merge-ref-job` lines name passed on this very
   merge, so only `merge-ref-rest` is left to run (THE MERGE REF). A green PR alone never skips a build.
-- **An overrun** (exit 4) says whether a re-run will likely repeat it; when it says so, raise
+- **A refused slot** (exit 3, the build never started): run the same merge again.
+- **An overrun** (exit 4) says whether a re-run will likely repeat it; when so, raise
   `timeout` on the default branch instead of re-running (`prreview/buildhistory.py`).
 - **Your own measurement window** (exit 4, "conclude your EXECUTION_RESULT first"): the build
   would wait for a window only your result concludes. Report the result, then merge again.
@@ -940,9 +941,10 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   lands a merge UNBUILT where a side changed nothing (#936). `trigger always` makes the build the
   repository's merge gate; such a repository
   may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
-  does not (another platform, a clean-room install). `lease fleet` goes only alongside `trigger
-  always`. Before enabling it (`merge.py`'s MERGE LEASE), drain any
-  in-flight merges and enable it only once `pr-review.sh lease-preflight <owner/repo>` passes
+  does not. `lease fleet` goes with `trigger always`; elsewhere
+  `.github/ship-pr-merge-turns` makes merges take turns (MERGE TURNS).
+  Before enabling `lease fleet` (`merge.py`'s MERGE LEASE), drain
+  in-flight merges, then wait until `pr-review.sh lease-preflight <owner/repo>` passes
   across every merging box: it also refuses a box that rejects the line, is unreachable, or
   resolves a different anchor (`prreview/leasepreflight.py` states what its snapshot cannot see). A
   `comments <glob>` line

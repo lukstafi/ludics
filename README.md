@@ -797,6 +797,9 @@ sides changed a `lib/*.py` path, `pr-review.sh merge` runs the package's unit te
 merged with `main`'s tip and refuses the merge when they fail, as the merge of #700 and #698 would
 have been refused. Independently, when each side changed a skill, reference or the word-ceiling
 register, it runs `scripts/check-prompts.sh` on that merge before taking any slot (#1826).
+`.github/ship-pr-merge-turns` makes this repository's merges take turns: each holds the fleet merge
+lease from its read of `main` to its merge call, so no other `pr-review.sh merge` lands during its
+build (#1921).
 The shell suites, pyright, the rest of lint and Python clashes across different files stay with
 the integration loop on `main`. Alongside the suites runs the `lint` job, which is
 `scripts/preflight.sh` step by step: `bash -n`, shellcheck at error severity, the mode bits, the
@@ -1379,7 +1382,9 @@ the merge call, to a checkpoint's hold, and to a base that moves after it. It al
 `merge-build --plan-only` with an owed run before and after a record admits it, a config with no plan line, and a malformed verdict. The plan-only
 unit case refuses any slot probe. `merge-build --recheck-only` (#1963) is run on a clash the plan would hide behind an owed run.
 The lease takeover case checks that `merge` logs acquisition and acknowledged release around
-the refreshed build. `lib/ludics/tests/test_prreview_mergelease.py` also covers the read-only
+the refreshed build. The two merge turn cases (#1921) check that the first build already holds the lease,
+taken over from a dead holder, and that a merge with no build takes and returns it. The `Turns` cases of
+`lib/ludics/tests/test_prreview_merge.py` race two merges against the real anchor script. `lib/ludics/tests/test_prreview_mergelease.py` also covers the read-only
 lease preflight, including a box that rejects the directive, resolves another anchor directory,
 is unreachable, or has recognizable in-flight ship-pr merge processes.
 

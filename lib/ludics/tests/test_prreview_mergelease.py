@@ -431,6 +431,52 @@ class ClientLease(unittest.TestCase):
         self.assertIn("held by owner/name#8", refused.exception.message)
         self.assertEqual(call.call_args_list, [mock.call("take", timeout=10), mock.call("take", timeout=5)])
 
+    def test_a_turn_rides_out_a_short_silence_and_never_enters_on_a_long_one(self) -> None:
+        """#1921: a silent anchor says nothing of a holder another box may be renewing for."""
+        silent, taken = [255, 124, 255], proc.Completed(0, "taken\n", "")
+        for rcs, turn, entered in ((silent, True, True), (silent, False, False), ([255] * 60, True, False),
+                                   ([1], True, False), ([127], True, False)):
+            with self.subTest(rcs=rcs[:3], turn=turn):
+                elapsed = 0.0
+
+                def advance(seconds: float) -> None:
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                replies = [proc.Completed(0, "held\t8\n", ""), *(proc.Completed(rc, "", "") for rc in rcs), taken,
+                           proc.Completed(0, "released\n", "")]
+                lease = mergelease.MergeLease("owner/name", "7", wait=3600, turn=turn)
+                inside = False
+                refused: cli.Exit | None = None
+                with mock.patch.object(proc, "run_tool", side_effect=replies), contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        with lease.held(FuncClock(time=lambda: elapsed, sleep=advance)):
+                            inside = True
+                    except cli.Exit as exc:
+                        refused = exc
+                self.assertEqual(inside, entered)
+                self.assertEqual(None if refused is None else refused.rc, None if entered else 3)
+                if len(rcs) > 3:
+                    self.assertGreaterEqual(elapsed, mergelease.TTL)
+
+    def test_a_turns_wait_that_runs_out_refuses(self) -> None:
+        elapsed = 0.0
+
+        def advance(seconds: float) -> None:
+            nonlocal elapsed
+            elapsed += seconds
+
+        lease = mergelease.MergeLease("owner/name", "7", wait=2000, turn=True)
+        with (
+            mock.patch.object(lease, "_call", return_value="held\t8\n"),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(cli.Exit) as refused,
+            lease.held(FuncClock(time=lambda: elapsed, sleep=advance)),
+        ):
+            self.fail("the busy lease let a new holder in")
+        self.assertEqual(refused.exception.rc, 1)
+        self.assertIn("merge lease wait ran out after 2000s", refused.exception.message)
+
     def test_a_bad_acquisition_reply_cannot_enter_the_gate(self) -> None:
         lease = mergelease.MergeLease("owner/name", "7")
         with (

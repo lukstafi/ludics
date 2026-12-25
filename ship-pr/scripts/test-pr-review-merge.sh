@@ -120,6 +120,7 @@ COMPARE_FORWARD=""                     # nonempty = the compare from the tip to 
 COMPARE_REVERSE=""                     # nonempty = the compare from the head to the tip (the base's)
 MERGE_BUILD_CONFIG=""                  # nonempty = the config's contents; empty = no file (a 404)
 MERGE_BUILD_CONFIG_FAIL=""             # nonempty = the config read answers with a 503
+MERGE_TURNS=""                         # the body of .github/ship-pr-merge-turns; empty = no such file
 MERGE_REF_COMMIT=""                    # nonempty = the merge commit the PR's run tested, as git/commits serves it
 MERGE_CWD=""                           # nonempty = the directory merge runs in
 MERGEABLE=true                         # what the mergeable read answers; FAIL = it does not answer
@@ -530,6 +531,16 @@ gh() {
       printf 'gh: Not Found (HTTP 404)\n' >&2
       return 1
       ;;
+    # Whether the repository's merges take turns (#1921).
+    *"repos/$REPO/contents/.github/ship-pr-merge-turns")
+      printf 'CALL merge-turns\n' >>"$CALLS_FILE"
+      if [ -n "$MERGE_TURNS" ]; then
+        printf '%s\n' "$MERGE_TURNS"
+        return 0
+      fi
+      printf 'gh: Not Found (HTTP 404)\n' >&2
+      return 1
+      ;;
     *) bail "unexpected header read: $*" ;;
     esac
     ;;
@@ -915,6 +926,7 @@ reset() {
   COMPARE_REVERSE=""
   MERGE_BUILD_CONFIG=""
   MERGE_BUILD_CONFIG_FAIL=""
+  MERGE_TURNS=""
   MERGE_CWD=""
   MERGEABLE=true
   MERGEABILITY=$'true\tclean'
@@ -4998,6 +5010,51 @@ test_a_merge_takes_over_an_expired_lease_for_the_refresh() {
   assert_clone_untouched
 }
 
+# Merge turns (#1921): with .github/ship-pr-merge-turns the lease is taken before the base is read,
+# so the first build already runs under it, as does a refresh an outside push causes.
+test_a_merge_turn_covers_the_first_build() {
+  reset
+  moving_build_fixture compatible
+  MERGE_BUILD_CONFIG=$'command sh "$BUILD_PROBE" full\ninput *.sh\ntimeout 120'
+  MERGE_TURNS=$'# taken in turn\nlease fleet'
+  export FLEET_ANCHOR=local FLEET_ANCHOR_STATE="$TEST_ROOT/turn-anchor"
+  export BUILD_LEASE_RECORD="$FLEET_ANCHOR_STATE/merge-leases/owner-example/repo.lease"
+  export BUILD_LEASE_PROBE="$TEST_ROOT/turn-probe"
+  unset FLEET_REGISTRY_PIN
+  mkdir -p "$(dirname "$BUILD_LEASE_RECORD")"
+  printf '%s\t%s\t%s\n' 00000000000000000000000000000001 8 1 >"$BUILD_LEASE_RECORD"
+  BUILD_PROBE_MOVES="$BUILD_TIP $BUILD_LATER" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "building in turn"
+    return 0
+  fi
+  assert_eq "$MERGE_RC" 0 "a dead holder's turn is taken over and the merge lands ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDERR" "took over the expired merge lease of $REPO#8" "the dead holder is named"
+  assert_eq "$(cat "$BUILD_LEASE_PROBE")" "$(printf '7\n7\n')" "the first build and the refresh both hold the lease"
+  assert_eq "$(merge_calls)" 1 "one merge call follows"
+  [ ! -e "$BUILD_LEASE_RECORD" ] || bail "the merge turn survived the call"
+  assert_clone_untouched
+}
+
+test_a_merge_with_no_build_takes_its_turn_too() {
+  reset
+  build_fixture notes
+  MERGE_BUILD_CONFIG=$MERGE_BUILD_SH
+  MERGE_TURNS='lease fleet'
+  export FLEET_ANCHOR=local FLEET_ANCHOR_STATE="$TEST_ROOT/no-build-anchor"
+  unset FLEET_REGISTRY_PIN
+  run_merge
+  assert_eq "$MERGE_RC" 0 "a merge that needs no build lands ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "merge build $REPO#7: no build" "nothing was built"
+  assert_contains "$MERGE_STDERR" "$REPO#7: acquired merge lease on local" "it took its turn"
+  assert_contains "$MERGE_STDERR" "$REPO#7: merge lease release acknowledged on local" "and gave it back"
+  MERGE_TURNS='lease flet'
+  run_merge
+  assert_eq "$MERGE_RC" 2 "a misspelt turns file refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDERR" ".github/ship-pr-merge-turns is not one \`lease fleet\` line" "naming the file"
+  assert_no_merge_call
+}
+
 test_a_build_with_a_symbolic_initial_base_is_refused() {
   reset
   build_fixture compatible
@@ -6026,6 +6083,8 @@ tests=(
   test_a_second_move_that_overlaps_the_pr_is_refused
   test_a_base_that_outruns_the_refresh_limit_is_refused
   test_a_merge_takes_over_an_expired_lease_for_the_refresh
+  test_a_merge_turn_covers_the_first_build
+  test_a_merge_with_no_build_takes_its_turn_too
   test_a_build_with_a_symbolic_initial_base_is_refused
   test_a_build_with_an_unread_current_base_is_refused
   test_a_build_cannot_authorize_a_retargeted_merge
