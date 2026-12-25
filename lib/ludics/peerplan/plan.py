@@ -172,7 +172,7 @@ def select_model(role: str, configured: PlanningModel | None, model: str | None,
     """Dispatch and preflight must agree even when only the model or only the effort is overridden."""
     chosen = PlanningModel(model) if model else configured
     if chosen is None:
-        raise ValueError(f"missing {role} model: copy planning from fleet-worker.sh wave defaults <kind> --project <core>"
+        raise ValueError(f"missing {role} model: copy planning from fleet-worker.sh wave defaults --project <core>"
                          " into the wave file or name the model explicitly")
     return PlanningModel(chosen.model, "" if is_gemini(chosen.model) else effort or chosen.effort or DEFAULT_EFFORT)
 

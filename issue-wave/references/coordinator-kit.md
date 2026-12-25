@@ -11,7 +11,7 @@
 - the review checkpoint;
 - the handoff driver;
 - the decision record;
-- the site's default workers for a wave file;
+- a project's default workers for a wave file;
 - the read-only A/B comparison reading;
 - the `paired+critique` close-out critique audit.
 
@@ -129,15 +129,14 @@ A native Claude wave with one GPU home box and three backend loops looks like th
 
 ## Worker defaults
 
-`fleet-worker.sh wave defaults <claude|codex|gemini> [--project <core>]` prints, as JSON on stdout,
-the part of a wave file the site gives a coordinator of that kind when the user leaves the workers
-open, and on stderr whether a project's override applied (`wavedefaults.py`). It reads
-[`worker-defaults.json`](../worker-defaults.json): a fragment per kind, in the wave file's own keys
-and grammar, and under `projects` a core project's override of a kind's fragment (the core is the
-name in the wave id). A key the override names replaces the fragment's value whole, and `null`
-removes the key: this repository's waves run the wave's own native Claude worker, with no profiles.
-A standing preference for one project goes there; one wave's choice goes in that
-wave's file.
+`fleet-worker.sh wave defaults --project <core>` prints, as JSON on stdout, the part of a wave file
+that the project's waves take when the user leaves the workers open, and on stderr whether the
+project has a lineup of its own (`wavedefaults.py`). It reads
+[`worker-defaults.json`](../worker-defaults.json): a lineup per core project (the name in the wave
+id), in the wave file's own keys and grammar, and `default` for the rest. A lineup is whole, with
+nothing inherited, and names no transport: the verb fills in `cli`, and a native worker is the
+coordinator's call, a profile with `"transport": "subagent"` in its own wave file. A standing preference
+for one project goes there; one wave's choice goes in that wave's file.
 
 ## Owed runs placed by need
 
@@ -189,28 +188,33 @@ file's remaining lifetime (or `lifetime unknown`).
 Under an Antigravity (Neon) coordinator running without Claude agents, the reviewer and
 paired-planning models go in `wave.json` (`review` and `planning`), so `wave review`, `wave drive`,
 `peer-plan.sh --wave-file` and `preflight --planner` select every model automatically with no
-`--model` overrides. The site's are what `wave defaults gemini` prints: a native Gemini wave with
-`agy` and Codex CLI profiles, cross-family review checkpoints (`review.by_kind`: a Gemini reviewer
-for a Codex worker's PR, a Codex one for a Gemini worker's) and cross-family paired planning
-(`planning.by_kind`). The wave's own keys go beside the fragment's:
+`--model` overrides. Start from the project's lineup (*Worker defaults*) and replace every Claude
+model in it, keeping the reviewer and the planner of another family than the worker: a Gemini
+worker takes a Codex reviewer and planner, a Codex worker Gemini ones. A wave that runs both says
+so by worker kind (`review.by_kind`, `planning.by_kind`):
 
 ```json
 {
-  "wave": "wave-20261129-ocannl",
-  "repository": "lukstafi/ocannl-staging",
-  "issue_repository": "ahrefs/ocannl",
-  "checkout": "/Users/lukstafi/ocannl-staging",
-  "worker_prefix": "w1129",
-  "agent_host": "mac-studio",
-  "standing_purpose": "standing iteration: targeted aliases for @@T@@, slot-wrapped",
-  "project_part": ".github/wave-brief.md",
+  "transport": "subagent",
+  "kind": "gemini",
+  "profiles": {
+    "light": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
+    "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
+               "critic": {"model": "gpt-6.2-sol", "effort": "high"}}
+  },
+  "review": {"by_kind": {
+    "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
+    "gemini": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"}}},
+  "planning": {"by_kind": {
+    "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.3-astra", "effort": "high"}},
+    "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gpt-6.3-astra", "effort": "high"}}}},
   "vars": {"COORDINATOR": "<ANTIGRAVITY_CONVERSATION_ID>", "MAIN": "master"}
 }
 ```
 
-A project that ships its own review part adds it to the fragment's `review`
+A project that ships its own review part names it in `review`
 (`"project_part": ".github/review-checkpoint.md"`). A Neon-only wave, the user's explicit choice,
-is the same fragment without its `strong` profile and the `codex` entries of both
+is the same file without its `strong` profile and the `codex` entries of both
 `by_kind` maps, which `preflight --planner` would otherwise probe: the `gemini` entries are then
 the wave's one reviewer, planner and critic.
 

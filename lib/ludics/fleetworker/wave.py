@@ -22,7 +22,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file>     wavedecide.py
               --by <model> [--task <task> | --issue-wide] [--posted <url>]
   wave decisions <wave.json>                                                               wavedecide.py
-  wave defaults <claude|codex|gemini> [--project <core>]                                   wavedefaults.py
+  wave defaults --project <core>                                                           wavedefaults.py
   wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm                         wavereview.py
               [--issue <N> | --source <N>] [--acceptance measurement] [--dry-run | --posted <url> | --again]
   wave ab <wave.json>... [--json] [--no-github]                                            waveab.py
@@ -359,7 +359,7 @@ USAGE = (
     " | --ready <id> | --cancel <id>) | "
     "wave decide <wave.json> <issue> --tier 2|mid-wave|3 --call <line> --body-file <file> --by <model> [--task <task> | --issue-wide]"
     " [--posted <url>] | wave decisions <wave.json> | "
-    "wave defaults <claude|codex|gemini> [--project <core>] | "
+    "wave defaults --project <core> | "
     "wave review <wave.json> <task> <pr> <sha> --kind at-open|confirm [--issue <N> | --source <N>]"
     " [--acceptance measurement] [--dry-run | --posted <url> | --again] | "
     "wave ab <wave.json>... [--json] [--no-github] | "

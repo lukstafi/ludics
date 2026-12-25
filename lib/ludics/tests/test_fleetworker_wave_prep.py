@@ -112,7 +112,7 @@ class CoordinatorPreflight(WaveDirCase):
                 rc, out, err = self.probe("--mode", mode)
                 self.assertEqual((rc, out), (2, ""), err)
                 self.assertIn(f"missing {missing} model", err)
-                self.assertIn("fleet-worker.sh wave defaults <kind> --project <core>", err)
+                self.assertIn("fleet-worker.sh wave defaults --project <core>", err)
                 probe.assert_not_called()
 
     def test_an_unused_critic_override_does_not_require_a_planner_for_its_kind(self) -> None:
