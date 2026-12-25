@@ -8002,6 +8002,8 @@ unset LEG_MARK
 section "prs (the supervision read)" && {
 # ludics-lite#405: one line per open PR, from ship-pr's pr-review.sh (stubbed: SHIM_PRS).
 P="$TMP/prs"; mkdir -p "$P"; export SHIM_PRS="$P"
+# Said here too: this section removes the file at its end, before "fixture copy" looks.
+[ ! -e "$TMP/dispatcher/lib/ludics/prreview/mergebuild.py" ] || ko "the setup copied mergebuild.py, this section's to install"
 cp "$HERE/../../lib/ludics/prreview/mergebuild.py" "$TMP/dispatcher/lib/ludics/prreview/" || ko "could not install mergebuild.py (setup)"
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 jq -n --arg now "$now" '[
