@@ -2055,6 +2055,59 @@ class IntegrationLegs(unittest.TestCase):
             rc, out, _ = self._base(self._world(self.OLDER, {**red, "conclusion": "success"}), BOTH)
             self.assertEqual(rc, 0, out)
 
+    # A run by what its jobs say: the list, the run's conclusion, its Ubuntu job, its advisory macOS job.
+    STATES: dict[str, tuple[str | None, str | None, str | None]] = {
+        "green": ("success", "success", "success"), "required": ("failure", "failure", "success"),
+        "advisory": ("failure", "success", "failure"), "stopped": ("cancelled", "success", "cancelled"),
+        "flying": (None, None, None)}
+
+    def _listed(self, runs_newest_first: Sequence[tuple[str, str]], *flags: str) -> tuple[int, str]:
+        """``base`` over that push listing with both legs passing at the tip."""
+        rows: list[dict[str, object]] = []
+        more: dict[str, Answer] = {"repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}
+        for n, (sha, state) in enumerate(runs_newest_first):
+            concl, ubuntu, mac = self.STATES[state]
+            rows.append({"head_sha": sha, "id": 50 - n, "run_attempt": 1, "conclusion": concl,
+                         **({} if concl else {"status": "in_progress"})})
+            for of in ("", "/attempts/1"):
+                more[f"repos/o/r/actions/runs/{50 - n}{of}/jobs?per_page=100"] = json.dumps(
+                    {"jobs": [job(UBUNTU, ubuntu), job(MAC, mac)]})
+        rc, out, _ = self._base(self._world(*rows, more=more), BOTH, "--wait=0", "--snapshot", "--interim", *flags)
+        return rc, out
+
+    def test_an_advisory_release_at_the_tip_excuses_no_other_run(self) -> None:
+        """The checkpoint's two cases on ludics#2025: the tip's runs, however released, never stand for
+        another commit's newer required failure."""
+        for name, older in (("an advisory failure", ["advisory"]), ("a stop over an advisory failure", ["stopped", "advisory"]),
+                            ("a stop over a required failure", ["stopped", "required"])):
+            with self.subTest(name):
+                rc, out = self._listed([(A, "required"), *((C, state) for state in older)], "--advisory-red", "@DIR@/adv.json")
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn(f"  RED      ci — failure at {A[:8]}", out)
+
+    def test_no_listing_of_two_runs_is_green_over_a_standing_red(self) -> None:
+        """Every listing of one or two push runs over the tip and another commit. A red stands when the
+        newest judged run, of the branch or of the tip, failed and no advisory release excuses it.
+
+        BOUNDARY: under ``--advisory-red`` a listing that opens with the tip's own run stopped only in
+        advisory jobs is not asked. That release (#967) reads no older run, with or without legs."""
+        kinds = [(sha, state) for sha in (A, C) for state in self.STATES]
+        greens = 0
+        for flags in ((), ("--advisory-red", "@DIR@/adv.json")):
+            for listing in [(run,) for run in kinds] + [(run, under) for run in kinds for under in kinds]:
+                if flags and listing[0] == (C, "stopped"):
+                    continue
+                judged = [run for run in listing if run[1] in ("green", "required", "advisory")]
+                newest = [*judged[:1], *[run for run in judged if run[0] == C][:1]]
+                standing = any(state == "required" or (state == "advisory" and not flags) for _, state in newest)
+                rc, out = self._listed(listing, *flags)
+                greens += rc == 0
+                if standing:
+                    self.assertNotEqual(rc, 0, f"{listing} {flags}\n{out}")
+                else:
+                    self.assertNotIn("  RED  ", out, f"{listing} {flags}")
+        self.assertGreater(greens, 50)
+
     def test_an_older_red_in_advisory_jobs_alone_does_not_hold(self) -> None:
         answers = self._world({"conclusion": "failure", "head_sha": B, "id": 5, "run_attempt": 1})
         answers["repos/o/r/contents/.github/ship-pr-advisory-checks"] = ADVISORY
