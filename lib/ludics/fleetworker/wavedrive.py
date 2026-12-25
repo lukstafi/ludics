@@ -600,8 +600,8 @@ one that ended holding its slot (A SLOT HELD), and a stale task un-prepared, whi
 in the file's order for the tick that prepares it again. So does a stale task whose un-prepare
 could not read its box alone (ludics#1940): it waits there for the next tick, no ledger line
 written, and the pass goes on. The coordinator is told once per task and box (ludics#2032; non-final,
-in memory: a restarted driver says it again), until an un-prepare of the task reads the box or the
-task is no longer stale. THE PROBE's answer does not clear it: a box can answer that and still not
+in memory: a restarted driver says it again), until an un-prepare of the task reads the box (which an
+exit 4 says on a line of its own, waveunprep.py) or the task is no longer stale. THE PROBE's answer does not clear it: a box can answer that and still not
 give this read, and the line would then repeat every tick.
 For the rest of the pass nothing is placed on that box unprobed (an
 entry that names it as its ``host``, or any entry when it is the agent host: THE PROBE), since a
@@ -853,7 +853,7 @@ from ludics.fleetworker.waveprep import (
     CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
-from ludics.fleetworker.waveunprep import FENCE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
+from ludics.fleetworker.waveunprep import FENCE, HOST_READ_LINE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
 from ludics.peerplan.plan import plan_text
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
@@ -3247,6 +3247,8 @@ class Driver:
                  ["--host-away", away] if away else [])
         done = self.call("wave", "unprep", self.wave.path, slot.task, HOST_STATUS_ARG, *bound, gated=True)
         said = (substitution(done.out).splitlines() or [f"wave unprep exit {done.rc}"])[-1]
+        if HOST_READ_LINE + slot.task in done.out.splitlines() or done.rc not in (4, HOST_UNREAD):
+            self.unread_told.pop(slot.task, None)
         if done.rc == 4:
             return  # a read that did not answer: the next tick's
         if done.rc == HOST_UNREAD:
@@ -3258,7 +3260,6 @@ class Driver:
                                             f" (tried again each tick): {said[:300]}; wake or repair the box")
                     self.unread_told[slot.task] = record.host
             return
-        self.unread_told.pop(slot.task, None)
         if away and done.rc == KEEP_PREP:
             if drained:
                 return self.attention(slot, LAUNCH, "launch", f"{away} is drained and the checkout prevents a move."

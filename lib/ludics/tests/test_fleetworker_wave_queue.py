@@ -1964,30 +1964,34 @@ class Queue(DriveCase):
         driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
         said = "WAVE UNPREP UNKNOWN: the worktree path /w could not be read (exit 4); nothing removed"
 
-        def ticks(rc: int, *, times: int = 1) -> list[str]:
+        def ticks(rc: int, *, times: int = 1, read: str = "") -> list[tuple[str, str]]:
             """The tasks and boxes the ticks told a wait of; each task's un-prepare is asked at every tick."""
             before = len(self.attention())
-            self.rc["wave unprep"], self.out["wave unprep"] = rc, said + "\n"
+            self.rc["wave unprep"], self.out["wave unprep"] = rc, read + said + "\n"
             for _ in range(times):
                 self.tick(driver)
                 self.assertEqual([c[1:4:2] for c in self.launched()], [["unprep", "t51"], ["unprep", "t52"]][:1 if rc == 4 else 2])
-            return [why.partition(", which its un-prepare cannot read")[0].rpartition(" on ")[2]
-                    for why in self.attention()[before:] if "cannot read" in why]
+            return [(e["task"], e["why"].partition(", which its un-prepare cannot read")[0].rpartition(" on ")[2])
+                    for e in driver.attention_records()[before:] if "cannot read" in e["why"]]
+
+        both = [("t51", "far"), ("t52", "mac")]
 
         with self.world():
-            self.assertEqual(ticks(waveunprep.HOST_UNREAD, times=2), ["far", "mac"], "two ticks, one line a task and box")
+            self.assertEqual(ticks(waveunprep.HOST_UNREAD, times=2), both, "two ticks, one line a task and box")
             self.assertIn(said, self.attention()[0], "with the verb's own line")
             self.assertFalse(os.path.exists(os.path.join(self.wavedir, "logs", "drive.jsonl")), "nothing final, no retry clock")
             self.assertEqual(ticks(4), [], "a shared read that failed is no word from the box")
             self.assertEqual(ticks(waveunprep.HOST_UNREAD), [], "...so the wait is still the one told")
             self.assertEqual(ticks(0), [])
-            self.assertEqual(ticks(waveunprep.HOST_UNREAD, times=2), ["far", "mac"], "the box answered: a new silence is told, once")
+            self.assertEqual(ticks(waveunprep.HOST_UNREAD, times=2), both, "the box answered: a new silence is told, once")
+            self.assertEqual(ticks(4, read=waveunprep.HOST_READ_LINE + "t51\n"), [])
+            self.assertEqual(ticks(waveunprep.HOST_UNREAD), both[:1], "t51's box answered, then the anchor did not")
             self.manifest("t51", "far", B)  # un-prepared and prepared again by hand, and its launch refused
             self.rc["wave launch"], self.out["wave launch"] = 1, "BASE REFUSED: main is red\n"
             self.tick(driver)
             self.manifest("t51", "far", A)
             self.clock += wavedrive.RETRY
-            self.assertEqual(ticks(waveunprep.HOST_UNREAD), ["far"], "t52 waited throughout, t51 waits anew")
+            self.assertEqual(ticks(waveunprep.HOST_UNREAD), both[:1], "t52 waited throughout, t51 waits anew")
 
     def test_a_shared_read_that_failed_in_an_un_prepare_still_ends_the_pass(self) -> None:
         self.queue({"task": "t51", "profile": "sol", "host": "far"}, {"task": "t54", "profile": "sol", "host": "mac"},
