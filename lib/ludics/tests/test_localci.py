@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import unittest
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -58,106 +59,173 @@ def refusal(text: str, platform: str = "ubuntu", workflow: str = "w.yml") -> str
     return ""
 
 
-Items = list[str]
+Raw = dict[str, str | dict[str, str]]
+Reader = Callable[[localci.Plan, localci.Lines, str, str, Raw], localci.Step | None]
 
 
-def scanned(text: str) -> dict[str, tuple[int, Items]]:
-    """Each job's matrix rows and step items, by a scan that shares nothing with the reader: a line
-    that opens a list item at six blanks under ``jobs:``, given as its whole item's text."""
-    found: dict[str, tuple[int, Items]] = {}
+def scanned(text: str) -> dict[str, tuple[int, int]]:
+    """Each job's matrix rows (0: no matrix) and how many lines open a step, by a scan that shares
+    nothing with the runner and reads no value: list items at six blanks, under ``jobs:``."""
+    found: dict[str, tuple[int, int]] = {}
     job = ""
     for line in text.split("\njobs:\n", 1)[1].split("\n"):
         if re.match(r"  [^ #]", line):
             job = line.strip().rstrip(":")
-            found[job] = (0, [])
+            found[job] = (0, 0)
         elif part := re.fullmatch(r" +part: \[(.*)\]", line):
-            found[job] = (len(part[1].split(",")), found[job][1])
+            found[job] = (len(part[1].split(",")), 0)
         elif line.startswith("      - "):
-            found[job][1].append(line)
-        elif job and found[job][1] and not re.match(r" {0,9}#", line):
-            found[job][1][-1] += "\n" + line
+            found[job] = (found[job][0], found[job][1] + 1)
     return found
 
 
-def wanted(item: str) -> tuple[str, str, dict[str, str]]:
-    """The item's kind (``uses`` or ``run``), its action or whole command, and its env."""
-    head = re.search(r"(?:^      - |\n        )(uses|run): (.*)", item)
-    assert head, item
-    text = head[2]
-    if text == "|":
-        lines = item[head.end() + 1:].split("\n")
-        ends = next((n for n, line in enumerate(lines) if line and not line.startswith(" " * 10)), len(lines))
-        text = "\n".join(line[10:] for line in lines[:ends]).rstrip("\n") + "\n"
-    env = re.search(r"\n        env:\n((?: {10}.*\n?)+)", item)
-    pairs = [line.strip().split(": ", 1) for line in env[1].splitlines()] if env else []
-    return head[1], text, {name: value.strip("'\"") for name, value in pairs if name != localci.BASH5}
-
-
 class Extraction(unittest.TestCase):
-    """The issue's fixture: every step of the live workflows, in every matrix row, is in the plan, one
-    planned step each and in order; or stood in for by a check of the box, or printed as hosted-only."""
+    """The issue's fixture (ludics#964): no step of a live workflow is lost. The runner reads as many
+    steps in each job as ``scanned`` counts; each adds a planned step, a check of the box or a printed
+    hosted-only notice, seen by reading it into an empty plan; every matrix row has all the planned
+    steps of its job, in order; and the plan's notices and checks are those the steps added, each
+    notice as often as it was added and each check once.
 
-    # What stands in for each action, said here again: the reader's own table would excuse its own gap.
-    CHECKS = {"actions/checkout@v4": "", "actions/upload-artifact@v4": "", "actions/setup-python@v5": localci.PYTHON,
-              "./.github/actions/setup-jq": localci.JQ, "./.github/actions/setup-tmux": localci.TMUX}
+    BOUNDARY: it proves that no step is lost, never that one is read right, and it reads no step's
+    value a second time. What a command, a block or an environment value reads as is pinned by the
+    literal results in ``Boundary``."""
 
-    def unaccounted(self, read: localci.Plan, workflow: str, text: str) -> list[str]:
-        planned = {job.key: [(step.run, step.env) for step in job.steps] for job in read.jobs}
+    CHECKOUT = "actions/checkout@v4"
+    # Adds nothing: the notice of the step that requires that Bash 5 stands for its install.
+    BASH5_INSTALL = (MACOS_WEEKLY, "repo", "Provision Bash 5 for the Bash 3.2 coverage helper's negative control")
+
+    def lost(self, platform: str, text: str, reader: Reader = localci.read_step,
+             after: Callable[[localci.Plan], localci.Plan] = lambda read: read) -> list[str]:
+        """What the plan of ``text`` lost, with ``reader`` as the runner's and the plan altered by ``after``."""
+        workflow = localci.WORKFLOWS[platform]
+        seen: dict[str, list[tuple[Raw, localci.Step | None, localci.Plan]]] = {}
+
+        def spy(into: localci.Plan, lines: localci.Lines, path: str, job: str, raw: Raw) -> localci.Step | None:
+            alone = localci.Plan()
+            seen.setdefault(job, []).append((raw, reader(alone, lines, path, job, raw), alone))
+            return reader(into, lines, path, job, raw)
+
+        with mock.patch.object(localci, "read_step", spy):
+            read = after(plan(text, platform, workflow))
         left: list[str] = []
-        for key, (rows, items) in scanned(text).items():
+        planned = {job.key: [(step.name, step.always) for step in job.steps] for job in read.jobs}
+        notices: list[str] = []
+        checks = [localci.PYTHON.format(3, 12)]  # the runner's own floor
+        for key, (rows, count) in scanned(text).items():
             if (workflow, key) in localci.HOSTED_JOBS:
-                left += [] if any(line.startswith(f"{key} (") for line in read.hosted) else [key]
+                notices.append(f"{key} ({localci.HOSTED_JOBS[workflow, key]})")
                 continue
-            for row in range(rows or 1):
-                steps = planned.pop(f"{key}/{row}" if rows else key, [])
-                for item in items:
-                    kind, command, env = wanted(item)
-                    for name, value in (("strategy.job-index", str(row)), ("strategy.job-total", str(rows or 1)), ("runner.temp", "/tmp/r")):
-                        command = command.replace("${{ " + name + " }}", value)
-                        env = {k: v.replace("${{ " + name + " }}", value) for k, v in env.items()}
-                    if kind == "uses":
-                        version = re.search(r"python-version: '?([0-9]+)\.([0-9]+)", item)
-                        check = self.CHECKS[command].format(*version.groups()) if version else self.CHECKS[command]
-                        known = not check or check in read.checks
-                    elif command in localci.PROVISIONED:
-                        check = localci.PROVISIONED[command]
-                        known = not check or check in read.checks
-                    elif (workflow, key, command) in localci.HOSTED_STEPS:
-                        known = (workflow, key, command) in read.excused
-                    else:
-                        known = bool(steps) and steps.pop(0) == (command, env)
-                    if not known:
-                        left.append(f"{key}/{row}: {item}")
-                left += [f"{key}/{row}: planned and not in the workflow: {run}" for run, _ in steps]
-        return left + list(planned)
+            steps = seen.get(key, [])
+            if len(steps) != count:
+                left.append(f"{key}: {count} steps, {len(steps)} read")
+            for raw, step, alone in steps:
+                notices += alone.hosted
+                checks += [check for check in alone.checks if check not in checks]
+                excepted = raw.get("uses") == self.CHECKOUT or (workflow, key, raw.get("name")) == self.BASH5_INSTALL
+                if not (step or alone.hosted or alone.checks or excepted):
+                    left.append(f"{key}: nothing for {raw}")
+                if localci.BASH5 in raw.get("env", {}) and not alone.hosted:
+                    left.append(f"{key}: no notice of Bash 5 for {raw}")
+            want = [(step.name, step.always) for _, step, _ in steps if step]
+            for name in [f"{key}/{row}" for row in range(rows)] or [key]:
+                if planned.pop(name, None) != want:
+                    left.append(f"{name}: not its job's {len(want)} planned steps")
+        left += [f"{name}: planned and not in the workflow" for name in planned]
+        left += [f"hosted only: {read.hosted}, not {notices}"] if read.hosted != notices else []
+        return left + ([f"checks: {read.checks}, not {checks}"] if read.checks != checks else [])
+
+    def crowded(self, workflow: str) -> str:
+        """The live workflow with more of what a membership test would miss: a command again under
+        another environment, a second upload, and a second setup of a tool."""
+        text = live(workflow)
+        step = re.search(r"\n      - name: [^\n]*\n(?:        [^\n]*\n)*?        run: ship-pr/scripts/test-pr-review-base-red\.sh[^\n]*\n", text)
+        assert step
+        return text[:step.end()] + (
+            "      - name: again\n        env:\n          SHIP_PR_TEST_JQ_EOL: crlf\n        run: ship-pr/scripts/test-pr-review-base-red.sh\n"
+            "      - uses: actions/upload-artifact@v4\n        with:\n          name: more\n          path: more\n"
+            "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.14'\n") + text[step.end():]
 
     def test_every_step_of_the_live_workflows_is_accounted_for(self) -> None:
         for platform, workflow in localci.WORKFLOWS.items():
             text = live(workflow)
-            self.assertGreater(sum(len(items) for _, items in scanned(text).values()), 30)
-            self.assertEqual(self.unaccounted(plan(text, platform, workflow), workflow, text), [])
+            self.assertGreater(sum(count for _, count in scanned(text).values()), 30)
+            self.assertEqual(self.lost(platform, text), [])
+            self.assertEqual(self.lost(platform, self.crowded(workflow)), [])
+            with contextlib.chdir(ROOT), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(localci.run(["--platform", platform, "--list"]), 0)
+            self.assertEqual(re.findall(r"^local-ci: hosted only: (.*)$", out.getvalue(), re.M), plan(text, platform, workflow).hosted)
 
-    def test_a_step_a_row_or_a_check_dropped_from_the_plan_is_noticed(self) -> None:
-        """The fixture's own control: each planned step of each row, and each box check, dropped in turn,
-        with a repeated command under another env and a new setup action among them."""
-        repeated = "      - name: again\n        env:\n          SHIP_PR_TEST_JQ_EOL: crlf\n        run: ship-pr/scripts/test-pr-review-base-red.sh\n"
-        setup = "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.14'\n"
+    def test_whatever_is_dropped_from_the_plan_is_noticed(self) -> None:
+        """The fixture's own control: each planned step of each row, each row, each notice and each check."""
+        for platform, workflow in localci.WORKFLOWS.items():
+            text = self.crowded(workflow)
+            read = plan(text, platform, workflow)
+            self.assertGreater(min(len(read.jobs), len(read.hosted), len(read.checks)), 2)
+            fewer: list[tuple[str, localci.Plan]] = []
+            for at, job in enumerate(read.jobs):
+                fewer.append((job.key, replace(read, jobs=read.jobs[:at] + read.jobs[at + 1:])))
+                fewer += [(f"{job.key}: {step.name}", replace(read, jobs=[
+                    *read.jobs[:at], replace(job, steps=job.steps[:n] + job.steps[n + 1:]), *read.jobs[at + 1:]]))
+                    for n, step in enumerate(job.steps)]
+            fewer += [(line, replace(read, hosted=read.hosted[:n] + read.hosted[n + 1:])) for n, line in enumerate(read.hosted)]
+            fewer += [(line, replace(read, checks=read.checks[:n] + read.checks[n + 1:])) for n, line in enumerate(read.checks)]
+            for name, less in fewer:
+                self.assertNotEqual(self.lost(platform, text, after=lambda _, less=less: less), [], f"{platform}: {name}")
+
+    def test_a_reader_that_adds_nothing_for_a_step_is_noticed(self) -> None:
+        """Its other control: a runner that forgets one kind of step, wherever the workflows have it."""
+        def forgets(kind: Callable[[Raw, str], bool]) -> Reader:
+            def reader(into: localci.Plan, lines: localci.Lines, path: str, job: str, raw: Raw) -> localci.Step | None:
+                hosted, checks = list(into.hosted), list(into.checks)
+                step = read_step(into, lines, path, job, raw)
+                if kind(raw, path):
+                    into.hosted[:], into.checks[:] = hosted, checks
+                return step
+            return reader
+
+        read_step = localci.read_step
+        kinds: tuple[tuple[str, tuple[str, ...], Callable[[Raw, str], bool]], ...] = (
+            ("an upload's notice", ("ubuntu", "macos"), lambda raw, _: raw.get("uses") == localci.UPLOAD),
+            ("a hosted-only step's notice", ("ubuntu",),
+             lambda raw, path: any(raw.get("run") == run for of, _, run in localci.HOSTED_STEPS if of == path)),
+            ("the Bash 5 notice", ("macos",), lambda raw, _: localci.BASH5 in raw.get("env", {})),
+            ("a setup's check", ("ubuntu", "macos"), lambda raw, _: raw.get("uses") == "actions/setup-python@v5"),
+        )
+        for name, platforms, kind in kinds:
+            for platform in platforms:
+                with self.subTest(name, platform=platform):
+                    self.assertNotEqual(self.lost(platform, live(localci.WORKFLOWS[platform]), forgets(kind)), [])
+        raw_step = localci.raw_step
+        for platform, workflow in localci.WORKFLOWS.items():
+            skipped: list[Raw] = []
+
+            def skips(lines: localci.Lines, skipped: list[Raw] = skipped) -> Raw | None:
+                raw = raw_step(lines)
+                if raw is not None and "run" in raw and not skipped:
+                    skipped.append(raw)
+                    return raw_step(lines)
+                return raw
+
+            with self.subTest("a step never read", platform=platform), mock.patch.object(localci, "raw_step", skips):
+                self.assertRegex("\n".join(self.lost(platform, live(workflow))), r"\d+ steps, \d+ read")
+                self.assertEqual(len(skipped), 1)
+
+    def test_an_equivalent_spelling_loses_nothing(self) -> None:
         for platform, workflow in localci.WORKFLOWS.items():
             text = live(workflow)
-            step = re.search(r"\n      - name: [^\n]*\n(?:        [^\n]*\n)*?        run: ship-pr/scripts/test-pr-review-base-red\.sh[^\n]*\n", text)
-            assert step
-            text = text[:step.end()] + repeated + setup + text[step.end():]
             read = plan(text, platform, workflow)
-            self.assertEqual(self.unaccounted(read, workflow, text), [])
-            self.assertIn(localci.PYTHON.format(3, 14), read.checks)
-            for at, job in enumerate(read.jobs):
-                for n in range(len(job.steps)):
-                    fewer = replace(job, steps=job.steps[:n] + job.steps[n + 1:])
-                    less = replace(read, jobs=[*read.jobs[:at], fewer, *read.jobs[at + 1:]])
-                    self.assertNotEqual(self.unaccounted(less, workflow, text), [], f"{job.key}: {job.steps[n].run}")
-            for check in read.checks[1:]:  # the first is the runner's own floor, which no step asks for
-                less = replace(read, checks=[c for c in read.checks if c != check])
-                self.assertNotEqual(self.unaccounted(less, workflow, text), [], check)
+            for name, more in (
+                ("double quotes", re.sub(r"python-version: '([0-9.]+)'", r'python-version: "\1"', text)),
+                ("a trailing comment", text.replace(f"uses: {self.CHECKOUT}\n", f"uses: {self.CHECKOUT} # pinned\n")),
+            ):
+                with self.subTest(name, platform=platform):
+                    self.assertNotEqual(more, text)
+                    self.assertEqual(self.lost(platform, more), [])
+                    self.assertEqual(plan(more, platform, workflow), read)
+            with self.subTest("the environment first", platform=platform):
+                more = text.replace("\n    steps:\n", "\n    steps:\n      - env:\n          WORD: 'a' # why\n        run: echo first\n")
+                self.assertNotEqual(more, text)
+                self.assertEqual(self.lost(platform, more), [])
 
     def test_a_step_or_a_job_added_to_a_workflow_is_in_the_plan(self) -> None:
         for platform, workflow, anchor in (
@@ -209,6 +277,32 @@ class Boundary(unittest.TestCase):
         self.assertEqual(job.steps, [
             localci.Step("first", False, {}, "echo first"),
             localci.Step("second", True, {"WORD": "two words"}, 'echo "$WORD"\n\n# kept\necho done\n')])
+
+    def test_each_form_of_a_value_reads_as_yaml_does(self) -> None:
+        """The literal results ``Extraction`` leaves to this case."""
+        for written, value in (
+            ("plain", "plain"), ("two words", "two words"), ("two words # why", "two words"), ("a#b", "a#b"),
+            ("it's", "it's"), ("1", "1"), ("./a/b", "./a/b"), ("${{ runner.temp }}/x", "/tmp/r/x"),
+            ("'two words'", "two words"), ("'1' # why", "1"), ("'a # b'", "a # b"), ("'say \"x\"'", 'say "x"'), ("''", ""),
+            ('"two words"', "two words"), ('"1" # why', "1"), ('"a # b"', "a # b"), ('"it\'s"', "it's"), ('""', ""),
+            ("'${{ strategy.job-index }} of ${{ strategy.job-total }}'", "0 of 1"),
+        ):
+            with self.subTest(written):
+                job, = plan(WORKFLOW.replace("'two words'", written)).jobs
+                self.assertEqual(job.steps[1].env, {"WORD": value})
+                first = "      - env:\n          WORD: " + written + "\n          MORE: b\n        run: echo first\n"
+                job, = plan(WORKFLOW.replace("      - name: first\n        run: echo first\n", first)).jobs
+                self.assertEqual(job.steps[0], localci.Step("echo first", False, {"WORD": value, "MORE": "b"}, "echo first"))
+                if value:
+                    job, = plan(WORKFLOW.replace("run: echo first", f"run: {written}")).jobs
+                    self.assertEqual(job.steps[0], localci.Step("first", False, {}, value))
+
+    def test_a_block_reads_line_for_line(self) -> None:
+        body = "set -e\nif x; then\n  echo 'a' \"b\" # kept\nfi\n\ncat <<E\n  - name: no step\nE\necho ${{ runner.temp }}\n"
+        written = "        run: |\n" + "".join(f"          {line}\n" if line else "\n" for line in body.splitlines()) + "\n"
+        job, = plan(WORKFLOW.replace("        run: echo first\n", written)).jobs
+        self.assertEqual(job.steps[0], localci.Step("first", False, {}, body.replace("${{ runner.temp }}", "/tmp/r")))
+        self.assertEqual(len(job.steps), 2)
 
     def test_what_the_grammar_does_not_hold_is_refused(self) -> None:
         for old, new in (
