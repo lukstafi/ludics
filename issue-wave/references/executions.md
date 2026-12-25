@@ -861,7 +861,7 @@ three kinds of record:
   "<reason>" [--triage-boxes <box,...>]` appoints the owner: it writes the triple, with the halt's
   id as `triage_halt`, into the task's payloads and assign base (the witness's too), and the
   reason and id into its launch record. Each reservation from them is that halt's triage while it
-  stands, an ordinary one once no halt stands, and refused under any other halt (registry.py's
+  stands, an ordinary one once no halt stands, refused under another halt unless owed (registry.py's
   THE APPOINTED TRIAGE). `--triage-boxes` names every further box its legs or witness will use.
 - **The coordinator's own loop run.** A reservation `execution tip-run` makes is admitted, its
   dispatch evidence naming the halt and quoting its reason, and it is no member of the triage.
@@ -870,8 +870,8 @@ three kinds of record:
   ([integration-loop.md](integration-loop.md#on-a-red-at-the-tip), *On a red at the tip*, steps 1
   and 4).
 - **An open PR's owed run.** `execution assign --owed <request_id>` admits the correctness run a
-  PR in review already owes; its record's `owed_halt` names the halt. Any other request is refused
-  at once.
+  PR in review owes, a triage owner's too (`owed_halt` names the halt). Others are refused before
+  any wake.
 
 How a halt keeps its identity is `lease.py`'s; the rest is `registry.py`'s.
 

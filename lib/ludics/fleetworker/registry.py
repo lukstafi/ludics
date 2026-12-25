@@ -385,6 +385,15 @@ LOOP RUN UNDER A HALT, THE SLOT RESERVATION and THE OWED RUN. Every other reques
 whoever makes it, and refused as AssignmentInput, since no retry admits it while the halt stands;
 a new one before its box is looked at. The refusal names THE OWED RUN's route where it has one. Every
 other check (lease, cap, measurement exclusivity, a window's suspension) applies to the four as to any.
+`halted` asks this rule alone, ahead of the reservations (ludics#2038: `execution assign`, before it
+probes or wakes a box), under the caller's lease as they are: `{"requests": [<a run or window
+reservation>, ...]}` answers `{"<request id>": "<the refusal>", ...}` for those the standing halt
+refuses and writes nothing. It is what `run` and `window` apply, by the same functions and in their
+order: a request id they would not take, and a retry of a `reserved` record they would not dispatch
+(another assignment, an adopted one), are refused as that, halt or none, since no `--owed` admits
+them; then such a retry is judged as its dispatch. The boundary: it says nothing
+of a check that is not this one, THE HALT'S TRIAGE's owner, boxes and one record per box included (they
+end with its records, not with the halt), and a request the ledger holds past `reserved` is not judged.
 
 THE HALT'S TRIAGE (ludics-lite#796). A new reservation under a halt whose request carries
 `triage_reason` is a triage one, and
@@ -425,7 +434,8 @@ unchanged; no halt drops `triage_reason` and `triage_boxes`, so the request is a
 owner's work goes on after `resume-launches`, which a bare `triage_reason` refuses); any other halt,
 a fleet-wide one over the wave's included, refuses it, naming both generations. A retry follows its
 record: the request keeps its triage only when the record's does, and a record of another
-generation refuses it. Nothing of the mark is stored: the record holds THE HALT'S TRIAGE's shapes or
+generation refuses it. THE OWED RUN's mark on a new reservation drops the triage as no halt does, whichever
+halt stands. Nothing of the mark is stored: the record holds THE HALT'S TRIAGE's shapes or
 an ordinary record's. The boundary: the mark binds an appointment to its halt; it does not verify
 that the reason names the red or that the worker is the board's (the board row is the record, not
 this check's input), and a `triage_reason` without the mark keeps THE HALT'S TRIAGE's own rules.
@@ -461,8 +471,11 @@ may let it run. `execution assign --owed <id>` sends `"owed_run": true` BESIDE t
 the call's word, never stored: under a halt it admits that one reservation and dispatch (a
 still-`reserved` record's too), and the record's `owed_halt` is the generation it was dispatched
 under, its dispatch evidence also quoting the halt's reason. With no halt it changes nothing, and a
-later dispatch outside a halt drops `owed_halt`. An owed record is no member of the halt's triage;
-a marked request that also carries `triage_reason` is a triage request, held to THE HALT'S TRIAGE.
+later dispatch outside a halt drops `owed_halt`. An owed record is no member of the halt's triage.
+A triage owner's owed run is one too (ludics#2038): its fix-forward PR owes it, and the halt waits for
+that PR, so THE APPOINTED TRIAGE's fields are dropped from it and it runs beside the owner's own
+records, where THE HALT'S TRIAGE would refuse a second one on the box. A marked request with a
+`triage_reason` and no `triage_halt`, which assign never sends, stays a triage request.
 The boundary: the mark is the coordinator's statement; nothing here reads the PR. It is no
 route for a measurement, whose window would suspend the triage owner's standing records on the box,
 nor for a standing record, which starts new work.
@@ -1148,6 +1161,12 @@ def halt_reason(marker: str) -> str:
     return found.group(1) if found else last
 
 
+BESIDE = frozenset({"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by", "integration_leg",
+                    "inputs", "owner_branch", "settings_only", "placed_for", "owed_run"})
+"""What a reservation's payload carries beside its request (THE CHECKOUT's reason, in the header)."""
+HALT_MARKS = ("tip_run", "slot_reservation", "owed_run")   # the three of WHAT A HALT ADMITS that are marks
+
+
 def halt_refusal(what: str, request: Record, placed_for: str | None) -> AssignmentInput:
     """The refusal of an ordinary request under a halt, naming THE OWED RUN's route where it has one."""
     said = (f"launches halted; ordinary {what} refused (only the named triage_reason reservation, an execution tip-run"
@@ -1156,6 +1175,134 @@ def halt_refusal(what: str, request: Record, placed_for: str | None) -> Assignme
         return AssignmentInput(f"{said}: for such an owed run, the coordinator assigns it again with"
                                f" execution assign --owed {placed_for or request['request_id']}; any other waits for resume-launches")
     return AssignmentInput(f"{said}: it waits for resume-launches")
+
+
+def resolve_appointment(data: Record, request: Record, record: Record | None, halt_identity: str | None) -> bool:
+    """THE APPOINTED TRIAGE (see the header), resolved before any check reads the ``request`` of ``data``: true
+    when its triage does not apply, ``triage_reason`` then dropped from the request; refused under another halt."""
+    if "triage_halt" not in data:
+        return False
+    appointed = triage_halt_ok(data["triage_halt"], request)
+    if record is not None:
+        kept = "triage_reason" in record["request"]
+        if kept and halt_generation(record.get("halt_identity")) != appointed:
+            raise AssignmentInput(f"request_id already names a triage of halt {record.get('halt_identity')},"
+                                  f" not of halt {appointed}")
+    else:
+        kept = halt_identity is not None and "owed_run" not in data   # THE OWED RUN is no triage request
+        if kept and halt_identity != appointed:
+            raise AssignmentInput(f"the triage was appointed under halt {appointed}, but the standing halt is"
+                                  f" {halt_identity}: launches halted; ordinary reservations refused (appoint the"
+                                  " owner again under this halt)")
+    if not kept:
+        request.pop("triage_reason")
+    return not kept
+
+
+def check_halt_reservation(data: Record, request: Record, halt_identity: str | None) -> None:
+    """A new reservation under the halt, or none: refused unless it is one WHAT A HALT ADMITS names."""
+    if "triage_reason" in request:
+        if halt_identity is None:
+            refuse("triage reservations require an active halt")
+    elif halt_identity is not None and not any(mark in data for mark in HALT_MARKS):
+        raise halt_refusal("reservations", request, data.get("placed_for"))
+
+
+def check_request_id(identity: str, records: dict[str, Record]) -> None:
+    """A request id that a run, a window or any later action takes: its grammar, and no other spelling of a record's."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identity):
+        raise AssignmentInput("invalid request_id")
+    # APFS commonly preserves case but aliases filenames differing only by case.
+    # Preserve existing mixed-case identities; never publish another spelling over them.
+    if any(name.casefold() == identity.casefold() and name != identity for name in records):
+        raise AssignmentInput("request_id collides with an existing identity by case")
+
+
+def check_same_assignment(record: Record, request: Record, given: Record) -> None:
+    """A retry names its record's own assignment: the request, and what goes beside it (``given``)."""
+    if record["request"] != request:
+        raise AssignmentInput("request_id already names a different assignment")
+    if record.get("checkout") != given["checkout"]:
+        raise AssignmentInput(f"request_id already names a different checkout ({json.dumps(record.get('checkout'))});"
+                              f" a reservation's checkout is fixed when it is taken")
+    if record.get("triage_boxes") != given["triage_boxes"]:
+        raise AssignmentInput(f"request_id already names different triage_boxes ({json.dumps(record.get('triage_boxes'))});"
+                              f" a triage record's boxes are fixed when it is taken")
+    if record.get("tip_run") != given["tip_run"]:
+        raise AssignmentInput(f"request_id already names a different tip_run mark ({json.dumps(record.get('tip_run'))});"
+                              f" a record's tip_run mark is fixed when it is taken")
+    if record.get("slot_reservation") != given["slot_reservation"]:
+        raise AssignmentInput(f"request_id already names a different slot_reservation mark"
+                              f" ({json.dumps(record.get('slot_reservation'))}); a record's slot_reservation mark is fixed when it is taken")
+    if record.get("reserved_by") != given["reserved_by"]:
+        raise AssignmentInput(f"request_id already names a different reserved_by ({json.dumps(record.get('reserved_by'))});"
+                              f" a record's reserved_by is fixed when it is taken")
+    if record.get("integration_leg") != given["integration_leg"]:
+        raise AssignmentInput(f"request_id already names a different integration_leg"
+                              f" ({json.dumps(record.get('integration_leg'))}); a record's integration_leg is fixed when it is taken")
+    for key in ("inputs", "owner_branch", "settings_only"):
+        if record.get(key) != given[key]:
+            raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
+                                  f" a measurement's {key} is fixed when it is taken")
+    if record.get("placed_for") != given["placed_for"]:
+        raise AssignmentInput(f"request_id already names a different placed_for ({json.dumps(record.get('placed_for'))});"
+                              f" a placed run's original request is fixed when it is taken")
+
+
+def check_window_retry(record: Record) -> None:
+    if not record.get("window"):
+        raise AssignmentInput("request_id already names a measurement that opened no window")
+
+
+def check_dispatchable(identity: str, record: Record, records: dict[str, Record], token: str) -> None:
+    """The record ``run`` is asked to dispatch is this coordinator's, still ``reserved`` and no placed one."""
+    if record["state"] == "suspended":
+        # Never dispatched, if suspended from `reserved`: the window restores it, and its
+        # facts say when (THE HOLDER'S FACTS), as the suspension refusal below does.
+        refuse(suspended_refusal(record, records))
+    if record["state"] != "reserved":
+        refuse(f"assignment already dispatched (state {record['state']}); reconcile, never run twice")
+    if record.get("placed_for") is not None:
+        # THE PLACED REQUEST: a placed run back at reserved answers a request the registry does not store.
+        raise AssignmentInput(f"{identity} is a run placed for {record['placed_for']} and is reserved, not"
+                              " dispatched: a placed run is never dispatched again; conclude it not-launched")
+    if record["lease_token"] != token:
+        raise AssignmentInput("adopted assignment must be reconciled before dispatch")
+
+
+def halted_requests(asked: Any, records: dict[str, Record], token: str, halt_identity: str | None,
+                    halt_text: str | None) -> dict[str, str]:
+    """``halted``'s answer (WHAT A HALT ADMITS): the refusal of each reservation in ``asked`` that the halt, or before
+    it the request id or the record it names, refuses."""
+    if not isinstance(asked, list):
+        refuse("a halted payload is {requests: [<reservation>, ...]}")
+    refused: dict[str, str] = {}
+    for item in cast(list[Any], asked):
+        data = as_object(item)
+        if data is None:
+            refuse("a halted payload is {requests: [<reservation>, ...]}")
+        nonempty(data, ["request_id", "kind"])
+        identity = data["request_id"]
+        record = records.get(identity)
+        request = {k: v for k, v in data.items() if k not in BESIDE | {"evidence", "resolved_revision"}}
+        if record is not None and record["state"] != "reserved":
+            continue
+        try:
+            check_request_id(identity, records)
+            appointed_away = resolve_appointment(data, request, record, halt_identity)
+            if record is None:
+                check_halt_reservation(data, request, halt_identity)
+                continue
+            given = {key: data.get(key) for key in BESIDE}
+            check_same_assignment(record, request, given | {"triage_boxes": None} if appointed_away else given)
+            if data["kind"] == "measurement":
+                check_window_retry(record)   # a retried window dispatches nothing, so no halt stops it
+            else:
+                check_dispatchable(identity, record, records, token)
+                check_halt_dispatch(dict(record), halt_identity, halt_text, "owed_run" in data)
+        except AssignmentInput as exc:
+            refused[identity] = str(exc)
+    return refused
 
 
 def check_halt_dispatch(record: Record, halt_identity: str | None, halt_text: str | None, owed: bool = False) -> str:
@@ -1438,6 +1585,18 @@ def standing_halts(root: Path) -> set[str]:
         if generation:
             found.add(generation)
     return found
+
+
+def halt_here(root: str) -> tuple[str | None, str | None]:
+    """The halt that stops this caller, as lease.py's ``standing_halt`` reads it: the fleet-wide one, else its
+    own wave's, in the lease directory LEASE_MUTATION exported (FLEET_LEASE). Its text and its generation."""
+    own_lease = os.environ.get("FLEET_LEASE")
+    halts = [Path(root) / "HALT", *([Path(own_lease) / "HALT"] if own_lease else [])]
+    text = next((path.read_text() for path in halts if not absent(path)), None)
+    identity = halt_generation(text)
+    if identity is not None and not identity.strip():
+        refuse("invalid empty halt record")
+    return text, identity
 
 
 def merge_facts(record: Record, halts: set[str]) -> Record:
@@ -2068,7 +2227,7 @@ LOCK_WAIT = 120   # seconds an action waits for `executions.lock` before it is r
 SNAPSHOT_LOCKS: list[int] = []   # `executions.lock`, held until `run` returns (THE SNAPSHOT)
 WINDOW_START_WAIT = 3600  # bounded launch/drain allowance before a hold publishes its opening
 
-READERS = {"list", "wait", "pending-windows"}   # the actions that take it SHARED; every other one EXCLUSIVE
+READERS = {"list", "wait", "pending-windows", "halted"}   # the actions that take it SHARED; every other one EXCLUSIVE
 
 
 def lock_snapshot(root: Path, shared: bool) -> None:
@@ -2182,6 +2341,13 @@ def main(argv: list[str]) -> None:
             print(json.dumps(selected, indent=None if flags.get("compact") else 2))
         return
     decoded: Any = json.loads(raw)
+    if action == "halted":
+        payload = as_object(decoded)
+        if payload is None or set(payload) != {"requests"}:
+            refuse("a halted payload is {requests: [<reservation>, ...]}")
+        text, identity = halt_here(root)
+        print(json.dumps(halted_requests(payload["requests"], records, token, identity, text)))
+        return
     window_box: str | None = None
     window_gap = 0
     window_deadline: int | None = None   # THE WINDOW'S DEADLINE (see the header)
@@ -2202,22 +2368,10 @@ def main(argv: list[str]) -> None:
     data: Record = request_data
     nonempty(data, ["request_id"])
     identity = data["request_id"]
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identity):
-        raise AssignmentInput("invalid request_id")
-    # APFS commonly preserves case but aliases filenames differing only by case.
-    # Preserve existing mixed-case identities; never publish another spelling over them.
-    if any(name.casefold() == identity.casefold() and name != identity for name in records):
-        raise AssignmentInput("request_id collides with an existing identity by case")
+    check_request_id(identity, records)
     clock = datetime.now(timezone.utc)
     now = clock.isoformat()
-    # The halt that stops this caller, as lease.py's ``standing_halt`` reads it: the fleet-wide one,
-    # else its own wave's, in the lease directory LEASE_MUTATION exported (FLEET_LEASE).
-    own_lease = os.environ.get("FLEET_LEASE")
-    halts = [Path(root) / "HALT", *([Path(own_lease) / "HALT"] if own_lease else [])]
-    halt_text = next((path.read_text() for path in halts if not absent(path)), None)
-    halt_identity = halt_generation(halt_text)
-    if halt_identity is not None and not halt_identity.strip():
-        refuse("invalid empty halt record")
+    halt_text, halt_identity = halt_here(root)
     record: Record | None = records.get(identity)
     named = (record["request"] if record is not None else data).get("repository")
     if isinstance(named, str) and (holder := other_wave(named)) is not None:
@@ -2265,28 +2419,11 @@ def main(argv: list[str]) -> None:
         placed_for: str | None = data.get("placed_for")
         # THE OWED RUN's mark is this call's word, never the record's (see the header).
         owed = "owed_run" in data
-        request = {k: v for k, v in data.items()
-                   if k not in {"checkout", "triage_boxes", "triage_halt", "tip_run", "slot_reservation", "reserved_by",
-                                "integration_leg", "inputs", "owner_branch", "settings_only", "placed_for", "owed_run"}}
+        request = {k: v for k, v in data.items() if k not in BESIDE}
         # THE APPOINTED TRIAGE (see the header): resolved before any check reads the request.
-        appointed_away = False
-        if "triage_halt" in data:
-            appointed = triage_halt_ok(data["triage_halt"], request)
-            if record is not None:
-                kept = "triage_reason" in record["request"]
-                if kept and halt_generation(record.get("halt_identity")) != appointed:
-                    raise AssignmentInput(f"request_id already names a triage of halt {record.get('halt_identity')},"
-                                          f" not of halt {appointed}")
-            else:
-                kept = halt_identity is not None
-                if kept and halt_identity != appointed:
-                    raise AssignmentInput(f"the triage was appointed under halt {appointed}, but the standing halt is"
-                                          f" {halt_identity}: launches halted; ordinary reservations refused (appoint the"
-                                          " owner again under this halt)")
-            if not kept:
-                request.pop("triage_reason")
-                triage_boxes = None
-                appointed_away = True
+        appointed_away = resolve_appointment(data, request, record, halt_identity)
+        if appointed_away:
+            triage_boxes = None
         dispatch_evidence = ("measurement window opened: reserved and dispatched in one step (execution window)"
                              if action == "window" else "reserved and dispatched in one step (execution run)")
         if action in {"run", "window"}:
@@ -2335,33 +2472,10 @@ def main(argv: list[str]) -> None:
         queued: str | None = None      # the open window a standing request is admitted suspended by
         dispatch = action in {"run", "window"}
         if record:
-            if record["request"] != request:
-                raise AssignmentInput("request_id already names a different assignment")
-            if record.get("checkout") != checkout:
-                raise AssignmentInput(f"request_id already names a different checkout ({json.dumps(record.get('checkout'))});"
-                                      f" a reservation's checkout is fixed when it is taken")
-            if record.get("triage_boxes") != triage_boxes:
-                raise AssignmentInput(f"request_id already names different triage_boxes ({json.dumps(record.get('triage_boxes'))});"
-                                      f" a triage record's boxes are fixed when it is taken")
-            if record.get("tip_run") != tip_run:
-                raise AssignmentInput(f"request_id already names a different tip_run mark ({json.dumps(record.get('tip_run'))});"
-                                      f" a record's tip_run mark is fixed when it is taken")
-            if record.get("slot_reservation") != slot_reservation:
-                raise AssignmentInput(f"request_id already names a different slot_reservation mark"
-                                      f" ({json.dumps(record.get('slot_reservation'))}); a record's slot_reservation mark is fixed when it is taken")
-            if record.get("reserved_by") != reserved_by:
-                raise AssignmentInput(f"request_id already names a different reserved_by ({json.dumps(record.get('reserved_by'))});"
-                                      f" a record's reserved_by is fixed when it is taken")
-            if record.get("integration_leg") != integration_leg:
-                raise AssignmentInput(f"request_id already names a different integration_leg"
-                                      f" ({json.dumps(record.get('integration_leg'))}); a record's integration_leg is fixed when it is taken")
-            for key, value in (("inputs", inputs), ("owner_branch", owner_branch), ("settings_only", settings_only)):
-                if record.get(key) != value:
-                    raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
-                                          f" a measurement's {key} is fixed when it is taken")
-            if record.get("placed_for") != placed_for:
-                raise AssignmentInput(f"request_id already names a different placed_for ({json.dumps(record.get('placed_for'))});"
-                                      f" a placed run's original request is fixed when it is taken")
+            check_same_assignment(record, request, {
+                "checkout": checkout, "triage_boxes": triage_boxes, "tip_run": tip_run, "slot_reservation": slot_reservation,
+                "reserved_by": reserved_by, "integration_leg": integration_leg, "inputs": inputs, "owner_branch": owner_branch,
+                "settings_only": settings_only, "placed_for": placed_for})
             if action == "reserve":
                 sync_directory(directory.parent)
                 sync_directory(directory)
@@ -2369,8 +2483,7 @@ def main(argv: list[str]) -> None:
                 return
             if action == "window":
                 # A retried window never dispatches again: it finishes the suspensions below.
-                if not record.get("window"):
-                    raise AssignmentInput("request_id already names a measurement that opened no window")
+                check_window_retry(record)
                 asked_deadline = record["asked_deadline"] if "asked_deadline" in record else record.get("deadline")
                 if asked_deadline != window_deadline:
                     raise AssignmentInput(f"request_id already names a window with a different deadline"
@@ -2384,18 +2497,7 @@ def main(argv: list[str]) -> None:
             else:
                 # A repeated `run` never repeats a launch: the connection that dropped after the
                 # first one may have started the runner. Only a still-reserved own record proceeds.
-                if record["state"] == "suspended":
-                    # Never dispatched, if suspended from `reserved`: the window restores it, and its
-                    # facts say when (THE HOLDER'S FACTS), as the suspension refusal below does.
-                    refuse(suspended_refusal(record, records))
-                if record["state"] != "reserved":
-                    refuse(f"assignment already dispatched (state {record['state']}); reconcile, never run twice")
-                if record.get("placed_for") is not None:
-                    # THE PLACED REQUEST: a placed run back at reserved answers a request the registry does not store.
-                    raise AssignmentInput(f"{identity} is a run placed for {record['placed_for']} and is reserved, not"
-                                          " dispatched: a placed run is never dispatched again; conclude it not-launched")
-                if record["lease_token"] != token:
-                    raise AssignmentInput("adopted assignment must be reconciled before dispatch")
+                check_dispatchable(identity, record, records, token)
                 # The dispatch step, rechecked: a reservation can wait hours for its launch.
                 if record["request"]["kind"] == "measurement":
                     check_lane_lock(record["request"]["execution_host"], map_spec, anchor, lab)
@@ -2414,12 +2516,8 @@ def main(argv: list[str]) -> None:
             if request.get("standing") and checkout is None:
                 refuse("a standing reservation must name its checkout: \"checkout\": the worker's worktree, absolute on "
                        "the execution host, which its hand-back's --observed-from must be (ludics-lite#731)")
-            halted = halt_identity is not None
-            if "triage_reason" in request and not halted:
-                refuse("triage reservations require an active halt")
-            if halted and not ("triage_reason" in request or tip_run or slot_reservation or owed):
-                # Before the box: no box takes it while the halt stands, so none is worth a retry (THE OWED RUN).
-                raise halt_refusal("reservations", request, placed_for)
+            # Before the box: no box takes it while the halt stands, so none is worth a retry (THE OWED RUN).
+            check_halt_reservation(data, request, halt_identity)
             # THE PENDING WINDOW (see the header): the capacity refusal it replaces is answered last,
             # once every other admission check (the lane lock, the halt and its triage) has passed.
             blockers = window_blockers(request["execution_host"], records) if action == "window" else []
@@ -2429,7 +2527,7 @@ def main(argv: list[str]) -> None:
                 check_slot_reservation(request, records, slots_spec, canonical_hosts)
             if request["kind"] == "measurement":
                 check_lane_lock(request["execution_host"], map_spec, anchor, lab)
-            if halted and "triage_reason" in request:
+            if halt_identity is not None and "triage_reason" in request:
                 nonempty(request, ["triage_reason"])
                 # One explicitly named owner, not an unrestricted force flag (THE HALT'S TRIAGE).
                 check_triage(request, triage_boxes, records, halt_identity, window=action == "window")

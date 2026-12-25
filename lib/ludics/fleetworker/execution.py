@@ -356,6 +356,17 @@ def pending_windows(cfg: Config) -> Done:
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
+def halted_requests(cfg: Config, requests: Sequence[dict[str, Any]]) -> Done:
+    """Which of these ``run`` and ``window`` reservations the halt standing for this coordinator refuses, as JSON
+    (registry.py's WHAT A HALT ADMITS, its ``halted``), nothing written. Asked under the caller's lease as the
+    reservations are, since that names the wave whose halt counts: ``LEASE_LOST_STATUS`` when it holds none."""
+    token = my_token(cfg)
+    script = (prelude(cfg, cfg.anchor) + lease_mutation(LEASE_LOST_STATUS)
+              + registry_command(registry_source(), json.dumps({"requests": requests}, separators=(",", ":"))))
+    return run_on(cfg, cfg.anchor, script, ["EXECUTION", token, cfg.lock_wait, "halted", coordinator_id(cfg), token,
+                                            PAYLOAD_ON_FD, cfg.boxes, cfg.slots], capture=True)
+
+
 def records_of(text: str) -> list[dict[str, Any]] | None:
     """A listing's records, or None when it is not a JSON array of objects."""
     try:
