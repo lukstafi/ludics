@@ -121,12 +121,13 @@ FIND_PYTHON = (
 )
 
 
-def store_command(raw: str) -> str:
+def store_command(raw: str, find_python: str = FIND_PYTHON) -> str:
     """The far side's last lines: the store's source as the program, its argv after it, and the
-    payload on its fd 3 (``transport.shipped_python``; the argv's payload word is PAYLOAD_ON_FD)."""
+    payload on its fd 3 (``transport.shipped_python``; the argv's payload word is PAYLOAD_ON_FD).
+    ``schedule.py`` runs the same store, its own refusal in ``find_python``."""
     with open(boardstore.__file__, encoding="utf-8") as f:
         source = f.read()
-    return shipped_python(FIND_PYTHON, source, "FLEET_BOARD_PY", raw)
+    return shipped_python(find_python, source, "FLEET_BOARD_PY", raw)
 
 
 def place_key(cfg: Config, box: str, path: str) -> tuple[str, str]:
@@ -159,16 +160,16 @@ def placements_field(pairs: list[tuple[str, str]], key: str = "placements") -> s
     return f"{key}=" + json.dumps(placed, ensure_ascii=False, separators=(",", ":"))
 
 
-def fields_of(words: list[str], action: str) -> list[list[str]]:
+def fields_of(words: list[str], action: str, verb: str = "board", usage: str = USAGE) -> list[list[str]]:
     """``key=value`` words as [key, value] pairs, split at the first ``=``. The key's grammar is the
     store's to judge; a word with no ``=`` is a usage error here."""
     if not words:
-        die(f"board {action}: give at least one <key>=<value> ({USAGE})")
+        die(f"{verb} {action}: give at least one <key>=<value> ({usage})")
     pairs: list[list[str]] = []
     for word in words:
         key, sep, value = word.partition("=")
         if not sep:
-            die(f"board {action}: expected <key>=<value>, got {json.dumps(word, ensure_ascii=False)} ({USAGE})")
+            die(f"{verb} {action}: expected <key>=<value>, got {json.dumps(word, ensure_ascii=False)} ({usage})")
         pairs.append([key, value])
     return pairs
 

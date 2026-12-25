@@ -376,6 +376,16 @@
 #                          # own (tally.py)
 #                          # (set/note --create starts the board; without it every writer refuses
 #                          # an unknown wave; the contract: lib/ludics/fleetworker/boardstore.py)
+#   fleet-worker.sh schedule show [--json]   # the cross-coordinator's schedule of every project, one
+#                          # document on the anchor (ludics#2055); no lease; exit 5 when there is none
+#   fleet-worker.sh schedule take   # become its keeper, the one session that may write it (no lease);
+#                          # starts it when there is none. Take it over only from a session that is gone
+#   fleet-worker.sh schedule set [--new-project] <project> <key>=<value>...   # state=running|closing|
+#                          # ready|held, wave=<id>, shares='<box>=<slots> ...' (the whole share),
+#                          # planned_at=now|<UTC stamp>; <project> is the name its wave ids carry
+#   fleet-worker.sh schedule set <key>=<value>...   # last_sweep_at=now|<UTC stamp>,
+#                          # next_pause=<YYYY-MM-DD>; `none` clears any key but state
+#                          # (THE SCHEDULE in lib/ludics/fleetworker/boardstore.py)
 #   fleet-worker.sh wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>...
 #                          # the coordinator kit (ludics#1047, lib/ludics/fleetworker/wave.py): a brief
 #                          # rendered from template parts; an @@NAME@@ left unrendered refuses, nothing
@@ -489,7 +499,7 @@
 #
 # Exit: 0 ok | 1 the fact does not hold (refused, worker failed, stale) | 2 usage |
 #       3 worker vanished without an exit record | 4 the box never answered |
-#       5 (board show) the wave has no board.
+#       5 (board show) the wave has no board, (schedule show) there is no schedule.
 #
 # Env:
 #   FLEET_COORDINATOR: lease identity; defaults to inherited CLAUDE_CODE_SESSION_ID,

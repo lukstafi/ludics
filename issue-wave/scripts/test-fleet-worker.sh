@@ -4121,6 +4121,31 @@ expect "show of a wave with no board refuses with its own exit, 5" 5 "^BOARD REF
 expect "...but a state root that is no directory is a plain refusal, never no board" 1 "is not a directory$" -- \
   env FLEET_ANCHOR_STATE="$TMP/no-such-state" "$FW" board show none
 expect "an unknown board action is a usage error" 2 "board: expected set, spawned, note, log, show, check, takeover, close or tally" -- "$FW" board edit bw
+# The schedule (ludics#2055), the board store's other document, driven by a coordinator with no lease:
+# state-b's holds none. Its keeper, not a lease, says who writes.
+expect "a schedule nobody started has its own exit, 5" 5 "^SCHEDULE REFUSED: no schedule on the anchor$" -- "${B[@]}" schedule show
+expect "...and set does not start it" 1 "^SCHEDULE REFUSED: no schedule on the anchor (schedule take starts it)$" -- "${B[@]}" schedule set next_pause=none
+expect "take starts it with no lease" 0 "^SCHEDULE TAKEN by .*/test-coordinator (started)$" -- "${B[@]}" schedule take
+expect "...and its keeper adds a project" 0 "^SCHEDULE SET ludics: state wave shares planned_at$" -- \
+  env FLEET_BOXES=testbox "${B[@]}" schedule set --new-project ludics state=running wave=w1 shares=testbox=1 planned_at=now
+expect "...and sets the schedule's own dates" 0 "^SCHEDULE SET: last_sweep_at next_pause$" -- \
+  "${B[@]}" schedule set last_sweep_at=2026-12-20T05:00:00Z next_pause=2999-01-06
+expect "a share on a box outside the roster is refused" 1 "^SCHEDULE REFUSED: shares name nobox, which is not in FLEET_BOXES" -- "${B[@]}" schedule set ludics shares=nobox=1
+expect "show needs no identity" 0 "^| ludics | running | w1 | testbox=1 | 20" -- env -u FLEET_COORDINATOR "$FW" schedule show
+got=$("${B[@]}" schedule show --json | jq -c '[.schedule, .next_pause, .last_sweep_at, .projects.ludics.shares]')
+[ "$got" = '[1,"2999-01-06","2026-12-20T05:00:00Z",{"testbox":1}]' ] && ok "...and --json prints the document" || ko "schedule: $got"
+expect "a session that is not the keeper cannot write it" 1 "^SCHEDULE REFUSED: the schedule is kept by .*/test-coordinator since .*, not by .*/other-coordinator" -- \
+  env FLEET_COORDINATOR=other-coordinator "$FW" schedule set ludics state=held
+expect "another session takes it over" 0 "^SCHEDULE TAKEN by .*/other-coordinator -- was .*/test-coordinator since " -- env FLEET_COORDINATOR=other-coordinator "$FW" schedule take
+expect "...and the one it replaced is told at its next write" 1 "^SCHEDULE REFUSED: the schedule is kept by .*/other-coordinator" -- "${B[@]}" schedule set ludics state=held
+expect "a schedule's writer needs an identity" 2 "no coordinator identity" -- env -u FLEET_COORDINATOR "$FW" schedule take
+expect "keeping the schedule writes no board" 1 "BOARD REFUSED fleet: you hold no coordinator lease" -- env ISSUE_WAVE_STATE="$TMP/state-b" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" FLEET_COORDINATOR=other-coordinator "$FW" board log bw x
+mkdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
+expect "a schedule write waits for the anchor's lock and fails after the bound" 1 "SCHEDULE FAILED: lease lock" -- env FLEET_LOCK_WAIT=1 "${B[@]}" schedule take
+expect "...while show reads past it" 0 "^# Schedule$" -- "${B[@]}" schedule show
+rmdir "$ISSUE_WAVE_STATE/COORDINATOR.lock"
+expect "a schedule on an anchor that does not answer is unreachable" 4 "^SCHEDULE UNREACHABLE far-anchor$" -- env FLEET_ANCHOR=far-anchor "$FW" schedule show
+rm -f "$ISSUE_WAVE_STATE/schedule.json"
 # board tally (ludics#1214): a native worker's message, counted on its row by its first line.
 [ "$(jq -r '.tasks[0].fields | "\(.interventions) \(.routine_answers) \(.relaunches)"' "$ISSUE_WAVE_STATE/boards/bw.json")" = "0 0 0" ] &&
   ok "a row starts its three counters at 0" || ko "row: $(jq -c '.tasks[0].fields' "$ISSUE_WAVE_STATE/boards/bw.json")"

@@ -11,7 +11,7 @@ preflight and refresh (``preflight``), a CLI worker's life (``workers``: launch,
 log, unstick, close, ls), the supervision reads (``supervision``: load, prs), the observers' read
 (``status``: status --json), a new scan's check
 of the open sibling heads (``siblingscan``) and the wave board (``board``: set, spawned, note, log,
-show, check, takeover, close, tally). The one answer
+show, check, takeover, close, tally) and the fleet's schedule (``schedule``). The one answer
 fleet-worker.sh still gives itself is ``execution slot --probe``, which must answer on a box with no
 Python >= 3.12 (THE PROBE WITHOUT PYTHON, in fleet-worker.sh). Under a coordinator's far side,
 every verb first checks the registry pin (``config.pin_refusal``, ludics-lite#632).
@@ -44,6 +44,7 @@ VERBS = (
     "last-pushed",
     "sibling-scan",
     "board",
+    "schedule",
     "farside-close",
     "wave",
     "execution",
@@ -149,6 +150,10 @@ def run_verb(cfg: Config, verb: str, rest: list[str]) -> int:
             return siblingscan.cmd_sibling_scan(cfg, rest)
         case "board":
             return board.cmd_board(cfg, rest)
+        case "schedule":
+            from ludics.fleetworker import schedule
+
+            return schedule.cmd_schedule(cfg, rest)
         case "farside-close":
             return farsideclose.cmd_farside_close(cfg, rest)
         case "wave":
