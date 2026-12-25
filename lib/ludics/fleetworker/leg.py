@@ -73,7 +73,8 @@ name is never taken for it -- INTO A PRIVATE REF of the checkout, ``refs/fleet-l
 and resolved there: never through ``FETCH_HEAD``, which a linked worktree cannot see and which two
 legs fetching in one checkout would overwrite. The ref is deleted once the worktree holds the
 commit. ``observed_sha`` is the worktree's ``git rev-parse HEAD`` before the runner starts, and its line
-says ``worktree clean``, which was just checked (ludics#2028). The fetch is
+says ``worktree clean``, or ``worktree UNREAD (<why>)`` when git warned as it read the tree, which
+refuses nothing (``tree_state``, ludics#2028). The fetch is
 bounded by FLEET_FETCH_TIMEOUT (300 s). One leg at a time holds a worktree, from its status check
 through the control's revert (a flock under ``$STATE/leg-locks``, keyed by the worktree's physical
 path, held by every process the leg starts, the runner's wrapper included, so it outlives a far
@@ -1507,6 +1508,15 @@ patch=""; [ -z "$pname" ] || patch="$STATE/leg-control/$pname"
 lfile=""; [ -z "$fname" ] || lfile="$STATE/leg-files/$fname"
 ref="refs/fleet-leg/$$"; results=""; planned=""; run_state=""; run_record=""; receipt_link=""; gated=""
 say() { printf 'EXECUTION LEG %s: %s\n' "$BOX" "$*" >&2; }
+# What the leg's line says of a worktree that dirt let pass: `clean`, or `UNREAD (<why>)` where git's
+# read is not silent. Git exits 0 with a warning, which dirt drops, when it cannot open a directory,
+# whose paths it then does not list (ludics#2028). It refuses nothing.
+tree_state() {
+  local said rc=0
+  said=$(git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) || rc=$?
+  if [ "$rc" = 0 ] && [ -z "$said" ]; then printf 'clean'; return; fi
+  printf 'UNREAD (git exit %s: %s)' "$rc" "$(printf '%s\n' "$said" | head -n 1 | LC_ALL=C tr -d '\000-\037\177')"
+}
 cleanup() {
   [ -z "$patch" ] || rm -f "$patch"
   [ -z "$lfile" ] || rm -f "$lfile"
@@ -1661,8 +1671,6 @@ if [ -n "$lfile" ]; then
   for a in "$@"; do if [ "$a" = '{file}' ]; then words+=("$lfile"); else words+=("$a"); fi; done
   set -- "${words[@]}"
 fi
-# Said by the gate once the record still stands (THE GATE): a leg its gate refuses names no observed_sha.
-observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $request, worktree clean; observed_sha=$head"
 [ -z "$lfile" ] || say "--file shipped as $lfile, the runner's {file}"
 # THE SLOT PLAN (see the header): a correctness leg that names neither --cpu nor --gpu, in a project
 # whose .github/fleet-leg names a slot-plan, asks it whether the runs hold the GPU. The plan runs
@@ -1672,7 +1680,7 @@ observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $reques
 # THE GATE (see the header): each wrapper below runs GATE_SH before its command, so the registry is
 # read after the wrapper's own wait, even if its admission read allowed the leg.
 gated=$(mktemp "${TMPDIR:-/tmp}/fleet-leg-gate.XXXXXX") || refuse "cannot create a scratch file on $BOX"
-{ printf '%s' "$GATE_PY" >"$gated.py" && printf '%s' "$GATE_SH" >"$gated.sh" && printf '%s\n' "$observed" >"$gated.say"; } ||
+{ printf '%s' "$GATE_PY" >"$gated.py" && printf '%s' "$GATE_SH" >"$gated.sh"; } ||
   refuse "cannot write a scratch file on $BOX"
 gate=(bash "$gated.sh" "$SKILLS_REPO/scripts/py" "$gated.py" "$gated" "$fw" "$request" "$want" "$host" "$rkind" "$wgiven" "$fetch_timeout")
 entry=()
@@ -1741,6 +1749,10 @@ if [ -n "$pin_plan" ] && [ "${wrap[2]}" = slot ] && case " ${nest[*]} " in *" --
     say "WARNING: slot plan $pin_plan (.github/fleet-leg at $sha) named no kind (exit $plrc, last line: ${kind:-none}; it prints cpu or gpu last): the runs take a slot that may hold the GPU, as given"
   fi
 fi
+# Said by the gate once the record still stands (THE GATE): a leg its gate refuses names no observed_sha.
+# Read here, past the slot plan, the last thing to touch the worktree before the gate.
+observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $request, worktree $(tree_state "$wt"); observed_sha=$head"
+printf '%s\n' "$observed" >"$gated.say" || refuse "cannot write a scratch file on $BOX"
 results=$(mktemp "${TMPDIR:-/tmp}/fleet-leg.XXXXXX") || refuse "cannot create a scratch file on $BOX"
 if [ -n "$pin_report$pin_fail$pin_owed" ]; then
   # THE RUN FILE (see the header): the invocation's identity, independent of the private verdict markers.
