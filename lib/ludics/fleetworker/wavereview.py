@@ -94,6 +94,16 @@ WHAT IT DOES, in this order:
    lists the other changed paths for the reviewer to judge that), what a symbolic link points to, and
    what the base changed after ``<sha>``. A registry that does not answer, or a comparison git does
    not answer, refuses the review (exit 4); a path that spells a placeholder is refused by the render.
+   OWED EVIDENCE (ludics#1966; prreview/evidence.py owns the lines). The prep manifest's ``evidence``
+   names are declared by ``owes`` lines under the at-open post's heading, and named in the prompt
+   (``owed.md``). A new confirm reads the PR's comments, and for each finding at ``<sha>`` nobody
+   answered runs the reviewer whatever the at-open verdict was, its comment quoted whole
+   (``findings.md``); a verdict that does not block posts ``answered`` lines for exactly the findings
+   quoted, and a ``findings.md`` of the wave that does not quote them refuses. So a finding that lands meanwhile stays open, and so does one by an author outside
+   ``TRUSTED``, which is never put in a prompt: the message says the coordinator answers it. A confirm
+   after a blocking one since the at-open, its post unresolved or not, always runs the reviewer. A posted confirm of
+   this head is replayed, not reopened: a finding after it needs ``--again``, which the driver passes
+   for a second request. Comments that do not read refuse the review (exit 4).
 7. The reviewer, headless, the prompt on its stdin (``reviewer_call``). Its final message is the
    review. READ-ONLY is enforced by the CLI, not only the prompt's word, in one of two forms:
 
@@ -219,12 +229,13 @@ from ludics.prreview.advisoryreds import TRUSTED
 from ludics.prreview.checkpoint import (
     ACCEPTANCES, LABEL_SUFFIX, UNREADABLE, Verdict, comment_id, headed, heading, parse_verdict,
 )
-from ludics.prreview.core import shell_quote
+from ludics.prreview.core import json_stream, shell_quote
+from ludics.prreview import evidence
 from ludics.prreview.measurement import hits, measures, unmatched
 
 KINDS = ("at-open", "confirm")
-SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "confirm.md",
-           "measurement.md", "verdict.md")
+SHIPPED = ("checkpoint.md", "ceilings.md", "clone.md", "codex.md", "issue.md", "source.md", "scope.md", "owed.md", "findings.md",
+           "confirm.md", "measurement.md", "verdict.md")
 # This module's names for the leaf's review tables.
 COMMON_NAMES = REVIEW_NAMES
 PART_NAMES = REVIEW_PART_NAMES
@@ -369,6 +380,11 @@ class Call:
     task_section: str = ""
     acceptance: str = ""  # "" or "measurement" (ludics#1412)
     worker: str = ""  # the prep manifest's launch record's worker, "" without one (MEASURED INPUTS)
+    owed: tuple[str, ...] = ()  # the prep manifest's evidence names (OWED EVIDENCE)
+    findings: tuple[evidence.Event, ...] = ()  # a confirm's unanswered findings, as quoted to its reviewer
+    quoted: str = ""  # those findings' comments
+    outside: tuple[str, ...] = ()  # the comments of unanswered findings by authors outside TRUSTED
+    blocked_by: str = ""  # the blocking confirm since a non-blocking at-open: its URL, or its file when the post is unresolved
     clone: str = ""  # a gemini reviewer's clone, its working directory (step 7)
     fork: str = ""  # the merge base of the PR's baseRefOid and <sha>, named to a gemini or codex reviewer
     pr_file: str = ""  # a codex reviewer's snapshotted PR metadata JSON
@@ -402,14 +418,14 @@ class Call:
         return Stop(rc, f"WAVE REVIEW {word} {self.task}: {self.where}: {why}")
 
 
-def task_manifest(wave: Wave, task: str) -> tuple[Record | None, str, str]:
-    """The prep record, rendered task section, and acceptance mode, if recorded by prep."""
+def task_manifest(wave: Wave, task: str) -> tuple[Record | None, str, str, tuple[str, ...]]:
+    """The prep record, rendered task section, acceptance mode and owed evidence, if recorded by prep."""
     path = os.path.join(wave.directory, "prep", f"{task}.json")
     try:
         with open(path, encoding="utf-8") as f:
             data: Any = json.load(f)
     except FileNotFoundError:
-        return None, "", ""
+        return None, "", "", ()
     except (OSError, ValueError) as exc:
         die(f"wave review: cannot read prep manifest {path!r} ({exc})")
     manifest = cast(dict[str, Any], data) if isinstance(data, dict) else {}
@@ -418,15 +434,18 @@ def task_manifest(wave: Wave, task: str) -> tuple[Record | None, str, str]:
     raw_acc: Any = manifest.get("acceptance", "")
     if not isinstance(raw_acc, str) or (raw_acc and raw_acc not in ACCEPTANCES):
         die(f"wave review: prep manifest {path!r} has invalid acceptance {raw_acc!r}")
+    declared: Any = manifest.get("evidence", [])
+    if declared != [] and (problem := evidence.names_problem(declared)):
+        die(f"wave review: prep manifest {path!r}: {problem}")
     if "launch" not in manifest:
-        return None, "", raw_acc
+        return None, "", raw_acc, tuple(declared)
     launch = record_of(manifest["launch"])
     if launch is None or launch.wave != wave.wave or launch.repository != wave.repository or not launch.number.isdigit():
         die(f"wave review: prep manifest {path!r} needs a launch record for this wave and repository")
     recorded: Any = manifest.get("task_section", "")
     if not isinstance(recorded, str):
         die(f"wave review: prep manifest {path!r} has a non-text task section")
-    return launch, recorded, raw_acc
+    return launch, recorded, raw_acc, tuple(declared)
 
 
 def parse(args: list[str]) -> Call:
@@ -473,7 +492,7 @@ def parse(args: list[str]) -> Call:
         die("wave review: --posted records a comment a real call left; it takes no --dry-run")
     if again and (dry_run or opts["--posted"]):
         die("wave review: --again starts a new round, to be reviewed and posted; it takes no --dry-run and no --posted")
-    launch, task_section, manifest_acceptance = task_manifest(wave, task)
+    launch, task_section, manifest_acceptance, owed = task_manifest(wave, task)
     worker_kind = launch.kind if launch is not None else wave.kind
     selected = wave.review_for(worker_kind)
     if selected is None:
@@ -485,7 +504,7 @@ def parse(args: list[str]) -> Call:
         die(f"wave review: the subject {issue_ref or source_ref!r} differs from prep for {task!r}; review the prepared subject")
     acceptance = manifest_acceptance or (acceptance_opt or "")
     return Call(wave, selected, task, pr.lstrip("#"), sha, opts["--kind"], issue_ref, source_ref, number, dry_run,
-                opts["--posted"], again, task_section, acceptance, launch.worker if launch is not None else "")
+                opts["--posted"], again, task_section, acceptance, launch.worker if launch is not None else "", owed)
 
 
 # --- the record -----------------------------------------------------------------------------------
@@ -552,13 +571,15 @@ def write_record(
     synth = {"synthetic": True} if synthetic else {}
     reviewed = {"reviewed_at_open": reviewed_at_open} if reviewed_at_open is not None else {}
     attempted = {"post_attempted": True} if (post_attempted and not comment) else {}
+    owed = {"evidence": list(call.owed)} if call.kind == "at-open" and call.owed else {}
+    outside = {"outside": list(call.outside)} if call.outside else {}
     rnd = {"confirm_round": call.confirm_round} if call.confirm_round else {}
     model = {"model": call.model} if call.model else {}
     write_atomically(call.stem + ".json", json.dumps({
         "task": call.task, "pr": call.pr, "kind": call.kind, "sha": call.sha, "at": utc_now(),
         "verdict": {"word": verdict.word, "blocking": verdict.blocking, "suggestions": verdict.suggestions, "line": verdict.line},
         "decision": decision_of(call.kind, verdict), "review": call.stem + ".md", "message": call.stem + ".message.md",
-        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **rnd, **model}, indent=1) + "\n")
+        "comment": comment, "dry_run": dry_run, **acceptance, **synth, **reviewed, **attempted, **owed, **outside, **rnd, **model}, indent=1) + "\n")
 
 
 def confirm_records(call: Call) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -598,7 +619,8 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
     """Whether a confirm may clear synthetically without invoking the peer reviewer.
 
     Also carries measurement acceptance forward from ``earlier`` and from any posted measurement
-    confirm on the PR so a PR upgraded via ``confirm --acceptance measurement`` stays measurement-gated.
+    confirm on the PR so a PR upgraded via ``confirm --acceptance measurement`` stays measurement-gated,
+    and notes in ``call.blocked_by`` a blocking confirm since ``earlier``, which none clears unreviewed.
     """
     if earlier is None:
         return False
@@ -630,10 +652,14 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
     # Any confirm whose live post() was attempted and left unresolved (post_attempted=True,
     # comment="" — e.g. exit 3 or mid-post crash) may already be on GitHub; never short-circuit past it.
     own_record = os.path.abspath(call.stem + ".json")
-    other_live_confirm = any(path != own_record and not rec.get("comment") and rec.get("post_attempted")
-                             for path, rec in confirm_records(call))
+    unresolved = [(path, rec) for path, rec in confirm_records(call)
+                  if path != own_record and not rec.get("comment") and rec.get("post_attempted")]
+    blocking = [str(prior.get("comment")) for prior in since_at_open if verdict_of(prior).blocks]
+    blocking += [path[:-5] + ".md" for path, rec in unresolved if verdict_of(rec).blocks]
+    call.blocked_by = blocking[0] if blocking else ""
     return (
         not verdict_of(earlier).blocks
+        and not call.blocked_by
         and (
             call.acceptance != "measurement"
             or (
@@ -641,7 +667,7 @@ def confirm_short_circuits(call: Call, earlier: dict[str, Any] | None) -> bool:
                 and earlier_acc == "measurement"
                 and not call.again
                 and not since_at_open
-                and not other_live_confirm
+                and not unresolved
             )
         )
     )
@@ -969,6 +995,26 @@ def scope_decisions(cfg: Config, call: Call) -> str:
     return "\n\n---\n\n".join(quoted)
 
 
+def read_findings(cfg: Config, call: Call) -> None:
+    """OWED EVIDENCE's findings: ``call.findings`` and ``call.quoted``, from the PR's own comments."""
+    from ludics.fleetworker.execution import gh_timeout
+
+    read = proc.run_tool("gh", ["api", "--method", "GET", "--paginate",
+                                f"repos/{call.wave.repository}/issues/{call.pr}/comments?per_page=100"], timeout=gh_timeout(cfg))
+    pages = json_stream(read.stdout) if read.rc == 0 else None
+    if not pages or not all(isinstance(page, list) for page in pages):
+        raise call.refused(f"the PR's comments could not be read for its evidence (gh exit {read.rc}); nothing reviewed", 4)
+    comments = [cast(dict[str, Any], c) for page in pages for c in cast(list[Any], page) if isinstance(c, dict)]
+    bodies = {str(c.get("html_url")): str(c.get("body") or "") for c in comments}
+    trusted = {str(c.get("html_url")) for c in comments if c.get("author_association") in TRUSTED}
+    events, _ = evidence.read(list(bodies.items()))
+    unanswered = evidence.unanswered(events, call.sha)
+    call.findings = tuple(e for e in unanswered if e.url in trusted)
+    call.outside = tuple(dict.fromkeys(e.url for e in unanswered if e.url not in trusted))
+    call.quoted = "\n\n---\n\n".join(f"At {url}:\n\n" + "\n".join(bodies[url].strip().splitlines())
+                                      for url in dict.fromkeys(e.url for e in call.findings))
+
+
 def changed_paths(call: Call, measured: str) -> list[str] | None:
     """Every path that differs between the measured commit and the head, both names of a rename
     (mergebuild.py's diff); None when the measured commit cannot be had. A failed diff refuses (exit 4)."""
@@ -1091,6 +1137,12 @@ def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
         values |= {"SCOPE_HEADING": scope_heading(call.wave.wave, call.task),
                    "SCOPE_ISSUE": f"{call.wave.issue_repository}#{call.number}", "SCOPE_DECISIONS": decisions}
         parts.append(read_part(call, "scope.md"))
+    if call.owed:
+        values["EVIDENCE_OWED"] = "This PR owes " + ", ".join(f"`{name}`" for name in call.owed)
+        parts.append(read_part(call, "owed.md"))
+    if call.findings:
+        values["EVIDENCE_FINDINGS"] = call.quoted
+        parts.append(read_part(call, "findings.md"))
     project = project_part(call)
     if project is not None:
         parts.append(project)
@@ -1107,6 +1159,12 @@ def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
             if verdict_of(earlier).blocks else
             f"An earlier review of this PR, at head `{reviewed_sha}`, was not blocking, but this task has"
             f" measurement acceptance and requires head-bound confirmation for `{call.sha}`."
+            if call.acceptance == "measurement" else
+            f"An earlier review of this PR, at head `{reviewed_sha}`, was not blocking, but the confirm at"
+            f" {call.blocked_by} was, and its blocking findings are the earlier ones to judge."
+            if call.blocked_by else
+            f"An earlier review of this PR, at head `{reviewed_sha}`, was not blocking, but evidence the PR owed has"
+            " ended with a finding since, which this confirm answers (*Evidence that ended with a finding*, above)."
         )
         values |= {"REVIEWED_SHA": reviewed_sha, "REVIEW_FILE": str(earlier.get("review", "")),
                    "INLINE_COMMENTS": call.inline_comments, "CONFIRM_SUMMARY": confirm_summary,
@@ -1116,6 +1174,10 @@ def prompt_of(cfg: Config, call: Call, earlier: dict[str, Any] | None) -> str:
     result = render(parts, values)
     if isinstance(result, list):
         raise call.refused("the prompt does not render: " + "; ".join(result))
+    if call.findings and call.quoted not in result:
+        # The part may be the wave's own: a verdict answers only findings its reviewer was shown.
+        raise call.refused("the prompt's findings.md does not quote the evidence findings (its EVIDENCE_FINDINGS placeholder);"
+                           " nothing reviewed")
     if gemini and agy.size(result) > agy.MESSAGE_BOUND:
         raise call.refused(f"the prompt is {agy.size(result)} bytes, past agy's one-message bound ({agy.MESSAGE_BOUND}):"
                            " agy would cut its end, the answer part; nothing reviewed", 4)
@@ -1178,6 +1240,9 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
         else:
             body = ("The verdict is not blocking. Answer its findings with the reviewer's round in your ship-pr loop (fix or"
                     " rebut each, and reply on the PR), and merge when the loop ends, with no CONFIRM_REQUEST.")
+        if call.owed:
+            body += (f" This PR owes evidence ({', '.join(call.owed)}): post each result for the head you merge, as *The"
+                     " review checkpoint* in your brief says. A finding there needs a CONFIRM_REQUEST, whatever this verdict.")
         return f"REVIEW_POSTED {call.pr} {call.sha}\n{said}\n\n{where}\n\n{body}\n"
     if verdict.blocks:
         steer = "" if call.confirm_round < STEER_ROUND else (
@@ -1192,8 +1257,10 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
                 " first. End your turn with"
                 " alternatives for the whole class, your recommendation, and the last line"
                 f" `NEEDS_DESIGN {call.pr} <the invariant's class>`.{steer}\n")
-    return (f"MERGE CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nMerge this head as ship-pr says. A push after this"
-            " message is a new head: ask again before merging it.\n")
+    outside = (f" First ask the wave coordinator to answer the evidence finding at {', '.join(call.outside)}: its author is"
+               " outside the repository, so no reviewer was shown it, and it holds the merge until then." if call.outside else "")
+    return (f"MERGE CLEARED {call.pr} {call.sha}\n{said}\n\n{where}\n\nMerge this head as ship-pr says.{outside} A push after"
+            " this message is a new head: ask again before merging it.\n")
 
 
 def post(cfg: Config, call: Call) -> str:
@@ -1267,6 +1334,10 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
     comment = str(record.get("comment") or "") if record is not None else ""
     if call.posted and record is None:
         raise call.refused(f"--posted names a comment, and no review of this head is recorded ({call.stem}.json)")
+    if (record is not None and call.kind == "at-open" and not comment and not call.posted
+            and record.get("evidence", []) != list(call.owed)):
+        raise call.refused(f"existing review record {call.stem}.json declares other owed evidence than the prep manifest;"
+                           " remove the unposted record to review again")
     if call.again:
         if not comment:
             raise call.refused("--again starts a new round after a posted review, and this head has none posted"
@@ -1315,6 +1386,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
     if record is not None:
         verdict = verdict_of(record)
         call.model = str(record.get("model") or "")
+        call.outside = tuple(record.get("outside") or ())
     else:
         check_head(cfg, call)
         fetch_head(call)
@@ -1323,7 +1395,10 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
             note = " (posted)" if not call.dry_run else ""
             raise call.refused(f"no at-open review of #{call.pr} is recorded{note} under {call.path('reviews')}; nothing to confirm")
         reviewed_ref = at_open_ref(earlier)
-        if confirm_short_circuits(call, earlier):
+        # Only here: a synthetic confirm answers no finding, so the replays below stay safe without it.
+        if call.kind == "confirm":
+            read_findings(cfg, call)
+        if confirm_short_circuits(call, earlier) and not call.findings:
             assert earlier is not None
             synthetic = True
             call.model = str(earlier.get("model") or "")
@@ -1338,8 +1413,11 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
                 prompt = prompt_of(cfg, call, earlier)
                 write_atomically(call.stem + ".prompt.md", prompt)
                 review = run_reviewer(call, prompt)
-        review = headed(call.kind, call.sha, review, call.acceptance)
         verdict = parse_verdict(review)
+        lines = [evidence.owes_line(name) for name in call.owed] if call.kind == "at-open" else []
+        if not verdict.blocks:
+            lines += [evidence.answered_line(e.name, e.run) for e in call.findings]
+        review = headed(call.kind, call.sha, review, call.acceptance, lines)
         write_atomically(call.stem + ".md", review)
         write_record(call, verdict, "", call.dry_run, synthetic=synthetic, reviewed_at_open=reviewed_ref)
     if not call.dry_run:

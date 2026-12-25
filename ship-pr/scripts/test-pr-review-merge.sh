@@ -2972,6 +2972,34 @@ test_a_hold_posted_during_a_gateway_backoff_refuses_the_resend() {
   assert_eq "$(grep -c '^CALL pr merge' "$CALLS_FILE")" 2 "the refused call and its resend"
 }
 
+# ludics#1966: evidence the PR owes. The sequence of lukstafi/ocannl-staging#3038: a comparison owed
+# at the merge ended with a finding after the confirm cleared the head, and the PR merged over it.
+evidence_comment() { # <text> [<footer>]
+  jq -cn --arg text "$1" --arg footer "${2:-}" '{html_url: "https://github.com/x/pull/7#evidence", body: ($text + "\n\nProse.\n\n" + $footer)}'
+}
+test_a_finding_after_the_confirm_holds_the_merge_until_it_is_answered() {
+  checkpoint_reset
+  local owes cleared finding answered
+  owes=$(checkpoint_post at-open "$CHECKPOINT_HEAD" 'VERDICT: clean' | jq -c '.body |= sub("\n"; "\nship-pr-evidence: owes compare\n")')
+  cleared=$(checkpoint_post confirm "$CHECKPOINT_HEAD" 'VERDICT: clean')
+  finding=$(evidence_comment "ship-pr-evidence: finding compare head=$CHECKPOINT_HEAD run=rog:/runs/1")
+  answered=$(evidence_comment "ship-pr-evidence: answered compare run=rog:/runs/1" '(Posted by the wave coordinator, Claude Opus 5.6)')
+  CHECKPOINT_COMMENTS="[$owes,$cleared,$finding]"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "a finding posted after the clearing confirm refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "\`compare\` ended with a finding nobody has answered: run rog:/runs/1" "naming the run"
+  assert_contains "$MERGE_OUTPUT" "CONFIRM_REQUEST 7 $CHECKPOINT_HEAD" "and the way to an answer"
+  assert_no_merge_call
+  CHECKPOINT_COMMENTS="[$owes,$cleared]"
+  run_merge
+  assert_eq "$MERGE_RC" 1 "an owed comparison with no result refuses ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "\`compare\` has no result for 1f230a8f" "naming it"
+  assert_no_merge_call
+  CHECKPOINT_COMMENTS="[$owes,$cleared,$finding,$answered]"
+  run_merge
+  assert_eq "$MERGE_RC" 0 "the answered finding merges ($MERGE_OUTPUT)"
+}
+
 test_an_unread_checkpoint_is_unknown_not_none() {
   reset
   CHECKPOINT_FAIL=1
@@ -5918,6 +5946,7 @@ tests=(
   test_an_unreadable_checkpoint_heading_refuses
   test_a_confirm_clearing_the_head_merges
   test_a_pr_without_a_blocking_checkpoint_merges_as_before
+  test_a_finding_after_the_confirm_holds_the_merge_until_it_is_answered
   test_an_unread_checkpoint_is_unknown_not_none
   test_the_checkpoint_is_read_before_every_merge_attempt
   test_an_override_posts_each_hold_it_goes_over

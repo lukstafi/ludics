@@ -1671,6 +1671,8 @@ class BriefTemplateTest(Case):
                                ("issue.md", "For @@ISSUE@@.\n"),
                                ("source.md", "From @@SOURCE@@, see `@@BRIEF@@`.\n"),
                                ("scope.md", "Decided on @@SCOPE_ISSUE@@ under `@@SCOPE_HEADING@@`:\n@@SCOPE_DECISIONS@@\n"),
+                               ("owed.md", "@@EVIDENCE_OWED@@.\n"),
+                               ("findings.md", "Quoted:\n@@EVIDENCE_FINDINGS@@\n"),
                                ("confirm.md", read(os.path.join(SRC, V, "confirm.md"))),
                                ("measurement.md", "Verify @@SHA@@.\n"),
                                ("verdict.md", "End on the verdict (@@KIND@@).\n")):
@@ -1678,7 +1680,7 @@ class BriefTemplateTest(Case):
             write(os.path.join(R, ".github", "review-checkpoint.md"), "## This project\n\nRead `lib/ludics/README.md` at @@MAIN@@.\n")
 
         review_tree()
-        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("14 parts", "25 parts"))
+        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("14 parts", "27 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("a missing review part", lambda: os.remove(os.path.join(R, V, "confirm.md")),
              f"FAIL: {V}confirm.md: is missing, or no regular file: wave review looks this shipped part up"),

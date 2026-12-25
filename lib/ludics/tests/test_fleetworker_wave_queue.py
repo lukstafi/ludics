@@ -2416,7 +2416,7 @@ class Queue(DriveCase):
                                          ([{"task": "t50", "profile": "sol"}], {"rog": 1}, "names no host, and no box with a capacity is open"),
                                          ([good, good], None, "is queued twice"), ([{**good, "task": "5x"}], None, "is no task id"),
                                          ([{**good, "profile": "opus"}], None, "is a native entry, which takes task and optionally"
-                                                                               " profile, after, tier, acceptance, stage, triage, triage_boxes, inputs: the driver"
+                                                                               " profile, after, tier, acceptance, stage, triage, triage_boxes, inputs, evidence: the driver"
                                                                                " prepares nothing for it"),
                                          ([{**good, "tier": "D4"}], None, "tier is one of D1, D1/D2, D2, D2/D3, D3, not 'D4'"),
                                          ([{**good, "tier": ""}], None, "tier is one of"),
@@ -2496,6 +2496,29 @@ class Queue(DriveCase):
             self.queue({**good, "task": "t52", "inputs": ["src/"]})
             self.calls.clear()
             self.assertIn("prepared measurement inputs differ", self.once()[1])
+            self.assertEqual(self.launched(), [])
+
+    def test_owed_evidence_is_forwarded_cued_and_checked_against_a_pending_prep(self) -> None:
+        good = {"task": "t50", "profile": "sol", "host": "far"}
+        with self.world():
+            self.queue({**good, "evidence": ["Compare"]})
+            self.assertIn("evidence is a nonempty list of distinct names", self.once()[1])
+            self.queue({**good, "evidence": ["compare"]})
+            self.assertIn("evidence needs a configured reviewer", self.once()[1])
+            with open(self.path, "w") as f:
+                json.dump(wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"},
+                                    review={"kind": "claude", "model": "opus"}, **MIXED), f)
+            self.queue({"task": "t51", "profile": "opus", "evidence": ["compare"]}, {**good, "inputs": ["src/"], "evidence": ["a", "b"]})
+            self.assertIn("wave prep --evidence compare", self.once()[1])
+            prep, = [c for c in self.launched() if c[:2] == ["wave", "prep"]]
+            start = prep.index("--input")
+            self.assertEqual(prep[start:start + 6], ["--input", "src/", "--evidence", "a", "--evidence", "b"])
+            os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+            with open(os.path.join(self.wavedir, "prep", "t52.json"), "w") as f:
+                json.dump({"task": "t52", "wave": "wv", "evidence": ["a"], "done": ["manifest", "unprepare"]}, f)
+            self.queue({**good, "task": "t52", "evidence": ["b"]})
+            self.calls.clear()
+            self.assertIn("prepared evidence names differ", self.once()[1])
             self.assertEqual(self.launched(), [])
 
     def test_queue_acceptance_measurement_forwarding_cues_refusals_and_manifest_mismatch(self) -> None:

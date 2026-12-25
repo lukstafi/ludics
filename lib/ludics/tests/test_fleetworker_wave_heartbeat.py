@@ -183,6 +183,43 @@ class Heartbeat(unittest.TestCase):
                 captured(wave.cmd_heartbeat, cfg, [path, "--sleep", "600"])
             self.assertEqual([c.args[1] for c in nap.call_args_list], [1200, 600], "no --sleep is 1200 s; --sleep still sets it")
 
+    def test_every_judgment_is_printed_once_though_the_next_start_hides_it(self) -> None:
+        """#1966: a pass followed at once by a start is not the log's last line, and is still told."""
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wave.json")
+            with open(path, "w") as f:
+                json.dump(wave_data(d), f)
+            os.makedirs(os.path.join(d, "logs"))
+            log = os.path.join(d, "logs", "loop-cc.log")
+            cfg = load_config(SCRIPT, {"HOME": d})
+
+            def write(*lines: str, end: str = "\n") -> None:
+                with open(log, "a") as f:
+                    f.write("\n".join(f"2026-12-24T10:00:00Z LOOP {line}" for line in lines) + end)
+
+            def tick() -> list[str]:
+                with mock.patch.object(wave, "run", return_value=Done(0, "")), mock.patch.object(wave, "board_rows", return_value=[]):
+                    out = captured(wave.cmd_heartbeat, cfg, [path, "--sleep", "0"])[1]
+                return [line.split(" LOOP ", 1)[1] for line in out.split("\n") if line.startswith("HEARTBEAT judged ")]
+
+            self.assertEqual(tick(), [], "no log yet")
+            write("cc STARTED wv-cc-1", f"cc PASS wv-cc-1 at {sha}", f"cc SPAN wv-cc-1: {sha} 'Merge #7'", "cc STARTED wv-cc-2")
+            with mock.patch.object(wave, "run", return_value=Done(0, "")), mock.patch.object(wave, "board_rows", return_value=[]):
+                wave.take_tick(cfg, wave.load_wave(path, "heartbeat"), consume_attention=False)
+            self.assertEqual(tick(), [f"cc PASS wv-cc-1 at {sha}", f"cc SPAN wv-cc-1: {sha} 'Merge #7'"], "a silent read consumes nothing")
+            with open(os.path.join(d, "logs", "heartbeat.last")) as f:
+                self.assertIn(f"HEARTBEAT judged 2026-12-24T10:00:00Z LOOP cc PASS wv-cc-1 at {sha}", json.load(f)["read"],
+                              "the saved read an unchanged tick points at carries it")
+            self.assertEqual(tick(), [])
+            write("cc RED wv-cc-2", "cc CREDITED wv-cc-3 on rog", "cc PASSING", "other PASS x at y", "cc UNREAD tip")
+            self.assertEqual(tick(), ["cc RED wv-cc-2", "cc CREDITED wv-cc-3 on rog"], "judgments of this loop alone")
+            write("cc PASS wv-cc-4 at", end="")
+            self.assertEqual(tick(), [], "a line still being written waits")
+            with open(log, "a") as f:
+                f.write(f" {sha}\n")
+            self.assertEqual(tick(), [f"cc PASS wv-cc-4 at {sha}"])
+
     def test_a_tick_that_reads_as_the_last_full_read_prints_one_line(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "wave.json")

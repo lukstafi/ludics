@@ -9,6 +9,7 @@ loop orphaning its run. The kit is those four, project-neutral, so a wave direct
   wave prep <wave.json> <task> --base <base-or-stacked-rev>                                waveprep.py
             [--issue <N> | --source <N>] [--mode none|paired|paired+critique] [--legs <box,...>] [--allow-rival <pr>]...
             [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3] [--acceptance measurement] [--input <pattern>]...
+            [--evidence <name>]...
   wave launch <wave.json> <task> [--status <file>] [--launch-id <id>]                      wavelaunch.py
   wave launch <wave.json> <task> <task>...                                                 wavelaunch.py
   wave unprep <wave.json> <task>                                                           waveunprep.py
@@ -145,6 +146,14 @@ it sleeps, then prints, in order and nothing piped, ``prs <repository> --wave <w
 <last line>`` for each configured loop (``no log yet`` when it has none), THE DRIVER's lines, and
 last ``HEARTBEAT <wave> <UTC time>``. It decides nothing: what the lines mean is the coordinator's.
 It exits 0 after a tick whatever its reads exited (each status is printed), 2 on usage.
+
+THE JUDGMENTS (ludics#1966). A loop's line is its log's last, so a pass is hidden by the next start.
+Every full read therefore also prints, before its reads, one ``HEARTBEAT judged <line>`` for each line
+of a configured loop's log that no earlier read printed (a byte offset kept in ``logs/loop-<name>.seen``)
+and that is a judgment: ``LOOP <name>`` followed by ``PASS``, ``CREDITED``, ``RED`` or ``SPAN`` as a
+whole word (waveloop.py writes them; no other line is printed). They wake nobody: a red does by its own
+line, and a quiet tick moves no offset. A plain tick with one unprinted is a full read. A line still
+being written waits for its newline.
 
 THE DRIVER's lines (``wave drive``, wavedrive.py), printed only for a wave directory that has a
 driver's files: ``HEARTBEAT drive: running|not running`` (whether a process holds
@@ -336,7 +345,7 @@ USAGE = (
     "wave render [--set NAME=VALUE]... [--set-file NAME=<path>]... [--out <file>] <part>... | "
     "wave prep <wave.json> <task> --base <base-or-stacked-rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]"
     " [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3]"
-    " [--acceptance measurement] [--input <pattern>]... [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]] [--stage <s>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | wave launch <wave.json> <task> <task>... | "
+    " [--acceptance measurement] [--input <pattern>]... [--evidence <name>]... [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]] [--stage <s>] | wave launch <wave.json> <task> [--status <file>] [--launch-id <id>] | wave launch <wave.json> <task> <task>... | "
     "wave unprep <wave.json> <task> | "
     "wave loop <wave.json> <name> [--resume-after <request id> | --rerun <red id> -- <command> | --release] | "
     "wave heartbeat <wave.json> [--sleep <seconds>] [--until-attention] [--max-quiet <seconds>] [--worker-quiet <seconds>] | "
@@ -1033,14 +1042,19 @@ clock: Callable[[], float] = time.monotonic  # the quiet bound and nap's clock, 
 wall: Callable[[], float] = time.time  # a quiet worker's clock, kept across re-arms; the tests' seam too
 
 
+def read_offset(path: str) -> int:
+    """The byte offset a cursor file holds, 0 when it holds none."""
+    try:
+        with open(path, encoding="ascii") as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
 def attention_state(wave: Wave) -> tuple[str, str, int, int]:
     """The attention file, the cursor file, the offset already printed, and the file's size."""
     path, seen = os.path.join(wave.directory, "logs", "attention.jsonl"), os.path.join(wave.directory, "logs", "attention.seen")
-    try:
-        with open(seen, encoding="ascii") as f:
-            offset = int(f.read().strip() or 0)
-    except (OSError, ValueError):
-        offset = 0
+    offset = read_offset(seen)
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -1125,6 +1139,27 @@ def driver_lines(wave: Wave, *, consume: bool = True) -> tuple[list[str], list[s
             with open(seen, "w", encoding="ascii") as f:
                 f.write(f"{size}\n")
     return own, lines
+
+
+def loop_judgments(wave: Wave, *, consume: bool) -> list[str]:
+    """THE JUDGMENTS (the header) no full read has printed; ``consume`` moves the offsets past them."""
+    out: list[str] = []
+    for name in wave.loops:
+        judged = re.compile(rf"(?:\S+ )?LOOP {re.escape(name)} (?:PASS|CREDITED|RED|SPAN)(?:[: ].*)?")
+        seen = os.path.join(wave.directory, "logs", f"loop-{name}.seen")
+        try:
+            with open(loop_log(wave, name), "rb") as f:
+                offset = min(read_offset(seen), f.seek(0, os.SEEK_END))
+                f.seek(offset)
+                fresh = f.read()
+        except OSError:
+            continue  # no log yet
+        fresh = fresh[:fresh.rfind(b"\n") + 1]
+        out += [f"HEARTBEAT judged {line}" for line in fresh.decode("utf-8", "replace").split("\n") if judged.fullmatch(line)]
+        if consume and fresh:
+            with open(seen, "w", encoding="ascii") as f:
+                f.write(f"{offset + len(fresh)}\n")
+    return out
 
 
 HEARTBEAT_STATE = 1  # the version of ``logs/heartbeat.last`` (THE NO-CHANGE LINE): another one is no saved read
@@ -1678,7 +1713,7 @@ def save_heartbeat_state(
     write_atomically(state, json.dumps(payload, ensure_ascii=False) + "\n")
 
 
-def emit_full_read(tick: HeartbeatTick, prev_at: str | None, prev_parts: dict[str, Any] | None) -> None:
+def emit_full_read(wave: Wave, tick: HeartbeatTick, prev_at: str | None, prev_parts: dict[str, Any] | None) -> None:
     moved = [
         key for key in tick.parts
         if prev_parts is not None and (key != "board rows" or tick.rows is not None)
@@ -1692,6 +1727,7 @@ def emit_full_read(tick: HeartbeatTick, prev_at: str | None, prev_parts: dict[st
         cli.say(note)
     if tick.rows is None:
         cli.say("HEARTBEAT board: did not read, so this tick is not called unchanged")
+    tick.read[:0] = loop_judgments(wave, consume=True)  # saved with the read, since no later one prints them
     for line in tick.read:
         cli.say(line)
 
@@ -1792,13 +1828,14 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
             nap(wave, sleep_seconds)
         saved = saved_read(state)
         tick = take_tick(cfg, wave)
-        if saved is not None and tick.rows is not None and not tick.attention and saved["parts"] == tick.parts:
+        if saved is not None and tick.rows is not None and not tick.attention and saved["parts"] == tick.parts\
+                and not loop_judgments(wave, consume=False):
             drive = ("no driver" if not tick.own else "drive running" if driver_running(tick.own) else "drive NOT RUNNING")
             cli.say(f"HEARTBEAT {wave.wave} {tick.stamp} unchanged since {saved['at']} (prs exit={tick.prs_rc}, halted exit={tick.halted_rc}, {drive}):"
                     f" the last full read is {state}")
             return 0
         prior_reported = saved_reported(state)
-        emit_full_read(tick, prior_reported[0] if prior_reported is not None else None,
+        emit_full_read(wave, tick, prior_reported[0] if prior_reported is not None else None,
                        prior_reported[1] if prior_reported is not None else None)
         if tick.rows is not None:
             loop_running = saved_loop_running(saved if saved is not None else saved_alert_state(state))
@@ -1929,7 +1966,7 @@ def cmd_heartbeat(cfg: Config, args: list[str]) -> int:
                 causes.append(f"quiet {elapsed}s (max-quiet {quiet_bound}s)")
         if causes:
             cli.say(f"HEARTBEAT wake {wave.wave}: {', '.join(causes)}")
-            emit_full_read(tick, reported_at, reported_parts)
+            emit_full_read(wave, tick, reported_at, reported_parts)
             if tick.rows is not None:
                 save_heartbeat_state(state, at=tick.stamp, checked_at=tick.stamp, parts=tick.parts, read=tick.read,
                                      loop_running=tick.loop_running)

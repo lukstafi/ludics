@@ -352,6 +352,28 @@ class Prep(WaveDirCase):
         with open(self.shim_calls[0][2]) as f:
             self.assertNotIn("inputs", json.load(f))
 
+    def test_owed_evidence_goes_to_the_manifest_and_the_brief_and_needs_a_reviewer(self) -> None:
+        with self.world():
+            for bad in (["Compare"], ["compare", "--evidence", "compare"]):
+                rc, _, err = self.prep("t42", "--base", "main", "--evidence", *bad)
+                self.assertEqual(rc, 2)
+                self.assertIn("evidence is a nonempty list of distinct names", err)
+            rc, _, err = self.prep("t42", "--base", "main", "--evidence", "compare")
+            self.assertEqual(rc, 2)
+            self.assertIn("--evidence needs a configured reviewer", err)
+            self.assertEqual(self.shim_calls, [])
+            with open(self.path) as f:
+                data = json.load(f)
+            with open(self.path, "w") as f:
+                json.dump({**data, "review": {"kind": "claude", "model": "opus"}}, f)
+            self.write("tail.md", "Owed: @@EVIDENCE@@.\n")
+            rc, out, err = self.prep("t42", "--base", "main", "--evidence", "compare", "--evidence", "gpu-run")
+            self.assertEqual(rc, 0, out + err)
+        with open(os.path.join(self.wavedir, "prep", "t42.json")) as f:
+            self.assertEqual(json.load(f)["evidence"], ["compare", "gpu-run"])
+        with open(os.path.join(self.wavedir, "briefs", "brief-t42.md")) as f:
+            self.assertIn("Owed: `compare`, `gpu-run`.", f.read())
+
     def prep_notes(self, task: str, *args: str) -> list[str]:
         self.write(f"tasks/{task}.md", "# Task @@T@@: @@ISSUE@@\n")
         with self.world():

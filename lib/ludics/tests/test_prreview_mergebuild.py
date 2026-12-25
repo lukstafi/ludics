@@ -265,6 +265,31 @@ class Grammar(unittest.TestCase):
                 self.assertIsNone(config)
                 self.assertIn(named, err)
 
+    def test_the_evidence_list_requires_grammar_six_and_a_glob_for_each_name(self) -> None:
+        base = "command make\ninput *.c\n"
+        gpu = "evidence gpu-schedules run the schedule tests on a GPU \n"
+        globs = "evidence-input gpu-schedules lib/sched*.ml\nevidence-input gpu-schedules admit/*\n"
+        config, err = parsed("requires-grammar 6\n" + base + gpu + globs)
+        listed = (mergebuild.Listed("gpu-schedules", "run the schedule tests on a GPU", ("lib/sched*.ml", "admit/*")),)
+        self.assertEqual(config, BuildConfig("make", ("*.c",), evidence=listed), err)
+        for text, named in (
+            ("requires-grammar 5\n" + base + gpu + globs, "open it with `requires-grammar 6`"),
+            ("requires-grammar 6\n" + base + gpu, "missing for gpu-schedules"),
+            ("requires-grammar 6\n" + base + globs, "missing for gpu-schedules"),
+            ("requires-grammar 6\n" + base + gpu + gpu + globs, "names the evidence gpu-schedules twice"),
+            ("requires-grammar 6\n" + base + "evidence gpu-schedules\n" + globs, "blank line: evidence gpu-schedules"),
+            ("requires-grammar 6\n" + base + "evidence GPU run it\n", "blank line: evidence GPU"),
+        ):
+            with self.subTest(text=text):
+                config, err = parsed(text)
+                self.assertIsNone(config)
+                self.assertIn(named, err)
+        for rows, owed in (([("lib/sched_a.ml",)], True), ([("doc.md",), ("new.ml", "lib/sched_old.ml")], True),
+                           ([("lib/other.ml",)], False), ([], False)):
+            with self.subTest(rows=rows):
+                self.assertEqual(mergebuild.owed_evidence(rows, listed),
+                                 {"gpu-schedules": "run the schedule tests on a GPU"} if owed else {})
+
     def test_a_fleet_lease_requires_every_merge_to_build(self) -> None:
         config, err = parsed("command make\ntrigger always\nlease fleet\n")
         self.assertEqual(config, BuildConfig("make", (), trigger="always", fleet_lease=True))

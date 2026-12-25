@@ -1069,7 +1069,7 @@ The build gate's own nonzero exits are the table under the gate above. Two of th
 and 7 (a run cancelled with no red, rerun once and cancelled again). Neither is a moment to re-arm
 the same wait: read the run the refusal names first.
 
-A wave's review checkpoint holds the merge too: when the PR's newest at-open checkpoint verdict is blocking, `merge` refuses (exit 1) until a confirm posted after it clears the head being merged, and `--over-checkpoint '<why>'` goes over that hold only by posting the reason on the PR.
+A wave's review checkpoint holds the merge too: when its newest at-open verdict is blocking, `merge` refuses (exit 1) until a later confirm clears the head being merged; `--over-checkpoint '<why>'` posts the reason and goes over it. Evidence the PR owes (`prreview/evidence.py`) holds it until that head has a result and every finding an answer.
 
 ### After it lands
 

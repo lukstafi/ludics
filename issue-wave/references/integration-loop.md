@@ -111,22 +111,23 @@ not a regression to re-prove. Without such a merge, in order:
    new run passes. A red CI attempt, or one failure of the three, is a regression: the rest of
    stop-the-world (below) follows, and the next two steps are its owner's.
 2. **Attribute** by the failing job (`pr-review.sh base` names it, and `red since` where its
-   streak starts; a cc loop naming a `backend` lists it in `SPAN` lines) against `git log
+   streak starts; a loop naming a `backend` lists it, and a pass's landings, in `SPAN` lines the
+   heartbeat prints: tell their workers) against `git log
    --first-parent <last green>..<red tip>`. The last green is the
    nearest commit below the red tip on its first-parent chain that a green judged, never just the
    newest green: a merge that lands during the rerun and goes green descends from the red tip, so
    the range comes out empty and `git bisect` refuses the endpoints. `pr-review.sh base
-   <owner/repo> <base> --last-green <red tip>` prints it for each workflow red there. For a
-   local integration run, its candidates are the `pass` records of those the base gate reads,
+   <owner/repo> <base> --last-green <red tip>` prints it for each workflow red there. A
+   local integration run's candidates are the `pass` records of those the base gate reads,
    saved first, since a pipe would hand a failed registry read on as an empty list:
 
        fleet-worker.sh execution integration-records <owner/repo> --verdict pass --shas > <greens>
        pr-review.sh base <owner/repo> --last-green <red tip> --greens <greens>
 
-   It never guesses: exit 3 (a read failed) prints nothing, and exit 4 (nothing red at that SHA,
+   Exit 3 (a read failed) prints nothing, and exit 4 (nothing red at that SHA,
    no candidate given, or a red workflow with no green on the chain) prints a SHA only for a
    workflow it found one for. A nonzero
-   `integration-records` is unknown too: read it again, never take it for no candidates. A
+   `integration-records` is unknown too: read it again. A
    merge in that range whose diff reaches the failing suite, alone, owns it.
 3. **Bisect only when that is still ambiguous**: run the failing suite at the range's
    intermediate merges (`git bisect start --first-parent <red tip> <last green>`) in a detached

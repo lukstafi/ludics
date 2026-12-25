@@ -1161,7 +1161,8 @@ class Classify(unittest.TestCase):
     def test_every_message_the_driver_sends_is_routine(self) -> None:
         """The driver's resumes all go through unstick, so its answers are counted only if each message it can
         send classifies as routine: built here by the very code that writes them."""
-        call = mock.Mock(kind="at-open", pr=7, sha="a" * 40, wave=mock.Mock(repository="o/r"), confirm_round=1)
+        call = mock.Mock(kind="at-open", pr=7, sha="a" * 40, wave=mock.Mock(repository="o/r"), confirm_round=1,
+                         owed=("compare",), outside=("https://x/2",))
         messages: list[str] = []
         for kind, blocks, rnd in (("at-open", True, 0), ("at-open", False, 0), ("confirm", True, 1), ("confirm", False, 1),
                                   ("confirm", True, wavereview.STEER_ROUND)):

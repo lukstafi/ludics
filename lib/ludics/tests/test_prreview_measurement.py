@@ -304,6 +304,30 @@ class Gate(unittest.TestCase):
         self.assertEqual(m.open_rows(Session({OPEN: [GhFailed()]}), "o/r", {"topic"}), "gh: boom")  # type: ignore[arg-type]
 
 
+class OwnRows(unittest.TestCase):
+    """``own_rows``: the PR's own files, whole or a reason, with no compare against its base (#1966)."""
+
+    def rows(self, files: list[Any], *, changed: int = 1, head: str = HEAD) -> tuple[Any, list[str]]:
+        session = Session({"repos/o/r/pulls/7": [ok(pr(changed=changed))],
+                           "repos/o/r/pulls/7/files?per_page=100": [ok(files)]})
+        return m.own_rows(session, "o/r", "7", head), session.asked  # pyright: ignore[reportArgumentType]
+
+    def test_both_names_of_a_rename_are_read_and_the_base_is_not(self) -> None:
+        rows, asked = self.rows([{"filename": "b.ml", "previous_filename": "a.ml", "status": "renamed"}])
+        self.assertEqual([sorted(row) for row in rows], [["a.ml", "b.ml"]])
+        self.assertEqual([path for path in asked if "compare" in path], [])
+
+    def test_a_short_list_or_a_moved_head_is_a_reason(self) -> None:
+        one = [{"filename": "a.ml", "status": "modified"}]
+        self.assertIn("1 of the PR's 2", self.rows(one, changed=2)[0])
+        self.assertIsInstance(self.rows(one, head="2" * 40)[0], str)
+
+    def test_a_retarget_between_two_pages_refuses_though_the_count_holds(self) -> None:
+        session = Session({PULL: [ok(pr()), ok(pr(base_ref="release"))], FILES: [files({"filename": "docs/a"})]})
+        self.assertEqual(m.own_rows(session, "o/r", "7", HEAD),  # pyright: ignore[reportArgumentType]
+                         "the PR's head, base or file count moved while its files were read")
+
+
 class Wording(unittest.TestCase):
     def test_a_hold_names_the_record_its_owner_and_its_deadline(self) -> None:
         hold = m.Hold(record(inputs=["bench/"], deadline_at="2026-12-10T13:00:00+00:00", deadline_left=0),

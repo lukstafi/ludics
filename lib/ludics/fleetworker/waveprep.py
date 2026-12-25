@@ -3,7 +3,7 @@
 ``wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]
 [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier <tier>]
 [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
-[--stage <s>] [--input <pattern>]...`` makes what a worker needs before it is spawned: its
+[--stage <s>] [--input <pattern>]... [--evidence <name>]...`` makes what a worker needs before it is spawned: its
 worktree and branch, its scratch directory, its standing reservations (the agent host's, and one per
 GPU home box ``--legs`` names), its rendered brief, its ``execution assign`` base, and its board row.
 Each wave's ``next.sh`` did this by hand, and each copy lost an exit status in a pipe, rendered the
@@ -138,6 +138,12 @@ review checkpoint (``wave review`` and ``prreview/checkpoint.py``), so prep refu
 ``--acceptance measurement`` when the wave file names no reviewer (``Wave.review_for``) for the
 task's effective worker kind. A task prepared with no ``--acceptance`` gets no ``acceptance=``.
 
+THE EVIDENCE (ludics#1966). Each ``--evidence <name>`` (evidence.py's NAME, repeatable) declares a run
+the task owes at its merge, such as a comparison that ends after the review. It goes to the prep
+manifest (``"evidence"``), whence ``wave review`` declares it on the PR under the at-open checkpoint's
+heading, and ``merge`` holds the PR for its result (prreview/evidence.py). That post is what publishes
+it, so prep refuses ``--evidence`` where no reviewer is configured, as for the acceptance.
+
 THE BRIEF is wavebrief.py's render of these parts, in this order: THE COMMON PARTS; ``tasks/<task>.md``;
 with --legs, ``legs.md``, whose ``@@LEGLINES@@`` is ``leg.md`` rendered once per leg; with a --mode
 other than none, ``planning-<mode>.md``; and ``tail.md`` when it exists. Every part but tail.md is
@@ -147,7 +153,7 @@ issue_repository, every task), CHECKOUT (the repository's clone on the worker's 
 WT, BR, BASE (the full SHA), BASE_ORIGIN (the verified origin at prep time, or the explicit base
 revision), SCR, SCR_PARENT (the host-local, wave-shared parent of SCR), WORKER, HOST (the agent
 host), MODE, ACCEPTANCE (``measurement`` when ``--acceptance measurement`` was passed, else
-``standard``), SLOT_WAIT (a batch's slot ``--wait``, execution.BATCH_SLOT_WAIT: THE BATCH WAIT, which
+``standard``), EVIDENCE (the ``--evidence`` names, else ``none``), SLOT_WAIT (a batch's slot ``--wait``, execution.BATCH_SLOT_WAIT: THE BATCH WAIT, which
 ``execution assign`` names too), SHORT_BOUND (``execution slot --short``'s bound, config.SHORT_BOUND:
 slot.py's THE SHORT LANE), PROJECT (THE PROJECT PART, only where a part names it), and the wave file's ``vars``;
 ``leg.md`` is given LEG (the box), LEG_ID (its reservation id), LEG_WT (the far-side worktree),
@@ -311,6 +317,7 @@ from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomic
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
 from ludics.prreview.core import shell_quote
+from ludics.prreview.evidence import names_problem
 from ludics.prreview.jqsem import path as json_path
 
 MODES = ("none", "paired", "paired+critique")
@@ -365,6 +372,7 @@ class Prep:
     triage_halt: str = ""  # the halt's generation the triage gate read; "" until then
     inputs: list[str] = field(default_factory=lambda: [])
     stage: str = ""  # --stage (THE STAGE); "" for an unstaged task
+    evidence: list[str] = field(default_factory=lambda: [])  # --evidence (THE EVIDENCE)
 
     def __post_init__(self) -> None:
         chosen = self.wave.profiles[self.profile] if self.profile else Profile(self.wave.transport, self.wave.kind)
@@ -504,7 +512,7 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
     opts: dict[str, Any] = {"base": "", "issue": "", "source": "", "mode": "none", "legs": "", "allow_rival": set(),
                             "profile": "", "host": "", "tier": None, "acceptance": None, "reassignment_reason": None,
                             "reassignment_approval": None, "driver_config": None, "triage": None, "triage_boxes": None,
-                            "stage": None, "inputs": []}
+                            "stage": None, "inputs": [], "evidence": []}
     rest = args[2:]
     i = 0
     while i < len(rest):
@@ -513,10 +521,11 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
                "--allow-rival": "allow_rival", "--profile": "profile", "--host": "host",
                "--tier": "tier", "--acceptance": "acceptance", "--reassignment-reason": "reassignment_reason",
                "--reassignment-approval": "reassignment_approval", "--driver-config": "driver_config",
-               "--triage": "triage", "--triage-boxes": "triage_boxes", "--stage": "stage", "--input": "inputs"}.get(word)
+               "--triage": "triage", "--triage-boxes": "triage_boxes", "--stage": "stage", "--input": "inputs",
+               "--evidence": "evidence"}.get(word)
         if key is None or i + 1 >= len(rest):
             die(f"wave prep: {'unknown option ' + word if key is None else word + ' needs a value'}; usage: {USAGE}")
-        if key == "inputs":
+        if key in ("inputs", "evidence"):
             opts[key].append(rest[i + 1])
         elif key == "allow_rival":
             opts[key].add(rest[i + 1].lstrip("#"))
@@ -663,6 +672,8 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
         die("wave prep: --triage-boxes names a box twice")
     if opts["inputs"] and (problem := inputs_problem(opts["inputs"])):
         die(f"wave prep: {problem}")
+    if opts["evidence"] and (problem := names_problem(opts["evidence"])):
+        die(f"wave prep: {problem}")
     if opts["stage"] is not None:
         problem = stage_problem(wave, opts["stage"], bool(opts["source"]))
         if problem:
@@ -688,9 +699,11 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
         legs.append(wave.legs[box])
     prep = Prep(wave, task, number, issue_ref, source_ref, opts["base"], opts["mode"], legs, opts["allow_rival"],
                 cfg.path(cfg.state), profile, host, opts["tier"] or "", opts["acceptance"] or "", reassignment_reason=reason or "",
-                triage=triage or "", triage_extra=extra, stage=opts["stage"] or "", inputs=opts["inputs"])
+                triage=triage or "", triage_extra=extra, stage=opts["stage"] or "", inputs=opts["inputs"], evidence=opts["evidence"])
     if prep.acceptance == "measurement" and prep.wave.review_for(prep.kind) is None:
         die(f"wave prep: --acceptance measurement needs a configured reviewer for worker kind {prep.kind!r} in {path}")
+    if prep.evidence and prep.wave.review_for(prep.kind) is None:
+        die(f"wave prep: --evidence needs a configured reviewer for worker kind {prep.kind!r} in {path}: its checkpoint declares it on the PR")
     if approval is not None and approval != prep.reassignment:
         raise Stop(1, f"WAVE PREP REFUSED {shlex.quote(task)}: the resolved inputs differ from the stored reassignment approval")
     return prep
@@ -957,7 +970,8 @@ def values_of(prep: Prep) -> dict[str, str]:
                    # Pure rendering callers can supply a Prep without resolving repository refs.
                    "BASE_ORIGIN": prep.base_origin or f"explicit commit {prep.base}", "SCR": prep.scratch, "WORKER": prep.worker,
                    "SCR_PARENT": os.path.dirname(prep.scratch), "HOST": prep.host, "MODE": prep.mode,
-                   "ACCEPTANCE": prep.acceptance or "standard", "SLOT_WAIT": BATCH_SLOT_WAIT,
+                   "ACCEPTANCE": prep.acceptance or "standard",
+                   "EVIDENCE": ", ".join(f"`{name}`" for name in prep.evidence) or "none", "SLOT_WAIT": BATCH_SLOT_WAIT,
                    "SHORT_BOUND": str(SHORT_BOUND)})
     if prep.issue_ref:
         values["ISSUE"] = prep.issue_ref
@@ -1222,7 +1236,7 @@ def record(prep: Prep, step: str) -> None:
             "legs": [{"box": leg.box, "suffix": leg.suffix, "worktree": prep.leg_worktree(leg), "standing": prep.standing_id(leg.box)}
                      for leg in prep.legs],
             **({"triage": prep.triage, "triage_halt": prep.triage_halt} if prep.triage else {})},
-        **({"inputs": prep.inputs} if prep.inputs else {}), **acceptance, **stage, **reassignment, "done": prep.done}, indent=1) + "\n")
+        **({"inputs": prep.inputs} if prep.inputs else {}), **({"evidence": prep.evidence} if prep.evidence else {}), **acceptance, **stage, **reassignment, "done": prep.done}, indent=1) + "\n")
 
 
 def board_fields(prep: Prep, brief: str) -> list[str]:

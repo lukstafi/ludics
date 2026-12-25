@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from ludics import cli, proc
-from ludics.prreview import merge as merge_mod, mergelease
+from ludics.prreview import evidence, merge as merge_mod, mergelease
 from ludics.prreview.budget import Budget
 from ludics.prreview.checkpoint import Post, comment_id, headed, heading, hold_of, parse_verdict, post_of
 from ludics.prreview.clock import FuncClock
@@ -33,7 +33,7 @@ from ludics.prreview.core import Config, GhFailed, GhOk, GhRefusedOwn, GhSession
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.merge import Merge, Options
-from ludics.prreview.mergebuild import BuildConfig, BuildVerdict
+from ludics.prreview.mergebuild import BuildConfig, BuildVerdict, Listed
 from ludics.tests.fake import Answer, FakeTool, When
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -278,6 +278,29 @@ class RetryGates(unittest.TestCase):
         self.assertIn("auto-merge DISABLED again", caught.exception.message)
         retry.assert_called_with("write", ["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])
 
+    def test_the_comments_are_read_once_an_attempt_and_the_evidence_gate_runs_on_each(self) -> None:
+        """#1966: the checkpoint and the evidence are judged on one read, again before a resend, so a
+        finding posted during the backoff refuses it, and so are the paths the list reads."""
+        head = "1f230a8f" + "0" * 32
+        self.merge.gate.check_sha = head
+        self.merge.build_config = BuildConfig("make", (), evidence=(Listed("gpu", "run it", ("sched/*",)),))
+        clean = ("u1", f"{evidence.PREFIX} clean gpu head={head} run=rog:/r")
+        finding = ("u2", f"{evidence.PREFIX} finding cmp head={head} run=rog:/c")
+        with (
+            mock.patch.object(self.merge.multi, "warn"), mock.patch.object(self.merge.series, "warn"),
+            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(self.merge, "branch_tip_gate"),
+            mock.patch.object(self.merge, "measurement_gate"), mock.patch.object(self.merge, "run_gate"),
+            mock.patch.object(merge_mod.measurement, "read_records", return_value=[]),
+            mock.patch.object(merge_mod.measurement, "own_rows", return_value=[("sched/a.ml",)]) as rows,
+            mock.patch.object(merge_mod, "read_comments", side_effect=[[clean], [clean, finding]]) as read,
+        ):
+            self.assertEqual(self.merge.pre_merge_reads(None, None, resend=False), (True, None))
+            with self.assertRaises(cli.Exit) as caught:
+                self.merge.pre_merge_reads(None, None, resend=True)
+        self.assertEqual((read.call_count, rows.call_count), (2, 2))
+        self.assertEqual(caught.exception.rc, 1)
+        self.assertIn("`cmp` ended with a finding nobody has answered: run rog:/c (u2)", caught.exception.message)
+
     def test_measurement_inputs_are_read_afresh_before_every_attempt_and_resend(self) -> None:
         """#1695: an unread registry merges (said once per reason); a record readable by the resend
         refuses it; --over-measurement posts once per set of holds."""
@@ -290,7 +313,8 @@ class RetryGates(unittest.TestCase):
         err = io.StringIO()
         with (
             mock.patch.object(self.merge.multi, "warn"), mock.patch.object(self.merge.series, "warn"),
-            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(self.merge, "checkpoint_gate"),
+            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(merge_mod, "read_comments", return_value=[]),
+            mock.patch.object(self.merge, "evidence_gate"),
             mock.patch.object(self.merge, "branch_tip_gate"), mock.patch.object(measurement, "read_records", return_value=[]),
             mock.patch.object(measurement, "gate", side_effect=[measurement.NotRead("anchor down"),
                                                                 measurement.NotRead("anchor down"), held]) as gate,
@@ -329,7 +353,8 @@ class RetryGates(unittest.TestCase):
         self.merge.gate.check_sha = "head-sha"
         with (
             mock.patch.object(self.merge.multi, "warn"), mock.patch.object(self.merge.series, "warn"),
-            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(self.merge, "checkpoint_gate"),
+            mock.patch.object(merge_mod, "merge_threads_gate"),
+            mock.patch.object(merge_mod, "read_comments", return_value=[]), mock.patch.object(self.merge, "evidence_gate"),
             mock.patch.object(self.merge, "branch_tip_gate"),
             mock.patch.object(measurement, "read_records", side_effect=listings) as read,
             mock.patch.object(measurement, "gate", return_value=measurement.Clear()) as inputs,
@@ -825,6 +850,30 @@ class Production(unittest.TestCase):
         self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]],
                          [["pr", "merge", "7", "--repo", "o/r", "--match-head-commit", "headsha", "--merge"]])
         self.assertFalse(any("pulls/7/files" in " ".join(c) for c in self.calls()), "no candidate, no files read")
+
+    def test_a_path_on_the_projects_list_owes_a_result_at_the_head(self) -> None:
+        """THE EVIDENCE LIST (mergebuild.py, #1966) through the real entries: refused without the result,
+        merged with it or when the PR changes no listed path, and never merged on unread files."""
+        config = "requires-grammar 6\ncommand true\ninput none.c\nevidence gpu run the schedule tests\nevidence-input gpu sched/*\n"
+        # A head that is a full hex SHA, for the result line; the build itself is nothing owed.
+        def hexed(routes: Sequence[Route]) -> list[Route]:
+            return [(w if isinstance(w, When) else [n.replace("headsha", H) for n in w],
+                     rc, out.replace("headsha", H), err) for w, rc, out, err in routes]
+        clean = [{"html_url": "u", "body": f"{evidence.PREFIX} clean gpu head={H} run=rog:/r"}]
+        listed: Route = (["contents/.github/ship-pr-merge-build"], 0, config, "")
+        for path, comments, rc, said in (("sched/a.ml", [], 1, "`gpu` (the project's list: 'run the schedule tests') has no result"),
+                                         ("sched/a.ml", clean, 0, ""), ("doc/a.md", [], 0, "")):
+            with self.subTest(path=path, comments=len(comments)):
+                self.route([listed, (["issues/7/comments?per_page=100"], 0, json.dumps(comments) + "\n", ""),
+                            *hexed([*GREEN, *self._pr_routes(path)])])
+                done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--override", "the build is elsewhere")
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertIn(said, done.stderr)
+                self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 0 if rc else 1)
+        self.route([listed, (["pulls/7/files"], 1, "", "gh: HTTP 503\n"), *hexed([*GREEN, *self._pr_routes("doc/a.md")])])
+        done = self.run_cmd(self.entries()[0], "merge", "o/r#7", "--override", "the build is elsewhere")
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual([c for c in self.calls() if c[:2] == ["pr", "merge"]], [])
 
     def test_a_settings_only_measurement_releases_its_inputs_at_conclusion(self) -> None:
         """ludics#1923: the owner's PR stays open throughout, and only the conclusion releases."""
@@ -1509,6 +1558,10 @@ class Checkpoint(unittest.TestCase):
                                                          posted("confirm", H, "VERDICT: clean")], False),
             ("an ordinary clearing confirm survives a later confirm for another head",
              [at_open, posted("confirm", H, "VERDICT: clean"), posted("confirm", older, BLOCKING)], False),
+            ("a clean at-open, then a blocking confirm at an older head (#1966)",
+             [posted("at-open", older, "VERDICT: clean"), posted("confirm", older, BLOCKING)], True),
+            ("a clean at-open, a blocking confirm, then a clearing one for this head",
+             [posted("at-open", older, "VERDICT: clean"), posted("confirm", older, BLOCKING), posted("confirm", H, "VERDICT: clean")], False),
             ("a confirm before the newest at-open", [posted("confirm", H, "VERDICT: clean"), at_open], True),
             ("a newer non-blocking at-open", [at_open, posted("at-open", H, "VERDICT: clean")], False),
         ]

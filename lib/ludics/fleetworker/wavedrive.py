@@ -507,11 +507,12 @@ THE QUEUE, ``<wave dir>/queue.json``, is the launches the coordinator decided an
     {"capacity": {"<box>": <n>, ...},
      "tasks": [{"task", "profile"[, "host" | "hosts": [<box>, ...]][, "legs": [<box>, ...]][, "mode"][, "after": [<task>, ...]]
                 [, "issue" | "source"][, "tier"][, "acceptance"][, "reassignment_reason"][, "stage"]
-                [, "inputs": [<pattern>, ...]][, "triage"[, "triage_boxes": [<box>, ...]]]}, ...]}
+                [, "inputs": [<pattern>, ...]][, "evidence": [<name>, ...]][, "triage"[, "triage_boxes": [<box>, ...]]]}, ...]}
 
 Optional ``inputs`` (registry.inputs_problem) apply to every assigned measurement, independent of
 acceptance. Forward each with ``--input`` or name it in a manual cue. A pending prep must agree
-with the queue, since its assign base was fixed at prep.
+with the queue, since its assign base was fixed at prep. Optional ``evidence`` (waveprep.py's THE
+EVIDENCE) goes the same way, as ``--evidence``.
 
 A fail-closed allowlist, read each tick (the coordinator may add tasks while the driver runs): any
 other key, a task named twice, a profile that is no profile of the wave file, a ``capacity`` that is no
@@ -562,7 +563,7 @@ are held. A launch by hand, a resume or a leg on the box is outside that boundar
 A NATIVE ENTRY is one whose worker is not a CLI worker: it names a profile whose ``transport`` is not
 ``cli``, or it names no profile and the wave file's own ``transport`` is not ``cli`` (a wave whose
 native workers are its default worker has no native profile to name). It takes ``task`` and
-optionally ``profile``, ``after``, ``tier``, ``acceptance``, ``stage``, ``inputs``, ``triage`` and ``triage_boxes``, and no other key: the
+optionally ``profile``, ``after``, ``tier``, ``acceptance``, ``stage``, ``inputs``, ``evidence``, ``triage`` and ``triage_boxes``, and no other key: the
 driver prepares nothing for it, so
 prep's flags are the coordinator's (its cue names ``--tier``, ``--acceptance`` and ``--stage`` as the entry has them). The driver never refreshes, prepares, un-prepares or launches
 it and counts it against no capacity; when it is due (as below, but for the capacity, the backoff
@@ -852,6 +853,7 @@ from ludics.fleetworker.waveunprep import FENCE, HOST_STATUS_ARG, HOST_UNREAD, K
 from ludics.peerplan.plan import plan_text
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
+from ludics.prreview.evidence import names_problem
 
 sleep: Callable[[float], None] = time.sleep  # the tests' seam, as waveloop's
 now: Callable[[], float] = time.time
@@ -959,8 +961,8 @@ LANDED = ("merged", "done")  # the row states of an ``after`` task that let its 
 PRESTART = re.compile(r"^(?:LAUNCH REFUSED |BASE REFUSED: ).*$", re.M)
 QUEUE_KEYS, QUEUED_REQUIRED = ("capacity", "tasks"), ("task", "profile")
 QUEUED_OPTIONAL = ("host", "hosts", "legs", "mode", "after", "issue", "source", "tier", "acceptance", "reassignment_reason", "stage",
-                   "triage", "triage_boxes", "inputs")
-NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "triage_boxes", "inputs")  # beside ``task`` (A NATIVE ENTRY, the header)
+                   "triage", "triage_boxes", "inputs", "evidence")
+NATIVE_KEYS = ("profile", "after", "tier", "acceptance", "stage", "triage", "triage_boxes", "inputs", "evidence")  # beside ``task`` (A NATIVE ENTRY, the header)
 # ``halted``'s line for a standing halt with an id (A TRIAGE ENTRY, the header): the marker's first line is
 # ``<stamp> id=<generation> <reason>``, read as the anchor's own sed reads it; any other line names no generation.
 HALT_LINE = re.compile(r"HALTED(?: fleet-wide)? \S+ id=([^ \n]+) ")
@@ -995,9 +997,10 @@ class Queued:
     triage_boxes: tuple[str, ...] = ()  # ...and the boxes its triage names
     hosts: tuple[str, ...] = ()  # the boxes the entry may be placed on; () with ``host``, or for any open box
     inputs: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = ()  # wave prep's --evidence (waveprep.py's THE EVIDENCE)
 
-    def input_flags(self) -> list[str]:
-        return [word for pattern in self.inputs for word in ("--input", pattern)]
+    def prep_flags(self) -> list[str]:
+        return [word for flag, values in (("--input", self.inputs), ("--evidence", self.evidence)) for v in values for word in (flag, v)]
 
     def drained_legs(self, capacity: dict[str, int]) -> set[str]:
         return {box for box in (*self.legs, *self.triage_boxes) if capacity.get(box) == 0}
@@ -1054,6 +1057,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             return f"{what} takes {', '.join(QUEUED_REQUIRED)} and optionally {', '.join(QUEUED_OPTIONAL)}"
         if "inputs" in item and (problem := inputs_problem(item["inputs"])):
             return f"{what}: {problem}"
+        if "evidence" in item and (problem := names_problem(item["evidence"])):
+            return f"{what}: {problem}"
         lists = {key: item.get(key, []) for key in ("legs", "after", "triage_boxes", "hosts")}
         texts = {key: item.get(key, "") for key in ("task", "profile", "host", "mode", "issue", "source", "tier", "acceptance",
                                                     "reassignment_reason", "stage", "triage")}
@@ -1087,6 +1092,8 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
             worker_kind = chosen.kind if chosen is not None else wave.kind
             if wave.review_for(worker_kind) is None:
                 return f"{what}: acceptance 'measurement' needs a configured reviewer for worker kind {worker_kind!r}"
+        if "evidence" in item and wave.review_for(kind := chosen.kind if chosen is not None else wave.kind) is None:
+            return f"{what}: evidence needs a configured reviewer for worker kind {kind!r}"
         if "stage" in item and (problem := stage_problem(wave, texts["stage"], bool(texts["source"]))):
             return f"{what}: stage {problem}"
         if "reassignment_reason" in item and not valid_reassignment_reason(texts["reassignment_reason"]):
@@ -1106,7 +1113,7 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         tasks.append(Queued(texts["task"], texts["profile"], texts["host"], tuple(cast(list[str], lists["legs"])), texts["mode"],
                             tuple(cast(list[str], lists["after"])), texts["issue"], texts["source"], native, texts["tier"],
                             texts["reassignment_reason"], texts["acceptance"], texts["stage"], texts["triage"], tuple(boxes),
-                            inputs=tuple(item.get("inputs", [])), hosts=tuple(among)))
+                            inputs=tuple(item.get("inputs", [])), evidence=tuple(item.get("evidence", [])), hosts=tuple(among)))
     return capacity, tasks
 
 
@@ -2940,7 +2947,7 @@ class Driver:
                     continue
                 self.tell_drained_legs(slot, queued, capacity)
                 boxes = f", its triage boxes {','.join(queued.triage_boxes)}" if queued.triage_boxes else ""
-                flags = f", prep with {shlex.join(queued.input_flags())}" if queued.inputs else ""
+                flags = f", prep with {shlex.join(queued.prep_flags())}" if queued.prep_flags() else ""
                 self.attention(slot, LAUNCH, "launch", f"{queued.task} is due as the triage owner of halt {generation}: its triage reason"
                                                        f" {queued.triage!r}{boxes}{flags}")
                 continue  # a cue starts nothing: the scan goes on
@@ -2959,7 +2966,7 @@ class Driver:
                 prep_flags = "".join([f" --tier {queued.tier}" if queued.tier else "",
                                       f" --acceptance {queued.acceptance}" if queued.acceptance else "",
                                       f" --stage {queued.stage}" if queued.stage else "",
-                                      f" {shlex.join(queued.input_flags())}" if queued.inputs else ""])
+                                      f" {shlex.join(queued.prep_flags())}" if queued.prep_flags() else ""])
                 self.tell(slot, LAUNCH, f"{queued.task} is due: launch it ({merged}, launches not halted, the launch gate open):"
                                        f" wave prep{prep_flags}, then gate --wait right before the spawn")
                 self.note(slot, LAUNCH, "launch", CUED, f"{queued.task} is due ({merged}); the coordinator launches it")
@@ -2981,6 +2988,10 @@ class Driver:
             if manifest:
                 if manifest.get("inputs", []) != list(queued.inputs):
                     self.attention(slot, LAUNCH, "launch", "prepared measurement inputs differ from the queue:"
+                                   " reconcile the queue or unprep by hand")
+                    continue
+                if manifest.get("evidence", []) != list(queued.evidence):
+                    self.attention(slot, LAUNCH, "launch", "prepared evidence names differ from the queue:"
                                    " reconcile the queue or unprep by hand")
                     continue
                 prep_acc = manifest.get("acceptance", "")
@@ -3307,7 +3318,7 @@ class Driver:
                              *(["--source", queued.source] if queued.source else []),
                              *(["--tier", queued.tier] if queued.tier else []),
                              *(["--acceptance", queued.acceptance] if queued.acceptance else []),
-                             *queued.input_flags(),
+                             *queued.prep_flags(),
                              *(["--stage", queued.stage] if queued.stage else []),
                              "--driver-config", json.dumps(launch_config(self.wave, queued.profile)),
                              *(bound or manual), gated=True)

@@ -1577,7 +1577,8 @@ class Drive(DriveCase):
             said = REVIEW_TEXT.format(sha8=head[:8], verdict=verdict)
             with (FakeTool("gh") as gh, FakeTool("claude") as cl,
                   mock.patch.object(wavereview, "anchor_gate", return_value=0)):
-                gh.route((When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))), NO_SCOPE)
+                gh.route((When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": "OPEN", "headRefOid": head}))), NO_SCOPE,
+                         (When(prefix=("api", "--method", "GET")), Answer(stdout="[]\n")))
                 cl.script(Answer(stdout=json.dumps({"type": "result", "is_error": False, "result": said})))
 
                 def helper_run(argv: list[str], **_: Any) -> Done:

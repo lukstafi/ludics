@@ -15,7 +15,7 @@ THE CONFIG. ``.github/ship-pr-merge-build`` on the repository's DEFAULT branch, 
 advisory list ``.github/ship-pr-advisory-checks`` is (gate.py): a raw Contents read; a 404 counts as
 no file only when the ``.github`` listing confirms it (a token without Contents access to a private
 repository also reads 404); a read that did not answer is exit 3, a refused or unconfirmed one exit
-2. A repository WITHOUT the file keeps today's behaviour exactly: nothing is built. The file's
+2. A repository WITHOUT the file builds nothing. The file's
 grammar is a fail-closed allowlist of line shapes -- any other line refuses the merge with exit 2,
 naming it:
 
@@ -24,6 +24,9 @@ naming it:
     guard <shell command>      at most one (grammar 4): THE GUARD, independent of command
     guard-input <glob>         one or more with guard, none without (grammar 4)
     post-merge <shell command> at most one (grammar 5): AFTER THE LANDING, run once the PR is merged
+    evidence <name> <what>     any number (grammar 6): THE EVIDENCE LIST, a run some paths owe, and
+                               in free text what to run
+    evidence-input <name> <glob>  one or more for each evidence name, none without (grammar 6)
     recheck <shell command>    at most one: replaces `command` only on a refresh (BASE FRESHNESS)
     lease fleet                at most one, requires `trigger always`: merge.py's MERGE LEASE
     input <glob>               one or more: the BUILD INPUTS (below); under `trigger always`
@@ -58,6 +61,17 @@ passes. A failure refuses (exit 1, no base comparison or override), a launch fai
 of a config with a guard checks the new local drift for newly due work, keeping previously due
 steps. A newly due command runs in full. The dry run does the same initial selection except that
 --plan-only never runs a guard or lets one trigger a plan, and --recheck-only never runs one.
+
+THE EVIDENCE LIST (#1966). Runs no box of the merge gate makes, such as a GPU backend's tests of the
+code that ranks or admits its schedules, which the project names here so that a PR changing that code
+does not land with none. Each ``evidence`` line names one, once, by evidence.py's NAME, and says what
+to run; its ``evidence-input`` globs, matched as an ``input`` glob is, say which paths owe it. A PR
+that changes one, by any name the PR itself gives it (both of its own renames, not a rename the base
+made meanwhile), owes that name a posted result at its head: evidence.py's THE HOLD, refused by merge
+after the review checkpoint's. It is independent of the trigger, of ``--override`` and of whether a
+build ran. The names are exact and their runs the project's to word: whether a posted run covered them
+is not read. A list needs the ``command`` line every config needs. A repository with no such line, or
+no config, is told so in one line a merge.
 
 AFTER THE LANDING (#1864). For a project's own upkeep of a merged PR, such as pruning the refs that
 held its evidence. ``merge`` runs the ``post-merge`` command last: after it read the PR back as merged
@@ -596,7 +610,7 @@ from typing import Literal, NoReturn, assert_never
 from uuid import uuid4
 
 from ludics import cli, fs, grammar, proc
-from ludics.prreview import budget, buildhistory, commentonly, mergeref, scratchspace
+from ludics.prreview import budget, buildhistory, commentonly, evidence, mergeref, scratchspace
 from ludics.prreview.branchtip import FULL_SHA
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, fail, warn
@@ -644,6 +658,7 @@ PR_VAR = "SHIP_PR_MERGE_PR"  # AFTER THE LANDING: the merged PR's number
 _LINE = re.compile(r"([a-z]+(?:-[a-z]+)*)(?:[ \t]+(.*))?")
 _FLOOR = re.compile(r"[1-9][0-9]{0,%d}" % (grammar.MAX_DIGITS - 1))  # THE GRAMMAR FLOOR's N
 _SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+_EVIDENCE = re.compile(rf"({evidence.NAME.pattern})[ \t]+(\S.*)")  # THE EVIDENCE LIST's name, and its text or glob
 _MERGE_REF_JOB = re.compile(r"([A-Za-z0-9_.-]+\.ya?ml)[ \t]+(\S.*)")  # THE MERGE REF's job
 NOTHING = "nothing"  # merge-ref-rest's word for no command
 # Run by `sh -c`: a marker that the command is starting (its mtime is where the build's own time
@@ -670,6 +685,15 @@ type MergeRef = Callable[[], tuple[mergeref.Tested, ...] | str]  # mergeref.test
 
 
 @dataclass(frozen=True)
+class Listed:
+    """One run of THE EVIDENCE LIST: its name, what to run, and the globs of the paths that owe it."""
+
+    name: str
+    what: str
+    inputs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class BuildConfig:
     command: str
     inputs: tuple[str, ...]
@@ -685,6 +709,7 @@ class BuildConfig:
     guard: str | None = None
     guard_inputs: tuple[str, ...] = ()
     post_merge: str | None = None  # AFTER THE LANDING's command
+    evidence: tuple[Listed, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -730,6 +755,8 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
     guard: str | None = None
     guard_inputs: list[str] = []
     post_merge: str | None = None
+    owed: dict[str, str] = {}
+    owed_inputs: dict[str, list[str]] = {}
     need: int | None = None
     first = True
     for n, raw in enumerate(text.split("\n"), 1):
@@ -777,6 +804,13 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
                 warn(f"{where} names a second post-merge line: {line}")
                 return None
             post_merge = value
+        elif key == "evidence" and (listed := _EVIDENCE.fullmatch(value)):
+            if listed.group(1) in owed:
+                warn(f"{where} names the evidence {listed.group(1)} twice: {line}")
+                return None
+            owed[listed.group(1)] = listed.group(2)
+        elif key == "evidence-input" and (listed := _EVIDENCE.fullmatch(value)):
+            owed_inputs.setdefault(listed.group(1), []).append(listed.group(2))
         elif key == "recheck" and value:
             if recheck is not None:
                 warn(f"{where} names a second recheck line: {line}")
@@ -838,7 +872,7 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
                 f"{where} holds a line that is none of `command <shell command>`, `recheck <shell command>`, `input <glob>`,",
                 f"`comments <glob>`, `timeout <seconds>`, `trigger same-input|any-input|always`, `plan <shell command>`,",
                 f"`plan-timeout <seconds>`, `merge-ref-job <workflow file> <job name>`, `merge-ref-rest <shell command>|nothing`,",
-                f"`guard <shell command>`, `guard-input <glob>`, `post-merge <shell command>`, `lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
+                f"`guard <shell command>`, `guard-input <glob>`, `post-merge <shell command>`, `evidence <name> <what to run>`, `evidence-input <name> <glob>`, `lease fleet`, `requires-grammar <N>` as the first of them (this reader reads",
                 f"grammar {grammar.VERSION}), a # comment or a blank line: {line}",
             )
             return None
@@ -866,6 +900,10 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
     if bool(guard_inputs) != (guard is not None):
         warn(f"{where} needs a `guard` and one or more `guard-input` lines together")
         return None
+    if owed.keys() != owed_inputs.keys():
+        lone = ", ".join(sorted(owed.keys() ^ owed_inputs.keys()))
+        warn(f"{where} needs an `evidence` line and one or more `evidence-input` lines for each name; one is missing for {lone}")
+        return None
     if fleet_lease and trigger != "always":
         warn(f"{where}'s `lease fleet` requires `trigger always` so every merge participates")
         return None
@@ -874,6 +912,7 @@ def parse_config(text: str, where: str) -> BuildConfig | AboveGrammar | None:
         plan, PLAN_TIMEOUT if plan_timeout is None else plan_timeout, recheck, fleet_lease,
         tuple(merge_ref_jobs), None if merge_ref_rest == NOTHING else merge_ref_rest,
         guard, tuple(guard_inputs), post_merge,
+        tuple(Listed(name, what, tuple(owed_inputs[name])) for name, what in owed.items()),
     )
 
 
@@ -883,6 +922,12 @@ def build_inputs(paths: list[str], globs: tuple[str, ...], renamed: dict[str, li
     carries an edit of the old name into the new one."""
     names = renamed or {}
     return [p for p in paths if any(fnmatch.fnmatchcase(n, g) for n in (p, *names.get(p, [])) for g in globs)]
+
+
+def owed_evidence(rows: list[tuple[str, ...]], listed: tuple[Listed, ...]) -> dict[str, str]:
+    """THE EVIDENCE LIST's names the PR's files owe, each with what to run; a row is one file's names."""
+    names = [name for row in rows for name in row]
+    return {run.name: run.what for run in listed if build_inputs(names, run.inputs)}
 
 
 def _named(paths: list[str]) -> str:

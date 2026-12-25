@@ -400,17 +400,51 @@ def _read_base_renames(session: GhSession, repo: str, head: str, base_sha: str) 
     return moved
 
 
-def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict[str, Any]) -> list[tuple[str, ...]] | str:
-    """Every name the merge of ``repo#num`` at ``head`` changes, a row a file for ``hits`` (WHAT IS READ),
-    or why they could not be established. ``before`` is the PR as read first."""
-    pr_head = cast(dict[str, Any], before.get("head") or {}).get("sha")
+def _file_count(pr: dict[str, Any], head: str) -> int | str:
+    """How many files the PR read ``pr`` says it changes at ``head``, or why its list cannot be whole."""
+    pr_head = cast(dict[str, Any], pr.get("head") or {}).get("sha")
     if pr_head != head:
         return f"the PR's head is {text(pr_head)}, not the gated {head}"
-    count = before.get("changed_files")
+    count = pr.get("changed_files")
     if not isinstance(count, int) or isinstance(count, bool) or count < 0:
         return "the PR's read gives no changed_files count"
     if count > FILES_CAP:
         return f"the PR changes {count} files, and GitHub lists at most {FILES_CAP}"
+    return count
+
+
+def own_rows(session: GhSession, repo: str, num: str, head: str) -> list[tuple[str, ...]] | str:
+    """The names the PR itself changes at ``head``, a row a file, or why they could not be established,
+    for THE EVIDENCE LIST (mergebuild.py). No compare with the base, whose own 300-file cap would refuse
+    a PR for what the base changed. A push or a retarget after this read is not ruled out: ``merge``
+    pins ``head``, and reads the list again at each attempt."""
+    pr = read_pr(session, repo, num)
+    if isinstance(pr, str):
+        return pr
+    count = _file_count(pr, head)
+    if isinstance(count, str):
+        return count
+    rows = _read_rows(session, repo, num)
+    return rows if isinstance(rows, str) else _unmoved(session, repo, num, pr, rows, count) or rows
+
+
+def _unmoved(session: GhSession, repo: str, num: str, before: dict[str, Any], rows: list[tuple[str, ...]], count: int) -> str:
+    """Why ``rows`` may not be the whole list of the PR read as ``before``, or ''. The pages are separate
+    reads, so a retarget between two of them can hide a path and keep the count: the PR is read again."""
+    after = read_pr(session, repo, num)
+    if isinstance(after, str):
+        return after
+    if _identity(after) != _identity(before):
+        return "the PR's head, base or file count moved while its files were read"
+    return f"GitHub listed {len(rows)} of the PR's {count} changed files" if len(rows) != count else ""
+
+
+def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict[str, Any]) -> list[tuple[str, ...]] | str:
+    """Every name the merge of ``repo#num`` at ``head`` changes, a row a file for ``hits`` (WHAT IS READ),
+    or why they could not be established. ``before`` is the PR as read first."""
+    count = _file_count(before, head)
+    if isinstance(count, str):
+        return count
     rows = _read_rows(session, repo, num)
     if isinstance(rows, str):
         return rows
@@ -420,13 +454,9 @@ def _merge_rows(session: GhSession, repo: str, num: str, head: str, before: dict
     moved = _read_base_renames(session, repo, head, base_sha)
     if isinstance(moved, str):
         return moved
-    after = read_pr(session, repo, num)
-    if isinstance(after, str):
-        return after
-    if _identity(after) != _identity(before):
-        return "the PR's head, base or file count moved while its files were read"
-    if len(rows) != count:
-        return f"GitHub listed {len(rows)} of the PR's {count} changed files"
+    why = _unmoved(session, repo, num, before, rows, count)
+    if why:
+        return why
     return [(*names, *(moved[n] for n in names if n in moved and moved[n] not in names)) for names in rows]
 
 

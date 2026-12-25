@@ -40,8 +40,9 @@ the coordinator's other posts (footer without the suffix) included. Of a checkpo
 
 THE HOLD (``hold_of(posts, head, *, require_measurement=False)``):
   - Standard PR (``require_measurement`` is False and no post on the PR carries measurement):
-    identical to #1242 — none when the PR has no at-open post, or when the newest at-open post does
-    not block; otherwise cleared iff the newest confirm post AFTER that at-open post whose heading
+    none when the PR has no at-open post, or when neither the newest at-open post nor a confirm after
+    it blocks (a confirm over a finding of owed evidence, evidence.py, can block after a clean
+    at-open, #1966); otherwise cleared iff the newest confirm post AFTER that at-open post whose heading
     names ``head`` (``head.startswith(post.head)``) does not block. A confirm for another head, or
     one posted before the newest at-open, never counts.
   - Measurement-gated PR (``require_measurement`` is True or any post on the PR carries
@@ -75,6 +76,7 @@ with decimal counts of at most nine digits, and ``suggestion`` read as ``suggest
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -107,13 +109,18 @@ def heading(kind: str, sha: str, acceptance: str = "") -> str:
     raise ValueError(f"unknown acceptance {acceptance!r}")
 
 
-def headed(kind: str, sha: str, review: str, acceptance: str = "") -> str:
+def headed(kind: str, sha: str, review: str, acceptance: str = "", evidence: Sequence[str] = ()) -> str:
     """The review as posted: its first non-blank line is ``heading(kind, sha, acceptance)``, the
     reviewer's own first line kept below it when it is not that line, so what a merge reads is the
-    head, kind and acceptance mode reviewed, never the reviewer's typing of them."""
+    head, kind and acceptance mode reviewed, never the reviewer's typing of them. The lines of
+    ``evidence`` (evidence.py) stand right below the heading and a blank line always parts them from the
+    reviewer's text, so none the reviewer typed joins them."""
     first = heading(kind, sha, acceptance)
     body = review.lstrip("\n")
-    return body if body.split("\n", 1)[0].rstrip() == first else f"{first}\n\n{body}"
+    top, _, rest = body.partition("\n")
+    if top.rstrip() != first:
+        rest = body
+    return "\n".join([first, *evidence, "", rest.lstrip("\n")])
 
 
 @dataclass(frozen=True)
@@ -207,15 +214,16 @@ def post_of(url: str, body: str) -> Post | None:
     return Post(url, kind, head, parse_verdict("\n".join(lines[:-1])), acceptance)
 
 
-def read_posts(session: GhSession, repo: str, pr: str) -> list[Post]:
-    """Every checkpoint post on the PR, oldest first; exit 3 when the comments do not read whole."""
+def read_comments(session: GhSession, repo: str, pr: str) -> list[tuple[str, str]]:
+    """Every issue comment on the PR as ``(url, body)``, oldest first, for this hold and evidence.py's;
+    exit 3 when they do not read whole."""
     result = session.retry("read", ["api", "--paginate", f"repos/{repo}/issues/{pr}/comments?per_page=100"])
     unread = f"NOT merging {repo}#{pr}: its comments could not be read"
     if not isinstance(result, GhOk):
-        fail(3, f"{unread} ({session.err_line()}), so whether its review checkpoint holds the merge is unknown"
-             " — not 'no checkpoint'. Retry.")
+        fail(3, f"{unread} ({session.err_line()}), so whether its review checkpoint or evidence it owes"
+             " holds the merge is unknown — not 'no checkpoint'. Retry.")
     pages = json_stream(result.stdout)
-    posts: list[Post] = []
+    comments: list[tuple[str, str]] = []
     for page in pages or [None]:
         if not isinstance(page, list):
             fail(3, f"{unread}: a page of issues/{pr}/comments is not a list of comments. Retry.")
@@ -224,10 +232,13 @@ def read_posts(session: GhSession, repo: str, pr: str) -> list[Post]:
             url: Any = cast(dict[str, Any], item).get("html_url") if isinstance(item, dict) else None
             if not isinstance(body, str) or not isinstance(url, str):
                 fail(3, f"{unread}: a comment on it carries no body or URL. Retry.")
-            post = post_of(url, body)
-            if post is not None:
-                posts.append(post)
-    return posts
+            comments.append((url, body))
+    return comments
+
+
+def posts_of(comments: list[tuple[str, str]]) -> list[Post]:
+    """The checkpoint posts among ``read_comments``' answer, in its order."""
+    return [post for url, body in comments if (post := post_of(url, body)) is not None]
 
 
 def hold_of(posts: list[Post], head: str, *, require_measurement: bool = False) -> str | None:
@@ -235,9 +246,10 @@ def hold_of(posts: list[Post], head: str, *, require_measurement: bool = False) 
     measurement = require_measurement or any(post.measurement for post in posts)
     opened = [i for i, post in enumerate(posts) if post.at_open]
     if not measurement:
-        if not opened or not posts[opened[-1]].blocks:
+        blocking = next((post for post in posts[opened[-1]:] if post.blocks), None) if opened else None
+        if blocking is None:
             return None
-        at_open = posts[opened[-1]]
+        what = "the newest at-open review" if blocking.at_open else "a confirm after the at-open review"
         confirms = [post for post in posts[opened[-1] + 1:] if post.kind == "confirm" and post.matches_head(head)]
         if confirms and not confirms[-1].blocks:
             return None
@@ -247,7 +259,7 @@ def hold_of(posts: list[Post], head: str, *, require_measurement: bool = False) 
             others = [post for post in posts[opened[-1] + 1:] if post.kind == "confirm"]
             after_msg = (f"no confirm after it names this head (the newest names another head, {others[-1].head[:8]})"
                          if others else "no confirm has been posted after it")
-        return f"the newest at-open review is blocking, {at_open.said()}, and {after_msg}"
+        return f"{what} is blocking, {blocking.said()}, and {after_msg}"
     if not opened:
         confirms = [post for post in posts if post.kind == "confirm"]
         if confirms and not confirms[-1].blocks and confirms[-1].measurement and confirms[-1].matches_head(head):
