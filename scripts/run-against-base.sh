@@ -178,15 +178,17 @@
 # of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
 # AN IMPORT IS NO TEST (#2027). A test that ends in an ImportError on the base, for want of a module or
 # a name there, tested nothing, though unittest counts it as an ERROR and its verdict is FAILED. After
-# the result line, a run that failed names each such ERROR with Python's own message, then says how
-# many of the red tests they are. The exit status and the result line stay what they were. BOUNDARY:
+# the result line, a run that failed names each such ERROR, whose traceback is in unittest's report
+# above, then says how many of the red tests they are. The exit status and the result line stay what
+# they were. BOUNDARY:
 #   - the runs read are unittest's own main under scripts/py: a lib/ suite, and the command form's
 #     `scripts/py -m unittest ...`. Each is started with a few lines of this helper around that main,
 #     which note the exceptions its result is given; no printed text is read. Any other run gets no
 #     note: plain python3, another command or runner, a shell suite, a run the timeout stopped, and a
 #     module that raises anything but an ImportError as it is imported, which ends unittest itself;
-#   - the exception that ended the test (or its class's or module's set-up), when its class is
-#     ImportError or ModuleNotFoundError itself: no subclass, and no member of an exception group.
+#   - a test (or a class's or module's set-up) that unittest itself lists among its errors, not its
+#     failures, when the exception that ended it is an ImportError or ModuleNotFoundError itself: no
+#     subclass, and no member of an exception group. Its message is not read.
 # The file --also would carry is the reader's to name: which one an import reaches is Python's to say.
 # Whether the import is itself what the change repairs is the reader's to judge.
 # A suite that is not a `*.py` file runs as itself (it must be executable). A `*.py` suite is run
@@ -1339,10 +1341,10 @@ fi
 # load. Between the two, a name whose own target is missing ends the run, written to the mark: the rule
 # of `unloaded` (below), read from the exceptions instead of the log. A `_FailedTest` of any other
 # reason is left to run as unittest runs it. After the run <mark>.red has the red tests that an import
-# error ended (AN IMPORT IS NO TEST, in the header), two lines each -- the test, then the error, for a
-# module that could not be imported the one inside it -- and last a line with the count of all the red
-# tests. All of it is subclasses that only `python -m unittest`'s own call gets: `unittest.main` stays what
-# it was for the tests, so a program or a runner that they start in this process is none of this run's.
+# error ended (AN IMPORT IS NO TEST, in the header), a line each, after a line with the count of all
+# the red tests. All of it is subclasses that only `python -m unittest`'s own call gets:
+# `unittest.main` stays what it was for the tests, so a program or a runner that they start in this
+# process is none of this run's.
 UNITTEST_MAIN='import runpy, sys
 mark = sys.argv.pop(1)
 open(mark, "w").close()
@@ -1352,15 +1354,16 @@ class Result(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.ended = []
-    def note(self, test, err):
-        if err is not None and err[0] in (ImportError, ModuleNotFoundError):
-            self.ended.append((test, err[1]))
+    # Whether it is an error or a failure is for unittest to say: it is noted when `errors` grew.
+    def note(self, test, err, add, *args):
+        before = len(self.errors)
+        add(*args)
+        if len(self.errors) > before and err[0] in (ImportError, ModuleNotFoundError):
+            self.ended.append(test)
     def addError(self, test, err):
-        self.note(test, err)
-        super().addError(test, err)
+        self.note(test, err, super().addError, test, err)
     def addSubTest(self, test, subtest, err):
-        self.note(subtest, err)
-        super().addSubTest(test, subtest, err)
+        self.note(subtest, err, super().addSubTest, test, subtest, err)
 class Runner(unittest.TextTestRunner):
     resultclass = Result
 def tests(suite):
@@ -1374,14 +1377,9 @@ def missing(name, test):
         return error.name == test._testMethodName and error.name in name.split(".")
     absent = re.findall(r"^ModuleNotFoundError: No module named \x27(.*?)\x27", str(error), re.M)
     return any((name + ".").startswith(module + ".") for module in absent)
-def reason(error):
-    text = str(error)
-    if text.startswith("Failed to import test module: "):
-        return text.rstrip().splitlines()[-1]
-    return type(error).__name__ + ": " + text
 def write_red(result):
-    lines = [line for test, error in result.ended for line in (str(test), reason(error))]
-    lines.append(str(len(result.errors) + len(result.failures) + len(result.unexpectedSuccesses)))
+    red = len(result.errors) + len(result.failures) + len(result.unexpectedSuccesses)
+    lines = [str(red), *map(str, result.ended)]
     with open(mark + ".red", "w", errors="backslashreplace") as out:
         out.writelines(" ".join(line.splitlines()) + "\n" for line in lines)
 class Program(unittest.TestProgram):
@@ -1724,10 +1722,13 @@ fi
 # AN IMPORT IS NO TEST (header).
 if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && [ -n "$started" ] && [ -f "$started.red" ]; then
   n=0
-  while IFS= read -r red && IFS= read -r why; do
-    n=$((n + 1))
-    say "note: ERROR $red is an import error, not a test result: $why"
-  done <"$started.red"
+  {
+    read -r red
+    while IFS= read -r line; do
+      n=$((n + 1))
+      say "note: ERROR $line stopped at an import and tested nothing: its traceback is in unittest's report above"
+    done
+  } <"$started.red"
   if [ "$n" -gt 0 ]; then
     if [ "$n" -eq "$red" ]; then none=" -- nothing was tested, so this run is NO control"; else none=" -- those are no control"; fi
     say "note: $n of $red red tests stopped at an import$none: if the change adds or changes that module, --also <its file> carries it (for the code under test itself, take --mutate or --revert instead)"

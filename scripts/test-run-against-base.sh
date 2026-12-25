@@ -1561,8 +1561,9 @@ class T(unittest.TestCase):
             raise ExceptionGroup("the base lacks it", [error])
         self.assertEqual(add(2, 3), 5)
 
-    def test_message(self):
-        raise ImportError("no driver:\nImportError: quoted")
+    def test_subtest(self):
+        with self.subTest(i=1):
+            import toy.fresh
 
     def test_nested(self):
         unittest.TextTestRunner(stream=sys.stderr).run(unittest.TestSuite())
@@ -1577,20 +1578,30 @@ class T(unittest.TestCase):
     def test_unexpected_two(self):
         from toy.calc import add
         self.assertNotEqual(add(2, 3), 5)
+
+
+class Imports(unittest.TestCase):
+    failureException = ImportError
+
+    def test_failure(self):
+        from toy.calc import add
+        with self.subTest(i=1):
+            if add(2, 3) != 5:
+                self.fail("wrong result")
 EOF
 run_py lib/toy/tests/test_imports.py -k test_module -k test_name
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: exit 1 on origin/main: FAILED (errors=2)' <<<"$out" \
-  && grep -qxF "run-against-base: note: ERROR test_module (toy.tests.test_imports.T.test_module) is an import error, not a test result: ModuleNotFoundError: No module named 'toy.fresh'" <<<"$out" \
-  && grep -qE "note: ERROR test_name \\(.*: ImportError: cannot import name 'twice' from 'toy.calc' \\(/.*/lib/toy/calc.py\\)\$" <<<"$out" \
+  && grep -qxF "run-against-base: note: ERROR test_module (toy.tests.test_imports.T.test_module) stopped at an import and tested nothing: its traceback is in unittest's report above" <<<"$out" \
+  && grep -qF 'note: ERROR test_name (toy.tests.test_imports.T.test_name) stopped at an import' <<<"$out" \
   && tail -n 1 <<<"$out" | grep -qF 'note: 2 of 2 red tests stopped at an import -- nothing was tested, so this run is NO control: if the change adds or changes that module, --also <its file> carries it'; then
-  ok "a base run red only on import errors names each with Python's message, says it is no control and how to carry the module"
+  ok "a base run red only on import errors names each, says it is no control and how to carry the module"
 else
   ko "a run red only on import errors: rc=$rc -- $out"
 fi
 run_py lib/toy/tests/test_imports.py -b
-if [ "$rc" -eq 1 ] && [ "$(grep -c 'is an import error, not a test result' <<<"$out")" -eq 4 ] \
-  && grep -qF '(toy.tests.test_imports.T.test_message) is an import error, not a test result: ImportError: no driver: ImportError: quoted' <<<"$out" \
-  && grep -qF 'note: 4 of 9 red tests stopped at an import -- those are no control' <<<"$out"; then
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'note: ERROR .* stopped at an import and tested nothing' <<<"$out")" -eq 4 ] \
+  && grep -qF 'note: ERROR test_subtest (toy.tests.test_imports.T.test_subtest) (i=1) stopped at an import' <<<"$out" \
+  && grep -qF 'note: 4 of 10 red tests stopped at an import -- those are no control' <<<"$out"; then
   ok "...beside real failures only the import errors are named, not an error that quotes or groups one"
 else
   ko "import errors beside real failures: rc=$rc -- $out"
@@ -1612,6 +1623,12 @@ if [ "$rc" -eq 1 ] && grep -qF 'ExceptionGroup: the base lacks it' <<<"$out" && 
   ok "...and an exception group that holds one is not one"
 else
   ko "an exception group: rc=$rc -- $out"
+fi
+run_py lib/toy/tests/test_imports.py -k test_failure
+if [ "$rc" -eq 1 ] && grep -qF 'exit 1 on origin/main: FAILED (failures=1)' <<<"$out" && ! grep -qF 'stopped at an import' <<<"$out"; then
+  ok "...nor is a subtest that unittest lists as a failure, whatever its failureException"
+else
+  ko "a subtest failure whose class is ImportError: rc=$rc -- $out"
 fi
 run_py lib/toy/tests/test_imports.py --also lib/toy/fresh.py -k test_module
 if [ "$rc" -eq 0 ]; then ok "...and carrying the module's file lets the test run"; else ko "--also the missing module: rc=$rc -- $out"; fi
@@ -1664,12 +1681,12 @@ else
 fi
 rm -f "$P/lib/toy/fresh.py" "$P/lib/toy/tests/test_imports.py"
 printf '%s\n' 'def add(a, b):' '    return a + b' >"$P/lib/toy/calc.py"
-# A module that fails to import is named with the error inside unittest's own.
+# A module that fails to import is one such error.
 printf '%s\n' 'import unittest' 'import toy.fresh' 'class T(unittest.TestCase):' '    def test_x(self): pass' >"$P/lib/toy/tests/test_fresh.py"
 run_py lib/toy/tests/test_fresh.py
 rm -f "$P/lib/toy/tests/test_fresh.py"
-if [ "$rc" -eq 1 ] && grep -qE "^run-against-base: note: ERROR test_fresh .* is an import error, not a test result: ModuleNotFoundError: No module named 'toy.fresh'$" <<<"$out"; then
-  ok "a test module that fails to import is named with the import that failed"
+if [ "$rc" -eq 1 ] && grep -qF 'note: 1 of 1 red tests stopped at an import -- nothing was tested' <<<"$out"; then
+  ok "a test module that fails to import is noted too"
 else
   ko "the note of a module that fails to import: rc=$rc -- $out"
 fi
