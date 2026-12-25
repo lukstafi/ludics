@@ -207,6 +207,8 @@ class CommittedRange(unittest.TestCase):
             "scripts/py -m unittest ludics.tests.test_prreview_base",
             "# CI (ubuntu): scripts/test-workflow-reporters.py",
             f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"])
+        self.assertEqual(self.select("ship-pr/scripts/pr-review-api-contract.sh", "\n", "\n# edit\n"), [
+            f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"])
 
     def test_merge_build_without_its_neighbours(self) -> None:
         shards = f"{BASH} python3 scripts/test-python-shards.py"

@@ -57,7 +57,7 @@ from ludics.checkprompts.tree import Report, Tree
 
 PACKAGE = "lib/ludics"
 TEMPLATES = "issue-wave/templates/"
-FILES = ("scripts/wake-lab.sh", ".github/workflows/macos-weekly.yml")
+FILES = ("scripts/wake-lab.sh", ".github/workflows/macos-weekly.yml", "ship-pr/scripts/pr-review-api-contract.sh")
 type SuiteMap = dict[str, list[tuple[str, ...]]]
 README = "lib/ludics/README.md"
 HEADING = "## Which suites drive each module"

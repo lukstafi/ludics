@@ -345,6 +345,9 @@ scripts/wake-lab.sh
     lib/ludics/tests/test_prreview_base.py
     lib/ludics/tests/test_localci.py
 
+ship-pr/scripts/pr-review-api-contract.sh
+    ship-pr/scripts/test-pr-review-api-contract.sh
+
 owed.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
