@@ -1,10 +1,9 @@
 {
-  "claude": {
-    "transport": "subagent",
-    "kind": "claude",
+  "default": {
+    "kind": "codex",
     "profiles": {
-      "light": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
+      "light": {"kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "strong": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
                  "critic": {"model": "opus", "effort": "high"}}
     },
     "review": {"kind": "claude", "model": "opus", "effort": "high", "label": "Claude Opus 5.6"},
@@ -13,50 +12,42 @@
       "critic": {"model": "gpt-6.3-astra", "effort": "high"}
     }
   },
-  "gemini": {
-    "transport": "subagent",
-    "kind": "gemini",
-    "profiles": {
-      "light": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
-      "light-native": {"transport": "subagent", "kind": "gemini", "model": "gemini-4-neon-high"},
-      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
-                 "critic": {"model": "gpt-6.2-sol", "effort": "high"}}
-    },
-    "review": {
-      "by_kind": {
-        "codex": {"kind": "gemini", "model": "gemini-4-neon-high", "label": "Gemini 4 Neon"},
-        "gemini": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"}
-      }
-    },
-    "planning": {
-      "by_kind": {
-        "codex": {"planner": {"model": "gemini-4-neon-high"}, "critic": {"model": "gpt-6.3-astra", "effort": "high"}},
-        "gemini": {"planner": {"model": "gpt-6.2-sol", "effort": "high"}, "critic": {"model": "gpt-6.3-astra", "effort": "high"}}
-      }
-    }
-  },
-  "codex": {
-    "transport": "subagent",
+  "ocannl": {
     "kind": "codex",
     "profiles": {
-      "light": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "light-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-      "strong": {"transport": "cli", "kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
-                 "critic": {"model": "opus", "effort": "high"}},
-      "strong-native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
-                        "critic": {"model": "opus", "effort": "high"}}
+      "light": {"kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "strong": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
+                 "critic": {"model": "opus", "effort": "high"}}
+    },
+    "review": {"kind": "claude", "model": "opus", "effort": "high", "label": "Claude Opus 5.6",
+               "project_part": ".github/review-checkpoint.md"},
+    "planning": {
+      "planner": {"model": "fable", "effort": "high"},
+      "critic": {"model": "gpt-6.3-astra", "effort": "high"}
     }
   },
-  "projects": {
-    "ludics": {
-      "claude": {
-        "profiles": null,
-        "review": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
-        "planning": {
-          "planner": {"model": "gpt-6.3-astra", "effort": "high"},
-          "critic": {"model": "gpt-6.3-astra", "effort": "high"}
-        }
-      }
+  "ludics": {
+    "kind": "claude",
+    "profiles": {
+      "light": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"},
+      "strong": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"}
+    },
+    "review": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
+    "planning": {
+      "planner": {"model": "gpt-6.3-astra", "effort": "high"},
+      "critic": {"model": "gemini-4-neon-high"}
+    }
+  },
+  "invargent": {
+    "kind": "claude",
+    "profiles": {
+      "light": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"},
+      "strong": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"}
+    },
+    "review": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
+    "planning": {
+      "planner": {"model": "gpt-6.3-astra", "effort": "high"},
+      "critic": {"model": "gemini-4-neon-high"}
     }
   }
 }

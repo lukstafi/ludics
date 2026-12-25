@@ -20,8 +20,8 @@ passing:
   second plan beside it, and the worker answers the critique before it posts the plan and codes.
 - No pairing for D1 and plain D2 issues.
 
-Copy `planning` from `fleet-worker.sh wave defaults <kind> --project <core>` into the wave file.
-If the fragment omits it, name the models yourself. Both modes require a planner and
+Copy `planning` from `fleet-worker.sh wave defaults --project <core>` into the wave file.
+If the lineup omits it, name the models yourself. Both modes require a planner and
 `paired+critique` also requires a critic. The retro of 2026-11-27
 (`retro-20261127-3way` in the issue-wave state directory) found a fresh Astra critique worth about
 two design catches per D3 that review would not have made cheaply. It also found that a critic

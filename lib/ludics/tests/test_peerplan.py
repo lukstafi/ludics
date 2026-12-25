@@ -199,7 +199,7 @@ class PeerPlan(harness.PeerPlanCase):
             with self.subTest(planning=planning):
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump(wave_data(self.tmp, **planning), f)
-                self.assert_start_refused("fleet-worker.sh wave defaults <kind> --project <core>", "--wave-file", path)
+                self.assert_start_refused("fleet-worker.sh wave defaults --project <core>", "--wave-file", path)
 
     def test_wave_start_requires_a_critic_only_for_paired_critique(self) -> None:
         path = os.path.join(self.tmp, "wave.json")
@@ -238,7 +238,7 @@ class PeerPlan(harness.PeerPlanCase):
                 done = self.entry("critique", self.dir, "--plan", self.reconciled(), *args)
                 self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
                 self.assertIn("missing critic model", done.stderr)
-                self.assertIn("fleet-worker.sh wave defaults <kind> --project <core>", done.stderr)
+                self.assertIn("fleet-worker.sh wave defaults --project <core>", done.stderr)
                 self.assertFalse(os.path.lexists(os.path.join(self.dir, "critic.json")))
 
     def test_wave_file_selects_cross_family_planner_and_critic_without_model_flags(self) -> None:

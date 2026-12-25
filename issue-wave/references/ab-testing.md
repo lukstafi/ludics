@@ -1,7 +1,7 @@
 # A/B waves: two worker profiles compared
 
 Read this for a wave whose wave file has a `split`, or when the user asks for a comparison of
-workers or for load balancing between them. The site's defaults declare none: a split comes on the
+workers or for load balancing between them. The project defaults declare none: a split comes on the
 user's word alone, and its arms replace the tier rule (SKILL.md, *Launch*).
 
 ## The split
@@ -53,7 +53,7 @@ its rows out of a comparison, since their assignment was chosen.
 
 ## Reading the result
 
-The A/B is how the site's defaults are judged. Compare the arms within a tier by review rounds
+The A/B is how a project's defaults are judged. Compare the arms within a tier by review rounds
 (the checkpoint's verdicts and the reviewer's findings), coordinator interventions and
 launch-to-merge time, separating queueing, CI and dependency waits from active work where possible.
 A retrospective of past waves could not separate the model from its wave, project, box and era.

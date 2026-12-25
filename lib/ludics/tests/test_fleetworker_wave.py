@@ -124,120 +124,94 @@ class WaveFile(unittest.TestCase):
 
 
 class WorkerDefaults(unittest.TestCase):
-    """``wave defaults``: the site's fragment per coordinator kind, and a project's override of it."""
+    """``wave defaults``: a project's own lineup, or the default one, whoever coordinates."""
 
-    SITE: dict[str, Any] = {
-        "claude": {"transport": "subagent", "kind": "claude", "split": SPLIT, **ARMS,
-                   "review": {"kind": "claude", "model": "opus"}},
-        "codex": {"transport": "subagent", "kind": "codex"},
-        "gemini": {"transport": "subagent", "kind": "gemini"},
+    DATA: dict[str, Any] = {
+        "default": {"review": {"kind": "claude", "model": "opus"}, "kind": "codex",
+                    "profiles": {"sol": {"kind": "codex"}, "neon": {"kind": "gemini"}}},
+        "p": {"kind": "claude"},
     }
-
-    def with_projects(self, projects: Any) -> dict[str, Any]:
-        return {**self.SITE, "projects": projects}
+    PRINTED: dict[str, Any] = {"transport": "cli", "kind": "codex", **ARMS, "review": {"kind": "claude", "model": "opus"}}
 
     def defaults(self, data: Any, *args: str) -> tuple[int, str, str]:
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "worker-defaults.json")
             with open(path, "w") as f:
-                json.dump(data, f)
+                f.write(data if isinstance(data, str) else json.dumps(data))
             return captured(wavedefaults.cmd_defaults, None, list(args), path)
 
-    def test_the_shipped_file_resolves_to_wave_file_fragments(self) -> None:
+    def test_every_shipped_lineup_is_complete_and_follows_the_tier(self) -> None:
         data = wavedefaults.load_defaults()
-        for kind in wave.KINDS:
-            with self.subTest(kind=kind):
-                fragment, overridden = wavedefaults.resolve(data, kind)
-                self.assertEqual((fragment["transport"], fragment["kind"], overridden), ("subagent", kind, []),
-                                 "the wave's own worker is the coordinator's native one")
-        site, _ = wavedefaults.resolve(data, "claude", "no-such-project")
-        self.assertEqual(site, wavedefaults.resolve(data, "claude")[0], "a project with no override gets the site's fragment")
-        ludics, overridden = wavedefaults.resolve(data, "claude", "ludics")
-        self.assertEqual(overridden, ["profiles", "review", "planning"])
-        self.assertTrue("profiles" in site and "profiles" not in ludics, "this repository's waves run the wave's own native worker")
-        for kind in wave.KINDS:
-            with self.subTest(kind=kind):
-                fragment, _ = wavedefaults.resolve(data, kind)
-                self.assertNotIn("split", fragment, "an A/B split is the user's choice, never a default")
-                self.assertTrue({"light", "strong"} <= set(fragment["profiles"]), "the site's workers follow the tier")
+        self.assertTrue({"default", "ocannl", "ludics", "invargent"} <= set(data))
+        for project, lineup in data.items():
+            with self.subTest(project=project):
+                self.assertNotIn("split", lineup, "an A/B split is the user's choice, never a default")
+                self.assertTrue({"light", "strong"} <= set(lineup["profiles"]), "the workers follow the tier")
+                self.assertTrue(lineup["review"]["model"], "every PR gets a review checkpoint")
+                self.assertEqual({"planner", "critic"}, set(lineup["planning"]))
+                self.assertNotIn(lineup["review"]["kind"], {entry["kind"] for entry in lineup["profiles"].values()},
+                                 "no family reviews its own work")
 
-    def test_an_override_replaces_a_key_whole_and_null_removes_it(self) -> None:
-        data = wavedefaults.parse_defaults(self.with_projects({"p": {"claude": {
-            "split": None, "profiles": {"astra": {"transport": "cli", "kind": "codex"}}, "planning": {"critic": {"model": "opus"}}}}}))
-        fragment, overridden = wavedefaults.resolve(data, "claude", "p")
-        self.assertEqual(fragment, {"transport": "subagent", "kind": "claude", "profiles": {"astra": {"transport": "cli", "kind": "codex"}},
-                                    "review": {"kind": "claude", "model": "opus"}, "planning": {"critic": {"model": "opus"}}},
-                         "profiles is replaced, not merged; split is gone; review is the site's; planning is added")
-        self.assertEqual(list(fragment), [key for key in wavedefaults.FRAGMENT_KEYS if key in fragment])
-        self.assertEqual(overridden, ["profiles", "split", "planning"])
-        self.assertEqual(wavedefaults.resolve(data, "gemini", "p"), (self.SITE["gemini"], []), "another kind of that project is untouched")
-        self.assertEqual(data["claude"], self.SITE["claude"], "resolving changes nothing in the file's own fragment")
+    def test_a_project_gets_its_own_lineup_whole_or_the_default_one(self) -> None:
+        data = wavedefaults.parse_defaults(self.DATA)
+        self.assertEqual(wavedefaults.lineup_of(data, "p"), ({"transport": "cli", "kind": "claude"}, True),
+                         "nothing is inherited from the default lineup")
+        lineup, own = wavedefaults.lineup_of(data, "q")
+        self.assertEqual((lineup, own), (self.PRINTED, False), "every worker is a CLI one")
+        self.assertEqual(list(lineup), ["transport", "kind", "profiles", "review"], "in the wave file's order, not the file's")
+        self.assertEqual(wavedefaults.lineup_of(data, "default"), (self.PRINTED, False))
+        self.assertNotIn("transport", json.dumps(data), "printing changes nothing in the file's own lineup")
 
     def test_the_file_is_a_fail_closed_allowlist(self) -> None:
-        site = self.SITE
+        def p(**changes: Any) -> dict[str, Any]:
+            return {**self.DATA, "p": {**self.DATA["p"], **changes}}
+
         cases: list[tuple[Any, str]] = [
             ([], "the defaults file must be an object"),
-            ({**site, "default": {}}, "unknown key(s) default (it takes claude, codex, gemini, projects)"),
-            ({k: v for k, v in site.items() if k != "codex"}, "the defaults file lacks codex"),
-            ({**site, "codex": {"kind": "codex"}}, "codex lacks transport"),
-            ({**site, "codex": {**site["codex"], "hosts": {}}}, "codex has unknown key(s) hosts"),
-            ({**site, "codex": {**site["codex"], "review": None}}, "codex has a null value"),
-            ({**site, "codex": {**site["codex"], "review": {"kind": "codex"}}}, "codex is no part of a wave file: review lacks model"),
-            (self.with_projects([]), "projects must be an object"),
-            (self.with_projects({"a b": {}}), 'projects names "a b"'),
-            (self.with_projects({"p": {"gpt": {"split": None}}}), 'projects.p names "gpt", which is none of claude, codex, gemini'),
-            (self.with_projects({"p": {"claude": {}}}), "projects.p.claude overrides nothing"),
-            (self.with_projects({"p": {"claude": {"wave": "w"}}}), "projects.p.claude has unknown key(s) wave"),
-            (self.with_projects({"p": {"claude": {"profiles": None}}}),
-             'claude under projects.p is no part of a wave file: the wave file.split.odd names "sol", which is none of'),
-            (self.with_projects({"p": {"codex": {"kind": None}}}), "codex under projects.p is no part of a wave file: the wave file lacks kind"),
-            ({**site, "codex": {**site["codex"], "transport": "app"}}, 'codex: its own worker has transport "app", none of subagent, cli'),
-            (self.with_projects({"p": {"gemini": {"transport": "cll"}}}),
-             'gemini under projects.p is no part of a wave file: the wave file.transport must be one of subagent, app, cli, not "cll"'),
-            (self.with_projects({"p": {"claude": {"kind": "codex"}}}),
-             "claude under projects.p: its own worker is a native codex worker, which a claude coordinator cannot spawn"),
-            (self.with_projects({"p": {"gemini": {"profiles": {"sol": {"transport": "subagent", "kind": "codex"}}}}}),
-             "gemini under projects.p: profiles.sol is a native codex worker, which a gemini coordinator cannot spawn"),
+            ({"p": self.DATA["p"]}, "the defaults file lacks default"),
+            ({**self.DATA, "a b": self.DATA["p"]}, 'the defaults file names "a b"'),
+            ({**self.DATA, "p": []}, "p must be an object"),
+            ({**self.DATA, "p": {"review": {"kind": "codex", "model": "m"}}}, "p lacks kind"),
+            ({**self.DATA, "projects": {"p": self.DATA["p"]}}, "projects has unknown key(s) p"),
+            (p(hosts={}), "p has unknown key(s) hosts"),
+            (p(review={"kind": "codex"}), "p is no part of a wave file: review lacks model"),
+            (p(split=SPLIT), 'p is no part of a wave file: the wave file.split.odd names "sol", which is none of'),
+            (p(kind="gpt"), "p is no part of a wave file: the wave file.kind must be one of"),
+            (p(transport="cli"), "p has unknown key(s) transport"),
+            (p(profiles={"near": {"transport": "subagent", "kind": "claude"}}), "p.profiles.near names a transport"),
+            (p(profiles=[]), "p.profiles must be an object"),
+            (p(profiles={"near": []}), "p.profiles.near must be an object"),
         ]
         for data, word in cases:
             with self.subTest(word=word):
                 with self.assertRaises(ValueError) as caught:
                     wavedefaults.parse_defaults(data)
                 self.assertIn(word, str(caught.exception))
-                rc, out, err = self.defaults(data, "gemini")
-                self.assertEqual((rc, out), (2, ""), "a file wrong anywhere prints no fragment, whichever kind was asked for")
+                rc, out, err = self.defaults(data, "--project", "q")
+                self.assertEqual((rc, out), (2, ""), "a file wrong anywhere prints no lineup, whichever project was asked for")
                 self.assertIn(word, err)
 
-    def test_the_verb_prints_the_fragment_alone_and_says_what_applied(self) -> None:
-        data = self.with_projects({"p": {"claude": {"split": None, "profiles": None}}})
-        rc, out, err = self.defaults(data, "claude", "--project", "p")
-        self.assertEqual((rc, json.loads(out)), (0, {"transport": "subagent", "kind": "claude", "review": {"kind": "claude", "model": "opus"}}))
-        self.assertEqual(err, "WAVE DEFAULTS claude: project p overrides profiles, split\n")
-        self.assertEqual(self.defaults(data, "--project", "p", "claude")[:2], (rc, out), "the option may lead")
-        rc, out, err = self.defaults(data, "claude", "--project", "q")
-        self.assertEqual((rc, json.loads(out), err), (0, self.SITE["claude"], "WAVE DEFAULTS claude: no override for project q\n"))
-        rc, out, err = self.defaults(data, "codex")
-        self.assertEqual((rc, json.loads(out), err), (0, self.SITE["codex"], "WAVE DEFAULTS codex: the site's fragment\n"))
-        for args, word in (((), "name the coordinator's kind"), (("claude", "codex"), "name the coordinator's kind"),
-                           (("claude", "--project"), "name the coordinator's kind"), (("gpt",), 'not "gpt"'),
-                           (("claude", "--project", "a b"), '--project "a b" does not match')):
+    def test_the_verb_prints_the_lineup_alone_and_says_whose_it_is(self) -> None:
+        rc, out, err = self.defaults(self.DATA, "--project", "p")
+        self.assertEqual((rc, json.loads(out), err), (0, {"transport": "cli", "kind": "claude"}, "WAVE DEFAULTS p: its own lineup\n"))
+        rc, out, err = self.defaults(self.DATA, "--project", "q")
+        self.assertEqual((rc, json.loads(out), err), (0, self.PRINTED, "WAVE DEFAULTS q: no lineup of its own: the default one\n"))
+        for args, word in (((), "it takes --project <core>"), (("--project",), "it takes --project <core>"),
+                           (("claude", "--project", "p"), "not the coordinator's kind"), (("claude",), "not the coordinator's kind"),
+                           (("--project", "a b"), '--project "a b" does not match')):
             with self.subTest(args=args):
-                rc, out, err = self.defaults(data, *args)
+                rc, out, err = self.defaults(self.DATA, *args)
                 self.assertEqual((rc, out), (2, ""))
                 self.assertIn(word, err)
-        rc, out, err = captured(wavedefaults.cmd_defaults, None, ["claude"], "/nonexistent/worker-defaults.json")
+        rc, out, err = captured(wavedefaults.cmd_defaults, None, ["--project", "p"], "/nonexistent/worker-defaults.json")
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("is not a readable JSON defaults file", err)
 
     def test_a_key_given_twice_is_refused_not_resolved_to_the_last(self) -> None:
-        """JSON keeps the last of two equal keys: a second entry for a project would drop the first's override."""
-        twice = json.dumps(self.with_projects({"p": {"claude": {"split": None, "profiles": None}}}))[:-2] + ', "p": {"codex": {"review": null}}}}'
-        self.assertEqual(list(json.loads(twice)["projects"]["p"]), ["codex"], "what the plain reader would have kept")
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "worker-defaults.json")
-            with open(path, "w") as f:
-                f.write(twice)
-            rc, out, err = captured(wavedefaults.cmd_defaults, None, ["claude", "--project", "p"], path)
+        """JSON keeps the last of two equal keys: a second lineup for a project would drop the first."""
+        twice = json.dumps(self.DATA)[:-1] + ', "p": {"kind": "codex"}}'
+        self.assertEqual(json.loads(twice)["p"]["kind"], "codex", "what the plain reader would have kept")
+        rc, out, err = self.defaults(twice, "--project", "p")
         self.assertEqual((rc, out), (2, ""))
         self.assertIn('the key "p" is given twice in one object', err)
 
