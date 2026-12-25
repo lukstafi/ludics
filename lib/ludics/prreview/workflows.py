@@ -13,11 +13,11 @@ read the way the shell read it (see ``shtext``). The two YAML readers were check
 shell's awk programs on 6,000 generated workflow texts, each read four ways: identical answers.
 
 COMMIT FILE-LIST CACHE (ludics#1948). A commit's changed file list and its first parent are
-immutable, so ``commit_files`` caches valid API answers (0 < count < 3000, a full first-parent SHA)
+immutable, so ``commit_files`` caches valid API answers (0 < count < 300, a full first-parent SHA)
 under the ship-pr state directory
 (``session.budget.dir`` when non-empty) at ``commit-files/<sha[:2]>/<sha>.json``, keyed by full
 40-char lowercase hex commit SHA, with no expiry. Only valid JSON objects
-``{"v": 2, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 6000,
+``{"v": 2, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 600,
 each entry a non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the
 SHA-256 of canonical ``[v, sha, parent, files]``) are trusted; any other content (a version 1 entry,
 which has no parent, included), truncation, checksum mismatch, or read error is treated as absent and
@@ -36,12 +36,14 @@ Boundary: the branch's history was not rewritten inside the range, and every pus
 first-parent chain. ``behind_by`` refuses a rewrite that dropped the judged commit; one that kept it,
 or a push that fast-forwarded the branch from a merge's second parent, is not seen.
 
-WIDE AND EMPTY COMMITS (ludics#2037). GitHub's path filter reads the first 3,000 files of a diff
-(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons),
-and its commit endpoint lists no more than that, with nothing to say a list was cut there. So a commit
-with ``MAX_COMMIT_FILES`` listed files may have more, and stops the proof; so does one with none, which
-gives a filter nothing to be compared with. Either refusal names the commit. Boundary: GitHub also runs
-every workflow for a push whose diff timed out, which no read here shows.
+WIDE AND EMPTY COMMITS (ludics#2037). A commit with ``MAX_COMMIT_FILES`` listed files or more stops the
+proof, and so does one with none, which gives a filter nothing to be compared with. Either refusal names
+the commit. The bound is this proof's own, not GitHub's: 300 files is what an unpaginated read of a wide
+commit answers, so a list cut there is never taken as whole. GitHub's path filter reads the first 3,000
+files of a diff
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons)
+and its commit endpoint lists no more, with nothing to mark a list cut there. A higher bound turns
+refusals of ``base``, ``checks`` and ``merge`` into greens, so it is a decision about verdicts.
 
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
@@ -96,9 +98,8 @@ FILTERED_PUSH_MAX = 1000
 COMMIT_CACHE_DIR = "commit-files"
 COMMIT_CACHE_VERSION = 2
 MAX_COMMIT_CACHE_BYTES = 1_048_576
-# What GitHub's path filter reads of a diff and its commit endpoint lists of one (WIDE AND EMPTY COMMITS).
-MAX_COMMIT_FILES = 3000
-MAX_CACHED_PATHS = 2 * MAX_COMMIT_FILES  # a rename has two
+MAX_COMMIT_FILES = 300  # WIDE AND EMPTY COMMITS
+MAX_CACHED_PATHS = 600
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -411,8 +412,7 @@ class Reads:
         if not named:
             return f"GitHub lists no changed file for {sha[:8]}, so nothing shows that a path filter excludes it"
         if len(named) >= MAX_COMMIT_FILES:
-            return (f"{sha[:8]} changed {MAX_COMMIT_FILES} files or more, and GitHub lists and filters only the"
-                    f" first {MAX_COMMIT_FILES}")
+            return f"{sha[:8]} changed {MAX_COMMIT_FILES} files or more, too many for this proof to take as whole"
         commit = CommitFiles(parents[0], nonempty_lines("\n".join(named).replace("\t", "\n")))
         self._write_commit_cache(sha, commit)
         return commit
