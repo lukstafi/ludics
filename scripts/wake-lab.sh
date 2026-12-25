@@ -27,7 +27,9 @@
 #   wake-lab.sh restart-wsl box           shut the WSL VM down and start it again
 #   wake-lab.sh kick-wsl --hold box       ...and leave a Windows-side holder keeping the VM alive
 #   wake-lab.sh unhold box                end that holder (a lane ends by unhold, never by expiry)
-#   wake-lab.sh lock-path box             where that box's LANE lock lives, for a harness taking one
+#   wake-lab.sh lock-path box             where that box's LANE lock lives, for a harness taking one;
+#                                         refused (exit 1, no path) unless this machine, FLEET_LOCAL_BOX,
+#                                         is the lab host, FLEET_LAB_HOST (default mac-studio)
 #   wake-lab.sh boot-windows --as=ID box  reboot a dual-boot box into Windows for ONE boot,
 #                                         unattended, and wait until its Git Bash answers; ID is the
 #                                         caller's active measurement reservation on the box, and any
@@ -1971,7 +1973,28 @@ fi
 # that has no business holding this lab's MAC addresses -- must not need the site table to find
 # out. It answers the LANE lock, because that is the one a harness takes; the hold lock beside it
 # is wake-lab's own, taken by `--hold` alone and never by a lane.
+#
+# It answers on the lab host alone (ludics#504). The fleet's registry looks for a running lane in
+# the lab host's lock directory (check_lab_host in lib/ludics/fleetworker/registry.py), so a lane
+# lock taken on any other machine is one no measurement sees. Hence a refusal with no path on
+# stdout, which OCANNL's sweep turns into a refused run, and not a warning. The names are compared
+# as the registry compares them: equal up to case, `local` being this machine. This machine's name
+# is FLEET_LOCAL_BOX alone, with no guess from the hostname: a machine that has not said which one
+# it is cannot be shown to be the lab host.
+lab_host_here() {
+  local here=${FLEET_LOCAL_BOX:-} lab=${FLEET_LAB_HOST:-mac-studio}
+  if [ -z "$here" ]; then
+    printf '%s\n' "wake-lab.sh: lock-path REFUSED: FLEET_LOCAL_BOX is not set, so this machine cannot be shown to be the lab host $(printf %q "$lab") (FLEET_LAB_HOST), the only one whose lane locks the fleet's registry reads. Export FLEET_LOCAL_BOX as this machine's fleet name." >&2
+    return 1
+  fi
+  [ "$lab" != local ] || lab=$here
+  # A builtin match, so that no failed command can make two different names compare equal.
+  ( shopt -s nocasematch; [[ "$here" == "$lab" ]] ) && return 0
+  printf '%s\n' "wake-lab.sh: lock-path REFUSED: this machine is $(printf %q "$here") (FLEET_LOCAL_BOX) and the lab host is $(printf %q "$lab") (FLEET_LAB_HOST). The fleet's registry reads lane locks on the lab host alone, so one taken here would go unseen. Run the harness there, or, if the lab has moved here, set FLEET_LAB_HOST to this machine across the fleet." >&2
+  return 1
+}
 if [ "$VERB" = lock-path ]; then
+  lab_host_here || exit 1
   for t in "${TARGETS[@]}"; do lab_lock_path "$t"; echo; done
   exit 0
 fi
