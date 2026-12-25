@@ -6726,6 +6726,18 @@ mkdir -p "$TMP/leg plain"
 expect "a plain directory is refused as no checkout, by the leg's first check" 1 \
   "EXECUTION LEG REFUSED testbox: --checkout $TMP/leg plain is not a git checkout on testbox$" -- \
   leg --request leg-a --rev main --checkout "$TMP/leg plain" --worktree "$lwt" -- tools/check.sh
+# A `..` behind a link: the shell's `cd` reads `latest/../other` as the worktree beside the link, git's `-C` as the
+# clone beside the directory it links to, in a tree set aside. Refused, so neither moves.
+ldd="$TMP/leg dots" lin="$TMP/leg dots/.fleet-leg-aside.w.1"
+mkdir -p "$lin/logs" && ln -s "$lin/logs" "$ldd/latest" && git clone -q "$lremote" "$lin/other" &&
+  git -C "$lin/other" checkout -q --detach "$la" && git -C "$lco" worktree add -q --detach "$ldd/other" "$la" || ko "could not build the linked paths (setup)"
+expect "a --worktree with a .. component is refused" 2 "--worktree must have no \.\. component" -- \
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$ldd/latest/../other" -- tools/check.sh
+expect "...and a --checkout with one" 2 "--checkout must have no \.\. component" -- \
+  leg --request leg-a --rev claude/topic --checkout "$ldd/latest/../other" --worktree "$lwt" -- tools/check.sh
+[ "$(git -C "$lin/other" rev-parse HEAD) $(git -C "$ldd/other" rev-parse HEAD)" = "$la $la" ] &&
+  ok "...neither tree the path could name moved" || ko "a leg moved a tree beside a link"
+git -C "$lco" worktree remove "$ldd/other" && rm -rf "${ldd:?}" || ko "could not remove the linked paths"
 [ "$(marks)" = "$n" ] && ok "...none of them ran the runner" || ko "a refused leg ran its runner"
 # The control: a patch that must make the runner fail, in the same slot, reverted after.
 expect "a control the runner catches makes the leg pass" 0 "control failed as required (exit 4), patch reverted" -- \

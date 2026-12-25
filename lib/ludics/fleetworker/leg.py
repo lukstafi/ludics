@@ -59,7 +59,7 @@ It refuses loudly on a registry it cannot read at the bound, and at the bound. W
 lands within a poll interval of the window's own end, or which of two failed reads it names, is
 outside it.
 
-THE CHECKOUT AND THE REVISION, on the box (paths absolute, or ``~/``): ``--checkout`` is a git
+THE CHECKOUT AND THE REVISION, on the box (paths absolute, or ``~/``, with no ``..``: ``box_path``): ``--checkout`` is a git
 checkout of the project there, ``--worktree`` a LINKED worktree of it (never the main one), made
 with ``git worktree add --detach`` when the path does not exist and checked out ``--detach`` at
 the commit when it does -- refused when it is another repository's; one that is not clean, before
@@ -2350,9 +2350,12 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
 
 
 def box_path(value: str, flag: str) -> str:
-    """A path on the box: absolute, or ``~/`` (expanded there)."""
+    """A path on the box: absolute, or ``~/`` (expanded there), with no ``..``: behind a link, the shell's ``cd``
+    and git's ``-C`` take one to two places, so the far side would judge and lock one tree and move another."""
     if not (value.startswith("/") or value.startswith("~/")):
         die(f"execution leg: {flag} must be absolute on the box (or ~/...), not {value!r}")
+    if ".." in value.split("/"):
+        die(f"execution leg: {flag} must have no .. component, not {value!r}: name the directory itself")
     return value
 
 

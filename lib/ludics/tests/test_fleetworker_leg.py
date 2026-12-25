@@ -2497,6 +2497,25 @@ class DirtyWorktree(unittest.TestCase):
         self.assertRegex(said, r"--worktree \S+/late cannot be read whole: .*set aside whole as ")
 
 
+class BoxPath(unittest.TestCase):
+    """``box_path``: the two paths a leg or a hold is given, before anything reaches the box."""
+
+    def test_a_dot_dot_component_is_refused_and_a_name_that_holds_two_dots_is_not(self) -> None:
+        cfg = load_config("fleet-worker.sh", {})
+        given = {"--checkout": "/h/co", "--worktree": "/h/w"}
+        for flag in given:
+            for path in ("/h/link/../w", "/h/link/..", "/../w", "~/../w", "/h/link/..//w/"):
+                with self.subTest(flag=flag, path=path):
+                    err = io.StringIO()
+                    words = [word for pair in {**given, flag: path}.items() for word in pair]
+                    with contextlib.redirect_stderr(err), self.assertRaises(cli.Exit) as raised:
+                        leg.leg_command(cfg, ["--request", "r", "--rev", "main", *words, "--", "true"])
+                    self.assertEqual(raised.exception.rc, 2)
+                    self.assertIn(f"{flag} must have no .. component, not {path!r}", f"{raised.exception}{err.getvalue()}")
+        for path in ("/h/a..b", "/h/..a/w", "~/a../w", "/h/./w"):
+            self.assertEqual(leg.box_path(path, "--worktree"), path)
+
+
 class CopyReceipts(unittest.TestCase):
     """THE RECEIPT on each copy branch of ``run_leg``: a staged file that could not reach the box."""
 
