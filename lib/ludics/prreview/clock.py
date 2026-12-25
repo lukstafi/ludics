@@ -15,9 +15,10 @@ through it (the pauses it logs, what it lets happen meanwhile): pr-review.sh's f
 and the retry backoff's (``plain_sleep``) alike. A suite that defines one under a test clock
 advances the clock in it.
 
-The helpers (``newest``, ``age_of``, ``freshest_age``, ``fmt_age``) are the prelude's, ported once:
-an age is whole seconds, or None where the shell printed ``-`` (no stamp, one jq's
-``fromdateiso8601`` refuses, or one in the future -- a negative age is never 0).
+The helpers (``newest``, ``age_of``, ``fmt_age``) are the prelude's, ported once: an age is whole
+seconds, or None where the shell printed ``-`` (no stamp, one jq's ``fromdateiso8601`` refuses, or one
+in the future -- a negative age is never 0). ``event_age`` and ``freshest_age`` are for the times
+GitHub gives its own events, where one in the future is age 0.
 """
 
 import math
@@ -149,16 +150,6 @@ def age_text(age: int | None) -> str:
     return "-" if age is None else str(age)
 
 
-def least_age(*ages: int | None) -> int | None:
-    """The smallest of the ages that are known."""
-    return min((age for age in ages if age is not None), default=None)
-
-
-def freshest_age(*stamps: str, now: float) -> int | None:
-    """``freshest_age``: each clock validated on its own, then the smallest age that survives."""
-    return least_age(*(age_of(ts, now) for ts in stamps))
-
-
 # A GitHub timestamp's shape, the only one times are compared in.
 ISO_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z")
 
@@ -183,6 +174,11 @@ def event_age(stamp: str, now: float) -> int | None:
     """``age_of`` for the time GitHub gave an event that has happened: one ahead of ``now`` is a box
     whose clock runs behind GitHub's, so it is age 0 and not no age."""
     return max(0, math.floor(now - jqsem.fromdateiso8601(to_second(stamp)))) if is_stamp(stamp) else None
+
+
+def freshest_age(*stamps: str, now: float) -> int | None:
+    """The smallest ``event_age`` of the stamps, each validated on its own."""
+    return min((age for ts in stamps if (age := event_age(ts, now)) is not None), default=None)
 
 
 def fmt_age(age: int | None) -> str:

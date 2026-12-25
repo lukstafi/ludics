@@ -109,11 +109,9 @@ from ludics.prreview.clock import (
     ISO_STAMP as _ISO_STAMP,
     age_of,
     age_text,
-    event_age,
     fmt_age,
     freshest_age,
     is_stamp,
-    least_age,
     newest,
     to_second,
 )
@@ -283,7 +281,8 @@ def _push(ctx: Ctx, head: Head, *, again: bool = False) -> Push:
     head pushed away and back between two polls keeps its first time: that counts more requests as
     the head's, and proves nothing about which head stood since. ``again`` is for the readers that
     need that proof (``_receipt_binding``, a 👍's approval): it asks GitHub whatever is kept, and
-    keeps nothing. One that did not read is kept until the next round."""
+    replaces nothing. How long the head has been due follows its answer for the rest of the round
+    (``_due_push``). One that did not read is kept until the next round."""
     sha = head.sha
     if not again:
         if sha in ctx.pushed:
@@ -291,12 +290,19 @@ def _push(ctx: Ctx, head: Head, *, again: bool = False) -> Push:
         if sha in ctx.snap.unread_pushes:
             return ctx.snap.unread_pushes[sha]
     push = read_push(ctx.session, head.repo, head.branch, sha)
-    if not again:
-        if push.at:
-            ctx.pushed[sha] = push.at
-        else:
-            ctx.snap.unread_pushes[sha] = push
+    if again:
+        ctx.snap.pushes_again[sha] = push
+    elif push.at:
+        ctx.pushed[sha] = push.at
+    else:
+        ctx.snap.unread_pushes[sha] = push
     return push
+
+
+def _due_push(ctx: Ctx, head: Head) -> Push:
+    """The push the head has been due since: the round's second read where it made one, since a head
+    pushed away and back is due from its return."""
+    return ctx.snap.pushes_again.get(head.sha) or _push(ctx, head)
 
 
 def _pushed_at(ctx: Ctx, head: Head, *, again: bool = False) -> str:
@@ -1194,16 +1200,13 @@ def status_state(ctx: Ctx, pr: str) -> State:
     if nudge_at:
         return State(
             "nudged",
-            least_age(
-                event_age(_pushed_at(ctx, head), ctx.clock.time()),
-                freshest_age(nudge_at, head.created, now=ctx.clock.time()),
-            ),
+            freshest_age(_due_push(ctx, head).at, nudge_at, head.created, now=ctx.clock.time()),
             mstate,
             f"{nudge_id}|fresh review nudge; waiting for pickup",
         )
     last = f"; {rev} last reviewed {_short(rev_sha)} at {rev_at}" if rev_sha else ""
     stale = f"; {stale_note}" if stale_note else ""
-    push = _push(ctx, head)
+    push = _due_push(ctx, head)
     unread = "" if push.at else _push_unread(head, push)
     if unread and unread not in stale:
         stale += f"; {unread}"
@@ -1217,9 +1220,8 @@ def _due_age(ctx: Ctx, head: Head, *others: str) -> int | None:
     """How long a round for the head has been due: the smallest age of its push, the PR's creation
     and the ``others`` that read. None while the push does not read: the rest can be days older than
     it, and ``watch`` requests a review on this age (``Watch.due_for`` counts for itself then)."""
-    now = ctx.clock.time()
-    pushed = event_age(_pushed_at(ctx, head), now)
-    return None if pushed is None else least_age(pushed, freshest_age(head.created, *others, now=now))
+    pushed = _due_push(ctx, head).at
+    return freshest_age(pushed, head.created, *others, now=ctx.clock.time()) if pushed else None
 
 
 def _arrival_floor(ctx: Ctx, head: Head) -> str:

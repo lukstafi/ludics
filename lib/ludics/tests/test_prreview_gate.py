@@ -223,7 +223,9 @@ class ShellReadings(unittest.TestCase):
         self.assertEqual(clock.age_of("2026-01-01T00:00:00Z", now()), 90)
         self.assertIsNone(clock.age_of("2026-01-01T00:05:00Z", now()), "a future stamp is no age")
         self.assertIsNone(clock.age_of("yesterday", now()))
-        self.assertEqual(clock.freshest_age("2026-01-01T00:05:00Z", "2026-01-01T00:00:30Z", now=now()), 60)
+        self.assertEqual(clock.freshest_age("", "2026-01-01T00:00:00Z", "2026-01-01T00:00:30Z", now=now()), 60)
+        self.assertEqual(clock.freshest_age("2026-01-01T00:05:00Z", "2026-01-01T00:00:30Z", now=now()), 0,
+                         "an event GitHub dates ahead of this box has just happened")
         self.assertEqual((clock.fmt_age(59), clock.fmt_age(61), clock.fmt_age(None)), ("59s", "1m", "an unknown time"))
 
     def test_jq_compact(self) -> None:

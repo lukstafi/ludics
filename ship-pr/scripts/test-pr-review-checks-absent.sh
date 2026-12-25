@@ -1654,12 +1654,16 @@ test_the_commit_date_is_no_clock_of_the_grace() {
 # GitHub dated the push, so one ahead of this box's clock has just happened. Read as no clock at all
 # it ended a --wait at once, on every head pushed from a box a few seconds behind.
 test_a_push_ahead_of_this_box_s_clock_holds() {
-  reset_fixture
-  PUSH_AGE=-30
-  PR_UPDATED_AGE=-30
-  run_gate
-  assert_eq "$GATE_RC" 4 "a push GitHub dates half a minute ahead holds the head"
-  assert_contains "$GATE_OUTPUT" "in place at most 0s" "as one that just arrived"
+  local push
+  # The second is a PR opened or reopened just now over an old push.
+  for push in -30 86400; do
+    reset_fixture
+    PUSH_AGE=$push
+    PR_UPDATED_AGE=-30
+    run_gate
+    assert_eq "$GATE_RC" 4 "push $push: an event GitHub dates half a minute ahead holds the head"
+    assert_contains "$GATE_OUTPUT" "in place at most 0s" "push $push: as one that just arrived"
+  done
 }
 
 # An unread push never carries a head past the grace, whatever the PR's updated_at says: exit 3, and

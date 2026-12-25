@@ -77,6 +77,8 @@ class Snapshot:
     # one command reads it once: item classification in watch.round() and the state read right after
     # it must agree on the head's arrival (ludics#1403), and the next poll retries.
     unread_pushes: dict[str, Push] = field(default_factory=lambda: dict[str, Push]())
+    # The round's second reads of a push kept from an earlier one (state._push, ``again``), by SHA.
+    pushes_again: dict[str, Push] = field(default_factory=lambda: dict[str, Push]())
 
     def clear(self) -> None:
         self.feeds_pr = ""
@@ -88,6 +90,7 @@ class Snapshot:
         self.threads_pr = ""
         self.threads = None
         self.unread_pushes = {}
+        self.pushes_again = {}
 
     def arm(self) -> None:
         """``snapshot_arm``: a new round, nothing observed before it readable as part of it."""

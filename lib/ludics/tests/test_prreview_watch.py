@@ -119,7 +119,7 @@ class Clock(unittest.TestCase):
         self.assertIsNone(age_of("2026-09-04T22:48:25Z", self.clock.time()), "the future has no age")
         self.assertIsNone(age_of("", self.clock.time()))
         self.assertIsNone(age_of("garbage", self.clock.time()))
-        self.assertEqual(freshest_age("2099-01-01T00:00:00Z", "", "2026-09-04T22:37:25Z", now=self.clock.time()), 600,
+        self.assertEqual(freshest_age("garbage", "", "2026-09-04T22:37:25Z", now=self.clock.time()), 600,
                          "each clock is validated on its own before the freshest wins")
         self.assertEqual((fmt_age(None), fmt_age(59), fmt_age(1203)), ("an unknown time", "59s", "20m"))
 

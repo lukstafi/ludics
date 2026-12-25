@@ -1540,6 +1540,14 @@ test_a_kept_push_does_not_approve_a_head_that_came_back() {
       assert_contains "$WATCH_OUT" "approved (👍 from" "control: the head never left"
     fi
   done
+  # The first push and the 👍 are both older than the grace: the review is due from the return.
+  reset_fixture
+  schedule pushed_at 0 "$(clock_at -3000)"
+  schedule pushed_at 2 "$(clock_at -10)"
+  PR_CREATED_AT=$(clock_at -9000)
+  schedule reactions 2 "[$(reaction +1 "$(clock_at -2500)")]"
+  run_watch 0,0,0 60 120
+  assert_contains "$WATCH_OUT" "due for 2m" "the head has been back for two minutes"
 }
 
 # --- duplicated inline threads ----------------------------------------------------------------

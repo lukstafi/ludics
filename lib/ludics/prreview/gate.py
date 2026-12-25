@@ -59,7 +59,7 @@ from ludics.prreview import knobs
 from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, warn
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.budget import pause, sleep_for_poll
-from ludics.prreview.clock import Clock, FuncClock, age_of, event_age, fmt_age, least_age
+from ludics.prreview.clock import Clock, FuncClock, age_of, fmt_age, freshest_age
 from ludics.prreview.images import RedJob, report_lines as image_lines
 from ludics.prreview.pushlog import read_push
 from ludics.prreview.jobsteps import diagnostic as step_diagnostic
@@ -1122,14 +1122,14 @@ class Gate:
         push = read_push(self.session, head_repo, head_ref, sha)
         # Read before another read overwrites what it is told by.
         push_failure: Unread = "unusable" if push.failed is None else self._failure_of(push.failed)
-        arrived = event_age(push.at or closed_at, now)
-        age = least_age(arrived, age_of(pr_at, now))
+        arrived = push.at or closed_at
+        age = freshest_age(arrived, pr_at, now=now)
         if runs > 0:
             seen_text = f"{runs} workflow run(s) for this head finished and left no build check behind"
         else:
             seen_text = "no workflow run exists for this head"
         grace = self.config.absent_grace
-        past = arrived is not None and age is not None and age >= grace
+        past = arrived != "" and age is not None and age >= grace
         # The paths-ignore recognition is asked for a run-less head inside the grace, and past it
         # for one with no check either -- the ABSENT head (ludics#1658). Past the grace the clock
         # alone used to settle that head whatever its paths, so an Actions outage, in which a
@@ -1163,7 +1163,7 @@ class Gate:
                     return RunSignal(0, 0, waived_runs, self._absent_no_workflow(age))
                 unproven = (f"; {repo} has no workflow to create one, but another app's check may still appear: the"
                             " base and the last merged pull request do not show that none posts any")
-        if arrived is None and (age is None or age >= grace):
+        if not arrived and (age is None or age >= grace):
             return RunSignal(
                 3,
                 0,
