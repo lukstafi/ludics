@@ -184,7 +184,8 @@
 #     anything but an ImportError as it is imported ends unittest itself) gets no note;
 #   - the exception that ended the test, the last of a chain, when its printed name is exactly
 #     ImportError or ModuleNotFoundError. A subclass, a member of an exception group, and one that is
-#     only quoted in a message or in captured output are not read;
+#     only quoted in a message or in captured output (`-b`) are not read, but for a message that quotes
+#     a whole chain of tracebacks, which the text does not tell from the test's own;
 #   - the file: for `No module named 'a.b'` and `cannot import name 'c' from 'a.b'`, the module's .py
 #     file or __init__.py below the suite's directory, lib/ or the root, when the working tree's is
 #     not what ran. Any other import error is named with no file.
@@ -1694,7 +1695,9 @@ import_reds() {
     $0 == eq { finish(); at = "rule"; next }
     at == "rule" {
       at = ""
-      if (/^(ERROR|FAIL|UNEXPECTED SUCCESS): /) red++
+      # The unexpected successes are one list under one rule.
+      if (/^UNEXPECTED SUCCESS: /) { red++; at = "rule" }
+      if (/^(ERROR|FAIL): /) red++
       if (/^ERROR: /) { name = substr($0, 8); at = "name" }
       next
     }
@@ -1706,6 +1709,8 @@ import_reds() {
       at = /^ImportError: Failed to import test module: / ? "module" : "message"
       next
     }
+    # What `-b` captured follows the exception, and may hold any traceback.
+    (at == "module" || at == "message") && /^(Stdout|Stderr):$/ { at = ""; next }
     at == "module" && last ~ /^[ \t]/ && !/^([ \t]|$)/ { cause = $0; next }
     at == "message" && /^(During handling of the above exception, another exception occurred|The above exception was the direct cause of the following exception):$/ { chained = 1; next }
     at == "message" && chained && /^Traceback \(most recent call last\):$/ { at = "trace"; next }

@@ -1551,6 +1551,23 @@ class T(unittest.TestCase):
         from toy.calc import add
         if add(2, 3) != 5:
             raise ValueError("a child said:\nTraceback (most recent call last):\n  File x\nImportError: quoted")
+
+    def test_captured(self):
+        from toy.calc import add
+        if add(2, 3) != 5:
+            chain = "During handling of the above exception, another exception occurred:"
+            print(f"\n{chain}\n\nTraceback (most recent call last):\n  File x\nImportError: captured")
+            raise ValueError("a real failure")
+
+    @unittest.expectedFailure
+    def test_unexpected_one(self):
+        from toy.calc import add
+        self.assertNotEqual(add(2, 3), 5)
+
+    @unittest.expectedFailure
+    def test_unexpected_two(self):
+        from toy.calc import add
+        self.assertNotEqual(add(2, 3), 5)
 EOF
 run_py lib/toy/tests/test_imports.py -k test_module -k test_name
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: exit 1 on origin/main: FAILED (errors=2)' <<<"$out" \
@@ -1561,10 +1578,10 @@ if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: exit 1 on origin/main: FAILED
 else
   ko "a run red only on import errors: rc=$rc -- $out"
 fi
-run_py lib/toy/tests/test_imports.py
+run_py lib/toy/tests/test_imports.py -b
 if [ "$rc" -eq 1 ] && [ "$(grep -c 'is an import error, not a test result' <<<"$out")" -eq 2 ] \
-  && grep -qF 'note: 2 of 4 red tests stopped at an import -- those are no control' <<<"$out"; then
-  ok "...beside real failures only the import errors are named, not an error that quotes one"
+  && grep -qF 'note: 2 of 7 red tests stopped at an import -- those are no control' <<<"$out"; then
+  ok "...beside real failures only the import errors are named, not an error that quotes one or follows one in captured output"
 else
   ko "import errors beside real failures: rc=$rc -- $out"
 fi
