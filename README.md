@@ -244,7 +244,9 @@ There are two locks per box, because "in use" is two different claims:
   reserving tool needs nothing installed from here. The path is answered on the lab host alone:
   the fleet's registry reads lane locks in that machine's directory, so where `FLEET_LOCAL_BOX` is
   not `FLEET_LAB_HOST` (default `mac-studio`), or is not set, `lock-path` prints no path, says why
-  on stderr and exits 1 (ludics#504).
+  on stderr and exits 1 (ludics#504). `FLEET_LAB_HOST=local` means whichever machine asks, so a
+  configuration the whole fleet shares must name the lab host instead: with `local` there, every
+  box that has a name would answer.
 - `<box>.hold.lock`, the **hold** lock — "this box's VM must not be destroyed". `--hold` takes it
   and the Windows-side holder carries it until `unhold`.
 
