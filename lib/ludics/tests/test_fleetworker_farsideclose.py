@@ -163,13 +163,13 @@ class Far(Fixture):
                 self.assertIn("uncommitted", why)
                 self.assertTrue((wt / "_build").exists())
 
-    def left(self, name: str = "w.left-1", *, build: bool = True) -> tuple[Path, Path]:
+    def left(self, name: str = "w", k: int = 1, *, build: bool = True) -> tuple[Path, Path]:
         """A worktree as a leg sets one aside (leg.py's THE DIRTY WORKTREE), at a commit no branch has, and its mark."""
-        wt = self.worktree(name, build=build)
+        wt = self.worktree(f".fleet-leg-aside/{name}.{k}/{name}", build=build)
         self.commit_in(wt)
         mark = Path(self.git(wt, "rev-parse", "--git-dir").strip()) / "fleet-leg"
         mark.write_text(self.git(wt, "rev-parse", "HEAD"))
-        (mark.parent / "fleet-leg-aside").write_text(str(wt).partition(".left-")[0] + "\n")
+        (mark.parent / "fleet-leg-aside").write_text(f"{self.tmp / name}\n")
         (wt / "mine").write_text("promoted\n")
         (wt / "stray").write_text("x\n")
         return wt, mark
@@ -181,25 +181,19 @@ class Far(Fixture):
         self.assertEqual(self.close(wt, "_build", dry=True, aside=True), ("WOULD-REMOVE", want))
         self.assertTrue((wt / "stray").exists())
         self.assertEqual(self.close(wt, "_build"), ("KEPT", "2 uncommitted path(s):  M mine;?? stray;"), "only as one set aside")
+        other, _ = self.left(k=2)
         self.assertEqual(self.close(wt, "_build", aside=True), ("REMOVED", want))
-        self.assertFalse(wt.exists())
+        self.assertEqual((wt.parent.exists(), other.exists()), (False, True), "the directory the leg made for it goes too")
+        self.assertEqual(self.close(other, "_build", aside=True)[0], "REMOVED")
+        self.assertFalse((self.tmp / ".fleet-leg-aside").exists())
 
     def test_a_worktree_set_aside_keeps_every_other_gate(self) -> None:
         def commit(wt: Path, mark: Path) -> None:
             self.git(wt, "commit", "-q", "-am", "later")
 
-        def repository(wt: Path, mark: Path) -> None:
-            self.git(self.tmp, "init", "-q", str(wt / "a clone"))
-            self.git(wt / "a clone", "commit", "-q", "--allow-empty", "-m", "only here")
-
-        def early_in_a_long_listing(wt: Path, mark: Path) -> None:
-            repository(wt, mark)
-            for i in range(1500):  # past a pipe's buffer, so a reader that stops early fails its writer
-                (wt / f"b{i:04}{'x' * 100}").touch()
-
-        def staged(wt: Path, mark: Path) -> None:
-            repository(wt, mark)
-            self.git(wt, "add", "a clone")
+        def shut(wt: Path, mark: Path) -> None:
+            (wt / "shut").mkdir(mode=0)
+            self.addCleanup((wt / "shut").chmod, 0o700)
 
         cases: list[tuple[Callable[[Path, Path], object], str]] = [
             (lambda wt, mark: mark.unlink(), "no leg's mark is on it"),
@@ -211,27 +205,83 @@ class Far(Fixture):
             (lambda wt, mark: (wt / "a.log").write_text("x"), "ignored data that --regenerable does not name: a.log"),
             (lambda wt, mark: self.git(wt, "worktree", "lock", str(wt)), "git worktree remove failed: "),
             (lambda wt, mark: (mark.parent / "index.lock").touch(), "a Git operation is under way"),
-            (repository, "a git repository of its own is in it, of "),
-            (early_in_a_long_listing, "a git repository of its own is in it, of "),
-            (staged, "a git repository of its own is in it: a\\ clone"),
             (commit, "is on no branch of origin")]
+        if os.geteuid() != 0:  # root opens every directory
+            cases.append((shut, "cannot look through all of it for a git repository of its own (find exit 1)"))
         for n, (change, why) in enumerate(cases):
             with self.subTest(why=why):
-                wt, mark = self.left(f"w{n}.left-1", build=False)
+                wt, mark = self.left(f"w{n}", build=False)
                 change(wt, mark)
                 verdict, said = self.close(wt, aside=True)
                 self.assertEqual(verdict, "KEPT")
                 self.assertIn(why, said)
                 self.assertTrue((wt / "stray").exists())
 
+    def test_a_repository_inside_a_worktree_set_aside_keeps_it_with_its_only_commits(self) -> None:
+        def init(at: Path, *how: str) -> Path:
+            self.git(self.tmp, "init", "-q", *how, str(at))
+            return at
+
+        def clone(wt: Path) -> Path:
+            return init(wt / "a clone")
+
+        def staged(wt: Path) -> Path:
+            self.git(clone(wt), "commit", "-q", "--allow-empty", "-m", "so that it can be added")
+            self.git(wt, "add", "a clone")
+            return wt / "a clone"
+
+        def over_tracked_files(wt: Path) -> Path:
+            (wt / "dir").mkdir()
+            (wt / "dir" / "f").write_text("x\n")
+            self.git(wt, "add", "dir")
+            return init(wt / "dir")
+
+        def bare(wt: Path) -> Path:
+            return init(wt / "backup.git", "--bare")
+
+        def ignored(wt: Path) -> Path:
+            return init(wt / "_build" / "deps" / "x")
+
+        def ignored_bare(wt: Path) -> Path:
+            return init(wt / "_build" / "cache", "--bare")
+
+        def separate(wt: Path) -> Path:
+            return init(wt / "s", f"--separate-git-dir={wt / 'elsewhere'}")
+
+        def linked(wt: Path) -> Path:  # its git directory is the outer repository's, outside the tree
+            self.git(wt, "worktree", "add", "-q", "--detach", str(wt / "linked"))
+            return wt / "linked"
+
+        for n, shape in enumerate((clone, staged, over_tracked_files, bare, ignored, ignored_bare, separate, linked)):
+            with self.subTest(shape=shape.__name__):
+                wt, _ = self.left(f"n{n}")
+                at = shape(wt)
+                tree = self.git(at, "hash-object", "-t", "tree", "-w", "/dev/null").strip()
+                only = self.git(at, "commit-tree", tree, "-m", "only here").strip()
+                self.git(at, "update-ref", "refs/heads/only", only)
+                verdict, why = self.close(wt, "_build", aside=True)
+                self.assertEqual(verdict, "KEPT")
+                self.assertIn("a git repository of its own is in it: ", why)
+                self.assertEqual(self.git(at, "rev-parse", "refs/heads/only").strip(), only)
+
+    def test_a_worktree_whose_name_is_anothers_and_a_number_is_not_taken_with_it(self) -> None:
+        # `w` closes while a run still holds `w.1`, whose name and set-aside trees are not `w`'s.
+        one, two = self.worktree("w", build=False), self.worktree("w.1", build=False)
+        (mine, _), (its, _) = self.left("w", 2, build=False), self.left("w.1", 3, build=False)
+        self.assertEqual(self.close(one)[1].partition("\t")[2], "2")
+        self.assertEqual(self.close(mine, aside=True)[0], "REMOVED")
+        self.assertTrue(two.exists() and (its / "stray").exists())
+        self.assertEqual(self.close(two)[1].partition("\t")[2], "3")
+
     def test_the_verdict_lists_what_was_set_aside_whatever_it_is(self) -> None:
         wt = self.worktree("w", build=False)
-        for name in ("w.left-1", "w.left-10", "w.left-x", "w.left-", "w.left-2.bak", "ww.left-3"):
-            (self.tmp / name).mkdir()
+        there = self.tmp / ".fleet-leg-aside"
+        for name in ("w.1/w", "w.10/w", "w.x/w", "w./w", "w.2.bak/w", "ww.3/ww", "w.4/other"):
+            (there / name).mkdir(parents=True)
         for verdict in ("REMOVED", "GONE"):
             said, why = self.close(wt)
             self.assertEqual((said, why.partition("\t")[2]), (verdict, "1 10"))
-        self.assertNotIn("\t", self.close(self.tmp / "w.left-1", aside=True)[1])
+        self.assertNotIn("\t", self.close(there / "w.1" / "w", aside=True)[1])
 
     def test_ignored_data_the_flag_does_not_name_keeps_it_build_included(self) -> None:
         wt = self.worktree("w")
@@ -819,23 +869,39 @@ class Near(unittest.TestCase):
                                                             Done(0, "KEPT\tten\n"), Done(0, "GONE\twhy\n")])
         self.assertEqual(rc, 3)
         self.assertEqual(said.splitlines()[:-1], [
-            "FARSIDE GONE rog:/h/a/ (t1): why", "FARSIDE REMOVED rog:/h/a.left-2 (t1): two",
-            "FARSIDE KEPT rog:/h/a.left-10 (t1): ten", "FARSIDE GONE rog:/h/b (t1): why"])
+            "FARSIDE GONE rog:/h/a/ (t1): why", "FARSIDE REMOVED rog:/h/.fleet-leg-aside/a.2/a (t1): two",
+            "FARSIDE KEPT rog:/h/.fleet-leg-aside/a.10/a (t1): ten", "FARSIDE GONE rog:/h/b (t1): why"])
         # (cfg, box, script, [path, remote, bound, dry, token, observed, aside, ...])
         self.assertEqual([(call.args[3][0], call.args[3][6]) for call in boxes.call_args_list],
-                         [("/h/a/", "0"), ("/h/a.left-2", "1"), ("/h/a.left-10", "1"), ("/h/b", "0")])
+                         [("/h/a/", "0"), ("/h/.fleet-leg-aside/a.2/a", "1"), ("/h/.fleet-leg-aside/a.10/a", "1"), ("/h/b", "0")])
 
     def test_what_was_set_aside_is_kept_while_a_record_or_a_live_row_is_on_it(self) -> None:
         far = [Done(0, "REMOVED\twhy\t1 2\n")]
-        record = {"request_id": "r9", "state": "running", "checkout": "/h/a.left-1", "request": {"execution_host": "rog"}}
-        doc = self.board(self.row("t1", [("rog", "/h/a")]), self.row("t2", [("rog", "/h/a.left-2")], state="reviewing"))
+        record = {"request_id": "r9", "state": "running", "checkout": "/h/.fleet-leg-aside/a.1/a", "request": {"execution_host": "rog"}}
+        doc = self.board(self.row("t1", [("rog", "/h/a")]), self.row("t2", [("rog", "/h/.fleet-leg-aside/a.2/a")], state="reviewing"))
         rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], doc, reg=Done(0, json.dumps([record])), far=far)
         self.assertEqual((rc, boxes.call_count), (3, 1), said)
-        self.assertIn("FARSIDE KEPT rog:/h/a.left-1 (t1): outstanding reservation: r9", said)
-        self.assertIn("FARSIDE KEPT rog:/h/a.left-2 (t1): a row that is not done names it too", said)
+        self.assertIn("FARSIDE KEPT rog:/h/.fleet-leg-aside/a.1/a (t1): outstanding reservation: r9", said)
+        self.assertIn("FARSIDE KEPT rog:/h/.fleet-leg-aside/a.2/a (t1): a row that is not done names it too", said)
         # A record open on the placement itself keeps what was set aside from it: the box is not asked.
         rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], doc, reg=Done(0, json.dumps([{**record, "checkout": "/h/a"}])))
         self.assertEqual((rc, boxes.call_count), (3, 0), said)
+
+    def test_an_open_record_keeps_its_worktree_however_its_checkout_is_spelled(self) -> None:
+        nfc, nfd = "/h/caf\u00e9", "/h/cafe\u0301"
+        for placed, bound in (("/h/a", "/H/A"), (nfc, nfd), (nfd, nfc), ("/h/a", "//h/./A/sub")):
+            with self.subTest(placed=placed, bound=bound):
+                record = {"request_id": "r9", "state": "running", "checkout": bound, "request": {"execution_host": "rog"}}
+                rc, said, _, boxes = self.run_verb(["w"], self.board(self.row(placed=[("rog", placed)])), reg=Done(0, json.dumps([record])))
+                self.assertEqual((rc, boxes.call_count), (3, 0), said)
+                self.assertIn("outstanding reservation: r9", said)
+        for name, bound in (("a", "/H/.Fleet-Leg-Aside/A.1/A"), ("caf\u00e9", "/h/.fleet-leg-aside/cafe\u0301.1/cafe\u0301")):
+            with self.subTest(aside=bound):
+                record = {"request_id": "r9", "state": "running", "checkout": bound, "request": {"execution_host": "rog"}}
+                rc, said, _, boxes = self.run_verb(["w"], self.board(self.row(placed=[("rog", f"/h/{name}")])),
+                                                   reg=Done(0, json.dumps([record])), far=[Done(0, "REMOVED\twhy\t1\n")])
+                self.assertEqual((rc, boxes.call_count), (3, 1), said)
+                self.assertIn("(t1): outstanding reservation: r9", said)
 
     def test_a_far_side_that_gave_no_verdict_is_kept_never_counted_removed(self) -> None:
         doc = self.board(self.row())

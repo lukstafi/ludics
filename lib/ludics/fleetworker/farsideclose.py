@@ -104,15 +104,19 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     remote-tracking ref nor a narrow fetch refspec can answer, and the served clone's own refs do not
     move. Bounded by FLEET_FETCH_TIMEOUT.
 
-SET ASIDE (ludics#1742). A leg that finds its worktree dirty moves it to ``<worktree>.left-<k>`` (leg.py's
-THE DIRTY WORKTREE), a path no board names. So a placement the near side's gates let through is asked,
-whatever its own verdict, for the entries beside it of exactly that name (``<k>`` all digits), and each is
-a word of its own, listed after it. Every gate above applies to each, the two near-side ones a path can
+SET ASIDE (ludics#1742). A leg that finds its worktree dirty moves it to
+``<parent>/.fleet-leg-aside/<name>.<k>/<name>`` (leg.py's THE DIRTY WORKTREE), a path no board names and no
+worktree is made at. So a placement the near side's gates let through is asked, whatever its own verdict,
+for what stands at exactly those paths (``<k>`` all digits), and each is a word of its own, listed after it.
+Every gate above applies to each, the two near-side ones a path can
 fail (a row not done names it, an outstanding record) read again for its own path, but three:
   - its uncommitted paths do not keep it: they are why it was set aside, and the verdict names them.
-    A git repository inside it does, untracked or staged, since its commits may be nowhere else;
+    A git repository inside it does, since its commits may be nowhere else: any ``.git`` below its top (a
+    linked worktree's file too, whose detached commits its own HEAD alone holds), and any directory holding ``HEAD``, ``objects`` and ``refs`` (a bare one), tracked or not, looked for by a walk of
+    the whole tree, ignored directories included, since git's status shows only some of them. A tree the
+    walk could not read whole is kept;
   - it must carry both of leg.WORKTREE's marks, the second naming this placement as where a leg moved it
-    from (a leg's own worktree may merely have the name), and be on no branch;
+    from, and be on no branch;
   - its HEAD is also proven by being the commit the mark names, the last one a leg checked out there, so
     nothing was committed since. The placement's concluded observations count for it too.
 It is removed with one ``--force``, which git asks for a dirty tree; a locked worktree is still git's to refuse.
@@ -153,7 +157,6 @@ and says nothing of how much it freed.
 """
 
 import json
-import posixpath
 import re
 import secrets
 import shlex
@@ -163,7 +166,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli
-from ludics.fleetworker.board import place_key, row_placements
+from ludics.fleetworker.board import path_key, place_key, row_placements
 from ludics.fleetworker.boardstore import cli_row, legacy_farside, placements_of, unconfirmed_of
 from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
@@ -228,11 +231,15 @@ verdict() {
       git --git-dir="$cdir" update-ref -d "$r" >/dev/null 2>&1
     done
   fi
-  local p k left=""
+  local p k left="" name="${wt##*/}"
   if [ "$aside" = 0 ]; then
-    for p in "$wt".left-*; do
-      k=${p##*.left-}
-      case "$k" in ''|*[!0-9]*) ;; *) left="$left $k" ;; esac
+    # The filesystem compares the name, so a spelling of the placement it takes for the leg's finds them.
+    for p in "${wt%/*}/$aside_dir"/*.*; do
+      k=${p##*.}
+      case "$k" in ''|*[!0-9]*) continue ;; esac
+      case "$left " in *" $k "*) continue ;; esac
+      p="${wt%/*}/$aside_dir/$name.$k/$name"
+      if [ -e "$p" ] || [ -L "$p" ]; then left="$left $k"; fi
     done
   fi
   printf '%s\t%s%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')" "${left:+$(printf '\t')${left# }}"
@@ -261,21 +268,23 @@ named=""
 state=clean force=() marked=""
 if [ "$aside" = 1 ]; then
   [ -f "$wdir/$leg_mark" ] && [ -f "$wdir/$aside_mark" ] || kept "no leg's mark is on it"
-  [ "$(cat "$wdir/$aside_mark")" = "${wkey%.left-*}" ] || kept "no leg set it aside from ${wt%.left-*}"
+  from=${wkey%/*/*/*}/${wkey##*/}
+  [ "$(cat "$wdir/$aside_mark")" = "$from" ] || kept "no leg set it aside from $from"
   marked=$(cat "$wdir/$leg_mark") || kept "cannot read the leg's mark on it"
   ! on_branch "$wt" || kept "a branch is checked out there"
   [ ! -e "$wdir/modules" ] || kept "it holds a submodule's repository"
-  # Every untracked file is listed by itself, so an entry ending in `/` is a repository of its own. Counted,
-  # not `grep -q`, whose early exit fails a long listing's pipe and would read as none.
-  nested=$(printf '%s\n' "$dirty" | grep -Ec '^\?\? .*/"?$')
-  [ "$nested" = 0 ] || kept "a git repository of its own is in it, of $named"
-  # One in the index is a gitlink; a submodule nobody initialized has no .git.
-  # (Bash 3.2 ends a `$(` at a case pattern's `)` that no `(` opened.)
-  tab=$(printf '\t')
-  nested=$(git -C "$wt" ls-files -sz 2>/dev/null | while IFS= read -r -d '' e; do
-    case "$e" in ('160000 '*) [ ! -e "$wt/${e#*"$tab"}/.git" ] || printf '%q ' "${e#*"$tab"}" ;; esac
-  done) || kept "cannot read its index"
-  [ -z "$nested" ] || kept "a git repository of its own is in it: $nested"
+  # Its own commits go with a repository (SET ASIDE), so the walk's own exit closes the listing, as below.
+  nested="" walked=""
+  while IFS= read -r -d '' e; do
+    case "$e" in
+      "$wt/.git") ;;
+      find=*) walked=${e#find=} ;;
+      */HEAD) if [ -d "${e%/HEAD}/objects" ] && [ -d "${e%/HEAD}/refs" ]; then nested=${nested:-${e%/HEAD}}; fi ;;
+      *) nested=${nested:-${e%/*}} ;;
+    esac
+  done < <(LC_ALL=C find "$wt" \( -iname .git -o -name HEAD \) -print0 2>/dev/null; printf 'find=%s\0' "$?")
+  [ -z "$nested" ] || kept "a git repository of its own is in it: $(printf '%q' "$nested")"
+  [ "$walked" = 0 ] || kept "cannot look through all of it for a git repository of its own (find exit ${walked:-none})"
   state="set aside by a leg, with ${named:-no uncommitted path}" force=(--force)
 elif [ -n "$dirty" ]; then
   kept "$named"
@@ -372,6 +381,8 @@ fi
 if [ -n "$proof" ]; then
   [ "$dry" != 1 ] || verdict WOULD-REMOVE "$state, and $proof"
   why=$(git --git-dir="$cdir" worktree remove ${force[@]+"${force[@]}"} "$wt" 2>&1 </dev/null) || kept "git worktree remove failed: $(printf '%s\n' "$why" | head -n 1)"
+  # The directory the leg made for it, and theirs once it is empty.
+  if [ "$aside" = 1 ]; then own=${wt%/*} all=${wt%/*/*}; rmdir "${own:?}" "${all:?}" 2>/dev/null; fi
   verdict REMOVED "$([ "$aside" = 0 ] || printf '%s, and ' "$state")$proof"
 fi
 if [ "$frc" -eq 0 ]; then why="HEAD $head is on no branch of $remote"; else why="cannot ask $remote about HEAD $head (git fetch exit $frc)"; fi
@@ -470,12 +481,13 @@ def row_done(fields: dict[str, str]) -> bool:
 
 
 def refers_to(bound: str, want: str) -> bool:
-    """A recorded checkout at or under ``want``. The registry keeps a checkout as it was spelled, so
-    it is compared collapsed; one with a ``..`` cannot be placed lexically, and counts as this one."""
+    """A recorded checkout at or under ``want``. The registry keeps a checkout as it was spelled, so both
+    are compared by the placements' one key (``board.path_key``); one with a ``..`` cannot be placed
+    lexically, and counts as this one."""
     if ".." in bound.split("/"):
         return True
-    collapsed = "/" + posixpath.normpath(bound).lstrip("/")
-    return collapsed == want or collapsed.startswith(want + "/")
+    key, at = path_key("/" + bound), path_key(want)
+    return key == at or key.startswith(at + "/")
 
 
 def outstanding(cfg: Config, records: list[dict[str, Any]], wave: str, fields: dict[str, str], box: str, path: str) -> list[str]:
@@ -551,7 +563,8 @@ def set_aside(cfg: Config, wave: str, rows: list[Row], records: list[dict[str, A
     fields = next(row.fields for row in rows if row.task == word.task)
     out: list[Word] = []
     for k in left:
-        path = f"{word.path.rstrip('/')}.left-{k}"
+        parent, _, name = word.path.rstrip("/").rpartition("/")
+        path = f"{parent}/.fleet-leg-aside/{name}.{k}/{name}"
         why = (LIVE if place_key(cfg, word.box, path) in live_places(cfg, rows)
                else reserved(cfg, records, wave, fields, word.box, path))
         out.append(Word(word.task, f"{word.box}:{path}", word.box, path, word.observed, why, aside=True))

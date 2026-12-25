@@ -130,6 +130,11 @@ def store_command(raw: str, find_python: str = FIND_PYTHON) -> str:
     return shipped_python(find_python, source, "FLEET_BOARD_PY", raw)
 
 
+def path_key(path: str) -> str:
+    """``place_key``'s path half."""
+    return os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
+
+
 def place_key(cfg: Config, box: str, path: str) -> tuple[str, str]:
     """THE PLACEMENTS' one comparison key (the header), for recorded and proposed paths alike: the
     box's fleet name, and the path NFC-normalized, its leading slashes collapsed to one,
@@ -137,7 +142,7 @@ def place_key(cfg: Config, box: str, path: str) -> tuple[str, str]:
     ``..``, an NFD spelling and a case-only difference (a case-insensitive volume) compare equal. A
     ``..`` through a symlink is past it: farside-close treats a live path holding one as naming
     every path on its box."""
-    return fleet_name(cfg, box), os.path.normpath(re.sub(r"\A/+", "/", unicodedata.normalize("NFC", path))).casefold()
+    return fleet_name(cfg, box), path_key(path)
 
 
 def row_placements(row: Any) -> list[tuple[str, str]]:

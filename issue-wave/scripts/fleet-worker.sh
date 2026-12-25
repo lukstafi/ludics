@@ -492,8 +492,8 @@
 #                          # or only regenerable dirs (from .github/fleet-regenerable on the
 #                          # remote's default branch plus --regenerable, each a path or **/<path>)
 #                          # removed when HEAD alone fails; one line a
-#                          # word, re-runnable; what a leg set aside from one (<path>.left-<k>)
-#                          # goes with it, dirty as it is; exit 3 when one stayed, 4 when a box did not answer;
+#                          # word, re-runnable; what a leg set aside from one goes with it, dirty
+#                          # as it is; exit 3 when one stayed, 4 when a box did not answer;
 #                          # needs the lease unless --dry-run (lib/ludics/fleetworker/farsideclose.py)
 #
 # `launch`, `unstick`, `close`, `farside-close`, `halt`, `resume-launches` and the board's writers require a lease;
