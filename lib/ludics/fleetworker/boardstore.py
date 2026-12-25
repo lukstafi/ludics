@@ -245,6 +245,47 @@ whatever backslashes precede it (GFM's cell scanner reads ``\\\\`` as one escape
 a code span such a doubled backslash shows doubled. Nothing else is escaped, so text that is itself
 markdown (backticks, links, emphasis) renders as markdown. Columns are the keys in the order the
 rows first name them.
+
+THE SCHEDULE (ludics#2055) is this store's other document: ``<state root>/schedule.json``, the
+cross-coordinator's record of every project, kept by ``fleet-worker.sh schedule`` (``schedule.py``).
+It lives here because a shipped program imports nothing from the package, and it is written as a
+board is: ``publish``, one whole document under the anchor's one lock. Nothing gates on it. It is
+one document for the fleet, outside ``boards/``, whose every ``.json`` is a wave:
+
+  {"schedule": 1, "created_at", "updated_at", "keeper": {"id", "since"},
+   "last_sweep_at": <UTC stamp>, "next_pause": "YYYY-MM-DD",
+   "projects": {<project>: {"state", "wave", "shares": {<box>: <slots>}, "planned_at": <UTC stamp>,
+                            "updated_at"}}}
+
+``last_sweep_at``, ``next_pause``, ``wave``, ``shares`` and ``planned_at`` are absent while unset. A
+project is named by the core name its wave ids carry, since one project may hold several
+repositories. ``last_sweep_at`` is when the last complete slow sweep started, and says nothing per
+backend or box: the sweep's own records do.
+
+  schedule-show {"json"}                                    the markdown view, or the document
+  schedule-take {}                                          make the caller the keeper; the only
+        action that starts the file, and a no-op for the keeper it already has
+  schedule-set  {"project", "new_project", "fields": [[key, value], ...]}   one project's fields, or
+        the schedule's own dates when ``project`` is null, each key once. A project not there yet
+        refuses unless ``new_project`` is true. ``none`` clears any field but ``state``. The values
+        are ``PROJECT_KEYS``' and ``SCHEDULE_KEYS``' to judge, all before anything is written.
+
+THE KEEPER. The cross-coordinator holds no lease, so the file names its one writer, the caller's
+``<host>/<coordinator id>`` (the coordinator word of these actions). ``schedule-set`` refuses any
+other caller; a session that replaces the keeper takes the file first, so the one it replaced is
+refused at its next write instead of undoing its successor's. The lock keeps two writes apart, the
+keeper two writers. It is a cooperative name, no authentication: two sessions given one
+FLEET_COORDINATOR on one box are one keeper. No schedule action reads a lease.
+
+LATER FIELDS join under version 1. A reader checks the members named above and no others, and the
+view shows the rest as JSON; a writer keeps them, since it edits the document it loaded. A ``state``
+outside today's words is read as text, and a stored box is never held against today's roster. Only
+a change that an older reader would misread takes a new version number.
+
+What may stand at the path, a closed list: nothing (``schedule-take`` creates it, ``schedule-show``
+exits NO_BOARD_EXIT, ``schedule-set`` refuses), or a regular file that is a schedule (replaced
+whole). Anything else (a symlink, a directory, a FIFO, a device, a socket, a file that is no
+schedule) refuses, left as it is. No path is the caller's.
 """
 import difflib
 import json
@@ -256,6 +297,7 @@ import stat
 import sys
 import tempfile
 import unicodedata
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NoReturn, cast
@@ -288,7 +330,7 @@ NO_BOARD_EXIT = 5
 
 
 class NoBoard(ValueError):
-    """``show`` of a wave whose board does not exist: exit NO_BOARD_EXIT (the header)."""
+    """``show`` of a wave whose board, or of a schedule, that does not exist: exit NO_BOARD_EXIT (the header)."""
 
 
 def refuse(message: str) -> NoReturn:
@@ -877,6 +919,229 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+SCHEDULE_STATES = ("running", "closing", "ready", "held")
+WITH_WAVE = ("running", "closing")  # the states of a project that has a wave
+DATE = "%Y-%m-%d"
+SHARE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)=(0|[1-9][0-9]{0,3})")
+
+
+def dated(value: Any, form: str, what: str) -> datetime:
+    """A time written exactly in ``form`` (STAMP or DATE): strptime alone also takes ``2027-1-3``."""
+    try:
+        at = datetime.strptime(value, form).replace(tzinfo=timezone.utc)
+        if at.strftime(form) == value:
+            return at
+    except (TypeError, ValueError):
+        pass
+    refuse(f"{what} must be {'YYYY-MM-DDTHH:MM:SSZ' if form == STAMP else 'YYYY-MM-DD'}, not {json.dumps(value)}")
+
+
+def shares_of(text: str) -> dict[str, int]:
+    """``<box>=<slots>`` words, each box once: the shape alone (the roster is the near side's)."""
+    out: dict[str, int] = {}
+    for word in text.split():
+        match = SHARE.fullmatch(word)
+        if match is None or match[1] in out:
+            refuse(f"shares are <box>=<slots> words, each box once, not {json.dumps(text)}")
+        out[match[1]] = int(match[2])
+    if not out:
+        refuse("shares name at least one <box>=<slots>, or none")
+    return out
+
+
+def set_state(value: str, now: datetime) -> str:
+    if value not in SCHEDULE_STATES:
+        refuse(f"a project's state is one of {', '.join(SCHEDULE_STATES)}, not {json.dumps(value)}")
+    return value
+
+
+def set_moment(value: str, now: datetime) -> str:
+    if value == "now":
+        return now.strftime(STAMP)
+    if dated(value, STAMP, "a time that is not `now`") > now:
+        refuse(f"{value} is in the future on the anchor's clock ({now.strftime(STAMP)})")
+    return value
+
+
+def set_pause(value: str, now: datetime) -> str:
+    # The date is a person's, in a zone this store does not know: it has passed once it has everywhere,
+    # which is when it ends at UTC-12.
+    if dated(value, DATE, "next_pause").date() < (now - timedelta(hours=12)).date():
+        refuse(f"next_pause {value} has passed in every time zone (it is {now.strftime(STAMP)})")
+    return value
+
+
+# What ``schedule-set`` takes (THE SCHEDULE, the header): each key's judge of its text, given now.
+PROJECT_KEYS: dict[str, Callable[[str, datetime], Any]] = {
+    "state": set_state,
+    "wave": lambda value, now: wave_ok(value),
+    "shares": lambda value, now: shares_of(value),
+    "planned_at": set_moment,
+}
+SCHEDULE_KEYS: dict[str, Callable[[str, datetime], Any]] = {"last_sweep_at": set_moment, "next_pause": set_pause}
+
+
+def schedule_ok(data: Any) -> Doc:
+    """The document as far as this version knows it (LATER FIELDS, the header), or a refusal."""
+    if not isinstance(data, dict):
+        refuse("not an object")
+    doc = cast(Doc, data)
+    if type(doc.get("schedule")) is not int or doc["schedule"] != 1:
+        refuse("not schedule version 1")
+    for key in ("created_at", "updated_at"):
+        text_ok(doc.get(key), key)
+    keeper: Any = doc.get("keeper")
+    if not isinstance(keeper, dict):
+        refuse("keeper must be an object")
+    for key in ("id", "since"):
+        text_ok(cast(Doc, keeper).get(key), f"keeper {key}")
+    if "last_sweep_at" in doc:
+        dated(doc["last_sweep_at"], STAMP, "last_sweep_at")
+    if "next_pause" in doc:
+        dated(doc["next_pause"], DATE, "next_pause")
+    projects: Any = doc.get("projects")
+    if not isinstance(projects, dict):
+        refuse("projects must be an object")
+    for name, entry in cast(dict[Any, Any], projects).items():
+        project_name(name)
+        if not isinstance(entry, dict):
+            refuse(f"project {name} must be an object")
+        project = cast(Doc, entry)
+        for key in ("state", "updated_at"):
+            text_ok(project.get(key), f"{name} {key}")
+        if "wave" in project:
+            wave_ok(project["wave"])
+        elif project["state"] in WITH_WAVE:
+            refuse(f"{name} is {project['state']}, which needs its wave")
+        if "planned_at" in project:
+            dated(project["planned_at"], STAMP, f"{name} planned_at")
+        if "shares" in project:
+            shares: Any = project["shares"]
+            if not isinstance(shares, dict) or not all(
+                    type(slots) is int and slots >= 0 for slots in cast(dict[str, Any], shares).values()):
+                refuse(f"{name} shares must be an object of whole slot counts")
+    return doc
+
+
+def project_name(value: Any) -> str:
+    if not isinstance(value, str) or not WAVE.fullmatch(value):
+        refuse(f"a project must be {WAVE.pattern}, not {json.dumps(value)}")
+    return value
+
+
+def schedule_load(root: str, path: Path) -> Doc | None:
+    """The schedule at ``path``, or None when nothing is there; every other kind refuses (the header)."""
+    if not Path(root).is_dir():
+        refuse(f"the anchor state root {root} is not a directory")
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        refuse(f"{path} is no regular file; left as it is")
+    try:
+        return schedule_ok(json.loads(path.read_text(encoding="utf-8")))
+    except ValueError as exc:
+        refuse(f"{path} is not a valid schedule ({exc}); left as it is")
+
+
+def schedule_render(doc: Doc) -> str:
+    """The view: every known member, ``-`` while unset, then each later one as JSON."""
+    def shown(value: Any) -> str:
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+    keeper = cast(dict[str, str], doc["keeper"])
+    projects = cast(dict[str, Doc], doc["projects"])
+    known = ("schedule", "created_at", "updated_at", "keeper", *SCHEDULE_KEYS, "projects")
+    out = ["# Schedule", "", f"- keeper: {lines(keeper['id'])} since {lines(keeper['since'])}"]
+    out += [f"- {key}: {lines(shown(doc.get(key, '-')))}" for key in ("updated_at", *SCHEDULE_KEYS)]
+    later = {f"keeper {key}": value for key, value in keeper.items() if key not in ("id", "since")}
+    later |= {key: value for key, value in doc.items() if key not in known}
+    out += [f"- {lines(key)}: {lines(shown(value))}" for key, value in later.items()]
+    columns = list(dict.fromkeys([*PROJECT_KEYS, "updated_at", *(key for entry in projects.values() for key in entry)]))
+    out += ["", "| " + " | ".join(["project", *map(cell, columns)]) + " |", "|" + " --- |" * (len(columns) + 1)]
+    for name, entry in projects.items():
+        values = dict(entry)
+        if "shares" in values:
+            values["shares"] = " ".join(f"{box}={slots}" for box, slots in cast(dict[str, int], values["shares"]).items())
+        out.append("| " + " | ".join([name, *(cell(shown(values.get(key, "-"))) for key in columns)]) + " |")
+    return "\n".join(out) + "\n"
+
+
+def schedule_main(argv: list[str]) -> None:
+    """THE SCHEDULE's three actions (the header); the writers run under the anchor's lock."""
+    root, action, caller, word = argv[1:5]
+    decoded: Any = json.loads(payload_word(word))
+    if not isinstance(decoded, dict):
+        refuse("the payload must be a JSON object")
+    payload = cast(Doc, decoded)
+    path = Path(root) / "schedule.json"
+    doc = schedule_load(root, path)
+    if action == "schedule-show":
+        if doc is None:
+            raise NoBoard("no schedule on the anchor")
+        sys.stdout.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n" if payload.get("json") else schedule_render(doc))
+        return
+    clock = now_utc()
+    now = clock.strftime(STAMP)
+    if not text_ok(caller, "the caller").strip():
+        refuse("a schedule's writer needs a name")
+    if action == "schedule-take":
+        said = f"SCHEDULE TAKEN by {caller}"
+        if doc is None:
+            doc = cast(Doc, {"schedule": 1, "created_at": now, "updated_at": now, "projects": {}})
+            said += " (started)"
+        else:
+            was = cast(dict[str, str], doc["keeper"])
+            if was["id"] == caller:
+                print(f"SCHEDULE TAKEN already by {caller} since {was['since']}")
+                return
+            said += f" -- was {lines(was['id'])} since {lines(was['since'])}, last written {lines(doc['updated_at'])}"
+        doc["keeper"] = {**doc.get("keeper", {}), "id": caller, "since": now}
+    elif action == "schedule-set":
+        if doc is None:
+            refuse("no schedule on the anchor (schedule take starts it)")
+        keeper = cast(dict[str, str], doc["keeper"])
+        if keeper["id"] != caller:
+            refuse(f"the schedule is kept by {lines(keeper['id'])} since {lines(keeper['since'])}, last written"
+                   f" {lines(doc['updated_at'])}, not by {caller}; if that session is gone, take over with"
+                   " schedule take; nothing written")
+        pairs = fields_ok(payload.get("fields"))
+        named = [key for key, _ in pairs]
+        if len(set(named)) < len(named):
+            refuse("a set names each key once; nothing written")
+        name = None if payload.get("project") is None else project_name(payload["project"])
+        judges = SCHEDULE_KEYS if name is None else PROJECT_KEYS
+        for key in named:
+            if key not in judges:
+                of = "the schedule's own" if name is None else "a project's"
+                refuse(f"{key} is not one of {of} keys ({', '.join(judges)}); nothing written")
+        changes = {key: None if value == "none" and key != "state" else judges[key](value, clock) for key, value in pairs}
+        target = doc
+        if name is not None:
+            projects = cast(dict[str, Doc], doc["projects"])
+            if name not in projects and payload.get("new_project") is not True:
+                near = difflib.get_close_matches(name, list(projects), n=1)
+                hint = f"; the nearest is {near[0]}" if near else ""
+                refuse(f"no project {name} in the schedule{hint} (a new one takes set --new-project)")
+            target = projects.setdefault(name, {})
+            target["updated_at"] = now
+        for key, value in changes.items():
+            if value is None:
+                target.pop(key, None)
+            else:
+                target[key] = value
+        if name is not None:
+            if "state" not in target:
+                refuse(f"a new project needs its state ({', '.join(SCHEDULE_STATES)}); nothing written")
+        said = f"SCHEDULE SET{'' if name is None else ' ' + name}: {' '.join(named)}"
+    else:
+        refuse(f"unknown action {action}")
+    doc["updated_at"] = now
+    publish(path, schedule_ok(doc))  # no writer leaves a file its readers refuse
+    print(said)
+
+
 def board_files(root: str) -> list[tuple[Path, str]]:
     """Every ``<wave>.json`` under ``<root>/boards/`` as (path, wave), in name order: ``scan``'s listing
     (the header), which ``tally`` by worker reads too. Any other entry is skipped, not reported; no
@@ -1168,13 +1433,17 @@ def main(argv: list[str]) -> None:
 def run(argv: list[str]) -> int:
     """``main`` with the board's exit: any failure is one ``BOARD REFUSED: <why>`` line on stderr, exit
     1 (whether a failed write landed is a re-read's to say: the header), or NO_BOARD_EXIT for show's
-    no board."""
+    no board. A ``schedule-`` action is ``schedule_main``'s, refused as ``SCHEDULE REFUSED``."""
     _FACTS.clear()
+    schedule = any(action.startswith("schedule-") for action in argv[2:3])
     try:
-        lease_facts()   # first, before this program opens a file of its own that could take descriptor 4
-        main(argv)
+        if schedule:
+            schedule_main(argv)
+        else:
+            lease_facts()   # first, before this program opens a file of its own that could take descriptor 4
+            main(argv)
     except (ValueError, OSError, KeyError, TypeError) as exc:
-        print(f"BOARD REFUSED: {exc}", file=sys.stderr)
+        print(f"{'SCHEDULE' if schedule else 'BOARD'} REFUSED: {exc}", file=sys.stderr)
         return NO_BOARD_EXIT if isinstance(exc, NoBoard) else 1
     return 0
 

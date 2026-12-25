@@ -927,8 +927,13 @@ fleetworker/siblingscan.py
 
 fleetworker/board.py fleetworker/boardstore.py fleetworker/takeover.py
     issue-wave/scripts/test-fleet-worker.sh board "execution assign" "wave kit"
+    lib/ludics/tests/test_fleetworker_schedule.py
     lib/ludics/tests/test_fleetworker_status.py
     lib/ludics/tests/test_peerplan.py
+
+fleetworker/schedule.py
+    issue-wave/scripts/test-fleet-worker.sh board
+    lib/ludics/tests/test_fleetworker_schedule.py
 
 fleetworker/tally.py
     issue-wave/scripts/test-fleet-worker.sh board unstick "execution assign"
@@ -1726,7 +1731,8 @@ positional argv is a contract, its JSON payload on file descriptor 3 rather than
 (ludics-lite#636, `transport.shipped_python`); `issue-wave/scripts/test-fleet-execution.py` loads it with `runpy`
 and patches `os.replace` between records. The wave board's store,
 `lib/ludics/fleetworker/boardstore.py` (`fleet-worker.sh board`, ludics-lite#619), is the other
-shipped module, under the same rules: self-contained, its argv a contract (its header).
+shipped module, under the same rules: self-contained, its argv a contract (its header). It also
+keeps the fleet's schedule (`fleet-worker.sh schedule`, ludics#2055).
 
 Agent notes (wave-20261123-ludics, t1273). Peer planning writes the model and effort from its
 launch metadata through the coordinator's board lease at dispatch. The write checks the paired
