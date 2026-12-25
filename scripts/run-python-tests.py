@@ -199,6 +199,7 @@ MODULE_TIMINGS: dict[str, float] = {
     "ludics.tests.test_prreview_mergelease": 1.1,
     "ludics.tests.test_prreview_parity": 3.2,
     "ludics.tests.test_prreview_pathargs": 1.2,
+    "ludics.tests.test_prreview_pushlog": 0.0,  # a local run's: added after the sample
     "ludics.tests.test_prreview_readers": 0.1,
     "ludics.tests.test_prreview_rerun": 0.1,
     "ludics.tests.test_prreview_runners": 0.4,
