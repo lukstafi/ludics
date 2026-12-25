@@ -1254,12 +1254,11 @@ uses the build's scratch repository so a local replacement ref cannot hide a sha
 Agent notes (#1921): `.github/ship-pr-merge-turns` is a file of its own because a `merge --wait` reads the
 merge-build config hours after its Python started, and an older reader refuses any new line there. A
 turn takes the lease before the drift read, so a merge with no build holds it too and
-`pre_merge_reads` verifies it on both paths. Only a turn's first build may be queued again after the slot
-refuses it, since a refresh can follow a merge write. While a turn is held both slot waits are capped,
-because #875 records a lease held 4,764 s behind a measurement. The free-slot wait and the measurement wait keep
-separate allowances over a merge's turns (`TurnWaits`): the slot exits 1 for either refusal, so a turn's build
-passes `execution slot --tell-window`, which gives the measurement's its own status 6. A turn the anchor
-does not answer for 120 s refuses. It never goes on unleased, because a box cut off from the anchor cannot
+`pre_merge_reads` verifies it on both paths. A turn makes one attempt at a slot, with waits `--wait` does not
+lengthen, because #875 records a lease held 4,764 s behind a measurement. An earlier form queued the build
+again with what was left of its waits, and two reviews found waits charged wrongly: the slot's exit
+says neither which wait ran out nor for how long. A turn the anchor does not
+answer for 120 s refuses. It never goes on unleased, because a box cut off from the anchor cannot
 tell a dead holder from one still renewing.
 
 Agent notes (#1315): `pr-review.sh lease-preflight` checks each box's served reader with a fixed

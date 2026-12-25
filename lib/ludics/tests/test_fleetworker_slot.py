@@ -1917,22 +1917,6 @@ class OwnMeasurement(unittest.TestCase):
                               await_measurements=mock.Mock(return_value=1))
         self.assertEqual(rc, 1, "without the flag the wait is today's")
 
-    def test_a_caller_can_ask_which_wait_a_refusal_ended(self) -> None:
-        """--tell-window (#1921): the measurement's refusal alone changes its status."""
-        records = [owed("m-0", worker="w2")]
-        for flags, waited, status in ((["--tell-window"], 1, slot.WINDOW_STATUS), ([], 1, 1), (["--tell-window"], 4, 4)):
-            with self.subTest(flags=flags, waited=waited):
-                rc, _ = self.run_slot(["--wait-window=60", *flags, "--", "make"], mock.Mock(return_value=records),
-                                      await_measurements=mock.Mock(return_value=waited))
-                self.assertEqual(rc, status)
-        busy = mock.Mock(side_effect=cli.Exit(1))
-        with self.assertRaises(cli.Exit) as caught:
-            self.run_slot(["--wait-window=60", "--tell-window", "--", "make"], mock.Mock(return_value=[]), take_slot=busy)
-        self.assertEqual(caught.exception.rc, 1, "no free slot is the other wait")
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(cli.Exit) as caught:
-            slot.parse_slot(["--tell-window", "--", "make"])
-        self.assertEqual(caught.exception.rc, 2)
-
     def deadline_case(self, answer: str) -> tuple[cli.Exit, list[float], mock.Mock]:
         """take_slot with --wait 16 on a fake clock, the slot held: the ask at 15 s gets the 1 s left.
         ``answer``: ``missing`` (no answer in it), ``late`` (one 9 s past it, the slot freed meanwhile) or

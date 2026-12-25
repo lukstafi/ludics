@@ -92,10 +92,10 @@ TURNS (#1921). Where the default branch has ``.github/ship-pr-merge-turns`` (mer
 TURNS) and the build config has no ``lease fleet``, a merge takes the same lease BEFORE it reads the
 base, build or no build, so no merge that takes turns can land during another's build. The config is read
 again once the lease is held. The wait for a turn is what is left of ``--wait``, at least 7200
-seconds. A turn waits only so long for a slot: when the slot refuses the first build, the merge releases the
-lease, pauses 60 seconds and starts over from the lease, with what is left of its slot and window waits.
-The order is always lease, then slot. A turn rides out an anchor that gives no answer for less than the
-lease's 120 seconds, and then refuses: not reaching the anchor says nothing of the holder, which may be
+seconds. A turn makes one attempt at a slot, whose waits ``--wait`` does not lengthen: a slot that does not start
+the build ends the merge with exit 3, which frees the lease, and the caller runs the merge again. The order
+is always lease, then slot. A turn rides out an anchor that gives no answer for less than the lease's
+120 seconds, and then refuses: not reaching the anchor says nothing of the holder, which may be
 renewing. While the anchor is down these merges therefore stop, until it is back or a push or a web
 merge removes the file. A caller from before this file existed takes no turn: it merges as before, and can
 make a holder refresh. Waiters poll, so turns are not first come, first served.
@@ -168,9 +168,9 @@ from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
-    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, SlotRefused, TurnWaits, clone_of, clone_preflight,
-    merge_build, owed_evidence, post_merge, read_config, read_turns, refresh_build,
-    retained_build_logs, slot_bound, slot_override, window_bound,
+    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build,
+    owed_evidence, post_merge, read_config, read_turns, refresh_build,
+    retained_build_logs, slot_override,
 )
 from ludics.prreview.mergelease import MergeLease
 from ludics.prreview import assignedrun, evidence, measurement
@@ -205,7 +205,6 @@ _SPACE = " \t\n\r\f\v"
 _REASON = re.compile(f"[^{_SPACE}]+[{_SPACE}]+[^{_SPACE}]+")
 _MAX_BUILD_REFRESHES = 2
 _TURN_WAIT = 7200  # the least a merge waits for its turn: each one ahead may hold it for a build
-_TURN_PAUSE = 60  # out of line after a slot refused, so a waiting merge takes the turn
 
 
 @dataclass
@@ -234,6 +233,9 @@ class Options:
     # ``--slot-wait <seconds>`` (#1724): the merge build's free-slot wait, over its default and
     # SHIP_PR_MERGE_SLOT_WAIT (mergebuild.py's THE SLOT WAIT); None: not given.
     slot_wait: int | None = None
+    # The words given, and which of them is the PR (``Merge.again``).
+    words: tuple[str, ...] = ()
+    pr_at: int = 0
 
 
 def parse(args: list[str], config: GateConfig) -> Options:
@@ -314,6 +316,7 @@ def parse(args: list[str], config: GateConfig) -> Options:
             fail(1, USAGE)
         elif not opts.pr and not arg.startswith("-"):
             opts.pr = arg
+            opts.words, opts.pr_at = tuple(args), len(args) - len(rest)
         else:
             die(f"merge: unknown option '{arg}' (extra `gh pr merge` flags go after --)")
         rest = rest[1:]
@@ -1694,7 +1697,7 @@ class Merge:
                     build = refresh_build(
                         repo, pr, build, tip, checkout=opts.checkout, ceiling=ceiling, prior_override_base=override_base,
                         require_disjoint=refreshes > 0, slot_wait=self.slot_wait(),
-                        turn=self.turn_waits(ceiling) if lease is not None and lease.turn else None,
+                        turn=self.again() if lease is not None and lease.turn else "",
                     )
                     refreshes += 1
                     continue
@@ -2009,15 +2012,15 @@ class Merge:
     def read_build_config(self) -> BuildConfig | None:
         return read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
 
-    def turn_waits(self, ceiling: Ceiling | None) -> TurnWaits:
-        slot, source = slot_bound(ceiling, self.slot_wait())
-        return TurnWaits(slot, source, window_bound(ceiling))
+    def again(self) -> str:
+        """The command that runs this merge again: the words given, the PR's in full."""
+        words = list(self.opts.words) or [""]
+        words[self.opts.pr_at] = f"{self.repo}#{self.num}"
+        return "pr-review.sh merge " + shlex.join(words)
 
-    def build_and_call(
-        self, judged_head: str, ceiling: Ceiling | None, turn: MergeLease | None = None, waits: TurnWaits | None = None,
-    ) -> None:
-        """The base's drift, the build it asks for and the merge call, under ``turn`` (with its ``waits``)
-        when the merge holds one, else under the config's own ``lease fleet`` from after the first build."""
+    def build_and_call(self, judged_head: str, ceiling: Ceiling | None, turn: MergeLease | None = None) -> None:
+        """The base's drift, the build it asks for and the merge call, under ``turn`` when the
+        merge holds one, else under the config's own ``lease fleet`` from after the first build."""
         drift = self.drift()
         # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
         # ludics-lite#611): after the drift read it is decided on, before the merge call.
@@ -2026,7 +2029,7 @@ class Merge:
         build = merge_build(
             self.session, self.repo, self.num, judged_head, drift, self.build_config,
             checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=self.slot_wait(),
-            clock=self.clock, turn=waits,
+            clock=self.clock, turn="" if turn is None else self.again(),
         )
         if turn is None and build is not None and build.config.fleet_lease:
             lease = MergeLease(self.repo, self.num)
@@ -2036,26 +2039,13 @@ class Merge:
             self.merge_call(build, ceiling, turn)
 
     def in_turn(self, judged_head: str, ceiling: Ceiling | None) -> None:
-        """``build_and_call`` under the merge lease (the module's MERGE LEASE, TURNS), from the start
-        again each time the slot refuses the first build, until the wait it refused or the turn's is spent."""
-        now = self.clock.now()
-        until = now + max(_TURN_WAIT, 0 if ceiling is None else ceiling.deadline - now)
-        waits: TurnWaits | None = None
-        while True:
-            turn = MergeLease(self.repo, self.num, wait=max(0, until - self.clock.now()), turn=True)
-            with turn.held(self.clock):
-                if waits is None:
-                    waits = self.turn_waits(ceiling)
-                # The wait for the turn can be long, and the merges it waited for can change the config.
-                self.build_config = self.read_build_config()
-                try:
-                    return self.build_and_call(judged_head, ceiling, turn, waits)
-                except SlotRefused as refusal:
-                    waits = refusal.left
-                    if waits is None or self.clock.now() + _TURN_PAUSE >= until:
-                        raise
-            warn(f"{self.repo}#{self.num}: the slot refused the merge build, so its merge turn went back; queueing again in {_TURN_PAUSE}s")
-            self.clock.sleep(_TURN_PAUSE)
+        """``build_and_call`` under the merge lease (the module's MERGE LEASE, TURNS)."""
+        left = 0 if ceiling is None else ceiling.deadline - self.clock.now()
+        turn = MergeLease(self.repo, self.num, wait=max(_TURN_WAIT, left), turn=True)
+        with turn.held(self.clock):
+            # The wait for the turn can be long, and the merges it waited for can change the config.
+            self.build_config = self.read_build_config()
+            self.build_and_call(judged_head, ceiling, turn)
 
     def run(self) -> int:
         self.check_checkout()

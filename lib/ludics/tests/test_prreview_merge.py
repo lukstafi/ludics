@@ -28,7 +28,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli, proc
-from ludics.prreview import evidence, merge as merge_mod, mergebuild, mergelease
+from ludics.prreview import evidence, merge as merge_mod, mergelease
 from ludics.prreview.budget import Budget
 from ludics.prreview.checkpoint import Post, comment_id, headed, heading, hold_of, parse_verdict, post_of
 from ludics.prreview.clock import FuncClock
@@ -736,11 +736,11 @@ class Turns(unittest.TestCase):
             raise AssertionError(f"unexpected gh call: {argv}")
         return run
 
-    def merge(self, pr: str, *, turns: str = "lease fleet\n", config: str = CONFIG, slot_wait: int | None = None,
+    def merge(self, pr: str, *, turns: str = "lease fleet\n", config: str = CONFIG,
               clock: FuncClock | None = None) -> Merge:
         session = GhSession(Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0),
                             run=self.gh(pr, turns, config), sleep=lambda _s: None)
-        merge = Merge(session, "o/r", pr, load_gate_config({}), clock or FuncClock(), Options(pr, slot_wait=slot_wait))
+        merge = Merge(session, "o/r", pr, load_gate_config({}), clock or FuncClock(), Options(pr))
         merge.gate.check_sha = "head-sha"
 
         def reads(build: BuildVerdict | None, lease: mergelease.MergeLease | None, *, resend: bool) -> tuple[bool, str | None]:
@@ -853,56 +853,26 @@ class Turns(unittest.TestCase):
         ):
             return merge.run()
 
-    def test_a_refused_slot_gives_the_turn_back_and_spends_only_the_wait_it_refused(self) -> None:
-        elapsed = 0.0
-        given: list[tuple[int, int]] = []
+    def test_a_refused_slot_ends_the_merge_after_one_attempt_and_frees_the_lease(self) -> None:
+        """The caller runs it again (#1921's scope decision); the next merge has the lease at once."""
+        asked: list[object] = []
 
-        def advance(seconds: float) -> None:
-            nonlocal elapsed
-            elapsed += seconds
+        def refuse(*_: object, turn: str, **__: object) -> None:
+            asked.append(turn)
+            raise cli.Exit(3, "refused")
 
-        def slot(window: int, busy: bool) -> Callable[..., None]:
-            """A box under a measurement for ``window`` more seconds of waiting, then busy or free."""
-            left = window
-
-            def build(*_: object, turn: "mergebuild.TurnWaits", **__: object) -> None:
-                nonlocal left
-                gave = turn.turn()
-                given.append((gave.slot, gave.window))
-                waited = min(left, gave.window)
-                left -= waited
-                advance(waited)
-                if left:
-                    raise merge_mod.SlotRefused(3, "could not run", turn.after(gave, mergebuild.WINDOW_STATUS, waited))
-                if busy:
-                    advance(gave.slot)
-                    raise merge_mod.SlotRefused(3, "could not run", turn.after(gave, 1, waited + gave.slot))
-            return build
-
-        for case, slot_wait, window, busy, want, lands in (
-            ("a short slot wait outlives a measurement", 5, 700, False, [(5, 600), (5, 600)], True),
-            ("a long one buys no more window wait", 3600, 10**6, False, [(600, 600)] * 3, False),
-            ("a busy slot spends its own wait", 700, 0, True, [(600, 600), (100, 600)], False),
-            ("by default", None, 0, True, [(600, 600)] * 3, False),
-            ("the window's part of a busy refusal is the window's", 1200, 500, True, [(600, 600)] * 2, False),
-        ):
-            with self.subTest(case):
-                given.clear()
-                self.landed.clear()
-                self.tip = "b0" * 20
-                self.err.truncate(0)
-                merge = self.merge("7", clock=FuncClock(time=lambda: elapsed, sleep=advance), slot_wait=slot_wait)
-                rc = 0
-                with (mock.patch.object(merge_mod, "merge_build", side_effect=slot(window, busy)),
-                      mock.patch.object(merge_mod, "cancel_merged", return_value=0),
-                      contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err)):
-                    try:
-                        rc = merge.run()
-                    except cli.Exit as exc:
-                        rc = exc.rc
-                self.assertEqual((given, rc, self.landed), (want, 0 if lands else 3, ["7"] if lands else []))
-                self.assertEqual(self.err.getvalue().count("acquired merge lease"), len(want))
-                self.assertEqual(self.err.getvalue().count("release acknowledged"), len(want))
+        merge = self.merge("7")
+        merge.opts = merge_mod.parse(["-C", "/a clone", "7", "--wait", "--slot-wait", "9"], load_gate_config({}))
+        with (mock.patch.object(merge_mod, "merge_build", side_effect=refuse), mock.patch.object(merge_mod, "clone_preflight"),
+              mock.patch.object(merge, "conflict_preflight"), contextlib.redirect_stderr(self.err),
+              self.assertRaises(cli.Exit) as caught):
+            merge.run()
+        self.assertEqual((caught.exception.rc, self.landed), (3, []))
+        self.assertEqual(asked, ["pr-review.sh merge -C '/a clone' 'o/r#7' --wait --slot-wait 9"])
+        self.assertEqual(self.err.getvalue().count("release acknowledged"), 1)
+        waits = mock.Mock(side_effect=AssertionError("the lease was not free"))
+        self.assertEqual(self.run_alone(self.merge("8", clock=FuncClock(sleep=waits)), None), 0)
+        self.assertEqual(self.landed, ["8"])
 
     def test_a_config_that_names_its_own_lease_during_the_wait_keeps_the_turn_it_has(self) -> None:
         """The turn is that lease already: taken again, it would wait for itself."""

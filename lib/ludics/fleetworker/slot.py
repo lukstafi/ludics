@@ -272,9 +272,7 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # subcommands; `slot` is `hold` plus the flock.
 # Exit: the wrapped command's own status; 124 when --deadline ended its process group
 # (ludics-lite#566); 5 with `EXECUTION SLOT REFUSED <box>: OWN MEASUREMENT` (THE OWN MEASUREMENT,
-# --own-checkout only); 6 for a measurement still outstanding at --wait-window's bound, with
-# --tell-window only (a merge build's, which counts that wait apart from the free slot's, ludics#1921);
-# 1 with a line beginning `EXECUTION SLOT REFUSED` (no
+# --own-checkout only); 1 with a line beginning `EXECUTION SLOT REFUSED` (no
 # free slot or GPU token before the deadline, an outstanding measurement -- with --wait-window, one
 # still outstanding at its bound -- a malformed spec); 4 when the
 # anchor's registry could not be read; 127 when the command itself could not be run. The command
@@ -1522,7 +1520,7 @@ def inhibitor_path(cfg: Config) -> Guard | None:
 
 SLOT_USAGE = (
     "execution slot [--bg <parent>] [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] [--deadline <seconds>]"
-    " [--short] [--reserved <id>] [--own-checkout <dir>] [--tell-window] [--request <id>]"
+    " [--short] [--reserved <id>] [--own-checkout <dir>] [--request <id>]"
     " -- <command> [args...]"
     " | execution slot --probe"
     " | execution slot --holders"
@@ -1537,7 +1535,6 @@ BY_DEADLINE: Literal["deadline"] = "deadline"  # a bare --wait-window: the windo
 type WindowBound = int | Literal["deadline"]  # --wait-window=<seconds>, or bare
 WINDOW_PROGRESS = 60  # seconds between the lines that say a waiting batch is still waiting
 OWN_STATUS = 5  # THE OWN MEASUREMENT: --own-checkout's refusal, the command never run
-WINDOW_STATUS = 6  # --tell-window's refusal for a measurement that outlasted the wait, the command never run
 OWN_POLL = 15  # seconds between THE OWN MEASUREMENT's registry reads while a batch waits for a free slot
 HOLD_USAGE = (
     "execution hold [--why <text>] [--request <id> [--worktree <dir> --rev <sha|branch> [--checkout <dir>]"
@@ -1560,7 +1557,6 @@ class SlotArgs:
     reserved: str = ""  # --reserved <id> (THE RESERVED SLOT): the slot reservation this batch runs under
     own_checkout: str = ""  # --own-checkout <dir> (THE OWN MEASUREMENT): whose worker's measurement it never waits for, and the tree its log records
     short: bool = False  # --short (THE SHORT LANE): may take the lane, and ``deadline`` is at most SHORT_BOUND
-    tell_window: bool = False  # --tell-window: a measurement that outlasts the wait exits WINDOW_STATUS, not 1
     request: str = ""  # --request <id> (THE RUN'S BINDING): the reservation this bg-run.sh run belongs to
 
 
@@ -1585,7 +1581,6 @@ def parse_slot(args: list[str]) -> SlotArgs:
                 " it runs nothing")
         return SlotArgs(600, "", False, "", [], idle_leg=args[1])
     wait, kind, probe, bg, reserved, own_checkout, short, request = 600, "", False, "", "", "", False, ""
-    tell_window = False
     deadline: int | None = None
     window_wait: WindowBound | None = None
     wait_text = "600"
@@ -1633,8 +1628,6 @@ def parse_slot(args: list[str]) -> SlotArgs:
             i += 1
         elif arg == "--short":
             short = True
-        elif arg == "--tell-window":
-            tell_window = True
         elif arg == "--wait-window":
             window_wait = BY_DEADLINE
         elif arg.startswith("--wait-window="):
@@ -1665,8 +1658,6 @@ def parse_slot(args: list[str]) -> SlotArgs:
         die("execution slot: --probe takes no --request; it runs nothing")
     if probe and short:
         die("execution slot: --probe takes no --short; it runs nothing")
-    if tell_window and window_wait is None:
-        die("execution slot: --tell-window names how a --wait-window wait ended, and there is none")
     if short and reserved:
         die("execution slot: --short and --reserved are exclusive: a reserved batch takes its reserved slot alone")
     if short:
@@ -1679,7 +1670,7 @@ def parse_slot(args: list[str]) -> SlotArgs:
     if not probe and not command:
         die("execution slot: a command to hold the slot around is required, after --")
     return SlotArgs(wait, kind, probe, bg, command, window_wait, deadline, reserved=reserved, own_checkout=own_checkout,
-                    short=short, tell_window=tell_window, request=request)
+                    short=short, request=request)
 
 
 def measurement_records(records: list[dict[str, Any]], box: str) -> list[dict[str, Any]]:
@@ -2439,8 +2430,6 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
             argv += ["--reserved", parsed.reserved]
         if parsed.own_checkout:
             argv += ["--own-checkout", parsed.own_checkout]
-        if parsed.tell_window:
-            argv.append("--tell-window")
         if parsed.request:
             argv += ["--request", parsed.request]
         argv += ["--", *command]
@@ -2527,8 +2516,7 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
         if isinstance(waited, int):
             waiting.done()
             release_waiter(cfg, waiter)
-            # 1 is the window's own refusal; another status is a registry read that failed.
-            return WINDOW_STATUS if parsed.tell_window and waited == 1 else waited
+            return waited
         records = waited
         measuring = outstanding_measurements(records, box, window_only=False)
         window = outstanding_measurements(records, box, window_only=True)

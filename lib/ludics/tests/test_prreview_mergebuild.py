@@ -37,7 +37,6 @@ from ludics import cli, grammar, proc
 from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, load_config
-from ludics.fleetworker import slot as slot_mod
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
 
@@ -2049,13 +2048,13 @@ class OwnMeasurement(Repo):
         self.assertNotIn("is your own", out)
         self.assertNotIn("conclude your", out)
 
-    def test_a_turn_gives_the_slot_part_of_each_wait_and_its_first_refusal_says_what_is_left(self) -> None:
-        """MERGE TURNS (#1921). A refresh's refusal stands: a merge write may be out."""
+    def test_a_turns_refused_slot_says_what_to_run_again_and_its_waits_ignore_the_ceiling(self) -> None:
+        """MERGE TURNS (#1921): one line to act on, for a first build and a refresh alike."""
         head, _ = self.sides("keep", "seam() { :; }")
         config = BuildConfig("true", ("*.sh",))
-        waits = mergebuild.TurnWaits(1800, "the default", 1800)
+        again = "pr-review.sh merge -C /c owner/repo#7 --wait"
 
-        def refused(turn: mergebuild.TurnWaits | None, rc: int = 1, *, refresh: bool = False) -> cli.Exit:
+        def refused(turn: str, rc: int = 1, override: int | None = None, *, refresh: bool = False) -> cli.Exit:
             with (
                 mock.patch.object(mergebuild, "_slot_runner", return_value=self.runner(rc)),
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
@@ -2063,29 +2062,31 @@ class OwnMeasurement(Repo):
             ):
                 mergebuild._build(  # pyright: ignore[reportPrivateUsage]
                     "owner/repo", "7", head, "main", self.tip, config, "test", checkout=self.clone, turn=turn, refresh=refresh,
+                    ceiling=mergebuild.Ceiling(_Clock(1000), 1000 + 7200),
+                    slot_wait=None if override is None else mergebuild.SlotOverride(override, "--slot-wait"),
                 )
             return caught.exception
 
-        def given() -> tuple[str, str, bool]:
+        def given() -> tuple[str, str]:
             argv = Path(self.dir, "argv").read_text().split("\n")
-            return (argv[argv.index("--wait") + 1], next(w for w in argv if w.startswith("--wait-window=")),
-                    "--tell-window" in argv)
+            return argv[argv.index("--wait") + 1], next(w for w in argv if w.startswith("--wait-window="))
 
-        for rc, slot, window in ((1, 1200, 1800), (mergebuild.WINDOW_STATUS, 1800, 1200)):
-            with self.subTest(rc=rc):
-                exc = refused(waits, rc)
-                assert isinstance(exc, mergebuild.SlotRefused) and exc.left is not None
-                self.assertEqual((exc.rc, exc.left.slot, exc.left.window), (3, slot, window))
-                self.assertEqual(given(), ("600", "--wait-window=600", True))
-        exc = refused(mergebuild.TurnWaits(5, "--slot-wait", 1800))
-        assert isinstance(exc, mergebuild.SlotRefused)
-        self.assertIsNone(exc.left)
-        self.assertEqual(given(), ("5", "--wait-window=600", True), "a shorter --slot-wait stands")
-        self.assertNotIsInstance(refused(waits, refresh=True), mergebuild.SlotRefused)
-        self.assertNotIsInstance(refused(waits, 4), mergebuild.SlotRefused, "an unread registry is no busy slot")
-        self.assertNotIsInstance(refused(None), mergebuild.SlotRefused)
-        self.assertEqual(given(), ("1800", "--wait-window=1800", False), "no turn: as before")
-        self.assertEqual(mergebuild.WINDOW_STATUS, slot_mod.WINDOW_STATUS)
+        for rc, override, refresh, waits, source in (
+            (1, None, False, "1800", "the default under a merge turn"), (4, None, True, "1800", "the default under a merge turn"),
+            (1, 5, False, "5", "--slot-wait"), (1, 3600, False, "3600", "--slot-wait"),
+        ):
+            with self.subTest(rc=rc, override=override, refresh=refresh):
+                exc = refused(again, rc, override, refresh=refresh)
+                self.assertEqual(given(), (waits, "--wait-window=1800"))
+                self.assertEqual(exc.rc, 3)
+                self.assertNotIn("\n", exc.message)
+                self.assertIn(f"did not start the build of its merge commit (exit {rc};", exc.message)
+                self.assertIn(f"Run the same merge again: {again} -- the merge lease is free", exc.message)
+                self.assertIn(f"{waits}s for a free slot ({source}) and 1800s for a measurement", exc.message)
+                self.assertIn("--slot-wait <seconds> lengthens the wait for a free slot", exc.message)
+        self.assertEqual(refused(again, mergebuild.OWN_STATUS).rc, 4, "the worker's own measurement is no turn's refusal")
+        self.assertNotIn("merge lease", refused("").message)
+        self.assertEqual(given(), ("7200", "--wait-window=7200"), "no turn: what is left of --wait, as before")
 
 
 class ShortLane(Repo):
