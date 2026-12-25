@@ -249,8 +249,8 @@ class Retry(unittest.TestCase):
             gh.route((When(env=(("GH_HOST", "github.com"),)), Answer(0, "github.com\n")),
                      (When(env=(("GH_HOST", elsewhere),)), Answer(0, "another server\n")))
             self.assertEqual(Session().retry("read", ["api", "x"]), GhOk("github.com"))
-            # With a budget the caller's GH_HOST stands: the budget refuses it, and a caller's own
-            # `retry` call, which the budget does not gate, may name another server.
+            # With a budget, a caller's own `retry` call, which the budget does not gate, may name
+            # another server.
             budget = mock.Mock(spec=Budget)
             session = GhSession(config(), sleep=lambda _s: None, budget=budget)
             self.assertEqual(session.retry_caller("read", ["api", "x"], listed=True), GhOk("another server"))

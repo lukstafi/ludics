@@ -325,7 +325,7 @@ def cmd_sibling_scan(cfg: Config, args: list[str]) -> int:
     if not (os.path.isfile(helper) and os.access(helper, os.X_OK)):
         cli.say(f"{LABEL} UNCHECKED: ship-pr's pr-review.sh missing, so no PR was listed: {helper}")
         return 4
-    worst, rows = open_prs(cfg, LABEL, opts.repo, opts.wave, helper, limit)
+    worst, rows, _ = open_prs(cfg, LABEL, opts.repo, opts.wave, helper, limit)
     if rows is None:
         cli.say(f"{LABEL} UNCHECKED {opts.repo}: no PR was listed, so no head was checked")
         return 4

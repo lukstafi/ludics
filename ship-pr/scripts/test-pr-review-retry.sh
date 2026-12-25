@@ -825,6 +825,7 @@ STUB
     # `env -i`, as the lib's constants probe does: an exported `gh` function (this suite's own,
     # under the hostile runner's inherited names) outranks the stub on PATH in the child.
     out=$(env -i "PATH=$stub:$PATH" "HOME=${HOME:-}" "TMPDIR=$tmp" "STUB_LOG=$CALL_LOG" \
+      "SHIP_PR_STATE_DIR=$SHIP_PR_STATE_DIR" \
       SHIP_PR_API_ATTEMPTS=3 WATCH_TIMEOUT=4 WATCH_INTERVAL=1 SHIP_PR_CHECKS_WAIT=4 \
       bash "$HELPER" "${cmd[@]}" 2>&1)
     rc=$?
@@ -983,7 +984,7 @@ test_a_plain_retry_passes_the_answer_through() {
     reset_fixture
     run_retry ${cmd[@]+"${cmd[@]}"}
     assert_eq "$RETRY_RC" 2 "'$spec' has nothing to run ($RETRY_OUT)"
-    assert_contains "$RETRY_OUT" "usage: retry [--read] <gh args...>" "and says how it is used"
+    assert_contains "$RETRY_OUT" "usage: retry [--read [--budgeted]] <gh args...>" "and says how it is used"
     assert_eq "$(gh_calls)" "" "and calls nothing ($spec)"
   done
 }

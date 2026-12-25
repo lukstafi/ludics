@@ -1973,7 +1973,9 @@ class WindowAndNote(unittest.TestCase):
 
     def test_the_shell_refuses_a_bad_variable_before_anything_runs(self) -> None:
         script = Path(__file__).resolve().parents[3] / "ship-pr" / "scripts" / "pr-review.sh"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_PR_")}
+        state = os.path.realpath(tempfile.mkdtemp(prefix="ludics-mergebuild-test."))
+        self.addCleanup(shutil.rmtree, state, ignore_errors=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_PR_")} | {"SHIP_PR_STATE_DIR": state}
         for bad in ("0", "000", "10m", "86401", "000086401", "99999999999999999999"):
             done = subprocess.run(["bash", str(script), "merge-build"], env={**env, "SHIP_PR_MERGE_SLOT_WAIT": bad},
                                   capture_output=True, text=True, timeout=60)

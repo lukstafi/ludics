@@ -1267,6 +1267,22 @@ test_a_callers_call_is_outside_the_budget() {
   assert_eq "$(rc caller2)" 0 "a hold does not stop it ($(err caller2))"
 }
 
+# `retry --read --budgeted` is a caller's read inside the budget (ludics#1628): the standing hold
+# stops it, and its own quota refusal holds everyone else.
+test_a_budgeted_callers_read_is_held() {
+  reset_fixture
+  plant_hold "$((T0 + 600))" graphql 600
+  run held cmd_retry --read --budgeted api repos/ghe/repo
+  assert_eq "$(rc held)" 3 "a held read is UNKNOWN ($(err held))"
+  assert_eq "$(requests)" "" "and makes no request"
+  assert_contains "$(out held)" "retry: held: quota hold until" "stdout's one line says why"
+  reset_fixture
+  QUOTA_UNTIL=$((T0 + 600))
+  run refused cmd_retry --read --budgeted api repos/ghe/repo
+  assert_eq "$(rc refused)" 3 "a quota refusal is UNKNOWN ($(err refused))"
+  assert_eq "$(standing | cut -f1-2)" "$((T0 + 600))	repos/ghe/repo" "and sets the hold its endpoint names"
+}
+
 # GraphQL answers an exhausted quota with a 200 (GitHub's GraphQL rate-limit documentation), so the
 # probe reads the quota headers, and the body's words, on every status.
 # Each probe is of an ended GraphQL hold, and what it read is the hold it leaves.
@@ -1493,6 +1509,7 @@ run_tests \
   test_a_refusal_during_the_probe_survives_the_lift \
   test_a_reap_keeps_a_lock_retaken_meanwhile \
   test_a_callers_call_is_outside_the_budget \
+  test_a_budgeted_callers_read_is_held \
   test_a_graphql_200_can_still_be_quota \
   test_each_endpoint_is_probed_before_its_hold_lifts \
   test_the_run_await_backs_off_on_a_still_run \

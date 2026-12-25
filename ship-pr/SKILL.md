@@ -838,11 +838,12 @@ observer is needed beside it. Add
 on one job's verdict while a slower one runs. For a single run that is not a PR's, `retry run watch
 <owner>/<repo>#<run-id>` prints one verdict line.
 
-**The polling budget** is shared by every observer. A PR has one review observer (`watch`) and one
+**The polling budget** covers every verb but `retry` (only its `run watch` and `--read --budgeted`
+are inside). A PR has one review observer (`watch`) and one
 build observer (`checks --wait`, `merge --wait` or `rerun <pr> wait`), and `base --wait` has one
-per branch: a second exits 2 naming the first's pid, so wait on that one. A call GitHub refuses on
+per branch: a second exits 2 naming the first's pid: wait on that one. A call GitHub refuses on
 quota is exit 3, never a verdict, and sets a hold for every `pr-review.sh` on the host. Do not
-re-arm sooner because of it: the next call waits out the same hold.
+re-arm sooner: the next call waits it out.
 
 A platform the PR matrix skips is its scheduled run's to cover. Dispatch that run on the head, and
 cite it, only when the change needs that platform's evidence: it fixes a failure the platform

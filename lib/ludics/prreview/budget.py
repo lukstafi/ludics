@@ -6,8 +6,8 @@ c3de596). On 2026-10-04 a parallel OCANNL wave exhausted the account's REST quot
 heads waited for hosted macOS runners. Every ``merge --wait`` re-read each minute, a quota 403
 ended it with exit 3, and its caller armed another, so the reads went on. The recovery used three
 policies, and this module turns them into the one mechanism every observer here shares (``watch``,
-``checks --wait``, ``merge --wait``, ``retry run watch``). issue-wave reaches GitHub only through
-pr-review.sh, so its waves use it too:
+``checks --wait``, ``merge --wait``, ``retry run watch``). ``fleet-worker.sh prs``, a wave heartbeat's
+read, passes the hold too (``rounds``, ``checks`` and ``retry --read --budgeted``, #1628):
 
 1. THE PAUSE. An observer's first read is immediate, and so is the first read after one that saw a
    change. Each read that saw nothing new doubles the pause, from the command's own interval
@@ -64,7 +64,9 @@ has its own quota. A call whose endpoint cannot be told sets no hold. The budget
 calls, and they go to github.com alone: a GH_HOST naming another server, or a run await whose -R
 names one (HOST/OWNER/REPO), is refused with exit 2 before any call (ludics-lite#551; it used to put
 the calls silently outside the budget), and every probe names github.com. A ``retry`` caller's call
-(any host, repository or command form gh accepts) is neither gated, held nor refused. A gate round that waited a hold out between its reads is read again whole
+(any host, repository or command form gh accepts) is neither gated, held nor refused, unless the
+caller asks with ``--read --budgeted``: then it is treated as an own call, in the few forms whose
+host and endpoint are plain in their words (retry.py's ``budgeted_form``). A gate round that waited a hold out between its reads is read again whole
 (``Gate.check``), and nothing after ``merge``'s gate waits a hold out at all; ``watch`` rounds are
 not re-read (an approval it reports still goes through that gate). The hold is per state
 directory, not per account: another host learns of the quota from its own first refusal. And one
@@ -111,6 +113,12 @@ GITHUB = "github.com"
 ENV_BUDGET_DIR = "LUDICS_PR_BUDGET_DIR"
 
 _DIGITS = re.compile(r"[0-9]+")
+
+
+def held_line(verb: str, why: str) -> str:
+    """What ``retry --read --budgeted``, ``rounds`` and ``checks`` print when the budget stopped one of
+    their reads, ``why`` being ``GhSession.held``'s or the call's own reason (supervision.py's HELD_LINE reads it)."""
+    return f"{verb}: held: {why}"
 
 
 def pause(base: int, cap: int, prev: int | None, changed: bool) -> int:

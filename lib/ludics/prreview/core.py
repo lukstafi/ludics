@@ -583,8 +583,8 @@ def _github_tool(name: str, args: Sequence[str]) -> proc.Completed:
 class GhSession:
     """One command's gh calls: the retry policy, and the last error for messages.
 
-    Its own calls go to github.com: with a ``budget``, which refuses another GH_HOST
-    (``Budget.require_github``), or without one by ``_github_tool``. A caller's ``run`` says its own host.
+    Its own calls, and a caller's budgeted one, go to github.com by ``_github_tool``, a ``budget`` having
+    refused another GH_HOST first (``Budget.require_github``). A caller's ``run`` says its own host.
 
     ``err_line()`` is ``gh_err_line``: the first stderr line of the last FAILED attempt, empty
     once a later call succeeded -- "a later message must not quote an error this call outlived".
@@ -603,11 +603,14 @@ class GhSession:
         self._run: Callable[[str, Sequence[str]], proc.Completed] = (
             run if run is not None else _github_tool if budget is None else proc.run_tool
         )
+        # What a call inside the budget is sent through: the hold it reads and sets is github.com's.
+        self._run_budgeted: Callable[[str, Sequence[str]], proc.Completed] = run if run is not None else _github_tool
         self._sleep = sleep
         self._err_line = ""
         self._unclear_attempts = 0
         self._status: int | None = None
         self._quota = False
+        self._held = ""
         # The polling budget (budget.py): every own call passes its hold's gate. None in the unit
         # tests that drive the retry policy alone.
         self.budget = budget
@@ -635,6 +638,17 @@ class GhSession:
         quota refusal, or a hold the state directory could not record), not transport: no call, or
         no further call, was made, so reading again at once changes nothing (ludics-lite#795)."""
         return self._quota
+
+    def held(self) -> str:
+        """Why the polling budget first stopped one of this session's calls, "" when it stopped none.
+        Later calls leave it: a hold that ended since still left that read unanswered."""
+        return self._held
+
+    def _stopped(self, budget: "Budget | None") -> GhUnanswered:
+        self._quota = True
+        if budget is not None and not self._held:
+            self._held = self._err_line
+        return GhUnanswered()
 
     def recovered_status(self) -> int | None:
         """The HTTP status of the last FAILED attempt's answer when gh could not read its body and
@@ -675,7 +689,8 @@ class GhSession:
         ``listed`` (the command passed ``gh_api_only_command``): a refusal of the arguments
         returns ``GhArgsRefused`` on the first attempt. Unlisted: stderr is not read as gh's.
         ``budgeted``: the call is still this script's own (merge's, with a caller's ``gh pr merge``
-        flags forwarded), so it passes the polling budget; a ``retry`` caller's is outside it."""
+        flags forwarded), so it passes the polling budget; a ``retry`` caller's is outside it
+        unless the caller asked for it (``retry --read --budgeted``)."""
         return self._retry(
             mode, args, "listed" if listed else "unlisted", budgeted=budgeted,
             before_retry=before_retry, before_dispatch=before_dispatch,
@@ -713,11 +728,10 @@ class GhSession:
                 held = budget.gate(mode)
                 if held is not None:
                     self._err_line = held
-                    self._quota = True
-                    return GhUnanswered()
+                    return self._stopped(budget)
             if before_dispatch is not None:
                 before_dispatch()
-            done = self._run("gh", args)
+            done = (self._run if budget is None else self._run_budgeted)("gh", args)
             err = proc.substitution(done.stderr)
             included = split_included(done.stdout) if include else None
             out = proc.substitution(included.body if included is not None else done.stdout)
@@ -756,22 +770,19 @@ class GhSession:
                     unrecorded = budget.quota_hit(args)
                     if unrecorded is not None:
                         self._err_line = unrecorded
-                        self._quota = True
-                        return GhUnanswered()
+                        return self._stopped(budget)
                     if mode == "read" and budget.waiting():
                         try:
                             standing = budget.hold_read()
                         except OSError as exc:
                             self._err_line = budget.read_error(exc)
-                            self._quota = True
-                            return GhUnanswered()
+                            return self._stopped(budget)
                         if standing is not None:
                             continue
                         quota_unheld += 1
                         if quota_unheld < 2:
                             continue
-                self._quota = True
-                return GhUnanswered()
+                return self._stopped(budget)
             # A fixed GraphQL answer is read FIRST, under both policies: the substring scans
             # below would match a marker the message only quotes. A NOT_FOUND or a page limit is
             # as fixed, but its document ran, so it is not one of the answers that rule a landing

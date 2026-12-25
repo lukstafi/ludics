@@ -324,6 +324,7 @@ class ProductionPath(Checkout):
                 done = subprocess.run(
                     [PR_REVIEW, "local-review", "main", "--out", self.out], capture_output=True, text=True,
                     cwd=self.work, check=False,
+                    env={**os.environ, "SHIP_PR_STATE_DIR": os.path.join(os.path.dirname(self.out), "state")},
                 )
                 self.assertEqual(done.returncode, rc, done.stderr)
                 calls = codex.calls()

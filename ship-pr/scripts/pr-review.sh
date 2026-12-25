@@ -188,7 +188,10 @@
 #                                          # PR (heads the reviewer left comments on), against
 #                                          # SHIP_PR_ROUND_THRESHOLD; exit 1 past it; ends with a
 #                                          # `rounds: n=… threshold=… first=…` trailer (see prreview/rounds.py)
-#                                          # below a `confirms: n=…` line (checkpoint confirms)
+#                                          # below a `confirms: n=…` line (checkpoint confirms);
+#                                          # above both, `rounds: held: <why>` when the polling
+#                                          # budget stopped a read (`checks` says the same
+#                                          # right above its trailer)
 #   pr-review.sh checks <pr> [--wait] [--settle] [--check <ERE>]
 #                                          # the BUILD signal on the head commit: green / red /
 #                                          # no verdict yet / absent; ends with a
@@ -428,14 +431,19 @@
 #                                          # create --body-file`, or (--plain) a commit message.
 #                                          # Prints each finding; exit 0 none, 1 a finding, 2
 #                                          # usage. Reads nothing from GitHub (see prreview/scan.py)
-#   pr-review.sh retry [--read] <gh args...>
+#   pr-review.sh retry [--read [--budgeted]] <gh args...>
 #                                          # any other gh call (pr merge, api) with the same retry
 #                                          # policy, instead of a hand-rolled loop. gh refusing
 #                                          # the arguments itself (an unknown flag or --json
 #                                          # field) sent nothing: exit 2, never retried. So
 #                                          # is gh WITHHOLDING an answer for its terminal
 #                                          # escape sequences (a job's log): pass gh's
-#                                          # --allow-escape-sequences on such a read
+#                                          # --allow-escape-sequences on such a read. Every other
+#                                          # verb's gh calls share the polling budget; this one's
+#                                          # are outside it, except `run watch` below and a
+#                                          # polling caller's `--read --budgeted`: a read the
+#                                          # budget holds is exit 3, its stdout the one line
+#                                          # `retry: held: <why>` (see prreview/retry.py)
 #   pr-review.sh retry [--read] run watch owner/name#<run-id>
 #                                          # NOT forwarded to gh: executed as a QUIET await of that
 #                                          # run — one verdict line instead of a stream of redraws,
@@ -1062,7 +1070,9 @@ main() {
                                              # --interim: a named green while the tip's run is in
                                              # flight — the gate's and the base watch's, never
                                              # the integration loop's)
-  pr-review.sh retry [--read] <gh args...>   # any other gh call, same retry policy
+  pr-review.sh retry [--read] <gh args...>   # any other gh call, same retry policy, outside the
+                                             # polling budget; --read --budgeted: inside it, for
+                                             # a read that repeats
   pr-review.sh retry run watch owner/name#<run-id>  # quiet await of ONE run (never forwarded
                                              # to gh); for a PR prefer: checks <pr> --wait
   <pr> is owner/name#number, or a number with --repo/REPO= naming the repo; a bare number with
