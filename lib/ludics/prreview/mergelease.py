@@ -3,6 +3,7 @@
 Reads only the configured fleet anchor and its merge-lease protocol. Only a recognized acquisition
 or renewal sets a deadline. An unanswered renewal leaves the current deadline in force. An
 explicit loss or a reply outside the renewal allowlist invalidates the proof immediately.
+Only a merge turn may go on without a lease, and only when the anchor gives no answer (``MergeLease``).
 """
 
 import os
@@ -20,7 +21,7 @@ from uuid import uuid4
 from ludics import cli, proc
 from ludics.fleetworker.config import load_config, pin_refusal
 from ludics.fleetworker.farside import FLEET_PYTHON
-from ludics.fleetworker.transport import emit_var, far_argv
+from ludics.fleetworker.transport import UNREACHABLE, emit_var, far_argv
 from ludics.prreview.clock import Clock
 from ludics.prreview.core import fail, warn
 from ludics.prreview.fleetpath import fleet_worker_path
@@ -31,6 +32,7 @@ _HEARTBEAT = 30
 _POLL = 5
 _CALL_TIMEOUT = 20
 
+_NO_ANSWER = (UNREACHABLE, 124)  # ssh reached nothing, or the call outran its timeout
 _Action = Literal["take", "renew", "release"]
 _TAKE = re.compile(r"(?:taken(?:\t[0-9]{1,12})?|held\t[0-9]{1,12})\n")
 
@@ -44,8 +46,19 @@ def _lease_time() -> float:
     return time.time()
 
 
+class _Unanswered(cli.Exit):
+    """The anchor gave no answer: a refusal of its own, or an unreadable record, is not one."""
+
+
 class MergeLease:
-    def __init__(self, repo: str, pr: str) -> None:
+    """``wait``: how long acquisition may take, ``WAIT`` by default. ``turn``: a merge turn (merge.py's MERGE LEASE), which
+    goes on unleased once the anchor has not answered for ``TTL`` seconds: by then the lease of any holder
+    that cannot reach it either has expired."""
+
+    def __init__(self, repo: str, pr: str, *, wait: float | None = None, turn: bool = False) -> None:
+        self._wait = wait
+        self.turn = turn
+        self._unleased = False
         self.repo = repo
         self.pr = pr
         self.subject = f"{shlex.quote(repo)}#{pr}"
@@ -77,23 +90,35 @@ class MergeLease:
             done = proc.run_tool(argv[0], argv[1:], stdin=self._script, timeout=timeout)
         except OSError as exc:
             fail(3, f"merge lease {action} could not reach {self._anchor} ({exc.strerror}).")
+        if done.rc in _NO_ANSWER:
+            raise _Unanswered(3, f"merge lease {action} failed on {self._anchor} (exit {done.rc}).")
         if done.rc != 0:
             fail(3, f"merge lease {action} failed on {self._anchor} (exit {done.rc}).")
         return done.stdout
 
     def _take(self, clock: Clock) -> None:
-        deadline = clock.time() + WAIT
+        answered = clock.time()
+        wait = WAIT if self._wait is None else self._wait
+        deadline = answered + wait
         holder = ""
         while True:
             remaining = deadline - clock.time()
             if remaining < 1 and holder:
-                fail(1, f"NOT merging {self.subject}: merge lease wait ran out after {WAIT}s on {self._anchor}",
+                fail(1, f"NOT merging {self.subject}: merge lease wait ran out after {int(wait)}s on {self._anchor}",
                      f"while held by {shlex.quote(self.repo)}#{holder}. Re-run merge.")
             started = _lease_time()
             try:
                 reply = self._call("take", timeout=min(_CALL_TIMEOUT, max(1, remaining)))
             except cli.Exit as exc:
-                fail(exc.rc, f"NOT merging {self.subject}: {exc.message}")
+                if not (self.turn and isinstance(exc, _Unanswered)):
+                    fail(exc.rc, f"NOT merging {self.subject}: {exc.message}")
+                if clock.time() - answered >= TTL:
+                    self._unleased = True
+                    warn(f"{self.subject}: {exc.message} No answer for {TTL}s: merging without a turn, so another merge may move the base")
+                    return
+                clock.sleep(_POLL)
+                continue
+            answered = clock.time()
             if _TAKE.fullmatch(reply) is None:
                 fail(3, f"NOT merging {self.subject}: merge lease take received an unrecognized answer from {self._anchor}.")
             status, _, pr = reply.rstrip("\n").partition("\t")
@@ -137,6 +162,9 @@ class MergeLease:
     @contextmanager
     def held(self, clock: Clock) -> Generator[None]:
         self._take(clock)
+        if self._unleased:
+            yield
+            return
         heartbeat = threading.Thread(target=self._heartbeat, name="merge-lease", daemon=True)
         try:
             warn(f"{self.subject}: acquired merge lease on {self._anchor}")
@@ -157,10 +185,14 @@ class MergeLease:
 
     def verify(self) -> None:
         """Renew before the final ref read, leaving the ref read adjacent to the merge call."""
+        if self._unleased:
+            return
         self._renew()
         self.require_current()
 
     def require_current(self) -> None:
+        if self._unleased:
+            return
         if self._lost or _lease_time() >= self._valid_until:
             detail = f" Last renewal: {self._renewal_failure}" if self._renewal_failure else ""
             fail(3, f"NOT merging {self.subject}: merge lease ownership expired or was lost on {self._anchor}.{detail} Re-run merge.")

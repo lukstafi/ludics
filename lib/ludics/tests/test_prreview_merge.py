@@ -19,8 +19,10 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import unittest
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -78,6 +80,7 @@ GREEN: list[Route] = [
     (["pulls/7/commits"], 0, "headsha\tA commit.\n", ""),
     # No merge-build config: a --wait from a directory that is no clone of o/r reads it (#944).
     (["ship-pr-merge-build"], 1, "", "gh: Not Found (HTTP 404)\n"),
+    (["ship-pr-merge-turns"], 1, "", "gh: Not Found (HTTP 404)\n"),
     (["ship-pr-advisory-checks"], 1, "", "gh: Not Found (HTTP 404)\n"),
     (["contents/.github"], 0, "1\nworkflows\n", ""),
     (["check-runs"], 0, "ci\tsuccess\thttps://u\t1\n", ""),
@@ -407,6 +410,7 @@ class RetryGates(unittest.TestCase):
             mock.patch.object(merge, "judge", side_effect=settle_gate),
             mock.patch.object(merge, "drift", return_value=Drift(0, "main", judged_head, "b1" * 20)),
             mock.patch.object(merge_mod, "read_config", return_value=config),
+            mock.patch.object(merge_mod, "read_turns", return_value=False),
             mock.patch.object(merge_mod, "merge_build", return_value=build),
             # The landing's own subject; the cancel after it (#873) is test_prreview_rerun.py's.
             mock.patch.object(merge_mod, "cancel_merged", return_value=0),
@@ -415,6 +419,24 @@ class RetryGates(unittest.TestCase):
         ):
             rc = merge.run()
         return rc, out.getvalue(), err.getvalue()
+
+    def test_a_merge_with_no_build_still_needs_its_lease_at_the_last_read(self) -> None:
+        """#1921: a turn is held by merges that build nothing too."""
+        lease = mock.Mock(spec=mergelease.MergeLease)
+        lease.verify.side_effect = cli.Exit(3, "merge lease ownership expired or was lost")
+        merge = self.merge
+        with (
+            mock.patch.object(merge.multi, "warn"), mock.patch.object(merge.series, "warn"),
+            mock.patch.object(merge_mod, "merge_threads_gate"), mock.patch.object(merge_mod, "read_comments", return_value=[]),
+            mock.patch.object(merge, "checkpoint_gate"), mock.patch.object(merge, "evidence_gate"),
+            mock.patch.object(merge_mod.measurement, "read_records", return_value=[]),
+            mock.patch.object(merge, "measurement_gate"), mock.patch.object(merge, "run_gate"),
+            mock.patch.object(merge, "branch_tip_gate") as tip,
+            self.assertRaises(cli.Exit) as refused,
+        ):
+            merge.pre_merge_reads(None, lease, resend=False)
+        self.assertEqual(refused.exception.rc, 3)
+        tip.assert_not_called()
 
     def _build_verdict(self, *, fleet_lease: bool = False) -> BuildVerdict:
         cfg = BuildConfig("true", (), trigger="always", fleet_lease=fleet_lease)
@@ -673,6 +695,186 @@ class RetryGates(unittest.TestCase):
         self.assertEqual(caught.exception.rc, 1)
         self.assertIn("base kept moving under its ABSENT verdict (3 gate reads)", caught.exception.message)
         retry.assert_not_called()
+
+
+class Turns(unittest.TestCase):
+    """MERGE LEASE's TURNS (#1921): merges of one repository against the real anchor script, with the
+    gate, the build and GitHub substituted."""
+
+    CONFIG = "command make\ninput *.c\n"
+    ABSENT = proc.Completed(1, "", "gh: Not Found (HTTP 404)\n")
+
+    def setUp(self) -> None:
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.enterContext(mock.patch.dict(os.environ, {"FLEET_ANCHOR": "local", "FLEET_ANCHOR_STATE": state.name}))
+        os.environ.pop("FLEET_REGISTRY_PIN", None)
+        self.enterContext(mock.patch.object(mergelease, "_POLL", 0.05))
+        self.tip = "b0" * 20
+        self.landed: list[str] = []
+        self.builds: list[tuple[str, str]] = []
+        self.reads: list[str] = []
+        self.err = io.StringIO()
+
+    def gh(self, pr: str, turns: str, config: str) -> Callable[[str, Sequence[str]], proc.Completed]:
+        def run(_name: str, args: Sequence[str]) -> proc.Completed:
+            argv = list(args)
+            if argv[:2] == ["pr", "merge"]:
+                self.landed.append(pr)
+                self.tip = f"b{len(self.landed)}" * 20
+                return proc.Completed(0, "", "")
+            self.reads.append(argv[-1])
+            if argv[-1].endswith("/ship-pr-merge-build"):
+                return proc.Completed(0, config, "")
+            if argv[-1].endswith("/ship-pr-merge-turns"):
+                return proc.Completed(0, turns, "") if turns else self.ABSENT
+            if argv[1] == "repos/o/r/contents/.github":
+                return proc.Completed(0, "1\nworkflows\n", "")
+            if argv == ["api", f"repos/o/r/pulls/{pr}", "--jq", STATE_READ[-1]]:
+                return proc.Completed(0, "merged=true state=MERGED\thead-sha\tmc\tfalse\n", "")
+            raise AssertionError(f"unexpected gh call: {argv}")
+        return run
+
+    def merge(self, pr: str, *, turns: str = "lease fleet\n", config: str = CONFIG, slot_wait: int | None = None,
+              clock: FuncClock | None = None) -> Merge:
+        session = GhSession(Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0),
+                            run=self.gh(pr, turns, config), sleep=lambda _s: None)
+        merge = Merge(session, "o/r", pr, load_gate_config({}), clock or FuncClock(), Options(pr, slot_wait=slot_wait))
+        merge.gate.check_sha = "head-sha"
+
+        def reads(build: BuildVerdict | None, lease: mergelease.MergeLease | None, *, resend: bool) -> tuple[bool, str | None]:
+            if lease is not None:
+                lease.verify()
+            return True, self.tip if build is not None and build.base_sha != self.tip else None
+
+        def drift() -> Drift:
+            return Drift(0, "main", "head-sha", self.tip)
+
+        for name in ("check_checkout", "branch_tip_gate", "judge"):
+            self.enterContext(mock.patch.object(merge, name))
+        self.enterContext(mock.patch.object(merge, "pre_merge_reads", side_effect=reads))
+        self.enterContext(mock.patch.object(merge, "drift", side_effect=drift))
+        self.enterContext(mock.patch.object(merge.multi, "warn"))
+        self.enterContext(mock.patch.object(merge.gate, "advisory_policy", return_value=0))
+        return merge
+
+    def race(self, second_builds: bool) -> None:
+        """#7 is in its build when #8 starts; #7's build ends once #8 is waiting behind it, or landed."""
+        building, second_moved = threading.Event(), threading.Event()
+        real_call = mergelease.MergeLease._call  # pyright: ignore[reportPrivateUsage]
+
+        def call(lease: mergelease.MergeLease, action: str, **how: float) -> str:
+            reply = real_call(lease, action, **how)  # pyright: ignore[reportArgumentType]
+            if lease.pr == "8" and reply.startswith("held"):
+                second_moved.set()
+            return reply
+
+        def build(_s: object, _r: str, pr: str, head: str, drift: Drift, config: BuildConfig, **_: object) -> BuildVerdict | None:
+            if pr == "8" and not second_builds:
+                return None
+            assert drift.base_sha is not None
+            self.builds.append((pr, drift.base_sha))
+            if pr == "7":
+                building.set()
+                self.assertTrue(second_moved.wait(60))
+            return BuildVerdict(head, "main", drift.base_sha, config)
+
+        def refresh(_r: str, pr: str, verdict: BuildVerdict, tip: str, **_: object) -> BuildVerdict:
+            self.builds.append((pr, tip))
+            return BuildVerdict(verdict.head_sha, "main", tip, verdict.config)
+
+        rcs: dict[str, int] = {}
+        first, second = self.merge("7"), self.merge("8")
+
+        def run(pr: str, merge: Merge) -> None:
+            rcs[pr] = merge.run()
+            if pr == "8":
+                second_moved.set()
+
+        with (
+            mock.patch.object(mergelease.MergeLease, "_call", call),
+            mock.patch.object(merge_mod, "merge_build", side_effect=build),
+            mock.patch.object(merge_mod, "refresh_build", side_effect=refresh),
+            mock.patch.object(merge_mod, "cancel_merged", return_value=0),
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err),
+        ):
+            threads = [threading.Thread(target=run, args=("7", first), daemon=True),
+                       threading.Thread(target=run, args=("8", second), daemon=True)]
+            threads[0].start()
+            self.assertTrue(building.wait(60))
+            threads[1].start()
+            for thread in threads:
+                thread.join(120)
+        self.assertEqual(rcs, {"7": 0, "8": 0}, self.err.getvalue())
+
+    def test_a_merge_that_builds_nothing_cannot_overtake_a_build(self) -> None:
+        self.race(second_builds=False)
+        self.assertEqual(self.landed, ["7", "8"])
+        self.assertEqual(self.builds, [("7", "b0" * 20)])
+
+    def test_the_next_merge_builds_once_on_the_base_the_first_left(self) -> None:
+        self.race(second_builds=True)
+        self.assertEqual(self.landed, ["7", "8"])
+        self.assertEqual(self.builds, [("7", "b0" * 20), ("8", "b1" * 20)])
+
+    def run_alone(self, merge: Merge, *builds: object) -> int:
+        with (
+            mock.patch.object(merge_mod, "merge_build", side_effect=builds),
+            mock.patch.object(merge_mod, "cancel_merged", return_value=0),
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err),
+        ):
+            return merge.run()
+
+    def test_a_refused_slot_gives_the_turn_back_and_queues_again(self) -> None:
+        elapsed = 0.0
+
+        def advance(seconds: float) -> None:
+            nonlocal elapsed
+            elapsed += seconds
+
+        def refused(*_: object, **__: object) -> None:
+            advance(600)
+            raise merge_mod.SlotRefused(3, "could not run")
+
+        clock = FuncClock(time=lambda: elapsed, sleep=advance)
+        with mock.patch.object(merge_mod, "merge_build", side_effect=[merge_mod.SlotRefused(3, "could not run"), None]):
+            with (mock.patch.object(merge_mod, "cancel_merged", return_value=0),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.err)):
+                self.assertEqual(self.merge("7", clock=clock).run(), 0)
+        self.assertEqual(self.err.getvalue().count("acquired merge lease"), 2)
+        self.assertEqual(self.err.getvalue().count("release acknowledged"), 2)
+        self.assertEqual(elapsed, 60)
+        # The whole slot wait bounds the queueing: 1800 s by default, and --slot-wait's own.
+        for slot_wait, turns in ((None, 3), (5, 1)):
+            with (
+                self.subTest(slot_wait=slot_wait),
+                mock.patch.object(merge_mod, "merge_build", side_effect=refused) as build,
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(cli.Exit) as caught,
+            ):
+                self.merge("9", clock=clock, slot_wait=slot_wait).run()
+            self.assertEqual((caught.exception.rc, build.call_count), (3, turns))
+        self.assertEqual(self.landed, ["7"])
+
+    def test_a_repository_without_the_file_or_with_its_own_lease_takes_no_turn(self) -> None:
+        self.assertEqual(self.run_alone(self.merge("7", turns=""), None), 0)
+        self.assertNotIn("merge lease", self.err.getvalue())
+        self.reads.clear()
+        self.assertEqual(self.run_alone(self.merge("8", config="command make\ntrigger always\nlease fleet\n"), None), 0)
+        self.assertEqual([r for r in self.reads if r.endswith("ship-pr-merge-turns")], [], "the config's own lease: no read")
+
+    def test_an_unread_or_malformed_file_refuses(self) -> None:
+        for turns in ("lease local\n", "# nothing\n"):
+            with self.subTest(turns=turns), self.assertRaises(cli.Exit) as caught:
+                self.run_alone(self.merge("7", turns=turns), None)
+            self.assertEqual(caught.exception.rc, 2)
+        merge = self.merge("7")
+        with (mock.patch.object(merge_mod, "read_config", return_value=BuildConfig("make", ("*.c",))),
+              mock.patch.object(merge.session, "retry", return_value=GhUnanswered()), self.assertRaises(cli.Exit) as caught):
+            self.run_alone(merge, None)
+        self.assertEqual(caught.exception.rc, 3)
+        self.assertIn("Whether its merges take turns is UNKNOWN", caught.exception.message)
+        self.assertEqual(self.landed, [])
 
 
 class Production(unittest.TestCase):

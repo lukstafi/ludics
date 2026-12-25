@@ -29,6 +29,7 @@ naming it:
     evidence-input <name> <glob>  one or more for each evidence name, none without (grammar 6)
     recheck <shell command>    at most one: replaces `command` only on a refresh (BASE FRESHNESS)
     lease fleet                at most one, requires `trigger always`: merge.py's MERGE LEASE
+                               (with another trigger, MERGE TURNS below)
     input <glob>               one or more: the BUILD INPUTS (below); under `trigger always`
                                any number, since no input decides that build
     comments <glob>            any number: a build input a side changed in comments only does
@@ -274,6 +275,16 @@ most ``SLOT_WAIT_MAX`` (a day, which also caps the default; knobs.py). It sets
 the free-slot wait only; the window wait keeps its own bound. A slot that refuses (exit 1, its
 ``EXECUTION SLOT REFUSED`` line forwarded above) leaves the build unstarted: exit 3, and the refusal
 names the wait it had, what set it, and the override.
+
+MERGE TURNS (#1921). ``.github/ship-pr-merge-turns`` on the default branch, holding the one line
+``lease fleet`` (blank lines and ``#`` comments aside; anything else is exit 2), makes every merge of a
+repository with this config take the fleet merge lease before it reads the base: merge.py's MERGE LEASE.
+It is a file of its own because ``merge --wait`` reads this config only after its CI wait, in the
+code it started with, and an older reader refuses any new line here but never opens that file. It is not
+read where the config itself has ``lease fleet``. While a merge holds its turn, THE SLOT WAIT and THE
+WINDOW WAIT are each cut to ``TURN_SLOT_WAIT``. A first build the slot refuses within them is ``SlotRefused``,
+on which merge gives its turn back and queues again within its whole slot wait; a refresh's refusal
+stands.
 
 THE WINDOW WAIT (ludics-lite#764). A measurement holding the box (a window) is waited for by the
 slot (``--wait-window=<n>``, fleetworker/slot.py), never by this module, for ``n`` =
@@ -622,6 +633,8 @@ from ludics.prreview.gate import github_file_absent
 
 CONFIG_LEAF = "ship-pr-merge-build"
 CONFIG_FILE = f".github/{CONFIG_LEAF}"
+TURNS_LEAF = "ship-pr-merge-turns"
+TURNS_FILE = f".github/{TURNS_LEAF}"  # MERGE TURNS
 DEFAULT_TIMEOUT = 1200
 GUARD_TIMEOUT = 60
 PLAN_TIMEOUT = 300  # THE PLAN's default bound
@@ -633,6 +646,7 @@ MAX_TIMEOUT = 86400  # a day: a larger `timeout` is a config error, refused befo
 # `merge --wait`'s ceiling; its override (--slot-wait, SHIP_PR_MERGE_SLOT_WAIT) changes the free-slot wait only.
 # So either may move alone (#1766).
 SLOT_WAIT = 1800
+TURN_SLOT_WAIT = 600  # MERGE TURNS: the most of each wait one turn spends, since the repository's other merges wait behind it
 SLOT_WAIT_FLAG = "--slot-wait"  # THE SLOT WAIT's override, merge's and merge-build's
 SLOT_WAIT_VAR = "SHIP_PR_MERGE_SLOT_WAIT"  # and its variable, which the flag wins over
 FETCH_TIMEOUT = 600
@@ -1010,27 +1024,56 @@ def read_config(session: GhSession, repo: str, cap: int, stop: str = "NOT mergin
     """The repository's config from its default branch, None when it has none; refuses (2 or 3)
     as ``advisory_policy`` does for the advisory list, each refusal led by ``stop``."""
     where = f"{repo}'s {CONFIG_FILE}"
+    body = _default_branch_file(session, repo, CONFIG_LEAF, cap, stop, "whether the merge needs a build")
+    if body is None:
+        return None
+    parsed = parse_config(body, where)
+    if isinstance(parsed, AboveGrammar):
+        fail(2, f"{stop}: {floor_refusal(parsed, where)}")
+    if parsed is None:
+        fail(2, f"{stop}: {where} is not a merge-build config (above); fix the file on the default branch.")
+    return parsed
+
+
+def parse_turns(text: str) -> bool:
+    """Whether ``text`` is a MERGE TURNS file: ``lease fleet`` once, and nothing else but blank
+    lines and ``#`` comments."""
+    lines = [line.strip(" \t\r") for line in text.split("\n")]
+    return [line.split() for line in lines if line and not line.startswith("#")] == [["lease", "fleet"]]
+
+
+def read_turns(session: GhSession, repo: str, cap: int) -> bool:
+    """Whether the repository's merges take turns (MERGE TURNS), from its default branch; refuses
+    as ``read_config`` does."""
+    body = _default_branch_file(session, repo, TURNS_LEAF, cap, "NOT merging", "whether its merges take turns")
+    if body is None:
+        return False
+    if not parse_turns(body):
+        fail(2, f"NOT merging: {repo}'s {TURNS_FILE} is not one `lease fleet` line, # comments and blank lines aside;",
+             "fix the file on the default branch.")
+    return True
+
+
+def _default_branch_file(session: GhSession, repo: str, leaf: str, cap: int, stop: str, unknown: str) -> str | None:
+    """``.github/<leaf>`` on the default branch, None when the repository has none; refuses (2 or 3)
+    when that is not established, leaving ``unknown`` undecided."""
+    where = f"{repo}'s .github/{leaf}"
     result = session.retry(
-        "read", ["api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/{CONFIG_FILE}"]
+        "read", ["api", "-H", "Accept: application/vnd.github.raw", f"repos/{repo}/contents/.github/{leaf}"]
     )
     match result:
         case GhOk(stdout=body):
-            parsed = parse_config(body, where)
-            if isinstance(parsed, AboveGrammar):
-                fail(2, f"{stop}: {floor_refusal(parsed, where)}")
-            if parsed is None:
-                fail(2, f"{stop}: {where} is not a merge-build config (above); fix the file on the default branch.")
-            return parsed
+            return body
         case GhFailed():
             if "HTTP 404" in session.err_line():
-                absent = github_file_absent(session, repo, CONFIG_LEAF, cap)
+                absent = github_file_absent(session, repo, leaf, cap)
                 if absent == 0:
                     return None
                 if absent == 3:
                     fail(
                         3,
                         f"{stop}: {where} read as 404, and the listing that would establish its absence",
-                        f"did not answer ({session.err_line()}). Whether the merge needs a build is UNKNOWN. Retry.",
+                        f"did not answer ({session.err_line()}). {unknown[0].upper()}{unknown[1:]} is UNKNOWN. Retry.",
                     )
                 fail(
                     2,
@@ -1041,13 +1084,13 @@ def read_config(session: GhSession, repo: str, cap: int, stop: str = "NOT mergin
             fail(
                 2,
                 f"{stop}: could not read {where} on its default branch ({session.err_line()});",
-                "the API refused the read, so whether the merge needs a build is unknown.",
+                f"the API refused the read, so {unknown} is unknown.",
             )
         case GhUnanswered():
             fail(
                 3,
                 f"{stop}: could not read {where} on its default branch ({session.err_line()}).",
-                "Whether the merge needs a build is UNKNOWN. Retry.",
+                f"{unknown[0].upper()}{unknown[1:]} is UNKNOWN. Retry.",
             )
         case _:
             assert_never(result)
@@ -1474,6 +1517,11 @@ def slot_bound(ceiling: Ceiling | None, override: SlotOverride | None) -> tuple[
     return min(window_bound(ceiling), SLOT_WAIT_MAX), f"what is left of --wait, at least {SLOT_WAIT}s"
 
 
+class SlotRefused(cli.Exit):
+    """MERGE TURNS: the slot refused a turn's first build before its command started, so the merge
+    may give its turn back and queue again; its message is the ordinary refusal's."""
+
+
 def config_touched(drift: Drift) -> bool:
     """THE CONFIG NOTE's reading: the drift read's PR side holds ``CONFIG_FILE`` by either name of
     a rename. An UNKNOWN side is False: the note is never guessed."""
@@ -1513,14 +1561,14 @@ def retained_build_logs(paths: tuple[str, ...]) -> str:
 def merge_build(
     session: GhSession, repo: str, pr: str, gated: str, drift: Drift, config: BuildConfig | None, *,
     checkout: str | None = None, ceiling: Ceiling | None = None, override: str = "",
-    slot_wait: SlotOverride | None = None, clock: Clock | None = None,
+    slot_wait: SlotOverride | None = None, clock: Clock | None = None, turn: bool = False,
 ) -> BuildVerdict | None:
     """Build the would-be merge commit when ``config`` (``read_config``'s: read on every merge, since
     its trigger may be ``always``) and the drift read ask for it (the module docstring); return to
     merge, or end the command with its refusal. ``checkout`` is ``merge -C``'s clone (None: the
     working directory); ``override`` is ``--override``'s reason;
     ``slot_wait`` THE SLOT WAIT's override; ``clock`` dates THE MERGE REF's jobs (None: the
-    environment's). A skip carries a verdict only for a PR touching a guard input."""
+    environment's); ``turn`` says the merge holds its turn (MERGE TURNS). A skip carries a verdict only for a PR touching a guard input."""
     touched = config_touched(drift)
 
     def note(state: str) -> None:
@@ -1572,7 +1620,7 @@ def merge_build(
 
     return _build(
         repo, pr, gated, drift.base_ref, drift.base_sha, config, why, checkout=checkout, ceiling=ceiling, override=override,
-        candidates=comment_candidates(drift, config), slot_wait=slot_wait, steps=steps,
+        candidates=comment_candidates(drift, config), slot_wait=slot_wait, steps=steps, turn=turn,
         merge_ref=merge_ref if config.merge_ref_jobs else None,
     ) or skipped
 
@@ -1580,7 +1628,7 @@ def merge_build(
 def refresh_build(
     repo: str, pr: str, verdict: BuildVerdict, base_sha: str, *,
     checkout: str | None, ceiling: Ceiling | None, prior_override_base: str | None, require_disjoint: bool = False,
-    slot_wait: SlotOverride | None = None,
+    slot_wait: SlotOverride | None = None, turn: bool = False,
 ) -> BuildVerdict:
     """Rebuild an admitted candidate on the newly observed base (BASE FRESHNESS)."""
     if os.name == "nt":
@@ -1593,7 +1641,7 @@ def refresh_build(
         previous_logs=verdict.log_paths, steps=verdict.steps,
         refresh=True,
         prior_shared_failure=verdict.shared_failure is not None,
-        slot_wait=slot_wait,
+        slot_wait=slot_wait, turn=turn,
     )
     # A refresh cannot take either of _build's no-verdict paths: comments-only skip or plan-only.
     assert refreshed is not None
@@ -1645,6 +1693,7 @@ class _Subject:
     disjoint_from: str | None = None
     clone: str = ""  # the clone the build borrows from, once found (THE WINDOW WAIT's --own-checkout)
     slot_wait: SlotOverride | None = None  # THE SLOT WAIT's override
+    turn: bool = False  # MERGE TURNS: the merge holds its turn, so both of the slot's waits are capped
     unnamed: str = ""  # what a dry run's plan report ends by saying when its base names no branch
     dry_logs: str = "dry-run"  # what stands for the PR in a dry run's log path (LOG RETENTION)
 
@@ -1658,6 +1707,7 @@ def _build(
     refresh: bool = False,
     prior_shared_failure: bool = False,
     slot_wait: SlotOverride | None = None,
+    turn: bool = False,
     merge_ref: MergeRef | None = None,
     unnamed: str = "",
     dry_logs: str = "dry-run",
@@ -1677,7 +1727,7 @@ def _build(
     else:
         subject = _Subject(
             f"{repo}#{pr}", f"NOT merging {repo}#{pr}", f"REFUSING to merge {repo}#{pr}", pr, repo,
-            prior_override_base, disjoint_from, slot_wait=slot_wait,
+            prior_override_base, disjoint_from, slot_wait=slot_wait, turn=turn,
         )
     with _INTERRUPTS.installed():
         return _build_in_scratch(
@@ -1873,7 +1923,14 @@ def _build_in_scratch(
             cli.say(f"merge build {subject.label}: PASSED in {ran.took}s ({run_config.command})")
             return verdict
         if not ran.status:
-            _no_verdict(subject.label, stop, run_config, ran, "the build of its merge commit")
+            try:
+                _no_verdict(subject.label, stop, run_config, ran, "the build of its merge commit")
+            except cli.Exit as exc:
+                # The slot's exit 1 with the command never started is its own refusal (fleetworker/slot.py).
+                # Not for a refresh: a merge write may already have been sent.
+                if subject.turn and not refresh and not ran.started and ran.done.rc == 1:
+                    raise SlotRefused(exc.rc, exc.message) from None
+                raise
         cli.say(f"merge build {subject.label}: FAILED (exit {ran.status}) after {ran.took}s; its output:")
         for line in _shown(ran.log):
             cli.say(f"  | {line}")
@@ -2422,6 +2479,10 @@ def _run(
         # left of the ceiling. The one slot call: a flag the slot takes goes here.
         slot_wait = slot_bound(ceiling, subject.slot_wait)
         window = window_bound(ceiling)
+        if subject.turn:
+            window = min(window, TURN_SLOT_WAIT)
+            if slot_wait[0] > TURN_SLOT_WAIT:
+                slot_wait = TURN_SLOT_WAIT, "the most one merge turn waits"
         where_run = (
             f"in a run-time slot (a free slot waited for up to {slot_wait[0]}s, {slot_wait[1]};"
             f" a measurement on this box waited for up to {window}s)"

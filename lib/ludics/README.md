@@ -1251,6 +1251,13 @@ to renew or release the successor's lease. The four new gate and lease cases fai
 base `e841b7cd9`: it stops after the first refresh and rejects `lease fleet`. The overlap check
 uses the build's scratch repository so a local replacement ref cannot hide a shared path.
 
+Agent notes (#1921): `.github/ship-pr-merge-turns` is a file of its own because a `merge --wait` reads the
+merge-build config hours after its Python started, and an older reader refuses any new line there. A
+turn takes the lease before the drift read, so a merge with no build holds it too and
+`pre_merge_reads` verifies it on both paths. Only a turn's first build may be queued again after the slot
+refuses it, since a refresh can follow a merge write. While a turn is held both slot waits are capped,
+because #875 records a lease held 4,764 s behind a measurement.
+
 Agent notes (#1315): `pr-review.sh lease-preflight` checks each box's served reader with a fixed
 `lease fleet` fixture. The box's own fleet config and transport resolve the anchor, and the
 probe compares the anchor name, host, device and inode. It does not inspect live lease records

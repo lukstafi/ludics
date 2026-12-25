@@ -940,9 +940,10 @@ statuses, and where each attempt's logs are kept (`log_dir` in its receipt). Wha
   lands a merge UNBUILT where a side changed nothing (#936). `trigger always` makes the build the
   repository's merge gate; such a repository
   may move to a schedule the `pull_request` jobs that command covers, and keeps per PR the jobs it
-  does not (another platform, a clean-room install). `lease fleet` goes only alongside `trigger
-  always`. Before enabling it (`merge.py`'s MERGE LEASE), drain any
-  in-flight merges and enable it only once `pr-review.sh lease-preflight <owner/repo>` passes
+  does not. `lease fleet` goes with `trigger always`; elsewhere
+  `.github/ship-pr-merge-turns` makes merges take turns (MERGE TURNS).
+  Before enabling `lease fleet` (`merge.py`'s MERGE LEASE), drain
+  in-flight merges, then wait until `pr-review.sh lease-preflight <owner/repo>` passes
   across every merging box: it also refuses a box that rejects the line, is unreachable, or
   resolves a different anchor (`prreview/leasepreflight.py` states what its snapshot cannot see). A
   `comments <glob>` line

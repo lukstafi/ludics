@@ -15,9 +15,10 @@ review round:
   list, the branch tip (#960, ``branch_tip_gate``), a --wait's clone preflight without ``-C`` (#944,
   mergebuild.py's ``clone_preflight``) and conflict preflight (ludics-lite#729,
   ``conflict_preflight``), the gate (with the override's waiver), the branch tip again after a
-  --wait that did not end green, the close-out refusals, the base drift, the build of
+  --wait that did not end green, the close-out refusals, the merge-build config, the merge lease where
+  the repository's merges take turns (#1921), the base drift, the build of
   the would-be merge commit where the repository asks for one (mergebuild.py, #611), then the
-  repository's merge lease when configured; then before
+  merge lease where the config itself names it; then before
   EVERY attempt and gateway resend: the body again, the commit series, the open review threads,
   the merge queue, an ABSENT verdict's base (ludics-lite#523), the review checkpoint's hold on the
   gated head — including head-bound measurement checkpoints (#1412) — with ``--over-checkpoint``'s one post (checkpoint.py, #1242),
@@ -87,6 +88,18 @@ lease refuses a new merge write. Removing the config line restores unleased merg
 reader on every merging box, then drain in-flight merges before enabling it. Older readers reject
 the new config line and exit 2.
 
+TURNS (#1921). Where the default branch has ``.github/ship-pr-merge-turns`` (mergebuild.py's MERGE
+TURNS) and the build config has no ``lease fleet``, a merge takes the same lease BEFORE it reads the
+base, build or no build, so no merge that takes turns can land during another's build. The config is read
+again once the lease is held. The wait for a turn is what is left of ``--wait``, at least 7200
+seconds. A turn waits only so long for a slot: when the slot refuses the first build, the merge releases the
+lease, pauses 60 seconds and starts over from the lease, within its whole slot wait. The order is
+always lease, then slot. Where the anchor gives no answer for the lease's 120 seconds, the merge warns
+and goes on without a turn, since a turn spares builds and the checks below still hold. A wait that ran
+out, a lost lease and any other failure of the acquisition still refuse. A caller from before this file
+existed takes no turn: it merges as before, and can make a holder refresh. Waiters poll, so turns
+are not first come, first served.
+
 The lease cannot fence web merges, direct pushes, deferred auto-merges or any other writer outside
 this protocol, including a request already sent by a holder that loses its lease. GitHub pins only
 the head. Before every send, the live base must equal the checked base. A moved base gets up to
@@ -155,9 +168,9 @@ from ludics.prreview.drift import Drift, read_base_drift
 from ludics.prreview.clock import Clock, clock_from_env
 from ludics.prreview.gate import Gate, GateConfig, RunKey, load_gate_config
 from ludics.prreview.mergebuild import (
-    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, clone_of, clone_preflight, merge_build, owed_evidence, post_merge,
-    read_config, refresh_build,
-    retained_build_logs, slot_override,
+    CONFIG_FILE, BuildConfig, BuildVerdict, Ceiling, SlotOverride, SlotRefused, clone_of, clone_preflight, merge_build,
+    owed_evidence, post_merge, read_config, read_turns, refresh_build,
+    retained_build_logs, slot_bound, slot_override,
 )
 from ludics.prreview.mergelease import MergeLease
 from ludics.prreview import assignedrun, evidence, measurement
@@ -191,6 +204,8 @@ USAGE = (
 _SPACE = " \t\n\r\f\v"
 _REASON = re.compile(f"[^{_SPACE}]+[{_SPACE}]+[^{_SPACE}]+")
 _MAX_BUILD_REFRESHES = 2
+_TURN_WAIT = 7200  # the least a merge waits for its turn: each one ahead may hold it for a build
+_TURN_PAUSE = 60  # out of line after a slot refused, so a waiting merge takes the turn
 
 
 @dataclass
@@ -1605,11 +1620,11 @@ class Merge:
         records = measurement.read_records(os.environ)
         self.measurement_gate(records)
         self.run_gate(records)
+        if lease is not None:
+            lease.verify()
         if build is None:
             self.branch_tip_gate(last=True)
             return True, None
-        if lease is not None:
-            lease.verify()
         tip = self.built_base_tip(build)
         return True, tip if tip != build.base_sha else None
 
@@ -1679,6 +1694,7 @@ class Merge:
                     build = refresh_build(
                         repo, pr, build, tip, checkout=opts.checkout, ceiling=ceiling, prior_override_base=override_base,
                         require_disjoint=refreshes > 0, slot_wait=self.slot_wait(),
+                        turn=lease is not None and lease.turn,
                     )
                     refreshes += 1
                     continue
@@ -1990,6 +2006,50 @@ class Merge:
             return None
         return Ceiling(self.clock, deadline)
 
+    def read_build_config(self) -> BuildConfig | None:
+        return read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
+
+    def build_and_call(self, judged_head: str, ceiling: Ceiling | None, turn: MergeLease | None = None) -> None:
+        """The base's drift, the build it asks for and the merge call, under ``turn`` when the
+        merge holds one, else under the config's own ``lease fleet`` from after the first build."""
+        drift = self.drift()
+        # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
+        # ludics-lite#611): after the drift read it is decided on, before the merge call.
+        # Under --override it may go over a failure the base alone shares (mergebuild.py's THE
+        # BASE ALONE, #860), announced with the gate's override, just before the call.
+        build = merge_build(
+            self.session, self.repo, self.num, judged_head, drift, self.build_config,
+            checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=self.slot_wait(),
+            clock=self.clock, turn=turn is not None,
+        )
+        if turn is None and build is not None and build.config.fleet_lease:
+            lease = MergeLease(self.repo, self.num)
+            with lease.held(self.clock):
+                self.merge_call(build, ceiling, lease)
+        else:
+            self.merge_call(build, ceiling, turn)
+
+    def in_turn(self, judged_head: str, ceiling: Ceiling | None) -> None:
+        """``build_and_call`` under the merge lease (the module's MERGE LEASE, TURNS), from the start
+        again each time the slot refuses the first build, until the slot wait or the turn's is spent."""
+        now = self.clock.now()
+        until = now + max(_TURN_WAIT, 0 if ceiling is None else ceiling.deadline - now)
+        slot_until: int | None = None
+        while True:
+            turn = MergeLease(self.repo, self.num, wait=max(0, until - self.clock.now()), turn=True)
+            try:
+                with turn.held(self.clock):
+                    if slot_until is None:
+                        slot_until = self.clock.now() + slot_bound(ceiling, self.slot_wait())[0]
+                    # The wait for the turn can be long, and the merges it waited for can change the config.
+                    self.build_config = self.read_build_config()
+                    return self.build_and_call(judged_head, ceiling, turn)
+            except SlotRefused:
+                if self.clock.now() + _TURN_PAUSE >= min(until, slot_until or until):
+                    raise
+            warn(f"{self.repo}#{self.num}: the slot refused the merge build, so its merge turn went back; queueing again in {_TURN_PAUSE}s")
+            self.clock.sleep(_TURN_PAUSE)
+
     def run(self) -> int:
         self.check_checkout()
         self.multi.warn(self.num)
@@ -2008,25 +2068,15 @@ class Merge:
         # An ABSENT re-gate can overwrite check_sha even when it refuses the successor.
         judged_head = self.gate.check_sha
         ceiling = self.ceiling()
-        drift = self.drift()
-        # The would-be merge commit's build, where the repository asks for one (mergebuild.py,
-        # ludics-lite#611): after the drift read it is decided on, before the merge call.
-        # The copy of its config read here is also what a landing runs (AFTER THE LANDING).
-        # Under --override it may go over a failure the base alone shares (mergebuild.py's THE
-        # BASE ALONE, #860), announced with the gate's override, just before the call.
-        self.build_config = read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
-        build = merge_build(
-            self.session, self.repo, self.num, judged_head, drift, self.build_config,
-            checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=self.slot_wait(),
-            clock=self.clock,
-        )
+        # Read here, this copy (or a turn's later one) is also what a landing runs (AFTER THE LANDING).
+        config = self.build_config = self.read_build_config()
         try:
-            if build is not None and build.config.fleet_lease:
-                lease = MergeLease(self.repo, self.num)
-                with lease.held(self.clock):
-                    self.merge_call(build, ceiling, lease)
+            if config is not None and not config.fleet_lease and read_turns(
+                self.session, self.repo, self.config.limits.contents_dir_cap
+            ):
+                self.in_turn(judged_head, ceiling)
             else:
-                self.merge_call(build, ceiling)
+                self.build_and_call(judged_head, ceiling)
         except _AlreadyMerged as landed:
             return self.confirm(judged_head, already_merged=True, seen=landed.state)
         return self.confirm(judged_head)
