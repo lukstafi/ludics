@@ -80,11 +80,13 @@ FAIL_PULLS_UNTIL=0
 FAIL_REVIEW_COMMENTS=""
 # The reactions read failing — the read every state line starts with, so a state read made while
 # it fails is `unknown`: always (FAIL_REACTIONS=1), at one poll round (FAIL_REACTIONS_ROUND), or
-# from one on (FAIL_REACTIONS_FROM, 0 is never). And the comments feed failing from a round on,
+# from one on (FAIL_REACTIONS_FROM, 0 is never). FAIL_REACTIONS_CALL fails one call of round 5
+# alone, by its number there. And the comments feed failing from a round on,
 # which fails a poll after the inline feed it reads first has answered.
 FAIL_REACTIONS=""
 FAIL_REACTIONS_ROUND=""
 FAIL_REACTIONS_FROM=0
+FAIL_REACTIONS_CALL=""
 FAIL_COMMENTS_FROM=0
 # The watch's own '@codex review' (ludics-lite#453's failed run, #570's automatic nudge): a POST
 # kept in $FEEDS/posted, one comment per line, and served back by the comments reads after it
@@ -141,6 +143,7 @@ reset_fixture() {
   FAIL_REACTIONS=""
   FAIL_REACTIONS_ROUND=""
   FAIL_REACTIONS_FROM=0
+  FAIL_REACTIONS_CALL=""
   FAIL_COMMENTS_FROM=0
   FAIL_POST=""
   HIDE_POSTED=""
@@ -249,6 +252,13 @@ gh() {
       { [ "$FAIL_REACTIONS_FROM" -ne 0 ] && [ "$(poll_rounds)" -ge "$FAIL_REACTIONS_FROM" ]; }; then
       echo "gh: reactions unavailable (HTTP 500)" >&2
       return 1
+    fi
+    if [ -n "$FAIL_REACTIONS_CALL" ] && [ "$(poll_rounds)" = 5 ]; then
+      echo call >>"$FEEDS/reactions_calls"
+      if [ "$(grep -c call "$FEEDS/reactions_calls")" = "$FAIL_REACTIONS_CALL" ]; then
+        echo "gh: reactions unavailable (HTTP 503)" >&2
+        return 1
+      fi
     fi
     response=$(feed_answer reactions)
     ;;
@@ -1502,6 +1512,36 @@ test_a_head_whose_push_does_not_read_is_never_due() {
   run_watch 0,0,0 60 900
   NUDGE_ANSWER=""
   assert_eq "$(nudges_posted)" 1 "control: the head whose push reads gets its one request"
+}
+
+# One read says what stands for the head, for the hold and for the post (the confirm review of #2092).
+# Were there two, the first failing would skip the push's age and the second clear the post. Here a
+# `nudged` head reaches its verdict at round 4, whose final poll (round 5) answers its state's
+# reactions read and fails the next. `return` is a head that poll dates as just back, `unread` one
+# whose push it does not read; the controls are the same two with no failure.
+test_a_failed_request_read_does_not_skip_the_push_age() {
+  local kind fail
+  for kind in return unread; do
+    for fail in 2 ""; do
+      reset_fixture
+      PR_CREATED_AT=$(clock_at -9000)
+      schedule comments 0 "$(jq -cn --arg at "$(clock_at -2400)" '[{id:700,user:{login:"me"},created_at:$at,body:"@codex review"}]')"
+      schedule pushed_at 0 "$(clock_at -1800)"
+      schedule push_log 0 up
+      if [ "$kind" = return ]; then schedule pushed_at 5 "$(clock_at 410)"; else schedule push_log 5 down; fi
+      FAIL_REACTIONS_CALL=$fail
+      run_watch 0,699,0 60 600
+      assert_not_contains "$WATCH_ERR" "in the 37m since it became due" "$kind '$fail': no request on the first push's age"
+      if [ -n "$fail" ]; then
+        assert_eq "$(nudges_posted)" 0 "$kind: the failed read bars the request"
+        assert_contains "$WATCH_OUT" "not nudged automatically (the reactions API did not answer" "$kind: and is named"
+      elif [ "$kind" = return ]; then
+        assert_contains "$WATCH_ERR" "in the 20m since it became due" "control: the head back gets its request a grace later"
+      else
+        assert_eq "$(nudges_posted)" 0 "control: none while the push does not read"
+      fi
+    done
+  done
 }
 
 # The same for a head that reads `nudged` by an earlier head's request, whose age counts from that
@@ -3860,6 +3900,7 @@ tests=(
   test_a_clockless_expected_state_says_so_rather_than_guessing
   test_a_head_whose_push_does_not_read_is_never_due
   test_an_earlier_request_does_not_date_an_unread_push
+  test_a_failed_request_read_does_not_skip_the_push_age
   test_a_thumbs_up_waits_for_the_push_to_read
   test_a_kept_push_does_not_approve_a_head_that_came_back
   test_a_head_that_came_back_is_due_from_its_return

@@ -57,7 +57,7 @@ from ludics.prreview.poll import (
     short,
 )
 from ludics.prreview.checkruns import conclusion_class
-from ludics.prreview.state import State
+from ludics.prreview.state import State, nudge_read
 from ludics.tests.fake import Answer, FakeTool, When
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -557,11 +557,13 @@ class Pieces(unittest.TestCase):
 
         def hold(age: int, seen: float = now - 1800) -> int | None:
             with contextlib.redirect_stderr(io.StringIO()):
-                return armed(seen).nudge_hold(nudged(age), aged=True)
+                watch = armed(seen)
+                return watch.nudge_hold(nudged(age), True, nudge_read(watch.ctx, "7"))
 
         def remedy() -> str | int | None:
             with contextlib.redirect_stderr(io.StringIO()):
-                return armed().nudge_or_remedy(nudged(1300), "due")
+                watch = armed()
+                return watch.nudge_or_remedy(nudged(1300), "due", nudge_read(watch.ctx, "7"))
 
         self.assertEqual(hold(600), int(now) + 600, "an earlier head's request: held to the head's grace")
         self.assertIsNone(hold(1300), "past the grace and the pickup margin: nudged now")
