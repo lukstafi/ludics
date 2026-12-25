@@ -57,8 +57,19 @@ judged that workflow (``_Round.judged``), the workflow is disabled, or no workfl
 name stands at the tip. Any other may owe the tip a push run that no line here reports. What the
 file says is never a reason, and nor is its row in GitHub's list, which lags a push and describes
 the default branch: an edit to an advisory workflow, or to one with no ``push``, refuses too. The
-next push run of the workflow being proven clears either refusal. A file the range left alone is
-not asked about.
+next push run of the workflow being proven clears either refusal, and so does a full manual run of it.
+A file the range left alone is not asked about.
+
+A MANUAL RUN AS THE PROOF'S START. Where the range since the judged push run proves nothing, the
+workflow's newest ``workflow_dispatch`` run on the branch that was not stopped may start it: the range from
+that run's commit to the tip is proven by the same rules, and a run at the tip itself leaves none to
+prove. BOUNDARY, fail closed: no newer manual run is going, nor did an earlier round of this wait read
+one; the run concluded ``success`` with every job of it, the whole list read, ``success`` (a skipped
+job was not run); and the workflow's file at its commit was read, declares ``workflow_dispatch`` and
+nowhere says ``inputs``, so no input narrowed it. A step a job skips on its own ``if`` is not seen. It
+starts that proof and does nothing else: a push run's red stands, a workflow no push run on the branch
+has judged stays unjudged, a push run at the tip that has not judged it is waited for, and a manual red
+is no red here. Without a path filter it is not read.
 
 ``--advisory-red <file>`` is the fleet-worker gate's (ludics-lite#651). The repository's
 advisory list (``.github/ship-pr-advisory-checks`` on its default branch, read as ``checks`` and
@@ -158,7 +169,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, assert_never
+from typing import Literal, NamedTuple, assert_never
 
 from ludics import cli, integrationlegs, proc
 from ludics.prreview import jqsem
@@ -717,6 +728,16 @@ class FilterResult:
     refusal: str = ""
 
 
+class Filtered(NamedTuple):
+    """``Base.tip_filtered``'s answer: whether every workflow asked about is proven, the filters that
+    prove it in words, why one is not, and a report line per manual run a proof starts at."""
+
+    proven: bool
+    why: str = ""
+    refusal: str = ""
+    manual: str = ""
+
+
 class Base:
     """The reads ``base`` makes, and what it remembers across the rounds of one ``--wait``: the
     red runs' job lines, the workflows' push triggers at a tip, and the paths-ignore answers."""
@@ -753,6 +774,8 @@ class Base:
         # The list ``workflow_list`` last read: each workflow's id, its file, whether it is disabled.
         self._listed: list[tuple[str, str, bool]] = []
         self._legs_cache: dict[str, integrationlegs.Legs | Literal["none"]] = {}
+        # The newest manual run each workflow's page has shown, and its attempt (``manual_start``).
+        self._manual_seen: dict[str, tuple[tuple[float, int], int]] = {}
 
     # --- gh ---
 
@@ -1063,25 +1086,103 @@ class Base:
         at_tip = self.reads.workflow_files_at(tip)
         return next((f for f in changed if at_tip is None or f in at_tip), "")
 
-    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], tip: str,
-                     judged: frozenset[str]) -> tuple[str | None, str]:
-        """Every workflow trailing the tip with no run at it needs its own proof. Returns
-        ``(reason, refusal)``: when ``reason`` is None, ``refusal`` names the workflow whose range
-        was refused and why, where the refusal has a reason to name."""
-        if not unrun:
+    def manual_start(self, wfid: str, branch: str) -> tuple[RunRow | None, str]:
+        """The manual run a path-filter proof may start at (the module header's A MANUAL RUN), or
+        None and, where one stands on the branch, why it may not. Read afresh each round: a manual
+        run can end during a wait, and a page older than an earlier round's (ludics-lite#550) offers
+        none. Nor does a runs page that cannot be read."""
+        doc = self.gh_json(["api", f"repos/{self.repo}/actions/workflows/{wfid}/runs"
+                            f"?branch={encode_ref(branch)}&event=workflow_dispatch&per_page=10"])
+        items = None if isinstance(doc, (GhFailed, GhUnanswered)) else _items(get(doc, "workflow_runs"))
+        # The page is the server's filter; what it answered is checked, not trusted.
+        rows = [_run_row(r) for r in items or []
+                if get(r, "event") == "workflow_dispatch" and get(r, "head_branch") == branch]
+        rows = [r for r in rows if r.status != "completed" or r.conclusion in _JUDGED]
+        if not rows:
             return None, ""
+        run = newest_first(rows, lambda r: r.created_at, lambda r: r.run_id, lambda r: r.line())[0]
+        said = f"its manual run {run.run_id} at {run.head_sha[:8]} does not stand in: "
+        key = _row_key(run)
+        if key is None or not _FULL_SHA.fullmatch(run.head_sha) or not _DIGITS.fullmatch(run.run_id):
+            return None, f"{said}its id, commit or time could not be read"
+        if (key, run.attempt) < self._manual_seen.get(wfid, (key, 0)):
+            return None, f"{said}an earlier round read a newer one, so this page is stale"
+        self._manual_seen[wfid] = (key, run.attempt)
+        if run.status != "completed":
+            return None, f"{said}it is still running"
+        if run.conclusion != "success":
+            return None, f"{said}it concluded {run.conclusion}"
+        trigger = self.push_trigger(wfid, run.head_sha)
+        if trigger is None or "workflow_dispatch" not in (workflow_keys(trigger.body) or []):
+            return None, f"{said}its workflow file there could not be read for a manual trigger"
+        if "inputs" in trigger.body:
+            return None, f"{said}its workflow file names inputs, which can narrow a run"
+        jobs = self.whole_jobs(run)
+        if not jobs:
+            return None, f"{said}its jobs could not be read whole"
+        if short := next(((name, concl) for name, concl in jobs if concl != "success"), None):
+            return None, f"{said}its job {shell_quote(tsv(short[0]))} concluded {tsv(short[1])}"
+        return run, ""
+
+    def whole_jobs(self, run: RunRow) -> list[tuple[str, str]] | None:
+        """``run_jobs`` for a claim about EVERY job: None unless each page is a jobs page and they
+        hold as many as each says the attempt has."""
+        pages = self.gh_pages(["api", "--paginate", f"repos/{self.repo}/actions/runs/{run.run_id}/attempts/"
+                               f"{run.attempt}/jobs?per_page=100"])
+        if isinstance(pages, (GhFailed, GhUnanswered)):
+            return None
+        jobs: list[tuple[str, str]] = []
+        for page in pages:
+            items = _items(get(page, "jobs"))
+            if items is None:
+                return None
+            jobs += [(jq_raw(get(job, "name")), jq_raw(alt(get(job, "conclusion"), "pending"))) for job in items]
+        return jobs if all(get(page, "total_count") == len(jobs) for page in pages) else None
+
+    def tip_filtered(self, unrun: Sequence[tuple[str, str, str]], branch: str, tip: str,
+                     judged: frozenset[str]) -> Filtered:
+        """Every workflow trailing the tip with no run at it needs its own proof, from its judged
+        push run or else from a full manual run. ``refusal`` names the workflow whose range was
+        refused and why, where the refusal has a reason to name."""
         why: dict[str, list[str]] = {}
+        manual = ""
         for wfid, name, vsha in unrun:
             if vsha in ("", "-"):
-                return None, ""
-            key = (wfid, vsha, tip, judged)
-            if key not in self._filter_cache:
-                self._filter_cache[key] = self._filter_reason(wfid, name, vsha, tip, judged)
-            res = self._filter_cache[key]
+                return Filtered(False)
+            res = self._filtered_from(wfid, name, vsha, tip, judged)
+            if res.reason is None and self.push_filtered(wfid, tip):
+                run, unfit = self.manual_start(wfid, branch)
+                if run is None:
+                    return Filtered(False, refusal="; ".join(x for x in (res.refusal, unfit) if x))
+                again = (FilterResult("") if run.head_sha == tip
+                         else self._filtered_from(wfid, name, run.head_sha, tip, judged))
+                if again.reason is None:
+                    return Filtered(False, refusal=again.refusal or res.refusal)
+                res = again
+                manual += (f"  manual   {name} — success at {run.head_sha[:8]} ({run.created_at}), every job"
+                           f" of it; its path-filter proof starts there  {run.url}\n")
             if res.reason is None:
-                return None, res.refusal
-            why.setdefault(res.reason, []).append(shell_quote(name))
-        return " and ".join(f"{reason} {', '.join(names)}" for reason, names in why.items()), ""
+                return Filtered(False, refusal=res.refusal)
+            if res.reason:
+                why.setdefault(res.reason, []).append(shell_quote(name))
+        return Filtered(bool(unrun), " and ".join(f"{reason} {', '.join(names)}" for reason, names in why.items()),
+                        manual=manual)
+
+    def _filtered_from(self, wfid: str, name: str, sha: str, tip: str, judged: frozenset[str]) -> FilterResult:
+        key = (wfid, sha, tip, judged)
+        if key not in self._filter_cache:
+            self._filter_cache[key] = self._filter_reason(wfid, name, sha, tip, judged)
+        return self._filter_cache[key]
+
+    def push_filtered(self, wfid: str, tip: str) -> bool:
+        """Whether the workflow's file at the tip puts a path filter this reads on ``push``."""
+        trigger = self.push_trigger(wfid, tip)
+        if trigger is None or not trigger.body:
+            return False
+        try:
+            return push_paths(trigger.body) is not None or bool(workflow_filter(trigger.body, "push", "paths-ignore"))
+        except UnsupportedPaths:
+            return False
 
     # --- the named sources ---
 
@@ -1985,15 +2086,15 @@ class Wait:
             elif (rnd.uncovered > 0 and rnd.tip_unjudged == 0 and rnd.inflight == 0
                   and not rnd.src_pending):
                 settle_why = ""
-                if rnd.norun == 0:
-                    why, refusal = b.tip_filtered(rnd.unrun, tip, frozenset(rnd.judged))
-                else:
-                    why = None
-                if why is not None:
+                proof = (b.tip_filtered(rnd.unrun, branch, tip, frozenset(rnd.judged)) if rnd.norun == 0
+                         else Filtered(False))
+                refusal = proof.refusal
+                if proof.proven:
                     settle_why = (
                         "(every commit on the first-parent path from the judged commit up to the tip"
-                        f" changes only paths {why}, so no run for it is"
-                        " coming — the verdicts above are about the commit each line names)")
+                        f" changes only paths {proof.why}, so no run for it is"
+                        " coming — the verdicts above are about the commit each line names)" if proof.why else
+                        "(a manual run judged the tip itself, on the line below)")
                 elif now - grace_from >= grace:
                     settle_why = (f"(waited {(now - started) // 60} min: no run for the tip appeared and"
                                   " none is in flight for it — the verdicts above may trail it)")
@@ -2003,6 +2104,7 @@ class Wait:
                         continue
                     if refusal:
                         rnd.out += f"           ({refusal})\n"
+                    rnd.out += proof.manual
                     waited_note = settle_why
                     self.keep_pages(rnd, tip, settle_why)
                     break

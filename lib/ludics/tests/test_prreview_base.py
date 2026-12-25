@@ -17,6 +17,7 @@ import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
+from typing import Any
 
 from ludics import cli, proc
 from ludics.fleetworker import gate as fleet_gate
@@ -2801,8 +2802,8 @@ class LongRangePathFilterCache(unittest.TestCase):
                         f"path-filter proof for Lean\\ proofs not attempted: the cap of {cap} commit reads"
                         f" (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at {commits[left - 1][:8]}, in a range of"
                         f" {merges} commits; reading again resumes from the commits cached so far; the proven"
-                        " workflow's next push run clears this (a merge touching that workflow's own paths"
-                        " starts one)", out)
+                        " workflow's next push run, or a full manual run of it, clears this (a merge touching"
+                        " that workflow's own paths starts a push run)", out)
                 rc, out, err, gh = base_run(answers, ["main", "--snapshot"], knobs=knobs, state=state)
                 self.assertEqual(rc, 0, out + err)
                 self.assertEqual(len(self._commit_reads(gh.asked)), left)
@@ -2818,7 +2819,8 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self.assertEqual(rc, expected, out + err)
                 self.assertEqual(len(self._commit_reads(gh.asked)), 240 if expected == 0 else 0)
         self.assertIn(f"path-filter proof for Lean\\ proofs not attempted: {refused}; the proven workflow's next"
-                      " push run clears this (a merge touching that workflow's own paths starts one)", out)
+                      " push run, or a full manual run of it, clears this (a merge touching that workflow's own"
+                      " paths starts a push run)", out)
         # A PR is told why, and is sent for no push run.
         reads = Reads(GhSession(config(), run=Endpoints(answers), sleep=lambda _s: None), "o/r",
                       RecognitionLimits(), lambda _name: False)
@@ -2892,11 +2894,11 @@ class LongRangePathFilterCache(unittest.TestCase):
                 self.assertEqual(rc, 4, out + err)
                 self.assertIn("path-filter proof for Lean\\ proofs not attempted:"
                               f" {shell_quote(named)} changed at {commits[at][:8]};"
-                              " the proven workflow's next push run clears this", out)
+                              " the proven workflow's next push run, or a full manual run of it, clears this", out)
 
     def _unjudged(self, path: str, sha: str) -> str:
         return (f"path-filter proof for Lean\\ proofs not attempted: {path} changed at {sha[:8]}, and its"
-                " push runs are not judged here; the proven workflow's next push run clears this")
+                " push runs are not judged here; the proven workflow's next push run, or a full manual run of it, clears this")
 
     def test_a_changed_workflow_this_round_did_not_judge_refuses(self) -> None:
         # Only a disabled workflow, or a file gone at the tip, is excused without a verdict (a
@@ -2958,7 +2960,7 @@ class LongRangePathFilterCache(unittest.TestCase):
                       RecognitionLimits(), lambda _name: False)
         self.assertIsNone(reads.range_files(A, commits[-1], self.LEAN))
         self.assertEqual(reads.range_refusal, f"{self.LEAN} changed at {commits[2][:8]};"
-                         " the proven workflow's next push run clears this")
+                         " the proven workflow's next push run, or a full manual run of it, clears this")
         self.assertIsNone(reads.range_files(A, B, self.LEAN))
         self.assertEqual(reads.range_refusal, "")
 
@@ -2982,6 +2984,139 @@ class LongRangePathFilterCache(unittest.TestCase):
                               f" changed at {commits[2][:8]}", out)
                 self.assertNotIn("proof for Lean", out)
                 self.assertEqual(len(self._commit_reads(gh.asked)), reads)
+
+    # --- a manual run starts the proof ---
+
+    MANUAL_PAGE = "repos/o/r/actions/workflows/1/runs?branch=main&event=workflow_dispatch&per_page=10"
+    MANUAL_YAML = LEAN_YAML.replace("jobs:\n", "  workflow_dispatch:\njobs:\n")
+
+    def _manual(self, at: int, *, files: dict[int, str] | None = None, text: str = "",
+                jobs: Sequence[tuple[str, str]] = (("proofs", "success"),), **run: object,
+                ) -> tuple[list[str], dict[str, Answer]]:
+        """A 5-commit range whose commit 1 changes the workflow's own file, so its push run at A
+        proves nothing, and a manual run at commit ``at``. ``files``: more changed paths by index."""
+        changed = {1: self.LEAN, **(files or {})}
+        commits, answers = self._edited({i: [{"filename": f}] for i, f in changed.items()})
+        row: dict[str, object] = {"id": 77, "name": "Lean proofs", "conclusion": "success", "run_attempt": 1,
+                                  "head_sha": commits[at], "event": "workflow_dispatch", "head_branch": "main"}
+        answers[self.MANUAL_PAGE] = runs({**row, **run})
+        answers[f"repos/o/r/contents/{self.LEAN}?ref={commits[at]}"] = text or self.MANUAL_YAML
+        answers["repos/o/r/actions/runs/77/attempts/1/jobs?per_page=100"] = json.dumps(
+            {"total_count": len(jobs), "jobs": [{"name": name, "conclusion": concl} for name, concl in jobs]})
+        rows = [{"sha": c, "parents": [{"sha": p}]} for p, c in zip([A, *commits], commits)][at + 1:]
+        answers[f"repos/o/r/compare/{commits[at]}...{commits[-1]}?per_page=250"] = json.dumps(
+            {"total_commits": len(rows), "behind_by": 0, "commits": rows})
+        return commits, answers
+
+    def test_a_full_manual_run_starts_the_proof(self) -> None:
+        for at, said in ((2, "outside the paths filter of Lean\\ proofs"), (4, "a manual run judged the tip itself")):
+            for args in (["main", "--snapshot"], ["main", "--wait=60"]):
+                with self.subTest(at=at, args=args):
+                    commits, answers = self._manual(at)
+                    rc, out, err, _ = base_run(answers, args)
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn(said, out)
+                    self.assertIn(f"  manual   Lean proofs — success at {commits[at][:8]} ", out)
+                    self.assertNotIn("not attempted", out)
+
+    def test_a_proof_the_push_run_gives_reads_no_manual_run(self) -> None:
+        commits = self._chain(3)
+        rc, out, err, gh = base_run(self._range_world(commits), ["main", "--snapshot"])
+        self.assertEqual(rc, 0, out + err)
+        self.assertFalse([e for e in gh.asked if "workflow_dispatch" in e])
+
+    def test_a_manual_run_that_is_not_full_or_not_the_branchs_starts_nothing(self) -> None:
+        narrowed = self.MANUAL_YAML.replace("  workflow_dispatch:\n", "  workflow_dispatch: {inputs: {part: {}}}\n")
+        cases: tuple[tuple[str, dict[str, Any], str], ...] = (
+            ("red", {"conclusion": "failure"}, "it concluded failure"),
+            ("a job skipped", {"jobs": (("proofs", "success"), ("publish", "skipped"))}, "its job publish concluded skipped"),
+            ("no job read", {"jobs": ()}, "its jobs could not be read whole"),
+            ("inputs", {"text": narrowed}, "its workflow file names inputs, which can narrow a run"),
+            ("no manual trigger", {"text": self.LEAN_YAML}, "could not be read for a manual trigger"),
+            ("cancelled", {"conclusion": "cancelled"}, ""),
+            ("still running", {"status": "in_progress", "conclusion": None}, "it is still running"),
+            ("another branch", {"head_branch": "side"}, ""),
+            ("another event", {"event": "schedule"}, ""),
+        )
+        for case, change, said in cases:
+            for at in (2, 4):
+                with self.subTest(case=case, at=at):
+                    commits, answers = self._manual(at, **change)
+                    rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                    self.assertEqual(rc, 4, out + err)
+                    self.assertIn(f"{self.LEAN} changed at {commits[1][:8]}", out)
+                    self.assertEqual("does not stand in" in out, bool(said), out)
+                    self.assertIn(said, out)
+
+    def test_a_newer_red_manual_run_hides_an_older_green_one(self) -> None:
+        commits, answers = self._manual(2)
+        green: dict[str, object] = {"id": 77, "conclusion": "success", "run_attempt": 1, "head_sha": commits[2],
+                                    "event": "workflow_dispatch", "head_branch": "main"}
+        answers[self.MANUAL_PAGE] = runs({**green, "id": 78, "conclusion": "failure"}, green)
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertIn("its manual run 78", out)
+
+    def test_a_page_older_than_an_earlier_rounds_starts_nothing(self) -> None:
+        # Round one reads a newer manual run, red or going, or a later attempt; round two's page lacks it.
+        for case, newer in (("red", {"id": 78, "conclusion": "failure"}), ("going", {"id": 78, "status": "queued"}),
+                            ("a later attempt", {"conclusion": "failure", "run_attempt": 2})):
+            with self.subTest(case=case):
+                commits, answers = self._manual(4)
+                green: dict[str, object] = {"id": 77, "conclusion": "success", "run_attempt": 1,
+                                            "head_sha": commits[4], "event": "workflow_dispatch",
+                                            "head_branch": "main", "created_at": "2026-09-10T00:58:00Z"}
+                first: dict[str, object] = {**green, **newer}
+                if first["id"] == 78:
+                    first["created_at"] = "2026-09-10T00:59:00Z"
+                answers[self.MANUAL_PAGE] = [runs(first, green) if first["id"] == 78 else runs(first), runs(green)]
+                rc, out, err, gh = base_run(answers, ["main", "--wait=120"], clock=FakeClock())
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("an earlier round read a newer one", out)
+                self.assertGreater(gh.asked.count(self.MANUAL_PAGE), 1)
+
+    def test_a_job_list_not_read_whole_starts_nothing(self) -> None:
+        one = {"name": "proofs", "conclusion": "success"}
+        for pages in ([{"total_count": 2, "jobs": [one]}], [{"jobs": [one]}],
+                      [{"total_count": 1, "jobs": [one]}, {"message": "x"}]):
+            with self.subTest(pages=pages):
+                _, answers = self._manual(4)
+                answers["repos/o/r/actions/runs/77/attempts/1/jobs?per_page=100"] = "\n".join(map(json.dumps, pages))
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("its jobs could not be read whole", out)
+
+    def test_the_range_past_a_manual_run_keeps_the_same_rules(self) -> None:
+        for path, named in (("lean/Proof.lean", False), (self.LEAN, True)):
+            with self.subTest(path=path):
+                commits, answers = self._manual(2, files={3: path})
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 4, out + err)
+                self.assertNotIn("  manual ", out)
+                self.assertEqual(f"{self.LEAN} changed at {commits[3][:8]}" in out, named, out)
+        # A commit off the tip's first-parent chain: the compare says the tip lacks it.
+        commits, answers = self._manual(2, head_sha=B)
+        answers[f"repos/o/r/contents/{self.LEAN}?ref={B}"] = self.MANUAL_YAML
+        answers[f"repos/o/r/compare/{B}...{commits[-1]}?per_page=250"] = json.dumps(
+            {"total_commits": 2, "behind_by": 1, "commits": []})
+        rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+
+    def test_a_manual_green_clears_no_push_red(self) -> None:
+        for at in (2, 4):
+            with self.subTest(at=at):
+                _, answers = self._manual(at)
+                answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = runs(
+                    {"workflow_id": 1, "name": "Lean proofs", "conclusion": "failure", "head_sha": A})
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
+                self.assertEqual(rc, 1, out + err)
+
+    def test_a_manual_run_stands_in_for_no_unfiltered_workflow(self) -> None:
+        commits, answers = self._manual(4)
+        answers[f"repos/o/r/contents/{self.LEAN}?ref={commits[4]}"] = "on:\n  push:\n  workflow_dispatch:\njobs:\n"
+        rc, out, err, gh = base_run(answers, ["main", "--snapshot"])
+        self.assertEqual(rc, 4, out + err)
+        self.assertNotIn(self.MANUAL_PAGE, gh.asked)
 
 
 if __name__ == "__main__":

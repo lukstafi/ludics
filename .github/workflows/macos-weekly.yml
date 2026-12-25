@@ -9,11 +9,11 @@ name: macos suites
 # WHAT COVERS MACOS PER MERGE. The merging worker's own runs, on mac-studio under /bin/bash 3.2,
 # slot-wrapped, of every suite its change reaches, at the worker's head (issue-wave's SKILL.md,
 # *The brief*: the suites whose files it changes, the suites lib/ludics/README.md maps to each
-# module it changes, and the test-fleet-worker.sh sections the change reaches). At the merged tip,
-# while a wave runs, the integration loop's macos leg runs this file's jobs on a fleet mac
-# (.github/integration-legs, ludics#964). What only this workflow covers is the full set on a clean
-# macos-latest image: image drift (ludics#953) surfaces here, up to a week late, and between waves
-# so does a suite a change reaches without its author knowing.
+# module it changes, and the test-fleet-worker.sh sections the change reaches). What only this
+# workflow covers is the full set on a clean macos-latest image: image drift (ludics#953) surfaces
+# here, up to a week late, and so does a suite a change reaches without its author knowing. The
+# macos leg (.github/integration-legs, ludics#964) runs this file's jobs on a fleet mac, but a wave
+# starts it only while GitHub is slow or down.
 #
 # WHEN TO DISPATCH. Only for what a local /bin/bash run cannot show: a clean macos-latest image or
 # a tool difference, the class of image drift (ludics#953). A change those runs cover and

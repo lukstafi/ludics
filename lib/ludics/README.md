@@ -236,8 +236,9 @@ paginated GET. The Review unit cases and the `wave kit` shell section pin these 
 
 ## Which suites drive each module
 
-The unit tests (`lib/ludics/tests/test_*.py`) run whole, via `scripts/py scripts/run-python-tests.py --all`, before every push that
-touches `lib/`. A suite that drives a module through its command line can also pin what the module
+The unit tests (`lib/ludics/tests/test_*.py`) run whole in CI's `python-unit` shards at the PR's head;
+before a push that touches `lib/`, run the modules the change reaches (`scripts/py
+scripts/run-python-tests.py --modules <module>...`) and leave the whole run to CI. A suite that drives a module through its command line can also pin what the module
 prints, and that suite is the one that goes red only in CI when nobody knew it drove the verb.
 `issue-wave/scripts/test-fleet-execution.py` pinned `execution window`'s usage line, so adding
 `[--no-gap]` went red there (ludics-lite#667). A new `execution` action broke the usage pin in

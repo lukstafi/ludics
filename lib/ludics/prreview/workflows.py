@@ -77,7 +77,7 @@ CONTENTS_DIR_CAP_DEFAULT = 1000
 IGNORE_MAX_COMMITS_DEFAULT = IGNORE_MAX_COMMITS
 WORKFLOW_DIR = ".github/workflows/"
 # Ends each refusal over a changed workflow file: a run after the change starts a range without it.
-CLEARED_BY = "the proven workflow's next push run clears this"
+CLEARED_BY = "the proven workflow's next push run, or a full manual run of it, clears this"
 HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
 # The rows ``range_files`` asks a compare for. GitHub serves them though it documents 100; a shorter
 # page costs the walk nothing but the commits' own parents.
@@ -416,7 +416,7 @@ class Reads:
         self.range_edits = {}
         # Only a push has a proven workflow to wait for: a PR's range is cleared by nothing here.
         cleared = f"; {CLEARED_BY}" if workflow else ""
-        started = " (a merge touching that workflow's own paths starts one)" if workflow else ""
+        started = " (a merge touching that workflow's own paths starts a push run)" if workflow else ""
         cap = self.limits.ignore_max_commits
         cmp = self.read(
             [

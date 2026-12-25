@@ -28,18 +28,19 @@ carrying `"integration": true` (a record without the field is a targeted batch t
 verdict source). `wave loop` does all of that from the loop's entry in the wave file (*One call per
 run*, below), and it marks the reservation only when that entry says `"integration": true` itself:
 the default is false. OCANNL's suite is in its AGENTS.md. For a repo whose CI is its fullest suite
-(ludics-classic, flotilla), the merged tip's CI run is the verdict, awaited with
+(this one, ludics-classic, flotilla), the merged tip's CI run is the verdict, awaited with
 `pr-review.sh base owner/repo --wait`, never `--interim`. A `base --wait` that settled on
 absence (a tip with no run of its own, past the grace) reports an older commit's verdict, which
 judges no merge the tip added.
 
-**This repository's loop is two legs** (#964), one `loops` entry each, declared in
-`.github/integration-legs`: `leg` `linux` on tuf-amd-linux (standby minix-amd-linux) and `macos`
-on macbook-pro (standby mac-studio), both with `integration`, `cpu`, `reserve_slot`, `wake` and
-`red_lines` `^local-ci: FAILED`. Both passes at the tip are the gate's green without main's push
-run; either red is its red, as the cc loop's.
- Which source judges a tip whose workflow no longer runs on push is
-said in SKILL.md's *Base gate*. Two pushes racing into a workflow's concurrency group can leave the
+**This repository's two legs** (#964) repeat that run, slower, and spare GitHub nothing: start them
+only while GitHub is down or a tip's push run is unfinished after 40 minutes.
+`.github/integration-legs` declares them, one `loops` entry each: `leg` `linux` on tuf-amd-linux
+(standby minix-amd-linux) and `macos` on macbook-pro (standby mac-studio), both with `integration`,
+`cpu`, `reserve_slot`, `wake` and `red_lines` `^local-ci: FAILED`. Both passes at the tip are the
+gate's green without it; either red, its red.
+
+Two pushes racing into a workflow's concurrency group can leave the
 tip with only a `cancelled` run; `base --wait` reads that as no verdict, never green, and names
 the `rerun tip` that puts the tip back in line.
 

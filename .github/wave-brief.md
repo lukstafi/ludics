@@ -26,11 +26,11 @@ switch there breaks every wave launch.
   `lib/ludics/README.md` maps the package. CI's `python package, pyright (ubuntu)` job runs
   strict pyright, and its `python unit tests, shard I of N (ubuntu)` jobs run unit modules in
   ranges. Before every push that touches `lib/`, locally run both `npx --yes pyright@1.1.414`
-  (from the checkout root) and `scripts/py scripts/run-python-tests.py --all`,
-  slot-wrapped (runs each CI shard from `scripts/python-test-cuts.txt` in its own process under
-  the 600 s per-process watchdog; `--shard I/N` runs one shard). For *Which green counts*, `--all`
-  remains a repository-wide guard. Its fixtures copy every Markdown file, and an `--all` green
-  never carries across a rebase. The shell suites drive the shims end to end: run the ones your
+  (from the checkout root) and the unit modules your change reaches
+  (`scripts/py scripts/run-python-tests.py --modules <module>...`), slot-wrapped. **The full unit run
+  is CI's**, those shard jobs' green at the head: owe no local `--all`, which spares GitHub nothing.
+  Its fixtures copy every Markdown file, so a prompt change can red a shard no module of yours
+  names; read the shard and fix it. The shell suites drive the shims end to end: run the ones your
   change reaches. New behaviour gets unit cases in `lib/ludics/tests/` and, where the issue names a
   suite case, a case in the matching shell or Python suite.
 - Include `scripts/py -m ludics.owed --base origin/main` output in the PR body. It reads

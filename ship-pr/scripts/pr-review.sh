@@ -355,6 +355,10 @@
 #                                          # [--integration-records <file>] (fleet-worker gate),
 #                                          # which also judge a push workflow whose legs the tip
 #                                          # declares in .github/integration-legs (ludics#964)
+#                                          # A path-filtered workflow's last push run is carried
+#                                          # to the tip when nothing since touched its paths; a
+#                                          # manual run of it on the branch, every job green and
+#                                          # its file naming no inputs, can start that proof too
 #                                          # [--advisory-red <out-file>] (the gate's; base WRITES
 #                                          # it): a workflow red only in jobs the default
 #                                          # branch's .github/ship-pr-advisory-checks names is
