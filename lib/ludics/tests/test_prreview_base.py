@@ -1305,6 +1305,28 @@ class RepositoryAdvisoryInterim(unittest.TestCase):
                       f" {held}\n", out)
 
 
+# A run by what its jobs say: its conclusion, its Ubuntu job's, its advisory macOS job's.
+RUN_STATES: dict[str, tuple[str | None, str | None, str | None]] = {
+    "green": ("success", "success", "success"), "required": ("failure", "failure", "success"),
+    "advisory": ("failure", "success", "failure"), "stopped": ("cancelled", "success", "cancelled"),
+    "flying": (None, None, None)}
+
+
+def push_listing(newest_first: Sequence[tuple[str, str]]) -> tuple[list[dict[str, object]], dict[str, Answer]]:
+    """One workflow's push runs, each a commit and a RUN_STATES name, as rows with ids from 50 down,
+    and the answers for the advisory list and every run's jobs."""
+    rows: list[dict[str, object]] = []
+    answers: dict[str, Answer] = {"repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}
+    for n, (sha, state) in enumerate(newest_first):
+        concl, ubuntu, mac = RUN_STATES[state]
+        rows.append({"head_sha": sha, "id": 50 - n, "run_attempt": 1, "conclusion": concl,
+                     **({} if concl else {"status": "in_progress"})})
+        for of in ("", "/attempts/1"):
+            answers[f"repos/o/r/actions/runs/{50 - n}{of}/jobs?per_page=100"] = json.dumps(
+                {"jobs": [job(UBUNTU, ubuntu), job(MAC, mac)]})
+    return rows, answers
+
+
 class AdvisoryStopped(unittest.TestCase):
     """#967: under ``--advisory-red`` the tip's own run, cancelled only in jobs the repository's
     advisory list names (the macOS legs of ``skill scripts`` at their ``timeout-minutes`` cap), is
@@ -1383,19 +1405,9 @@ class AdvisoryStopped(unittest.TestCase):
         """#2043: the tip's own judged run under the released stop is read, wherever it stands in the
         rows; its red is the tip's unless advisory jobs alone explain it. An older commit's red is
         answered by the released run, whose required jobs passed, as by a green one."""
-        jobs_of = {"stopped": ("cancelled", "success", "cancelled"), "required": ("failure", "failure", "success"),
-                   "advisory": ("failure", "success", "failure"), "green": ("success", "success", "success")}
-
         def page(*under: tuple[str, str]) -> dict[str, Answer]:
-            rows: list[dict[str, object]] = []
-            more: dict[str, Answer] = {"repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}
-            for n, (sha, state) in enumerate(((C, "stopped"), *under)):
-                concl, ubuntu, mac = jobs_of[state]
-                rows.append({"head_sha": sha, "conclusion": concl, "id": 1000 + n, "run_attempt": 1})
-                for of in ("", "/attempts/1"):
-                    more[f"repos/o/r/actions/runs/{1000 + n}{of}/jobs?per_page=100"] = json.dumps(
-                        {"jobs": [job(UBUNTU, ubuntu), job(MAC, mac)]})
-            return world(C, runs(*rows), **more)
+            rows, answers = push_listing([(C, "stopped"), *under])
+            return world(C, runs(*rows), **answers)
 
         stopped_line = f"  advisory-stopped  ci — cancelled at {C[:8]}"
         for name, under in (("next", [(C, "required")]),
@@ -1422,7 +1434,7 @@ class AdvisoryStopped(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertIn(stopped_line, out)
             self.assertIn(f"  advisory-red  ci — failure at {C[:8]}", out)
-            self.assertEqual(record, [{"workflow": "ci", "sha": C, "run": "1001", "job": MAC, "conclusion": "failure"}])
+            self.assertEqual(record, [{"workflow": "ci", "sha": C, "run": "49", "job": MAC, "conclusion": "failure"}])
         for name, under in (("the tip's own green", [(C, "green"), (C, "required")]), ("an older red", [(A, "required")]),
                             ("a second stop", [(C, "stopped")])):
             with self.subTest(name):
@@ -1432,7 +1444,7 @@ class AdvisoryStopped(unittest.TestCase):
                 self.assertEqual(record, [])
         with self.subTest("the red run's jobs unread"):
             answers = page((C, "advisory"))
-            answers["repos/o/r/actions/runs/1001/attempts/1/jobs?per_page=100"] = (1, "gh: Bad Gateway (HTTP 502)")
+            answers["repos/o/r/actions/runs/49/attempts/1/jobs?per_page=100"] = (1, "gh: Bad Gateway (HTTP 502)")
             rc, out, _, _ = self._base(answers)
             self.assertEqual(rc, 1, out)
             self.assertIn("which job failed is UNKNOWN", out)
@@ -2156,23 +2168,9 @@ class IntegrationLegs(unittest.TestCase):
             self.assertIn("  green    ci — source (b): ", out)
             self.assertNotIn(self.UNJUDGED, out)
 
-    # A run by what its jobs say: the list, the run's conclusion, its Ubuntu job, its advisory macOS job.
-    STATES: dict[str, tuple[str | None, str | None, str | None]] = {
-        "green": ("success", "success", "success"), "required": ("failure", "failure", "success"),
-        "advisory": ("failure", "success", "failure"), "stopped": ("cancelled", "success", "cancelled"),
-        "flying": (None, None, None)}
-
     def _listed(self, runs_newest_first: Sequence[tuple[str, str]], *flags: str) -> tuple[int, str]:
         """``base`` over that push listing with both legs passing at the tip."""
-        rows: list[dict[str, object]] = []
-        more: dict[str, Answer] = {"repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}
-        for n, (sha, state) in enumerate(runs_newest_first):
-            concl, ubuntu, mac = self.STATES[state]
-            rows.append({"head_sha": sha, "id": 50 - n, "run_attempt": 1, "conclusion": concl,
-                         **({} if concl else {"status": "in_progress"})})
-            for of in ("", "/attempts/1"):
-                more[f"repos/o/r/actions/runs/{50 - n}{of}/jobs?per_page=100"] = json.dumps(
-                    {"jobs": [job(UBUNTU, ubuntu), job(MAC, mac)]})
+        rows, more = push_listing(runs_newest_first)
         rc, out, _ = self._base(self._world(*rows, more=more), BOTH, "--wait=0", "--snapshot", "--interim", *flags)
         return rc, out
 
@@ -2191,7 +2189,7 @@ class IntegrationLegs(unittest.TestCase):
         newest judged run, of the branch or of the tip, failed and no advisory release excuses it.
         Under ``--advisory-red`` a listing that opens with the tip's own run stopped only in advisory
         jobs is judged at the tip, so the tip's next judged run alone is asked (#2043)."""
-        kinds = [(sha, state) for sha in (A, C) for state in self.STATES]
+        kinds = [(sha, state) for sha in (A, C) for state in RUN_STATES]
         greens = 0
         for flags in ((), ("--advisory-red", "@DIR@/adv.json")):
             for listing in [(run,) for run in kinds] + [(run, under) for run in kinds for under in kinds]:
