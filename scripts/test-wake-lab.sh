@@ -2679,7 +2679,7 @@ out=$(env WAKE_LAB_HOSTS="$TMP/absent.sh" WAKE_LAB_LOCK_DIR="$LOCKS" "$WL" lock-
 # answer (ludics#504): nothing on stdout, where a caller that ignores the status would take it for
 # one, and on stderr both machines, or the setting that is missing.
 lock_path_as() { # lock_path_as <env args...> -- the answer in $out, stderr in $err, status in $rc
-  out=$(env "$@" WAKE_LAB_HOSTS="$TMP/absent.sh" "$WL" lock-path minix 2>"$TMP/lab-host.err"); rc=$?
+  out=$(env "$@" WAKE_LAB_HOSTS="$TMP/absent.sh" WAKE_LAB_LOCK_DIR="$LOCKS" "$WL" lock-path minix 2>"$TMP/lab-host.err"); rc=$?
   err=$(cat "$TMP/lab-host.err")
 }
 lock_path_as FLEET_LOCAL_BOX=other-box FLEET_LAB_HOST=the-lab
