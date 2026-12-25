@@ -314,6 +314,9 @@ assess, where two versions of a module that has parts first differ outside them,
 changes, which are not read. See `owed.py` for the exact boundaries.
 CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips
 (#938), so a line that is too short also skips the suite there, until `main`'s full run.
+`scripts/py -m ludics.suitetrace` finds such lines: it runs the suites on copies that record which
+functions they call, and names each line that misses a job (#2036). It runs weekly, in
+`.github/workflows/suite-map-weekly.yml`; what it does not see is in its header.
 So give a module the suites of every job that runs its code, not only of its own command:
 `merge` loads the fleet configuration, and `prs` reads a merge build's lock.
 Importing a module runs it too. `prs` and `test-python-shards.py` import the build gate's modules
@@ -468,12 +471,16 @@ cijobs.py
     lib/ludics/tests/test_cijobs.py
     lib/ludics/tests/test_localci.py
 
+suitetrace.py
+    lib/ludics/tests/test_suitetrace.py
+
 localci.py
     lib/ludics/tests/test_localci.py
     lib/ludics/tests/test_integrationlegs.py
 
 integrationlegs.py
     ship-pr/scripts/test-pr-review-base-pushless.sh
+    ship-pr/scripts/test-pr-review-base-verdict.sh
     issue-wave/scripts/test-fleet-worker.sh tip-run
     lib/ludics/tests/test_integrationlegs.py
     lib/ludics/tests/test_prreview_base.py
@@ -794,6 +801,7 @@ fleetworker/execution.py
 fleetworker/registry.py
     issue-wave/scripts/test-fleet-worker.sh execution "prs (" refresh "base gate" "launch /" "wave kit" board
     issue-wave/scripts/test-fleet-execution.py
+    ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_prreview_mergebuild.py
@@ -976,6 +984,7 @@ fleetworker/tiprun.py fleetworker/loopcredit.py
 
 fleetworker/outputs.py
     issue-wave/scripts/test-fleet-worker.sh "launch /" "execution assign" "wave kit"
+    issue-wave/scripts/test-fleet-execution.py
     lib/ludics/tests/test_fleetworker_outputs.py
     lib/ludics/tests/test_fleetworker_workers.py
     lib/ludics/tests/test_fleetworker_assign.py
@@ -1274,7 +1283,9 @@ prreview/checkpoint.py
     lib/ludics/tests/test_fleetworker_wave_*.py
 
 prreview/evidence.py
+    ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-merge.sh
+    issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_prreview_evidence.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_prreview_mergebuild.py

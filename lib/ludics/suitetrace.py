@@ -1,0 +1,460 @@
+"""Find the suite-map lines that miss a CI job, by running the suites and recording what runs (#2036).
+
+    scripts/py -m ludics.suitetrace run OUT [--row I/N] [--jobs K]
+    scripts/py -m ludics.suitetrace judge OUT
+
+cijobs.py skips a job of skill-scripts.yml on a pull request when no line of the suite map
+(lib/ludics/README.md) sends the changed module there, so a line that is too short hides a broken
+change until main's push run. ``run`` runs each suite of the skippable jobs on a traced clone of HEAD
+and writes one JSON file per run into OUT; ``judge`` holds this checkout's map against them and names
+each line that misses a job. .github/workflows/suite-map-weekly.yml runs both.
+
+THE TRACE. HOOK is appended to the clone's ``lib/ludics/__init__.py``, so each interpreter that
+imports the package records from its start, in whatever copy of it a suite makes and under whatever
+environment. It records each function of the package that is called (``sys.monitoring``, at its first
+call), except while a module is being imported, and each module file that package code opens as text
+(registry.py and boardstore.py are sent to a box that way). A trace of file opens alone cannot serve:
+every fleet verb imports nearly all of fleetworker/, so it would send every such module to every job
+that runs a verb.
+
+THE BOUNDARY (closed). ``judge`` counts a module as run by a job when, in a suite of that job,
+- a function of the module was called, or its file was opened as text; or
+- a function that was called names a constant of the module, or names one whose value is built at
+  import from the module's functions and constants, through any number of such steps. A constant is a
+  plain-name assignment at a module's top level. Names are resolved through the import statements of
+  the function's own module, and a name counts whether or not its branch ran. Of imports from the
+  package only ``from ludics... import <module or name>``, with or without ``as``, is read, and a module
+  with any other (``import ludics...``, a relative or a ``*`` import) is refused, exit 2.
+Not seen, and so never reported:
+- a module that is only imported, or of which another uses only a class it never calls into;
+- a module file run without the package (cache-misses.py loads winargs.py so, run-against-base.sh
+  mutants.py), and shell or PowerShell text;
+- a part's line (``module.py:NAME``) whose NAME is a constant: the map leaves out the runs that only
+  carry such a value. A part that is a function or a class is judged by its calls, but for
+  ``owed.CONFIG_PARTS``, which narrow only an added field and take its reader's line too;
+- the lines of ``FILES`` and of the templates, which name no module;
+- a line that names more than runs, and a job that has the suite's job but not its section;
+- the jobs that run for every change below lib/ (PACKAGE_JOBS), and .ps1 suites, which run no Python.
+
+THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, and no line misses a
+job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
+whose files outside Markdown are not this checkout's, since what a suite would have run is unknown. ``run`` exits 1 when a suite failed. Before each suite it runs PROBE in the
+clone and refuses (exit 2) when that leaves no record, so a hook that stopped recording is never read
+as a suite that runs nothing. A suite that runs nothing for another reason must fail too, so each gets
+the caller's environment without its test knobs (KNOB: they select cases, among others) and with
+GITHUB_ACTIONS=true, under which the suites refuse a missing tool and a subset.
+
+DESTINATIONS (closed). OUT is a directory, or a link to one, and is created when absent. ``run``
+writes ``<suite>.json`` and ``<suite>.log`` there. It removes both names before the first suite, and
+renames a finished file over each, so whatever stood there (a regular file, a symlink, a FIFO, a socket,
+a device) is replaced and never opened. A directory in either place, or an OUT of another kind, is
+refused (exit 2) before any suite runs. A suite with sections is one run per section. ``--row I/N`` takes every N-th run from the
+I-th (0-based), and ``--jobs`` runs K at once, each in a clone of its own.
+"""
+
+import ast
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from collections import defaultdict
+from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from typing import cast
+
+from ludics import cijobs, cli, fs, owed, proc, trackedfiles
+from ludics.checkprompts import suitemap as sm
+from ludics.checkprompts.tree import Report, Tree
+
+USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N] [--jobs K] | judge OUT)"
+KNOB = re.compile(r"(?:.*_)?TEST_.*")  # as SHIP_PR_TEST_CASES, TEST_FLEET_WORKER_WATCH
+CUTS = "FLEET_WORKER_TEST_CUTS"  # the launcher's own cut list, which selects a section by its exact name
+TEXT = "(text)"  # the name recorded for a module file opened as text
+PROBE = ("-m", "ludics.cijobs", "--paths", "README.md")
+PROBED = "cijobs.py"
+HOOK = '''
+
+def _suite_trace(hits: str) -> None:
+    import os
+    import sys
+
+    monitoring = getattr(sys, "monitoring", None)
+    if monitoring is None:
+        return
+    here = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+    def note(path, name):
+        try:
+            os.close(os.open(os.path.join(hits, path[len(here):].replace(os.sep, "%") + "@" + name),
+                             os.O_CREAT | os.O_WRONLY, 0o600))
+        except OSError:
+            return None  # asked again at the next call
+        return monitoring.DISABLE
+
+    def importing(frame):
+        while frame is not None:
+            code = frame.f_code
+            if code.co_name == "<module>" and frame.f_globals.get("__name__") != "__main__":
+                return True
+            if "importlib" in code.co_filename or code.co_filename.endswith("linecache.py"):
+                return True
+            frame = frame.f_back
+        return False
+
+    def start(code, _offset):
+        if not code.co_filename.startswith(here):
+            return monitoring.DISABLE
+        return None if importing(sys._getframe(1)) else note(code.co_filename, code.co_qualname)
+
+    def audit(event, args):
+        if event == "open" and isinstance(args[0], str) and args[0].endswith(".py"):
+            path = os.path.abspath(args[0])
+            if path.startswith(here) and not importing(sys._getframe(1)):
+                note(path, "(text)")
+
+    monitoring.use_tool_id(4, "suitetrace")
+    monitoring.register_callback(4, monitoring.events.PY_START, start)
+    monitoring.set_events(4, monitoring.events.PY_START)
+    sys.addaudithook(audit)
+
+
+_suite_trace(@HITS@)
+'''
+
+
+@dataclass(frozen=True)
+class Item:
+    """One run: a suite, or one section of it, by its place in SECTIONS."""
+
+    suite: str
+    section: str = ""
+    index: int = 0
+    names: tuple[str, ...] = ()
+
+    @property
+    def title(self) -> str:
+        return f"{self.suite} {self.section!r}" if self.section else self.suite
+
+    @property
+    def stem(self) -> str:
+        return self.suite.replace("/", "%") + (f"%{self.index}" if self.section else "")
+
+    def command(self) -> tuple[list[str], dict[str, str]]:
+        prefix = ["python3"] if self.suite.endswith(".py") else []
+        if not self.section:
+            return [*prefix, self.suite], {}
+        # A section argument also selects each longer name that contains it, a one-section shard does not.
+        return [*prefix, self.suite, "--shard", f"{self.index}/{len(self.names)}"], {CUTS: "|".join(self.names[1:])}
+
+
+def items(tree: Tree, jobs: cijobs.Jobs) -> list[Item]:
+    found: list[Item] = []
+    for suite in sorted({suite for own in jobs.suites.values() for suite in own if not suite.endswith(".ps1")}):
+        names = sm.sections(tree, suite)
+        if isinstance(names, str):
+            cli.exit_with(2, f"cannot read the sections of {suite}: {names}")
+        found += [Item(suite, name, i, tuple(names)) for i, name in enumerate(names)] if names else [Item(suite)]
+    return found
+
+
+def environment() -> dict[str, str]:
+    """A suite's environment (THE VERDICT). git_env, since a hook's GIT_INDEX_FILE would send the clone's
+    commit, and a suite's own, to the caller's index."""
+    return {**{name: value for name, value in trackedfiles.git_env().items() if not KNOB.fullmatch(name)},
+            "GITHUB_ACTIONS": "true"}
+
+
+def git(*args: str, cwd: str | None = None) -> str:
+    done = proc.run_tool("git", args, cwd=cwd, env=trackedfiles.git_env(), stdin=subprocess.DEVNULL)
+    if done.rc:
+        cli.exit_with(2, f"git {args[0]} failed:", done.stderr.strip())
+    return done.stdout
+
+
+def instrument(clone: Path, hits: Path) -> None:
+    init = clone / sm.PACKAGE / "__init__.py"
+    with init.open("a", encoding="utf-8") as f:
+        f.write(HOOK.replace("@HITS@", repr(str(hits))))
+    # Committed, since suites judge their own checkout's state and copy it with git.
+    git("-c", "user.name=suitetrace", "-c", "user.email=suitetrace@invalid", "-c", "commit.gpgsign=false",
+        "commit", "-q", "-a", "-m", "suitetrace", cwd=str(clone))
+
+
+def recorded(hits: Path) -> dict[str, list[str]]:
+    reached: dict[str, list[str]] = defaultdict(list)
+    for name in sorted(os.listdir(hits)):
+        module, _, function = name.partition("@")
+        reached[module.replace("%", "/")].append(function)
+    return dict(reached)
+
+
+def outputs(item: Item, out: Path) -> tuple[Path, Path]:
+    return out / (item.stem + ".log"), out / (item.stem + ".json")
+
+
+def trace(commit: str, out: Path, item: Item) -> int:
+    with tempfile.TemporaryDirectory(prefix="suitetrace.") as scratch, \
+            tempfile.TemporaryDirectory(prefix="running.", dir=out) as fresh:
+        clone, hits = Path(scratch, "clone"), Path(scratch, "hits")
+        hits.mkdir()
+        git("clone", "-q", ".", str(clone))
+        git("reset", "-q", "--hard", commit, cwd=str(clone))  # the source may have moved on since the first run
+        instrument(clone, hits)
+        proc.run_tool(str(clone / "scripts/py"), PROBE, cwd=str(clone), env=environment(), stdin=subprocess.DEVNULL)
+        if PROBED not in recorded(hits):
+            cli.exit_with(2, "the hook records nothing in", str(clone))
+        for path in hits.iterdir():
+            path.unlink()
+        argv, env = item.command()
+        log, record = outputs(item, Path(fresh))
+        with log.open("wb") as printed:
+            began = time.monotonic()
+            rc = subprocess.run(argv, cwd=clone, env={**environment(), **env}, stdin=subprocess.DEVNULL,
+                                stdout=printed, stderr=subprocess.STDOUT, check=False).returncode
+        record.write_text(json.dumps({"commit": commit, "title": item.title, "rc": rc, "reached": recorded(hits)},
+                                     indent=1) + "\n", encoding="utf-8")
+        for made, name in zip((log, record), outputs(item, out), strict=True):
+            os.replace(made, name)
+    cli.say(f"rc={rc} {time.monotonic() - began:.0f}s {item.title}")
+    return rc
+
+
+def run_items(chosen: list[Item], out: Path, jobs: int) -> int:
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        for item in chosen:
+            for name in outputs(item, out):
+                name.unlink(missing_ok=True)
+    except OSError as e:
+        cli.exit_with(2, "cannot write the traces:", str(e))
+    commit = git("rev-parse", "HEAD").strip()
+    with ThreadPoolExecutor(jobs) as pool:
+        codes = list(pool.map(partial(trace, commit, out), chosen))
+    failed = [item for item, rc in zip(chosen, codes, strict=True) if rc]
+    for item in failed:
+        cli.say(f"FAILED {item.title}: {outputs(item, out)[0]}")
+    return 1 if failed else 0
+
+
+type Name = tuple[str, str]  # a module, and a name bound at its top level
+
+
+@dataclass
+class Source:
+    """What a module's text says of names: its functions by qualified name, the statement binding each
+    top-level name, and what its import statements bind (a module, or a name of one)."""
+
+    functions: dict[str, ast.AST] = field(default_factory=dict[str, ast.AST])
+    statements: dict[str, ast.stmt] = field(default_factory=dict[str, ast.stmt])
+    imports: dict[str, tuple[str, str | None]] = field(default_factory=dict[str, tuple[str, str | None]])
+
+
+def read_source(module: str, text: bytes, modules: set[str]) -> Source:
+    source = Source()
+    tree = ast.parse(text)
+    for node in tree.body:
+        for name in sm.bindings(node):
+            source.statements[name] = node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            source.functions[node.name] = node
+        elif isinstance(node, ast.ClassDef):
+            for own in node.body:
+                if isinstance(own, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    source.functions[f"{node.name}.{own.name}"] = own
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            unread = any(alias.name.split(".")[0] == "ludics" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            unread = True
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "ludics":
+            package = "/".join((node.module or "").split(".")[1:])
+            unread = False
+            for alias in node.names:
+                imported = f"{package}/{alias.name}.py".lstrip("/")
+                if imported in modules:
+                    source.imports[alias.asname or alias.name] = imported, None
+                elif package + ".py" in modules and alias.name != "*":
+                    source.imports[alias.asname or alias.name] = package + ".py", alias.name
+                else:
+                    unread = True
+        else:
+            continue
+        if unread:
+            cli.exit_with(2, f"{sm.PACKAGE}/{module} line {node.lineno}: an import of the package in a form that is not"
+                             " read, so a constant it names would be missed (suitetrace.py, THE BOUNDARY)")
+    return source
+
+
+class Sources:
+    def __init__(self, tree: Tree) -> None:
+        modules = set(sm.modules(tree))
+        self.of = {module: read_source(module, tree.read_bytes(f"{sm.PACKAGE}/{module}") or b"", modules)
+                   for module in modules}
+
+    def names(self, module: str, node: ast.AST) -> Iterator[Name]:
+        """The top-level names of the package that the node names, each in the module that binds it."""
+        for of, name in self.spelled(module, node):
+            passed: set[Name] = set()
+            while name not in self.of[of].statements and (of, name) not in passed:
+                passed.add((of, name))  # a module that only imports the name hands it on
+                onward, bound = self.of[of].imports.get(name, (of, None))
+                if bound is not None:
+                    of, name = onward, bound
+            yield of, name
+
+    def spelled(self, module: str, node: ast.AST) -> Iterator[Name]:
+        source = self.of[module]
+        for found in ast.walk(node):
+            if isinstance(found, ast.Name):
+                if found.id in source.imports:
+                    of, name = source.imports[found.id]
+                    if name is not None:
+                        yield of, name
+                elif found.id in source.statements:
+                    yield module, found.id
+            elif isinstance(found, ast.Attribute) and isinstance(found.value, ast.Name):
+                of, name = source.imports.get(found.value.id, ("", None))
+                if of and name is None:
+                    yield of, found.attr
+
+    def constants(self, called: Mapping[str, set[str]]) -> set[Name]:
+        """THE BOUNDARY's second line: what the called functions name, and what builds it."""
+        todo: list[tuple[str, ast.AST, bool]] = []
+        for module, functions in called.items():
+            source = self.of[module]
+            todo += [(module, source.functions[own], False) for own in functions if own in source.functions]
+        reached: set[Name] = set()
+        while todo:
+            module, node, building = todo.pop()
+            for of, name in self.names(module, node):
+                target = self.of[of].statements.get(name)
+                constant = isinstance(target, (ast.Assign, ast.AnnAssign))
+                # A function named by a running function counts by its own calls; one that builds a
+                # constant was called at import, where the trace does not look.
+                if target is None or (of, name) in reached or not (constant or building):
+                    continue
+                reached.add((of, name))
+                todo.append((of, target, True))
+        return reached
+
+
+@dataclass
+class Trace:
+    item: Item
+    commit: str
+    rc: int
+    called: dict[str, set[str]]
+
+
+def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
+    """The run's record, or why there is none to judge."""
+    path = outputs(item, out)[1]
+    try:
+        fs.require_regular(path)
+        record = cast(object, json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as e:
+        return f"no trace: {e}"
+    match record:
+        case {"commit": str(commit), "title": item.title, "rc": int(rc), "reached": dict()}:
+            reached = cast(dict[str, dict[str, object]], record)["reached"]
+        case _:
+            return "its trace is not of this run"
+    called: dict[str, set[str]] = {}
+    for module, functions in reached.items():
+        if module.startswith("tests/") or module.endswith("__init__.py"):
+            continue
+        if module not in modules:
+            return f"its trace names {module}, which is no module of this checkout"
+        if not isinstance(functions, list) or not all(isinstance(one, str) for one in cast(list[object], functions)):
+            return f"its trace of {module} is no list of names"
+        # A nested function, a lambda or a comprehension is its outermost function's.
+        called[module] = {function.split(".<locals>")[0] for function in cast(list[str], functions)}
+    return Trace(item, commit, rc, called)
+
+
+@dataclass
+class Gap:
+    """What one job runs of a line that misses it."""
+
+    names: set[str] = field(default_factory=set[str])
+    titles: set[str] = field(default_factory=set[str])
+
+
+def some(names: set[str]) -> str:
+    listed = sorted(names)
+    return ", ".join(listed[:4]) + (f" and {len(listed) - 4} more" if len(listed) > 4 else "")
+
+
+def gaps(traces: list[Trace], sources: Sources, mapping: sm.SuiteMap, jobs: cijobs.Jobs) -> list[str]:
+    found: dict[tuple[str, str], Gap] = defaultdict(Gap)
+    for one in traces:
+        reached: dict[str, set[str]] = defaultdict(set)
+        for module, functions in one.called.items():
+            reached[module] |= functions
+        for module, name in sources.constants(one.called):
+            reached[module].add(name)
+        needed = jobs.running({one.item.suite})
+        for key, runs in mapping.items():
+            module, _, part = key.partition(":")
+            names = reached.get(module, set())
+            if key in owed.CONFIG_PARTS:
+                continue
+            if part:
+                bound = sources.of[module].statements[part] if module in sources.of else None
+                if isinstance(bound, (ast.Assign, ast.AnnAssign)):
+                    continue
+                names = {name for name in names if name == part or name.startswith(part + ".")}
+            if names:
+                for job in needed - jobs.running({run[0] for run in runs}):
+                    found[key, job].names |= names
+                    found[key, job].titles.add(one.item.title)
+    return [f"{key}: its line misses {job}, which runs {some(gap.names)} (in {some(gap.titles)})"
+            for (key, job), gap in sorted(found.items())]
+
+
+def judge(out: Path, tree: Tree) -> int:
+    mapping = sm.read_suite_map(Report(actions=False), tree)
+    if mapping is None:
+        cli.exit_with(2, "invalid suite map, nothing judged")
+    jobs = cijobs.read_jobs(tree)
+    sources = Sources(tree)
+    read = [(item, read_trace(item, out, set(sources.of))) for item in items(tree, jobs)]
+    traces = [one for _, one in read if isinstance(one, Trace)]
+    missed = gaps(traces, sources, mapping, jobs)
+    unknown = [f"{item.title}: {one}" for item, one in read if isinstance(one, str)]
+    unknown += [f"{one.item.title}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
+    for commit in sorted({one.commit for one in traces}):
+        # Markdown aside, so a corrected map is judged by the trace that found it short.
+        if proc.run_tool("git", ["diff", "--quiet", commit, "--", ".", ":(exclude)*.md"],
+                         env=trackedfiles.git_env(), stdin=subprocess.DEVNULL).rc:
+            unknown.append(f"the traces of {commit}: its files outside Markdown are not this checkout's, or it is not here")
+    for line in missed + ["NOT JUDGED " + line for line in unknown]:
+        cli.say(line)
+    cli.say(f"{len(missed)} missing jobs in the suite map, {len(traces)} of {len(read)} runs traced")
+    return 1 if missed else 2 if unknown else 0
+
+
+def run(args: list[str]) -> int:
+    tree = Tree(".")
+    match args:
+        case ["judge", out]:
+            return judge(Path(out), tree)
+        case ["run", out, *options] if len(options) % 2 == 0:
+            given = dict(zip(options[::2], options[1::2], strict=True))
+            row = re.fullmatch(r"([0-9]+)/([1-9][0-9]*)", given.pop("--row", "0/1"))
+            count = given.pop("--jobs", "1")
+            if given or row is None or int(row[1]) >= int(row[2]) or not re.fullmatch("[1-9][0-9]*", count):
+                cli.exit_with(2, USAGE)
+            chosen = items(tree, cijobs.read_jobs(tree))[int(row[1])::int(row[2])]
+            return run_items(chosen, Path(out).absolute(), int(count))
+        case _:
+            cli.exit_with(2, USAGE)
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli.main("suitetrace", run))

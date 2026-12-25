@@ -27,6 +27,7 @@ SCHEDULED_GUARDS = {
     "windows-git-bash": "${{ !cancelled() && github.event_name == 'schedule' && needs.git-bash.result != 'success' }}",
     "macos-weekly": "${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}",
 }
+SUITE_MAP_GUARD = {"suite-map-weekly": "${{ !cancelled() && github.event_name == 'schedule' && needs.judge.result != 'success' }}"}
 
 
 def reporter(text, name):
@@ -35,7 +36,7 @@ def reporter(text, name):
     assert len(jobs) == 1, "expected exactly one report job"
     job = jobs[0]
     guards = re.findall(r"^    if: (.*)$", job, re.M)
-    expected = SCHEDULED_GUARDS[name] if name in SCHEDULED_GUARDS else GUARDS[name]
+    expected = {**GUARDS, **SCHEDULED_GUARDS, **SUITE_MAP_GUARD}[name]
     assert guards == [expected], f"{name}: reporter guard drifted: {guards}"
     runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", job, re.M)
     if name == "base-watch-reusable":
@@ -49,7 +50,7 @@ def reporter(text, name):
     return "\n".join(line[10:] for line in runs[0].splitlines()) + "\n"
 
 
-def run_reporter(shell, rc, existing, pages=None):
+def run_reporter(shell, rc, existing, pages=None, report="fixture report: workflow X failed"):
     with tempfile.TemporaryDirectory(prefix="reporter-probe-") as tmp:
         root = Path(tmp)
         gh = root / "gh"
@@ -72,7 +73,7 @@ elif sys.argv[1] == "api":
             timeout.chmod(0o755)
         env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
                    CALL_LOG=str(root / "calls"), EXISTING=existing, RC=rc,
-                   REPORT="fixture report: workflow X failed", GH_TOKEN="fixture-only",
+                   REPORT=report, GH_TOKEN="fixture-only",
                    GITHUB_SERVER_URL="https://example.invalid",
                    GITHUB_REPOSITORY="fixture/repository", GITHUB_RUN_ID="42",
                    GITHUB_RUN_ATTEMPT="2", GITHUB_SHA="0123abcd", RESULT="failure",
@@ -226,6 +227,26 @@ class ScheduledReports(unittest.TestCase):
             for step in suites.split("\n      - name: ")[1:]:
                 if "continue-on-error: true" in step:
                     self.assertNotIn("suite failed::", step)
+
+
+class SuiteMapReport(unittest.TestCase):
+    def test_the_judges_lines_or_their_absence_reach_the_issue(self):
+        text = (ROOT / ".github/workflows/suite-map-weekly.yml").read_text()
+        shell = reporter(text, "suite-map-weekly")
+        for existing in ("", "123"):
+            for report, want in (("a.py: its line misses two", "a.py: its line misses two"),
+                                 ("", "The judge printed nothing, so no line was judged.")):
+                with self.subTest(existing=existing, report=report):
+                    lookup, post = run_reporter(shell, "", existing, report=report)
+                    self.assertEqual(lookup[:2], ["issue", "list"])
+                    self.assertEqual(post[:2], ["issue", "comment" if existing else "create"])
+                    body = post[post.index("--body") + 1]
+                    self.assertIn(f"\n~~~text\n{want}\n~~~", body)
+                    self.assertIn("https://example.invalid/fixture/repository/actions/runs/42", body)
+        # The report job runs after a judge that failed, and the judge after a row that did.
+        self.assertIn("\n    needs: judge\n", text)
+        self.assertIn("\n    needs: trace\n", text)
+        self.assertEqual(text.count("\n    if: ${{ !cancelled() }}\n"), 1)
 
 
 def read_step(text):
