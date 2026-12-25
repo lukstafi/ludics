@@ -101,8 +101,9 @@ class Selections(unittest.TestCase):
     def test_what_no_suite_covers_says_so(self) -> None:
         for path, want in (
             ("lib/ludics/tests/fake.py", "# only unit modules import helper lib/ludics/tests/fake.py, and CI runs them all"),
-            ("scripts/run-bash32.sh", "# only guards of preflight.sh cover scripts/run-bash32.sh: bash32-wrapper"),
-            ("ship-pr/SKILL.md", "# only guards of preflight.sh cover ship-pr/SKILL.md: prompt-fixtures prompt-checks-fixtures"),
+            ("scripts/run-bash32.sh", "# no suite mapping: scripts/run-bash32.sh; these preflight.sh guards list it: bash32-wrapper"),
+            ("ship-pr/SKILL.md", "# no suite mapping: ship-pr/SKILL.md; these preflight.sh guards list it:"
+                                 " prompt-fixtures prompt-checks-fixtures"),
             ("lib/ludics/prreview/__init__.py", "# no suite mapping: lib/ludics/prreview/__init__.py"),
         ):
             with self.subTest(path):
@@ -122,28 +123,10 @@ class Selections(unittest.TestCase):
                 if not helper.rsplit("/", 1)[-1].startswith(("test_", "__init__")):
                     self.assertNotIn(helper, text, suite)
 
-    def test_the_suites_that_sweep_a_changed_file_are_named(self) -> None:
-        text = {"bidi-controls", "wake-lab"}
-        shell = text | {"mkdir-claims", "ps-pipes"}
-        scripts = shell | {"jq-shapes", "scratch-dirs"}
-        for path, want in (
-            ("ship-pr/SKILL.md", text),
-            ("lib/ludics/owed.py", text | {"mkdir-claims"}),
-            ("lib/ludics/tests/test_owed.py", text | {"mkdir-claims", "scratch-dirs"}),
-            ("scripts/test-py.sh", scripts | {"parse-guards", "suite-foot"}),
-            ("scripts/test-fleet-peers.py", text | {"mkdir-claims", "scratch-dirs"}),
-            ("scripts/wake-lab-idle.sh", scripts),  # no test, and not on check-parse-guards.sh's own list
-            ("scripts/wake-lab.sh", scripts | {"parse-guards"}),  # on it
-            ("ship-pr/hooks/ship-pr-nudge.sh", shell | {"scratch-dirs"}),  # outside check-jq-shapes.sh's globs
-            ("scripts/py", shell),  # bash by its first line alone
-        ):
+    def test_the_note_on_sweeping_suites_is_the_same_for_every_path(self) -> None:
+        for path in ("ship-pr/SKILL.md", "scripts/wake-lab-idle.sh", "scripts/test-py.sh", "lib/ludics/owed.py", "new"):
             with self.subTest(path):
-                lines = self.select(path)
-                self.assertEqual(lines[-1], owed.CARRY_NOTE)
-                self.assertTrue(lines[-2].startswith(owed.SWEEP_NOTE), lines[-2])
-                named = {name.removeprefix("scripts/test-").removeprefix("check-").removesuffix(".sh")
-                         for name in lines[-2].removeprefix(owed.SWEEP_NOTE).split()}
-                self.assertEqual(named, want)
+                self.assertEqual(self.select(path)[-2:], [owed.SWEEP_NOTE, owed.CARRY_NOTE])
 
     def test_every_suite_that_judges_the_checkout_is_a_sweep(self) -> None:
         judge = re.compile(r'^expect "(this checkout|the current repository tree) passes|^(leaks|tracked)=.*\(', re.M)
@@ -306,38 +289,41 @@ class CommittedRange(unittest.TestCase):
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
         ):
             with self.subTest(path):
-                *lines, sweeps, carry = self.select(path, "\n", "\n# edit\n")
-                self.assertEqual(lines, want)
-                self.assertTrue(sweeps.startswith(owed.SWEEP_NOTE), sweeps)
-                self.assertEqual(carry, owed.CARRY_NOTE)
+                self.assertEqual(self.select(path, "\n", "\n# edit\n"), [*want, owed.SWEEP_NOTE, owed.CARRY_NOTE])
 
     def test_a_whole_file_names_what_forced_it(self) -> None:
         transport, config = "lib/ludics/fleetworker/transport.py", "lib/ludics/fleetworker/config.py"
         text = (ROOT / transport).read_text(encoding="utf-8")
         old, new = assignment(transport, "UNREACHABLE")
-        line = text[:text.index("\n" + old)].count("\n") + 2
         comment, tag = re.findall(r"(?m)^(#.*\n)(BG_RUN_TAG = )", text)[0]
-        gone = text[:text.index(comment + tag)].count("\n") + 1
-        for path, before, after, why in (
-            (transport, old, new, f"line {line} is outside its parts, UNREACHABLE"),
-            (transport, '"""Reaching', '"""Reaching:', "line 1 is outside its parts"),
-            # A deletion: the new version's next line is a part, unchanged, so the old one's is named.
-            (transport, comment + tag, tag, f"line {gone} of the old version, deleted, is outside its parts"),
-            # Not one, though the new text ends as the old did.
-            (transport, comment + tag, comment + comment + tag, f"line {gone + 1} is outside its parts"),
-            (transport, old + "\n", "", f"line {line} of the old version, deleted, is outside its parts, UNREACHABLE"),
-            (config, "    lab_host: str\n", "    lab_host: str | None\n",
-             "Config or load_config changed by more than one new field with one reader"),
+        above, below = re.findall(rf"(?m)^(#.*\n){re.escape(old)}\n(\n)", text)[0]
+        at, gone = (text[:text.index(found)].count("\n") + 1 for found in (above + old, comment + tag))
+        for path, before, after, was, now in (
+            (transport, old, new, at + 1, at + 1),
+            (transport, '"""Reaching', '"""Reaching:', 1, 1),
+            (transport, comment + tag, tag, gone, gone),  # a deletion
+            (transport, comment + tag, comment + comment + tag, gone + 1, gone + 1),  # an insertion
+            # Two deletions around an unchanged statement, which the note must not name.
+            (transport, above + old + "\n" + below, old + "\n", at, at),
         ):
-            with self.subTest(why):
+            with self.subTest(before=before, after=after):
                 lines = self.select(path, before, after)
-                self.assertEqual(lines[0], f"# whole file {path}: {why}")
+                self.assertEqual(lines[0], f"# whole file {path}: the versions first differ outside its parts"
+                                           f" at old line {was}, new line {now}")
                 self.assertIn(LAUNCH, lines)
+        lines = self.select(config, "    lab_host: str\n", "    lab_host: str | None\n")
+        self.assertEqual(lines[0], f"# whole file {config}: Config or load_config changed, not in the one form that narrows")
+        self.assertIn(LAUNCH, lines)
         lines = self.select(FLEET, "\nSECTIONS=(", "\n# edit\nSECTIONS=(")
-        self.assertRegex(lines[0], rf"^# {FLEET} changed: all sections, line [0-9]+ is outside its parts$")
+        self.assertRegex(lines[0], rf"^# {FLEET} changed: all sections, the versions first differ outside its parts"
+                                   r" at old line ([0-9]+), new line \1$")
         # A module with no parts has the one line, so nothing forced it.
         self.assertFalse(any(line.startswith("# whole file") for line in self.select(
             "lib/ludics/fleetworker/slot.py", *WHOLE)))
+
+    def test_lines_shift_apart_past_an_edited_part(self) -> None:
+        self.assertEqual(owed.outside("a\nPART\nb\n", "a\nPART\nMORE\nc\n", {"p": (2, 7)}, {"p": (2, 12)}),
+                         "the versions first differ outside its parts at old line 3, new line 4")
 
     def test_parts_of_the_configuration_and_the_transport(self) -> None:
         config, transport = "lib/ludics/fleetworker/config.py", "lib/ludics/fleetworker/transport.py"

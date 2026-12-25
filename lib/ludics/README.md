@@ -308,8 +308,8 @@ the checkout's current map. Use `--paths PATH ...` instead for checkout-relative
 hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
 The files that are no module and may have a line are `FILES` in `checkprompts/suitemap.py`.
 A `#` line is a note, every other line a command. The notes name uncovered paths for a person to
-assess, what forced the whole line of a module that has parts, and uncommitted changes, which are
-not read. See `owed.py` for the exact boundaries.
+assess, where two versions of a module that has parts first differ outside them, and uncommitted
+changes, which are not read. See `owed.py` for the exact boundaries.
 CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips
 (#938), so a line that is too short also skips the suite there, until `main`'s full run.
 So give a module the suites of every job that runs its code, not only of its own command:
@@ -349,10 +349,9 @@ The inputs of the other suites that copy the package (ludics#2026), each with it
 - `test-post-merge-cleanup.sh`, `scripts/test-py.sh` and CI's `run-pr-review-hostile.sh` copy all of
   `lib/`, so any edit there, a unit test's included, voids their greens.
 
-The suites of the lint guards sweep the checkout, each by its guard's scope. An edit voids the green
-of each one `owed` names in its note: `test-check-bidi-controls.sh` for every text file,
-`test-suite-foot.sh` for the shell suites alone. `test-wake-lab.sh` looks for a hardware address in
-every tracked file. `sweepers` in `owed.py` holds the scopes.
+The suites of the lint guards also judge files across the checkout, each by its guard's scope, and
+`test-wake-lab.sh` looks for a hardware address in tracked files. `owed` names them in one fixed note,
+the same for every diff: check the guard's own scope before carrying a green of one.
 
 ```
 issue-wave/templates/
@@ -586,7 +585,6 @@ checkmkdir/__main__.py checkmkdir/scanner.py
     lib/ludics/tests/test_checkmkdir.py
     scripts/test-check-ps-pipes.sh
     lib/ludics/tests/test_checkpspipe.py
-    lib/ludics/tests/test_owed.py
 
 checkpspipe/__main__.py checkpspipe/scanner.py
     scripts/test-check-ps-pipes.sh
