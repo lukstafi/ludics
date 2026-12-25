@@ -525,10 +525,11 @@ to pick cases (repeat `-k` for OR, not pytest's `"a or b"`) — for example,
 `scripts/run-against-base.sh --command --also lib/ludics/tests/test_bgrun.py -- scripts/py -m unittest ludics.tests.test_bgrun.Parse.test_every_form`).
 When unittest exits 5 (`NO TESTS RAN`, e.g. a `-k` filter matched nothing), that is refused with
 125 and the corrected command rather than reported as a base failure (#1338). So is a run, in either
-form, naming a test that unittest cannot load, a misspelled one say (#1622); in the suite form,
-before any test runs (#2027). A red test that ended in an import error tested nothing: the lines
-after the result line name each one, the file `--also` could carry, and whether any other test was
-red; the exit status stays (#2027; the header's *AN IMPORT IS NO TEST* says what is read). A `lib/`
+form, naming a test that unittest cannot load, a misspelled one say (#1622); through `scripts/py -m
+unittest`, in either form, before any test runs (#2027). There too a red test that ended in an import
+error tested nothing: the lines after the result line name each one, the file `--also` could carry,
+and whether any other test was red; the exit status stays (#2027; the header's *AN IMPORT IS NO TEST*
+says what is read). A `lib/`
 file that discovery never runs (not `test_*.py`, or below a directory with no `__init__.py`) is
 refused, and so is a run whose `scripts/py` never started an interpreter (125, not a base failure). A base older
 than `scripts/py` falls back to plain `python3 <file>` and says so. A `*.py` file outside `lib/`

@@ -1526,10 +1526,12 @@ else
   ko "a module that fails to import on the base: rc=$rc -- $out"
 fi
 # A test that an import error ended on the base tested nothing, and the lines after the result say so
-# (#2027). test_quotes ends in an error that only quotes one, and a chain ends in its last exception.
+# (#2027). test_quotes and test_group end in an error that only holds one; -b captures test_nested's
+# whole report of a run of its own.
 printf '%s\n' 'NEW = 1' >"$P/lib/toy/fresh.py"
 printf '%s\n' 'def add(a, b):' '    return a + b' 'def twice(a):' '    return a + a' >"$P/lib/toy/calc.py"
 cat >"$P/lib/toy/tests/test_imports.py" <<'EOF'
+import sys
 import unittest
 
 
@@ -1552,12 +1554,17 @@ class T(unittest.TestCase):
         if add(2, 3) != 5:
             raise ValueError("a child said:\nTraceback (most recent call last):\n  File x\nImportError: quoted")
 
-    def test_captured(self):
+    def test_group(self):
         from toy.calc import add
-        if add(2, 3) != 5:
-            chain = "During handling of the above exception, another exception occurred:"
-            print(f"\n{chain}\n\nTraceback (most recent call last):\n  File x\nImportError: captured")
-            raise ValueError("a real failure")
+        try:
+            import toy.fresh
+        except ImportError as error:
+            raise ExceptionGroup("the base lacks it", [error])
+        self.assertEqual(add(2, 3), 5)
+
+    def test_nested(self):
+        unittest.TextTestRunner(stream=sys.stderr).run(unittest.TestSuite())
+        import toy.fresh
 
     @unittest.expectedFailure
     def test_unexpected_one(self):
@@ -1579,9 +1586,9 @@ else
   ko "a run red only on import errors: rc=$rc -- $out"
 fi
 run_py lib/toy/tests/test_imports.py -b
-if [ "$rc" -eq 1 ] && [ "$(grep -c 'is an import error, not a test result' <<<"$out")" -eq 2 ] \
-  && grep -qF 'note: 2 of 7 red tests stopped at an import -- those are no control' <<<"$out"; then
-  ok "...beside real failures only the import errors are named, not an error that quotes one or follows one in captured output"
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'is an import error, not a test result' <<<"$out")" -eq 3 ] \
+  && grep -qF 'note: 3 of 8 red tests stopped at an import -- those are no control' <<<"$out"; then
+  ok "...beside real failures only the import errors are named, not an error that quotes or groups one"
 else
   ko "import errors beside real failures: rc=$rc -- $out"
 fi
@@ -1591,20 +1598,63 @@ if [ "$rc" -eq 1 ] && ! grep -qF 'import error' <<<"$out"; then
 else
   ko "a real base failure: rc=$rc -- $out"
 fi
+run_py lib/toy/tests/test_imports.py -b -k test_nested
+if [ "$rc" -eq 1 ] && grep -qF 'note: 1 of 1 red tests stopped at an import -- nothing was tested' <<<"$out"; then
+  ok "...a captured report of a run inside the test does not hide its import error"
+else
+  ko "a nested report under -b: rc=$rc -- $out"
+fi
+run_py lib/toy/tests/test_imports.py -k test_group
+if [ "$rc" -eq 1 ] && grep -qF 'ExceptionGroup: the base lacks it' <<<"$out" && ! grep -qF 'stopped at an import' <<<"$out"; then
+  ok "...and an exception group that holds one is not one"
+else
+  ko "an exception group: rc=$rc -- $out"
+fi
+# The file named is one --also takes, from lib/, the import root scripts/py sets.
+hint() { # LABEL WANT: the hint of test_module's note, WANT being all that follows the error
+  run_py lib/toy/tests/test_imports.py -k test_module
+  if [ "$rc" -eq 1 ] && grep -qxF "run-against-base: note: ERROR test_module (toy.tests.test_imports.T.test_module) is an import error, not a test result: ModuleNotFoundError: No module named 'toy.fresh'$2" <<<"$out"; then
+    ok "$1"
+  else
+    ko "$1: rc=$rc -- $out"
+  fi
+}
+mkdir -p "$P/lib/toy/tests/toy"
+: >"$P/lib/toy/tests/toy/fresh.py"
+hint "...the file beside the suite is not the one scripts/py would import" ' (--also lib/toy/fresh.py could carry it)'
+rm -rf "$P/lib/toy/tests/toy"
+mv "$P/lib/toy/fresh.py" "$TMP/fresh.py"
+ln -s "$TMP/fresh.py" "$P/lib/toy/fresh.py"
+hint "...a symlink, which --also refuses, is not named" ''
+rm -f "$P/lib/toy/fresh.py"
+g init -q "$P/lib/toy/fresh"
+: >"$P/lib/toy/fresh/__init__.py"
+hint "...nor is a file of a nested repository" ''
+rm -rf "$P/lib/toy/fresh"
+mv "$TMP/fresh.py" "$P/lib/toy/fresh.py"
 run_py lib/toy/tests/test_imports.py --also lib/toy/fresh.py -k test_module
 if [ "$rc" -eq 0 ]; then ok "...and carrying the file it named lets the test run"; else ko "--also the named file: rc=$rc -- $out"; fi
-# The command form's output is read too, but a report above a suite's own tally is a case's fixture.
+# The command form's scripts/py -m unittest is the same main; any other command is not read.
 run_py --command --also lib/toy/tests/test_imports.py -- scripts/py -m unittest toy.tests.test_imports.T.test_module
-if [ "$rc" -eq 1 ] && grep -qF 'note: 1 of 1 red tests stopped at an import -- nothing was tested' <<<"$out"; then
-  ok "...and the command form's unittest report is read the same way"
+if [ "$rc" -eq 1 ] && grep -qF 'note: 1 of 1 red tests stopped at an import -- nothing was tested' <<<"$out" \
+  && grep -qF 'command: ./scripts/py -m unittest toy.tests.test_imports.T.test_module (the run tree' <<<"$out"; then
+  ok "...and the command form's scripts/py -m unittest is read the same way"
 else
   ko "import error in the command form: rc=$rc -- $out"
 fi
-run_py --command --also lib/toy/tests/test_imports.py -- sh -c 'scripts/py -m unittest toy.tests.test_imports.T.test_module; echo "3 passed, 1 failed"; exit 1'
-if [ "$rc" -eq 1 ] && grep -qF 'exit 1 on origin/main: 3 passed, 1 failed' <<<"$out" && ! grep -qF 'stopped at an import' <<<"$out"; then
-  ok "...but not one above a suite's own tally, whose verdict it is not"
+run_py --command --also lib/toy/tests/test_imports.py -- scripts/py -m unittest toy.tests.test_imports toy.tests.test_imports.T.test_no_such
+if [ "$rc" -eq 125 ] && grep -qF 'unittest could not load toy.tests.test_imports.T.test_no_such in origin/main' <<<"$out" && ! grep -q '^Ran ' <<<"$out"; then
+  ok "...and refuses a name it cannot load before any test runs"
 else
-  ko "a nested unittest report: rc=$rc -- $out"
+  ko "unloadable name in the command form: rc=$rc -- $out"
+fi
+run_py --command --base fixed -- scripts/py -m unittest discover -s lib -t lib -p 'test_*.py'
+if [ "$rc" -eq 0 ] && grep -qF 'Ran 1 test' <<<"$out"; then ok "...and still discovers"; else ko "discover in the command form: rc=$rc -- $out"; fi
+run_py --command --also lib/toy/tests/test_imports.py -- sh -c 'scripts/py -m unittest toy.tests.test_imports.T.test_module'
+if [ "$rc" -eq 1 ] && grep -qF 'exit 1 on origin/main: FAILED (errors=1)' <<<"$out" && ! grep -qF 'stopped at an import' <<<"$out"; then
+  ok "...while another command's output is not read"
+else
+  ko "unittest inside another command: rc=$rc -- $out"
 fi
 rm -f "$P/lib/toy/fresh.py" "$P/lib/toy/tests/test_imports.py"
 printf '%s\n' 'def add(a, b):' '    return a + b' >"$P/lib/toy/calc.py"
@@ -2390,13 +2440,23 @@ fi
 printf '%s\n' '[[mutant]]' 'name = "a hang"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "add()"' 'new = "sleep 60; add()"' >"$TMP/m.toml"
 out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_CAP_FLOOR=2 "$RAB" test-toy.sh --mutants "$TMP/m.toml" 2>&1)
 rc=$?
+cap_says() { # FLOOR: the cap the last batch printed is 5 times its printed time, FLOOR at least, and is what its mutant ran under
+  local took cap want
+  read -r took cap <<<"$(sed -n 's/^run-against-base: batch: the run with no mutant took \([0-9]*\)s, so each mutant is stopped after \([0-9]*\)s .*/\1 \2/p' <<<"$out")"
+  [ -n "$cap" ] || return 1
+  want=$((5 * took))
+  [ "$want" -ge "$1" ] || want=$1
+  [ "$cap" -eq "$want" ] && grep -qxF "run-against-base: timeout: ${cap}s" <<<"$out"
+}
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: [1] a hang: MISSED, exit 124 (timed out), nothing red: a hang is no kill' <<<"$out" \
-  && grep -qE '^run-against-base: batch: the run with no mutant took [0-9]+s, so each mutant is stopped after [0-9]+s ' <<<"$out"; then
+  && cap_says 2; then
   ok "with no --timeout a hanging mutant is stopped at a multiple of the unmutated run's time, and is MISSED"
 else
   ko "a hanging mutant with no --timeout: rc=$rc -- $out"
 fi
 printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
+run_rab test-toy.sh --mutants "$TMP/m.toml"
+if [ "$rc" -eq 0 ] && cap_says 60; then ok "...at 60 s for a quick suite"; else ko "the cap's floor: rc=$rc -- $out"; fi
 run_rab test-toy.sh --mutants "$TMP/m.toml" --timeout 0
 if [ "$rc" -eq 0 ] && ! grep -qF 'is stopped after' <<<"$out" && ! grep -qF 'run-against-base: timeout:' <<<"$out"; then
   ok "...and an explicit --timeout 0 sets no cap"

@@ -51,7 +51,9 @@
 # carried in but the files named with --also. The options follow `--command` (or precede it, or
 # both: `--base <ref> --command ...`), and a `--` is required to end them: every word after it
 # is the command's argv, verbatim (an option name or another `--` included); any other word
-# before it is refused. The program is one of two forms, and nothing else is accepted:
+# before it is refused. (`scripts/py -m unittest` is started inside a few lines of this helper's
+# own, AN IMPORT IS NO TEST below; its arguments are still verbatim.) The program is one of two
+# forms, and nothing else is accepted:
 #   - a word with no `/`: a program on PATH (`sh`, `dune`), which must be found here as a file
 #     (`type -P`, the search the exec makes), through an absolute PATH entry, and outside this
 #     checkout -- one inside it is the live working tree's copy, so name it by its path instead.
@@ -177,20 +179,17 @@
 # a name there, tested nothing, though unittest counts it as an ERROR and its verdict is FAILED. After
 # the result line, a run that failed names each such ERROR and, in a plain base run, the
 # working-tree file --also could carry; then it says how many of the red tests they are. The exit
-# status and the result line stay what they were. BOUNDARY, of what is read, in either form:
-#   - the text report of unittest's own runner (TextTestResult, uncoloured), and only the last one in
-#     the output: `===` rule, `ERROR: <test>`, `---` rule, traceback, up to a `---` rule and `Ran <n>
-#     tests`. A run that printed none (the timeout, a crash while loading: a module that raises
-#     anything but an ImportError as it is imported ends unittest itself) gets no note. Nor does one
-#     whose output has a `<n> passed, <m> failed` line, unless it is a lib/ unittest suite: the
-#     verdict is then that line's, and a report above it is some case's fixture;
-#   - the exception that ended the test, the last of a chain, when its printed name is exactly
-#     ImportError or ModuleNotFoundError. A subclass, a member of an exception group, and one that is
-#     only quoted in a message or in captured output (`-b`) are not read, but for a message that quotes
-#     a whole chain of tracebacks, which the text does not tell from the test's own;
-#   - the file: for `No module named 'a.b'` and `cannot import name 'c' from 'a.b'`, the module's .py
-#     file or __init__.py below the suite's directory, lib/ or the root, when the working tree's is
-#     not what ran. Any other import error is named with no file.
+# status and the result line stay what they were. BOUNDARY:
+#   - the runs read are unittest's own main under scripts/py: a lib/ suite, and the command form's
+#     `scripts/py -m unittest ...`. Each is started with a few lines of this helper around that main,
+#     which note the exceptions its result is given; no printed text is read. Any other run gets no
+#     note: plain python3, another command or runner, a shell suite, a run the timeout stopped, and a
+#     module that raises anything but an ImportError as it is imported, which ends unittest itself;
+#   - the exception that ended the test (or its class's or module's set-up), when its class is
+#     ImportError or ModuleNotFoundError itself: no subclass, and no member of an exception group;
+#   - the file: for `No module named 'a.b'` and `cannot import name 'c' from 'a.b'`, the module's own
+#     below lib/, the one import root scripts/py sets, when the working tree's is not what ran and
+#     --also would take it. Any other import error is named with no file.
 # Whether the import is itself what the change repairs is the reader's to judge.
 # A suite that is not a `*.py` file runs as itself (it must be executable). A `*.py` suite is run
 # the way CI runs it, so the base run is the one CI would make:
@@ -208,8 +207,9 @@
 #     unittest runner exits 5 (`NO TESTS RAN`, e.g. a `-k` filter matched nothing), that is refused
 #     as 125 too with the corrected command, never reported as a base failure (#1338). A test name
 #     in the suite args that unittest cannot load is refused once every name is loaded, before any
-#     test runs (#2027); in the command form, and under a base with no scripts/py, the same
-#     refusal is read from the output after the run;
+#     test runs (#2027), and so in the command form's `scripts/py -m unittest ...`; in any other
+#     command, and under a base with no scripts/py, the same refusal is read from the output after
+#     the run;
 #   - a base older than scripts/py (before 2026-10-05) has none: the file then runs under plain
 #     `python3 <file>`, as it did before, and the run says so;
 #   - a `*.py` file outside lib/ (issue-wave/scripts/test-fleet-execution.py, say) runs under plain
@@ -1234,6 +1234,18 @@ fi
 # Submodules are not checked out in the base worktree. One on the suite's own path is refused
 # below; one elsewhere cannot be judged from here, so the result line names them instead.
 uninit_subs=$(git -C "$WT" ls-files -s 2>/dev/null | awk '$1 == "160000" { n++ } END { print n + 0 }')
+# not_below_submodule <rel>: dies when the base has a submodule above the path. It is checked out as an
+# empty directory: the suite would fail there for want of neighbours the base does have, which is a
+# false result, not a negative control.
+not_below_submodule() {
+  local dir=$1
+  while case "$dir" in */*) true ;; *) false ;; esac do
+    dir=${dir%/*}
+    case "$(git -C "$TOP" ls-tree "$sha" -- "$dir" 2>/dev/null)" in
+    160000\ *) die "$dir is a submodule in $base; run the helper inside that repository" ;;
+    esac
+  done
+}
 # install <abs> <rel>: the working tree's file at <rel>, written into the base worktree. The path
 # is installed one component at a time, and at each one whatever the base has there -- a symlink,
 # a file, a directory where the file now is -- is replaced, never followed: the working tree's
@@ -1241,14 +1253,10 @@ uninit_subs=$(git -C "$WT" ls-files -s 2>/dev/null | awk '$1 == "160000" { n++ }
 # so every component above the file is a real directory in the working tree too.)
 install() {
   local dest=$WT rest=$2
+  not_below_submodule "$2"
   while case "$rest" in */*) true ;; *) false ;; esac do
     dest="$dest/${rest%%/*}"
     rest=${rest#*/}
-    # A submodule in the base is checked out as an empty directory: the suite would fail there
-    # for want of neighbours the base does have, which is a false result, not a negative control.
-    case "$(git -C "$TOP" ls-tree "$sha" -- "${dest#"$WT"/}" 2>/dev/null)" in
-    160000\ *) die "${dest#"$WT"/} is a submodule in $base; run the helper inside that repository" ;;
-    esac
     if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
       rm -f "$dest" || die "cannot replace ${dest#"$WT"/} in the base worktree"
     fi
@@ -1336,21 +1344,27 @@ fi
 # never the base's result. The mark is made inside the suite's own run, so whatever scripts/py's
 # interpreter search does (a candidate that hangs, a relative one) is bounded by --timeout and
 # resolved from the base worktree, exactly as the run is.
-py_note=
-started=
-if [ -n "$module" ]; then
-  if [ -f "$WT/scripts/py" ] && [ -x "$WT/scripts/py" ]; then
-    started="$SCRATCH/started"
-    # `-m unittest <module>`, spelled through runpy so the mark comes first; unittest's __main__
-    # then reads sys.argv[1:] (the module and the suite args) as `python -m unittest` would.
-    # unittest loads every name before it runs any test, and stands a `_FailedTest` in for one it
-    # cannot load. Between the two, a name whose own target is missing ends the run, written to
-    # `started`: the rule of `unloaded` (below), read from the exceptions instead of the log. A
-    # `_FailedTest` of any other reason is left to run as unittest runs it.
-    RUN=(./scripts/py -c 'import runpy, sys
+#
+# unittest loads every name before it runs any test, and stands a `_FailedTest` in for one it cannot
+# load. Between the two, a name whose own target is missing ends the run, written to the mark: the rule
+# of `unloaded` (below), read from the exceptions instead of the log. A `_FailedTest` of any other
+# reason is left to run as unittest runs it. After the run <mark>.red has the red tests that an import
+# error ended (AN IMPORT IS NO TEST, in the header), two lines each -- the test, then the error, for a
+# module that could not be imported the one inside it -- and last a line with the count of all the red
+# tests. A result of the tests' own, a runner they start in this process, is not this run's.
+UNITTEST_MAIN='import runpy, sys
 mark = sys.argv.pop(1)
 open(mark, "w").close()
 import re, unittest
+ended = []
+def noting(method):
+    def note(result, *args):
+        if args[-1] is not None and args[-1][0] in (ImportError, ModuleNotFoundError):
+            ended.append((result, args[-2], args[-1][1]))
+        return method(result, *args)
+    return note
+for method in "addError", "addSubTest":
+    setattr(unittest.TestResult, method, noting(getattr(unittest.TestResult, method)))
 def tests(suite):
     for test in suite:
         yield from tests(test) if isinstance(test, unittest.TestSuite) else [test]
@@ -1362,16 +1376,36 @@ def missing(name, test):
         return error.name == test._testMethodName and error.name in name.split(".")
     absent = re.findall(r"^ModuleNotFoundError: No module named \x27(.*?)\x27", str(error), re.M)
     return any((name + ".").startswith(module + ".") for module in absent)
+def reason(error):
+    inside = re.findall(r"^(?:ImportError|ModuleNotFoundError): .*", str(error), re.M)
+    return inside[-1] if inside else type(error).__name__ + ": " + str(error)
+def write_red(result):
+    lines = [line for whose, test, error in ended if whose is result for line in (str(test), reason(error))]
+    lines.append(str(len(result.errors) + len(result.failures) + len(result.unexpectedSuccesses)))
+    with open(mark + ".red", "w") as out:
+        out.writelines(" ".join(line.split()) + "\n" for line in lines)
 run = unittest.TestProgram.runTests
 def run_loaded(program):
-    for name, loaded in zip(program.testNames or (), program.test):
+    for name, loaded in zip(getattr(program, "testNames", None) or (), program.test):
         if any(missing(name, test) for test in tests([loaded])):
             with open(mark, "w") as out:
                 out.write(name)
             sys.exit(1)
-    run(program)
+    try:
+        run(program)
+    finally:
+        if getattr(program, "result", None) is not None:
+            write_red(program.result)
 unittest.TestProgram.runTests = run_loaded
-runpy.run_module("unittest", run_name="__main__", alter_sys=True)' "$started" "$module")
+runpy.run_module("unittest", run_name="__main__", alter_sys=True)'
+py_note=
+started=
+if [ -n "$module" ]; then
+  if [ -f "$WT/scripts/py" ] && [ -x "$WT/scripts/py" ]; then
+    started="$SCRATCH/started"
+    # `-m unittest <module>`, spelled through runpy so the mark comes first; unittest's __main__
+    # then reads sys.argv[1:] (the module and the suite args) as `python -m unittest` would.
+    RUN=(./scripts/py -c "$UNITTEST_MAIN" "$started" "$module")
     RUN_SHOWN="./scripts/py -m unittest $module"
   elif [ -e "$WT/scripts/py" ] || [ -L "$WT/scripts/py" ]; then
     # Only a base with no scripts/py at all predates it. One that is there but cannot run (not
@@ -1389,6 +1423,13 @@ if [ -n "$CMD_MODE" ]; then
   shown=$(printf '%q ' "${RUN[@]}" "$@")
   where="from PATH"
   [ -z "$CMD_PATH" ] || where="the run tree's copy"
+  # The same main, with the mark: scripts/py is the launcher the suite form uses. One that never makes
+  # the mark ran no unittest, which is 125 as it is there.
+  if [ -n "$CMD_PATH" ] && [ "$rel" = scripts/py ] && [ "${1-}" = -m ] && [ "${2-}" = unittest ]; then
+    shift 2
+    started="$SCRATCH/started"
+    RUN=(./scripts/py -c "$UNITTEST_MAIN" "$started")
+  fi
   say "command: ${shown% } ($where) against $base ($(git -C "$TOP" rev-parse --short "$sha"))"
 else
   say "$rel (working tree) against $base ($(git -C "$TOP" rev-parse --short "$sha"))"
@@ -1615,7 +1656,7 @@ refuse_unittest_no_tests() {
 }
 # Gate on `started` (the `scripts/py -m unittest` runner), not just `module`, so an old base
 # falling back to plain `python3 ./<file>` keeps its own exit 5.
-if [ -n "$started" ] && [ -z "$timed_out" ] && [ "$rc" -eq 5 ]; then
+if [ -n "$module" ] && [ -n "$started" ] && [ -z "$timed_out" ] && [ "$rc" -eq 5 ]; then
   refuse_unittest_no_tests "$@"
 fi
 
@@ -1676,52 +1717,10 @@ if [ -z "$timed_out" ] && [ -n "$ENV_UNCHECKED" ]; then
 fi
 [ "$uninit_subs" -eq 0 ] \
   || say "note: $base has $uninit_subs submodule(s), not checked out here; a failure that reaches into one is not the base's"
-# AN IMPORT IS NO TEST (header). import_reds: the red tests of the log's last unittest report that an
-# import error ended, two lines each -- the test, then the error, for a module that could not be
-# imported the one inside it -- and last a line with the count of all the report's red tests.
-import_reds() {
-  tr -d '\000\r' <"$LOG" | LC_ALL=C awk '
-    BEGIN { for (i = 0; i < 70; i++) { eq = eq "="; dash = dash "-" } }
-    function finish() {
-      if (error ~ /^(ImportError|ModuleNotFoundError)(:|$)/) { n++; test[n] = name; why[n] = cause != "" ? cause : error }
-      at = ""; error = ""; cause = ""
-    }
-    # The report is whole at its count: keep it, and start on a later one.
-    /^Ran [0-9]+ tests? in / && before == dash {
-      out = ""
-      for (i = 1; i <= n; i++) out = out test[i] "\n" why[i] "\n"
-      out = out red "\n"
-      n = red = 0; at = ""
-    }
-    { last = before; before = $0 }
-    $0 == eq { finish(); at = "rule"; next }
-    at == "rule" {
-      at = ""
-      # The unexpected successes are one list under one rule.
-      if (/^UNEXPECTED SUCCESS: /) { red++; at = "rule" }
-      if (/^(ERROR|FAIL): /) red++
-      if (/^ERROR: /) { name = substr($0, 8); at = "name" }
-      next
-    }
-    $0 == dash { if (at == "name") at = "trace"; else finish(); next }
-    # The exception is the first line of a traceback that is not indented; what follows it is its
-    # message, unless the sentence that joins a chain comes first and another traceback after it.
-    at == "trace" && !/^([ \t]|$)/ && !/^Traceback \(most recent call last\):$/ {
-      error = $0; chained = 0
-      at = /^ImportError: Failed to import test module: / ? "module" : "message"
-      next
-    }
-    # What `-b` captured follows the exception, and may hold any traceback.
-    (at == "module" || at == "message") && /^(Stdout|Stderr):$/ { at = ""; next }
-    at == "module" && last ~ /^[ \t]/ && !/^([ \t]|$)/ { cause = $0; next }
-    at == "message" && /^(During handling of the above exception, another exception occurred|The above exception was the direct cause of the following exception):$/ { chained = 1; next }
-    at == "message" && chained && /^Traceback \(most recent call last\):$/ { at = "trace"; next }
-    at == "message" && !/^$/ { chained = 0 }
-    END { printf "%s", out }'
-}
-# also_for <import error>: the working-tree file, if any, that --also could carry for it.
+# also_for <import error>: the working-tree file, if any, that --also could carry for it (header, AN
+# IMPORT IS NO TEST), judged by the checks --also itself makes, whose refusal ends their subshell.
 also_for() {
-  local quoted module= name= stem root file
+  local quoted module= name= stem file
   quoted=${1#*\'}
   case "$1" in
   "ModuleNotFoundError: No module named '"*) module=${quoted%%\'*} ;;
@@ -1734,33 +1733,29 @@ also_for() {
   case "$module" in '' | *[!A-Za-z0-9_.]*) return ;; esac
   case "$name" in *[!A-Za-z0-9_]*) return ;; esac
   module=${module//.//}
-  # A name may be a submodule, which is then a file of its own.
+  # A name may be a submodule, which is then a file of its own; a package comes before a module.
   for stem in ${name:+"$module/$name"} "$module"; do
-    for root in "$suite_dir" lib/ ''; do
-      for file in "$root$stem.py" "$root$stem/__init__.py"; do
-        if [ -f "$TOP/$file" ] && ! cmp -s "$TOP/$file" "$WT/$file"; then
-          # --also reads a path from the cwd.
-          [ "$(pwd -P)" = "$TOP" ] || file=$TOP/$file
-          printf '%s' "$file"
-          return
-        fi
-      done
+    for file in "lib/$stem/__init__.py" "lib/$stem.py"; do
+      if [ -f "$TOP/$file" ] && ! cmp -s "$TOP/$file" "$WT/$file" \
+        && (resolve "$TOP/$file" && [ "$R_REL" = "$file" ] && not_below_submodule "$file") >/dev/null 2>&1; then
+        # --also reads a path from the cwd.
+        [ "$(pwd -P)" = "$TOP" ] || file=$TOP/$file
+        printf '%s' "$file"
+        return
+      fi
     done
   done
 }
-if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] \
-  && { [ -n "$started" ] || ! grep -a -q -E '[0-9]+ passed, [0-9]+ failed' "$LOG"; }; then
+if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && [ -n "$started" ] && [ -f "$started.red" ]; then
   plain=
   [ -n "$SNAPSHOT$MUTANT_K" ] || [ $((${#MUT_REL[@]} + ${#REV_SHA[@]})) -gt 0 ] || plain=1
-  suite_dir=
-  if [ -z "$CMD_MODE" ]; then case "$rel" in */*) suite_dir=${rel%/*}/ ;; esac; fi
   n=0
   while IFS= read -r red && IFS= read -r why; do
     n=$((n + 1))
     file=
     [ -z "$plain" ] || file=$(also_for "$why")
     say "note: ERROR $red is an import error, not a test result: $why${file:+ (--also $(printf '%q' "$file") could carry it)}"
-  done < <(import_reds)
+  done <"$started.red"
   if [ "$n" -gt 0 ]; then
     if [ "$n" -eq "$red" ]; then none=" -- nothing was tested, so this run is NO control"; else none=" -- those are no control"; fi
     say "note: $n of $red red tests stopped at an import$none: carry a test's own helper with --also, or take --mutate or --revert on the code under test"
