@@ -1,16 +1,20 @@
 """``board times <wave>`` (ludics#2055): what a wave's close-out reports of its time. How long its
 batches waited for a slot, how much slot time stood idle on each box, and how long its tasks took from
-launch to merge. Read-only: no lease, no identity, and nothing is written on any box.
+launch to merge. It takes no lease, needs no identity, and changes no board, registry record or log. The
+registry's listing takes its shared lock, as any ``execution list`` does, which makes the lock file on an
+anchor that has none.
 
 THE WINDOW is the wave's first ``launched_at`` (its board's ``created_at`` when no row has one) to its last
-merge, or to now while a row is still open or no merge time could be read.
+merge, or to now while a row is still open or a merged row's merge time is not known.
 
 WHAT EACH FIGURE COUNTS
 
 - ``slot waiting``: the ``waited`` of the wave's own batches that ended in the window, over every box's
-  batch log (batchlog.py): the wait for a measurement to conclude plus the queue for a free slot. A
-  batch is the wave's when it names a request the registry or the board gives the wave, or a checkout
-  of the wave on that box (its rows' placements, its records' checkouts), or ran in one. Any other
+  batch log (batchlog.py): what the slot's own process waited on that box, for a measurement to
+  conclude and then for a free slot. A leg's waits on its caller's box come before that process and are
+  not in it, so a leg held back there by a measurement can say 0. A batch is the wave's when it names a
+  request the registry or the board gives the wave, or a checkout of the wave on that box (its rows'
+  placements, its records' checkouts, the one a tip-run of its loops ran in), or ran in one. Any other
   batch is no wave's here: a merge build in a scratch tree, say.
 - ``idle slots, <box>``: the box's correctness slots, as configured today, times the window, less the
   time its logged batches ran, whichever wave's they are. The time a measurement was outstanding on
@@ -113,6 +117,7 @@ class Tasks:
     took: list[float] = made(default_factory=list[float])
     unmerged: list[str] = made(default_factory=list[str])
     open: list[str] = made(default_factory=list[str])
+    unread: bool = False  # a merge whose time is not known: it may be the last
     gaps: list[str] = made(default_factory=list[str])
 
 
@@ -149,6 +154,7 @@ def tasks_of(cfg: Config, rows: Sequence[dict[str, Any]]) -> Tasks:
         if merge is None:
             out.unmerged.append(f"{task} (its PR is not merged)")
         elif isinstance(merge, str):
+            out.unread = True
             out.gaps.append(f"task {task} has no merge time: {merge}")
         else:
             out.merged.append(merge)
@@ -184,10 +190,9 @@ class Wave:
 def wave_of(cfg: Config, wave: str, rows: Sequence[dict[str, Any]], records: Sequence[dict[str, Any]]) -> Wave:
     out = Wave()
 
-    def placed(box: str, checkout: str) -> None:
+    def placed(box: str, *checkouts: str) -> None:
         out.boxes.add(fleet_name(cfg, box))
-        if checkout:
-            out.checkouts.setdefault(fleet_name(cfg, box), set()).add(checkout)
+        out.checkouts.setdefault(fleet_name(cfg, box), set()).update(filter(None, checkouts))
 
     for row in rows:
         keys, _ = checked(fields_of(row))
@@ -198,10 +203,17 @@ def wave_of(cfg: Config, wave: str, rows: Sequence[dict[str, Any]], records: Seq
         for box, path in placements_of(row):
             placed(box, path)
     for record in records:
+        if field(record, "request", "wave") != wave:
+            continue
+        host = str(field(record, "request", "execution_host"))
+        placed(host)
         # A measurement runs in a hold, which the batch log has no line for.
-        if field(record, "request", "wave") == wave and field(record, "request", "kind") != "measurement":
+        if field(record, "request", "kind") != "measurement":
             out.requests.add(str(record.get("request_id")))
-            placed(str(field(record, "request", "execution_host")), recorded_checkout(record))
+            placed(host, recorded_checkout(record))
+            # A tip-run's slot names no request and no checkout: only where it ran tells it (tiprun.py).
+            if record.get("tip_run") is True and isinstance(ran := record.get("remote_checkout"), str):
+                placed(host, ran)
     return out
 
 
@@ -269,7 +281,7 @@ def cmd_times(cfg: Config, wave: str) -> int:
                     " as the wave's by the board alone")
     now = datetime.now(timezone.utc)
     started = min(tasks.launched, default=when_of(doc.get("created_at")) or now)
-    closed = not tasks.open and bool(tasks.merged)
+    closed = not tasks.open and not tasks.unread and bool(tasks.merged)
     window = (started, max(started, *tasks.merged) if closed else now)
     ours = wave_of(cfg, wave, rows, records or [])
 

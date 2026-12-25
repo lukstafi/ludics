@@ -1,7 +1,7 @@
 """``fleetworker/wavetimes.py`` (``board times``, ludics#2055), whole runs over fixtures: a board kept by
 the store under a scratch anchor, each box's batch log read through the real far-side read (``other``
 over an ssh on PATH that runs here, ``asleep`` one that does not answer), and the registry's and
-GitHub's answers given."""
+GitHub's answers given, but for the case that reads the scratch anchor's own registry."""
 
 import contextlib
 import io
@@ -12,9 +12,10 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
-from ludics.fleetworker import board, wavetimes
+from ludics.fleetworker import board, execution, wavetimes
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
+from ludics.tests.test_fleetworker_registry import plant
 from ludics.tests.test_fleetworker_status import SCRIPT, Anchor
 
 SSH = """#!/bin/sh
@@ -81,14 +82,16 @@ class Times(Anchor):
         self.assertEqual([args[:2], args[3:]], [["pr", "view"], ["--repo", "o/r", "--json", "state,mergedAt"]])
         return self.merges[args[2]]
 
-    def times(self, listing: Done | None = None) -> tuple[int, list[str]]:
+    def times(self, listing: Done | None = None, real: bool = False) -> tuple[int, list[str]]:
+        """The report; ``real`` reads the registry on the scratch anchor instead of a given listing."""
+        given = execution.listing if real else mock.Mock(return_value=listing or Done(0, json.dumps(self.registry)))
         cfg = load_config(SCRIPT, self.env, host="testbox")
         clock = mock.Mock(wraps=datetime)
         clock.now.return_value = datetime.fromisoformat(self.now)
         out = io.StringIO()
         with (contextlib.redirect_stdout(out), mock.patch.dict(os.environ, self.env, clear=True),
               mock.patch.object(wavetimes, "datetime", clock), mock.patch.object(wavetimes, "gh_json", self.github),
-              mock.patch.object(wavetimes, "listing", return_value=listing or Done(0, json.dumps(self.registry)))):
+              mock.patch.object(wavetimes, "listing", given)):
             rc = board.cmd_board(cfg, ["times", "w"])
         return rc, out.getvalue().splitlines()
 
@@ -173,6 +176,12 @@ class Times(Anchor):
         self.assertEqual(lines[4:6], ["launch to merge: median 3.5 h (1 of 8 tasks)",
                                       "closed without a merge: t4 (dropped), t8 (its PR is not merged)"])
 
+    def test_a_merge_time_not_known_leaves_the_window_open(self) -> None:
+        self.merges["2"] = "gh pr view 2 exit 1: down"  # the last to merge
+        lines = self.gaps("task t2 has no merge time: o/r#2 could not be read (gh pr view 2 exit 1: down)")
+        self.assertEqual(lines[0], "WAVE TIMES w: 2026-01-05T10:00:00Z to 2026-01-05T20:00:00Z, 10.0 h (first launch to now)")
+        self.assertRegex(lines[1], "^slot waiting: 4 batches logged")
+
     def test_the_registry_adds_the_waves_own_records(self) -> None:
         self.log("other", self.BEFORE, batch("13:00", "14:00", 5, request="w-extra"), batch("13:00", "14:00", 7, cwd="/w/dispatched"))
         self.assertRegex(self.times()[1][1], "^slot waiting: 2 batches logged")
@@ -182,6 +191,26 @@ class Times(Anchor):
         self.registry += [{"request_id": "w-far", "state": "concluded",
                            "request": {"wave": "w", "kind": "correctness", "execution_host": "gone"}}]
         self.assertIn("idle slots, gone: not known", self.times()[1])
+
+    def test_a_box_that_only_measured_for_the_wave_is_named_when_it_left_the_roster(self) -> None:
+        self.registry += [{**measured("gone", "11:00", "12:00"), "request": {
+            "wave": "w", "kind": "measurement", "execution_host": "gone"}}]
+        rc, lines = self.times()
+        self.assertEqual((rc, lines[4]), (3, "idle slots, gone: not known"))
+        self.assertRegex(lines[-1], "^INCOMPLETE: batch log unread on gone: ")
+
+    def test_a_loops_tip_run_is_the_waves_by_where_it_ran(self) -> None:
+        self.log("other", self.BEFORE, batch("13:00", "14:00", 5, cwd="/loops/multidev"))
+        self.assertRegex(self.times()[1][1], "^slot waiting: 2 batches logged")
+        # As waveloop.payload_of reserves it and tiprun.py records it: no ``checkout``.
+        run: dict[str, Any] = {"request_id": "w-multidev-1", "state": "concluded", "tip_run": True,
+                               "remote_checkout": "/loops/multidev", "request": {
+                                   "wave": "w", "worker": "coordinator", "transport": "coordinator", "integration": True,
+                                   "kind": "correctness", "execution_host": "other"}}
+        self.registry.append(run)
+        self.assertRegex(self.times()[1][1], "^slot waiting: 3 batches logged")
+        del run["tip_run"]  # any other record's is where a run was read, a shared clone perhaps
+        self.assertRegex(self.times()[1][1], "^slot waiting: 2 batches logged")
 
     def test_an_unread_registry_is_said_and_an_unreached_anchor_ends_the_report(self) -> None:
         lines = self.gaps("the registry could not be read, so a measurement's time counts as idle and a batch is"
@@ -193,7 +222,7 @@ class Times(Anchor):
         self.registry[:] = [measured("other", "09:00", None)]
         self.assertIn("idle slots, other: none open; a measurement held the box 4.0 h", self.times()[1])
 
-    def test_the_report_writes_nothing_and_a_wave_without_a_board_has_none(self) -> None:
+    def test_the_report_changes_no_board_record_or_log(self) -> None:
         def files() -> dict[str, bytes]:
             found: dict[str, bytes] = {}
             for folder, _, names in os.walk(self.root):
@@ -202,8 +231,16 @@ class Times(Anchor):
                         found[os.path.join(folder, name)] = f.read()
             return found
         before = files()
-        self.assertEqual(self.times()[0], 0)
+        self.assertEqual(self.times(real=True)[0], 0)
+        lock = os.path.join(self.root, "executions.lock")  # the registry's own, made by its first listing
+        self.assertEqual(files(), {**before, lock: b""})
+        plant(self.root, "token")
+        before = files()
+        rc, lines = self.times(real=True)
+        self.assertEqual((rc, lines[4]), (3, "idle slots, mac: not known"), "the planted records' box, so they were read")
         self.assertEqual(files(), before)
+
+    def test_a_wave_without_a_board_has_no_report(self) -> None:
         os.remove(os.path.join(self.root, "boards", "w.json"))
         self.assertEqual(self.times(), (1, []))
 
