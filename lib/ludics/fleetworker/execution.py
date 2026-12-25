@@ -110,8 +110,10 @@ and a ``not-launched`` conclusion, which describes no run, reads nothing.
 
 THE BATCH EVIDENCE (ludics#181): a conclusion of a STANDING reservation, in any of its forms, gets
 its worker's batches since the reservation appended to its evidence the same way, read from the
-execution host's batch log (``batchlog.py``, whose header says which lines are normally missing).
-It is a convenience: an unread log or an empty list is said, and refuses nothing.
+execution host's batch log (``batchlog.py``, whose header says which lines are normally missing); a
+``not-launched`` one (THE UNUSED LEG's, say) reads nothing here either. It is a convenience: a log
+that cannot be read, a host that has left the roster included, or an empty list is said, and
+refuses nothing.
 
 THE RUN'S REQUEST (ludics#1063). A bg-run.sh directory may name the request it was made for, in its
 ``request`` file, which ``execution leg`` writes when it is the directory's own command (leg.py's
@@ -186,11 +188,11 @@ from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
     UNREACHABLE,
+    BoxRefused,
     Done,
     bg_run_path,
     carried_bg_run,
     check_box,
-    emit_var,
     err,
     fleet_name,
     far_argv,
@@ -565,15 +567,18 @@ fi
 
 
 # Far side of THE CO-TENANT EVIDENCE and THE BATCH EVIDENCE, on the execution host: a file of JSON
-# lines in the box's slot directory. Args: box, file name.
-# Prints `none=<path>`, or `path=<path>`, `size=<bytes>` and the file's last MiB.
-SLOT_RECORD = r"""f="$SLOT_STATE/$1/$2"
+# lines in the box's slot directory. That directory is the box's own (transport.FORWARDED), so it is
+# resolved there, from the environment the slot reads it from, as config.py's slot_state is.
+# Args: box, file name. Prints `none=<path>`, or `path=<path>` and the file's last bytes, one more
+# than SLOT_RECORD_READ: the one read says both what is there and whether anything was left out.
+SLOT_RECORD = r"""s=${FLEET_SLOT_STATE:-$HOME/.local/state/fleet-execution-slots}
+case "$s" in \$HOME/*) s=$HOME/${s#\$HOME/} ;; esac
+f="$s/$1/$2"
 [ -f "$f" ] || { printf 'none=%s\n' "$f"; exit 0; }
-size=$(wc -c < "$f") || exit 1
-printf 'path=%s\nsize=%s\n' "$f" "$(printf '%s' "$size" | tr -d ' ')"
-tail -c 1048576 "$f"
+printf 'path=%s\n' "$f"
+tail -c 1048577 "$f"
 """
-SLOT_RECORD_READ = 1048576  # the newest MiB of the file: a longer one names what it left out
+SLOT_RECORD_READ = 1048576  # the newest MiB of the file: a longer one says what it left out
 
 
 # How a conclusion's evidence names a revision the worker's result line gave.
@@ -1517,18 +1522,19 @@ def reserved_since(lines: list[dict[str, Any]], created: str, key: str = "at") -
 
 @dataclass(frozen=True)
 class SlotRecord:
-    """SLOT_RECORD's answer: ``text`` None for no such file; ``size`` its bytes when only the last
-    SLOT_RECORD_READ of them were read, else 0."""
+    """SLOT_RECORD's answer: ``text`` None for no such file; ``cut`` when it is not known to be all of it."""
 
     path: str
     text: str | None
-    size: int = 0
+    cut: bool = False
 
 
 def slot_record(cfg: Config, host: str, name: str, what: str) -> SlotRecord | str:
     """The file ``name`` of ``host``'s slot directory, or the clause saying that ``what`` is unread."""
-    script = prelude(cfg, host) + emit_var("SLOT_STATE", cfg.slot_state) + SLOT_RECORD
-    done = run_on(cfg, host, script, [host, name], capture=True)
+    try:
+        done = run_on(cfg, host, prelude(cfg, host) + SLOT_RECORD, [host, name], capture=True)
+    except BoxRefused as refused:  # a host that left the roster: its record must still conclude
+        return f"{what} unread on {host}: {' '.join(refused.message.split())}"
     if done.unreachable:
         return f"{what} unread: {host} did not answer"
     first, _, rest = done.out.partition("\n")
@@ -1537,14 +1543,10 @@ def slot_record(cfg: Config, host: str, name: str, what: str) -> SlotRecord | st
     path = first.split("=", 1)[1]
     if first.startswith("none="):
         return SlotRecord(path, None)
-    second, _, rest = rest.partition("\n")
-    size = second.removeprefix("size=")
-    if not (second.startswith("size=") and size.isdecimal() and size.isascii()):
-        return f"{what} unread on {host}: {second[:200]!r} is no size"
-    if int(size) <= SLOT_RECORD_READ:
+    if len(rest.encode("utf-8", "surrogateescape")) <= SLOT_RECORD_READ:
         return SlotRecord(path, rest)
-    # The read starts mid-line: its first line is a fragment, dropped whole.
-    return SlotRecord(path, rest.partition("\n")[2], int(size))
+    # The read may start mid-line: its first line is dropped whole.
+    return SlotRecord(path, rest.partition("\n")[2], cut=True)
 
 
 def gpu_record_evidence(cfg: Config, host: str, request: str, created: str = "") -> str:
@@ -1558,9 +1560,8 @@ def gpu_record_evidence(cfg: Config, host: str, request: str, created: str = "")
         return (f"no GPU co-tenant record on {host} ({path}): the measurement ran under no"
                 f" `execution hold --request {request}` there, or under one older than ludics-lite#566")
     cut = ""
-    if read.size:
-        cut = (f"the record is {read.size} bytes, of which its last {SLOT_RECORD_READ} were read, so the"
-               " earliest snapshots are left out; ")
+    if read.cut:
+        cut = f"only the record's last {SLOT_RECORD_READ} bytes were read, so the earliest snapshots are left out; "
     lines, older = reserved_since(cotenants.read_lines(read.text), created)
     if older:
         cut += f"{older} snapshot(s) older than the reservation left out; "
@@ -1573,14 +1574,13 @@ def batch_evidence(cfg: Config, host: str, request: str, checkout: str, created:
     read = slot_record(cfg, host, batchlog.NAME, "execution slot batch log")
     if isinstance(read, str):
         return read
-    lines, older = reserved_since(cotenants.read_lines(read.text or ""), created, "ended")
+    lines, _ = reserved_since(cotenants.read_lines(read.text or ""), created, "ended")
     batches = [batch for line in lines if (batch := batchlog.batch_of(line)) is not None
                and batchlog.is_workers(batch, request, checkout)]
-    # The file is in the order the batches ended: with an older end in the part read, none is missed.
-    cut = f"only the log's last {SLOT_RECORD_READ} bytes were read; " if read.size and not older else ""
+    cut = f"; only the log's last {SLOT_RECORD_READ} bytes were read, so earlier ones may be missing" if read.cut else ""
     if not batches:
-        return f"no execution slot batch of this worker logged on {host} ({read.path}){'; ' + cut[:-2] if cut else ''}"
-    return f"execution slot batches on {host} ({host}:{read.path}): {cut}{batchlog.listed(batches)}"
+        return f"no execution slot batch of this worker logged on {host} ({read.path}){cut}"
+    return f"execution slot batches on {host} ({host}:{read.path}): {batchlog.listed(batches)}{cut}"
 
 
 def box_clause(evidence: str, recorded: str, host: str) -> bool:

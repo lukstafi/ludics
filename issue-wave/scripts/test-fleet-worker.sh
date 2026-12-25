@@ -6154,9 +6154,9 @@ hrun() { # <name> <exit or -> <launch head or -> <dirty lines or -> [worktree] -
   printf 'exit: %s\n' "$2" > "$d/log"; [ "$2" = - ] || printf '%s\n' "$2" > "$d/exit"
   [ "$3" = - ] || { printf '%s\n' "$3" > "$d/head"; printf '%s' "${4#-}" > "$d/dirty"; }
 }
-hreq() { # <id> [standing: true|false] -> a reservation payload file, requested at the base (#634)
-  jq -n --arg id "$1" --arg rev "$hbase" --argjson standing "${2:-true}" --arg co "$hwt" '{request_id:$id, wave:"w", worker:$id, transport:"subagent",
-    issue:"o/r#605", purpose:"standing fixture", agent_host:"testbox", execution_host:"testbox", repository:"o/r",
+hreq() { # <id> [standing: true|false] [host] -> a reservation payload file, requested at the base (#634)
+  jq -n --arg id "$1" --arg host "${3:-testbox}" --arg rev "$hbase" --argjson standing "${2:-true}" --arg co "$hwt" '{request_id:$id, wave:"w", worker:$id, transport:"subagent",
+    issue:"o/r#605", purpose:"standing fixture", agent_host:"testbox", execution_host:$host, repository:"o/r",
     requested_revision:$rev, kind:"correctness"} + (if $standing then {standing:true, checkout:$co} else {} end)' > "$TMP/$1.json"
   setup_step "could not reserve $1 (setup)" "${FWH[@]}" execution run "$TMP/$1.json"
 }
@@ -6265,6 +6265,28 @@ setup_step "could not run worker-later (setup)" hbatch "$hwt" true worker-later
 expect "...and its retry, a batch later, is the registry's harmless retry" 0 '"state": "concluded"' -- \
   hb hb-batches --evidence "last words" --verdict fail
 grep -Fq "worker-later" <<<"$out" && ko "the retry recomposed its evidence: $out" || ok "...with the batches the conclusion recorded"
+# Another box's slots are where that box's own environment says, not where the caller's does: each
+# root here has a log of its own.
+FWHO=(env FLEET_BOXES="testbox other" SHIM_SSH_LOCAL=other SHIM_SSH_ENV="$TMP/hb-other-env.sh" "$FW")
+printf 'export FLEET_SLOT_STATE=%q\n' "$TMP/other slots" > "$TMP/hb-other-env.sh"
+hother() { # <id> -> a plain conclusion of a standing record on other, reserved and dispatched here
+  hreq "$1" true other
+  jq -n --arg id "$1" --arg sha "$hhead" --arg co "$hwt" '{request_id:$id, verdict:"fail", log:"/dev/null", evidence:"last words",
+    observed_sha:$sha, remote_checkout:$co, handle:"fixture"}' > "$TMP/$1.done.json"
+}
+hother hb-far; hother hb-left
+obatch() { # <word> [VAR=value]: a batch of the worker's, run on other
+  sh -c 'cd "$1" && shift && exec "$@"' x "$hwt" env FLEET_BOXES="testbox other" FLEET_LOCAL_BOX=other SHIM_SSH_LOCAL=testbox ${2:+"$2"} "$FW" execution slot --wait 0 -- true "$1"
+}
+setup_step "could not run a batch on other (setup)" obatch on-other FLEET_SLOT_STATE="$TMP/other slots"
+setup_step "could not log a decoy batch for other in the caller's own slots (setup)" obatch callers-root
+expect "a conclusion reads another box's batch log in that box's own slot directory" 0 \
+  "last words; execution slot batches on other (other:$TMP/other slots/other/batches.jsonl): 1 ended, 0 of them not exit 0: [^ ]* exit 0, [0-9]*s, waited [0-9]*s: true on-other\"" -- \
+  "${FWHO[@]}" execution conclude "$TMP/hb-far.done.json"
+expect "a standing record whose box has left the roster still concludes, its batch log unread" 0 \
+  "last words; execution slot batch log unread on other: " -- \
+  env FLEET_BOXES="testbox" "$FW" execution conclude "$TMP/hb-left.done.json"
+[ "$(hstate hb-left)" = concluded ] && ok "...concluded" || ko "hb-left is $(hstate hb-left)"
 # The answer lost, the retry comes after the worker moved its checkout on: the recorded SHA stands.
 git -C "$hwt" commit -q --allow-empty -m "moved on"
 expect "...and a retry once the checkout has moved on is the registry's harmless retry" 0 "\"observed_sha\": \"$hhead\"" -- \
@@ -6505,6 +6527,8 @@ lreq() { # <id> [host] [kind] [revision] -> run it, print the payload path
 }
 leg() { "${FWL[@]}" execution leg "$@"; }
 marks() { grep -c '' "$LEG_MARK"; }
+LEG_BATCHES="$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl"
+batches() { [ ! -e "$LEG_BATCHES" ] || grep -c '' "$LEG_BATCHES"; } # the box's batch log, in lines
 last_line() { tail -n 1 <<<"$out"; }
 legwin() { # <id> -> open a measurement window on testbox under that id
   jq -n --arg id "$1" '{request_id:$id, wave:"w", worker:$id, transport:"subagent", issue:"o/r#666", purpose:"leg window fixture",
@@ -6572,10 +6596,10 @@ grep -q "^EXECUTION LEG testbox: created $lwt at $lb (claude/topic, fetched from
 grep -q "^runner slot: testbox [2-4] 4 cpu$" <<<"$out" && ok "...inside execution slot, which took a CPU slot for the --cpu it was given" || ko "the runner held no CPU slot: $out"
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...its sentinel the last line, after the runner's own" || ko "last line: $(last_line)"
 # THE BATCH LOG (ludics#181): the slot's own command is the leg's gate; the line names the runner.
-tail -n 1 "$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl" | jq -e --arg wt "$lwt" '.request == "leg-a" and .checkout == $wt
+tail -n 1 "$LEG_BATCHES" | jq -e --arg wt "$lwt" '.request == "leg-a" and .checkout == $wt
   and .cwd == $wt and .command == "tools/check.sh '"'two words' '\$(x)' ''"'" and .exit == 0 and .kind == "cpu"' >/dev/null &&
   ok "...and its line in the box's batch log, naming the request, the worktree and the runner" ||
-  ko "the leg's batch line: $(tail -n 1 "$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl" 2>&1)"
+  ko "the leg's batch line: $(tail -n 1 "$LEG_BATCHES" 2>&1)"
 [ "$(git -C "$lwt" rev-parse HEAD)" = "$lb" ] && [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && ok "...at the branch's commit" || ko "the worktree is not at $lb"
 [ -z "$(git -C "$lco" for-each-ref refs/fleet-leg)" ] && ok "...the private ref deleted" || ko "a fleet-leg ref was left: $(git -C "$lco" for-each-ref refs/fleet-leg)"
 [ "$(git -C "$lco" rev-parse HEAD)" = "$la" ] && ok "...the main checkout untouched" || ko "the main checkout moved"
@@ -6813,9 +6837,11 @@ expect "a controlled leg gives each run the whole --deadline" 0 "control failed 
   sh -c 'sleep 3; if [ -e broken ]; then exit 3; fi; exit 0'
 expect "the checkout spelled another way is still no worktree to move" 1 "is --checkout" -- \
   leg --request leg-a --rev main --checkout "$lwt" --worktree "$lwt/." -- tools/check.sh
+n=$(batches)
 expect "a runner that is no executable command is refused, never a status" 1 "EXECUTION LEG REFUSED testbox: the runner is not an executable command" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/no-such-runner.sh
 grep -q "execution-leg: exit" <<<"$out" && ko "an unexecutable runner printed a sentinel: $out" || ok "...with no sentinel"
+[ "$(batches)" = "$n" ] && ok "...and no line in the batch log" || ko "a runner that never started is logged: $(tail -n 1 "$LEG_BATCHES")"
 expect "a main run that leaves files behind gets no control" 1 "NO CONTROL: the main run left 1 changed or untracked path(s)" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
   sh -c 'if [ ! -e broken ]; then : > leftover; fi; exit 0'
@@ -7018,8 +7044,11 @@ printf '%s\n\n' "$last"
 PLAN
   chmod +x "$lsrc/tools/plan.sh" && git -C "$lsrc" add -A && git -C "$lsrc" commit -q -m planned && lplan=$(git -C "$lsrc" rev-parse HEAD) &&
   git -C "$lsrc" push -q "$lremote" planned && git -C "$lsrc" checkout -q main || ko "could not build the slot-plan fixture (setup)"
+n=$(batches)
 expect "a slot plan that says cpu makes the runs --cpu" 0 "^runner slot: testbox [2-4] 4 cpu$" -- \
   leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh cpu
+[ "$(batches)" = "$((n + 1))" ] && tail -n 1 "$LEG_BATCHES" | grep -Fq '"command":"env LEG_BACKEND=cc tools/check.sh cpu"' &&
+  ok "...with one line in the batch log, the runner's, and none for the plan" || ko "batch log from line $n: $(tail -n 2 "$LEG_BATCHES")"
 grep -q "^plan argv: \[env\] \[LEG_BACKEND=cc\] \[tools/check.sh\] \[cpu\]$" <<<"$out" && grep -q "^plan slot: testbox [2-4] 4 cpu$" <<<"$out" &&
   grep -q "^EXECUTION LEG testbox: slot plan tools/plan.sh (.github/fleet-leg at $lplan): cpu, so the runs take their slot --cpu$" <<<"$out" &&
   ok "...asked in the worktree with the runner's argv, under a --cpu slot of its own, and said" || ko "the plan was not asked as stated: $out"
@@ -8057,6 +8086,8 @@ wait "$lww"; lwwrc=$?
 [ "$lwwrc" = 1 ] && grep -Eq "^EXECUTION LEG REFUSED testbox: leg-y2 cannot run before the runner: (it is suspended by measurement window leg-wy2|measurement leg-wy2 is outstanding on testbox)" "$TMP/leg-ww.out" &&
   [ "$(marks)" = "$n" ] && ok "a window that opens while the leg queues for a slot refuses it at its gate, naming the window, nothing run" ||
   ko "the queued leg behind a window: rc=$lwwrc runs $(marks) (from $n) -- $(cat "$TMP/leg-ww.out")"
+grep -F '"request":"leg-y2"' "$LEG_BATCHES" > "$TMP/leg-y2.logged"; [ $? = 1 ] && ok "...and no line in the batch log" ||
+  ko "a leg refused at its gate is logged: $(cat "$TMP/leg-y2.logged")"
 fixture_done leg-wy2; fixture_done leg-y2
 # THE GATE after the slot's own wait (ludics#1620): a record rebound while its leg queues for a slot is
 # refused there, nothing run, rather than running the commit the registry no longer holds it to.
@@ -9404,7 +9435,7 @@ awk 'BEGIN { for (i = 0; i < 20000; i++) printf "{\"pad\":\"%080d\"}\n", i }' > 
 jq -cn '{hold_pid: 9, event: "opened", at: "T1", probes: [], gpu_processes: []}, {hold_pid: 9, event: "closed", at: "T2", probes: [], gpu_processes: []}' >> "$bigrec"
 jq -n '{request_id:"gpu-big", verdict:"pass", log:"/dev/null", evidence:"fixture: measured",
   observed_sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", remote_checkout:"/tmp/x", handle:"fixture"}' > "$TMP/gpu-big.json"
-expect "a record longer than the MiB a conclusion reads is read from its end, saying what it left out" 0 "the record is [0-9]* bytes, of which its last 1048576 were read, so the earliest snapshots are left out; .*hold 9 opened T1: none" -- \
+expect "a record longer than the MiB a conclusion reads is read from its end, saying what it left out" 0 "only the record's last 1048576 bytes were read, so the earliest snapshots are left out; .*hold 9 opened T1: none" -- \
   "${FWS[@]}" execution conclude "$TMP/gpu-big.json"
 "${FWS[@]}" execution run "$(slotreq gpu-none measurement)" >/dev/null || ko "could not reserve the second GPU measurement (setup)"
 jq -n '{request_id:"gpu-none", verdict:"pass", log:"/dev/null", evidence:"fixture: measured",

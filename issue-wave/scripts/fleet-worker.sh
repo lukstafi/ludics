@@ -269,7 +269,8 @@
 #                          # default); the record's dirty list, launch head and gone worktree go into
 #                          # the evidence, not a refusal (executions.md, Standing iteration reservation);
 #                          # every form's conclusion of a standing record also lists its worker's
-#                          # batches there, read from the execution host's batches.jsonl
+#                          # batches there, read from the execution host's batches.jsonl (a
+#                          # not-launched one lists none)
 #   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--pin-backend <backend>] [--leg <leg>] [--credit] -- <command...>
 #                          # one integration-loop run (ludics-lite#615): yield to anything outstanding
 #                          # on the box but standing reservations, `execution run` the request (its

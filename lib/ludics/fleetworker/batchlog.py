@@ -9,7 +9,8 @@ WHO WRITES THE END. The slot's own process, which has been the command's parent 
 (group.py): it appends the line once the command has ended, before it takes the command's status as
 its own. So the batch's pid, output and verdict are what they are without the log.
 
-THE GRAMMAR. One JSON object a line, in the order the batches ended:
+THE GRAMMAR. One JSON object a line, appended as each batch ends. Slots that end together may append in
+either order, so a reader takes no order from the file:
 
 - ``started``, ``ended``: UTC, ISO 8601, whole seconds: when the slot was taken, and when the command
   had ended;
@@ -35,7 +36,9 @@ LINES ARE MISSING, normally, and a reader says so rather than concluding from it
 
 - a batch of a fleet-worker older than this log, or one still running;
 - a batch whose slot process was killed outright, or whose box went down;
-- a batch refused a slot, or whose command could not be started: it did not run;
+- a batch refused a slot, or whose command could not be started: it did not run. Nor did a leg whose
+  slot ended before its runner started (its gate refused it, or the runner is no executable), as the
+  leg's own ``main-started`` mark says; a leg's slot plan has no line either;
 - a command nested in a slot or a hold: it runs in its enclosing wrapper's place (slot.py,
   ``run_command``), and the enclosing slot's line is the batch's;
 - an ``execution hold``: a measurement, which the registry records;
@@ -65,10 +68,12 @@ from ludics.fleetworker.registry import one_line
 
 NAME = "batches.jsonl"
 COMMAND_WIDTH = 1000  # characters of a command kept: a `sh -c` script can be any length
-# What a leg says of the slot it starts (leg.py): `<request id> <n> <worktree>`, the runner being the
-# last n words of the slot's command. An environment variable and not a flag, which the slot of a box
-# whose checkout is older would refuse; that one ignores this.
+# What a leg says of the slot it starts (leg.py), four lines: its request id; n, the runner being the
+# last n words of the slot's command; the file its runs are marked in; its worktree. An environment
+# variable and not a flag, which the slot of a box whose checkout is older would refuse; that one
+# ignores this.
 LEG_ENV = "FLEET_SLOT_LEG"
+LEG_STARTED = "main-started"  # the mark a leg's shell writes right before it execs its main runner
 SHOWN_COMMAND = 120  # characters of a command a listing keeps
 SHOWN_WIDTH = 4000  # characters of a listing: every read of the registry carries its records' evidence
 
@@ -107,9 +112,10 @@ class BatchLine:
             cwd = None
         words = list(command)
         # Taken out of the environment: what the command starts is not this leg's slot.
-        named = os.environ.pop(LEG_ENV, "").split(" ", 2)
-        if len(named) == 3 and named[1].isascii() and named[1].isdecimal() and 0 < int(named[1]) <= len(words):
-            request, checkout = named[0], named[2]
+        named = os.environ.pop(LEG_ENV, "").split("\n", 3)
+        self.marks = ""  # a leg's: the file that says whether its runner started
+        if len(named) == 4 and named[1].isascii() and named[1].isdecimal() and 0 < int(named[1]) <= len(words):
+            request, self.marks, checkout = named[0], named[2], named[3]
             cwd, words = checkout, words[-int(named[1]) :]
         self.fields: dict[str, Any] = {
             "box": box, "pid": os.getpid(), "request": request or None, "command": cut(shlex.join(words), COMMAND_WIDTH),
@@ -119,9 +125,16 @@ class BatchLine:
         """The slot is held, since ``when`` (its holder record's ``started``)."""
         self.fields |= {"slot": index, "waited": round(time.monotonic() - self.asked), "started": stamp(when)}
 
+    def ran(self) -> bool:
+        if not self.marks:
+            return True
+        with open(self.marks, encoding="utf-8", errors="replace") as marks:
+            return LEG_STARTED in marks.read().splitlines()
+
     def ended(self, code: int, outcome: str) -> None:
         with contextlib.suppress(OSError):
-            append(self.path, {**self.fields, "ended": stamp(time.time()), "exit": code, "outcome": outcome})
+            if self.ran():
+                append(self.path, {**self.fields, "ended": stamp(time.time()), "exit": code, "outcome": outcome})
 
 
 @dataclass(frozen=True)
@@ -189,7 +202,8 @@ def described(batch: Batch) -> str:
 
 
 def listed(batches: Sequence[Batch]) -> str:
-    """The batches on one line, oldest first; past ``SHOWN_WIDTH`` the oldest are counted instead."""
+    """The batches on one line, the first to end first; past ``SHOWN_WIDTH`` those are counted instead."""
+    batches = sorted(batches, key=lambda batch: batch.ended)
     shown: list[str] = []
     left = SHOWN_WIDTH
     for batch in reversed(batches):

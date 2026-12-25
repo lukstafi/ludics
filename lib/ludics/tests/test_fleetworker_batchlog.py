@@ -113,18 +113,32 @@ class Slots(treestate_cases.Fixture):
 
     def test_a_leg_names_its_request_worktree_and_runner(self) -> None:
         worktree = os.path.join(self.dir, "far wt")
+        marks = self.marks("other\nmain-started\n")
         gate = ("sh", "-c", 'printf "%s" "${FLEET_SLOT_LEG-unset}"', "gate")
-        rc, log = self.batch(*gate, "tools/check.sh", "a b", env={batchlog.LEG_ENV: f"w-t1-leg 2 {worktree}"})
+        rc, log = self.batch(*gate, "tools/check.sh", "a b", env={batchlog.LEG_ENV: f"w-t1-leg\n2\n{marks}\n{worktree}"})
         self.assertEqual(rc, 0, log)
         self.assertTrue(log.endswith("unset"), "the command does not inherit the leg's word")
         line = self.lines()[-1]
         self.assertEqual((line["request"], line["checkout"], line["cwd"], line["command"]),
                          ("w-t1-leg", worktree, worktree, "tools/check.sh 'a b'"))
-        for said in ("w-t1-leg", "w-t1-leg x /w", "w-t1-leg 0 /w", "w-t1-leg 99 /w"):
+        for said in ("w-t1-leg", f"w-t1-leg\nx\n{marks}\n/w", f"w-t1-leg\n0\n{marks}\n/w", f"w-t1-leg\n99\n{marks}\n/w"):
             with self.subTest(said=said):
                 self.batch("echo", "ran", env={batchlog.LEG_ENV: said})
                 line = self.lines()[-1]
                 self.assertEqual((line["request"], line["checkout"], line["command"]), (None, None, "echo ran"))
+
+    def marks(self, text: str) -> str:
+        path = os.path.join(self.dir, "marks")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_a_leg_whose_runner_never_started_leaves_no_line(self) -> None:
+        for marks in (self.marks("main-unexecutable\n"), "/dev/null", os.path.join(self.dir, "none")):
+            with self.subTest(marks=marks):
+                rc, log = self.batch("sh", "-c", "exit 1", "tools/check.sh", env={batchlog.LEG_ENV: f"w-t1-leg\n1\n{marks}\n/w"})
+                self.assertEqual(rc, 1, log)
+                self.assertEqual(self.lines(), [])
 
     def test_a_nested_batch_is_its_enclosing_slots_line(self) -> None:
         inner = ('exec "$0" -c "$1" "$2" -- sh -c "exit 6"', os.path.join(treestate_cases.CHECKOUT, "scripts", "py"),
@@ -134,11 +148,12 @@ class Slots(treestate_cases.Fixture):
         self.assertEqual([line["exit"] for line in self.lines()], [6])
 
     def test_the_far_side_reads_a_files_last_mebibyte(self) -> None:
-        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh",
-                          {"FLEET_SLOT_STATE": os.path.dirname(self.slots)}, host="testbox")
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {"FLEET_SLOT_STATE": "/the/callers"}, host="testbox")
+        root = os.path.dirname(self.slots)
+        far = {"PATH": os.environ["PATH"], "HOME": self.dir, "FLEET_SLOT_STATE": root}
 
         def here(_cfg: object, _box: str, script: str, args: list[str], capture: bool = False) -> execution.Done:
-            done = subprocess.run(["bash", "-s", "--", *args], input=script, capture_output=True, text=True, check=False)
+            done = subprocess.run(["bash", "-s", "--", *args], input=script, capture_output=True, text=True, check=False, env=far)
             return execution.Done(done.returncode, done.stdout)
 
         def answer() -> execution.SlotRecord | str:
@@ -147,6 +162,12 @@ class Slots(treestate_cases.Fixture):
 
         os.makedirs(self.slots)
         self.assertEqual(answer(), execution.SlotRecord(self.log, None))
+        far["FLEET_SLOT_STATE"] = "$HOME/state"
+        self.assertEqual(answer(), execution.SlotRecord(self.log, None), "expanded there, as config.local_path does")
+        far["FLEET_SLOT_STATE"] = ""
+        unset = os.path.join(self.dir, ".local/state/fleet-execution-slots/testbox", batchlog.NAME)
+        self.assertEqual(answer(), execution.SlotRecord(unset, None))
+        far["FLEET_SLOT_STATE"] = root
         with open(self.log, "w", encoding="utf-8") as f:
             f.write("a\nb\n")
         self.assertEqual(answer(), execution.SlotRecord(self.log, "a\nb\n"))
@@ -154,7 +175,20 @@ class Slots(treestate_cases.Fixture):
             f.write("x" * 100 + "\n" + ("y" * 99 + "\n") * 10486)
         read = answer()
         assert isinstance(read, execution.SlotRecord) and read.text is not None
-        self.assertEqual((read.size, set(read.text.split("\n"))), (1048701, {"y" * 99, ""}))
+        self.assertEqual((read.cut, set(read.text.split("\n"))), (True, {"y" * 99, ""}))
+        whole = "\u00e9" * (execution.SLOT_RECORD_READ // 2 - 1) + "z\n"  # its last byte is the limit's
+        with open(self.log, "w", encoding="utf-8") as f:
+            f.write(whole)
+        self.assertEqual(answer(), execution.SlotRecord(self.log, whole))
+        with open(self.log, "w", encoding="utf-8") as f:
+            f.write("z" + whole)
+        self.assertEqual(answer(), execution.SlotRecord(self.log, "", cut=True))
+
+    def test_a_host_that_left_the_roster_is_unread(self) -> None:
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {"FLEET_BOXES": "testbox"}, host="testbox")
+        said = execution.batch_evidence(cfg, "gone-box", "w-t1", "/w/t1")
+        self.assertRegex(said, "^execution slot batch log unread on gone-box: .")
+        self.assertNotIn("\n", said)
 
 
 class Lines(unittest.TestCase):
@@ -199,7 +233,9 @@ class Lines(unittest.TestCase):
         self.assertTrue(said.endswith("c..."), said)
 
     def test_a_long_list_counts_the_batches_it_leaves_out(self) -> None:
-        said = batchlog.listed([self.batch(command=f"batch-{i}", exit=i % 2) for i in range(200)])
+        first = datetime.fromisoformat(self.LINE["ended"])
+        logged = [self.batch(command=f"batch-{i}", exit=i % 2, ended=(first + timedelta(seconds=i)).isoformat()) for i in range(200)]
+        said = batchlog.listed([logged[-1], *logged[:-1]])  # whatever order the file has
         self.assertLess(len(said), batchlog.SHOWN_WIDTH + 400)
         shown = said.count("make") + said.count("batch-")
         self.assertTrue(said.startswith(f"200 ended, 100 of them not exit 0: the {200 - shown} earliest not listed; "), said)
@@ -233,14 +269,15 @@ class Evidence(unittest.TestCase):
         unread = "execution slot batch log unread: rog did not answer"
         self.assertEqual(self.read(unread), unread)
 
-    def test_a_cut_log_is_said_unless_it_reaches_back_to_the_reservation(self) -> None:
+    def test_a_cut_log_is_always_said(self) -> None:
         text = json.dumps(Lines.LINE) + "\n"
-        said = f"only the log's last {execution.SLOT_RECORD_READ} bytes were read"
-        self.assertIn(said, self.read(execution.SlotRecord("/s/b", text, 9999999)))
-        long = json.dumps({**Lines.LINE, "started": "2026-12-20T10:00:00+00:00"}) + "\n"
-        self.assertIn(said, self.read(execution.SlotRecord("/s/b", long, 9999999)), "begun before it, ended after")
+        # Slots append in either order: an older line in the part read does not show that none was cut.
         older = json.dumps({**Lines.LINE, "ended": "2026-12-20T10:00:00+00:00"}) + "\n"
-        self.assertNotIn(said, self.read(execution.SlotRecord("/s/b", older + text, 9999999)))
+        said = f"; only the log's last {execution.SLOT_RECORD_READ} bytes were read, so earlier ones may be missing"
+        for kept in (text, older + text, older):
+            with self.subTest(kept=kept):
+                self.assertTrue(self.read(execution.SlotRecord("/s/b", kept, cut=True)).endswith(said))
+                self.assertNotIn(said, self.read(execution.SlotRecord("/s/b", kept)))
 
     def test_every_clause_marks_a_retry(self) -> None:
         for answer in (execution.SlotRecord("/s/b", json.dumps(Lines.LINE)), execution.SlotRecord("/s/b", None),

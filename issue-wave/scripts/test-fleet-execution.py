@@ -25,6 +25,9 @@ REGISTRY = PACKAGED_REGISTRY if PACKAGED_REGISTRY.exists() else SCRIPT.with_name
 # knob added later cannot leak either. Every case that depends on a knob sets it itself.
 for _knob in [k for k in os.environ if k.startswith(('FLEET_', 'ISSUE_WAVE_', 'WAKE_LAB_'))]:
     del os.environ[_knob]
+# A case below makes a repository: a git hook's or `git rebase --exec`'s GIT_DIR would redirect it.
+for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():
+    os.environ.pop(_name, None)
 # A measurement on a lab box probes that box's lane lock (ludics-lite#445), and the real endpoint
 # map makes `rog` and `rog-nv-linux` lab boxes, so no case may reach the real lab's lock directory:
 # every subprocess below inherits this one.
@@ -423,6 +426,36 @@ with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
         out = change('run', bad, expected=1)
         assert "only a coordinator's non-standing correctness reservation can be an integration run" in out, out
         assert 'integ-bad' not in records(), out
+    # `conclude --from-run` on a standing record writes that worker's slot batches into the record
+    # (ludics#181), each with its exit status, and no other worker's.
+    slots = {'FLEET_BOXES': 'mac rog minix fixture', 'FLEET_SLOT_STATE': str(root / 'slots')}
+    checkouts = {name: root / name for name in ('batcher', 'neighbour')}
+    for name, path in checkouts.items():
+        subprocess.run(['git', 'init', '-q', str(path)], check=True)
+        change('run', {**request(name, 'fixture'), 'standing': True, 'checkout': str(path)}, **slots)
+    for name, command, status in (('batcher', ['true', 'batch-green'], 0), ('neighbour', ['true', 'not-theirs'], 0),
+                                  ('batcher', ['sh', '-c', 'exit 7', 'batch-red'], 7)):
+        ran = subprocess.run(['bash', str(SCRIPT), 'execution', 'slot', '--wait', '0', '--', *command], cwd=checkouts[name],
+                             env={**env, **slots}, text=True, capture_output=True, timeout=20)
+        assert ran.returncode == status, ran
+    git = ['git', '-C', str(checkouts['batcher']), '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid']
+    subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'fixture'], check=True)
+    head = subprocess.run([*git, 'rev-parse', 'HEAD'], check=True, text=True, capture_output=True).stdout.strip()
+    run_dir = root / 'batcher-run'
+    run_dir.mkdir()
+    for name, text in dict(cmd='make check', wt=str(checkouts['batcher']), log='exit: 0', exit='0').items():
+        (run_dir / name).write_text(text + '\n')
+    run('execution', 'conclude', '--from-run', str(run_dir), '--request', 'batcher', '--sha', head, **slots)
+    said = records()['batcher']['history'][-1]['data']['evidence']
+    listed = said.partition('; execution slot batches on fixture (fixture:%s): ' % (root / 'slots' / 'fixture' / 'batches.jsonl'))[2]
+    assert listed.startswith('2 ended, 1 of them not exit 0: '), said
+    green, red = listed.partition(': ')[2].split('; ')
+    assert ' exit 0, ' in green and green.endswith(': true batch-green'), said
+    assert ' exit 7, ' in red and red.endswith(": sh -c 'exit 7' batch-red"), said
+    assert 'not-theirs' not in said, said
+    change('conclude', dict(request_id='neighbour', verdict='not-launched', log='/logs/neighbour',
+                            evidence='fixture concluded the standing record at hand-back'), **slots)
+    print('PASS: a standing conclusion from a run records its worker\'s slot batches and their statuses')
     change('conclude', dict(request_id='iterate-4', verdict='not-launched', log='/logs/iterate-4',
                             evidence='fixture concluded the standing record at hand-back'))
     change('conclude', dict(request_id='iterate-5', verdict='not-launched', log='/logs/iterate-5',
