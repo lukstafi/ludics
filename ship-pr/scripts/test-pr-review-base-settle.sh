@@ -122,7 +122,8 @@ test_a_tip_that_changed_a_source_file_is_not_recognized() {
 # unpaginated read of a wide commit answers with one page of ignored paths and hides the source
 # file behind them (ludics-lite#163 review, round 2; the live paging is pinned by
 # pr-review-api-contract.sh, ludics-lite#177). The read asks for every page, and a list of 300 —
-# what an unpaginated read of a wide commit answers — is refused as possibly truncated.
+# what an unpaginated read of a wide commit answers — is refused as possibly truncated, by the
+# commit's name.
 test_a_commits_files_are_read_whole() {
   reset_fixture
   RUNS_1=$(runs_json 1 "$(jq -cn --arg a "$SHA_A" '[{conclusion:"success", head_sha:$a, id:5101}]')")
@@ -137,6 +138,7 @@ test_a_commits_files_are_read_whole() {
   FILES_DEFAULT=$(jq -cn '[range(300) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
   run_base --wait=2
   assert_eq "$BASE_RC" 4 "a file list of 300 may be one truncated page, and truncated is not evidence"
+  assert_contains "$BASE_OUTPUT" "${SHA_C:0:8} changed 300 files or more" "the commit that stopped the proof is named"
   assert_not_contains "$BASE_OUTPUT" "within the paths-ignore of" "no recognition may be claimed"
 }
 

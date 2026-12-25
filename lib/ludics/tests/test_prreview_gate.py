@@ -2136,6 +2136,40 @@ class ChecklessRedBesideRedCheck(unittest.TestCase):
         self.assertIn("stopped  workflow run 102 (docs, cancelled) — its job list could not be read",
                       out.getvalue())
 
+    def test_a_checkless_red_names_the_red_runs_whose_job_list_was_not_read(self) -> None:
+        # ludics#2037: the confirmed red decides the verdict and the re-run targets alone; a second
+        # red run, whose jobs did not answer, is a line of the report an override is checked against.
+        clock = FakeClock()
+        rows = [f"2026-01-01T00:00:0{9 - i}Z\t{rid}\t{rid}\tpush\t{name}\tcompleted\tstartup_failure\t{rid}"
+                for i, (rid, name) in enumerate(((101, "other build"), (102, "setup"), (103, "docs")))]
+        rounds = [{"check-runs": "", "actions/runs?head_sha=h1": "\n".join(rows), "actions/runs/102/jobs": ""}]
+
+        def check(unread: tuple[int, ...]) -> tuple[Gate, str]:
+            def gh(name: str, args: Sequence[str]) -> proc.Completed:
+                if any(f"actions/runs/{rid}/jobs" in " ".join(args) for rid in unread):
+                    return proc.Completed(1, "", "HTTP 502: Bad Gateway")
+                return PhasedGh(clock, rounds)(name, args)
+
+            config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0)
+            session = GhSession(config, run=gh, sleep=lambda _s: None)
+            gate = Gate(session=session, repo="o/r", config=load_gate_config({}),
+                        clock=FuncClock(time=clock.now, sleep=clock.sleep))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gate.check("7", 0), 3 if len(unread) == 3 else 1, out.getvalue())
+            return gate, out.getvalue()
+
+        gate, out = check((101, 103))
+        self.assertEqual((gate.verdict, gate.check_red, gate.red_runs), ("runred", 1, ["102"]), out)
+        self.assertIn("RED — 1 workflow run(s) for this head concluded red with no build check to show for it — "
+                      "102 setup (startup_failure);", out)
+        unread = [line for line in out.splitlines() if line.startswith("  unread ")]
+        self.assertEqual([line.partition(" (HTTP")[0] for line in unread], [
+            f"  unread   workflow run {rid} ({name}, startup_failure): its job list could not be read"
+            for rid, name in ((101, "'other build'"), (103, "docs"))])
+        # None confirmed: the round is unread, as before.
+        check((101, 102, 103))
+
     def test_no_red_check_reads_the_run_list_as_before(self) -> None:
         # A green fold with a checkless red run is still run_signal's runred, reported once.
         old = self.OLD

@@ -1570,7 +1570,13 @@ class AdvisoryStopped(unittest.TestCase):
                     self.assertEqual((alone[0], both[0]), (4, 4), both[1])
                     self.assertNotIn("running now", alone[1])
                     self.assertIn(lines, both[1])
-                    self.assertEqual(both[1].replace(lines, ""), alone[1])
+                    # #2037: the re-run's own note, a cancel's alone, sends the reader to those runs first.
+                    rerun = "pr-review.sh rerun tip o/r main 1000 --all)\n"
+                    wait = (" wait first for every older run named above, since any may still judge the tip; if"
+                            " none does,")
+                    self.assertEqual(both[1].count(f"was cancelled;{wait} put the tip back in line with: {rerun}"),
+                                     int(concl == "cancelled"), both[1])
+                    self.assertEqual(both[1].replace(lines, "").replace(wait, ""), alone[1])
         with self.subTest("the older run is of another commit"):
             _, out, _, _ = self._base(page("cancelled", {**active, "head_sha": B}), "--snapshot", advisory=False)
             self.assertNotIn("older run", out)
@@ -2880,6 +2886,32 @@ class LongRangePathFilterCache(unittest.TestCase):
                       RecognitionLimits(), lambda _name: False)
         self.assertIsNone(reads.range_files(A, chain[-1]))
         self.assertEqual((reads.range_refusal, reads.range_capped), (refused, False))
+
+    def test_a_commit_whose_list_proves_nothing_stops_the_proof_by_name(self) -> None:
+        # ludics#2037: the reason is new, the bound is not: 299 files prove the range, 300 stop it.
+        commits = self._chain(5)
+        at = commits[2]
+        cleared = ("; the proven workflow's next push run, or a full manual run of it, clears this (a merge touching"
+                   " that workflow's own paths starts a push run)")
+        none = f"GitHub lists no changed file for {at[:8]}, so nothing shows that a path filter excludes it"
+        wide = f"{at[:8]} changed 300 files or more, too many for this proof to take as whole"
+        for count, refused in ((0, none), (299, ""), (300, wide)):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as state:
+                # Renames: a list one short of the limit is twice as many paths, and is still cached.
+                files = [{"filename": f"src/{i}.ml", "previous_filename": f"old/{i}.ml"} for i in range(count)]
+                answers = self._range_world(commits, file_overrides={at: files})
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot"], state=state)
+                self.assertEqual(rc, 4 if refused else 0, out + err)
+                if refused:
+                    self.assertIn(f"path-filter proof for Lean\\ proofs not attempted: {refused}{cleared}", out)
+                    # A PR is told why, and is sent for no push run.
+                    reads = Reads(GhSession(config(), run=Endpoints(answers), sleep=lambda _s: None), "o/r",
+                                  RecognitionLimits(), lambda _name: False)
+                    self.assertIsNone(reads.range_files(A, commits[-1]))
+                    self.assertEqual((reads.range_refusal, reads.range_capped), (refused, False))
+                _, _, _, again = base_run(answers, ["main", "--snapshot"], state=state)
+                self.assertEqual(self._commit_reads(again.asked),
+                                 [f"repos/o/r/commits/{at}?per_page=100"] if refused else [])
 
     def test_a_wait_that_settles_on_the_grace_names_the_cap(self) -> None:
         answers = self._range_world(self._chain(251))

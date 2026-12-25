@@ -36,6 +36,15 @@ Boundary: the branch's history was not rewritten inside the range, and every pus
 first-parent chain. ``behind_by`` refuses a rewrite that dropped the judged commit; one that kept it,
 or a push that fast-forwarded the branch from a merge's second parent, is not seen.
 
+WIDE AND EMPTY COMMITS (ludics#2037). A commit with ``MAX_COMMIT_FILES`` listed files or more stops the
+proof, and so does one with none, which gives a filter nothing to be compared with. Either refusal names
+the commit. The bound is this proof's own, not GitHub's: 300 files is what an unpaginated read of a wide
+commit answers, so a list cut there is never taken as whole. GitHub's path filter reads the first 3,000
+files of a diff
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons)
+and its commit endpoint lists no more, with nothing to mark a list cut there. A higher bound turns
+refusals of ``base``, ``checks`` and ``merge`` into greens, so it is a decision about verdicts.
+
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
     cache subdirectories via ``lstat``) and atomically renames a sibling temp file into place
@@ -89,6 +98,7 @@ FILTERED_PUSH_MAX = 1000
 COMMIT_CACHE_DIR = "commit-files"
 COMMIT_CACHE_VERSION = 2
 MAX_COMMIT_CACHE_BYTES = 1_048_576
+MAX_COMMIT_FILES = 300  # WIDE AND EMPTY COMMITS
 MAX_CACHED_PATHS = 600
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -161,9 +171,10 @@ class Reads:
         self.unanswered: GhUnanswered | None = None
         # Why the most recent ``range_files`` call refused its range, when the reason is one a
         # reader can act on: the read cap (ludics#1948), a workflow file the range changed
-        # (ludics#1951), or a range too long to hold only filtered pushes (ludics#1950). "" otherwise;
-        # cleared on every call. ``range_capped`` is whether it was the cap, which says nothing about
-        # the range and which reading again may get past.
+        # (ludics#1951), a range too long to hold only filtered pushes (ludics#1950), or a commit
+        # whose file list proves nothing (ludics#2037). "" otherwise; cleared on every call.
+        # ``range_capped`` is whether it was the cap, which says nothing about the range and which
+        # reading again may get past.
         self.range_refusal = ""
         self.range_capped = False
         # The workflow files the most recent ``range_files`` call saw changed, each with the
@@ -376,8 +387,10 @@ class Reads:
                 return False
         return False
 
-    def commit_files(self, sha: str) -> CommitFiles | None:
-        """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``."""
+    def commit_files(self, sha: str) -> CommitFiles | str | None:
+        """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``;
+        or, for a list that proves nothing (WIDE AND EMPTY COMMITS), a line saying so; or None when
+        the read failed or answered no commit."""
         raw = self.read(
             [
                 "api",
@@ -394,8 +407,12 @@ class Reads:
         rows = nonempty_lines(raw)
         parents = [row[1:] for row in rows if row.startswith("\t")]
         named = [row for row in rows if not row.startswith("\t")]
-        if not parents or not 0 < len(named) < 300:
+        if not parents:
             return None
+        if not named:
+            return f"GitHub lists no changed file for {sha[:8]}, so nothing shows that a path filter excludes it"
+        if len(named) >= MAX_COMMIT_FILES:
+            return f"{sha[:8]} changed {MAX_COMMIT_FILES} files or more, too many for this proof to take as whole"
         commit = CommitFiles(parents[0], nonempty_lines("\n".join(named).replace("\t", "\n")))
         self._write_commit_cache(sha, commit)
         return commit
@@ -466,9 +483,13 @@ class Reads:
                     self.range_capped = True
                     return None
                 reads += 1
-                commit = self.commit_files(sha)
-                if commit is None:
+                answer = self.commit_files(sha)
+                if isinstance(answer, str):
+                    self.range_refusal = f"{answer}{cleared}{started}"
                     return None
+                if answer is None:
+                    return None
+                commit = answer
             parent = commit.parent if parents is None else parents.get(sha, "")
             if parent in ("", "-"):
                 return None

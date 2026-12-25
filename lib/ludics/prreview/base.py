@@ -41,9 +41,10 @@ no verdict to wait for and is no newcomer; one whose ``state`` is missing counts
 A workflow whose newest run is the tip's own, completed ``cancelled`` (two pushes raced into its
 concurrency group), with no judged run of the tip in the rows read and not released by ``--advisory-red``,
 gets a note naming the budgeted whole-run re-run of that run, ``rerun tip`` (rerun.py, #1489):
-nothing else will judge the tip. An older run of that workflow still active at the tip, which a newer
+no later run will judge the tip. An older run of that workflow still active at the tip, which a newer
 stopped run (``cancelled``, released or not, ``stale``, ``action_required``) would hide, is named on a
-line of its own (#1929): a report only, which moves no verdict, no wait and no re-run advice.
+line of its own (#1929): a report only, which moves no verdict and no wait. Any such run may still judge
+the tip, so the re-run note says to wait for them all first (#2037), and names the same command.
 
 Stdout: the verdict line, then on a green or a red the full SHA of the tip read (``  tip      <sha>``,
 what a launch or a GO names), then one line per workflow (and its notes). Exit: 0 green (an interim
@@ -2400,12 +2401,15 @@ class Wait:
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip
             # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
-            # judged run below another commit's): only a re-run of it judges the tip, so the report
-            # names the budgeted command.
+            # judged run below another commit's): no later run judges the tip, so the report names the
+            # budgeted re-run -- to be sent once none of the older runs named above it, each of which
+            # can judge the tip at no cost in runners, has done so (#2037).
             tip_rerun = ""
             if (status == "completed" and tip and f.csha == tip and f.concl == "cancelled"
                     and f.crun and not released and judged_run(raw, f.wfid, tip) is None):
-                tip_rerun = (f"           (the tip's own run was cancelled; put the tip back in line with:"
+                first = (" wait first for every older run named above, since any may still judge the tip; if"
+                         " none does," if older_active else "")
+                tip_rerun = (f"           (the tip's own run was cancelled;{first} put the tip back in line with:"
                              f" {tip_whole_run_advice(f.crun, repo, branch)})\n")
             crun, cattempt = f.crun, f.cattempt
             history: Sequence[RunRow] = self.allruns

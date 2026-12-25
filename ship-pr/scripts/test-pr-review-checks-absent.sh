@@ -740,6 +740,25 @@ test_a_recognition_the_read_cap_stopped_says_so() {
   done
 }
 
+# A commit of 300 files or more proves nothing, on both sides of the grace, and is named (#2037).
+test_a_recognition_a_wide_commit_stopped_names_it() {
+  local age
+  for age in 5 1800; do
+    reset_fixture
+    COMMIT_AGE=$age
+    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+    FILES_JSON=$(jq -cn '[range(300) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
+    run_gate
+    assert_eq "$GATE_RC" 4 "a list of 300 files clears nothing (age $age: $GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "does not clear it (${HEAD_SHA:0:8} changed 300 files or more" \
+      "the commit is named (age $age)"
+    assert_not_contains "$GATE_OUTPUT" "push run" "and no push run is asked for, which clears no PR (age $age)"
+    FILES_JSON=$(jq -cn '[range(299) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
+    run_gate
+    assert_eq "$GATE_RC" 0 "a list of 299 is whole (age $age: $GATE_OUTPUT)"
+  done
+}
+
 test_grace_of_zero_settles_at_once() {
   reset_fixture
   COMMIT_AGE=1
@@ -2791,6 +2810,7 @@ tests=(
   test_fresh_push_with_no_workflow_is_absent_at_once
   test_a_stale_push_a_workflow_fires_on_is_no_verdict
   test_a_recognition_the_read_cap_stopped_says_so
+  test_a_recognition_a_wide_commit_stopped_names_it
   test_grace_of_zero_settles_at_once
   test_finished_run_without_checks_is_absent
   test_advisory_run_does_not_hold_the_gate
