@@ -11,7 +11,6 @@ a coordinator runs on:
   $ANCHOR_STATE/leases/<id>/HALT    that wave's halt, while it stands
   $ANCHOR_STATE/HALT                the fleet-wide halt: any lease holder sets and lifts it
   $ANCHOR_STATE/COORDINATOR.lock    the one lock every lease mutation takes (the prelude's ``take_lock``)
-  $ANCHOR_STATE/COORDINATOR         THE CUTOVER's file (``CLAIM``), while checkouts from before this exist
 
 ``<id>`` is fixed at the first claim and survives adoption, so a wave's halt and its boards stay
 with its lease. The repositories keep the order they were named in: the first is the wave's CORE
@@ -70,8 +69,7 @@ from ludics.fleetworker.transport import err, prelude, run_on
 # opened and parsed by ``lease_parse`` alone, called by ``lease_scan`` (every lease, through
 # ``lease_entry``) and by ``publish`` (the lease it stages, before it replaces one); every other reader -- the caller's
 # lease, a repository's holder, a lease's set, the listings -- takes its facts from ``lease_scan``'s
-# THE LEASE FACTS. The one other file of that shape, THE CUTOVER's $ANCHOR_STATE/COORDINATOR, is
-# no lease under leases/ and is read by the cutover alone, transitional as it is.
+# THE LEASE FACTS.
 LEASES = r"""leases="$ANCHOR_STATE/leases"
 # THE ABSENCE RULE (ludics#1462: written here alone; the shipped stores take its verdicts from THE
 # LEASE FACTS). ``lease_entry <entry>`` reads one entry of the leases directory: 0 when it is a
@@ -367,7 +365,7 @@ written_set() { fact_repos=$lease_repos; fact_set; }
 """
 
 # Args: host token take lockwait id, then the repositories. Every claim runs under the one lock, so
-# two claims cannot both find a repository free (the lock an older checkout's claim takes too).
+# two claims cannot both find a repository free.
 #   plain   refuses a repository another lease holds; else founds the caller's lease on the set, in
 #           the order named (the first is the core), or appends to the lease it already holds the
 #           repositories that are new to it
@@ -377,29 +375,7 @@ CLAIM = LEASES + _PUBLISH + r"""verb=CLAIM host="$1" token="$2" take="$3" lockwa
 mkdir -p "$leases" 2>/dev/null; lock="$ANCHOR_STATE/COORDINATOR.lock"
 msg=$(take_lock "$lock" "$lockwait" "CLAIM FAILED: lease lock on $BOX") || { echo "$msg"; exit 1; }
 tmp="$leases/.claim.$$"; trap 'rm -f "$tmp"; release_lock "$lock"' EXIT
-# THE CUTOVER (transitional: remove with its tests once no checkout from before ludics#1429 can
-# reach the anchor). Such a checkout keeps one fleet-wide lease in $ANCHOR_STATE/COORDINATOR and
-# reads nothing else, so the two formats are fenced from each other through that one file, under
-# the lock both take:
-#   - another coordinator's old lease there refuses every claim: its holder may be launching
-#     anywhere, so no repository can be shown free until its wave has released or re-claimed;
-#   - the caller's own (its token) is the lease it held before it was refreshed, and this claim
-#     replaces it: removed by ``claimed``, once the claim has succeeded, so one that fails keeps it;
-#   - while any project-set lease stands the file is THE MARKER, a record with an empty token,
-#     which no coordinator's token equals: an old checkout's claim and gate read it as a lease held
-#     by another and refuse. ``claimed`` writes it, and the release of the last lease removes it.
-# What it cannot fence: an old checkout's ``claim --take``, which adopts whatever is there.
-old="$ANCHOR_STATE/COORDINATOR" old_mine=
-if [ -e "$old" ] || [ -L "$old" ]; then
-  held=$(sed -n 's/^token=//p' "$old" 2>/dev/null)
-  if [ -n "$token" ] && [ "$held" = "$token" ]; then old_mine=1
-  elif [ -n "$held" ] || [ ! -f "$old" ]; then echo "CLAIM REFUSED: a fleet-wide lease from before project-set leases stands at $old ($(sed -n 's/^host=//p' "$old" 2>/dev/null) since $(sed -n 's/^since=//p' "$old" 2>/dev/null)) -- its coordinator re-claims with --repos once its checkout is refreshed; remove the file only if that coordinator is gone"; exit 1; fi
-fi
-claimed() {
-  [ -z "$old_mine" ] || rm -f "$old"
-  [ -e "$old" ] || printf 'host=project-set leases (fleet-worker.sh coordinator lists them)\ntoken=\nsince=%s\n' "$now" > "$old" 2>/dev/null
-  echo "$1"; exit 0
-}
+claimed() { echo "$1"; exit 0; }
 # A repository is shown free only by reading every lease.
 leases_read "$token" || { echo "CLAIM FAILED: cannot read every lease under $leases on $BOX, so no repository can be shown free"; exit 1; }
 mine=$lease_mine; now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -475,9 +451,6 @@ repos=$(lease_set "$mine")
 rm -f "$mine/lease" 2>/dev/null
 [ ! -e "$mine/lease" ] || { echo "RELEASE FAILED: could not remove $mine/lease on $BOX -- the lease is still held"; exit 1; }
 rmdir "$mine" 2>/dev/null
-# THE MARKER (CLAIM's THE CUTOVER) goes with the last lease.
-any=; lease_scan && [ -z "$lease_facts_out" ] || any=1
-[ -n "$any" ] || [ -n "$(sed -n 's/^token=//p' "$ANCHOR_STATE/COORDINATOR" 2>/dev/null)" ] || rm -f "$ANCHOR_STATE/COORDINATOR"
 echo "RELEASED coordinator lease on $BOX: [$repos]"
 """
 

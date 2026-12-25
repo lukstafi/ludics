@@ -499,12 +499,9 @@ class LeaseFactsShell(unittest.TestCase):
                          (0, "RELEASED coordinator lease on test: [o/a o/b]\n"))
         self.assertEqual(self.anchor(lease.RELEASE, "SEKRIT", "5"), (0, "RELEASE: you hold no lease\n"))
 
-    def test_named_release_preserves_identity_order_and_marker_until_last(self) -> None:
+    def test_named_release_preserves_identity_and_order(self) -> None:
         header = "host=h one\ntoken=T\nsince=s1\n"
         self.lease("a", header + "repo=O/A\nrepo=o/Ab\nrepo=o/c\n")
-        marker = os.path.join(self.root, "COORDINATOR")
-        with open(marker, "w", encoding="utf-8") as f:
-            f.write("token=\n")
 
         def release_one(repo: str) -> int:
             return self.anchor(lease.RELEASE, "T", "5", repo, bashes=("/bin/bash",))[0]
@@ -514,9 +511,7 @@ class LeaseFactsShell(unittest.TestCase):
         with open(os.path.join(self.leases, "a", "lease"), encoding="utf-8") as f:
             self.assertEqual(f.read(), header + "repo=o/Ab\nrepo=o/c\n")
         self.assertEqual(release_one("o/c"), 0)
-        self.assertTrue(os.path.isfile(marker))
         self.assertEqual(release_one("o/ab"), 0)
-        self.assertFalse(os.path.exists(marker))
         self.assertEqual(os.listdir(self.leases), [])
 
     def test_named_release_keeps_the_lease_if_rename_fails(self) -> None:
