@@ -485,13 +485,14 @@ class Reads:
 
     def merged_sample(self) -> str | None:
         """The head of the pull request merged last, as the closed list's first page has it: "" when
-        that page holds none, None when the read did not answer or answered no SHA."""
+        no pull request was ever merged, None when that is not established -- the read did not
+        answer, or a full page holds none, and one below it may."""
         sample = self.read(
             [
                 "api",
                 f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=20",
                 "--jq",
-                '[.[] | select(.merged_at != null) | .head.sha] | (.[0] // "")',
+                '([.[] | select(.merged_at != null) | .head.sha][0]) // (if length < 20 then "" else "-" end)',
             ]
         )
         return None if sample is None or re.search(r"[^0-9a-f]", sample) else sample

@@ -605,6 +605,13 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   MERGED_PRS_JSON='[]'
   run_gate
   assert_eq "$GATE_RC" 0 "a first pull request settles too ($GATE_OUTPUT)"
+  # A full page of closed, unmerged ones says nothing of an older merged one.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn '[range(20) | {merged_at:null, head:{sha:"00"}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "a full page with none merged is no sample ($GATE_OUTPUT)"
   buildkite=$(check_runs_json '[{"name":"buildkite","app":{"slug":"buildkite"}}]')
   reset_fixture
   COMMIT_AGE=20

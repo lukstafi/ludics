@@ -759,6 +759,7 @@ class GateLoop(unittest.TestCase):
             ("a page of the checks", {base: "101\nclaude\tclaude"}, 4, grace),
             ("the base unread", {base: None}, 4, grace),
             ("the merged PRs unread", {base: "0", closed: None}, 4, grace),
+            ("a full page with none merged", {base: "0", closed: "-"}, 4, "another app's check may still appear"),
             ("the merged PR unread", {base: "0", closed: "5a5a", merged: None}, 4, grace),
             ("the list unread", {"actions/workflows?per_page=100": None}, 4, grace),
             ("the head's tree unread", {"contents/.github/workflows?ref=h1": None}, 4, grace),
