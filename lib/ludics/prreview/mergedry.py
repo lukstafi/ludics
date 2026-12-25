@@ -34,18 +34,23 @@ remote-tracking ref (``rev-parse --symbolic-full-name``: ``origin/main``, ``orig
 ``@{u}``) goes to the build as the branch it tracks, ``main``, when its remote is one naming the
 repository, or any remote when no repository is named. The branch is read off git's default layout
 ``refs/remotes/<remote>/<branch>``; a fetch refspec that stores refs otherwise is not read. Every
-other ``--base`` goes as given: a local branch, one named ``origin/main`` included (a name that is
-both is ambiguous to git, and goes as given too), a tag, a SHA, an expression such as
-``origin/main~1``, another repository's remote (``fork/main``), and a ref two remotes' names fit
+other ``--base`` goes as given: a local branch, one named ``origin/main`` included, a tag, a SHA, an
+expression such as ``origin/main~1``, another repository's remote (``fork/main``), and a ref two remotes' names fit
 (``team/a/main`` beside remotes ``team`` and ``team/a``), since the ref does not say which one
 fetched it. A plan that looks something up by branch finds nothing under a name that is no
 branch's, and its answer reads as if there were nothing to find (ludics#1958). So where git does
 not resolve the ``--base`` as typed to one branch, local or remote-tracking (a SHA, a tag, an
-expression, ``HEAD``, an ambiguous name), the plan's report line ends by saying so. The verdict
-and the exit stand: a plan need not read the name. A ``no plan`` or ``no build`` line says nothing
-of it, since no plan ran. The commit judged is the one git resolves: a local branch or tag named
-``origin/main`` wins over the remote's, so a caller who means the latter spells it
-``refs/remotes/origin/main``, as ship-pr's *Open* does.
+expression, ``HEAD``), the plan's report line ends by saying so. The verdict and the exit stand: a
+plan need not read the name. A ``no plan`` or ``no build`` line says nothing
+of it, since no plan ran.
+
+AN AMBIGUOUS NAME. Beside a local branch or tag named ``origin/main``, git reads that name as the
+local ref and only warns, so a ``--base origin/main`` could judge a pair nobody meant and answer
+``no plan``, exit 0. A ``--base`` or ``--head`` whose name matches more than one ref is therefore
+refused, exit 2, naming each (``matching_refs``: git's own lookup rules, gitrevisions(7)); spelled
+whole, ``refs/remotes/origin/main``, it is one ref. The name judged is the revision up to its first
+``~``, ``^`` or ``:``. Not judged, and read as git reads it: a name followed by ``@{...}``, which
+git looks up by other rules, and one ref whose name is also an abbreviated SHA (git takes the ref).
 
 Exit: what merge's build step would make of the pair. 0 the merge would proceed (PASSED, or a ``no
 build`` line saying why); 1 refused (the build failed, or the two do not merge cleanly); 2 usage,
@@ -76,6 +81,7 @@ merge (mergebuild.py's THE SLOT WAIT); a dry run has no ``--wait``, so its defau
 """
 
 import os
+import re
 import shlex
 from dataclasses import replace
 
@@ -168,6 +174,21 @@ def target_name(root: str, repo: str, base_arg: str) -> tuple[str, bool]:
     return base_arg, ref.startswith(("refs/heads/", "refs/remotes/")) and ref in spelled
 
 
+# gitrevisions(7)'s lookup order for a ref's short name: git reads the first that exists.
+REF_RULES = ("{}", "refs/{}", "refs/tags/{}", "refs/heads/{}", "refs/remotes/{}", "refs/remotes/{}/HEAD")
+
+
+def matching_refs(root: str, rev: str) -> tuple[str, list[str]]:
+    """The ref name ``rev`` opens with and every ref of ``root`` it matches, the one git reads first;
+    no ref for a revision that is not judged (AN AMBIGUOUS NAME)."""
+    mark = re.search(r"@\{|[~^:]", rev)  # no ref name holds one of these
+    name = rev[: mark.start()] if mark else rev
+    if not name or (mark and mark[0] == "@{"):
+        return name, []
+    spelled = [rule.format(name) for rule in REF_RULES]
+    return name, [ref for ref in spelled if run_git(["show-ref", "--verify", "--quiet", "--", ref], root).rc == 0]
+
+
 def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:
     if len(rest) < 2 or not rest[1]:
         die(f"merge-build: {flag} needs a value; {USAGE}")
@@ -247,6 +268,12 @@ def run(session: GhSession, args: list[str]) -> int:
         )
     shas: list[str] = []
     for flag, rev in (("--base", base_arg), ("--head", head_arg)):
+        name, refs = matching_refs(root, rev)
+        if len(refs) > 1:
+            die(
+                f"merge-build: {flag} {shlex.quote(rev)} is ambiguous in {shlex.quote(root)}: {shlex.quote(name)} matches",
+                f"{' and '.join(map(shlex.quote, refs))}. Spell the one you mean whole.",
+            )
         done = run_git(["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], root)
         sha = done.stdout.strip()
         if done.rc != 0 or not sha:

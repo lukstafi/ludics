@@ -4306,8 +4306,6 @@ class DryRun(Repo):
                           ("twin", ours), ("twin/a", ours), ("up\u2028stream", ours)):
             git(self.clone, "config", f"remote.{name}.url", url)
         git(self.clone, "branch", "origin/local", tip)
-        git(self.clone, "branch", "origin/both", tip)
-        git(self.clone, "update-ref", "refs/remotes/origin/both", tip)
         seen = Path(self.dir, "named")
         cfg = self.config(
             f'plan printf "%s\\n" "$SHIP_PR_MERGE_BASE_REF" > {shlex.quote(str(seen))} && echo "ship-pr-merge-plan: nothing-owed"\n'
@@ -4329,7 +4327,6 @@ class DryRun(Repo):
             ("twin/a/main", "owner/repo", "twin/a/main"),
             ("twin/a/main", "", "twin/a/main"),
             ("origin/local", "owner/repo", "origin/local"),
-            ("origin/both", "owner/repo", "origin/both"),
             ("origin/main~0", "owner/repo", "origin/main~0"),
             (tip, "owner/repo", tip),
         ):
@@ -4346,8 +4343,6 @@ class DryRun(Repo):
         self.fetched()
         git(self.clone, "tag", "v1", tip)
         git(self.clone, "branch", "local", tip)
-        git(self.clone, "branch", "origin/both", tip)
-        git(self.clone, "update-ref", "refs/remotes/origin/both", tip)
         git(self.clone, "update-ref", "refs/remotes/fork/main", tip)
         git(self.clone, "config", "remote.fork.url", "https://github.com/other/repo.git")
         # HEAD's branch ends in the word typed for it, and is still not named by it.
@@ -4366,7 +4361,7 @@ class DryRun(Repo):
         cfg = config(" nothing-owed")
         for base, names_one in (
             (tip, False), (tip[:12], False), ("v1", False), ("origin/main~0", False), ("HEAD", False),
-            ("origin/both", False), ("origin/main", True), ("local", True), ("heads/local", True),
+            ("origin/main", True), ("local", True), ("heads/local", True),
             ("refs/heads/local", True), ("topic/HEAD", True), ("fork/main", True),
         ):
             with self.subTest(base=base):
@@ -4392,22 +4387,50 @@ class DryRun(Repo):
                     self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
                     self.assertEqual(said in report(done, marker), base == tip)
 
+    def test_a_name_that_matches_two_refs_is_refused_and_one_ref_reads_as_before(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        cfg = self.config("command true\ninput *.sh\n")
+        git(self.clone, "branch", "both", tip)
+        git(self.clone, "tag", "both", head)
+        git(self.clone, "tag", "origin", tip)
+        git(self.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        git(self.clone, "branch", "one", tip)
+        git(self.clone, "branch", head[:10], tip)  # an abbreviated SHA too, and still one ref
+        two = "refs/tags/both and refs/heads/both"
+        for flag, rev, refs in (
+            ("--base", "both", two), ("--head", "both", two), ("--base", "both~0", two), ("--head", "both^{commit}", two),
+            ("--base", "origin", "refs/tags/origin and refs/remotes/origin/HEAD"),
+        ):
+            pair = {"--base": tip, "--head": head} | {flag: rev}
+            with self.subTest(flag=flag, rev=rev):
+                done = self.dry(*(word for item in pair.items() for word in item), "--config", cfg)
+                self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                self.assertIn(f"merge-build: {flag} {shlex.quote(rev)} is ambiguous in ", done.stderr)
+                self.assertIn(f" matches {refs}. Spell the one you mean whole.", done.stderr)
+        for rev in ("one", "heads/both", "refs/heads/both", "refs/remotes/origin/HEAD", "both@{0}", tip, head[:10]):
+            with self.subTest(rev=rev):
+                done = self.dry("--plan-only", "--base", rev, "--head", head, "--config", cfg)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f"base {rev} = {tip},", done.stdout)
+
     def test_open_recipe_plans_against_the_fetched_base(self) -> None:
         """#1958: a local branch or tag named ``origin/main`` at the merge base wins over the remote's
-        in git's short form, and its empty side is ``no plan``; a tracking ref the clone's refspec
-        does not cover stays stale. ship-pr's *Open* fetches into the ref it then spells whole."""
+        in git's short form, where its empty side would be ``no plan``, so that form is refused; a
+        tracking ref the clone's refspec does not cover stays stale. ship-pr's *Open* fetches into
+        the ref it then spells whole."""
         head, tip = self.sides("keep", "seam() { :; }")
         self.fetched()
         fork = git(self.clone, "merge-base", tip, head)
         cfg = self.config(f'plan echo "{mergebuild.PLAN_PREFIX} unadmitted $SHIP_PR_MERGE_BASE_REF"\ncommand true\ninput *.sh\n')
         tracking = "refs/remotes/origin/main"
         plan = ("--plan-only", "--head", head, "--config", cfg, "--base")
-        for kind in ("branch", "tag"):
+        for kind, local in (("branch", "refs/heads/origin/main"), ("tag", "refs/tags/origin/main")):
             with self.subTest(kind=kind):
                 git(self.clone, kind, "origin/main", fork)
                 short = self.dry(*plan, "origin/main", repo="owner/repo")
-                self.assertEqual(short.returncode, 0, short.stdout + short.stderr)
-                self.assertIn("no plan", short.stdout)
+                self.assertEqual((short.returncode, short.stdout), (2, ""), short.stderr)
+                self.assertIn(f"origin/main matches {local} and {tracking}.", short.stderr)
                 full = self.dry(*plan, tracking, repo="owner/repo")
                 self.assertEqual(full.returncode, 1, full.stdout + full.stderr)
                 self.assertIn("unadmitted main)", full.stderr)
