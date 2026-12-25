@@ -2627,7 +2627,7 @@ test_checks_warns_when_branch_has_left_the_head() {
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
   local out rc
   set +e
-  out=$(cmd_checks 7 --wait=30)
+  out=$(cmd_checks 7 --wait=30 2>/dev/null)
   rc=$?
   set -e
   assert_eq "$rc" 0 "lag leaves the PR build exit unchanged"
