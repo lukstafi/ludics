@@ -23,7 +23,7 @@ from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.transport import emit_var, far_argv
 from ludics.prreview.clock import Clock
 from ludics.prreview.core import fail, warn
-from ludics.prreview.mergebuild import fleet_worker_path
+from ludics.prreview.fleetpath import fleet_worker_path
 
 WAIT = 1800
 TTL = 120

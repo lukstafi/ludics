@@ -34,7 +34,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
-from ludics.prreview import budget, buildhistory, drift, mergebuild, mergeref, scratchspace
+from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
@@ -58,13 +58,13 @@ class SlotRunner(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO needs POSIX")
     def test_fifo_runner_refuses_without_opening_it(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ludics-fifo-runner.") as tmp:
-            source = os.path.join(tmp, "lib", "ludics", "prreview", "mergebuild.py")
+            source = os.path.join(tmp, "lib", "ludics", "prreview", "fleetpath.py")
             os.makedirs(os.path.dirname(source))
             scripts = os.path.join(tmp, "issue-wave", "scripts")
             os.makedirs(scripts)
             os.mkfifo(os.path.join(scripts, "fleet-worker.sh"))
             with (
-                mock.patch.object(mergebuild, "__file__", source),
+                mock.patch.object(fleetpath, "__file__", source),
                 mock.patch.object(mergebuild.Path, "open", side_effect=AssertionError("FIFO opened: would block")),
                 self.assertRaises(cli.Exit) as refused,
             ):
@@ -73,14 +73,14 @@ class SlotRunner(unittest.TestCase):
 
     def test_dangling_slot_runner_refuses_instead_of_running_bare(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ludics-slot-runner.") as tmp:
-            source = os.path.join(tmp, "lib", "ludics", "prreview", "mergebuild.py")
+            source = os.path.join(tmp, "lib", "ludics", "prreview", "fleetpath.py")
             os.makedirs(os.path.dirname(source))
             with open(source, "w", encoding="utf-8"):
                 pass
             scripts = os.path.join(tmp, "issue-wave", "scripts")
             os.makedirs(scripts)
             os.symlink("missing", os.path.join(scripts, "fleet-worker.sh"))
-            with mock.patch.object(mergebuild, "__file__", source), self.assertRaises(cli.Exit) as refused:
+            with mock.patch.object(fleetpath, "__file__", source), self.assertRaises(cli.Exit) as refused:
                 mergebuild._slot_runner()  # pyright: ignore[reportPrivateUsage]
             self.assertEqual(refused.exception.rc, 3)
 
@@ -2090,7 +2090,7 @@ class ShortLane(Repo):
                "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3", "FLEET_BOX_GPU_TOKENS": "",
                "FLEET_BOX_CPU_ON_TOKENS": "", "FLEET_SLOT_STATE": slots,
                "FLEET_SYSTEMD_INHIBIT": "fleet-test-no-systemd-inhibit", "FLEET_CAFFEINATE": "fleet-test-no-caffeinate"}
-        runner = str(mergebuild.fleet_worker_path())
+        runner = str(fleetpath.fleet_worker_path())
         rc, out = self.run_build(head, 1200, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
         self.assertEqual(rc, 0, out)
         self.assertIn("slot 2 of 3, the short-batch lane, held for:", out)

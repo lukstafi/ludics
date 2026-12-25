@@ -86,6 +86,7 @@ prreview/branchtip.py      whether a PR's head is its branch's tip (status, watc
 prreview/checkpoint.py     the review checkpoint's posted form (wave review writes it) and its hold on merge (#1242)
 prreview/evidence.py       merge's EVIDENCE: a run the PR owes, by its task record or the project's list, holds it until a result for the head is posted and every finding answered (#1966)
 prreview/measurement.py    merge's MEASUREMENT INPUTS: active measurements and passing results awaiting their PR hold overlapping changes, a settings-only one until it concludes (#1695, #1741, #1923)
+prreview/fleetpath.py      where this checkout's fleet-worker.sh is, for the modules that run it or load its configuration
 prreview/assignedrun.py    merge's ASSIGNED RUNS: an assigned correctness run holds a merge that would conflict with its commit (#1964)
 prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
 prreview/commentonly.py    whether a change is to comments only (the merge build's comments lines, #861)
@@ -319,7 +320,9 @@ exceptions. Each "wave kit" section also reads the template parts it names at it
 part. "the real checkout under the README's install loops" reads the whole checkout. Two sections
 also read `scripts/check-silent-setup.sh`: "section call listing" runs it, and "section leftover
 check" copies it into its mirror of the suite. A run of several sections reads what each of them
-reads.
+reads. Of the package, `prreview/mergebuild.py` is an input of the "prs (" section and the
+whole-checkout one alone: only `prs` loads it, inside `supervision.merge_builds`, and
+`test_prreview_measurement.py` pins that importing `fleetworker.__main__` does not.
 
 ```
 issue-wave/templates/
@@ -1176,6 +1179,18 @@ prreview/measurement.py
 
 prreview/leasepreflight.py
     lib/ludics/tests/test_prreview_mergelease.py
+
+prreview/fleetpath.py
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "prs (" "wave kit"
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    lib/ludics/tests/test_prreview_measurement.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergelease.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
 
 prreview/localreview.py
     lib/ludics/tests/test_prreview_localreview.py

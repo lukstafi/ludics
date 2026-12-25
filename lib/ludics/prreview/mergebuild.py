@@ -617,6 +617,7 @@ from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, fail, 
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.knobs import SLOT_WAIT_MAX
 from ludics.prreview.drift import Drift
+from ludics.prreview.fleetpath import fleet_worker_path
 from ludics.prreview.gate import github_file_absent
 
 CONFIG_LEAF = "ship-pr-merge-build"
@@ -1194,10 +1195,6 @@ def clone_preflight(session: GhSession, repo: str, pr: str, where: str) -> None:
         f"merge commit, and {here}. Run merge from a clone of {repo}, or name one with -C <clone>",
         "(the PR's own worktree, say). Nothing was waited for.",
     )
-
-
-def fleet_worker_path() -> Path:
-    return Path(__file__).resolve().parents[3] / "issue-wave" / "scripts" / "fleet-worker.sh"
 
 
 def _slot_runner() -> str | None:

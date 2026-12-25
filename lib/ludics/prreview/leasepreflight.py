@@ -45,7 +45,7 @@ from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.transport import UNREACHABLE, far_argv, fleet_name
 from ludics.prreview.core import die, fail, parse_ref
-from ludics.prreview.mergebuild import fleet_worker_path
+from ludics.prreview.fleetpath import fleet_worker_path
 
 _BOX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _POSITIVE_INT = re.compile(r"[1-9][0-9]*")
