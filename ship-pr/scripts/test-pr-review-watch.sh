@@ -65,6 +65,8 @@ MERGEABLE_STATE=clean
 # exactly then: from the write gate's read of the PR on, its head is PUSH_AT_WRITE_GATE.
 PR_STATE=open
 PUSH_AT_WRITE_GATE=""
+# Nonempty = that push lands sooner, right after the first round's own read of the head.
+PUSH_AFTER_POLL=""
 DRAFT_AT_WRITE_GATE=""
 FAIL_PULLS=""
 BRANCH_TIP=""                          # nonempty = the tip the refs API answers (#960), else the head
@@ -128,6 +130,7 @@ reset_fixture() {
   MERGEABLE_STATE=clean
   PR_STATE=open
   PUSH_AT_WRITE_GATE=""
+  PUSH_AFTER_POLL=""
   DRAFT_AT_WRITE_GATE=""
   FAIL_PULLS=""
   BRANCH_TIP=""
@@ -305,6 +308,8 @@ gh() {
     head="$HEAD_SHA"
     [ ! -e "$FEEDS/head.0" ] || head=$(feed_answer head)
     case "$FIXTURE_FILTER" in *.state*) [ -z "$PUSH_AT_WRITE_GATE" ] || : >"$FEEDS/pushed" ;; esac
+    [ -z "$PUSH_AFTER_POLL" ] || [ ! -e "$FEEDS/head_read.1" ] || : >"$FEEDS/pushed"
+    : >"$FEEDS/head_read.$(poll_rounds)"
     [ ! -e "$FEEDS/pushed" ] || head="$PUSH_AT_WRITE_GATE"
     local draft=false
     case "$FIXTURE_FILTER" in *.draft*) [ -z "$DRAFT_AT_WRITE_GATE" ] || draft=true ;; esac
@@ -973,13 +978,17 @@ test_a_failed_run_on_the_final_poll_is_answered_in_the_window() {
 # request of the watch does.
 test_a_failed_run_s_request_reads_the_write_gate() {
   local kind
-  for kind in open closed draft moved; do
+  for kind in open closed draft moved twin twin-early twin-no-nudge; do
     reset_fixture
     schedule comments 0 "[$(failed_summary 100 "$(clock_at -10)" "${H2:0:7}")]"
     case "$kind" in
     closed) PR_STATE=closed ;;
     draft) DRAFT_AT_WRITE_GATE=1 ;;
     moved) PUSH_AT_WRITE_GATE="$H1" ;;
+    # A head sharing the row's seven digits: the unchanged row reads as its failure too.
+    twin) PUSH_AT_WRITE_GATE="$H2_TWIN" ;;
+    twin-early) PUSH_AT_WRITE_GATE="$H2_TWIN" PUSH_AFTER_POLL=1 ;;
+    twin-no-nudge) PUSH_AT_WRITE_GATE="$H2_TWIN" PUSH_AFTER_POLL=1 WATCH_FLAG=--no-nudge ;;
     esac
     run_watch 0,100,0 60 900
     assert_contains "$WATCH_ERR" "reviewer's run FAILED on head ${H2:0:7}" "$kind: control: the watch reads the failed run"
@@ -999,6 +1008,11 @@ test_a_failed_run_s_request_reads_the_write_gate() {
     moved)
       assert_eq "$WATCH_RC" 1 "moved: the new head has not failed, so there is nothing to act on"
       assert_contains "$WATCH_OUT" "re-arm" "moved: the exit says to re-arm"
+      ;;
+    twin*)
+      assert_contains "$WATCH_OUT" "on head ${H2:0:7}: the head moved" "$kind: the failure is not the new head's"
+      assert_contains "$WATCH_OUT" "Re-arm the watch" "$kind: the exit says to re-arm"
+      assert_not_contains "$WATCH_OUT" "post it yourself" "$kind: and advises no request"
       ;;
     esac
     assert_eq "$(nudges_posted)" 0 "$kind: nothing is posted"

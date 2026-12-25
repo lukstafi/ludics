@@ -204,6 +204,25 @@ class Pieces(unittest.TestCase):
         with mock.patch.object(watch, "write_gate", return_value=("open", "")):
             self.assertIsNotNone(watch.write_refusal(""), "an unread head is never the failed one")
 
+    def test_a_failure_first_read_on_one_head_is_no_twin_s(self) -> None:
+        """ludics#2033: a Failed row names seven digits, so the same row reads as the failure of a
+        later head that shares them. A row the loop has not taken up is the head's it reads on."""
+        from ludics.prreview.state import State
+
+        failed, twin = "2222222" + "b" * 33, "2222222" + "c" * 33
+        env = {"REPO": "o/r", "SHIP_PR_API_ATTEMPTS": "1"}
+        ctx = Ctx(GhSession(load_config(env)), "o/r", "r", FuncClock(time=lambda: 0.0, sleep=lambda _s: None), 600)
+        watch = Watch(ctx, "7", "0,0,0", load_watch_config({}), round_gap=300, threshold="12")
+        watch.failures["2222222|run|Failed at 1"] = failed
+        for head, detail, refused in (
+            (failed, "2222222|run|Failed at 1", False),
+            (twin, "2222222|run|Failed at 1", True),
+            (twin, "2222222|run|Failed at 2", False),
+        ):
+            with mock.patch.object(watch, "write_gate", return_value=("open", head)):
+                gate = watch.failure_gate(State("failed", 0, "clean", detail, head))
+                self.assertIs(gate is not None, refused, (head, detail))
+
     def test_a_failure_is_answered_by_a_request_at_or_after_it(self) -> None:
         from ludics.prreview.state import failure_answered
 
