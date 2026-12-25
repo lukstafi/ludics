@@ -972,6 +972,13 @@ def checkout_pr(session: "GhSession", num: str) -> PrTarget:
     return PrTarget(base_repo, num)
 
 
+def repos_disagree(named: str, other: str) -> bool:
+    """Whether two EXPLICIT repository names are two repositories, compared case-blind as GitHub's
+    names are; an empty one was not given, and agrees with any. ``REPO=`` is a session default and
+    no second target, so a caller asks this of ``Config.repo`` only where ``repo_flag`` is set."""
+    return bool(named and other) and named.casefold() != other.casefold()
+
+
 def pr_arg(arg: str, repo: str, session: "GhSession | None" = None) -> PrTarget:
     """A qualified PR overrides REPO= and must agree with an explicit --repo. With neither
     repository named, a session resolves a bare number against the checkout (``checkout_pr``),
@@ -979,8 +986,7 @@ def pr_arg(arg: str, repo: str, session: "GhSession | None" = None) -> PrTarget:
     ref = parse_ref(arg)
     if ref is None:
         die(f"PR must be a number or owner/name#number, got '{arg}'")
-    if (ref.repo and repo and session is not None and session.config.repo_flag
-            and ref.repo.casefold() != repo.casefold()):
+    if session is not None and session.config.repo_flag and repos_disagree(ref.repo, repo):
         die(f"PR {shell_quote(arg)} and --repo {shell_quote(repo)} are two explicit targets",
             "that disagree. Name the repo once.")
     target = ref.repo or repo

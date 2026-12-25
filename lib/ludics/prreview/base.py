@@ -185,6 +185,7 @@ from ludics.prreview.core import (
     fail,
     json_stream,
     repo_from_cwd,
+    repos_disagree,
     shell_quote,
     warn,
 )
@@ -1701,7 +1702,7 @@ def positional_target(words: Sequence[str], repo: str, repo_flag: bool) -> tuple
             die(f"base: {shell_quote(words[0])} and {shell_quote(words[1])} are two branches;"
                 " name one, with the repository as owner/name")
         named, branch = words[slashed[0]], words[1 - slashed[0]]
-    if named and repo and repo_flag and named.casefold() != repo.casefold():
+    if repo_flag and repos_disagree(named, repo):
         die(f"base: {shell_quote(named)} names the repository and --repo names {shell_quote(repo)},"
             " two explicit targets that disagree; name the repo once.")
     return (named or repo), branch

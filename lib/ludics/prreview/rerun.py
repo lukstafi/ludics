@@ -184,7 +184,8 @@ from ludics.prreview.budget import budget_dir, pause, sleep_for_poll
 from ludics.prreview.clock import clock_from_env
 from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.core import (
-    GhFailed, GhOk, GhRefusedOwn, GhResult, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg, warn,
+    GhFailed, GhOk, GhRefusedOwn, GhResult, GhSession, GhUnanswered, api_rejection, die, fail, parse_ref, pr_arg,
+    repos_disagree, warn,
 )
 from ludics.prreview.knobs import INTMAX, checks_timing, is_digits
 from ludics.prreview.runners import cancel_advice, cancel_args, gh_text, read_jobs_complete, rerun_args, running_besides
@@ -353,7 +354,7 @@ def run(session: GhSession, args: list[str]) -> int:
         die(f"rerun: a run id is named twice; {USAGE}")
     if tip:
         repo, branch = args[1], args[2]
-        if session.config.repo_flag and repo.casefold() != session.config.repo.casefold():
+        if session.config.repo_flag and repos_disagree(repo, session.config.repo):
             die(f"rerun: tip names {shlex.quote(repo)} and --repo names {shlex.quote(session.config.repo)},"
                 " two explicit targets that disagree; name the repo once.")
         label = f"{repo} {branch}"

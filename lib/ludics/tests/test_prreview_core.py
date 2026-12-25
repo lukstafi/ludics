@@ -664,6 +664,11 @@ class Refs(unittest.TestCase):
                     "o r/x#1", "7a", "o/r#-1", "o/r#١"):
             self.assertIsNone(core.parse_ref(bad), bad)
 
+    def test_repositories_disagree_case_blind_and_only_when_both_are_named(self) -> None:
+        for named, other, want in (("a/b", "x/y", True), ("a/b", "a/b", False), ("a/B", "A/b", False),
+                                   ("", "x/y", False), ("a/b", "", False), ("", "", False)):
+            self.assertIs(core.repos_disagree(named, other), want, (named, other))
+
     def test_pr_arg_takes_the_repo_from_the_argument_first(self) -> None:
         self.assertEqual(core.pr_arg("a/b#7", "o/r"), core.PrTarget("a/b", "7"))
         self.assertEqual(core.pr_arg("7", "o/r"), core.PrTarget("o/r", "7"))

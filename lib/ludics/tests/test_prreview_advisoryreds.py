@@ -121,12 +121,13 @@ class Gh:
         return sum(1 for call in self.calls if part in " ".join(call))
 
 
-def advisory(gh: Gh, *args: str) -> tuple[int, str, str]:
+def advisory(gh: Gh, *args: str, repo: str = "o/r", repo_flag: bool = False) -> tuple[int, str, str]:
     with tempfile.TemporaryDirectory() as state:
         env = {k: v for k, v in os.environ.items() if k != "LUDICS_PR_BUDGET_DIR"}
         env["SHIP_PR_STATE_DIR"] = state
         with mock.patch.dict(os.environ, env, clear=True):
-            config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0)
+            config = Config(repo=repo, reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0,
+                            repo_flag=repo_flag)
             session = GhSession(config, run=gh, sleep=lambda _s: None)
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -531,6 +532,20 @@ class Report(unittest.TestCase):
                 # grep answered, is not called new.
                 self.assertEqual([n for n, _b in gh.posts], ["480"])
                 self.assertNotIn("UNMATCHED", out)
+
+    def test_only_an_explicit_other_repository_is_refused_before_any_read(self) -> None:
+        gh = Gh()
+        rc, out, err = advisory(gh, "o/r", "main", "--post", repo="x/y", repo_flag=True)
+        self.assertEqual((rc, out, gh.calls), (2, "", []))
+        self.assertIn("advisory-reds: o/r names the repository and --repo names x/y, two explicit targets that disagree", err)
+        # --repo naming the same one, whatever its case, and a REPO= the argument overrides, read o/r.
+        for repo, flag in (("O/R", True), ("x/y", False)):
+            with self.subTest(repo=repo, flag=flag):
+                gh = Gh()
+                rc, out, err = advisory(gh, "o/r", "main", repo=repo, repo_flag=flag)
+                self.assertEqual(rc, 1, out + err)
+                self.assertGreater(gh.reads("repos/o/r/"), 0)
+                self.assertEqual(gh.reads("x/y"), 0)
 
     def test_usage(self) -> None:
         for args in [(), ("o/r",), ("junk", "main"), ("o/r", "-x"), ("o/r", "main", "--post", "--post"),
