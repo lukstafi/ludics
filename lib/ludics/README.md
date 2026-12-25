@@ -410,7 +410,6 @@ scripts/py
 
 README.md
     issue-wave/scripts/test-fleet-worker.sh "the real checkout"
-    scripts/test-sync-routines.sh
 
 lib/ludics/README.md
     lib/ludics/tests/test_owed.py

@@ -1838,9 +1838,10 @@ test_the_forward_leaves_nothing_in_tmpdir() {
 
 # What the copy leaves out it never opens: a file copied and then removed was read, and an edit to
 # it would void this suite's green. So a cp that refuses any argument holding such a file still
-# makes the whole copy.
+# makes the whole copy. The renamed copy's inner run has no checkout to copy, as the case above says.
 test_the_copied_checkout_reads_only_what_its_verbs_run() {
   local root said
+  [ -z "$LIB_INNER_RUN" ] || return 0
   test_tmpdir root copy-inputs
   mkdir "$root/bin"
   cat >"$root/bin/cp" <<EOF
