@@ -301,7 +301,7 @@ backend, such runs reserved after it (all of them, with none), ``-`` with no oth
 is overdue when any one of those counts is at least ``OVERDUE`` and no full-loop run of its own is
 outstanding (``running``). A backend is any name: those the wave file's loops name in their purpose
 (``GPU integration loop, <backend>:``), each with its box, so one that never ran is listed, and those
-of the wave's own records, so a loop run by hand is too. The boundary: a run that timed out or was
+of the wave's own marked records, with theirs, so a loop run by hand is too. The boundary: a run that timed out or was
 cancelled covered nothing; the cc loop, whose purpose names no backend, has no line and counts
 against none. Exit 0; 2 usage, the wave file's included; 4 ``TIP-RUN UNKNOWN``, the registry unread.
 """
@@ -689,12 +689,13 @@ def coverage_lines(records: list[dict[str, Any]], wave: str, repository: str, de
     """THE COVERAGE's lines, ``declared`` being the (backend, box) of each loop the wave file names."""
     mine = [r for r in records if field(r, "request", "wave") == wave
             and str(field(r, "request", "repository")).lower() == repository.lower()]
-    marked = {b for r in mine if isinstance(b := r.get("pinned_backend"), str)}
+    marked = [(b, str(field(r, "request", "execution_host"))) for r in mine if isinstance(b := r.get("pinned_backend"), str)]
+    places = list(dict.fromkeys([*declared, *marked]))
     ran = {b: sorted(gate.loop_records(mine, repository, b), key=lambda r: str(r["created_at"]))
-           for b in [*dict.fromkeys(b for b, _ in declared), *sorted(marked - {b for b, _ in declared})]}
+           for b in dict.fromkeys(b for b, _ in places)}
     lines: list[str] = []
     for backend, runs in ran.items():
-        live = [r for r in mine if r.get("pinned_backend") == backend and r.get("full_loop") is True and r.get("state") != "concluded"]
+        live = [r for r in mine if r.get("pinned_backend") == backend and r.get("full_loop", True) is True and r.get("state") != "concluded"]
 
         def facts(own: list[dict[str, Any]]) -> tuple[str, int]:
             newest = own[-1] if own else {}
@@ -707,8 +708,7 @@ def coverage_lines(records: list[dict[str, Any]], wave: str, repository: str, de
         shown, most = facts(runs)
         overdue = "yes" if most >= OVERDUE and not live else "no"
         lines.append(f"TIP-RUN COVERAGE {backend} overdue={overdue} {shown}" + "".join(f" running={r['request_id']}" for r in live))
-        for box in dict.fromkeys([*(box for b, box in declared if b == backend),
-                                  *(str(field(r, "request", "execution_host")) for r in [*runs, *live])]):
+        for box in (box for b, box in places if b == backend):
             lines.append(f"TIP-RUN COVERAGE {backend} box={box} "
                          + facts([r for r in runs if field(r, "request", "execution_host") == box])[0])
     return lines

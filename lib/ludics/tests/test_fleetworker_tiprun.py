@@ -258,6 +258,14 @@ class Coverage(unittest.TestCase):
         records = [self.ran("cuda", 1, 2), self.ran("cuda", 2, 3), running]
         row = next(line for line in self.coverage(records)[1] if line.startswith("TIP-RUN COVERAGE metal overdue="))
         self.assertTrue(row.startswith("TIP-RUN COVERAGE metal overdue=no newest=- ") and row.endswith(" running=wv-metal-1"), row)
+        del running["full_loop"]  # a record from before the field is the loop's full run, as gate.loop_records reads it
+        self.assertEqual(self.overdue(records)["metal"], "overdue=no")
+        running["full_loop"] = False
+        self.assertEqual(self.overdue(records)["metal"], "overdue=yes", "a narrowed rerun is no coverage on its way")
+
+    def test_a_box_whose_runs_covered_nothing_is_listed(self) -> None:
+        rows = self.coverage([self.ran("metal", 1, 4, "other", verdict="cancelled")])[1]
+        self.assertIn("TIP-RUN COVERAGE metal box=other newest=- verdict=- sha=- reserved=- since=cuda:0,multidev_cc:0", rows)
 
     def test_nothing_to_cover_is_said_and_an_unread_registry_is_unknown(self) -> None:
         self.assertEqual(self.coverage([], {}), (0, ["TIP-RUN COVERAGE none: wv names no GPU loop and has no run of one"]))
