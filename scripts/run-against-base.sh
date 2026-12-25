@@ -181,7 +181,9 @@
 #   - the text report of unittest's own runner (TextTestResult, uncoloured), and only the last one in
 #     the output: `===` rule, `ERROR: <test>`, `---` rule, traceback, up to a `---` rule and `Ran <n>
 #     tests`. A run that printed none (the timeout, a crash while loading: a module that raises
-#     anything but an ImportError as it is imported ends unittest itself) gets no note;
+#     anything but an ImportError as it is imported ends unittest itself) gets no note. Nor does one
+#     whose output has a `<n> passed, <m> failed` line, unless it is a lib/ unittest suite: the
+#     verdict is then that line's, and a report above it is some case's fixture;
 #   - the exception that ended the test, the last of a chain, when its printed name is exactly
 #     ImportError or ModuleNotFoundError. A subclass, a member of an exception group, and one that is
 #     only quoted in a message or in captured output (`-b`) are not read, but for a message that quotes
@@ -1746,7 +1748,8 @@ also_for() {
     done
   done
 }
-if [ -z "$timed_out" ] && [ "$rc" -ne 0 ]; then
+if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] \
+  && { [ -n "$started" ] || ! grep -a -q -E '[0-9]+ passed, [0-9]+ failed' "$LOG"; }; then
   plain=
   [ -n "$SNAPSHOT$MUTANT_K" ] || [ $((${#MUT_REL[@]} + ${#REV_SHA[@]})) -gt 0 ] || plain=1
   suite_dir=

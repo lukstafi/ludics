@@ -1593,6 +1593,19 @@ else
 fi
 run_py lib/toy/tests/test_imports.py --also lib/toy/fresh.py -k test_module
 if [ "$rc" -eq 0 ]; then ok "...and carrying the file it named lets the test run"; else ko "--also the named file: rc=$rc -- $out"; fi
+# The command form's output is read too, but a report above a suite's own tally is a case's fixture.
+run_py --command --also lib/toy/tests/test_imports.py -- scripts/py -m unittest toy.tests.test_imports.T.test_module
+if [ "$rc" -eq 1 ] && grep -qF 'note: 1 of 1 red tests stopped at an import -- nothing was tested' <<<"$out"; then
+  ok "...and the command form's unittest report is read the same way"
+else
+  ko "import error in the command form: rc=$rc -- $out"
+fi
+run_py --command --also lib/toy/tests/test_imports.py -- sh -c 'scripts/py -m unittest toy.tests.test_imports.T.test_module; echo "3 passed, 1 failed"; exit 1'
+if [ "$rc" -eq 1 ] && grep -qF 'exit 1 on origin/main: 3 passed, 1 failed' <<<"$out" && ! grep -qF 'stopped at an import' <<<"$out"; then
+  ok "...but not one above a suite's own tally, whose verdict it is not"
+else
+  ko "a nested unittest report: rc=$rc -- $out"
+fi
 rm -f "$P/lib/toy/fresh.py" "$P/lib/toy/tests/test_imports.py"
 printf '%s\n' 'def add(a, b):' '    return a + b' >"$P/lib/toy/calc.py"
 # Inside --mutants, the child's exit-5 refusal names the caller's helper path, not $SCRATCH/helper.
