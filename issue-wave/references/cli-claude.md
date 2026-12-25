@@ -188,8 +188,8 @@ with the wait to run in the foreground.
   message is NOT sent. That is a wedged CLI: use `--kill`. A Claude `--interrupt` never falls back
   to a kill or a resume, and leaves a detached `bg-run.sh` run going. Gemini
   `--interrupt --message <file>` stops the live CLI and its tools unless it holds a non-standing
-  execution or a worktree slot. Gemini `--kill` stops only the CLI. Both refuse to resume while
-  children hold the turn lock. Inspect them, stop as needed and retry with `--message`.
+  execution or a worktree slot. Gemini or Codex `--kill` stops only the CLI. Each refuses to resume
+  while the turn's children run. Inspect them, stop as needed and retry with `--message`.
   For a wedged Claude worker, or a live Codex exec (which has no
   input channel), pass `--kill`: the script stops the CLI process, then
   resumes the recorded session in a new process (`RESUMED`) - full context retained,
