@@ -46,6 +46,7 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   no findings either way, #1387) is re-requested by the watch itself, once per head per process,
   on a state read fresh after the round, once the write gate passes (ludics#2033), and the request
   is sent ONCE whatever its error (it may have landed);
+  the row names seven digits, so on a collision an old head's failure reads as the new head's;
   so is a first initialization failure (#792), when ``state.stall_nudge_read`` also finds nothing
   standing for the head, and the watch waits out that request's grace; a failure after a request
   on the head (``-again``) is handed back at once, through the final read, with no grace. The
@@ -423,11 +424,10 @@ class Watch:
         self.reopened: State | None = None
         # The state read behind the last final poll that ended nothing (settle()'s 0).
         self.settled: State = self.state
-        # The first failures the loop has taken up, by the state's detail, which dates each, and the
-        # full head each was first read on. A final poll hands back only one the loop has not, so
-        # the poll before that failure's own verdict ends the wait. And a Failed row names seven
-        # digits, so one row can read as two heads' failure: it is the first one's.
-        self.failures: dict[str, str] = {}
+        # The first failures the loop has taken up, by the state's detail, which dates a failed run:
+        # a final poll hands back only one the loop has not, so the one before that failure's own
+        # verdict ends the wait.
+        self.failures_taken: set[str] = set()
         # This round's branch-tip read (#960), read only where something is reported on it.
         self.tip_read: Tip | None = None
 
@@ -734,7 +734,7 @@ class Watch:
                 " feed yet, so this failure may be its answer: re-arm the watch before any nudge"
             )
         if not self.nudge:
-            return self.failure_advice(state)
+            return self.failure_advice(state.head, kind)
         what = "run" if kind == "run" else "initialization"
         return (
             f"the failed {what} on head {fsha} is not answered yet, since the wait ended with it:"
@@ -775,7 +775,7 @@ class Watch:
             self.act(state)
             return 1
         self.settled = status_state(self.ctx, self.pr)
-        if self.first_failure(self.settled) and self.settled.detail not in self.failures:
+        if self.first_failure(self.settled) and self.settled.detail not in self.failures_taken:
             self.reopened = self.settled
             return _REOPENED
         self.note_past()
@@ -858,7 +858,7 @@ class Watch:
         elif remedy == "failed-run":
             # --no-nudge on a failed run: the remedy is the FINAL read's, since a request landing
             # in the final poll turns `run` into `run-again`, whose line names the move itself.
-            message = self.failure_advice(state)
+            message = self.failure_advice(state.head, _upto(_after(state.detail, "|"), "|"))
         self.drift_note()
         if message:
             _say(message)
@@ -952,15 +952,14 @@ class Watch:
             return Refused("the head moved while the request was being read", "Re-arm the watch")
         return None
 
-    def failure_advice(self, state: State) -> str:
+    def failure_advice(self, failed: str, kind: str) -> str:
         """``--no-nudge`` over a failure: the request to post by hand, once what may bar it has
         been read. "" for a kind whose status line names the move itself (``-again``)."""
-        kind = _upto(_after(state.detail, "|"), "|")
         if kind not in _FIRST_FAILURES:
             return ""
         what = "the failed run" if kind == "run" else "the initialization failure"
-        refused = self.failure_gate(state)
-        said = f"--no-nudge: the watch did not re-request {what} on head {state.head[:7]}"
+        refused = self.failure_gate(failed, kind)
+        said = f"--no-nudge: the watch did not re-request {what} on head {failed[:7]}"
         if refused is not None:
             return f"{said}: {refused.why}. {refused.move}"
         return f"{said}; post it yourself, once ({self.post_command()}), and re-arm the watch"
@@ -1105,16 +1104,11 @@ class Watch:
             case _:
                 assert_never(read)
 
-    def failure_gate(self, state: State) -> Refused | None:
-        """What bars the one request over this first failure, posted or advised: that it was first
-        read on another head (``failures``), then what the gate of its kind reads. A failed run's
-        state already read the reviewer's word and the requests on its head, so only the write gate
-        is left to read."""
-        if self.failures.get(state.detail, state.head) != state.head:
-            return Refused("the head moved since the failure was read", "Re-arm the watch")
-        if _upto(_after(state.detail, "|"), "|") == "run":
-            return self.write_refusal(state.head)
-        return self.init_failure_gate(state.head)
+    def failure_gate(self, failed: str, kind: str) -> Refused | None:
+        """What bars the one request over a first failure of this kind, posted or advised. A failed
+        run's state already read the reviewer's word and the requests on its head, so only the write
+        gate is left to read."""
+        return self.write_refusal(failed) if kind == "run" else self.init_failure_gate(failed)
 
     def init_failure_gate(self, failed: str) -> Refused | None:
         """Why the one request over a first initialization failure (ludics-lite#792) is not
@@ -1334,7 +1328,7 @@ class Watch:
                 failed = state.head
                 fkind = _cut_f12(state.detail)
                 if self.first_failure(state):
-                    self.failures.setdefault(state.detail, failed)
+                    self.failures_taken.add(state.detail)
                     ctx.snap.drop()
                     state = gated_state(ctx, pr)
                     tok = state.tok
@@ -1420,7 +1414,7 @@ class Watch:
                             continue
                         return rc
                     if first and not self.asked(failed):
-                        refused = self.failure_gate(state)
+                        refused = self.failure_gate(failed, fkind)
                         if refused is not None:
                             over = "failed run" if fkind == "run" else "initialization failure"
                             rc = self.end(
