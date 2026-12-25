@@ -175,7 +175,7 @@ previous run *on that backend* as a span - and differs in four ways.
 - **Informative, never a gate.** Its records never carry `"integration": true`, so the base
   gate never reads them (SKILL.md's *Base gate*): launch verdicts stay the tip's own push run and the cc
   loop's records. A GPU red reaches the wave through the loop itself, below. Its request ids
-  are `<wave>-gpu-<box>-<n>`, and its `purpose` begins `GPU integration loop, <backend>:`
+  are `<wave>-<loop name>-<n>`, and its `purpose` begins `GPU integration loop, <backend>:`
   (`cuda`, `hip`, `metal`, `multidev_cc`), the prefix the reads below select on.
 - **One call per run**, in a checkout on the box that is the coordinator's own (never a
   worker's): `fleet-worker.sh wave loop <wave.json> <name>` drives one of the wave file's loops
@@ -226,10 +226,8 @@ Never home a backend's loop on the cc loop's box: it yields to every loop run ou
 box, so a busier loop there shuts it out. Two that share a box (HIP and `multidev_cc` on minix) take
 a checkout each, and `--coverage` shows when one waits too long.
 
-**How often each is due.** A CUDA, HIP or Metal run takes about 15 minutes, and is overdue once
-another backend has run twice since. `multidev_cc` takes up to 42, almost three of theirs, so its
-entry sets `"overdue_after": 6`. Every loop still starts whenever its box is free and the tip has
-moved; the number says when to make room.
+**How often each is due.** A CUDA, HIP or Metal run takes about 15 minutes and keeps the default
+below. `multidev_cc` takes up to 42, almost three of theirs, so its entry sets `"overdue_after": 6`.
 [The kit's example](coordinator-kit.md#the-shipped-brief-template) has both entries.
 
 ### A backend the loop has not covered

@@ -256,8 +256,8 @@ class Coverage(unittest.TestCase):
         self.assertEqual(rows(loops, 2)["multidev_cc"], ("overdue=no", "overdue_after=3"))
         self.assertEqual(rows(loops, 2)["metal"], ("overdue=yes", "since=cuda:2,multidev_cc:1"), "the default stands, unsaid")
         self.assertEqual(rows(loops, 3)["multidev_cc"], ("overdue=yes", "overdue_after=3"))
-        both = {**loops, "d": self.loop("multidev_cc", "tuf")}
-        self.assertEqual(rows(both, 2)["multidev_cc"][0], "overdue=yes", "of two loops of one backend, the sooner")
+        for both in ({**loops, "d": self.loop("multidev_cc", "tuf")}, {"d": self.loop("multidev_cc", "tuf"), **loops}):
+            self.assertEqual(rows(both, 2)["multidev_cc"][0], "overdue=yes", "of two loops of one backend, the sooner, in either order")
 
     def test_a_backend_never_covered_counts_from_the_waves_first_merge(self) -> None:
         before, after, second = self.ran("cuda", 1, 2), self.ran("cuda", 2, 6), self.ran("cuda", 3, 9)
