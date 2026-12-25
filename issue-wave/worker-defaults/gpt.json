@@ -1,0 +1,15 @@
+{
+  "default": {
+    "kind": "codex",
+    "profiles": {
+      "light": {"kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "strong": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
+                 "critic": {"model": "opus", "effort": "high"}}
+    },
+    "review": {"kind": "claude", "model": "opus", "effort": "high", "label": "Claude Opus 5.6"},
+    "planning": {
+      "planner": {"model": "fable", "effort": "high"},
+      "critic": {"model": "gpt-6.3-astra", "effort": "high"}
+    }
+  }
+}

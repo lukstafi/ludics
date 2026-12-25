@@ -18,6 +18,10 @@ is printed.
              ``kind``, ``profiles``, ``split``, ``review``, ``planning``. ``kind`` is required.
   default    required: the lineup of every project the file does not name.
 
+THE VARIANTS. The file is a copy of one of ``issue-wave/worker-defaults/*.json``, each a whole
+defaults file, so switching the site's models is copying another over it. The verb reads the copy
+alone; test_fleetworker_wave.py holds it to be one of them, and each of them to THE FILE.
+
 A LINEUP IS WHOLE. Nothing is inherited or merged: a project's lineup is read as it is written, so
 an edit to ``default``, or to another project, never moves it.
 

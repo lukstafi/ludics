@@ -2,6 +2,7 @@
 
 The shell suite's "wave kit" section drives the verbs end to end through fleet-worker.sh."""
 
+import glob
 import json
 import os
 import shutil
@@ -126,6 +127,7 @@ class WaveFile(unittest.TestCase):
 class WorkerDefaults(unittest.TestCase):
     """``wave defaults``: a project's own lineup, or the default one, whoever coordinates."""
 
+    VARIANTS = sorted(glob.glob(os.path.join(os.path.splitext(wavedefaults.DEFAULTS)[0], "*.json")))
     DATA: dict[str, Any] = {
         "default": {"review": {"kind": "claude", "model": "opus"}, "kind": "codex",
                     "profiles": {"sol": {"kind": "codex"}, "neon": {"kind": "gemini"}}},
@@ -141,16 +143,23 @@ class WorkerDefaults(unittest.TestCase):
             return captured(wavedefaults.cmd_defaults, None, list(args), path)
 
     def test_every_shipped_lineup_is_complete_and_follows_the_tier(self) -> None:
-        data = wavedefaults.load_defaults()
-        self.assertTrue({"default", "ocannl", "ludics", "invargent"} <= set(data))
-        for project, lineup in data.items():
-            with self.subTest(project=project):
+        variants = {path: wavedefaults.load_defaults(path) for path in self.VARIANTS}
+        self.assertTrue(variants)
+        for path, project, lineup in ((path, *entry) for path, data in variants.items() for entry in data.items()):
+            with self.subTest(variant=os.path.basename(path), project=project):
                 self.assertNotIn("split", lineup, "an A/B split is the user's choice, never a default")
                 self.assertTrue({"light", "strong"} <= set(lineup["profiles"]), "the workers follow the tier")
                 self.assertTrue(lineup["review"]["model"], "every PR gets a review checkpoint")
                 self.assertEqual({"planner", "critic"}, set(lineup["planning"]))
                 self.assertNotIn(lineup["review"]["kind"], {entry["kind"] for entry in lineup["profiles"].values()},
                                  "no family reviews its own work")
+
+    def test_the_live_file_is_a_copy_of_a_variant(self) -> None:
+        texts: list[str] = []
+        for path in (wavedefaults.DEFAULTS, *self.VARIANTS):
+            with open(path, encoding="utf-8") as f:
+                texts.append(f.read())
+        self.assertIn(texts[0], texts[1:], "edit the variant in issue-wave/worker-defaults/, then copy it over worker-defaults.json")
 
     def test_a_project_gets_its_own_lineup_whole_or_the_default_one(self) -> None:
         data = wavedefaults.parse_defaults(self.DATA)

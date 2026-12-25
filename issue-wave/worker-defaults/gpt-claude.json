@@ -1,0 +1,39 @@
+{
+  "default": {
+    "kind": "codex",
+    "profiles": {
+      "light": {"kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+      "strong": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high",
+                 "critic": {"model": "opus", "effort": "high"}}
+    },
+    "review": {"kind": "claude", "model": "opus", "effort": "high", "label": "Claude Opus 5.6"},
+    "planning": {
+      "planner": {"model": "fable", "effort": "high"},
+      "critic": {"model": "gpt-6.3-astra", "effort": "high"}
+    }
+  },
+  "ludics": {
+    "kind": "claude",
+    "profiles": {
+      "light": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"},
+      "strong": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"}
+    },
+    "review": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
+    "planning": {
+      "planner": {"model": "gpt-6.3-astra", "effort": "high"},
+      "critic": {"model": "gemini-4-neon-high"}
+    }
+  },
+  "invargent": {
+    "kind": "claude",
+    "profiles": {
+      "light": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"},
+      "strong": {"kind": "claude", "model": "claude-opus-5-6", "effort": "high"}
+    },
+    "review": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
+    "planning": {
+      "planner": {"model": "gpt-6.3-astra", "effort": "high"},
+      "critic": {"model": "gemini-4-neon-high"}
+    }
+  }
+}

@@ -135,8 +135,14 @@ project has a lineup of its own (`wavedefaults.py`). It reads
 [`worker-defaults.json`](../worker-defaults.json): a lineup per core project (the name in the wave
 id), in the wave file's own keys and grammar, and `default` for the rest. A lineup is whole, with
 nothing inherited, and names no transport: the verb fills in `cli`, and a native worker is the
-coordinator's call, a profile with `"transport": "subagent"` in its own wave file. A standing preference
-for one project goes there; one wave's choice goes in that wave's file.
+coordinator's call, a profile with `"transport": "subagent"` in its own wave file. One wave's choice
+goes in that wave's file.
+
+The file is a copy of one of the variants in `worker-defaults/`, named by the families that
+write the code: `gpt-claude`, `gemini-claude`, `gpt` and `gemini`. To switch, copy one over it and
+land that: `cp issue-wave/worker-defaults/gpt-claude.json issue-wave/worker-defaults.json`. A
+standing preference for one project goes in the variant, then in the copy: a unit test
+refuses a copy that is no variant.
 
 ## Owed runs placed by need
 
