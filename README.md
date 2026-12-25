@@ -821,7 +821,7 @@ ship-pr's shell suites run a third time under Git Bash, in the `git-bash` job on
 boxes boot native Ubuntu a fleet leg there costs a reboot. That job is its own workflow,
 `windows-git-bash.yml`, run nightly and on dispatch rather than per push, since its suites take
 close to two hours of runner time (ludics-lite#339); since ludics#515 the job is a matrix of rows,
-each under 25 minutes, and the merge suite runs in two `SHIP_PR_TEST_SHARD` parts. A PR does not dispatch it by default; one whose change needs Windows
+each under 25 minutes, and the merge, cleanup and watch suites run in two `SHIP_PR_TEST_SHARD` parts each. A PR does not dispatch it by default; one whose change needs Windows
 evidence (it fixes a Windows failure, or changes behavior only Windows exercises) dispatches it,
 `gh workflow run windows-git-bash.yml --ref <branch> [-f suite=<fixture filename>]`, and cites the run.
 Select `test_fleetworker_winwitness_staging.py` to run the first-checkout case against Git for Windows.

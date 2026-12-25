@@ -43,17 +43,20 @@ jobs:
     # cleanup 15.8; lib 15.0, base-lib 0.5; base-drift 2.4, base-red 1.0, base-settle 1.4,
     # base-verdict 1.5, base-pushless 4.7, rounds 0.7 (11.7); checks-absent 13.0; the merge suite
     # in two SHIP_PR_TEST_SHARD parts, 13.7 and 13.3 (19-27 whole on the nights of 12-01..12-05);
-    # status 12.9; watch 13.1; reply 2.5, retry 2.8, budget 3.3 and the Python fixtures, 4.0
+    # status 12.9; the watch suite (below); reply 2.5, retry 2.8, budget 3.3 and the Python fixtures, 4.0
     # (12.6); api-contract 12.9. The rows' jobs took 13.2-19.2 minutes, the 19.2 the lib suite's
     # row while base-drift and base-red shared it; ceil(1.5 x 16.1) = 25 for the slowest row
     # then, cleanup's. Since ludics#1529 the lib suite's renamed-copy control, which ran every
     # case twice (453 s), runs on POSIX only, and cleanup runs in two SHIP_PR_TEST_SHARD parts,
     # rows 0 and 10. In that PR's dispatch 47693329029 cleanup's parts took 7.1 and 6.5 and the
-    # lib suite 7.4, and the rows' jobs 6.8-16.7 minutes, the 16.7 the watch suite's row (its 13.1
-    # above); 25 stays. Since ludics#1550 row 10 also runs test-cache-misses.py, 0.2 minutes in
+    # lib suite 7.4, and the rows' jobs 6.8-16.7 minutes, the 16.7 the watch suite's row;
+    # 25 stays. Since ludics#1550 row 10 also runs test-cache-misses.py, 0.2 minutes in
     # dispatch 47705224765. The api-contract suite is alone in row 9, whole again: its doctored
     # cases run only the sections they read (ludics#1639), and the three parts ludics#1661 had cut
     # it into took 4.5 minutes together in dispatch 51649366497 and 8.5 in nightly 51715764988.
+    # The watch suite, 11.8-21.5 minutes whole on the nights of 12-18..12-25, runs in two
+    # SHIP_PR_TEST_SHARD parts, rows 7 and 0: cleanup's part 1 took 4.3-7.7 on those nights. The
+    # parts took 14.6 and 11.3 in dispatch 51738313998, whose rows' jobs took 6.8-18.2.
     # A new suite joins the row it fits in, or a new row: add its index to the matrix,
     # whose size the proof step checks against the rows the conditions name.
     timeout-minutes: 25
@@ -205,9 +208,16 @@ jobs:
       - name: pr-review fixtures, status and watch
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 6 && (!inputs.suite || inputs.suite == 'test-pr-review-status.sh') }}
         run: ship-pr/scripts/test-pr-review-status.sh || { echo '::error title=Git Bash suite failed::test-pr-review-status.sh'; exit 1; }
-      - name: pr-review fixtures, what ends a watch
+      - name: pr-review fixtures, what ends a watch, part 1 of 2
+        env:
+          SHIP_PR_TEST_SHARD: 0/2
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 7 && (!inputs.suite || inputs.suite == 'test-pr-review-watch.sh') }}
-        run: ship-pr/scripts/test-pr-review-watch.sh || { echo '::error title=Git Bash suite failed::test-pr-review-watch.sh'; exit 1; }
+        run: ship-pr/scripts/test-pr-review-watch.sh || { echo '::error title=Git Bash suite failed::test-pr-review-watch.sh, part 1 of 2'; exit 1; }
+      - name: pr-review fixtures, what ends a watch, part 2 of 2
+        env:
+          SHIP_PR_TEST_SHARD: 1/2
+        if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 0 && (!inputs.suite || inputs.suite == 'test-pr-review-watch.sh') }}
+        run: ship-pr/scripts/test-pr-review-watch.sh || { echo '::error title=Git Bash suite failed::test-pr-review-watch.sh, part 2 of 2'; exit 1; }
       - name: pr-review fixtures, the folded reply and resolve
         if: ${{ !cancelled() && steps.platform.outcome == 'success' && strategy.job-index == 8 && (!inputs.suite || inputs.suite == 'test-pr-review-reply.sh') }}
         run: ship-pr/scripts/test-pr-review-reply.sh || { echo '::error title=Git Bash suite failed::test-pr-review-reply.sh'; exit 1; }
