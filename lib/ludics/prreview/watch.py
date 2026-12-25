@@ -44,8 +44,9 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   request posted by hand is the one that buys the window;
 - a `failed` run (a Failed summary row, or a Completed one naming no commit, #787, or recording
   no findings either way, #1387) is re-requested by the watch itself, once per head per process,
-  on a state read fresh after the round, and the request is sent ONCE whatever its error (it may
-  have landed);
+  on a state read fresh after the round, once the write gate passes (ludics#2033), and the request
+  is sent ONCE whatever its error (it may have landed);
+  the row names seven digits, so on a collision an old head's failure reads as the new head's;
   so is a first initialization failure (#792), when ``state.stall_nudge_read`` also finds nothing
   standing for the head, and the watch waits out that request's grace; a failure after a request
   on the head (``-again``) is handed back at once, through the final read, with no grace. The
@@ -53,7 +54,9 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   about the head are that comment, over such a first failure, prints it for the record and goes on
   to the request rather than ending on it. So does one that a final poll is first to see
   (ludics#839): ``settle`` hands its round back to the loop (``_REOPENED``), which posts the request
-  and extends the window by its grace, or under ``--no-nudge`` names it. A failure comment that a
+  and extends the window by its grace, or under ``--no-nudge`` names it. A failed run that a final
+  poll is first to see goes the same way, read off the state, since a Failed row is an edit and no
+  item (ludics#2033). A failure comment that a
   request has answered since (``state.failure_answered``) is spent and ends no wait, so a watch
   re-armed below it with no watermark waits for the request's round. A first failure the wait does
   end on, since other items about the head came with it, is named with its move
@@ -76,9 +79,8 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   one, or one at or below the watermark) is waited out inside the window the caller set, which it
   does not extend: a verdict handed back at once would never converge, since a re-armed watch sees
   the head for the first time again. Where the window ends first, the exit says to re-arm. A first failure's advice reads its
-  gate (``init_failure_gate``; the write gate alone for a failed run, which the automatic
-  re-request does not read) on the final poll, and no state line of the watch advises a post
-  (``status_line``'s ``gated``);
+  gate (``failure_gate``, the automatic re-request's own) on the final poll, and no state line of
+  the watch advises a post (``status_line``'s ``gated``);
 - a ``stalled`` round -- a 👀 or Running row up longer than a round takes -- does not end the wait
   (ludics-lite#760). When ``state.stall_nudge_read`` finds nothing standing for the head (no 👍,
   no verdict, no request since it arrived) and the write gate passes, the watch posts its one
@@ -166,7 +168,7 @@ _NUDGED = -1
 # younger than its grace): the loop goes on to ``held_until``.
 _HELD = -2
 # settle()'s answer, and so end()'s and window_end()'s, when the final poll's only news is a first
-# initialization failure: the loop goes on, taking that poll as its next round.
+# failure: the loop goes on, taking that poll as its next round.
 _REOPENED = -3
 # The pickup margin (knobs.PICKUP), held from this watch's own first sight of a head.
 PICKUP = knobs.PICKUP
@@ -420,6 +422,12 @@ class Watch:
         # The state that read the final poll's round as only a first failure (_REOPENED): the loop
         # takes that round and this state as its next, and polls neither again.
         self.reopened: State | None = None
+        # The state read behind the last final poll that ended nothing (settle()'s 0).
+        self.settled: State = self.state
+        # The first failures the loop has taken up, by the state's detail, which dates a failed run:
+        # a final poll hands back only one the loop has not, so the one before that failure's own
+        # verdict ends the wait.
+        self.failures_taken: set[str] = set()
         # This round's branch-tip read (#960), read only where something is reported on it.
         self.tip_read: Tip | None = None
 
@@ -551,6 +559,12 @@ class Watch:
         if p.past_n > 0 or p.spent_n > 0:
             self.record()
 
+    def first_failure(self, state: State) -> bool:
+        """Is this the failure whose one request the loop posts, or names, itself: a first kind on
+        a head this process has not asked on?"""
+        kind = _upto(_after(state.detail, "|"), "|")
+        return state.tok == "failed" and kind in _FIRST_FAILURES and not self.asked(state.head)
+
     def only_init_failure(self, state: State) -> bool:
         """Is everything this round saw about the head the reviewer's initialization failure, over
         a state that reads it as a FIRST failure the loop answers itself (ludics#824)? Then it is
@@ -563,9 +577,7 @@ class Watch:
         review, an inline finding, any other comment -- and a failure the state reads otherwise
         (``-again``, unattributed, unread) end the wait as before, the failure comment with them."""
         p = self.polled
-        if p.init_n == 0 or p.init_n != p.on_n or state.tok != "failed":
-            return False
-        return _upto(_after(state.detail, "|"), "|") in _FIRST_FAILURES and not self.asked(state.head)
+        return p.init_n > 0 and p.init_n == p.on_n and self.first_failure(state)
 
     def note_init_failure(self) -> None:
         p = self.polled
@@ -744,8 +756,9 @@ class Watch:
 
     def settle(self) -> int:
         """``watch_settle``, a final poll: 0 nothing new; 1 a round about the head arrived, and is
-        reported; 3 no answer; ``_REOPENED`` a first initialization failure and nothing else about
-        the head (``only_init_failure``), which the loop answers (ludics#839)."""
+        reported; 3 no answer; ``_REOPENED`` a first failure and nothing else about the head, which
+        the loop answers: an initialization failure's comment (``only_init_failure``, ludics#839),
+        or a failure only the state shows, a Failed row being an edit and no item (ludics#2033)."""
         self.round()
         self.mark = self.polled.mark
         if self.polled.rc == 0:
@@ -761,6 +774,10 @@ class Watch:
                 return _REOPENED
             self.act(state)
             return 1
+        self.settled = status_state(self.ctx, self.pr)
+        if self.first_failure(self.settled) and self.settled.detail not in self.failures_taken:
+            self.reopened = self.settled
+            return _REOPENED
         self.note_past()
         return 0
 
@@ -787,7 +804,7 @@ class Watch:
             )
             _say(f"watermark: {self.mark}")
             return 3
-        state = status_state(self.ctx, self.pr)
+        state = self.settled
         self.preserve_unarmed_nudge(before_settle, before_state, state)
         state = approval_gate(self.ctx, self.pr, state)
         self.state = state
@@ -941,7 +958,7 @@ class Watch:
         if kind not in _FIRST_FAILURES:
             return ""
         what = "the failed run" if kind == "run" else "the initialization failure"
-        refused = self.write_refusal(failed) if kind == "run" else self.init_failure_gate(failed)
+        refused = self.failure_gate(failed, kind)
         said = f"--no-nudge: the watch did not re-request {what} on head {failed[:7]}"
         if refused is not None:
             return f"{said}: {refused.why}. {refused.move}"
@@ -1087,6 +1104,12 @@ class Watch:
             case _:
                 assert_never(read)
 
+    def failure_gate(self, failed: str, kind: str) -> Refused | None:
+        """What bars the one request over a first failure of this kind, posted or advised. A failed
+        run's state already read the reviewer's word and the requests on its head, so only the write
+        gate is left to read."""
+        return self.write_refusal(failed) if kind == "run" else self.init_failure_gate(failed)
+
     def init_failure_gate(self, failed: str) -> Refused | None:
         """Why the one request over a first initialization failure (ludics-lite#792) is not
         posted (nor advised, under ``--no-nudge``), or None to post it. The state read said no
@@ -1223,7 +1246,7 @@ class Watch:
         if rc == _REOPENED:
             return rc
         if mark_of(self.mark, 2) > mark_of(self.last_healthy_mark, 2):
-            final_state = status_state(self.ctx, self.pr)
+            final_state = self.settled if rc == 0 else status_state(self.ctx, self.pr)
             self.preserve_unarmed_nudge(self.last_healthy_mark, self.state, final_state)
         if extension_mark and mark_of(self.mark, 2) > mark_of(extension_mark, 2):
             self.mark = f"{mark_of(self.mark, 1)},{mark_of(extension_mark, 2)},{mark_of(self.mark, 3)}"
@@ -1304,7 +1327,8 @@ class Watch:
             if tok == "failed":
                 failed = state.head
                 fkind = _cut_f12(state.detail)
-                if _after(fkind, "|") in _FIRST_FAILURES and not self.asked(failed):
+                if self.first_failure(state):
+                    self.failures_taken.add(state.detail)
                     ctx.snap.drop()
                     state = gated_state(ctx, pr)
                     tok = state.tok
@@ -1389,18 +1413,18 @@ class Watch:
                         if rc == _REOPENED:
                             continue
                         return rc
-                    if first and not self.asked(failed) and fkind != "run":
-                        refused = self.init_failure_gate(failed)
+                    if first and not self.asked(failed):
+                        refused = self.failure_gate(failed, fkind)
                         if refused is not None:
+                            over = "failed run" if fkind == "run" else "initialization failure"
                             rc = self.end(
                                 tok,
-                                "the watch did not post the '@codex review' over the initialization"
-                                f" failure on head {fsha}: {refused.why}. {refused.move}",
+                                f"the watch did not post the '@codex review' over the {over} on head"
+                                f" {fsha}: {refused.why}. {refused.move}",
                             )
                             if rc == _REOPENED:
                                 continue
                             return rc
-                    if first and not self.asked(failed):
                         posted, post_err = self.post_request()
                         if posted:
                             self.own_nudges[failed] = self.clock.now()
