@@ -72,7 +72,8 @@ any dry run's. It always builds: the trigger and the ``comments`` lines choose w
 the full command, and ``same-input`` leaves out the very clash of a deleted function and its new
 caller in another file. It never runs the plan, which would refuse the owed run this read comes
 before. Its logs go to a ``recheck-only`` directory. A config without a ``recheck``
-line answers ``no recheck``, and a repository without a config ``no build``, both exit 0. A pass
+line answers ``no recheck``, exit 0 when no guard is due (below), and a repository without a config
+``no build``, exit 0. A pass
 says that ``recheck`` passed, and leaves admission to the merge build: its ``SHIP_PR_MERGE_REFRESH``
 is ``0``, and no receipt of it stands for a merge. To try two PRs together, give one's head as
 ``--base``.
