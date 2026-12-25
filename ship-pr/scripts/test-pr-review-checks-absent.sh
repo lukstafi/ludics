@@ -100,6 +100,9 @@ WORKFLOW_DIR_OTHER=""
 MERGED_PRS_JSON=""
 SAMPLE_CHECKS_JSON=""
 SAMPLE_CHECKS_TOTAL=""
+# The PR's base commit's check runs: beside the sample, where a repository with no workflow would
+# show another app's checks (ludics#2023).
+BASE_CHECKS_JSON=""
 # What the PR read answers with from its SECOND call on: a retarget, or a base advance, which moves
 # the evidence the recognition rests on without moving the head.
 PR_BASE_NEXT=""
@@ -152,12 +155,13 @@ jobs:
     runs-on: ubuntu-latest
 '
 
-# A repository with no workflow at all, listed or in its tree: nothing can create a run, so past
-# the grace the clock settles a run-less, checkless head as ABSENT (ludics#1658), as it once did
-# for every such head.
+# A repository with no workflow at all, listed or in its tree: nothing can create a run, so a
+# run-less, checkless head is ABSENT past the grace (ludics#1658), and inside it where no other app
+# posts checks either (ludics#2023): the last merged pull request, as here, carries none.
 no_workflow() {
   WORKFLOWS_JSON='{"workflows":[]}'
   WORKFLOW_DIR_HEAD='[]'
+  SAMPLE_CHECKS_JSON=$(check_runs_json '[]')
 }
 
 check_runs_json() { jq -cn --argjson runs "$1" '{check_runs:$runs}'; }
@@ -256,6 +260,7 @@ reset_fixture() {
     '[{merged_at:"2026-09-18T00:00:00Z", head:{sha:$s}}]')
   SAMPLE_CHECKS_JSON=$(check_runs_json '[{"name":"ci","app":{"slug":"github-actions"}}]')
   SAMPLE_CHECKS_TOTAL=""
+  BASE_CHECKS_JSON=$(check_runs_json '[]')
   PR_BASE_NEXT=""
   COMPARE_COMMITS=$(jq -cn --arg h "$HEAD_SHA" '[$h]')
   FILES_JSON='[{"filename":"docs/notes.md"}]'
@@ -435,6 +440,9 @@ gh() {
       '. + {total_count: (if $t == "" then (.check_runs | length) else ($t | tonumber) end)}' \
       <<<"$SAMPLE_CHECKS_JSON")
     ;;
+  "repos/$REPO/commits/$BASE_SHA/check-runs?filter=latest&per_page=100")
+    response=$(jq -c '. + {total_count: (.check_runs | length)}' <<<"$BASE_CHECKS_JSON")
+    ;;
   # One answer for both compares the recognition makes: `base...head`, read for the merge base
   # alone, and `merge_base...head`, read for the commits. Oldest first, each commit the first
   # parent of the next and the first one's parent the merge base — the shape a linear range has.
@@ -576,6 +584,101 @@ test_stale_push_without_a_run_is_absent() {
   run_gate
   assert_eq "$GATE_RC" 4 "a capped listing is no inventory ($GATE_OUTPUT)"
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" "so it is not the absence"
+}
+
+# ludics#2023: inside the grace too, since no run can come: lukstafi/deep-schema#2 held nine minutes
+# for one. Another app's check still can, so a sign of one keeps the grace, as does an unread sample.
+test_fresh_push_with_no_workflow_is_absent_at_once() {
+  local buildkite
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  run_merge --wait
+  assert_eq "$MERGE_RC" 0 "nothing to wait for merges at once ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_OUTPUT" "has no workflow to create one" "saying why none is coming"
+  assert_not_contains "$MERGE_OUTPUT" "waiting: " "with no pause"
+  assert_contains "$MERGE_CALLS" "--match-head-commit $HEAD_SHA" "bound to the gated head"
+  # The repository's first pull request: nothing merged to sample, and the base speaks alone.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON='[]'
+  run_gate
+  assert_eq "$GATE_RC" 0 "a first pull request settles too ($GATE_OUTPUT)"
+  # A full page of closed, unmerged ones says nothing of an older merged one.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn '[range(20) | {merged_at:null, head:{sha:"00"}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "a full page with none merged is no sample ($GATE_OUTPUT)"
+  buildkite=$(check_runs_json '[{"name":"buildkite","app":{"slug":"buildkite"}}]')
+  # The page is in update order, and the sample is the last MERGE: an older one commented on since
+  # stands first and is not it (its own check runs, unlisted here, would fail the case).
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  SAMPLE_CHECKS_JSON="$buildkite"
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" --arg old "$HEAD_SHA" \
+    '[{merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$old}},
+      {merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$s}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "the last merge is sampled, not the last update ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "another app's check may still appear" "and its app is seen"
+  # A full page whose merges are all older than its oldest update: a later merge may lie below it.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(20) | {merged_at:"2026-09-01T00:00:\(10 + .)Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$s}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "a page that may miss the last merge is no sample ($GATE_OUTPUT)"
+  # Times are to the second, so a merge in the page's oldest one may have a later one below the page.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
+     | .[0] |= (.merged_at = "2026-09-20T00:00:00Z" | .head.sha = $s)')
+  run_gate
+  assert_eq "$GATE_RC" 4 "a merge in the page's oldest second is no sample ($GATE_OUTPUT)"
+  # A second later, it is the last one.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
+     | .[0] |= (.merged_at = "2026-09-20T00:00:01Z" | .updated_at = .merged_at | .head.sha = $s)')
+  run_gate
+  assert_eq "$GATE_RC" 0 "a full page that holds the last merge is one ($GATE_OUTPUT)"
+  # Two merged in one second: neither is known to be the last, whichever carries the checks.
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
+    '[range(2) | {merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$s}}]')
+  run_gate
+  assert_eq "$GATE_RC" 4 "two merges in one second are no sample ($GATE_OUTPUT)"
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  SAMPLE_CHECKS_JSON="$buildkite"
+  run_gate
+  assert_eq "$GATE_RC" 4 "another app checked the last merged pull request ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "another app's check may still appear" "and the reason says so"
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  BASE_CHECKS_JSON="$buildkite"
+  run_gate
+  assert_eq "$GATE_RC" 4 "another app checked the base ($GATE_OUTPUT)"
+  reset_fixture
+  COMMIT_AGE=20
+  no_workflow
+  FAIL_ENDPOINT="repos/$REPO/commits/$BASE_SHA/check-runs*"
+  run_gate
+  assert_eq "$GATE_RC" 4 "an unread sample leaves the grace to run ($GATE_OUTPUT)"
+  assert_contains "$GATE_OUTPUT" "run-creation grace" "as before"
 }
 
 # ludics#1658: in an Actions outage lukstafi/ludics#1657 had no run 8 minutes after its push,
@@ -1238,6 +1341,25 @@ test_a_head_past_the_grace_consults_the_filter() {
     "the recognition walked the range"
 }
 
+# Its provider sample is the first merged pull request in update order. A page that leaves the last
+# merge unknown holds back the early settle of ludics#2023 alone: here it would cost the verdict.
+test_the_recognition_does_not_need_to_know_the_last_merge() {
+  local page
+  for page in \
+    '[{merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$s}},
+      {merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$other}}]' \
+    '[range(20) | {merged_at:"2026-09-01T00:00:\(10 + .)Z", updated_at:"2026-09-20T00:00:00Z",
+       head:{sha:(if . == 0 then $s else $other end)}}]'; do
+    reset_fixture
+    COMMIT_AGE=1800
+    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+    MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" --arg other "$HEAD_SHA" "$page")
+    run_gate
+    assert_eq "$GATE_RC" 0 "the filter still clears the head ($GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "none can be created by ci" "on the filter's terms"
+  done
+}
+
 # The advisory list is the same list in both directions: the review app's own run must not hold a
 # build wait open.
 test_advisory_run_does_not_hold_the_gate() {
@@ -1510,6 +1632,32 @@ test_wait_holds_until_the_checks_appear() {
     "the heartbeat should say what it is waiting for, not '0 check(s) running'"
   assert_not_contains "$GATE_OUTPUT" "0 check(s) running" \
     "an unstarted hold has no running checks to count"
+}
+
+# ludics#2023: the wait says why before its first pause, long before a heartbeat is due, and again
+# when the reason changes; two rounds held for one reason say it once.
+test_a_wait_says_why_before_its_first_pause() {
+  reset_fixture
+  COMMIT_AGE=10
+  CHECK_RUNS_SEQ=(
+    "$(check_runs_json '[]')"
+    "$(check_runs_json '[]')"
+    "$(check_runs_json '[]')"
+    "$(check_runs_json '[{"name":"ci","conclusion":"failure","html_url":"u"}]')"
+  )
+  RUNS_SEQ=(
+    "$(runs_json '[]')"
+    "$(runs_json '[]')"
+    "$(runs_json '[{"name":"ci","status":"in_progress"}]')"
+  )
+  run_gate 30
+  assert_eq "$GATE_RC" 1 "the wait ends on the red ($GATE_OUTPUT)"
+  assert_not_contains "$GATE_OUTPUT" "still waiting" "no heartbeat was due"
+  assert_eq "$(grep -c "build gate for '$REPO#7': waiting: " <<<"$GATE_OUTPUT")" 2 "one line a reason ($GATE_OUTPUT)"
+  assert_eq "$(grep -c "waiting: no workflow run exists for this head, and .* run-creation grace" <<<"$GATE_OUTPUT")" 1 \
+    "the grace, once over two rounds"
+  assert_eq "$(grep -c "waiting: 1 workflow run(s) for this head have no conclusion yet" <<<"$GATE_OUTPUT")" 1 \
+    "then the run in flight"
 }
 
 # The ceiling is not a pass: a wait that runs out with the run still queued exits 4, so the merge
@@ -2515,7 +2663,7 @@ test_checks_warns_when_branch_has_left_the_head() {
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
   local out rc
   set +e
-  out=$(cmd_checks 7 --wait=30)
+  out=$(cmd_checks 7 --wait=30 2>/dev/null)
   rc=$?
   set -e
   assert_eq "$rc" 0 "lag leaves the PR build exit unchanged"
@@ -2640,6 +2788,7 @@ tests=(
   test_queued_run_is_not_absent
   test_fresh_push_without_a_run_waits
   test_stale_push_without_a_run_is_absent
+  test_fresh_push_with_no_workflow_is_absent_at_once
   test_a_stale_push_a_workflow_fires_on_is_no_verdict
   test_a_recognition_the_read_cap_stopped_says_so
   test_grace_of_zero_settles_at_once
@@ -2674,6 +2823,7 @@ tests=(
   test_a_base_side_workflow_edit_keeps_the_head_waiting
   test_a_head_with_a_run_never_consults_the_filter
   test_a_head_past_the_grace_consults_the_filter
+  test_the_recognition_does_not_need_to_know_the_last_merge
   test_unreadable_run_list_is_unknown
   test_unreadable_push_time_is_unknown
   test_cancelled_run_is_not_absent
@@ -2727,6 +2877,7 @@ tests=(
   test_an_untimed_job_holds_its_run
   test_a_queued_advisory_leg_does_not_hold_the_merge
   test_wait_holds_until_the_checks_appear
+  test_a_wait_says_why_before_its_first_pause
   test_wait_ceiling_with_a_queued_run_is_no_verdict
   test_a_selected_check_settles_while_a_slow_one_runs
   test_the_progress_line_names_the_running_checks

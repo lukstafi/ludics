@@ -1302,9 +1302,10 @@ test_a_still_queue_backs_off_and_a_red_still_ends_the_wait() {
     "unchanged polls double the pause from the interval up to the build cap"
   local expected
   expected=$(jq -nr --argjson start "$T0" --arg target "'$REPO#7'" '
-    $start + (180, 420, 900, 1500) | strftime("%H:%M:%SZ")
-    | "pr-review.sh: build gate for \($target): next poll at \(.) (polling backoff while the build verdict is pending)"')
-  assert_eq "$(err wait)" "$expected" "each backed-off wait names the scheduled UTC poll and reason"
+    "pr-review.sh: build gate for \($target): waiting: 1 check(s) running: build",
+    ($start + (180, 420, 900, 1500) | strftime("%H:%M:%SZ")
+    | "pr-review.sh: build gate for \($target): next poll at \(.) (polling backoff while the build verdict is pending)")')
+  assert_eq "$(err wait)" "$expected" "the wait names its reason once, and each backed-off pause the scheduled UTC poll"
 }
 
 # #1112: step evidence is prose only; even every successful step cannot turn pending green.
@@ -1403,8 +1404,9 @@ test_a_hold_inside_a_wait_is_one_line_and_no_exit() {
   expected="$expected Waiting it out within this command's ceiling; nothing is concluded meanwhile."
   expected="$expected next poll at $hold_at (rechecking the shared GitHub quota hold)
 pr-review.sh: quota hold lifted: $ep answered again
+pr-review.sh: build gate for '$REPO#7': waiting: 1 check(s) running: build
 pr-review.sh: build gate for '$REPO#7': next poll at $backoff_at (polling backoff while the build verdict is pending)"
-  assert_eq "$(err wait)" "$expected" "the hold, lift and backed-off poll are the only notices"
+  assert_eq "$(err wait)" "$expected" "the hold, lift, reason and backed-off poll are the only notices"
   assert_eq "$(cat "$MERGE_LOG")" "" "nothing merges from a checks read"
 }
 

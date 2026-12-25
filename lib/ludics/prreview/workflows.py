@@ -58,6 +58,7 @@ import stat
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import NamedTuple, cast
 
 from ludics.prreview.core import GhOk, GhSession, GhUnanswered, shell_quote
@@ -168,6 +169,8 @@ class Reads:
         # The workflow files the most recent ``range_files`` call saw changed, each with the
         # newest commit that changed it.
         self.range_edits: dict[str, str] = {}
+        # ``check_apps``'s answers, by commit.
+        self._apps: dict[str, list[str] | None] = {}
 
     def _commit_cache_paths(self, sha: str) -> tuple[str, str, str] | None:
         budget = self.session.budget
@@ -483,45 +486,74 @@ class Reads:
             return None
         return [f for f in out if f]
 
-    def providers_are_actions_only(self) -> bool:
-        sample = self.read(
+    @cached_property
+    def merged_heads(self) -> tuple[str, str]:
+        """Two picks from one page of the closed pull requests, which lists those updated last:
+        - the head of the first one merged, the paths-ignore recognition's sample;
+        - the head of the one merged last, for ``no_check_provider`` alone: "none" when none ever was,
+          "-" when the page does not establish which. Merge times are to the second, and no pull
+          request below a full page was merged later than that page's oldest update, so only a merge
+          strictly after it, alone in its second, is the last one.
+        Apart on purpose: an uncertain last merge costs the early settle its grace, but the
+        recognition, which is asked past the grace too, its verdict."""
+        raw = self.read(
             [
                 "api",
                 f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=20",
                 "--jq",
-                '[.[] | select(.merged_at != null) | .head.sha] | (.[0] // "")',
+                "map(select(.merged_at != null)) as $merged | ($merged | max_by(.merged_at)) as $last\n"
+                '          | [($merged[0].head.sha // "-"),\n'
+                '             (if length == 20 and ($last == null or $last.merged_at <= .[-1].updated_at) then "-"\n'
+                '              elif $last == null then "none"\n'
+                '              elif ($merged | map(select(.merged_at == $last.merged_at)) | length) > 1 then "-"\n'
+                '              else ($last.head.sha // "-") end)] | @tsv',
             ]
         )
-        if not sample or re.search(r"[^0-9a-f]", sample):
-            return False
+        first, last = tab_fields(raw or "", 2)
+        return first, last
+
+    def check_apps(self, sha: str) -> list[str] | None:
+        """The app of each build check run (an advisory one is none) on the commit, or None when it is
+        no SHA or its check runs were not read whole. Read once a commit: the two samples of
+        ``merged_heads`` are mostly one."""
+        if sha not in self._apps:
+            self._apps[sha] = self._read_check_apps(sha)
+        return self._apps[sha]
+
+    def _read_check_apps(self, sha: str) -> list[str] | None:
+        if not sha or re.search(r"[^0-9a-f]", sha):
+            return None
         raw = self.read(
             [
                 "api",
-                f"repos/{self.repo}/commits/{sample}/check-runs?filter=latest&per_page=100",
+                f"repos/{self.repo}/commits/{sha}/check-runs?filter=latest&per_page=100",
                 "--jq",
                 "((.total_count // 0) | tostring),\n"
                 '          (.check_runs[] | [(.name // "-"), (.app.slug // "-")] | @tsv)',
             ]
         )
         if raw is None:
-            return False
-        total = head_line(raw)
-        raw = after_line(raw)
-        if not is_digits(total) or int(total) <= 0:
-            return False
-        if count_nonempty(raw) != int(total):
-            return False
-        seen = 0
-        for line in raw.split("\n"):
-            name, slug = tab_fields(line, 2)
-            if not name:
-                continue
-            if self.is_advisory(name):
-                continue
-            if slug != "github-actions":
-                return False
-            seen += 1
-        return seen > 0
+            return None
+        # Not ``after_line``, which answers a count alone, a commit with no check run, with the count.
+        total, _, listed = raw.partition("\n")
+        if not is_digits(total) or count_nonempty(listed) != int(total):
+            return None
+        rows = [tab_fields(line, 2) for line in listed.split("\n")]
+        return [slug for name, slug in rows if name and not self.is_advisory(name)]
+
+    def providers_are_actions_only(self) -> bool:
+        apps = self.check_apps(self.merged_heads[0])
+        return bool(apps) and all(app == "github-actions" for app in apps)
+
+    def no_check_provider(self, base: str) -> bool:
+        """Is there no sign that any app posts build checks here (ludics#2023)? For a repository with
+        no workflow, where a check could only be another app's, which no workflow read speaks for.
+        True only when the PR's base commit, and the pull request merged last where there is one,
+        were each read whole and carry none. Unlike ``providers_are_actions_only`` an empty sample
+        is the answer here: with no workflow, no Actions check is missing from it. BOUNDARY: an app
+        installed since those commits, or one that skipped both, is not seen."""
+        last = self.merged_heads[1]
+        return (last == "none" or self.check_apps(last) == []) and self.check_apps(base) == []
 
 
 def head_within_paths_ignore(reads: Reads, pr: str, head: str, base: str, ref: str) -> str | None:
