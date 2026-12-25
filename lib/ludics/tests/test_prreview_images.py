@@ -63,7 +63,7 @@ def red_world(gh: FakeGh, red_image: str, base_image: str, url: str = URL) -> No
     """PR 7's head h1 with one red Actions job ``ci`` in run 100 of workflow 9; the base branch
     ``main``'s newest runs of workflow 9: run 300 (``ci`` red), a fork's pull request run 299 off a
     branch named main (``ci`` green, never read), and run 298 (``ci`` green, job 777)."""
-    gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+    gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
     gh.on("pulls/7", ".base.ref", out="main")
     gh.on("pulls/7", out="h1\tb1\ttopic")
     gh.on("check-runs", out=f"ci\tfailure\t{url}\t1\tcompleted")

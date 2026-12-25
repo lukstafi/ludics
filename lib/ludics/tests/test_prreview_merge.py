@@ -66,14 +66,14 @@ PROBES = {
 GREEN: list[Route] = [
     (MERGE, 0, "", ""),
     # The branch-tip read (branchtip.py, #960): the PR, then the refs API on its head repository.
-    ([".head.repo.full_name"], 0, "open\theadsha\ttopic\to/r\n", ""),
+    ([".state // ", ".head.repo.full_name"], 0, "open\theadsha\ttopic\to/r\n", ""),
     (["repos/o/r/git/ref/heads/topic"], 0, "headsha\n", ""),
     # A --wait's conflict preflight (ludics-lite#729), before the drift read its projection shares
     # a field with.
     (["\\(.mergeable)"], 0, "true\tclean\tmain\n", ""),
     (["mergeable_state"], 0, "main\theadsha\tclean\n", ""),
     (["merged=\\(.merged)"], 0, "merged=true state=closed\theadsha\n", ""),
-    ([".updated_at"], 0, "headsha\t2026-09-01T00:00:00Z\tbasesha\ttopic\n", ""),
+    ([".updated_at"], 0, "headsha\t2026-09-01T00:00:00Z\tbasesha\ttopic\to/r\t-\n", ""),
     (['.base.ref // ""'], 0, "main\n", ""),
     ([".default_branch"], 0, "main\n", ""),
     ([".body"], 0, "Nothing to close.\n", ""),

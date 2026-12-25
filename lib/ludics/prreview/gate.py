@@ -61,6 +61,7 @@ from ludics.prreview.checkruns import conclusion_class, newest_first_lines
 from ludics.prreview.budget import pause, sleep_for_poll
 from ludics.prreview.clock import Clock, FuncClock, age_of, fmt_age, freshest_age
 from ludics.prreview.images import RedJob, report_lines as image_lines
+from ludics.prreview.pushlog import read_push
 from ludics.prreview.jobsteps import diagnostic as step_diagnostic
 from ludics.prreview.runners import HeadRun, Idle, Orphan, Recover, Stop, Wait, report_line, scan
 from ludics.prreview.shtext import herestring_lines, is_digits, placeholder, tab_fields
@@ -249,7 +250,7 @@ type Verdict = Literal[
 # changes (a ``GhFailed``: a 4xx, a fixed GraphQL answer); ``held`` the polling budget stopped it
 # (``GhSession.quota_stopped``); ``unanswered`` the session's attempts ran out on transport, or the
 # head read answered no SHA; ``unusable`` the reads answered, and what they answered decides
-# nothing (``run_signal``'s head with no usable clock), which reading again does not change.
+# nothing (``run_signal``'s head whose push the activity log does not date), which reading again does not change.
 type Unread = Literal["refused", "held", "unanswered", "unusable"]
 
 
@@ -932,7 +933,10 @@ class Gate:
             return RedRunJudgement("unread", self.session.err_line() or "it did not answer")
         return RedRunJudgement("red")
 
-    def run_signal(self, sha: str, pr_at: str, checks: int, base_sha: str, head_ref: str, pr: str) -> RunSignal:
+    def run_signal(
+        self, sha: str, pr_at: str, checks: int, base_sha: str, head_ref: str, pr: str, head_repo: str,
+        closed_at: str,
+    ) -> RunSignal:
         """``run_signal``: the head's workflow runs, read whenever the check fold leaves nothing to
         wait for, and able to overrule it (see the shell's comment for every round)."""
         repo = self.repo
@@ -1108,27 +1112,24 @@ class Gate:
             else:
                 reason = f"{runs} workflow run(s) for this head are finished and judged"
             return RunSignal(0, 0, waived_runs, reason)
-        pushed = self.session.retry("read", ["api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.committer.date"])
-        pushed_at = pushed.stdout if isinstance(pushed, GhOk) else ""
-        age = freshest_age(pushed_at, pr_at, now=self.clock.time())
-        if age is None:
-            return RunSignal(
-                3,
-                0,
-                waived_runs,
-                "no usable clock for this head: neither its commit date nor the PR's updated_at"
-                f" could be read ({self.session.err_line()}), or both are in the future, so the run-creation window"
-                " is unknown",
-                # The PR's updated_at came from a head read that answered, so only a commit read
-                # that failed can still change: an answered one decides nothing again (``unusable``).
-                unread="unusable" if isinstance(pushed, GhOk) else self._failure_of(pushed),
-            )
+        # THE GRACE'S CLOCK (ludics#2034): the fresher of the head's push and the PR's updated_at,
+        # which also moves when a PR is opened or reopened over an old push, and a run is created then.
+        # A closed PR's head was pushed before it closed, so closed_at stands in for a push that does
+        # not read: a merge deletes the branch, whose newest update is then the deletion. For an open
+        # one, updated_at alone holds a head inside the grace and never carries it past: GitHub does
+        # not document that a push moves it.
+        now = self.clock.time()
+        push = read_push(self.session, head_repo, head_ref, sha)
+        # Read before another read overwrites what it is told by.
+        push_failure: Unread = "unusable" if push.failed is None else self._failure_of(push.failed)
+        arrived = push.at or closed_at
+        age = freshest_age(arrived, pr_at, now=now)
         if runs > 0:
             seen_text = f"{runs} workflow run(s) for this head finished and left no build check behind"
         else:
             seen_text = "no workflow run exists for this head"
         grace = self.config.absent_grace
-        past = age >= grace
+        past = arrived != "" and age is not None and age >= grace
         # The paths-ignore recognition is asked for a run-less head inside the grace, and past it
         # for one with no check either -- the ABSENT head (ludics#1658). Past the grace the clock
         # alone used to settle that head whatever its paths, so an Actions outage, in which a
@@ -1150,6 +1151,7 @@ class Gate:
                     " paths — or cannot reach this branch at all",
                 )
             if past:
+                assert age is not None
                 return self._absent_past_grace(reads, sha, base_sha, age, grace, waived_runs)
             if reads.range_refusal:
                 unproven = f"; the paths-ignore recognition does not clear it ({reads.range_refusal})"
@@ -1161,6 +1163,16 @@ class Gate:
                     return RunSignal(0, 0, waived_runs, self._absent_no_workflow(age))
                 unproven = (f"; {repo} has no workflow to create one, but another app's check may still appear: the"
                             " base and the last merged pull request do not show that none posts any")
+        if not arrived and (age is None or age >= grace):
+            return RunSignal(
+                3,
+                0,
+                waived_runs,
+                f"{push.why}; {seen_text}, and without the head's push the {fmt_age(grace)} run-creation"
+                " grace (SHIP_PR_BASE_ABSENT_GRACE) cannot be shown to be over",
+                unread=push_failure,
+                unread_what=f"read when {repo}#{pr}'s head @{sha[:8]} was pushed",
+            )
         if not past:
             return RunSignal(
                 4,
@@ -1241,8 +1253,9 @@ class Gate:
             age=fmt_age(age),
         )
 
-    def _absent_no_workflow(self, age: int) -> str:
-        return (f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and {self.repo}"
+    def _absent_no_workflow(self, age: int | None) -> str:
+        since = "" if age is None else f" in the {fmt_age(age)} since it appeared"
+        return (f"no workflow run exists for this head{since}, and {self.repo}"
                 " has no workflow to create one: none is listed, and neither the head nor the base holds one")
 
     def _no_workflow(self, sha: str, base_sha: str) -> bool | tuple[str, GhFailed | GhUnanswered]:
@@ -1421,7 +1434,8 @@ class Gate:
         ``held`` or ``unanswered``; ``unusable`` is never the head read's)."""
         if with_updated:
             jq = (
-                '[(.head.sha // "-"), (.updated_at // "-"), (.base.sha // "-"), (.head.ref // "-")]\n'
+                '[(.head.sha // "-"), (.updated_at // "-"), (.base.sha // "-"), (.head.ref // "-"),'
+                ' (.head.repo.full_name // "-"), (.closed_at // "-")]\n'
                 '          | map(if type == "string" and length > 0 then . else "-" end) | @tsv'
             )
         else:
@@ -1431,7 +1445,7 @@ class Gate:
             )
         result = self.session.retry("read", ["api", f"repos/{self.repo}/pulls/{pr}", "--jq", jq])
         text = result.stdout if isinstance(result, GhOk) else ""
-        fields = [placeholder(f) for f in tab_fields(text, 4 if with_updated else 3)]
+        fields = [placeholder(f) for f in tab_fields(text, 6 if with_updated else 3)]
         match result:
             case GhOk():
                 return "ok", fields
@@ -1449,13 +1463,13 @@ class Gate:
         session's attempts ran out on transport, or the head read answered without a SHA): the
         gate's OWN reads that decide a round -- the head's first read and each round's re-read
         (ludics-lite#795), the round's check-run read (``build_checks``) and its workflow-run read
-        (``read_runs``, and ``run_signal``'s commit-date read behind a run-less head's clock;
-        ludics#808), and the job list of a red run the round reads to see whether only advisory
+        (``read_runs``, and ``run_signal``'s read of the head's push behind a run-less head's clock;
+        ludics#808, ludics#2034), and the job list of a red run the round reads to see whether only advisory
         jobs explain it (``run_red_is_advisory_only``, ludics#929; a red the round did read decides
         the round first). Not ridden out: a refused read (a 4xx, which no retry changes); one the polling
         budget stopped (budget.py already waits a quota hold out within the wait, so what reaches
         here outlasts it, or is a state-directory error); answers that decide nothing however often
-        they are read (``unusable``: a head with no usable clock); the reads whose failure is not a 3
+        they are read (``unusable``: an activity log that does not date the head's push); the reads whose failure is not a 3
         today (an unfinished run's job list, read as in flight: a 4 the wait already waits on; and
         the orphan scan's); and merge's own
         head reads beside a write (the recovery's before its rerun, the re-read after a call lost a
@@ -1493,21 +1507,28 @@ class Gate:
             f" (last: {self.unread[-1]})"
         )
 
-    def _runs_unread(self, sig: RunSignal, pr: str, sha: str, deadline: int, then: str) -> bool:
-        """``run_signal``'s 3 through ``_unread`` (ludics#808). The round's waiver recording, if this
+    def _runs_unread(self, sig: RunSignal, pr: str, sha: str, deadline: int, then: str) -> Literal[3, 5] | None:
+        """``run_signal``'s 3 through ``_unread`` (ludics#808): the wait's exit code, or None to
+        pause and read again. An activity log that does not date the head may show a newer head's
+        push, so there the PR is asked before the 3: 5 when it names another head, and a head it
+        still names, or does not name, is the 3 (ludics#2034). The round's waiver recording, if this
         is the recording round, already took the check reds it read: the next round applies that
         record rather than recording again, so a check that turned red during the pause is never
         waived as red when --override was given -- and a run-level red the round never reached is
         not waived either (refused as red: fail closed)."""
         if self.waive_mode == "record":
             self.waive_mode = "apply"
-        return self._unread(
+        if sig.unread == "unusable" and self._moved(pr, sha):
+            return 5
+        if not self._unread(
             sig.unread,
             deadline,
             sig.unread_what or f"read the workflow runs of {self.repo}#{pr} @{sha[:8]}",
             sig.reason,
             then,
-        )
+        ):
+            return 3
+        return 5 if self._moved(pr, sha) else None
 
     def _superseded(self, pr: str, sha: str, current: str) -> None:
         self.verdict = "superseded"
@@ -1517,7 +1538,7 @@ class Gate:
         )
 
     def _moved(self, pr: str, sha: str) -> bool:
-        """After a round read the wait reads past (ludics#808): has the head moved? A round that
+        """After a round read that did not decide the head (ludics#808): has the head moved? A round that
         failed skips the round's own head re-read, so without this a head pushed over a failing read
         is not seen until the wait is spent, and the wait ends 3 rather than 5. One read; when it
         does not answer, the round already counts as one failed poll and the next round reads it
@@ -1606,7 +1627,7 @@ class Gate:
         last_pause: int | None = None
         unknown = "The build signal is UNKNOWN, which is NOT 'nothing is red'."
         while True:
-            kind, (sha, pr_at, base_sha, head_ref) = self._pr_fields(pr, with_updated=True)
+            kind, (sha, pr_at, base_sha, head_ref, head_repo, closed_at) = self._pr_fields(pr, with_updated=True)
             if kind == "ok" and sha:
                 break
             failure = self.session.err_line() or "it answered no SHA"
@@ -1672,14 +1693,13 @@ class Gate:
                 # and never ABSENT. The fold's count goes in as 1 so a
                 # finished run list answers at once rather than waiting the grace out: the grace
                 # is for a run not yet created, and finished runs have created their checks.
-                sig = self.run_signal(sha, pr_at, 1, base_sha, head_ref, pr)
+                sig = self.run_signal(sha, pr_at, 1, base_sha, head_ref, pr, head_repo, closed_at)
                 if sig.rc == 3:
-                    if not self._runs_unread(
+                    ended = self._runs_unread(
                         sig, pr, sha, deadline, "Whether a check matching --check can still appear is UNKNOWN."
-                    ):
-                        return 3
-                    if self._moved(pr, sha):
-                        return 5
+                    )
+                    if ended is not None:
+                        return ended
                     last_pause = self._pause(pr, deadline, last_pause, False)
                     continue
                 match sig.rc:
@@ -1698,7 +1718,7 @@ class Gate:
                 # -- the slow run the selection exists to leave out among it -- so it is not read.
                 pass
             elif self.verdict != "red":
-                sig = self.run_signal(sha, pr_at, self.check_total, base_sha, head_ref, pr)
+                sig = self.run_signal(sha, pr_at, self.check_total, base_sha, head_ref, pr, head_repo, closed_at)
                 run_why = sig.reason
                 run_topic = sig.topic
                 run_holds = sig.holds
@@ -1727,17 +1747,16 @@ class Gate:
                         self.red_runs = list(sig.red_ids)
                         self.check_lines += sig.unread_runs
                     case 3:
-                        if not self._runs_unread(
+                        ended = self._runs_unread(
                             sig,
                             pr,
                             sha,
                             deadline,
                             "The checks alone are not the build signal, so this is UNKNOWN, which is NOT"
                             " 'nothing is red'.",
-                        ):
-                            return 3
-                        if self._moved(pr, sha):
-                            return 5
+                        )
+                        if ended is not None:
+                            return ended
                         last_pause = self._pause(pr, deadline, last_pause, False)
                         continue
                     case 4:

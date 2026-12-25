@@ -69,9 +69,11 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   answered the same way, held the same way, when ``state.nudge_read`` reads its request as an
   earlier head's (a supplied watermark keeps a pre-push request pending, ludics#1539); a request
   on the head draws the once-per-head remedy instead, never a second one. It is held, not given, while this watch
-  has seen the head for less than ``PICKUP`` (a commit's date is not its push, so an old-dated
-  push reads as overdue the moment it lands), while a request on the head is younger than its
-  grace, and for a draft or a PR that conflicts with its base;
+  has seen the head for less than ``PICKUP`` (a head may be long pushed and new to it), while a
+  request on the head is younger than its grace, and for a draft or a PR that conflicts with its
+  base. A request that rests on the head's age needs a push the final poll itself read, a whole
+  grace old (``nudge_hold``, ludics#2034): while the push does not read, nothing is posted, and the
+  window ends naming it and the move by hand (``unread_push_advice``);
 - ``--no-nudge`` posts nothing and decides as the automatic nudge does (ludics#1623): the same
   holds, request record, evidence and write gate run, and the command is printed only where the
   watch would have posted. What bars a request is named with its move, never followed by advice to
@@ -151,6 +153,7 @@ from ludics.prreview.state import (
     nudge_read,
     pr_feed_command,
     pr_reactions_command,
+    push_unread,
     review_rounds,
     stall_nudge_read,
     state_threads,
@@ -781,11 +784,12 @@ class Watch:
         self.note_past()
         return 0
 
-    def end(self, verdict: str, message: str, remedy: str = "") -> int:
+    def end(self, verdict: str, message: str, remedy: str = "", aged: bool = False) -> int:
         """``watch_end``: the final poll and state re-read before a nothing-is-coming verdict. With
         ``remedy="due"`` (the nothing-is-coming verdicts on a due head), the message gets its
         remedy, or the verdict is answered with the automatic nudge (``_NUDGED``) or held
-        (``_HELD``); with ``remedy="failed-run"`` (``--no-nudge``), the message is the final read's.
+        (``_HELD``; ``aged`` is ``nudge_hold``'s); with ``remedy="failed-run"`` (``--no-nudge``), the
+        message is the final read's.
         ``_REOPENED`` is ``settle``'s."""
         before_settle = self.mark
         before_state = self.state
@@ -841,12 +845,14 @@ class Watch:
             return 1
         if remedy == "due":
             # Again on the final poll's own read: a head it read first, or a request it read, holds
-            # the nudge as it would have held the loop's (review of #583, round 2).
-            hold = self.nudge_hold(state)
+            # the nudge as it would have held the loop's (review of #583, round 2), and so does a
+            # push it read as new, or did not read (ludics#2034).
+            read = nudge_read(self.ctx, self.pr)
+            hold = self.nudge_hold(state, aged, read)
             if hold is not None:
                 self.held_until = hold
                 return _HELD
-            move = self.nudge_or_remedy(state, message)
+            move = self.nudge_or_remedy(state, message, read)
             if move is None:
                 return _NUDGED
             if isinstance(move, int):
@@ -929,6 +935,21 @@ class Watch:
 
     def post_command(self) -> str:
         return f"pr-review.sh comment {self.repo}#{self.pr} '@codex review'"
+
+    def unread_push_advice(self, state: State) -> str:
+        """At the window's end: the move for a head the watch asked no review of because its push does
+        not read (ludics#2034), or "" where that is not what stopped it. What bars a request is read
+        as for the automatic one, so nothing barred is advised."""
+        if state.tok not in ("expected", "nudged") or self.asked(self.polled.head):
+            return ""
+        unread = push_unread(self.ctx, self.pr)
+        if not unread:
+            return ""
+        move = self.nudge_or_remedy(state, "", nudge_read(self.ctx, self.pr), by_hand=True)
+        return (
+            f"no review is requested by itself on PR {self.repo}#{self.pr} while its head's push is unread:"
+            f" {unread}{move if isinstance(move, str) else f'. {self.held_advice()}'}"
+        )
 
     def held_advice(self) -> str:
         """Inside the pickup margin or a standing request's grace: what holds the automatic nudge
@@ -1013,13 +1034,20 @@ class Watch:
         attempt may have landed all the same, or not read there yet."""
         return head in self.own_nudges or head in self.stall_failed
 
-    def nudge_or_remedy(self, state: State, verdict: str) -> str | int | None:
+    def nudge_or_remedy(
+        self, state: State, verdict: str, read: NudgeRead, by_hand: bool = False
+    ) -> str | int | None:
         """The remedy a due head's verdict prints, or None when the watch posted the nudge itself
         (on an ``expected`` head, or a ``nudged`` one whose request ``nudge_read`` reads as an
         earlier head's; an ``idle`` one has the reviewer's word), or the time to hold to when a
         request on the head is still inside its grace or the head moved under the write gate. A draft
         or a conflict comes first: no round lands that head, whatever was asked on it.
-        ``--no-nudge`` goes the same way up to the post, and prints the command there."""
+        ``--no-nudge`` goes the same way up to the post, and prints the command there; so does
+        ``by_hand``, for a head whose push does not read (``unread_push_advice``).
+
+        ``read`` must be the one ``nudge_hold`` decided the hold on: a second read here could clear
+        a post whose push age and pickup margin that hold never checked, the first having failed
+        (the scope decision on ludics#2034). A read that failed bars the post, and is named."""
         where = f"PR {self.repo}#{self.pr}"
         unposted = "not nudged automatically" if self.nudge else "--no-nudge: not nudged"
         failed = self.stall_failed.get(self.polled.head)
@@ -1033,7 +1061,6 @@ class Watch:
                 f" {fmt_age(self.clock.now() - own)} ago, drew no review, and a second is never posted"
                 f" automatically: {self.new_head_advice()}"
             )
-        read = nudge_read(self.ctx, self.pr)
         if state.tok not in ("expected", "nudged"):
             why = f" ({read.why})" if isinstance(read, NudgeBarred) else ""
             return f" — {unposted}{why}. {self.feed_advice()}"
@@ -1081,6 +1108,12 @@ class Watch:
                     if now_head:
                         self.arrived(now_head)
                     return self.clock.now() + self.ctx.pickup
+                if by_hand:
+                    return (
+                        f" — {unposted}: nothing stands for head {head[:7]}. Re-arm the watch, which reads"
+                        " the push again; if it stays unread, post the request yourself, once, when the"
+                        f" head has stood for {fmt_age(self.cfg.grace)} ({self.post_command()})"
+                    )
                 if not self.nudge:
                     return (
                         " — consider nudging with a '@codex review' comment: nothing stands for head"
@@ -1165,35 +1198,41 @@ class Watch:
             case _:
                 assert_never(result)
 
-    def nudge_hold(self, state: State) -> int | None:
+    def nudge_hold(self, state: State, aged: bool, read: NudgeRead) -> int | None:
         """Until when a due head's verdict is held rather than given, when it is: the watch would
         nudge it (``nudge_or_remedy``), or under ``--no-nudge`` advise it, but has seen the head
         for less than ``PICKUP``, or a request on the head is younger than its grace. Read before ``end`` and its final poll, from the
-        round's own snapshot; ``end`` decides the nudge afresh."""
+        round's own snapshot; ``end`` decides the nudge afresh.
+
+        ``aged`` is a verdict that rests on how long the head has been due, and ``end`` asks with its
+        final poll's state: the request then needs a push that poll read, a whole grace old. No other
+        time stands in for the push, so one that does not read holds the verdict, and the window is
+        not lengthened for it. Two limits (the scope decision on ludics#2034): a head that comes back
+        between that read and the post may still draw one early request, and a 👀 that ended without
+        a review is no verdict on age, so its request is not checked here."""
         head = self.polled.head
         if (
             state.tok not in ("expected", "nudged") or state.merge in ("dirty", "draft")
             or not head or self.asked(head)
         ):
             return None
-        read: NudgeRead | None = None
         now = self.clock.now()
         if state.tok == "nudged":
             # ludics#1539: a `nudged` head is nudged only when its request was an earlier head's
             # (``nudge_or_remedy``), and then held as an `expected` one is; a request standing on
             # the head holds its remedy for its own grace, which the state's age is not: the state
-            # reads plain requests, the record a quoted one too, which may be newer. Its verdict is always the
-            # grace's, so the read that clears it -- ``end``'s final one too, whose head date may
-            # read where the loop's did not -- holds it to the head's own grace while that runs.
-            read = nudge_read(self.ctx, self.pr)
+            # reads plain requests, the record a quoted one too, which may be newer.
             if not isinstance(read, NudgeClear):
                 return self.request_hold(read)
+        if aged:
+            if push_unread(self.ctx, self.pr):
+                return now
             if state.age is not None and state.age < self.cfg.grace:
                 return now + self.cfg.grace - state.age
         hold = self.first_seen.get(head, now) + self.ctx.pickup
         if hold > now:
             return hold
-        return self.request_hold(read or nudge_read(self.ctx, self.pr))
+        return self.request_hold(read)
 
     def grace_deadline(self, state: State) -> int | None:
         if state.tok not in ("reviewing", "nudged") or state.age is None:
@@ -1267,7 +1306,10 @@ class Watch:
             )
             _say(f"watermark: {self.mark}")
             return 3
-        if self.advice_held:
+        unread = self.unread_push_advice(self.settled)
+        if unread:
+            _say(unread)
+        elif self.advice_held:
             _say(self.held_advice())
         elapsed = timeout if not extended else self.clock.now() - start
         _say(f"{self.quiet_line(str(elapsed))}; status: {self.line(self.state)}")
@@ -1340,7 +1382,6 @@ class Watch:
                         )
             self.state = state
             self.advice_held = False
-            age = state.age
             if tok != "unknown":
                 if not (was == "reviewing" and tok != "reviewing" and tok != "nudged" and quiet == 0):
                     candidate_end = self.grace_deadline(state)
@@ -1465,6 +1506,7 @@ class Watch:
                         return rc
                 case "reviewing" | "expected" | "idle" | "nudged":
                     verdict = ""
+                    aged = False
                     if was == "reviewing" and tok != "reviewing" and tok != "nudged":
                         quiet += 1
                         if quiet >= 2:
@@ -1481,17 +1523,18 @@ class Watch:
                     ):
                         # A head this watch nudged is due from its own request, whatever the feed
                         # says yet.
-                        due = age
+                        due = state.age
                         if own is not None:
                             due = min(due, self.clock.now() - own) if due is not None else self.clock.now() - own
                         if due is not None and due >= cfg.grace:
+                            aged = True
                             verdict = (
                                 f"no review materialized on {where} in the {fmt_age(due)} since it"
                                 " became due"
                             )
-                    hold = self.nudge_hold(state) if verdict else None
+                    hold = self.nudge_hold(state, aged, nudge_read(ctx, pr)) if verdict else None
                     if verdict and hold is None:
-                        rc = self.end(tok, verdict, remedy="due")
+                        rc = self.end(tok, verdict, remedy="due", aged=aged)
                         if rc == _REOPENED:
                             continue
                         if rc == _HELD:

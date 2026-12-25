@@ -15,16 +15,19 @@ through it (the pauses it logs, what it lets happen meanwhile): pr-review.sh's f
 and the retry backoff's (``plain_sleep``) alike. A suite that defines one under a test clock
 advances the clock in it.
 
-The helpers (``newest``, ``age_of``, ``freshest_age``, ``fmt_age``) are the prelude's, ported once:
-an age is whole seconds, or None where the shell printed ``-`` (no stamp, one jq's
-``fromdateiso8601`` refuses, or one in the future -- a negative age is never 0).
+The helpers (``newest``, ``age_of``, ``fmt_age``) are the prelude's, ported once: an age is whole
+seconds, or None where the shell printed ``-`` (no stamp, one jq's ``fromdateiso8601`` refuses, or one
+in the future -- a negative age is never 0). ``event_age`` and ``freshest_age`` are for the times
+GitHub gives its own events, where one in the future is age 0.
 """
 
 import math
 import os
+import re
 import time as _time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from ludics import proc
@@ -148,16 +151,41 @@ def age_text(age: int | None) -> str:
     return "-" if age is None else str(age)
 
 
+# A GitHub timestamp's shape, the only one times are compared in.
+ISO_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z")
+
+
+def to_second(stamp: str) -> str:
+    """The stamp with its fraction of a second cut."""
+    return re.sub(r"\.[0-9]+Z$", "Z", stamp)
+
+
+def _seconds(stamp: str) -> float | None:
+    """The epoch second a GitHub timestamp names, None for any other text. The calendar is strict,
+    where jq's rolls February 31st over into March."""
+    if not ISO_STAMP.fullmatch(stamp):
+        return None
+    try:
+        return datetime.fromisoformat(to_second(stamp)).timestamp()
+    except ValueError:
+        return None
+
+
+def is_stamp(text: str) -> bool:
+    """Is this a GitHub timestamp that names a real time?"""
+    return _seconds(text) is not None
+
+
+def event_age(stamp: str, now: float) -> int | None:
+    """``age_of`` for the time GitHub gave an event that has happened: one ahead of ``now`` is a box
+    whose clock runs behind GitHub's, so it is age 0 and not no age."""
+    at = _seconds(stamp)
+    return None if at is None else max(0, math.floor(now - at))
+
+
 def freshest_age(*stamps: str, now: float) -> int | None:
-    """``freshest_age``: each clock validated on its own, then the smallest age that survives."""
-    best: int | None = None
-    for ts in stamps:
-        age = age_of(ts, now)
-        if age is None:
-            continue
-        if best is None or age < best:
-            best = age
-    return best
+    """The smallest ``event_age`` of the stamps, each validated on its own."""
+    return min((age for ts in stamps if (age := event_age(ts, now)) is not None), default=None)
 
 
 def fmt_age(age: int | None) -> str:

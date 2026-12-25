@@ -20,8 +20,11 @@ each state's meaning in brief and what to do on it):
   it raises the 👀 for the next head, so it is matched to the head through the summary comment,
   whose newest Code Review row names the commit the app last took up: a 👍 under a row naming
   another commit is a previous head's, and the head reads ``expected`` (ludics-lite#418). Only
-  where no row is read does a clock stand in, and only as a clock can prove: a 👍 older than the
-  head's commit date cannot be about it.
+  where no row is read does a clock stand in, and only as a clock can prove: the 👍 approves when
+  it is later than the head's push (``_push``, ludics#2034). One from before the push, or from its
+  own second, is no approval, and neither is any 👍 while the push does not read: the state goes on
+  without it, and the ``expected`` line names the unread push. Residual, stated: an earlier head's
+  👍 that lands after the push reads as this head's.
 - A no-findings verdict comment from the reviewer ("Didn't find any major issues") stamped with
   the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row.
 - The app does not always put the 👍 up (ludics-lite#439), so a clean round is also read off the
@@ -101,9 +104,18 @@ from typing import Literal, assert_never, cast
 
 from ludics.prreview import knobs
 from ludics.prreview.checkpoint import post_of
-from ludics.prreview.core import GhFailed, GhOk, GhUnanswered, Json
-from ludics.prreview.clock import age_of, age_text, fmt_age, freshest_age, newest
-from ludics.prreview.shtext import encode_ref, tab_fields
+from ludics.prreview.core import Json
+from ludics.prreview.clock import (
+    ISO_STAMP as _ISO_STAMP,
+    age_of,
+    age_text,
+    fmt_age,
+    freshest_age,
+    is_stamp,
+    newest,
+    to_second,
+)
+from ludics.prreview.pushlog import Push, read_push
 from ludics.prreview.threads import (
     OpenThreads,
     Unresolved,
@@ -252,8 +264,6 @@ _REQUEST = onig("@codex[[:space:]]+review", 2)  # re.IGNORECASE
 _FRACTION_Z = onig(r"\.[0-9]+Z$")
 _TRAILING_Z = onig("Z$")
 _SUMMARY_TAG = "codex-pull-request-review-summary"
-# A GitHub timestamp, the only shape a request's time is compared in.
-_ISO_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z")
 
 
 def instant(at: Json) -> str:
@@ -264,70 +274,65 @@ def instant(at: Json) -> str:
     return (s + "000000000")[:29]
 
 
-def _commit_read(ctx: Ctx, sha: str) -> str:
-    """The head commit's committer date, or "" when the read failed: what the `expected` age and a
-    👍's staleness run on, never the head's arrival (``_pushed_at``). A read that answered is
-    kept on the context by SHA (a commit's date never changes); a failed one is remembered only
-    for the armed poll snapshot, so one poll does not repeat its retry delays while the next poll
-    retries."""
-    if sha in ctx.commit_dates:
-        return ctx.commit_dates[sha]
-    if ctx.snap.armed and sha in ctx.snap.failed_commits:
-        return ""
-    result = ctx.session.retry(
-        "read", ["api", f"repos/{ctx.repo}/commits/{sha}", "--jq", ".commit.committer.date"]
-    )
-    match result:
-        case GhOk(stdout=out):
-            ctx.commit_dates[sha] = out
-            return out
-        case GhFailed() | GhUnanswered():
-            if ctx.snap.armed:
-                ctx.snap.failed_commits.add(sha)
-            return ""
-        case _:
-            assert_never(result)
+def _push(ctx: Ctx, head: Head, *, again: bool = False) -> Push:
+    """When the head was pushed (``pushlog.read_push``, which states what counts), for telling which
+    requests and answers are the head's.
+
+    A read that answered is kept for the watch and dropped when a head arrives (``Ctx.pushed``), so a
+    head pushed away and back between two polls keeps its first time: that counts more requests as
+    the head's, and proves nothing about which head stood since. ``again`` is for the readers that
+    need that proof (``_receipt_binding``, a 👍's approval): it asks GitHub whatever is kept, and
+    replaces nothing kept. One that did not read stands until the next round."""
+    sha = head.sha
+    if not again:
+        if sha in ctx.pushed:
+            return Push(at=ctx.pushed[sha])
+        if sha in ctx.snap.pushes:
+            return ctx.snap.pushes[sha]
+    push = ctx.snap.pushes[sha] = read_push(ctx.session, head.repo, head.branch, sha)
+    if push.at and not again:
+        ctx.pushed[sha] = push.at
+    return push
 
 
-# The newest update of a branch: the commit it left the branch at, and GitHub's own time of it.
-_PUSH_JQ = '.[0] | [(.after // "-"), (.timestamp // "-")] | @tsv'
+def _due_push(ctx: Ctx, head: Head) -> Push:
+    """The push the head has been due since: the newest, read once every round and never the kept
+    one, since a head pushed away and back between two polls is due from its return."""
+    return ctx.snap.pushes.get(head.sha) or _push(ctx, head, again=head.sha in ctx.pushed)
 
 
 def _pushed_at(ctx: Ctx, head: Head, *, again: bool = False) -> str:
-    """When the head was pushed, on GitHub's clock, or "" when that does not read (ludics#1623).
+    """``_push``'s time, or "" when it does not read. The commit's date never stands in for it."""
+    return _push(ctx, head, again=again).at
 
-    Read from the head repository's activity log. The PR's timeline dates a force push only: a
-    plain push is a ``committed`` event there, which carries the commit's own dates and no other,
-    and those are the committer's clock, ahead of GitHub's or long before the push.
 
-    Boundary, fail-closed: a time only when the NEWEST update of the head's branch, a branch
-    creation included, left it at exactly this head and its timestamp is GitHub's ISO shape. No
-    answer, no update, a head whose repository or branch does not read, or a newer update than the
-    head the PR shows is "", and the commit's date never stands in for it. Not read: older updates
-    (one that left the branch at this head and was written past dates an earlier stay there). A read
-    that answered is kept for the watch and dropped when a head arrives (``Ctx.pushed``), so a head
-    pushed away and back between two polls keeps its first time: that counts more requests as the
-    head's, and proves nothing about which head stood since. ``again`` is for the reader that needs
-    that proof (``_receipt_binding``): it asks GitHub whatever is kept, and keeps nothing."""
-    sha = head.sha
-    if sha in ctx.pushed and not again:
-        return ctx.pushed[sha]
-    if not sha or not head.branch or not head.repo or (sha in ctx.snap.unread_pushes and not again):
+def _push_unread(head: Head, push: Push) -> str:
+    return f"when head {_short(head.sha)} was pushed does not read ({push.why})"
+
+
+def push_unread(ctx: Ctx, pr: str) -> str:
+    """Why the newest push of the PR's head does not read, as the round's own read of it says, or ""
+    when it reads."""
+    head = state_head_read(ctx, pr)
+    push = _due_push(ctx, head)
+    return "" if push.at else _push_unread(head, push)
+
+
+def _not_an_approval(ctx: Ctx, head: Head, plus_at: str) -> str:
+    """Why the clock does not make the 👍 at ``plus_at`` the head's approval, or "" when it does: the
+    👍 is in a later second than the head's push. A push kept from an earlier round is read again
+    before it approves: were the head pushed away and back since, the 👍 may be the other head's."""
+    if not is_stamp(plus_at):
+        return "the time of the 👍 does not read, so it is no approval"
+    kept = head.sha in ctx.pushed
+    push = _push(ctx, head)
+    if kept and push.at and to_second(plus_at) > push.at:
+        push = _push(ctx, head, again=True)
+    if not push.at:
+        return f"the 👍 at {plus_at} is no approval, since {_push_unread(head, push)}"
+    if to_second(plus_at) > push.at:
         return ""
-    result = ctx.session.retry("read", [
-        "api", f"repos/{head.repo}/activity?ref=refs/heads/{encode_ref(head.branch)}&per_page=1",
-        "--jq", _PUSH_JQ,
-    ])
-    if isinstance(result, GhOk):
-        after, at = tab_fields(result.stdout, 2)
-        if after == sha and _ISO_STAMP.fullmatch(at):
-            pushed = sub_once(at, _FRACTION_Z, "Z")
-            if not again:
-                ctx.pushed[sha] = pushed
-            return pushed
-    if not again:
-        ctx.snap.unread_pushes.add(sha)
-    return ""
+    return f"the 👍 at {plus_at} is not from after head {_short(head.sha)}'s push at {push.at}"
 
 
 def _after_nudge(event: str, nudge: str) -> bool:
@@ -613,7 +618,7 @@ def _receipt_binding(
         return "", ""
     pushed = _pushed_at(ctx, head)
     if not pushed:
-        return "unbound", f"head {short}'s push time does not read"
+        return "unbound", f"head {short}'s push time does not read ({_push(ctx, head).why})"
     floor = _arrival_floor(ctx, head)
     if lt(receipt_at, floor):
         return "", ""
@@ -731,8 +736,6 @@ def status_state(ctx: Ctx, pr: str) -> State:
     reviews: list[Json] = []
     reviews_loaded = False
     head: Head | None = None
-    head_at = ""
-    head_at_read = False
     nudge_at = ""
     nudge_id = ""
     stale_plus_at = ""
@@ -802,12 +805,9 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 if not head.sha.startswith(row_sha):
                     stale_note = f"the 👍 at {plus_at} is for {_short(row_sha)}, per {rev}'s summary"
             else:
-                head_at = _commit_read(ctx, head.sha)
-                head_at_read = True
-                if age_of(head_at, ctx.clock.time()) is not None and plus_at < head_at:
-                    stale_note = (
-                        f"the 👍 at {plus_at} predates head {_short(head.sha)}'s commit date {head_at}"
-                    )
+                stale_note = _not_an_approval(ctx, head, plus_at)
+        else:
+            stale_note = f"the 👍 at {plus_at} is no approval of a head that does not read"
         if not stale_note:
             return State("approved", None, mstate, f"👍 from {rev}")
         stale_plus_at = plus_at
@@ -1063,10 +1063,8 @@ def status_state(ctx: Ctx, pr: str) -> State:
         if binding == "approves":
             return State("approved", None, mstate, f"{receipt}, {why}")
         if binding == "unbound":
-            if not head_at_read:
-                head_at = _commit_read(ctx, head_sha)
             return State(
-                "expected", freshest_age(head_at, head.created, receipt_at, now=ctx.clock.time()), mstate,
+                "expected", _due_age(ctx, head, receipt_at), mstate,
                 f"no 👀 in flight and no review naming head {_short(head_sha)}: {receipt}, and {why} —"
                 " a verdict for an unknown head, neither an approval of this one nor a failed run",
             )
@@ -1191,8 +1189,6 @@ def status_state(ctx: Ctx, pr: str) -> State:
             "idle", age_of(last_spoke, ctx.clock.time()), mstate, f"{rev} reviewed head {_short(head_sha)} at {rev_at}"
         )
 
-    if not head_at_read:
-        head_at = _commit_read(ctx, head_sha)
     # ludics#1443: a watch started with no watermark at all (``ctx.no_watermark``) reads every
     # request in the PR's history, so there the head's arrival (``_request_floor``) is the only floor: a request older than it was an earlier head's, as
     # ``nudge_read`` reads it, and no request is pending on this head (reading it as ``nudged``
@@ -1207,15 +1203,29 @@ def status_state(ctx: Ctx, pr: str) -> State:
             nudge_at = ""
     if nudge_at:
         return State(
-            "nudged", freshest_age(nudge_at, head_at, head.created, now=ctx.clock.time()), mstate,
+            "nudged",
+            freshest_age(_due_push(ctx, head).at, nudge_at, head.created, now=ctx.clock.time()),
+            mstate,
             f"{nudge_id}|fresh review nudge; waiting for pickup",
         )
     last = f"; {rev} last reviewed {_short(rev_sha)} at {rev_at}" if rev_sha else ""
     stale = f"; {stale_note}" if stale_note else ""
+    push = _due_push(ctx, head)
+    unread = "" if push.at else _push_unread(head, push)
+    if unread and unread not in stale:
+        stale += f"; {unread}"
     return State(
-        "expected", freshest_age(head_at, head.created, last_spoke, eyes_at, nudge_at, now=ctx.clock.time()), mstate,
+        "expected", _due_age(ctx, head, last_spoke, eyes_at, nudge_at), mstate,
         f"no 👀 in flight and no review of head {_short(head_sha)}{last}{stale}",
     )
+
+
+def _due_age(ctx: Ctx, head: Head, *others: str) -> int | None:
+    """How long a round for the head has been due: the smallest age of its push, the PR's creation
+    and the ``others`` that read. None while the push does not read: the rest can be days older than
+    it, and ``watch`` requests a review on this age."""
+    pushed = _due_push(ctx, head).at
+    return freshest_age(pushed, head.created, *others, now=ctx.clock.time()) if pushed else None
 
 
 def _arrival_floor(ctx: Ctx, head: Head) -> str:
@@ -1291,9 +1301,8 @@ def nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
     row Running on the head, a review, a comment stamped with the head, verdict or findings); any
     Code Review row of the newest summary
     that names the head, whatever its status, or whose stamp does not read; a 👍 made since the
-    head's arrival that no summary row gives to another head (one before the commit's date, which
-    the state reads as an earlier head's, is this head's when the committer's clock ran ahead,
-    ludics#1623); and a '@codex review'
+    head's arrival that no summary row gives to another head (every one since the PR's creation, while
+    the push does not read); and a '@codex review'
     request by anyone (a request whose time does not read included), at or after the head's
     arrival (``_arrival_floor``), whatever the watch's watermark. That last one is the record that
     makes the nudge once per head across processes (a re-armed watch, another host) and that
@@ -1341,6 +1350,7 @@ def nudge_read(ctx: Ctx, pr: str) -> NudgeRead:
         words.append((plus_at, (
             f"a 👍 from {rev} at {plus_at} may be head {short}'s, made since it arrived, and a request"
             " would clear it"
+            + ("" if _pushed_at(ctx, head) else f" ({_push_unread(head, _push(ctx, head))})")
         )))
     try:
         rows = _stamp_rows(body_of(_newest_summary(comments, rev)))
@@ -1553,7 +1563,7 @@ def comment_about_other_head(
       actionable, and capping at ``first_seen`` ensures a head pushed away and back cannot discard a
       receipt or failure that arrived after this watch already saw it.
 
-    An unread push is shared for the lifetime of the poll snapshot (``ctx.snap.unread_pushes``), so
+    An unread push is shared for the lifetime of the poll snapshot (``ctx.snap.pushes``), so
     ``watch.round()`` and ``gated_state()`` never repeat retry delays or disagree within one poll,
     while the next poll retries.
 

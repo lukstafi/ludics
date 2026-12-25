@@ -23,6 +23,7 @@ from ludics.prreview import branchtip, poll, rounds, state, status, threads
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, json_stream, load_config
 from ludics.prreview.feeds import HEAD_JQ, Ctx
+from ludics.prreview.pushlog import PUSH_JQ
 from ludics.prreview.shtext import tab_fields
 
 REV = "chatgpt-codex-connector"
@@ -43,7 +44,6 @@ def tsv(fields: Sequence[str]) -> str:
 
 
 PUSH_LOG = "repos/o/r/activity?ref=refs/heads/topic&per_page=1"
-PUSH_JQ = state._PUSH_JQ  # pyright: ignore[reportPrivateUsage]
 
 
 class FakeGh:
@@ -730,8 +730,8 @@ class NudgeRead(unittest.TestCase):
                 self.assertIn(why, read.why)
 
     def test_a_thumb_since_the_push_bars_it_whatever_the_commit_s_date(self) -> None:
-        """Review of #1998: the state reads a 👍 older than the commit's date as an earlier head's,
-        and a committer's clock ahead of GitHub's dates this head's own so."""
+        """Review of #1998: the state approves no 👍 it cannot date after the push, and one from the
+        push on may still be this head's, which a request would clear."""
         for name, plus, summary, barred in (
             ("since the push", 400, "", True), ("in its second", 500, "", True), ("before it", 600, "", False),
             ("another head's, by the summary", 400, "b" * 7, False),
@@ -748,6 +748,32 @@ class NudgeRead(unittest.TestCase):
                     self.assertFalse(read.asked)
                 else:
                     self.assertEqual(read, state.NudgeClear(HEAD))
+
+    def test_a_thumb_approves_only_after_a_push_read_as_it_does(self) -> None:
+        """ludics#2034: with no summary row, a 👍 is dated by the push, never by the commit; and a
+        push the watch kept from an earlier round is read again before it approves."""
+        for name, plus, pushed, kept, want in (
+            ("after the push", 400, iso(500), None, "approved"),
+            ("before it", 600, iso(500), None, "expected"),
+            ("in its second", 500, iso(500), None, "expected"),
+            ("the push unread", 400, "yesterday", None, "expected"),
+            ("no time of its own", None, iso(500), None, "expected"),
+            ("a kept push that stands", 400, iso(500), iso(500), "approved"),
+            ("a kept push the head has come back since", 400, iso(300), iso(500), "expected"),
+            ("a kept push that no longer reads", 400, "yesterday", iso(500), "expected"),
+        ):
+            with self.subTest(name):
+                at = "z" if plus is None else iso(plus)
+                gh = feeds(reactions=[reaction("+1", at)], head_at=iso(450), pushed_at=pushed, created=iso(9000))
+                c = ctx(gh)
+                if kept is not None:
+                    c.pushed[HEAD] = kept
+                with contextlib.redirect_stderr(io.StringIO()):
+                    got = state.status_state(c, "7")
+                self.assertEqual(got.tok, want, got.detail)
+                self.assertEqual("does not read" in got.detail, pushed == "yesterday" or plus is None, got.detail)
+                self.assertEqual(gh.calls.count(PUSH_LOG), 1)
+                self.assertNotIn(f"repos/o/r/commits/{HEAD}", gh.calls)
 
     def test_a_receipt_binds_to_a_push_read_as_it_approves(self) -> None:
         """Review of #1998: a head pushed away and back between two polls keeps its first push in
