@@ -630,7 +630,7 @@ class GateLoop(unittest.TestCase):
         # round decides nothing, and a failed one is read again like the others.
         for route in ("check-runs", "actions/runs?head_sha=h1", "activity?ref=refs/heads/topic"):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2099-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
+            gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("actions/workflows?per_page=100", out="1")
             for needle in ("check-runs", "actions/runs?head_sha=h1", "activity?ref=refs/heads/topic"):
@@ -661,7 +661,7 @@ class GateLoop(unittest.TestCase):
         ] + [("activity?ref=refs/heads/topic", "", 3600, "what it answered decides nothing")]
         for route, err, wait, why in cases:
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2099-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
+            gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("actions/workflows?per_page=100", out="1")
             for needle in ("check-runs", "actions/runs?head_sha=h1"):
