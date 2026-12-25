@@ -369,6 +369,10 @@
 #                          # exit 5 for a wave with no board, 1 for any other refusal (boardstore.py)
 #   fleet-worker.sh board check <wave>   # the close-out check: exit 0 when every row's state is a
 #                          # done word, 3 listing each row that is not; no lease (ludics#810)
+#   fleet-worker.sh board times <wave>   # for the close-out report: how long the wave's batches waited
+#                          # for a slot, each box's idle slot time, median and spread from launch to
+#                          # merge; no lease; exit 3 with an INCOMPLETE: line for each gap in what it
+#                          # read (ludics#2055, lib/ludics/fleetworker/wavetimes.py)
 #   fleet-worker.sh board close <wave> <task> [--pr <n> | --no-pr [--run <dir>]... [--cancelled]]
 #                          [--agent <id>] [--evidence <text>]
 #                          # a merged task's close-out, one line: the merge SHA read from GitHub,

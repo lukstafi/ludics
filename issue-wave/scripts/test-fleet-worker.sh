@@ -4198,7 +4198,17 @@ expect "a field without = is a usage error" 2 "board set: expected <key>=<value>
 expect "show of a wave with no board refuses with its own exit, 5" 5 "^BOARD REFUSED: no board for wave none on the anchor$" -- "$FW" board show none
 expect "...but a state root that is no directory is a plain refusal, never no board" 1 "is not a directory$" -- \
   env FLEET_ANCHOR_STATE="$TMP/no-such-state" "$FW" board show none
-expect "an unknown board action is a usage error" 2 "board: expected set, spawned, note, log, show, check, takeover, close or tally" -- "$FW" board edit bw
+expect "an unknown board action is a usage error" 2 "board: expected set, spawned, note, log, show, check, times, takeover, close or tally" -- "$FW" board edit bw
+# board times (ludics#2055), the close-out's times, over the log a real slot batch leaves.
+T=(env FLEET_BOXES=testbox FLEET_SLOT_STATE="$TMP/times slots" "$FW")
+"$FW" board set --create --new-row btimes t1 state=dropped >/dev/null
+"$FW" board set --new-row btimes t2 state=launched agent_host=testbox worktree="$TMP/times wt" >/dev/null
+expect "board times names a box with no batch log, and gives it no idle figure" 3 "^INCOMPLETE: no batch log on testbox (.*/times slots/testbox/batches.jsonl)" -- "${T[@]}" board times btimes
+grep -q "^idle slots, testbox: not known$" <<<"$out" && ok "...so its idle time is not known" || ko "times: $out"
+mkdir "$TMP/times wt"; (cd "$TMP/times wt" && "${T[@]}" execution slot --cpu -- true >/dev/null 2>&1)
+expect "...counts the wave's batch once one is logged, with no identity" 3 "^slot waiting: 1 batches logged, " -- env -u FLEET_COORDINATOR "${T[@]}" board times btimes
+grep -q "^idle slots, testbox: .* slot-hours (" <<<"$out" && grep -q "^INCOMPLETE: still open: t2 (active)$" <<<"$out" && ok "...with the box's idle slots, and the task still open" || ko "times: $out"
+rm -f "$ISSUE_WAVE_STATE/boards/btimes.json"
 # The schedule (ludics#2055), the board store's other document, driven by a coordinator with no lease:
 # state-b's holds none. Its keeper, not a lease, says who writes.
 expect "a schedule nobody started has its own exit, 5" 5 "^SCHEDULE REFUSED: no schedule on the anchor$" -- "${B[@]}" schedule show

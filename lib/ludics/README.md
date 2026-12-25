@@ -133,6 +133,8 @@ fleetworker/treestate.py   THE TREE LINES: an `execution slot --own-checkout` ba
                            in its log, at its start and end (ludics#2028)
 fleetworker/batchlog.py    THE BATCH LOG: one JSON line per `execution slot` batch of a box, its grammar and
                            its reader (execution.py's THE BATCH EVIDENCE lists a worker's; ludics#181)
+fleetworker/wavetimes.py   `board times`: a wave's slot waiting, idle slot time per box and launch-to-merge
+                           times, from the batch logs, the board, the registry and GitHub (ludics#2055)
 ```
 
 A script other than `pr-review.sh` gets a sibling package, `lib/ludics/<script>/`, run as
@@ -954,6 +956,10 @@ fleetworker/board.py fleetworker/boardstore.py fleetworker/takeover.py
 fleetworker/schedule.py
     issue-wave/scripts/test-fleet-worker.sh board
     lib/ludics/tests/test_fleetworker_schedule.py
+
+fleetworker/wavetimes.py
+    issue-wave/scripts/test-fleet-worker.sh board
+    lib/ludics/tests/test_fleetworker_wavetimes.py
 
 fleetworker/tally.py
     issue-wave/scripts/test-fleet-worker.sh board unstick "execution assign"

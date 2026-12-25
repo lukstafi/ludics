@@ -21,6 +21,9 @@ Its header is the contract: the document, what it accepts, and the markdown view
                                                       exit 5 for a wave with no board (the store's
                                                       NO_BOARD_EXIT), 1 for any other refusal
   board check <wave>                                  the close-out check: every row done (no lease)
+  board times <wave>                                  the close-out's times: slot waiting, idle slot
+                                                      time, launch to merge (no lease;
+                                                      ``ludics.fleetworker.wavetimes``, ludics#2055)
   board takeover <wave> <task>                        a worker's stored brief and its state now (no
                                                       lease; ``ludics.fleetworker.takeover``)
   board close <wave> <task> [--pr <n>] ...            a merged task's close-out, in one line (lease;
@@ -108,7 +111,7 @@ SPAWNED_FLAGS = {
 USAGE = (
     f"board set [--create] [--new-row] <wave> <task> <key=value>... | {SPAWNED_USAGE} | "
     "board note [--create] <wave> <key=value>... | "
-    "board log <wave> <text>... | board show <wave> [--json] | board check <wave> | board takeover <wave> <task> | "
+    "board log <wave> <text>... | board show <wave> [--json] | board check <wave> | board times <wave> | board takeover <wave> <task> | "
     "board close <wave> <task> [--pr <n>] [--agent <id>] [--evidence <text>] | "
     "board tally <wave> <task> --message <file> [--turn-id <id>]"
 )
@@ -205,7 +208,7 @@ def payload_of(args: list[str]) -> tuple[str, dict[str, object]]:
     if action == "spawned":
         return action, spawned_payload(rest)
     if action not in ("set", "note", "log"):
-        die(f"board: expected set, spawned, note, log, show, check, takeover, close or tally ({USAGE})")
+        die(f"board: expected set, spawned, note, log, show, check, times, takeover, close or tally ({USAGE})")
     flags: set[str] = set()
     while rest and rest[0] in ("--create", "--new-row") and rest[0] not in flags:
         flags.add(rest[0])
@@ -296,6 +299,12 @@ def cmd_board(cfg: Config, args: list[str]) -> int:
         return cmd_takeover(cfg, args[1:])
     if args[:1] == ["check"]:
         return cmd_check(cfg, args[1:])
+    if args[:1] == ["times"]:
+        from ludics.fleetworker.wavetimes import cmd_times
+
+        if len(args) != 2 or not args[1]:
+            die(f"board times: expected <wave> ({USAGE})")
+        return cmd_times(cfg, args[1])
     if args[:1] == ["close"]:
         from ludics.fleetworker.closeout import cmd_close
 

@@ -1083,7 +1083,8 @@ The same section records a first native spawn, a native respawn and a CLI-to-nat
 through `board spawned`, checking the recorded facts, the relaunch counts, launch-attempt ID replay
 idempotency and the lease (#1264, #1294), and pins `board tally` replay idempotency, by `--turn-id`
 or by the message file's name, and conflict refusal (#1342). It also drives `schedule` (#2055) with no
-lease held: its keeper, a takeover, the anchor's lock, and that keeping it writes no board.
+lease held: its keeper, a takeover, the anchor's lock, and that keeping it writes no board; and
+`board times` (#2055) over a box's real batch log, with the gaps in it said.
 
 `test-fleet-worker.sh` launch cases also pin `--standing`: a refused reservation leaves the
 prepared worktree, starts no worker, and a retry cannot silently adopt an outstanding dispatch;

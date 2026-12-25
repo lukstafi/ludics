@@ -1095,6 +1095,7 @@ worktrees kept for open reservations, unlisted ignored paths or `--no-pr`. Never
 with an outstanding reservation.
 When committing a parked worker's edits, title the WIP from the staged diff. Use the worker's
 progress notes or hand-back only if they match. Never guess the next step.
+Put the whole output of `fleet-worker.sh board times <wave>` in the report.
 For a wave with native Claude workers, put the summary of
 `~/.claude/skills/issue-wave/scripts/cache-misses.py --since <the wave's start date> --session
 <coordinator session id>` in the
@@ -1108,9 +1109,9 @@ CLI Gemini workers, or `gemini` planners, critics or reviewers, also put the sum
 `cache-misses.py --agy --wave <wave> --wave-dir <the directory of its wave.json>` in the report: the same reading of every agy stream the board
 names (each worker's whole life across `unstick` resumes, read from its `agent_host` by `fleet-worker.sh stream`),
 with a `resume` line for misses after one, a `compactions:` line for agy's `checkpoint` steps, and a
-`cost:` line with no writes, since agy reports none. agy misses do not set its exit code (they
-follow no long block; the script's header has the measurement): its exit 1 is a stream it could not
-read, an `unread:` line naming the box to wake (`wake-lab.sh --wait <box>`) before reading again.
+`cost:` line without writes. agy misses do not set its exit code (the script's header says
+why): its exit 1 is a stream it could not
+read, an `unread:` line naming the box to wake first (`wake-lab.sh --wait <box>`).
 Notify any sessions the user asked to be told. If the wave surfaced a new
 coordination trap, add it to the project's agent-notes or this skill -
 whichever the trap belongs to.
