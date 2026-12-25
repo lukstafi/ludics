@@ -38,7 +38,10 @@ A read that does not answer (the anchor, the registry, the board, origin, the ho
 nothing removed. The host is read after all the others, so its silence says nothing against
 another task: with the driver's internal ``--host-status``, right after the task, it is exit 7
 (HOST_UNREAD) instead. It is asked for, as ``--lease-status`` is, because a running driver calls the
-served copy of this verb: one that predates the 7 would record it as a refusal, final. No manifest
+served copy of this verb: one that predates the 7 would record it as a refusal, final. An exit 4 can
+also follow the host's answer (a row removal whose acknowledgement was lost), so under the same flag
+the verb prints ``WAVE UNPREP HOST READ <task>`` once the host has answered (ludics#2032): a line of its
+own and never the last, which is the one an older driver reads. No manifest
 at all is ``nothing recorded to undo``, exit 0: a finished run's re-run.
 
 A MOVE (ludics#1862). The driver's internal --host-away <box> binds the move to this
@@ -111,6 +114,7 @@ from ludics.fleetworker.waveprep import READY, TASK, Stop, parse_reassignment, r
 
 KEEP_PREP = 5  # a clean checkout the launch can reuse but a move must not abandon
 HOST_UNREAD = 7  # every shared read answered and the task's host did not (6 is lease.LEASE_LOST_STATUS)
+HOST_READ_LINE = "WAVE UNPREP HOST READ "  # then the task: under HOST_STATUS_ARG, whatever the exit after it
 HOST_STATUS_ARG = "--host-status"  # the caller reads HOST_UNREAD; without it that is exit 4
 FENCE = "unprepare"  # this verb's own step: a manifest that ends with it is no prep's ready one
 EXACT = ("manifest", READY, FENCE)  # the CLI prep steps (waveprep.write) a step may be, whole
@@ -271,7 +275,7 @@ def check_files(task: str, files: list[tuple[str, str, str]]) -> None:
 
 
 def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | None = None, *,
-               away: str | None = None) -> int:
+               away: str | None = None, host_status: bool = False) -> int:
     gated = anchor_gate(cfg, "WAVE UNPREP", task, False, repo=wave.repository)
     if gated != 0:
         return gated
@@ -295,6 +299,8 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
     check_row(cfg, wave, task, record)
     check_origin(wave, task, record)
     unchecked = check_worktree(cfg, task, record, moving=away is not None, ready=done[-1:] == [READY])
+    if host_status and not unchecked:
+        cli.say(HOST_READ_LINE + task)
     check_files(task, files)
     removed: list[str] = []
     notes: list[str] = []
@@ -376,7 +382,8 @@ def cmd_unprep(cfg: Config, args: list[str]) -> int:
     approval = parse_reassignment(args[3]) if bound else None
     try:
         with task_lock(wave.directory, args[1], "WAVE UNPREP"):
-            return unprepared(cfg, wave, args[1], approval, away=args[3] if moving else None)
+            return unprepared(cfg, wave, args[1], approval, away=args[3] if moving else None,
+                              host_status=host_status)
     except Stop as stop:
         cli.say(stop.line)
         return 4 if stop.rc == HOST_UNREAD and not host_status else stop.rc

@@ -235,6 +235,37 @@ class Unprep(launch.MixedWave):
                 self.assertEqual(asked(waveunprep.HOST_STATUS_ARG), 4, "a shared read that fails too is the one answered")
             self.assertEqual((self.files(), self.forget_calls), (files, []))
 
+    def test_an_exit_after_the_host_answered_says_so_to_the_driver_alone(self) -> None:
+        """ludics#2032: an exit 4 is a shared read's before the host is asked, or the row removal's after it answered."""
+        def asked(*flags: str) -> tuple[int, list[str]]:
+            rc, out, _ = captured(waveunprep.cmd_unprep, self.cfg, [self.path, "t42", *flags])
+            return rc, out.splitlines()
+
+        read = waveunprep.HOST_READ_LINE + "t42"
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            self.board_rc = 4
+            rc, lines = asked(waveunprep.HOST_STATUS_ARG)
+            self.assertEqual((rc, read in lines), (4, False), "a shared read failed first")
+            self.board_rc = None
+            self.forget_rc = [4, 4, 4]
+            rc, lines = asked(waveunprep.HOST_STATUS_ARG)
+            self.assertEqual((rc, lines.count(read)), (4, 1), lines)
+            self.assertNotEqual(lines[-1], read, "a running driver reads the last line")
+            rc, lines = asked()
+            self.assertEqual((rc, read in lines), (4, False), "not asked for")
+            self.far_state = Done(UNREACHABLE, "")
+            rc, lines = asked(waveunprep.HOST_STATUS_ARG)
+            self.assertEqual((rc, read in lines), (waveunprep.HOST_UNREAD, False))
+
+    def test_a_move_off_an_unreachable_host_never_says_the_host_was_read(self) -> None:
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            self.far_state, self.forget_rc = Done(UNREACHABLE, ""), [4]
+            rc, out, _ = captured(waveunprep.cmd_unprep, self.cfg,
+                                  [self.path, "t42", waveunprep.HOST_STATUS_ARG, "--host-away", "far"])
+            self.assertEqual((rc, waveunprep.HOST_READ_LINE in out), (4, False), out)
+
     def test_host_away_only_relaxes_an_unreachable_remote_read_for_a_move(self) -> None:
         def move(host: str = "far") -> tuple[int, str, str]:
             return captured(waveunprep.cmd_unprep, self.cfg, [self.path, "t42", "--host-away", host])

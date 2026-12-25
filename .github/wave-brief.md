@@ -42,6 +42,14 @@ switch there breaks every wave launch.
   big `ship-pr/scripts/test-pr-review*.sh` suites: run the ones your change reaches (their
   `run_tests` takes exact case names only, never substrings, and refuses anything else with exit
   180).
+- **What you merge must work with what is already running** (#2032). A live wave's driver and
+  coordinator keep the code they started with, while each command they start comes from the newest
+  `main`. So a file, status, ledger line, output line or exit status that one side writes and the
+  other reads may gain something an older reader ignores, and may not lose, rename or re-mean what
+  it relies on. Keep the old form beside the new one, or give the new one only to a caller that asks
+  for it (as `wave unprep --host-status` does), and write a reader that ignores what it does not
+  know. Name in the PR body the running reader you checked, and how. A change that cannot be made
+  compatible waits for a moment with no live wave: stop and ask.
 - This repository merges with `--merge`, so every commit message reaches the main branch: a closing
   keyword with an issue number in one closes that issue.
 

@@ -599,7 +599,11 @@ file, retry and un-prepare. A place a start took counts for the rest of the pass
 one that ended holding its slot (A SLOT HELD), and a stale task un-prepared, which keeps its place
 in the file's order for the tick that prepares it again. So does a stale task whose un-prepare
 could not read its box alone (ludics#1940): it waits there for the next tick, no ledger line
-written, and the pass goes on. For the rest of the pass nothing is placed on that box unprobed (an
+written, and the pass goes on. The coordinator is told once per task and box (ludics#2032; non-final,
+in memory: a restarted driver says it again), until an un-prepare of the task reads the box (which an
+exit 4 says on a line of its own, waveunprep.py) or the task is no longer stale. THE PROBE's answer does not clear it: a box can answer that and still not
+give this read, and the line would then repeat every tick.
+For the rest of the pass nothing is placed on that box unprobed (an
 entry that names it as its ``host``, or any entry when it is the agent host: THE PROBE), since a
 launch there would end ``UNKNOWN``, final. The pass ends:
   - at a halt that did not answer, a closed gate or an unreachable anchor, as before;
@@ -849,7 +853,7 @@ from ludics.fleetworker.waveprep import (
     CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
-from ludics.fleetworker.waveunprep import FENCE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
+from ludics.fleetworker.waveunprep import FENCE, HOST_READ_LINE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
 from ludics.peerplan.plan import plan_text
 from ludics.peerplan.transcript import CLOSE as PLAN_CLOSE, OPEN as PLAN_OPEN, marker
 from ludics.prreview.checkpoint import ACCEPTANCES, Post, UNREADABLE, Verdict, comment_id, hold_of
@@ -1141,12 +1145,13 @@ UNSTICK_OUTCOMES = ("landed", "failed", "not-asked", "nothing-assigned", "messag
 
 
 def assign_status(path: str, rc: int) -> dict[str, Any] | None:
-    """``execution assign``'s status file (assign.py, THE STATUS), read fail-closed: None unless it is
-    one object of its four fields and, optionally, ``asleep`` (absent: none), ``alternates`` (absent:
+    """``execution assign``'s status file (assign.py, THE STATUS), its known fields read fail-closed: None unless it
+    is one object with its four fields and, optionally, ``asleep`` (absent: none), ``alternates`` (absent:
     false), ``windows`` and ``queued`` (absent: none), its ``exit`` this call's status, its ``unstick`` a known outcome, its ``tally`` single lines,
     its ``lease_lost`` a single line, its ``asleep`` distinct single-line box names, its
     ``alternates`` a boolean, its ``queued`` single-line request ids and its ``windows`` each a ``request`` id, a ``pending``
-    boolean, whole ``left`` seconds and single-line ``facts``."""
+    boolean, whole ``left`` seconds and single-line ``facts``. A key it does not know, there or in a window, is
+    ignored (ludics#2032): assign runs from the served checkout, which can be newer than a running driver."""
     try:
         with open(path, encoding="utf-8") as f:
             data: Any = json.load(f)
@@ -1169,11 +1174,11 @@ def assign_status(path: str, rc: int) -> dict[str, Any] | None:
     if not isinstance(queued, list) or not all(isinstance(i, str) and i and "\n" not in i for i in cast(list[Any], queued)):
         return None
     windows = record_list(status.setdefault("windows", []))
-    if windows is None or not all(set(w) == {"request", "pending", "left", "facts"} and isinstance(w["request"], str)
+    if windows is None or not all(w.keys() >= {"request", "pending", "left", "facts"} and isinstance(w["request"], str)
                                   and type(w["pending"]) is bool and type(w["left"]) is int
                                   and isinstance(w["facts"], str) and "\n" not in w["facts"] for w in windows):
         return None
-    if (set(status) != {"exit", "unstick", "tally", "lease_lost", "asleep", "alternates", "windows", "queued"} or type(status["exit"]) is not int or status["exit"] != rc
+    if (not status.keys() >= {"exit", "unstick", "tally", "lease_lost"} or type(status["exit"]) is not int or status["exit"] != rc
             or status["unstick"] not in UNSTICK_OUTCOMES or lines is None
             or not all(isinstance(line, str) and line and "\n" not in line for line in lines)
             or not isinstance(lost, str) or "\n" in lost):
@@ -1476,6 +1481,7 @@ class Driver:
         self.shut_told: dict[str, str] = {}  # ...and why, as last told
         self.asleep: set[str] = set()  # only an unreachable probe can justify a wake
         self.unread: dict[str, str] = {}  # THE FILL: this pass's stale tasks whose box did not answer, and the box
+        self.unread_told: dict[str, str] = {}  # ...and each task's such box as last told, across passes
         self.wake_told: dict[str, str] = {}
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
@@ -3241,12 +3247,18 @@ class Driver:
                  ["--host-away", away] if away else [])
         done = self.call("wave", "unprep", self.wave.path, slot.task, HOST_STATUS_ARG, *bound, gated=True)
         said = (substitution(done.out).splitlines() or [f"wave unprep exit {done.rc}"])[-1]
+        if HOST_READ_LINE + slot.task in done.out.splitlines() or done.rc not in (4, HOST_UNREAD):
+            self.unread_told.pop(slot.task, None)
         if done.rc == 4:
             return  # a read that did not answer: the next tick's
         if done.rc == HOST_UNREAD:
             # The manifest's box, not the pass's choice: a rowless fenced entry can be placed elsewhere.
             if (record := self.prepared(slot.task)) is not None:
                 self.unread[slot.task] = record.host
+                if self.unread_told.get(slot.task) != record.host:
+                    self.tell(slot, LAUNCH, f"{moved}, and the task waits on {record.host}, which its un-prepare cannot read"
+                                            f" (tried again each tick): {said[:300]}; wake or repair the box")
+                    self.unread_told[slot.task] = record.host
             return
         if away and done.rc == KEEP_PREP:
             if drained:
@@ -3305,6 +3317,7 @@ class Driver:
                 self.note(slot, LAUNCH, "launch", "unpreparing", moved, reassignment=approval)
             away = manifest.get("moving_from") if fenced else None
             return self.unprepare(slot, moved, approval, away=away if isinstance(away, str) else None)
+        self.unread_told.pop(slot.task, None)  # un-prepared by hand meanwhile: a later wait is a new one
         if row is None:
             # THE REFRESH (the header): the served checkout's prep code, brought to its origin first.
             refreshed = self.call("refresh", self.wave.agent_host)

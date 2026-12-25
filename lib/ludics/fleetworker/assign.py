@@ -422,6 +422,9 @@ of this call and no line of its stderr, where the steps' relayed lines sit besid
 
   queued      THE QUEUE's request ids, absent otherwise: the message told the worker to send them again
 
+A running driver can be older than this file (ludics#2032): it ignores a field it does not know, and still
+checks the ones above, so a new fact gets a new field and none of these changes its meaning or its values.
+
 THE WINDOW REFUSAL's boundary, a closed list of what it reads: the step's exit and its one JSON answer,
 ``held`` (registry.py's THE HELD BOX) or ``pending`` (its THE PENDING WINDOW), never a refusal's text. A
 holder with no deadline recorded, a full box, a gap answer, a halt, a failed read and every other
