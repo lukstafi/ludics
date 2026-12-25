@@ -630,7 +630,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   COMMIT_AGE=20
   no_workflow
   MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
-    '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$s}}]')
+    '[range(20) | {merged_at:"2026-09-01T00:00:\(10 + .)Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$s}}]')
   run_gate
   assert_eq "$GATE_RC" 4 "a page that may miss the last merge is no sample ($GATE_OUTPUT)"
   # Times are to the second, so a merge in the page's oldest one may have a later one below the page.
