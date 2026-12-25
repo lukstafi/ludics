@@ -1631,15 +1631,15 @@ skip "reviewThreads paged past 100 threads" "no PR here has more than one page o
 
 # --- commits/<sha> files ------------------------------------------------------------------------------
 # What commit_files reads for the paths-ignore recognition (ludics-lite#163, #177): one commit's
-# files, its first-parent diff, through `--paginate` at per_page=100, refusing a list of 300 or
+# files, its first-parent diff, through `--paginate` at per_page=100, refusing a list of 3000 or
 # more as possibly truncated. The fixtures can record only that --paginate was passed; what makes
 # it necessary, and what makes the joined pages the whole diff, is the endpoint's paging, asked
 # here of a commit wider than one default page. Live (2026-10-01), against the belief #163's
 # review wrote into the comments (30 a page, 300 in all): the default page is 300 files, with a
 # rel=next Link past it; per_page is honoured; and the paginated read is NOT capped at 300 — it
-# joins to the whole diff (GitHub documents 3000 as the most it serves). So commit_files' refusal
-# at 300 is conservative rather than a cap it must respect, and it is the backstop that refuses an
-# unpaginated read, whose wide answer is exactly one default page of 300.
+# joins to the whole diff. GitHub documents 3000 as the most it serves, and its path filter reads no
+# more: that is commit_files' refusal (ludics#2037). Below it nothing in commit_files tells one page
+# from a whole diff, so the paging pinned here is what its lists rest on.
 section_commit_files() {
 section "commits/<sha> files on ${WIDE_COMMIT:-?} — commit_files's feed (the paths-ignore walk)"
 if [ -z "$WIDE_COMMIT" ] || [ -z "$WIDE_COMMIT_FILES" ]; then
@@ -1663,7 +1663,7 @@ else
     # a wide commit's pages run to megabytes.
     PAGE_ROWS='if type == "object" then {files: (.files | if type == "array" then map(if type == "object" then {filename, status, previous_filename} else . end) else . end)} else . end'
     wone=$(api "repos/$wrepo/commits/$wsha" | jq -c "$PAGE_ROWS")
-    pin "an unpaginated commits/<sha> read answers ONE default page: 300 of $wsha's $WIDE_COMMIT_FILES files (a single read is a truncated diff, which is why commit_files pages, and a list of exactly 300 is what its refusal at 300 catches)" \
+    pin "an unpaginated commits/<sha> read answers ONE default page: 300 of $wsha's $WIDE_COMMIT_FILES files (a single read is a truncated diff, which is why commit_files pages)" \
       '.files | type == "array" and length == 300' "$wone"
     read_feed --paginate "the paginated commits/<sha>?per_page=100 read" files "filename:string status:file-status" "repos/$wrepo/commits/$wsha?per_page=100"
     if [ -z "$FEED_OK" ]; then

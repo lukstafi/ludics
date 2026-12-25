@@ -232,6 +232,12 @@ class JudgedRun:
     inflight: bool
 
 
+def unread_run_line(run: JudgedRun, failure: str) -> str:
+    """The report line of a red run whose job list did not answer, beside a red that was read."""
+    return (f"  unread   workflow run {run.rid} ({shlex.quote(run.name)}, {run.concl}): its job list could not be"
+            f" read ({failure}), so whether only advisory jobs explain its red is unknown\n")
+
+
 # --- the build signal -------------------------------------------------------------------------------
 
 type Verdict = Literal[
@@ -278,6 +284,9 @@ class RunSignal:
     age: str = ""
     # On a 1: the ids of the red runs counted, in the run list's order (``Gate.red_runs``).
     red_ids: list[str] = field(default_factory=lambda: list[str]())
+    # On a 1: one report line per red run whose job list was not read, which ``red`` does not count:
+    # an override is checked against every run that may be red (ludics#2037).
+    unread_runs: str = ""
 
     @property
     def topic(self) -> str:
@@ -974,7 +983,7 @@ class Gate:
         # kind among them how it failed (a refusal, or a budget stop, outranks a transport failure).
         unread_jobs = 0
         red_ids: list[str] = []
-        unread_what = unread_line = ""
+        unread_what = unread_line = unread_runs = ""
         unread_kind: Unread = "unanswered"
         for run in red_runs:
             rid, rname, rconcl = run.rid, run.name, run.concl
@@ -989,6 +998,7 @@ class Gate:
                     waived_runs.append(WaivedRun("run", rid, rname))
                 case "unread":
                     unread_jobs += 1
+                    unread_runs += unread_run_line(run, judged.failure)
                     if not unread_what:
                         unread_what = f"read the jobs of workflow run {rid} ({rname}, {rconcl}) of {repo} @{sha[:8]}"
                         unread_line = judged.failure
@@ -1007,6 +1017,7 @@ class Gate:
                 f" to show for it — {', '.join(red_notes)}; a run that fails before its jobs start leaves nothing in the"
                 " check list",
                 red_ids=red_ids,
+                unread_runs=unread_runs,
             )
         if unread_jobs > 0:
             return RunSignal(
@@ -1328,10 +1339,7 @@ class Gate:
                         f"  RED      {label} (no build check behind it — WAIVED: red when --override was given)\n"
                     )
                 case "unread":
-                    self.check_lines += (
-                        f"  unread   {label}: its job list could not be read ({judged.failure}), so whether only"
-                        " advisory jobs explain its red is unknown\n"
-                    )
+                    self.check_lines += unread_run_line(run, judged.failure)
                 case "red":
                     red += 1
                     self.red_runs.append(rid)
@@ -1717,6 +1725,7 @@ class Gate:
                         self.verdict = "runred"
                         self.check_red = sig.red
                         self.red_runs = list(sig.red_ids)
+                        self.check_lines += sig.unread_runs
                     case 3:
                         if not self._runs_unread(
                             sig,

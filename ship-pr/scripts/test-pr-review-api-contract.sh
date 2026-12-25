@@ -779,7 +779,7 @@ ok    databaseId is not clamped past 2^31: on #9's 3 thread(s) whose first comme
 ok    on a walk of #9 at 2 a page (2 pages), EVERY page states a numeric totalCount, nodes[] and a boolean hasNextPage, with a non-empty endCursor whenever there is a next page (threads_walk reads the last page's count)
 ok    ... and the pages add up: each states the verbatim read's totalCount (3), their rows reach it, and the last says hasNextPage false (threads_walk's whole-read test)
 skip  reviewThreads paged past 100 threads — no PR here has more than one page of 100 threads; the paging itself is pinned above on a smaller page of the same query
-ok    an unpaginated commits/<sha> read answers ONE default page: 300 of 3333333333333333333333333333333333333333's 301 files (a single read is a truncated diff, which is why commit_files pages, and a list of exactly 300 is what its refusal at 300 catches)
+ok    an unpaginated commits/<sha> read answers ONE default page: 300 of 3333333333333333333333333333333333333333's 301 files (a single read is a truncated diff, which is why commit_files pages)
 ok    the paginated commits/<sha>?per_page=100 read is files[]
 ok    every row of the paginated commits/<sha>?per_page=100 read carries what this contract selects on (filename: string, status: file-status)
 ok    commits/<sha>?per_page=100 under --paginate answers a page at a time, each of 100 files but the last, which has 1 to 100 (the page size commit_files asks for is honoured; read: the pages' lengths)

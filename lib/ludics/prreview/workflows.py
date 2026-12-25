@@ -13,11 +13,11 @@ read the way the shell read it (see ``shtext``). The two YAML readers were check
 shell's awk programs on 6,000 generated workflow texts, each read four ways: identical answers.
 
 COMMIT FILE-LIST CACHE (ludics#1948). A commit's changed file list and its first parent are
-immutable, so ``commit_files`` caches valid API answers (0 < count < 300, a full first-parent SHA)
+immutable, so ``commit_files`` caches valid API answers (0 < count < 3000, a full first-parent SHA)
 under the ship-pr state directory
 (``session.budget.dir`` when non-empty) at ``commit-files/<sha[:2]>/<sha>.json``, keyed by full
 40-char lowercase hex commit SHA, with no expiry. Only valid JSON objects
-``{"v": 2, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 600,
+``{"v": 2, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 6000,
 each entry a non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the
 SHA-256 of canonical ``[v, sha, parent, files]``) are trusted; any other content (a version 1 entry,
 which has no parent, included), truncation, checksum mismatch, or read error is treated as absent and
@@ -35,6 +35,13 @@ run may not be listed yet, so a range of more than 1000 is refused: a shorter on
 Boundary: the branch's history was not rewritten inside the range, and every push started on its
 first-parent chain. ``behind_by`` refuses a rewrite that dropped the judged commit; one that kept it,
 or a push that fast-forwarded the branch from a merge's second parent, is not seen.
+
+WIDE AND EMPTY COMMITS (ludics#2037). GitHub's path filter reads the first 3,000 files of a diff
+(https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons),
+and its commit endpoint lists no more than that, with nothing to say a list was cut there. So a commit
+with ``MAX_COMMIT_FILES`` listed files may have more, and stops the proof; so does one with none, which
+gives a filter nothing to be compared with. Either refusal names the commit. Boundary: GitHub also runs
+every workflow for a push whose diff timed out, which no read here shows.
 
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
@@ -89,7 +96,9 @@ FILTERED_PUSH_MAX = 1000
 COMMIT_CACHE_DIR = "commit-files"
 COMMIT_CACHE_VERSION = 2
 MAX_COMMIT_CACHE_BYTES = 1_048_576
-MAX_CACHED_PATHS = 600
+# What GitHub's path filter reads of a diff and its commit endpoint lists of one (WIDE AND EMPTY COMMITS).
+MAX_COMMIT_FILES = 3000
+MAX_CACHED_PATHS = 2 * MAX_COMMIT_FILES  # a rename has two
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -161,9 +170,10 @@ class Reads:
         self.unanswered: GhUnanswered | None = None
         # Why the most recent ``range_files`` call refused its range, when the reason is one a
         # reader can act on: the read cap (ludics#1948), a workflow file the range changed
-        # (ludics#1951), or a range too long to hold only filtered pushes (ludics#1950). "" otherwise;
-        # cleared on every call. ``range_capped`` is whether it was the cap, which says nothing about
-        # the range and which reading again may get past.
+        # (ludics#1951), a range too long to hold only filtered pushes (ludics#1950), or a commit
+        # whose file list proves nothing (ludics#2037). "" otherwise; cleared on every call.
+        # ``range_capped`` is whether it was the cap, which says nothing about the range and which
+        # reading again may get past.
         self.range_refusal = ""
         self.range_capped = False
         # The workflow files the most recent ``range_files`` call saw changed, each with the
@@ -376,8 +386,10 @@ class Reads:
                 return False
         return False
 
-    def commit_files(self, sha: str) -> CommitFiles | None:
-        """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``."""
+    def commit_files(self, sha: str) -> CommitFiles | str | None:
+        """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``;
+        or, for a list that proves nothing (WIDE AND EMPTY COMMITS), a line saying so; or None when
+        the read failed or answered no commit."""
         raw = self.read(
             [
                 "api",
@@ -394,8 +406,13 @@ class Reads:
         rows = nonempty_lines(raw)
         parents = [row[1:] for row in rows if row.startswith("\t")]
         named = [row for row in rows if not row.startswith("\t")]
-        if not parents or not 0 < len(named) < 300:
+        if not parents:
             return None
+        if not named:
+            return f"GitHub lists no changed file for {sha[:8]}, so nothing shows that a path filter excludes it"
+        if len(named) >= MAX_COMMIT_FILES:
+            return (f"{sha[:8]} changed {MAX_COMMIT_FILES} files or more, and GitHub lists and filters only the"
+                    f" first {MAX_COMMIT_FILES}")
         commit = CommitFiles(parents[0], nonempty_lines("\n".join(named).replace("\t", "\n")))
         self._write_commit_cache(sha, commit)
         return commit
@@ -466,9 +483,13 @@ class Reads:
                     self.range_capped = True
                     return None
                 reads += 1
-                commit = self.commit_files(sha)
-                if commit is None:
+                answer = self.commit_files(sha)
+                if isinstance(answer, str):
+                    self.range_refusal = f"{answer}{cleared}{started}"
                     return None
+                if answer is None:
+                    return None
+                commit = answer
             parent = commit.parent if parents is None else parents.get(sha, "")
             if parent in ("", "-"):
                 return None
