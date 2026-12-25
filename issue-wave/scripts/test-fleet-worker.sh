@@ -6497,6 +6497,12 @@ leg_fixtures
 lreq leg-a
 expect "a leg needs --rev" 2 "execution leg: --rev required" -- leg --request leg-a --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 expect "a leg needs a runner command" 2 "execution leg --request <id>" -- leg --request leg-a --rev main --checkout "$lco" --worktree "$lwt"
+expect "an option a leg does not have is named, shell-quoted, before the usage" 2 \
+  "execution leg: does not take --no\\\\ such=\\\\'x (execution leg --request <id>" -- \
+  leg --request leg-a --rev main --checkout "$lco" --worktree "$lwt" "--no such='x" -- tools/check.sh
+expect "--short is named as the slot's option" 2 \
+  "execution leg: does not take --short, which belongs to .execution slot. (execution leg --request <id>" -- \
+  leg --request leg-a --rev main --checkout "$lco" --worktree "$lwt" --short -- tools/check.sh
 expect "an abbreviated --rev is refused before anything is asked" 2 "looks like an abbreviated or uppercase SHA" -- \
   leg --request leg-a --rev "${la:0:9}" --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 expect "a --deadline given twice is a usage error" 2 "execution leg: --deadline given twice" -- \

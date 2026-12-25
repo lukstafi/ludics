@@ -394,7 +394,7 @@ fs.py
 
 shellquote.py
     ship-pr/scripts/test-pr-review-*.sh
-    issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "wave kit"
+    issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "execution leg" "wave kit"
     scripts/test-preflight.sh
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_core.py

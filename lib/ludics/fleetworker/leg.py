@@ -568,7 +568,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import FrameType, MappingProxyType
-from typing import IO, Any, Literal, assert_never, cast
+from typing import IO, Any, Literal, NoReturn, assert_never, cast
 
 from ludics import cli, grammar, proc
 from ludics.fleetworker import execution, graces, revision, slot
@@ -577,6 +577,7 @@ from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok, standing_on_host
 from ludics.fleetworker.transport import UNREACHABLE, Done, fleet_name, far_argv, is_local, prelude, put_file, substitution
+from ludics.shellquote import shell_quote
 
 USAGE = (
     "execution leg --request <id> [--box <box>] --rev <sha|branch> --checkout <dir> --worktree <dir>"
@@ -2296,6 +2297,11 @@ class ParsedLeg:
     no_config: bool
 
 
+def refuse_option(arg: str) -> NoReturn:
+    owner = ", which belongs to `execution slot`" if arg.partition("=")[0] == "--short" else ""
+    die(f"execution leg: does not take {shell_quote(arg)}{owner} ({USAGE})")
+
+
 def parse_args(args: list[str]) -> ParsedLeg:
     """Parse direct ``execution leg`` options from ``CLI_OPTIONS`` up to ``--``."""
     values: dict[str, str] = {}
@@ -2311,10 +2317,10 @@ def parse_args(args: list[str]) -> ParsedLeg:
         flag, equals, bound = arg.partition("=")
         spec = CLI_OPTIONS.get(flag)
         if spec is None:
-            die(USAGE)
+            refuse_option(arg)
         if equals:
             if spec.value != "optional_whole" or not WHOLE.fullmatch(bound):
-                die(USAGE)
+                refuse_option(arg)
             match spec.target:
                 case "slot":
                     slot_flags.append(arg)
