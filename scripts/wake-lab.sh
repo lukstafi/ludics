@@ -670,9 +670,9 @@ MAC_DOWN_POLL_SECONDS=${WAKE_LAB_MAC_DOWN_POLL_SECONDS:-30}
 #   "no other lane runs here"       -- what a sweep lane says, so two lanes cannot fight over a box
 #
 # While both lived in one flock, a lane could not sweep the box its own holder was keeping alive.
-# The cross-machine sweep routine holds rog and minix in step 1 and runs the sweep in step 2 of the
+# The OCANNL sweep skill holds rog and minix in step 1 and runs the sweep in step 2 of the
 # same session, and on 2026-09-18 every remote lane waited out its 300 s LAB_LOCK_WAIT against that
-# routine's own holder and then skipped: three of the five backends that routine is the only gate
+# session's own holder and then skipped: three of the five backends that sweep is the only gate
 # for got zero coverage, and the documented recovery (`kick-wsl --hold` then rerun) reproduced the
 # skip exactly, because it took the same lock again (ludics-lite#224). The two halves had been
 # designed as mutual exclusion between DIFFERENT sessions; one session doing both is not a
@@ -2099,7 +2099,7 @@ case "$VERB" in
       fi
       # The final verdict is the wake's AND the WSL step's: `all up` over a failed restart would
       # hand the sweep the degraded VM the restart exists to replace, so the WSL failure is
-      # restated as the LAST line, where the sweep routine reads its verdict, and the exit
+      # restated as the LAST line, where the sweep skill reads its verdict, and the exit
       # status says so too.
       if [ "$rc" = 0 ] && [ "$wsl_rc" = 0 ] && [ "$anchor_rc" = 0 ] && [ "$mac_rc" = 0 ] && [ -z "$gone" ]; then
         echo "all up"

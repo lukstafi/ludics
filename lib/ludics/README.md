@@ -445,7 +445,6 @@ scripts/py
     scripts/test-preflight.sh
     scripts/test-python-shards.py
     scripts/test-run-against-base.sh
-    scripts/test-sync-routines.sh
 
 README.md
     issue-wave/scripts/test-fleet-worker.sh "the real checkout"
@@ -615,7 +614,7 @@ checkpspipe/__main__.py checkpspipe/scanner.py
 
 checkprompts/__main__.py checkprompts/brieftemplate.py
 checkprompts/cleanup.py
-checkprompts/drift.py checkprompts/frontmatter.py checkprompts/readwhen.py checkprompts/registers.py
+checkprompts/frontmatter.py checkprompts/readwhen.py checkprompts/registers.py
 checkprompts/roster.py checkprompts/sectionrefs.py checkprompts/slots.py checkprompts/suitemap.py
 checkprompts/verdicts.py
     lib/ludics/tests/test_checkprompts_cli.py

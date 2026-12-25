@@ -24,11 +24,7 @@
 
 730 wait-and-proceed/SKILL.md
 
-2939 routines/daily-issue-planning/SKILL.md
-
 2321 routines/ocannl-ci-red-triage/SKILL.md
-
-7394 routines/ocannl-cross-machine-sweep/SKILL.md
 
 1132 issue-wave/references/ab-judging.md
 

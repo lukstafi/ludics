@@ -19,7 +19,7 @@ shell suite's, so a failure names the probe it was there. What the port changed:
   ``on mac-studio``, rather than a parenthesized phrase the prose happens to use (ludics-lite#263).
 
 Part 1 of the split CLI conformance suite (core layout, frontmatter, indexes, fixture register,
-slots, roster, reading list, drift guard, and cleanup options); links, shell readings, verdict
+slots, roster, reading list, and cleanup options); links, shell readings, verdict
 reads, suite map, brief template, and word ceilings live in test_checkprompts_cli_checks.py
 so each module sits well under LUDICS_TEST_WATCHDOG (#1336).
 
@@ -58,8 +58,6 @@ from ludics.tests.checkprompts_cli_harness import (
     clean,
     copy_prompts,
     delete_lines,
-    drift,
-    drift_tree,
     edit_line,
     fixture_tree,
     fresh,
@@ -157,46 +155,10 @@ class CommandLineTest(Case):
 
     def test_help_and_unknown_options(self) -> None:
         self.expect(
-            "--help prints the usage and succeeds", 0, "usage: check-prompts.sh [root] | --one <dir>", CP, "--help"
+            "--help prints the usage and succeeds", 0, "usage: check-prompts.sh [root] | --ceilings [root]", CP, "--help"
         )
         self.expect("an unknown option is a usage error", 2, "check-prompts: unknown option: --bogus", CP, "--bogus")
-
-    # Single-directory mode shares the grammar but has no repository layout requirements.
-    def test_one(self) -> None:
-        fresh(self.root)
-        R = self.root
-        self.expect("one prompt needs no README", 0, "1 passed, 0 failed", CP, "--one", f"{R}/alpha")
-        os.rename(f"{R}/alpha", f"{R}/installed task")
-        self.expect(
-            "installed IDs may differ from prompt names, including paths with spaces",
-            0,
-            "1 passed, 0 failed",
-            CP,
-            "--one",
-            f"{R}/installed task/",
-        )
-        self.expect("missing single prompt", 1, "missing regular SKILL.md", CP, "--one", f"{R}/scripts")
-        self.expect("one requires a directory argument", 2, "usage:", CP, "--one")
-        self.expect("one rejects extra arguments", 2, "usage:", CP, "--one", R, "extra")
-        self.expect("root rejects extra arguments", 2, "usage:", CP, R, "extra")
-
-    def test_one_shares_the_grammar(self) -> None:
-        for field in ("description: null", "description: [", "allowed-tools: ["):
-            with self.subTest(field=field):
-                fresh(self.root)
-                skill(self.root, "alpha", "name: alpha", "description: valid", field)
-                self.expect(
-                    f"one refuses {field} with the shared grammar",
-                    1,
-                    "FAIL: SKILL.md:",
-                    CP,
-                    "--one",
-                    f"{self.root}/alpha",
-                )
-        fresh(self.root)
-        skill(self.root, "alpha", "name: alpha", "description: valid")
-        append(f"{self.root}/alpha/SKILL.md", b"\0")
-        self.expect("one retains byte validation", 1, "NUL or invalid UTF-8", CP, "--one", f"{self.root}/alpha")
+        self.expect("root rejects extra arguments", 2, "usage:", CP, self.root, "extra")
 
 
 # --- frontmatter defects -----------------------------------------------------------------------
@@ -726,7 +688,7 @@ class FixtureRegisterTest(Case):
 
 
 # --- the real files ------------------------------------------------------------------------------
-# The slot, drift, cleanup and real-link probes copy this checkout's own files, for the reason each
+# The slot, cleanup and real-link probes copy this checkout's own files, for the reason each
 # section gives: a probe over invented prose would keep passing while the checker's spellings
 # drifted away from the ones the prompts use. Every mutation rewrites a copy; nothing in the
 # checkout is touched. What each section reads off the real files is derived here, independently
@@ -1227,14 +1189,13 @@ class SlotCountTest(Case):
 
 
 # --- the fleet roster's prose lists (#853) ------------------------------------------------------
-# The planners' box-name sentences and issue-wave's fleet bullet, held to DEFAULT_BOXES in the
+# The planner's box-name sentence and issue-wave's fleet bullet, held to DEFAULT_BOXES in the
 # worker's config.py. The tree is the real files, copied, as the slot tree is: both READMEs for the
 # index lookup, link_targets() for the link check, and no fleet-worker.sh or fixture, so neither of
 # those agreements applies.
 
 ROSTER_SOURCE = "lib/ludics/fleetworker/config.py"
 PLANNER = "issue-planning/SKILL.md"
-ROUTINE_PLANNER = "routines/daily-issue-planning/SKILL.md"
 FLEET = "issue-wave/SKILL.md"
 SPARE = "spare-box"  # a box no roster names
 
@@ -1252,7 +1213,7 @@ def roster() -> tuple[str, ...]:
 
 def roster_tree(root: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
-    copy_prompts(root, "README.md", "routines/README.md", FLEET, PLANNER, ROUTINE_PLANNER, *link_targets(), ROSTER_SOURCE)
+    copy_prompts(root, "README.md", "routines/README.md", FLEET, PLANNER, *link_targets(), ROSTER_SOURCE)
 
 
 def roster_value(root: str, *, to: str) -> None:
@@ -1260,7 +1221,7 @@ def roster_value(root: str, *, to: str) -> None:
 
 
 class RosterListsTest(Case):
-    AGREE = "the planners' box-name lists and issue-wave's fleet list name DEFAULT_BOXES"
+    AGREE = "the planner's box-name list and issue-wave's fleet list name DEFAULT_BOXES"
 
     def setUp(self) -> None:
         super().setUp()
@@ -1279,7 +1240,6 @@ class RosterListsTest(Case):
             1,
             result,
             f"FAIL: {PLANNER}: the box-name sentence leaves out `{SPARE}`",
-            f"FAIL: {ROUTINE_PLANNER}: the box-name sentence leaves out `{SPARE}`",
             f"FAIL: {FLEET}: the fleet bullet leaves out `{SPARE}`",
         )
         self.lacks("...and no agreement is claimed", self.AGREE, result)
@@ -1292,7 +1252,6 @@ class RosterListsTest(Case):
             1,
             run(CP, self.root),
             f"FAIL: {PLANNER}: the box-name sentence names `{gone}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES",
-            f"FAIL: {ROUTINE_PLANNER}: the box-name sentence names `{gone}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES",
             f"FAIL: {FLEET}: the fleet bullet names `{gone}`, which",
         )
 
@@ -1582,130 +1541,11 @@ class ReadingListTest(Case):
         self.lacks(f"a root without {SHIP} carries no reading-list obligation", "What to read when", run(CP, R))
 
 
-# --- the installed-routine drift guard -----------------------------------------------------------
-# ludics-lite#199: each routine sync-routines.sh installs opens by running it and reading its own
-# drift, and nothing but this check stops that step being edited away. Both READMEs come along
-# because the index lookup wants them and link_targets() because the link check does; no fixture and
-# no fleet-worker.sh, so neither of those two agreements applies.
-
-
-
-
-# The invocation line, as the prompts write it: indented, the path alone.
-INVOCATION = r"^( *)([^ `]*sync-routines\.sh)$"
-
-
-class DriftGuardTest(Case):
-    OK = "runs it to read its own drift"
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.d = drift()
-        self.prompt = f"routines/{self.d.one}/SKILL.md"
-        self.refused = f"{self.prompt}: {self.d.want}"
-        drift_tree(self.root)
-
-    def test_every_installed_routine_runs_the_drift_check(self) -> None:
-        self.expect("every installed routine's prompt runs the drift check", 0, self.OK)
-
-    def test_edited_away(self) -> None:
-        R = self.root
-        # The step edited out of a prompt is the drift this check exists for.
-        rewrite(R, self.prompt, pattern=r"sync-routines\.sh", repl="the-sync-script", count=0)
-        self.expect("a routine that stops naming the sync script is refused", 1, self.refused)
-        # The mutation that matters, and the one a filename match would pass: delete the COMMAND and
-        # leave every mention of it standing.
-        drift_tree(R)
-        delete_lines(R, self.prompt, pattern=r"^ {4,}[^`]*sync-routines\.sh\s*$")
-        self.expect("a routine that keeps the prose and drops the command is refused", 1, self.refused)
-        # A write is not the read: `push` and `pull` install and recover.
-        drift_tree(R)
-        rewrite(R, self.prompt, pattern=r"^( *[^ `]*sync-routines\.sh)$", repl=r"\1 push")
-        self.expect("an invocation that writes instead of reading is refused", 1, self.refused)
-        # ...and prose quoting the command is prose, however it is indented.
-        drift_tree(R)
-        rewrite(R, self.prompt, pattern=INVOCATION, repl=r"\1run `\2`")
-        self.expect("an indented line quoting the command is not the command", 1, self.refused)
-
-    # The ways a line can hold the path without running it -- the comment especially, which is how
-    # a guard is disabled rather than deleted.
-    def test_the_path_not_run(self) -> None:
-        shapes = (
-            ("a commented-out invocation", r"\1# \2"),
-            ("an invocation commented out with no space", r"\1#\2"),
-            ("the path as another command's argument", r"\1echo \2"),
-            ("...and as cat's", r"\1cat \2"),
-            ("the path assigned to a variable", r"\1DRIFT_COMMAND=\2"),
-            ("...and assigned with export", r"\1export DRIFT_COMMAND=\2"),
-            ("some other file of the same name", r"\1/tmp/sync-routines.sh"),
-            ("...and one under a same-named directory elsewhere", r"\1/tmp/scripts/sync-routines.sh"),
-        )
-        for label, repl in shapes:
-            with self.subTest(label):
-                drift_tree(self.root)
-                rewrite(self.root, self.prompt, pattern=INVOCATION, repl=repl)
-                self.expect(f"{label} is not the command", 1, self.refused)
-
-    # `$HOME` names the same path `~` does; and an indented command line is four blanks or more.
-    def test_spelling_and_indentation(self) -> None:
-        R = self.root
-        rewrite(R, self.prompt, pattern=r"^( *)~/([^ `]*sync-routines\.sh)$", repl=r"\1$HOME/\2")
-        self.expect("the invocation spelled through $HOME is the same command", 0, self.OK)
-        drift_tree(R)
-        rewrite(R, self.prompt, pattern=r"^ *([^ `]*sync-routines\.sh)$", repl=r"   \1")
-        self.expect("an invocation indented less than four blanks is not the command", 1, self.refused)
-
-    # The path is the README's to state, and the checker reads it from there rather than restating
-    # it.
-    def test_the_path_comes_from_the_readme(self) -> None:
-        R = self.root
-        rewrite(
-            R,
-            "README.md",
-            pattern=r"^git clone .*ludics\.git ~/.*$",
-            repl="git clone https://example.invalid/x.git",
-        )
-        self.expect("a README with no clone destination is refused, not passed", 1, "no ")
-        drift_tree(R)
-        rewrite(R, "README.md", pattern=r"^(git clone .*ludics\.git )~/ludics$", repl=r"\1~/elsewhere")
-        self.expect(
-            "the checkout path comes from the README, so moving it refuses the old invocation",
-            1,
-            "~/elsewhere/scripts/sync-routines.sh",
-        )
-
-    # Which prompts are held is read off the script, so a name added to LOCAL_ROUTINES arrives
-    # obliged -- and one it installs with nothing to install from is refused rather than skipped.
-    def test_the_routines_come_from_the_script(self) -> None:
-        R = self.root
-        shutil.rmtree(f"{R}/routines/{self.d.one}")
-        self.expect(
-            "a routine the script installs with no prompt here is refused",
-            1,
-            f"installs '{self.d.one}', but this checkout has no routines/{self.d.one}/SKILL.md",
-        )
-        drift_tree(R)
-        rewrite(
-            R,
-            "scripts/sync-routines.sh",
-            pattern=r"^LOCAL_ROUTINES=.*",
-            repl='LOCAL_ROUTINES="a b" # not the one-line shape',
-        )
-        self.expect(
-            "a LOCAL_ROUTINES this reader cannot see is refused, not passed", 1, "has no one-line LOCAL_ROUTINES"
-        )
-
-    # The obligation comes from the installer, as the fixtures' comes from a fixture.
-    def test_no_installer_no_obligation(self) -> None:
-        fresh(self.root)
-        self.lacks("...and a root without the sync script carries no drift obligation", "drift", run(CP, self.root))
-
-
 # --- the post-merge-cleanup option register ------------------------------------------------------
 # ludics-lite#276 added `--regenerable` to post-merge-cleanup.sh's usage() and to ship-pr/SKILL.md
 # by hand, in the PR that found the prompt's prose about the base-owner gate had been false for two
 # PRs already. Both READMEs come along for the index lookup and link_targets() for the link check;
-# no fixture, no worker, no sync script.
+# no fixture, no worker.
 
 CLEANUP_HELPER = "ship-pr/scripts/post-merge-cleanup.sh"
 CLEANUP_PROMPT = "ship-pr/SKILL.md"
@@ -1988,7 +1828,7 @@ class CleanupOptionsTest(Case):
         )
 
     # A helper with no prompt to document it is refused; a root with no helper carries no
-    # obligation, as with the sync script and the worker.
+    # obligation, as with the worker.
     def test_obligations(self) -> None:
         os.remove(f"{self.root}/{CLEANUP_PROMPT}")
         self.expect("a helper without its prompt is refused", 1, f"has no {CLEANUP_PROMPT}")

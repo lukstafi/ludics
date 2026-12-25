@@ -13,8 +13,8 @@
 # must NOT appear" then pass over anything at all.
 #
 # The fix is one line, `TMP=$(CDPATH= cd "$TMP" && pwd -P)`, and it was independently rediscovered three
-# times — scripts/test-sync-routines.sh, issue-wave/scripts/test-fleet-worker.sh, and
-# scripts/test-check-jq-shapes.sh (ludics-lite#206) — each time with its own comment explaining
+# times — issue-wave/scripts/test-fleet-worker.sh and scripts/test-check-jq-shapes.sh among
+# them (ludics-lite#206) — each time with its own comment explaining
 # the same /var rewrite, because THE ABSENCE OF THE LINE IS NOT VISIBLE IN THE FILE THAT LACKS IT.
 # A suite with the resolution and a suite without it read identically at the `mktemp` call; the
 # difference shows up only in whether a negative assertion can fail, which is exactly the thing
@@ -1194,10 +1194,10 @@ if [ "${#pyargs[@]}" -gt 0 ]; then
 fi
 
 if [ "$rc" -ne 0 ]; then
-  echo "check-scratch-dirs.sh: refused; see scripts/test-sync-routines.sh for the one-line idiom" >&2
+  echo "check-scratch-dirs.sh: refused; see scripts/test-check-bidi-controls.sh for the one-line idiom" >&2
 fi
 if [ "$git_rc" -ne 0 ]; then
-  echo "check-scratch-dirs.sh: refused; a test that runs git clears git's local variables first -- see scripts/test-sync-routines.sh's unset line" >&2
+  echo "check-scratch-dirs.sh: refused; a test that runs git clears git's local variables first -- see scripts/test-check-bidi-controls.sh's unset line" >&2
 fi
 [ "$rc" -eq 0 ] && [ "$git_rc" -eq 0 ] || exit 1
 echo "check-scratch-dirs.sh: every mktemp -d is resolved or rooted in a resolved path ($scanned file(s))"

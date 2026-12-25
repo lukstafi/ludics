@@ -7,9 +7,6 @@ with no verdict at all, which ``pr-review.sh merge`` refuses as ABSENT.
 
     check-prompts.sh [root]        every check over the given root or this checkout by default.
                                    Only the default run requires the word-ceiling register.
-    check-prompts.sh --one <dir>   one prompt directory, frontmatter only: no index and no
-                                   directory-name equality, since installed scheduler IDs may
-                                   differ from prompt names
     check-prompts.sh --ceilings [root]   no check: prints the word-ceiling register with each
                                    line at its file's size today (ceilings.py, #1553)
 
@@ -23,9 +20,8 @@ The checks, each in its own module:
   registers    the README index of those directories, and the test-fixture register (README and
                CI workflows);
   slots        the mac-studio correctness-slot count, fleet-worker.sh against every statement;
-  roster       the planners' box-name lists and issue-wave's fleet list against the worker's
+  roster       the planner's box-name list and issue-wave's fleet list against the worker's
                ``DEFAULT_BOXES`` (#853);
-  drift        each routine sync-routines.sh installs runs it (ludics-lite#199);
   cleanup      ship-pr/SKILL.md against post-merge-cleanup.sh's usage text (ludics-lite#276);
   links        relative Markdown links and their anchors (ludics-lite#260).
   verdicts     no shell or skill-text reader compares bg-run.sh wait's whole verdict line

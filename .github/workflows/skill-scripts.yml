@@ -10,8 +10,7 @@ name: skill scripts
 #
 # THE VERDICT GUARANTEE. `pr-review.sh merge` reads the head commit's check-runs and refuses a
 # head that has none (ABSENT, ludics-lite#21). Two jobs therefore run on every head, whatever it
-# changed: `prompts` (the small guards: the prompt hygiene checks, the sync-routines suite, which
-# is unconditional for a second reason given at the job itself, and three suites too cheap to
+# changed: `prompts` (the small guards: the prompt hygiene checks and the suites too cheap to
 # condition) and `lint`. Everything expensive is conditioned on the diff instead -- as job-level
 # `if:` conditions on a `changes` job, NEVER as
 # `on.<event>.paths`: a workflow-level path filter means no run at all for a prompt-only PR, so
@@ -107,11 +106,11 @@ jobs:
     # The prompt hygiene checks and every Ubuntu suite that finishes in seconds to a couple of
     # minutes, on one runner rather than one each (ludics-lite#474): they were five jobs, each
     # paying its own runner setup for a step shorter than that setup. No `if:` and no `needs:` on
-    # this job, ever: it is the check-run a prompt-only head is judged by, and the sync-routines
-    # pin below must run on exactly such a head. The three suites that used to be conditioned on
-    # the diff (the ship-pr nudge, the prompt checker fixtures, the base negative-control helper)
-    # run on every head here instead: conditioning a step needs `needs: changes`, which the job may
-    # not carry, and together they add about two minutes to a prompt-only head's slowest check.
+    # this job, ever: it is the check-run a prompt-only head is judged by. The three suites
+    # that used to be conditioned on the diff (the ship-pr nudge, the prompt checker fixtures, the
+    # base negative-control helper) run on every head here instead: conditioning a step needs
+    # `needs: changes`, which the job may not carry, and together they add about two minutes to a
+    # prompt-only head's slowest check.
     # Every step after the first runs whatever the one before did, and names its suite on failure,
     # so one red guard does not hide another's verdict as it could not when they were five jobs.
     # The first carries neither: check-prompts.sh is pinned as a BARE invocation
@@ -121,9 +120,8 @@ jobs:
     # scripts/test-preflight.sh holds its guard table and this job's steps to one set: a suite
     # added here and not there fails it. Restored to 8 minutes (ludics#1402; was 8 since
     # ludics#1135, temporarily 12 in PR #1415): PR #1428 deferred brieftemplate's transitive
-    # imports, cutting check-prompts.sh startup across test-sync-routines.sh (170-239s -> 45-65s),
-    # test_checkprompts_cli (112-155s -> 31-49s), and test_checkprompts_cli_checks (97-141s ->
-    # 40-57s). Post-#1428 totals on ubuntu-latest: 46313293046 175s, 46317143440 195s,
+    # imports, cutting check-prompts.sh startup across test_checkprompts_cli (112-155s -> 31-49s)
+    # and test_checkprompts_cli_checks (97-141s -> 40-57s). Post-#1428 totals on ubuntu-latest: 46313293046 175s, 46317143440 195s,
     # 46319825102 226s, 46319601059 237s (each under 50% of 8 min, so no job split is needed).
     # THE CAPS floor is ceil(1.5 x 237 / 60) = 6 minutes; retain the pre-#1415 8-minute cap for
     # small-sample runner variance and guard growth.
@@ -137,20 +135,6 @@ jobs:
         # Execute the actual embedded shells with a fake gh; keep reporter vocabulary local.
         if: ${{ !cancelled() }}
         run: python3 scripts/test-workflow-reporters.py || { echo '::error title=suite failed::test-workflow-reporters.py'; exit 1; }
-      - name: Exercise the routine install states and the routines-table pin
-        # Unconditional for the routines-table pin it carries. A PR that adds or relabels a local
-        # scheduled task can be entirely Markdown -- routines/README.md plus a prompt -- which the
-        # classification below calls prompt-only. Conditioned like the other suites, the one check
-        # that compares the table with the script's LOCAL_ROUTINES would be skipped on exactly the
-        # PRs that can break it, and check-prompts.sh does not compare them (its index claim is a
-        # per-directory lookup, ludics-lite#75, and is not to be grown into one). The suite holds
-        # this job to that: it refuses an `if:` or `needs:` on the job that runs it. Growth alone
-        # is not an argument for conditioning it: any condition cheap enough to be worth adding
-        # would reopen exactly the all-Markdown gap the pin exists to close. Its macOS leg is in
-        # macos-weekly.yml's repo-guards job: bash 3.2 coverage is the expensive half, and the pin
-        # itself is platform-independent.
-        if: ${{ !cancelled() }}
-        run: scripts/test-sync-routines.sh || { echo '::error title=suite failed::test-sync-routines.sh'; exit 1; }
       - name: Exercise the ship-pr nudge hook
         if: ${{ !cancelled() }}
         run: python3 ship-pr/hooks/test-ship-pr-nudge.py || { echo '::error title=suite failed::test-ship-pr-nudge.py'; exit 1; }

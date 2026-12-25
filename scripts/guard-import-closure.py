@@ -31,8 +31,7 @@ under READS is the table's word, which this does not check.
 THE CLOSURE is the roots, the `__init__.py` of every package enclosing each of them (the import
 system runs those first), and, repeatedly, every file of the `ludics` package that a file already
 in it imports. A static closure cannot tell which branch a suite reaches, so a lazy import counts
-for every guard whose roots hold it: the routines guard owes check-prompts' brief-template imports
-though its fixtures never load that check, the price of a pin that cannot skip a reachable one.
+for every guard whose roots hold it, the price of a pin that cannot skip a reachable one.
 
 BOUNDARY: a closed list. The import forms it follows, at any depth of a file's syntax tree (a
 function-local import, such as check-prompts' lazy brief-template import, counts: it runs when

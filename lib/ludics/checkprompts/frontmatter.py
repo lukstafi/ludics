@@ -8,8 +8,8 @@ What it pins, per file:
   - every declared key is declared once and carries a value inside the grammar YAML reads
     unambiguously as a non-empty string (``value_of``); anything else is refused, whether or not a
     loader would accept it, so the checker never has to guess what a loader would make of it;
-  - ``name:`` and ``description:`` are both there, and (outside ``--one``) ``name`` equals the
-    directory's name, which is what the install loops link by and the scheduler registers.
+  - ``name:`` and ``description:`` are both there, and ``name`` equals the directory's
+    name, which is what the install loop links by.
 
 Bytes no loader accepts are refused on the raw file before anything is read: a NUL or invalid UTF-8
 anywhere, and in the frontmatter the characters outside YAML's ``c-printable`` production that
@@ -161,7 +161,7 @@ def has_control(lines: list[str]) -> bool:
     return any(c < " " or c == "\x7f" for line in lines for c in line)
 
 
-def check_skill_file(report: Report, tree: Tree, rel: str, *, one: bool) -> None:
+def check_skill_file(report: Report, tree: Tree, rel: str) -> None:
     """The frontmatter verdict on ``rel``: every defect reported, then ``ok`` when it had none."""
     before = report.failed
     data = tree.read_bytes(rel)
@@ -228,8 +228,8 @@ def check_skill_file(report: Report, tree: Tree, rel: str, *, one: bool) -> None
     for key in ("name", "description"):
         if not any(line.startswith(key + ":") for line in fm):
             report.ko(rel, f"frontmatter has no '{key}:' line")
-    directory = rel.split("/")[-2] if "/" in rel else ""
-    if not one and name and name != directory:
+    directory = rel.split("/")[-2]
+    if name and name != directory:
         report.ko(rel, f"frontmatter name '{name}' does not match its directory '{directory}'")
     if report.failed == before:
         report.ok(f"{rel}: frontmatter names '{name}' with a one-line description")

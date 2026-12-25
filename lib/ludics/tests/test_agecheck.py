@@ -146,13 +146,13 @@ class AgeCheck(unittest.TestCase):
         self.record("schema\t6", "run\tx", "backend\tcc\tmac", "backend\thip\tmini", "backend\thip\tlaptop",
                     "backend\tcc-extra\tmac")
         # Fresh everywhere: beta's plan is old, and nothing of beta's has moved since.
-        self.history(row(30, "mac", "cc"), row(2, "mac", "cc"), row(2, "mini", "hip"), row(7.9, "laptop", "hip"),
+        self.history(row(30, "mac", "cc"), row(2, "mac", "cc"), row(2, "mini", "hip"), row(9.9, "laptop", "hip"),
                      row(1, "mac", "cc-extra", slow="0"))
         self.hub: dict[str, Any] = {
             "fail": [], "writes": [], "issues": [], "labels": [agecheck.LABEL],
             "open_answer": None, "busy": False, "gateway": False,
             "listing": ["alpha.md", "beta.md", "README"],
-            "commits": {"plans/alpha.md": ["Plans: by hand", self.planned(3)], "plans/beta.md": [self.planned(20)]},
+            "commits": {"plans/alpha.md": ["Plans: by hand", self.planned(9.9)], "plans/beta.md": [self.planned(20)]},
             "pushes": {"o/alpha": [ago(0.1)], "o/beta": [ago(0.1)], "o/fork": [ago(0.1)]},
             "moves": {"o/beta": [self.issue(21)], "o/fork": [self.issue(1, login="somebody", pull_request={}), self.issue(1)]},
         }
@@ -182,7 +182,7 @@ class AgeCheck(unittest.TestCase):
         return self.issue(1, body=agecheck.MARK + "\nold", number=number, labels=[agecheck.LABEL])
 
     def stale_sweep(self) -> None:
-        self.history(row(2, "mac", "cc"), row(2, "mini", "hip"), row(8.1, "laptop", "hip"))
+        self.history(row(2, "mac", "cc"), row(2, "mini", "hip"), row(10.1, "laptop", "hip"))
 
     def stale_plan(self) -> None:
         self.hub["moves"]["o/beta"] = [self.issue(1)]
@@ -220,7 +220,7 @@ class AgeCheck(unittest.TestCase):
         self.stale_sweep()
         self.run_check()
         body = self.opened()
-        self.assertIn(f"- `hip` on `laptop`: last ran on {day(8.1)}\n", body)
+        self.assertIn(f"- `hip` on `laptop`: last ran on {day(10.1)}\n", body)
         self.assertEqual(body.count("\n- "), 1, body)
 
     def test_a_stale_plan(self) -> None:
@@ -245,9 +245,9 @@ class AgeCheck(unittest.TestCase):
                             "a timeout": {"outcome": "timeout"}, "another box": {"machine": "old"}}.items():
             with self.subTest(name):
                 self.hub["issues"] = []
-                self.history(row(9, "mac", "cc"), row(1, "mac", "cc", **other), row(1, "mini", "hip"), row(1, "laptop", "hip"))
+                self.history(row(11, "mac", "cc"), row(1, "mac", "cc", **other), row(1, "mini", "hip"), row(1, "laptop", "hip"))
                 self.run_check()
-                self.assertIn(f"- `cc` on `mac`: last ran on {day(9)}\n", self.opened())
+                self.assertIn(f"- `cc` on `mac`: last ran on {day(11)}\n", self.opened())
 
     def test_a_red_slow_sweep_ran(self) -> None:
         self.history(row(1, "mac", "cc", outcome="fail"), row(1, "mini", "hip"), row(1, "laptop", "hip"))
@@ -260,13 +260,13 @@ class AgeCheck(unittest.TestCase):
         self.assertIn("- `cc` on `new-box`: none on record\n", self.opened())
 
     def test_a_unit_the_configuration_does_not_name(self) -> None:
-        self.history(row(2, "mini", "hip"), row(2, "laptop", "hip"), row(9, "mac", "cc-extra"))
+        self.history(row(2, "mini", "hip"), row(2, "laptop", "hip"), row(11, "mac", "cc-extra"))
         self.record("schema\t6", "backend\tcc\tsecret-box", "backend\thip\tmini", "backend\thip\tlaptop",
                     "backend\tcc-extra\tmac", stamp="20260102T000000Z")
         done = self.run_check()
         body = self.opened()
         self.assertIn("- `cc` on a box the configuration does not name: none on record\n", body)
-        self.assertIn(f"- a backend the configuration does not name on `mac`: last ran on {day(9)}\n", body)
+        self.assertIn(f"- a backend the configuration does not name on `mac`: last ran on {day(11)}\n", body)
         self.assertIn("slow sweep of cc on secret-box", done.stderr)
 
     def test_what_moves_a_project(self) -> None:

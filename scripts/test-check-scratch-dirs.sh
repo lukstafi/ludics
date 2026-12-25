@@ -3,10 +3,10 @@
 # refuse, each with the shape that must PASS beside it -- a scan that cannot fail would prove
 # nothing, and a scan that refuses everything is worse than none (ludics-lite#55). Scratch
 # CHECKOUTS then pin what the argument-less default sweep reads, which the probes cannot: they
-# are passed by path and so say nothing about scope. It ends on the three suites that
-# independently rediscovered this fix -- test-sync-routines.sh, test-fleet-worker.sh,
-# test-check-jq-shapes.sh -- each with its one resolution line removed, where the guard must find
-# what its author found by accident. A rule nobody has ever seen fire is a rule nobody can trust.
+# are passed by path and so say nothing about scope. It ends on two suites that independently
+# rediscovered this fix -- test-fleet-worker.sh and test-check-jq-shapes.sh -- each with its one
+# resolution line removed, where the guard must find what its author found by accident. A rule
+# nobody has ever seen fire is a rule nobody can trust.
 # The scratch-git rule (#1538) gets the same three parts: a probe per shape with its control, a
 # scratch checkout per kind of file the sweep must find, and three files the hand sweeps fixed,
 # each with its clearing removed.
@@ -1305,7 +1305,7 @@ expect "...while the bare house substitution, unset on its own, is one" 0 "$GIT_
 
 # A brace group closed piped or backgrounded is a subshell: its clearing never reaches the file's
 # shell (Codex review). The control closes the same group bare, and a redirected inner group
-# (test-sync-routines.sh's `} > file`) is no subshell.
+# (`} > file`) is no subshell.
 for foot in '} | tee "$TMPDIR/log"' '} &' '  } | cat'; do
   printf '%s\n' '{' "$HOUSE_UNSET" 'git init -q "$TMPDIR/repo"' "$foot" | gprobe "sh_foot$((${#foot}))" test-foot.sh
   expect "a group closed with \`$foot\` does not clear this shell" 1 "test-foot.sh:4: this brace group closes piped or backgrounded" -- \
@@ -1825,11 +1825,11 @@ expect "a missing file is a usage error, not a pass" 2 'no such file' -- \
   "$CS" "$TMP/there-is-no-such-file.sh"
 expect "--help prints the header" 0 'symlinks into' -- "$CS" --help
 
-# --- this checkout, and the three heads that rediscovered the fix -----------------------------
+# --- this checkout, and two heads that rediscovered the fix --------------------------------
 
 expect "this checkout passes the guard" 0 "$CLEAN" -- "$CS"
 
-# The three independent rediscoveries, each with its one resolution line removed: the guard must
+# Two of the independent rediscoveries, each with its one resolution line removed: the guard must
 # find what each of those authors found by accident, after an assertion had been vacuous for some
 # number of heads. If any of these stops failing, the guard has stopped guarding.
 witness() {
@@ -1848,7 +1848,6 @@ witness() {
   expect "$name is refused with its resolution line removed" 1 "$REFUSAL" -- "$CS" "$src"
   expect "...and passes with it" 0 "$CLEAN" -- "$CS" "$ROOT/$rel"
 }
-witness scripts/test-sync-routines.sh test-sync-routines.sh
 witness issue-wave/scripts/test-fleet-worker.sh test-fleet-worker.sh
 witness scripts/test-check-jq-shapes.sh test-check-jq-shapes.sh
 
@@ -1879,7 +1878,7 @@ git_witness() {
   expect "$rel is refused with its clearing removed" 1 "$4" -- "$CS" "$dst"
   expect "...and passes with it" 0 "$GIT_CLEAN" -- "$CS" "$ROOT/$rel"
 }
-git_witness scripts/test-sync-routines.sh '/^unset .*--local-env-vars/d' sh/test-sync-routines.sh \
+git_witness scripts/test-run-against-base.sh '/^unset .*--local-env-vars/d' sh/test-run-against-base.sh \
   'this test runs git (this is its first line naming it)'
 git_witness scripts/test-install-linux.py '/^for _name in .*--local-env-vars/,/os\.environ\.pop/d' \
   py/test-install-linux.py 'this test runs git (this is its first string naming it)'
