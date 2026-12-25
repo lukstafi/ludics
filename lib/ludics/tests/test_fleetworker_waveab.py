@@ -29,6 +29,15 @@ SOL_ARM = ("cli", "codex", "gpt-6.2-sol/high")
 NEON_ARM = ("cli", "gemini", "gemini-4-neon-high")
 ASTRA_ARM = ("cli", "codex", "gpt-6.3-astra/high")
 OPUS_ARM = ("subagent", "claude", "claude-opus-5-5")
+NEON_NATIVE_ARM = ("subagent", "gemini", "gemini-4-neon-high")
+FOLDED_NEON = "cli+subagent/gemini gemini-4-neon-high"
+
+SPLIT = {"by": "issue-number", "odd": "sol", "even": "neon"}
+PROFILES = {
+    "sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+    "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"},
+    "neon-native": {"transport": "subagent", "kind": "gemini", "model": "gemini-4-neon-high"},
+}
 
 _GRAPHQL_GH = """\
 import json, os, re, sys
@@ -101,7 +110,8 @@ class BaseWaveAb(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.root)
 
-    def make_wave(self, name: str, *, repository: str = "o/repo", split: str = "") -> str:
+    def make_wave(self, name: str, *, repository: str = "o/repo", split: str | dict[str, str] = "",
+                  profiles: dict[str, dict[str, str]] | None = None) -> str:
         wdir = os.path.join(self.root, name)
         os.makedirs(wdir, exist_ok=True)
         payload: dict[str, Any] = {
@@ -118,6 +128,8 @@ class BaseWaveAb(unittest.TestCase):
         }
         if split:
             payload["split"] = split
+        if profiles:
+            payload["profiles"] = profiles
         path = os.path.join(wdir, "wave.json")
         with open(path, "w", encoding="utf-8") as f:
             json.dump(payload, f)
@@ -387,6 +399,116 @@ class GroupingAndThresholds(BaseWaveAb):
         self.assertEqual(d2["below_ten"], {"cli/codex gpt-6.3-astra/high": 1})
         self.assertIn("READING D2: at ten (2 of 3 arms) —", out_m)
         self.assertIn("below ten: cli/codex gpt-6.3-astra/high 1 of 10", out_m)
+
+
+class DeclaredArms(BaseWaveAb):
+    """The arm a wave file's ``split`` names is one arm under every transport its rows ran on (ludics#1565)."""
+
+    def plant(self, wave_name: str, prefix: str, arm: tuple[str, str, str], count: int, *, first: int,
+              host: str = "mac-studio", **fields: str) -> None:
+        for i in range(count):
+            self.add_row(wave_name, f"{prefix}{i}", **{
+                "state": "merged", "tier": "D2", "transport": arm[0], "kind": arm[1], "model": arm[2],
+                "agent_host": host, "repository": "o/repo", "issue": f"o/repo#{first + 2 * i}",
+                "pr": str(first + 2 * i), **fields})
+
+    def document(self, *paths: str) -> dict[str, Any]:
+        rc, out, err = self.run_ab(*paths, "--no-github", "--json")
+        self.assertEqual((rc, err), (0, ""))
+        return json.loads(out)
+
+    def d2(self, doc: dict[str, Any]) -> dict[str, Any]:
+        return {r["group"]: r for r in doc["readings"]}["D2"]
+
+    def test_a_declared_arm_under_two_transports_reaches_ten_as_one_with_its_breakdown(self) -> None:
+        wpath = self.make_wave("w-decl", split=SPLIT, profiles=PROFILES)
+        self.plant("w-decl", "s", SOL_ARM, 10, first=101)
+        self.plant("w-decl", "n", NEON_NATIVE_ARM, 5, first=200, interventions="2")
+        self.plant("w-decl", "c", NEON_ARM, 5, first=300, host="macbook-pro", interventions="0")
+        doc = self.document(wpath)
+        rc_m, out_m, _ = self.run_ab(wpath, "--no-github")
+        self.assertEqual(rc_m, 0)
+
+        reading = self.d2(doc)
+        self.assertTrue(reading["ready"])
+        self.assertEqual(reading["at_ten"], {"cli/codex gpt-6.2-sol/high": 10, FOLDED_NEON: 10})
+        self.assertEqual(reading["below_ten"], {})
+        self.assertEqual(reading["by_transport"], {FOLDED_NEON: {"cli": 5, "subagent": 5}})
+        cells = {c["arm"]["label"]: c for c in doc["cells"]}
+        self.assertEqual(set(cells), {"cli/codex gpt-6.2-sol/high", FOLDED_NEON})
+        self.assertEqual(cells["cli/codex gpt-6.2-sol/high"]["by_transport"], [])
+        neon = cells[FOLDED_NEON]
+        self.assertEqual((neon["merged"], neon["hosts"], neon["counters"]["interventions"]["sum"]),
+                         (10, {"mac-studio": 5, "macbook-pro": 5}, 10))
+        self.assertEqual([(p["arm"]["transport"], p["merged"], p["hosts"], p["counters"]["interventions"]["sum"])
+                          for p in neon["by_transport"]],
+                         [("cli", 5, {"macbook-pro": 5}, 0), ("subagent", 5, {"mac-studio": 5}, 10)])
+        self.assertEqual(doc["waves"][0]["parity"][FOLDED_NEON], {"odd": 0, "even": 10, "no_number": 0})
+        self.assertEqual({a["arm"]: a["merged"] for a in doc["host_distribution"][0]["arms"]},
+                         {"cli/codex gpt-6.2-sol/high": 10, FOLDED_NEON: 10})
+        self.assertEqual({t["arm"]["label"] for t in doc["tasks"]},
+                         {"cli/codex gpt-6.2-sol/high", "cli/gemini gemini-4-neon-high", "subagent/gemini gemini-4-neon-high"},
+                         "a task keeps its own transport, which wave ab-pairs reads")
+        self.assertIn("READING D2: at ten — at ten: cli/codex gpt-6.2-sol/high 10,"
+                      f" {FOLDED_NEON} 10 (cli 5, subagent 5)", out_m)
+        self.assertIn("| D2 | of which cli | 5 | 5 |", out_m)
+        self.assertIn("| D2 | of which subagent | 5 | 5 |", out_m)
+
+    def test_without_a_named_arm_each_transport_stays_its_own(self) -> None:
+        for name, split in (("w-none", ""), ("w-text", "issue-number")):
+            with self.subTest(split=split):
+                wpath = self.make_wave(name, split=split, profiles=PROFILES)
+                self.plant(name, "s", SOL_ARM, 10, first=101)
+                self.plant(name, "n", NEON_NATIVE_ARM, 5, first=200)
+                self.plant(name, "c", NEON_ARM, 5, first=300)
+                reading = self.d2(self.document(wpath))
+                self.assertFalse(reading["ready"])
+                self.assertEqual(reading["below_ten"],
+                                 {"cli/gemini gemini-4-neon-high": 5, "subagent/gemini gemini-4-neon-high": 5})
+                self.assertEqual(reading["by_transport"], {})
+
+    def test_a_split_between_two_transports_of_one_model_is_not_folded(self) -> None:
+        opposed = self.make_wave("w-opp", split={"by": "issue-number", "odd": "neon", "even": "neon-native"}, profiles=PROFILES)
+        self.plant("w-opp", "c", NEON_ARM, 10, first=101)
+        self.plant("w-opp", "n", NEON_NATIVE_ARM, 10, first=200)
+        other = self.make_wave("w-decl", split=SPLIT, profiles=PROFILES)
+        self.plant("w-decl", "c", NEON_ARM, 1, first=300)
+        self.plant("w-decl", "n", NEON_NATIVE_ARM, 1, first=400)
+        reading = self.d2(self.document(opposed, other))
+        self.assertTrue(reading["ready"])
+        self.assertEqual(reading["at_ten"], {"cli/gemini gemini-4-neon-high": 11, "subagent/gemini gemini-4-neon-high": 11})
+
+    def test_another_model_a_missing_effort_and_a_reassigned_row_stay_out_of_the_arm(self) -> None:
+        wpath = self.make_wave("w-part", split=SPLIT, profiles=PROFILES)
+        self.plant("w-part", "s", SOL_ARM, 2, first=101)
+        self.plant("w-part", "u", ("subagent", "codex", "gpt-6.2-sol"), 1, first=201)
+        self.plant("w-part", "a", ("subagent", "codex", "gpt-6.3-astra/high"), 1, first=301)
+        self.plant("w-part", "n", NEON_ARM, 2, first=400)
+        self.plant("w-part", "r", NEON_NATIVE_ARM, 1, first=500, reassignment_reason="approved")
+        reading = self.d2(self.document(wpath))
+        self.assertEqual(reading["below_ten"], {
+            "cli/codex gpt-6.2-sol/high": 2, "subagent/codex gpt-6.2-sol": 1, "subagent/codex gpt-6.3-astra/high": 1,
+            "cli/gemini gemini-4-neon-high": 2,
+        })
+        self.assertEqual(reading["by_transport"], {})
+
+    def test_waves_that_declare_the_arm_under_different_transports_share_it(self) -> None:
+        first = self.make_wave("w-cli", split=SPLIT, profiles=PROFILES)
+        self.plant("w-cli", "c", NEON_ARM, 4, first=100)
+        second = self.make_wave("w-nat", split={**SPLIT, "even": "neon-native"}, profiles=PROFILES)
+        self.plant("w-nat", "n", NEON_NATIVE_ARM, 3, first=200)
+        chosen = self.make_wave("w-load", profiles=PROFILES)
+        self.plant("w-load", "c", NEON_ARM, 2, first=300)
+        self.assertEqual(self.d2(self.document(first, second, chosen))["below_ten"], {FOLDED_NEON: 9})
+        self.assertEqual(self.d2(self.document(second, first, chosen))["below_ten"], {FOLDED_NEON: 9})
+
+    def test_a_wave_without_a_split_does_not_widen_the_declared_arm(self) -> None:
+        declaring = self.make_wave("w-cli", split=SPLIT, profiles=PROFILES)
+        self.plant("w-cli", "c", NEON_ARM, 4, first=100)
+        chosen = self.make_wave("w-load", profiles=PROFILES)
+        self.plant("w-load", "n", NEON_NATIVE_ARM, 3, first=200)
+        self.assertEqual(self.d2(self.document(declaring, chosen))["below_ten"],
+                         {"cli/gemini gemini-4-neon-high": 4, "subagent/gemini gemini-4-neon-high": 3})
 
 
 class MissingPartialAndErrors(BaseWaveAb):

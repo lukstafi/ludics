@@ -56,11 +56,10 @@ its rows out of a comparison, since their assignment was chosen.
 The A/B is how the site's defaults are judged. Compare the arms within a tier by review rounds
 (the checkpoint's verdicts and the reviewer's findings), coordinator interventions and
 launch-to-merge time, separating queueing, CI and dependency waits from active work where possible.
-The 2026-11-13 split rested on qualitative observations. A retrospective of past waves could not
-separate the model from its wave, project, box and era. Assigning both arms within the same waves
-removes the wave, project and era. Arms of two providers still differ in the CLI that runs the
-model (codex against agy), so read a result as a comparison of the two worker profiles, not of the
-models alone. The issue number picks the arm and the placement the box, so the arms' boxes
+A retrospective of past waves could not separate the model from its wave, project, box and era.
+Assigning both arms within the same waves removes the wave, project and era. Arms of two providers
+still differ in the CLI that runs the model (codex against agy), so a result compares the two worker
+profiles, not the models alone. The issue number picks the arm and the placement the box, so the arms' boxes
 can differ: read `agent_host` first, and compare within a box or report the imbalance. Read it
 within a tier group (D1 with D1/D2, D2, D2/D3 with D3) once each arm has ten merged tasks in the
 group: a smaller count is a description. When a reading is in, the maintainer sets the default for
@@ -72,12 +71,14 @@ keeps their rows out of the sample.
 fleet-worker.sh wave ab <wave.json>... [--json] [--no-github]
 ```
 
-is the comparison, read-only (no lease, nothing written; `waveab.py`). It joins each named wave's
-board rows, posted `reviews/*.json` checkpoint records and GitHub PRs, and prints per-wave `split`
+is the comparison, read-only (`waveab.py`). It joins each named wave's board rows,
+`reviews/*.json` checkpoint records and GitHub PRs, and prints per-wave `split`
 and issue-number parity, per-arm `agent_host` counts, the three-group comparison table and the
-ten-per-arm status. It marks a group ready once at least two complete arms reach ten merged tasks
-(naming any arm still below ten), sets reassigned rows apart, and prints missing or partial data
-without guessing. `--json` prints the joined document, and `--no-github` skips the PR reads.
+ten-per-arm status. It marks a group ready once two complete arms reach ten merged tasks, sets
+reassigned rows apart, and never guesses missing data. An arm the `split` names is one arm over
+its transports (`cli+subagent/...`): check in its `of which` rows that they agree. Without named
+arms, each transport is its own. `--json` prints the joined document; `--no-github` skips PR
+reads.
 
 A reading of the code itself pairs PRs by area before any diff is read and takes a blind judge of
 each arm's family, since a judge of one family prefers its own (the 2026-11-20 retrospective).

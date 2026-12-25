@@ -10,7 +10,8 @@ interventions, routine answers, and relaunches. Two retrospectives built the joi
 
 THE JOIN, AND WHAT IT READS (fail-closed allowlist):
   wave files    each named ``<wave.json>`` via ``wave.load_wave`` (``wave``, ``directory``,
-                ``repository``, ``split``). Duplicate wave IDs across arguments refuse (exit 2).
+                ``repository``, ``split`` with its ``split_arms``, and the ``profiles`` those arms
+                name). Duplicate wave IDs across arguments refuse (exit 2).
   boards        each named wave's board on the anchor via ``takeover.board_status``, projected
                 through ``status.wave_of`` (the ``status --json`` v1 task projection: ``phase``,
                 ``tier``, ``transport``, ``kind``, ``model``, ``agent_host``, ``issue``, ``source``,
@@ -46,6 +47,17 @@ GROUPING, THRESHOLD, AND HONESTY RULES:
   - Arms are keyed on the row's stored ``(transport, kind, model)`` tuple (missing parts ``"-"``);
     no model or profile names are hard-coded and no spelling is normalised. An incomplete arm (any
     missing component) stays visible in the table but cannot establish readiness.
+  - THE DECLARED ARM (ludics#1565). A ``split`` that names profiles declares its arms by kind and
+    model, as ``wave prep`` reads them (waveprep.py, THE ISSUE-NUMBER SPLIT), so the transports the
+    declaring waves' rows of that kind and model ran under are one arm here (``declared_folds``),
+    labelled with all of them (``cli+subagent/gemini <model>``). Readiness, host balance, parity and
+    the comparison take that arm whole, each cell and reading with its ``by_transport`` breakdown
+    beside it. The row's model (``<model>/<effort>``) must equal the profile's as prep records it:
+    where either leaves a part unnamed, nothing says the two ran alike, and they stay apart. Not
+    folded either: a kind and model that some named split sets against itself (its arms differ in
+    transport alone, which is then what it compares), a wave without a ``split``, and the text form,
+    which names no profile. Such a wave's rows still join the arm of their own tuple, folded or not.
+    ``tasks[].arm`` stays the row's own tuple, which ``wave ab-pairs`` pairs by.
   - ``GROUPS`` partitions ``waveprep.TIERS`` into ``D1+D1/D2``, ``D2``, and ``D2/D3+D3``. Rows with
     no tier or a value outside ``TIERS`` land in ``untiered`` and never count toward a threshold.
   - Rows carrying a nonblank ``reassignment_reason`` (#1275) are set apart from the comparison
@@ -86,6 +98,7 @@ from ludics.fleetworker.status import wave_of
 from ludics.fleetworker.takeover import board_status
 from ludics.fleetworker.transport import err
 from ludics.fleetworker.wave import USAGE, Wave, load_wave
+from ludics.fleetworker.waveprep import board_model
 from ludics.fleetworker.wavereview import read_record, verdict_of
 from ludics.prreview import core as prcore
 from ludics.prreview.feeds import CONNECTOR_FIXED_REPLIES, outside_watch
@@ -283,6 +296,27 @@ def arm_of(row: dict[str, Any]) -> Arm:
         return val.strip() if isinstance(val, str) and val.strip() else "-"
 
     return Arm(part("transport"), part("kind"), part("model"))
+
+
+def declared_folds(waves: list[Wave], tasks: list[Task]) -> dict[Arm, Arm]:
+    """Each row arm that is one transport of a declared arm, and that arm (THE DECLARED ARM, the header)."""
+    declared: dict[str, set[tuple[str, str]]] = {}
+    opposed: set[tuple[str, str]] = set()
+    for w in waves:
+        arms = [w.profiles[name] for name in w.split_arms.values()]
+        keys = [(arm.kind, board_model(arm.model, arm.effort)) for arm in arms]
+        declared[w.wave] = set(keys)
+        opposed |= {key for key in keys if keys.count(key) > 1}
+    ran: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    for t in tasks:
+        key = (t.arm.kind, t.arm.model)
+        if t.arm.complete and not t.reassigned and key in declared[t.wave] - opposed:
+            ran[key].add(t.arm.transport)
+    return {
+        Arm(transport, kind, model): Arm("+".join(sorted(transports)), kind, model)
+        for (kind, model), transports in ran.items() if len(transports) > 1
+        for transport in transports
+    }
 
 
 def group_of(tier: str | None) -> str:
@@ -831,6 +865,44 @@ def _rounds_summary(sample: list[Task]) -> dict[str, Any]:
     }
 
 
+def _cell(group: str, arm: Arm, rows: list[Task]) -> dict[str, Any]:
+    sample = [t for t in rows if t.in_sample]
+    ao_counts = {
+        "clean": sum(1 for t in sample if t.at_open_word == "clean"),
+        "suggestions": sum(1 for t in sample if t.at_open_word == "suggestions"),
+        "blocking": sum(1 for t in sample if t.at_open_word == "blocking"),
+        "unreadable": sum(1 for t in sample if t.at_open_word == "unreadable"),
+        "missing": sum(1 for t in sample if t.at_open_word is None),
+    }
+    ao_reviewed = [t for t in sample if t.at_open_word in ("clean", "suggestions", "blocking")]
+    findings_blocking = sum(t.at_open_blocking or 0 for t in ao_reviewed)
+    findings_suggestions = sum(t.at_open_suggestions or 0 for t in ao_reviewed)
+
+    return {
+        "group": group,
+        "arm": arm.as_dict(),
+        "rows": len(rows),
+        "merged": len(sample),
+        "at_open": ao_counts,
+        "findings": {
+            "blocking": findings_blocking,
+            "suggestions": findings_suggestions,
+            "reviewed": len(ao_reviewed),
+            "total": len(sample),
+        },
+        "confirm": {
+            "rounds": sum(t.confirm_rounds for t in sample),
+            "not_cleared": sum(t.confirm_not_cleared for t in sample),
+            "tasks_with_confirm": sum(1 for t in sample if t.confirm_rounds > 0),
+        },
+        "review_rounds": _rounds_summary(sample),
+        "counters": {name: _counter_summary(sample, name) for name in COUNTERS},
+        "launch_to_merge_hours": _duration_summary([t.launch_to_merge_hours for t in sample], len(sample)),
+        "open_to_merge_hours": _duration_summary([t.open_to_merge_hours for t in sample], len(sample)),
+        "hosts": _host_counts(sample),
+    }
+
+
 def build_document(
     waves: list[Wave],
     tasks: list[Task],
@@ -838,6 +910,12 @@ def build_document(
     notes: list[str],
     errors: list[dict[str, str]],
 ) -> dict[str, Any]:
+    folds = declared_folds(waves, tasks)
+    folded = set(folds.values())
+
+    def table_arm(t: Task) -> Arm:
+        return folds.get(t.arm, t.arm)
+
     by_wave: dict[str, list[Task]] = collections.defaultdict(list)
     for t in tasks:
         by_wave[t.wave].append(t)
@@ -847,9 +925,9 @@ def build_document(
         wtasks = by_wave[w.wave]
         non_reassigned = [t for t in wtasks if not t.reassigned]
         parity_by_arm: dict[str, dict[str, int]] = {}
-        arms_here = sorted({t.arm for t in non_reassigned}, key=lambda a: (a.transport, a.kind, a.model))
+        arms_here = sorted({table_arm(t) for t in non_reassigned}, key=lambda a: (a.transport, a.kind, a.model))
         for arm in arms_here:
-            arm_rows = [t for t in non_reassigned if t.arm == arm]
+            arm_rows = [t for t in non_reassigned if table_arm(t) == arm]
             parity_by_arm[arm.label] = {
                 "odd": sum(1 for t in arm_rows if t.issue_number is not None and t.issue_number % 2 == 1),
                 "even": sum(1 for t in arm_rows if t.issue_number is not None and t.issue_number % 2 == 0),
@@ -871,7 +949,7 @@ def build_document(
 
     by_cell: dict[tuple[str, Arm], list[Task]] = collections.defaultdict(list)
     for t in non_reassigned_all:
-        by_cell[(t.group, t.arm)].append(t)
+        by_cell[(t.group, table_arm(t))].append(t)
 
     group_order = [*GROUP_NAMES, UNTIERED]
     cells: list[dict[str, Any]] = []
@@ -882,47 +960,17 @@ def build_document(
         arms_in_group = sorted({arm for grp, arm in by_cell if grp == gname}, key=lambda a: (a.transport, a.kind, a.model))
         group_arm_hosts: list[dict[str, int]] = []
         group_merged_by_arm: dict[str, int] = {}
+        group_by_transport: dict[str, dict[str, int]] = {}
         for arm in arms_in_group:
             rows_here = by_cell[(gname, arm)]
-            sample = [t for t in rows_here if t.in_sample]
-            hosts = _host_counts(sample)
-            group_arm_hosts.append(hosts)
-            group_merged_by_arm[arm.label] = len(sample)
-
-            ao_counts = {
-                "clean": sum(1 for t in sample if t.at_open_word == "clean"),
-                "suggestions": sum(1 for t in sample if t.at_open_word == "suggestions"),
-                "blocking": sum(1 for t in sample if t.at_open_word == "blocking"),
-                "unreadable": sum(1 for t in sample if t.at_open_word == "unreadable"),
-                "missing": sum(1 for t in sample if t.at_open_word is None),
-            }
-            ao_reviewed = [t for t in sample if t.at_open_word in ("clean", "suggestions", "blocking")]
-            findings_blocking = sum(t.at_open_blocking or 0 for t in ao_reviewed)
-            findings_suggestions = sum(t.at_open_suggestions or 0 for t in ao_reviewed)
-
-            cells.append({
-                "group": gname,
-                "arm": arm.as_dict(),
-                "rows": len(rows_here),
-                "merged": len(sample),
-                "at_open": ao_counts,
-                "findings": {
-                    "blocking": findings_blocking,
-                    "suggestions": findings_suggestions,
-                    "reviewed": len(ao_reviewed),
-                    "total": len(sample),
-                },
-                "confirm": {
-                    "rounds": sum(t.confirm_rounds for t in sample),
-                    "not_cleared": sum(t.confirm_not_cleared for t in sample),
-                    "tasks_with_confirm": sum(1 for t in sample if t.confirm_rounds > 0),
-                },
-                "review_rounds": _rounds_summary(sample),
-                "counters": {name: _counter_summary(sample, name) for name in COUNTERS},
-                "launch_to_merge_hours": _duration_summary([t.launch_to_merge_hours for t in sample], len(sample)),
-                "open_to_merge_hours": _duration_summary([t.open_to_merge_hours for t in sample], len(sample)),
-                "hosts": hosts,
-            })
+            cell = _cell(gname, arm, rows_here)
+            row_arms = sorted({t.arm for t in rows_here}, key=lambda a: a.transport) if arm in folded else []
+            cell["by_transport"] = [_cell(gname, a, [t for t in rows_here if t.arm == a]) for a in row_arms]
+            cells.append(cell)
+            group_arm_hosts.append(cell["hosts"])
+            group_merged_by_arm[arm.label] = cell["merged"]
+            if row_arms:
+                group_by_transport[arm.label] = {a.transport: part["merged"] for a, part in zip(row_arms, cell["by_transport"])}
 
         if arms_in_group:
             balance = host_balance(group_arm_hosts)
@@ -945,6 +993,7 @@ def build_document(
                 "at_ten": at_ten,
                 "below_ten": below_ten,
                 "unidentified": unidentified,
+                "by_transport": group_by_transport,
             })
 
     untiered_rows = [t for t in non_reassigned_all if t.group == UNTIERED]
@@ -1038,6 +1087,27 @@ def _fmt_duration(info: dict[str, Any], github_skipped: bool) -> str:
     return f"{base} [{n}/{total}]" if n < total else base
 
 
+def _comparison_row(cell: dict[str, Any], arm_label: str, github_skipped: bool) -> str:
+    ao = cast(dict[str, int], cell["at_open"])
+    ao_str = f"{ao['clean']}/{ao['suggestions']}/{ao['blocking']}/{ao['unreadable']}/{ao['missing']}"
+    fnd = cast(dict[str, int], cell["findings"])
+    fnd_str = f"{fnd['blocking']}/{fnd['suggestions']}" if fnd["reviewed"] else "-"
+    cf = cast(dict[str, int], cell["confirm"])
+    cf_str = f"{cf['rounds']}({cf['not_cleared']})" if cf["rounds"] else "0"
+    counters = cast(dict[str, dict[str, Any]], cell["counters"])
+    return (
+        f"| {_cell_text(str(cell['group']))} | {_cell_text(arm_label)} | {cell['rows']} | {cell['merged']} |"
+        f" {ao_str} | {fnd_str} | {cf_str} |"
+        f" {_fmt_rounds(cast(dict[str, Any], cell['review_rounds']), github_skipped)} |"
+        f" {_fmt_counter(counters['interventions'])} |"
+        f" {_fmt_counter(counters['routine_answers'])} |"
+        f" {_fmt_counter(counters['relaunches'])} |"
+        f" {_fmt_duration(cast(dict[str, Any], cell['launch_to_merge_hours']), github_skipped)} |"
+        f" {_fmt_duration(cast(dict[str, Any], cell['open_to_merge_hours']), github_skipped)} |"
+        f" {_cell_text(_fmt_hosts(cast(dict[str, int], cell['hosts'])))} |"
+    )
+
+
 def render_markdown(doc: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     github_skipped = bool(doc["github_skipped"])
@@ -1063,11 +1133,13 @@ def render_markdown(doc: dict[str, Any]) -> list[str]:
         at_ten = cast(dict[str, int], r["at_ten"])
         below_ten = cast(dict[str, int], r["below_ten"])
         unidentified = cast(dict[str, int], r.get("unidentified") or {})
+        by_transport = cast(dict[str, dict[str, int]], r["by_transport"])
+        split_up = {k: f" ({', '.join(f'{t} {n}' for t, n in parts.items())})" for k, parts in by_transport.items()}
         parts: list[str] = []
         if at_ten:
-            parts.append("at ten: " + ", ".join(f"{k} {v}" for k, v in at_ten.items()))
+            parts.append("at ten: " + ", ".join(f"{k} {v}{split_up.get(k, '')}" for k, v in at_ten.items()))
         if below_ten:
-            parts.append("below ten: " + ", ".join(f"{k} {v} of {r['threshold']}" for k, v in below_ten.items()))
+            parts.append("below ten: " + ", ".join(f"{k} {v} of {r['threshold']}{split_up.get(k, '')}" for k, v in below_ten.items()))
         if unidentified:
             parts.append("unidentified (excluded): " + ", ".join(f"{k} {v}" for k, v in unidentified.items()))
         detail = "; ".join(parts) if parts else "no merged tasks"
@@ -1108,24 +1180,10 @@ def render_markdown(doc: dict[str, Any]) -> list[str]:
         lines.append("| --- | --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for cell in cells:
             arm_label = str(cast(dict[str, Any], cell["arm"])["label"])
-            ao = cast(dict[str, int], cell["at_open"])
-            ao_str = f"{ao['clean']}/{ao['suggestions']}/{ao['blocking']}/{ao['unreadable']}/{ao['missing']}"
-            fnd = cast(dict[str, int], cell["findings"])
-            fnd_str = f"{fnd['blocking']}/{fnd['suggestions']}" if fnd["reviewed"] else "-"
-            cf = cast(dict[str, int], cell["confirm"])
-            cf_str = f"{cf['rounds']}({cf['not_cleared']})" if cf["rounds"] else "0"
-            counters = cast(dict[str, dict[str, Any]], cell["counters"])
-            lines.append(
-                f"| {_cell_text(str(cell['group']))} | {_cell_text(arm_label)} | {cell['rows']} | {cell['merged']} |"
-                f" {ao_str} | {fnd_str} | {cf_str} |"
-                f" {_fmt_rounds(cast(dict[str, Any], cell['review_rounds']), github_skipped)} |"
-                f" {_fmt_counter(counters['interventions'])} |"
-                f" {_fmt_counter(counters['routine_answers'])} |"
-                f" {_fmt_counter(counters['relaunches'])} |"
-                f" {_fmt_duration(cast(dict[str, Any], cell['launch_to_merge_hours']), github_skipped)} |"
-                f" {_fmt_duration(cast(dict[str, Any], cell['open_to_merge_hours']), github_skipped)} |"
-                f" {_cell_text(_fmt_hosts(cast(dict[str, int], cell['hosts'])))} |"
-            )
+            lines.append(_comparison_row(cell, arm_label, github_skipped))
+            for part in cast(list[dict[str, Any]], cell["by_transport"]):
+                transport = cast(dict[str, Any], part["arm"])["transport"]
+                lines.append(_comparison_row(part, f"of which {transport}", github_skipped))
     else:
         lines.append("(no non-reassigned rows)")
 
