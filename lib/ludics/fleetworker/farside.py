@@ -17,7 +17,8 @@ composition the near side does around it:
 
   HELPERS      the prelude every far side starts with (``transport.prelude`` prefixes the paths,
                BOX and its locality): tmux, the worker record's readers, the mkdir lock, ``bounded``,
-               the run.sh writer for a claude worker, the stale-tmux-server check
+               the run.sh writer for a claude worker, the stale-tmux-server check; it first clears
+               the caller's git repository variables, so every far side's git reads the checkout it names
   FRESHNESS    the skills checkout's freshness, shared by the preflight and ``refresh``
   ghprobe(b)   the GitHub probe (``gh_bound`` = FLEET_GH_TIMEOUT, then GHPROBE), shared by the
                preflight and the far sides that create a worker session (launch, unstick)
@@ -56,11 +57,12 @@ from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 HELPERS = r"""set -uo pipefail
 expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
 # The variables by which an environment names a git repository; they outrank the directory a command
-# runs in and `git -C`. A git hook or `git rebase --exec` exports them, a local launch inherits its
-# caller's, and a tmux server keeps those it was started with. The launch's own git (LAUNCH_FETCH,
-# LAUNCH_WORKTREE) and every worker (tm_worker) go without, so all of them read the checkout they
-# were given. GIT_CONFIG_* stays: it names no repository, and a box may pass credentials in it.
+# runs in and `git -C`. A git hook or `git rebase --exec` exports them, and a local far side inherits
+# its caller's: they are cleared here, before any far side's own git (ludics#2042). A tmux server
+# keeps those it was started with, so tm_worker clears them again for the worker it starts.
+# GIT_CONFIG_* stays: it names no repository, and a box may pass credentials in it.
 GIT_REPO_VARS="GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX"
+unset $GIT_REPO_VARS
 tmux_exe=""
 tm() {
   local verb=$1 exe=${tmux_exe:-tmux}
@@ -1443,8 +1445,7 @@ LAUNCH_EXISTS = '[ -e "$(expand_tilde "$1")" ]\n'
 
 # `launch --repo`: fetch before the base is read, and print the immutable commit the worktree will
 # start from. Args: repo base fetch_timeout.
-LAUNCH_FETCH = r"""unset $GIT_REPO_VARS
-repo=$(expand_tilde "$1"); base="$2"; fetch_timeout="$3"
+LAUNCH_FETCH = r"""repo=$(expand_tilde "$1"); base="$2"; fetch_timeout="$3"
 bounded "$fetch_timeout" git -C "$repo" fetch -q origin >/dev/null; frc=$?
 [ "$frc" -ne 124 ] || { echo "LAUNCH REFUSED: git fetch in $repo timed out after ${fetch_timeout}s" >&2; exit 1; }
 [ "$frc" -eq 0 ] || { echo "LAUNCH REFUSED: fetch failed in $repo" >&2; exit 1; }
@@ -1459,7 +1460,6 @@ git -C "$repo" rev-parse --verify "$base^{commit}"
 # ($STATE/incoming/<name>-<stamp>.md) and is moved into place only after the guards pass, so a
 # refused launch leaves a finished worker's brief untouched.
 LAUNCH_WORKTREE = r"""name="$1" kind="$2" cwd="$3" repo="$4" branch="$5" base="$6" sid="$7" coord="$8" replace="$9" stamp="${10}" fetch_timeout="${11}" bid="${12}" fbox="${13}" target="${14}" plan_only="${15}"; shift 15
-unset $GIT_REPO_VARS
 startup_head=""
 d="$WORKERS/$name"; incoming="$STATE/incoming/$name-$stamp.md"
 # Until the lock is held nothing here is ours but the staged brief; `fresh` (this launch
