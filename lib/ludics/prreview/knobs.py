@@ -110,9 +110,8 @@ def merge_slot_wait(env: Mapping[str, str]) -> int | None:
     return None if text == "" else positive_seconds(text, "SHIP_PR_MERGE_SLOT_WAIT", SLOT_WAIT_MAX)
 
 
-# How long a head must have been up, with nothing started on it, before its round is judged: the
-# evidence a commit's date cannot give that the push is not simply too new for the reviewer's own
-# automatic review. That 👀 lands seconds after a push (on ludics-lite#583, 18s to the connector's
+# How long a head must have been up, with nothing started on it, before its round is judged, so that
+# the push is not simply too new for the reviewer's own automatic review. That 👀 lands seconds after a push (on ludics-lite#583, 18s to the connector's
 # first answer, 12s from a request to its 👀); five minutes is the margin, capped by the grace for
 # a grace set shorter (``pickup``). ``watch`` holds its automatic nudges for it from a head's first
 # sight, and the state reads a 👀 left up from before a head's arrival as that head's pickup for it

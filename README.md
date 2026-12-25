@@ -1265,11 +1265,11 @@ per polling round, and pins everything the check list alone cannot say about a h
 verdict): a queued or running workflow — including under a green check from a sibling workflow — a
 run that completed stopped-not-judged with nothing behind it, a green check with no Actions run
 behind it at all, and a checkless head still inside `SHIP_PR_BASE_ABSENT_GRACE`, measured from the
-fresher of the commit date and the PR's `updated_at` (each validated on its own, so a long-local
-commit pushed a moment ago counts as fresh and a future commit date does not blind the gate), and
+fresher of the head's push and the PR's `updated_at`, never from the commit's date (ludics#2034), and
 past that grace a head with no run and no check that the paths-ignore recognition below does not
 clear — an Actions outage or a startup failure created no run (ludics#1658), which is no path
-filter. Exit 1: a run
+filter. Exit 3, naming the read: a head whose push does not read and whose absence only that clock
+would settle, unless the PR's `closed_at` bounds it. Exit 1: a run
 that concluded red without producing a check to be red, over a green, pending or stopped check
 alike. Exit 0: green over a finished, judged run list; a checkless head in a
 repository with no workflow at all, past the grace or, where neither the base nor the last merged
@@ -1519,8 +1519,8 @@ reported only over closed threads (ludics-lite#289): one with an open review thr
 costs; that read pages to the end, and a connection whose stated count leads its rows, one still
 paging at the cap, a row that did not parse and a GraphQL outage are each `unknown` (exit 3),
 never a clean approval. A 👍 from before the head arrived is not an approval of it (ludics-lite#418):
-one the reviewer's summary row gives another commit, or, with no row read, one older than the head
-commit's date, reads `expected` (or a live 👀's `reviewing`) with no feed read twice, and `watch`
+one the reviewer's summary row gives another commit, or, with no row read, one not later than the
+head's push or whose push does not read (ludics#2034), reads `expected` (or a live 👀's `reviewing`) with no feed read twice, and `watch`
 does not end on it. A clean round the app left without a 👍 is one (ludics-lite#439): the summary's
 Code Review row Completed on the head, newer than the 👀, with nothing posted since the 👀, reads
 `approved` where ocannl-staging#828 read `stalled` — and its controls read as before: the row
@@ -1599,8 +1599,8 @@ finds beats the nudge it would have recommended. Under `--no-nudge` the advice r
 nudge's own reads (ludics#1623): each thing that would bar the post is named with its move, and no
 request is advised over it. Whose head a request was is read off the head's push, with controls for
 a commit dated ahead of it, one pushed long after it was made, and a push that does not read. The `expected` clock is here too: it starts no
-earlier than the PR's own creation, still runs from the head's committer date on an older PR, and
-survives a committer date in the future. The connector's "About Codex in GitHub" block at the tail
+earlier than the PR's own creation, runs from the head's push on an older PR whatever the commit's
+date, and has no age while the push does not read, when the watch counts from its first sight. The connector's "About Codex in GitHub" block at the tail
 of a review or comment body renders as one line (ludics-lite#358), with the findings above it
 intact; each way out of its exact-text boundary (a near-miss opener, an unterminated block, text
 after it, a second `</details>`, an inline finding, an opener quoted above the real block) has its

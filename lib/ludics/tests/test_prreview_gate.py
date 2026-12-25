@@ -432,7 +432,7 @@ class GateLoop(unittest.TestCase):
 
     def test_a_wait_holds_a_running_check_and_ends_on_its_verdict(self) -> None:
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
         gh.on("check-runs", out=["ci\tpending\tu\t1", "ci\tsuccess\tu\t1"])
         gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
@@ -450,7 +450,7 @@ class GateLoop(unittest.TestCase):
         ):
             with self.subTest(advisory=advisory, second_attempt=second_attempt, wait=wait, red=red):
                 gh = FakeGh()
-                gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+                gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
                 gh.on("pulls/7", out="h1\tb1\ttopic")
                 def row(conclusion: str, job: int) -> str:
                     status = "in_progress" if conclusion == "pending" else "completed"
@@ -489,7 +489,7 @@ class GateLoop(unittest.TestCase):
         for second, want in (("h2\tb1\ttopic", 5), ("", 3)):
             # The unread re-read under a wait (600) is read again until the wait is spent: 3.
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out=second, rc=0 if second else 1, err="" if second else "gh: HTTP 503")
             gh.on("check-runs", out="ci\tsuccess\tu\t1")
             gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
@@ -521,7 +521,7 @@ class GateLoop(unittest.TestCase):
         for again in (False, True):
             gh = FakeGh()
             if again:
-                gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+                gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", rc=1, err="gh: HTTP 503")
             gh.on("check-runs", out="ci\tsuccess\tu\t1")
             gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
@@ -539,7 +539,7 @@ class GateLoop(unittest.TestCase):
                                ("gh: API rate limit exceeded for user", 3600, "the polling budget made no call"),
                                ("gh: HTTP 503", 0, "with no wait left to read it again in")):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", rc=1, err=err)
             gh.on("check-runs", out="ci\tsuccess\tu\t1")
             gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
@@ -551,7 +551,7 @@ class GateLoop(unittest.TestCase):
 
     def test_an_answer_without_a_sha_is_read_again_and_a_moved_head_is_still_five(self) -> None:
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out=["-\t-\t-", "h2\tb1\ttopic"])
         gh.on("check-runs", out="ci\tsuccess\tu\t1")
         gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tsuccess\t1")
@@ -568,7 +568,7 @@ class GateLoop(unittest.TestCase):
         for route, fails in (("check-runs", 8), ("actions/runs?head_sha=h1", 8)):
             gh = FakeGh()
             fail = proc.Completed(1, "", "gh: HTTP 503")
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             answers = {"check-runs": "ci\tsuccess\tu\t1\n", "actions/runs?head_sha=h1": ok_runs + "\n"}
             for needle, out in answers.items():
@@ -605,7 +605,7 @@ class GateLoop(unittest.TestCase):
         )
         for failed, run_list, wait, want, said in cases:
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ci\tsuccess\tu\t1\tcompleted")
             gh.on("actions/runs?head_sha=h1", out=run_list)
@@ -624,13 +624,14 @@ class GateLoop(unittest.TestCase):
                     self.assertEqual(clock.sleeps, [], "no pause")
 
     def test_a_round_read_that_never_answers_is_three_once_the_budget_is_spent(self) -> None:
-        # The run-less head's commit-date read is the run read's too: with no clock from it, the
+        # The run-less head's push read is the run read's too: with no clock from it, the
         # round decides nothing, and a failed one is read again like the others.
-        for route in ("check-runs", "actions/runs?head_sha=h1", "commits/h1"):
+        for route in ("check-runs", "actions/runs?head_sha=h1", "activity?ref=refs/heads/topic"):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2099-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2099-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
-            for needle in ("check-runs", "actions/runs?head_sha=h1", "commits/h1"):
+            gh.on("actions/workflows?per_page=100", out="1")
+            for needle in ("check-runs", "actions/runs?head_sha=h1", "activity?ref=refs/heads/topic"):
                 if needle == route:
                     gh.on(needle, rc=1, err="gh: HTTP 503")
                 else:
@@ -645,8 +646,8 @@ class GateLoop(unittest.TestCase):
 
     def test_a_refused_held_unusable_or_unwaited_round_read_is_three_at_once(self) -> None:
         # The negative controls of #808, as for the head read: a 404, a read the polling budget
-        # stopped, an answer that decides nothing however often it is read (a run-less head whose
-        # only clocks are in the future), and any failure with no wait to ride it out in.
+        # stopped, an answer that decides nothing however often it is read (an activity log
+        # whose newest update is not the run-less head's), and any failure with no wait to ride it out in.
         cases = [
             (route, err, wait, why)
             for route in ("check-runs", "actions/runs?head_sha=h1")
@@ -655,17 +656,18 @@ class GateLoop(unittest.TestCase):
                 ("gh: API rate limit exceeded for user", 3600, "the polling budget made no call"),
                 ("gh: HTTP 503", 0, "with no wait left to read it again in"),
             )
-        ] + [("commits/h1", "", 3600, "what it answered decides nothing")]
+        ] + [("activity?ref=refs/heads/topic", "", 3600, "what it answered decides nothing")]
         for route, err, wait, why in cases:
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2099-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2099-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
+            gh.on("actions/workflows?per_page=100", out="1")
             for needle in ("check-runs", "actions/runs?head_sha=h1"):
                 if needle == route:
                     gh.on(needle, rc=1, err=err)
                 else:
                     gh.on(needle, out="")
-            gh.on("commits/h1", out="2099-01-01T00:00:00Z")
+            gh.on("activity?ref=refs/heads/topic", out="h2\t2026-01-01T00:00:00Z")
             clock = FakeClock()
             self.out.truncate(0)
             self.out.seek(0)
@@ -679,7 +681,7 @@ class GateLoop(unittest.TestCase):
         # a push over a failing read is SUPERSEDED on that round, not 3 once the wait is spent.
         for route in ("check-runs", "actions/runs?head_sha=h1"):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h2\tb1\ttopic")
             for needle in ("check-runs", "actions/runs?head_sha=h1"):
                 if needle == route:
@@ -697,7 +699,7 @@ class GateLoop(unittest.TestCase):
         # recorded them already: the next round applies that record, so a check that turned red
         # during the pause is not waived as red when --override was given.
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
         gh.on("check-runs", out=["ci\tfailure\tu\t1", "ci\tfailure\tu\t1\nlint\tfailure\tu\t1"])
         ok_runs = proc.Completed(0, "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tfailure\t1\n", "")
@@ -713,13 +715,13 @@ class GateLoop(unittest.TestCase):
         # Past the grace in a repository with no workflow: nothing could have built it (the
         # recognition refuses "h1" before any read, so the count read is the one that decides).
         # Inside it, a repository that lists a workflow may still get its run.
-        for commit, want, verdict in (("2026-01-01T00:00:00Z", 0, "absent"), ("2025-12-31T23:59:00Z", 4, "unjudged")):
+        for pushed, want, verdict in (("2026-01-01T00:00:00Z", 0, "absent"), ("2025-12-31T23:59:00Z", 4, "unjudged")):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="")
             gh.on("actions/runs?head_sha=h1", out="")
-            gh.on("commits/h1", out=commit)
+            gh.on("activity?ref=refs/heads/topic", out=f"h1\t{pushed}")
             if verdict == "absent":
                 self.no_workflow(gh)
             else:
@@ -728,6 +730,41 @@ class GateLoop(unittest.TestCase):
             with self.subTest(verdict=verdict):
                 gate = make_gate(gh, clock)
                 self.assertEqual((gate.check("7", 0), gate.verdict), (want, verdict))
+
+    def test_the_grace_needs_a_push_or_a_closing_to_end(self) -> None:
+        """ludics#2034, a repository with no workflow where another app posts checks, so that only the
+        clock settles the head: an unread push never ends the grace, whatever updated_at says, and a
+        closed PR's head was pushed before it closed."""
+        hour, old = 1767225600.0 + 3600, "2025-12-31T00:00:00Z"
+        pushed, deleted = "h1\t2026-01-01T00:00:00Z", f"{'0' * 40}\t2026-01-01T00:50:00Z"
+        for name, log, updated, closed, want in (
+            ("read, past", pushed, old, "-", (0, "absent")),
+            ("read, updated just now", pushed, "2026-01-01T00:59:00Z", "-", (4, "unjudged")),
+            ("read, a second inside", "h1\t2026-01-01T00:55:01Z", old, "-", (4, "unjudged")),
+            ("read, at the threshold", "h1\t2026-01-01T00:55:00Z", old, "-", (0, "absent")),
+            ("read, ahead of this clock", "h1\t2026-01-01T01:00:30Z", "2026-01-01T01:00:30Z", "-", (4, "unjudged")),
+            ("unread, updated long ago", deleted, old, "-", (3, "unknown")),
+            ("unread, updated just now", deleted, "2026-01-01T00:59:00Z", "-", (4, "unjudged")),
+            ("unread, no updated_at", deleted, "-", "-", (3, "unknown")),
+            ("unread, closed long ago", deleted, old, old, (0, "absent")),
+            ("unread, closed just now", deleted, old, "2026-01-01T00:59:00Z", (4, "unjudged")),
+        ):
+            gh = FakeGh()
+            gh.on("pulls/7", ".updated_at", out=f"h1\t{updated}\tb1\ttopic\to/r\t{closed}")
+            gh.on("pulls/7", out="h1\tb1\ttopic")
+            gh.on("check-runs", out="")
+            gh.on("actions/runs?head_sha=h1", out="")
+            gh.on("activity?ref=refs/heads/topic", out=log)
+            self.no_workflow(gh)
+            gh.on("pulls?state=closed", out="-\t-")
+            self.out.truncate(0)
+            self.out.seek(0)
+            with self.subTest(name):
+                gate = make_gate(gh, FakeClock(t=hour))
+                self.assertEqual((gate.check("7", 0), gate.verdict), want, self.out.getvalue())
+                if want[0] == 3:
+                    self.assertIn("could not read when o/r#7's head @h1 was pushed", self.out.getvalue())
+                    self.assertIn("left it at 0000000, not this head", self.out.getvalue())
 
     def no_workflow(self, gh: FakeGh, head_files: str | None = None) -> None:
         """A repository with no workflow: none listed, and no ``.github/workflows`` at the head
@@ -775,7 +812,7 @@ class GateLoop(unittest.TestCase):
                     gh.on(needle, out=answer)
             self.quiet_head(gh)
             gh.on("actions/runs?head_sha=h1", out="")
-            gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+            gh.on("activity?ref=refs/heads/topic", out="h1\t2026-01-01T00:00:00Z")
             self.no_workflow(gh)
             clock = FakeClock(t=1767225600.0 + 20)
             gate = make_gate(gh, clock)
@@ -802,7 +839,7 @@ class GateLoop(unittest.TestCase):
         queued, finished = run.format("queued\tpending"), run.format("completed\tsuccess")
         gh.on("actions/runs?head_sha=h1", out=[""] * 4 + [queued] * 4 + [finished])
         gh.on("actions/runs/100/jobs", out="")
-        gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+        gh.on("activity?ref=refs/heads/topic", out="h1\t2026-01-01T00:00:00Z")
         gh.on("actions/workflows?per_page=100", out="1")
         gate = make_gate(gh, FakeClock(t=1767225600.0 + 150), SHIP_PR_CHECKS_HEARTBEAT="86400")
         gate.conflicts_on = False
@@ -820,7 +857,7 @@ class GateLoop(unittest.TestCase):
         gh = FakeGh()
         self.quiet_head(gh)
         gh.on("actions/runs?head_sha=h1", out="")
-        gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+        gh.on("activity?ref=refs/heads/topic", out="h1\t2026-01-01T00:00:00Z")
         gh.on("actions/workflows?per_page=100", out="1")
         gate = make_gate(gh, FakeClock(t=1767225600.0 + 30), select="linux-1m", SHIP_PR_CHECKS_HEARTBEAT="86400")
         self.assertEqual(gate.check("7", 240), 4)
@@ -833,7 +870,7 @@ class GateLoop(unittest.TestCase):
         gh = FakeGh()
         self.quiet_head(gh, checks="a\tpending\tu\t1\tin_progress")
         gh.on("actions/runs?head_sha=h1", out="")
-        gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+        gh.on("activity?ref=refs/heads/topic", out="h1\t2026-01-01T00:00:00Z")
         gate = make_gate(gh, FakeClock(), SHIP_PR_CHECKS_HEARTBEAT="0")
         self.assertEqual(gate.check("7", 120), 4)
         self.assertEqual(self.reasons(), [])
@@ -861,7 +898,7 @@ class GateLoop(unittest.TestCase):
             gh = FakeGh()
             self.quiet_head(gh)
             gh.on("actions/runs?head_sha=h1", out="")
-            gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+            gh.on("activity?ref=refs/heads/topic", out="h1\t2026-01-01T00:00:00Z")
             match case:
                 case "listed":
                     gh.on("actions/workflows?per_page=100", out="1")
@@ -883,11 +920,11 @@ class GateLoop(unittest.TestCase):
         # and the count is not asked.
         head, base = "a" * 40, "b" * 40
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic")
+        gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic\to/r\t-")
         gh.on("pulls/7", out=f"{head}\t{base}\ttopic")
         gh.on("check-runs", out="")
         gh.on(f"actions/runs?head_sha={head}", out="")
-        gh.on(f"commits/{head}", out="2026-01-01T00:00:00Z")
+        gh.on("activity?ref=refs/heads/topic", out=f"{head}\t2026-01-01T00:00:00Z")
         gh.on(f"compare/{base}...{head}", rc=1, err="gh: HTTP 503")
         gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600))
         self.out.truncate(0)
@@ -901,7 +938,7 @@ class GateLoop(unittest.TestCase):
         # the list again would fail, and that failure is not what kept the head from clearing.
         head, base, below = "a" * 40, "b" * 40, "c" * 40
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic")
+        gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic\to/r\t-")
         gh.on("pulls/7", out=f"{head}\t{base}\ttopic")
         gh.on(f"commits/{head}/check-runs", out="")
         gh.on(f"actions/runs?head_sha={head}", out="")
@@ -912,7 +949,7 @@ class GateLoop(unittest.TestCase):
         gh.on("actions/workflows?per_page=100", "--jq .total_count", rc=1, err="gh: HTTP 503")
         gh.on("actions/workflows?per_page=100", out="1\n1\tci\tactive")
         gh.on(f"commits/{head}?per_page=100", out=f"\t{below}\ndocs/a.md\t")
-        gh.on(f"commits/{head}", out="2026-01-01T00:00:00Z")
+        gh.on("activity?ref=refs/heads/topic", out=f"{head}\t2026-01-01T00:00:00Z")
         gate = make_gate(gh, FakeClock(t=1767225600.0 + 3600), LUDICS_PR_IGNORE_MAX_COMMITS="1")
         self.assertEqual((gate.check("7", 0), gate.verdict), (4, "unjudged"), self.out.getvalue())
         self.assertIn(f"recognition did not finish: the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped"
@@ -923,7 +960,7 @@ class GateLoop(unittest.TestCase):
         # run's check suite (2) ties the two together. Without the workflow named, it holds.
         for env, want, verdict in (({}, 0, "green"), ({"SHIP_PR_ADVISORY_CHECKS": "^claude$"}, 4, "unjudged")):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ci\tsuccess\tu\t1\tcompleted\nbuild\tcancelled\tv\t2\tcompleted")
             gh.on("actions/runs?head_sha=h1", out=(
@@ -938,7 +975,7 @@ class GateLoop(unittest.TestCase):
 
     def test_the_waiver_records_the_first_read_only(self) -> None:
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
         gh.on("check-runs", out=["ubuntu\tfailure\tu\t1\nmacos\tpending\tm\t1",
                                  "ubuntu\tfailure\tu\t1\nmacos\tfailure\tm\t1"])
@@ -979,7 +1016,7 @@ class GateLoop(unittest.TestCase):
                     gh.on("contents/.github/ship-pr-advisory-checks", rc=1, err="gh: Not Found (HTTP 404)")
                     gh.on("contents/.github", out="0")
                 self.assertEqual(gate.advisory_policy(), 0)
-                signal = gate.run_signal("h1", "2026-01-01T00:00:00Z", 1, "b1", "topic", "7")
+                signal = gate.run_signal("h1", "2026-01-01T00:00:00Z", 1, "b1", "topic", "7", "o/r", "")
                 self.assertEqual(signal.rc, 0)
                 self.assertIn(f"only advisory jobs ({source})", signal.reason)
 
@@ -997,7 +1034,7 @@ class GateLoop(unittest.TestCase):
         )
         for waive, suite, jobs, want in cases:
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ubuntu\tfailure\tu\t1\tcompleted\nmacos\tpending\tm\t1\tqueued")
             gh.on("actions/runs?head_sha=h1",
@@ -1020,7 +1057,7 @@ class GateLoop(unittest.TestCase):
         )
         for waive, jobs, want in cases:
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="ubuntu\tcancelled\tu\t1\tcompleted\nmacos\tpending\tm\t1\tqueued")
             gh.on("actions/runs?head_sha=h1",
@@ -1079,7 +1116,7 @@ class GateLoop(unittest.TestCase):
         )
         # Through ``checks``: the line follows the NO VERDICT YET headline, named by run and workflow.
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
         gh.on("check-runs", out="build\tsuccess\tu\t1\tcompleted")
         gh.on("actions/runs?head_sha=h1", out="2026-01-01T00:00:00Z\t100\t1\tpush\tmain 1/2\tin_progress\tpending\t1")
@@ -1137,7 +1174,7 @@ class GateLoop(unittest.TestCase):
             (None, (4, "unjudged"), "  held     workflow run 100 ('skill scripts'): its job list could not be read"),
         ):
             gh = FakeGh()
-            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+            gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
             gh.on("check-runs", out="build\tsuccess\tu\t1\tcompleted\nmacos\tcancelled\tm\t1\tcompleted")
             gh.on("actions/runs?head_sha=h1",
@@ -1159,7 +1196,7 @@ class GateLoop(unittest.TestCase):
         """A head whose PR reads answer; ``mergeable``: what the conflict read answers (None: a
         503; "": it has no route of its own, so the plain head read answers it, which is no
         ``dirty``)."""
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         if mergeable is None:
             gh.on("pulls/7", ".mergeable_state", rc=1, err="gh: HTTP 503")
         elif mergeable:
@@ -1336,7 +1373,7 @@ class GateLoop(unittest.TestCase):
                 gh = FakeGh()
                 self.quiet_head(gh, state)
                 gh.on("actions/runs?head_sha=h1", out="")
-                gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+                gh.on("activity?ref=refs/heads/topic", out="h1\t2026-01-01T00:00:00Z")
                 if none:
                     self.no_workflow(gh)
                 else:
@@ -1446,7 +1483,7 @@ class RunningPause(unittest.TestCase):
              recover: Recover | None = None) -> tuple[int, Gate, FakeClock, TimedGh]:
         clk = FakeClock()
         gh = TimedGh(clock=clk, checks=checks)
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
         gh.on("actions/runs/100/jobs", out=jobs)
         config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0)
@@ -1619,7 +1656,7 @@ class WaiverKeys(unittest.TestCase):
             with self.subTest(mode=mode):
                 gate, _gh = self.red_run_gate("")
                 gate.waive_mode = mode
-                sig = gate.run_signal("h1", "2026-01-01T00:00:00Z", 1, "b1", "topic", "7")
+                sig = gate.run_signal("h1", "2026-01-01T00:00:00Z", 1, "b1", "topic", "7", "o/r", "")
                 self.assertEqual(sig.rc, rc, sig.reason)
                 self.assertEqual(sig.waived_runs, [WaivedRun("run", "101", "setup")] if mode else [])
                 self.assertEqual(gate.waived, set[str](), "check records it from the entry, not run_signal")
@@ -1638,7 +1675,7 @@ class WaiverKeys(unittest.TestCase):
         for event, rc, checkless in (("pull_request", 0, ""), ("push", 3, "unread   workflow run 101")):
             with self.subTest(event=event):
                 gate, gh = self.red_run_gate(newer.format(event=event))
-                sig = gate.run_signal("h1", "2026-01-01T00:00:00Z", 1, "b1", "topic", "7")
+                sig = gate.run_signal("h1", "2026-01-01T00:00:00Z", 1, "b1", "topic", "7", "o/r", "")
                 self.assertEqual(sig.rc, rc, sig.reason)
                 gate.check_lines = ""
                 self.assertEqual(gate.checkless_reds(["red\tlint\tfailure\tl\t1\tcompleted"]), 0)
@@ -1691,7 +1728,7 @@ class Selection(unittest.TestCase):
         self.addCleanup(stack.close)
 
     def head(self, gh: FakeGh) -> None:
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
 
     def test_a_selected_fast_check_settles_while_a_slow_one_runs(self) -> None:
@@ -1783,7 +1820,7 @@ class PhasedGh:
         if "contents/.github/ship-pr-advisory-checks" in joined:
             return proc.Completed(0, ADVISORY_BODY + "\n", "")
         if "pulls/7" in joined:
-            out = "h1\t2026-01-01T00:00:00Z\tb1\ttopic" if ".updated_at" in joined else "h1\tb1\ttopic"
+            out = "h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-" if ".updated_at" in joined else "h1\tb1\ttopic"
             return proc.Completed(0, out + "\n", "")
         answers = self.rounds[min(len(self.clock.sleeps), len(self.rounds) - 1)]
         for needle, out in answers.items():
@@ -2083,7 +2120,7 @@ class ChecklessRedBesideRedCheck(unittest.TestCase):
         # #1929: the headline counted both runs and named the first alone, so an override's grant
         # could not be checked against it. The verdict and the re-run targets are as they were.
         gh = FakeGh()
-        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic")
+        gh.on("pulls/7", ".updated_at", out="h1\t2026-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
         gh.on("pulls/7", out="h1\tb1\ttopic")
         gh.on("check-runs", out="")
         gh.on("actions/runs?head_sha=h1", out=(

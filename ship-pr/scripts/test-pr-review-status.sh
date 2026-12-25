@@ -97,9 +97,12 @@ PUSHED_HEAD=new-head-sha
 PAST=2026-09-01T00:00:00Z
 # The head commit's own date, and the head's push as its repository's activity log dates it
 # (ludics#1623), which is what a failure naming no ref is dated against: at HEAD_AT unless a case
-# dates it apart. An empty one does not read.
-HEAD_AT=2026-09-01T00:00:00Z
+# dates it apart. An empty one does not read. PUSH_LOG says how the log answers instead: `down` (a
+# 503), `empty` (no update of the branch), `other` (its newest update left it at another commit),
+# `fork` (the PR's head repository reads null, so there is no log to ask).
+HEAD_AT=2026-08-31T23:00:00Z
 PUSHED_AT=""
+PUSH_LOG=""
 # The two refs ocannl-staging#677's failures named, and its third head, which reviewed normally.
 FAILED_HEAD=0ac6fef8038e95481f82deddc1edfa2ab8ca8827
 OTHER_REF=099131cc90960b2ad144f9f33c374c6be81035c8
@@ -112,8 +115,9 @@ reset_fixture() {
   FAIL_INLINE=""
   HEAD_SHA=head-sha
   MERGEABLE_STATE=clean
-  HEAD_AT=2026-09-01T00:00:00Z
+  HEAD_AT=2026-08-31T23:00:00Z
   PUSHED_AT=""
+  PUSH_LOG=""
   PR_CREATED_AT=""
   FAIL_PULLS=""
   BRANCH_TIP=""
@@ -270,6 +274,7 @@ gh() {
       --arg r "${HEAD_REPO:-$REPO}" \
       '{base:{ref:"main",sha:"stale-base-sha"}, head:{sha:$h, ref:"topic", repo:{full_name:$r}}, mergeable_state:$m, state:"open", draft:false}
        + (if $c == "" then {} else {created_at:$c} end)')
+    [ "$PUSH_LOG" != fork ] || response=$(jq -c '.head.repo = null' <<<"$response")
     # Armed AFTER the answer, so THIS read still sees the old head and the next one does not.
     if pr_read_names head; then
       fixture_nth pulls
@@ -292,8 +297,18 @@ gh() {
     ;;
   "repos/$REPO/activity?ref=refs/heads/topic&per_page=1" | "repos/fork-owner/repo/activity?ref=refs/heads/topic&per_page=1")
     [ ! -e "$TEST_ROOT/pushed" ] || HEAD_SHA="$PUSHED_HEAD"
-    response=$(jq -cn --arg s "$HEAD_SHA" --arg at "${PUSHED_AT:-$HEAD_AT}" \
-      '[{after:$s, timestamp:$at, activity_type:"push"}]')
+    case "$PUSH_LOG" in
+    down)
+      echo "gh: 503 No server is currently available to service your request" >&2
+      return 1
+      ;;
+    empty) response='[]' ;;
+    *)
+      [ "$PUSH_LOG" != other ] || HEAD_SHA=3333333ccccccccccccccccccccccccccccccccc
+      response=$(jq -cn --arg s "$HEAD_SHA" --arg at "${PUSHED_AT:-$HEAD_AT}" \
+        '[{after:$s, timestamp:$at, activity_type:"push"}]')
+      ;;
+    esac
     ;;
   # Before the head arm: `main` is a ref this fixture resolves, not a head it serves.
   "repos/$REPO/commits/main") response="{\"sha\":\"$BASE_SHA\"}" ;;
@@ -899,7 +914,7 @@ test_initialization_failure_is_its_own_state() {
 # A failure that names no ref at all is still about the head the round was due on: it is the
 # reviewer's newest word and it contradicts nothing.
 # A failure that names no ref is not attributed to any head. Two review rounds went into trying:
-# the only clock is the head commit's committer date, which a force-push or a reset to an older
+# the clock then read was the head commit's committer date, which a force-push or a reset to an older
 # commit dates BEFORE the failure, so the old failure would be reported against a head whose round
 # is still inside its grace. The cost of not attributing it is one grace, on a shape the connector
 # has never posted; the cost of attributing it wrongly is a nudge over a round that is coming.
@@ -1183,6 +1198,7 @@ test_the_missing_environment_is_a_failed_state() {
 # later than the answer, attributes nothing — each costs the grace rather than a nudge.
 test_the_missing_environment_is_attributed_by_the_clock() {
   env_failed_fixture 2026-08-31T23:55:00Z
+  HEAD_AT=2026-09-01T00:00:00Z
   run_status
   assert_eq "$(state_tok "$STATE")" expected \
     "an answer from before the head's push is not about this head"
@@ -1774,58 +1790,96 @@ test_a_thumbs_up_the_summary_gives_another_head_is_not_an_approval() {
   assert_contains "$LINE" "review EXPECTED but not started" "the round for this head is due"
   assert_contains "$(state_detail "$STATE")" "the 👍 at 2026-09-01T00:10:03Z is for aaaaaaa, per" \
     "the line says whose 👍 it is"
-  # The fall-through repeats none of the reads the 👍 path made; the commit read is the expected
+  # The fall-through repeats none of the reads the 👍 path made; the push read is the expected
   # clock's own.
   assert_eq "$(endpoint_reads "issues/7/comments?per_page=100")" 1 "one comments read"
   assert_eq "$(endpoint_reads "pulls/7/reviews?per_page=100")" 1 "one reviews read"
   assert_eq "$(endpoint_reads pulls/7)" 1 "one PR read"
-  assert_eq "$(endpoint_reads "commits/$HEAD_SHA")" 1 "one commit read"
-  # The control: the row naming this head is its approval, and costs no commit read.
+  assert_eq "$(endpoint_reads "activity?ref=refs/heads/topic&per_page=1")" 1 "one push read"
+  # The control: the row naming this head is its approval, and costs no push read.
   COMMENTS_JSON="[$(summary_row 1 Completed bbbbbbb 2026-09-01T00:10:00Z)]"
   : >"$REQUEST_LOG"
   run_status
   assert_eq "$(state_tok "$STATE")" approved "a 👍 the summary gives this head approves it"
-  assert_eq "$(endpoint_reads "commits/$HEAD_SHA")" 0 "the row decided, so the clock is not read"
+  assert_eq "$(endpoint_reads "activity?ref=refs/heads/topic&per_page=1")" 0 "the row decided, so the clock is not read"
 }
 
-test_a_thumbs_up_older_than_the_head_commit_is_not_an_approval() {
+test_a_thumbs_up_from_before_the_head_s_push_is_not_an_approval() {
   reset_fixture
-  # No summary row to read, so the head commit's date decides: #411's timeline, the 👍 at 09:49
-  # and the head committed at 10:02.
-  REACTIONS_JSON="[$(reaction +1 2026-09-01T09:49:00Z)]"
-  HEAD_AT=2026-09-01T10:02:11Z
-  run_status
-  assert_eq "$(state_tok "$STATE")" expected "a 👍 older than the head's commit does not approve it"
-  assert_contains "$(state_detail "$STATE")" "predates head head-sh's commit date 2026-09-01T10:02:11Z" \
-    "the line says why the 👍 was not taken"
-  assert_eq "$(endpoint_reads commits/head-sha)" 1 "the commit is read once, for both uses"
-  # The control: a 👍 newer than the head's commit is its approval.
+  # No summary row to read, so the head's push decides (ludics#2034): committed at 09:40, the 👍 at
+  # 09:49 for the head before it, pushed at 10:02.
   HEAD_AT=2026-09-01T09:40:00Z
+  REACTIONS_JSON="[$(reaction +1 2026-09-01T09:49:00Z)]"
+  PUSHED_AT=2026-09-01T10:02:11Z
   run_status
-  assert_eq "$(state_tok "$STATE")" approved "a 👍 newer than the head's commit approves it"
+  assert_eq "$(state_tok "$STATE")" expected "a 👍 older than the head's push does not approve it"
+  assert_contains "$(state_detail "$STATE")" "the 👍 at 2026-09-01T09:49:00Z is not from after head head-sh's push at 2026-09-01T10:02:11Z" \
+    "the line says why the 👍 was not taken"
+  assert_eq "$(endpoint_reads "activity?ref=refs/heads/topic&per_page=1")" 1 "the push is read once, for both uses"
+  # In the push's own second the two have no order, so nothing shows the 👍 is this head's.
+  PUSHED_AT=2026-09-01T09:49:00.700Z
+  run_status
+  assert_eq "$(state_tok "$STATE")" expected "a 👍 in the push's second is not shown to be this head's"
+  # The control: a 👍 newer than the push is its approval.
+  PUSHED_AT=2026-09-01T09:48:59Z
+  run_status
+  assert_eq "$(state_tok "$STATE")" approved "a 👍 newer than the head's push approves it"
 }
 
-# Review of #420, round 1: a commit date in the future proves nothing (the review clock refuses it
-# too), and a newest summary the stamp cannot read hands the decision to the clock rather than to
+# An unread push is no approval, and the line says so by name (ludics#2034): the 👍 may be the head
+# before's. Evidence that names the head needs no clock and still approves it.
+test_a_thumbs_up_over_an_unread_push_is_not_an_approval() {
+  local log why
+  for log in down empty other fork; do
+    reset_fixture
+    PR_CREATED_AT=2026-09-01T00:00:00Z
+    REACTIONS_JSON="[$(reaction +1 "$(clock_at -60)")]"
+    PUSH_LOG=$log
+    run_status
+    assert_eq "$(state_tok "$STATE")" expected "$log: a 👍 the push cannot date approves nothing"
+    assert_eq "$(state_age "$STATE")" - "$log: nor is it known how long the round has been due"
+    case "$log" in
+    down) why="gh: 503 No server is currently available to service your request" ;;
+    empty) why="$REPO's activity log has no update of the branch" ;;
+    other) why="the branch's newest update in $REPO's activity log left it at 3333333, not this head" ;;
+    fork) why="the PR names no head repository and branch to read it from" ;;
+    esac
+    assert_contains "$LINE" "is no approval, since when head head-sh was pushed does not read ($why)" "$log: by name"
+  done
+  HEAD_SHA="$FAILED_HEAD"
+  COMMENTS_JSON="[$(plain_comment 300 2026-09-01T00:10:00Z "Codex Review: Didn't find any major issues.
+
+**Reviewed commit:** \`${FAILED_HEAD:0:10}\`")]"
+  run_status
+  assert_eq "$(state_tok "$STATE")" approved "a verdict naming the head approves it without the push"
+}
+
+# Review of #420, round 1: a commit dated ahead of its push, or of now, is only a committer's clock
+# (ludics#2034), and a newest summary the stamp cannot read hands the decision to the clock rather than to
 # an older summary's row.
 test_a_thumbs_up_is_judged_only_on_evidence_that_can_prove_it_stale() {
   reset_fixture
   REACTIONS_JSON="[$(reaction +1 "$(clock_at -60)")]"
-  HEAD_AT=$(clock_at 3600)
-  run_status
-  assert_eq "$(state_tok "$STATE")" approved "a commit dated in the future cannot prove a 👍 stale"
+  PUSHED_AT=$(clock_at -600)
+  local ahead
+  for ahead in 3600 -30; do
+    HEAD_AT=$(clock_at "$ahead")
+    run_status
+    assert_eq "$(state_tok "$STATE")" approved "a commit dated $ahead s from now cannot prove a 👍 stale"
+  done
   # The older summary's row names another head; the newest summary's row is one the stamp cannot
-  # read. The 👍 is newer than the head's commit, so the clock approves.
+  # read. The 👍 is newer than the head's push, so the clock approves.
+  PUSHED_AT=""
   HEAD_AT=2026-09-01T00:05:00Z
   REACTIONS_JSON="[$(reaction +1 2026-09-01T00:10:03Z)]"
   COMMENTS_JSON="[$(summary_row 1 Completed aaaaaaa 2026-09-01T00:01:00Z),$(plain_comment 2 2026-09-01T00:10:00Z '<!-- codex-pull-request-review-summary -->
 | 📝 **Code Review** | ✅ **Completed** just now | `head-sh` | New commits |')]"
   run_status
   assert_eq "$(state_tok "$STATE")" approved "an unreadable newest summary hands the 👍 to the clock, not to an older row"
-  # The same unreadable summary over a 👍 older than the head's commit: the clock still decides.
+  # The same unreadable summary over a 👍 older than the head's push: the clock still decides.
   HEAD_AT=2026-09-01T00:20:00Z
   run_status
-  assert_eq "$(state_tok "$STATE")" expected "and the clock demotes a 👍 older than the head's commit"
+  assert_eq "$(state_tok "$STATE")" expected "and the clock demotes a 👍 older than the head's push"
 }
 
 test_a_stale_thumbs_up_leaves_the_ordinary_states() {
@@ -2883,7 +2937,8 @@ tests=(
   test_a_thread_is_named_by_its_full_width_id
   test_resolve_reaches_every_thread_the_gate_can_name
   test_a_thumbs_up_the_summary_gives_another_head_is_not_an_approval
-  test_a_thumbs_up_older_than_the_head_commit_is_not_an_approval
+  test_a_thumbs_up_from_before_the_head_s_push_is_not_an_approval
+  test_a_thumbs_up_over_an_unread_push_is_not_an_approval
   test_a_stale_thumbs_up_leaves_the_ordinary_states
   test_a_thumbs_up_is_judged_only_on_evidence_that_can_prove_it_stale
   test_a_completed_row_on_the_head_is_a_verdict

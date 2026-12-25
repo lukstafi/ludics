@@ -69,9 +69,10 @@ parent commit (``git show 14f2ca7:ship-pr/scripts/pr-review.sh``); read them bef
   answered the same way, held the same way, when ``state.nudge_read`` reads its request as an
   earlier head's (a supplied watermark keeps a pre-push request pending, ludics#1539); a request
   on the head draws the once-per-head remedy instead, never a second one. It is held, not given, while this watch
-  has seen the head for less than ``PICKUP`` (a commit's date is not its push, so an old-dated
-  push reads as overdue the moment it lands), while a request on the head is younger than its
-  grace, and for a draft or a PR that conflicts with its base;
+  has seen the head for less than ``PICKUP`` (a head may be long pushed and new to it), while a
+  request on the head is younger than its grace, and for a draft or a PR that conflicts with its
+  base. While the head's push does not read, its state has no age and the head is due a grace after
+  this watch first saw it, which the window stays open for (``due_for``, ludics#2034);
 - ``--no-nudge`` posts nothing and decides as the automatic nudge does (ludics#1623): the same
   holds, request record, evidence and write gate run, and the command is printed only where the
   watch would have posted. What bars a request is named with its move, never followed by advice to
@@ -1195,7 +1196,20 @@ class Watch:
             return hold
         return self.request_hold(read or nudge_read(self.ctx, self.pr))
 
+    def due_for(self, state: State) -> int | None:
+        """How long an ``expected`` or ``nudged`` head has been due: the state's age, or while the
+        head's push does not read, since this watch first saw it, which is no earlier (ludics#2034)."""
+        if state.age is not None or state.tok != "expected" or not self.polled.head:
+            return state.age
+        now = self.clock.now()
+        return now - self.first_seen.get(self.polled.head, now)
+
     def grace_deadline(self, state: State) -> int | None:
+        if state.tok == "expected" and state.age is None and self.nudge:
+            # Counted from this watch's first sight, the grace outlasts the default window, and a
+            # re-armed watch starts it afresh: the window stays open to it, or no request is ever due.
+            due = self.due_for(state)
+            return None if due is None else self.clock.now() + self.cfg.grace - due
         if state.tok not in ("reviewing", "nudged") or state.age is None:
             return None
         return self.clock.now() + self.cfg.grace - state.age
@@ -1340,7 +1354,6 @@ class Watch:
                         )
             self.state = state
             self.advice_held = False
-            age = state.age
             if tok != "unknown":
                 if not (was == "reviewing" and tok != "reviewing" and tok != "nudged" and quiet == 0):
                     candidate_end = self.grace_deadline(state)
@@ -1481,7 +1494,7 @@ class Watch:
                     ):
                         # A head this watch nudged is due from its own request, whatever the feed
                         # says yet.
-                        due = age
+                        due = self.due_for(state)
                         if own is not None:
                             due = min(due, self.clock.now() - own) if due is not None else self.clock.now() - own
                         if due is not None and due >= cfg.grace:

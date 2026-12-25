@@ -675,7 +675,7 @@ class EndToEnd(unittest.TestCase):
             "repos/o/r/pulls/7/reviews?per_page=100": {"stdout": "[]\n"},
             "repos/o/r/pulls/7/comments?per_page=100": {"stdout": "[]\n"},
             "repos/o/r/pulls/7": {"stdout": f"{h2}\tclean\t2026-09-21T14:12:20Z\ttopic\to/r\n"},
-            f"repos/o/r/commits/{h2}": {"stdout": "2026-09-21T14:12:20Z\n"},
+            PUSH_LOG: {"stdout": f"{h2}\t2026-09-21T14:12:20Z\n"},
         })
 
     def test_a_quiet_window_runs_on_the_test_clock_and_ends_on_a_watermark(self) -> None:
@@ -728,7 +728,6 @@ class EndToEnd(unittest.TestCase):
                 "repos/o/r/pulls/7/reviews?per_page=100": {"stdout": json.dumps(reviews or []) + "\n"},
                 "repos/o/r/pulls/7/comments?per_page=100": {"stdout": "[]\n"},
                 "repos/o/r/pulls/7": {"stdout": f"{h2}\tclean\t2026-09-21T14:00:00Z\ttopic\to/r\n"},
-                f"repos/o/r/commits/{h2}": {"stdout": "2026-09-21T14:12:20Z\n"},
                 PUSH_LOG: {"stdout": f"{h2}\t2026-09-21T14:12:20Z\n"},
             }
             for r in reviews or []:

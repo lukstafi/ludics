@@ -82,6 +82,7 @@ prreview/budget.py         the polling budget (ludics-lite#543): the pause, the 
                            the observer locks, and the state directory every version on a host shares
 prreview/knobs.py          the source-time constants beyond the core's, one forward name each
 prreview/feeds.py          the feeds, the round snapshot, pr_head_read, substantive_reviews
+prreview/pushlog.py        when a PR's head was pushed, by its repository's activity log (state, gate; #2034)
 prreview/state.py          status_state, status_line, approval_gate, gated_state, review_rounds
 prreview/poll.py           cmd_poll (poll, and every watch round)
 prreview/threads.py        the review-threads walk and the open-thread gate (resolve, status, merge)
@@ -1258,6 +1259,15 @@ prreview/feeds.py prreview/state.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-reply.sh
     ship-pr/scripts/test-pr-review-merge.sh
+
+prreview/pushlog.py
+    ship-pr/scripts/test-pr-review-watch.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    lib/ludics/tests/test_prreview_pushlog.py
+    lib/ludics/tests/test_prreview_readers.py
+    lib/ludics/tests/test_prreview_gate.py
 
 prreview/branchtip.py
     ship-pr/scripts/test-pr-review-merge.sh

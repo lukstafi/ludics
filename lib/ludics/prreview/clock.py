@@ -22,6 +22,7 @@ an age is whole seconds, or None where the shell printed ``-`` (no stamp, one jq
 
 import math
 import os
+import re
 import time as _time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -148,16 +149,40 @@ def age_text(age: int | None) -> str:
     return "-" if age is None else str(age)
 
 
+def least_age(*ages: int | None) -> int | None:
+    """The smallest of the ages that are known."""
+    return min((age for age in ages if age is not None), default=None)
+
+
 def freshest_age(*stamps: str, now: float) -> int | None:
     """``freshest_age``: each clock validated on its own, then the smallest age that survives."""
-    best: int | None = None
-    for ts in stamps:
-        age = age_of(ts, now)
-        if age is None:
-            continue
-        if best is None or age < best:
-            best = age
-    return best
+    return least_age(*(age_of(ts, now) for ts in stamps))
+
+
+# A GitHub timestamp's shape, the only one times are compared in.
+ISO_STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z")
+
+
+def to_second(stamp: str) -> str:
+    """The stamp with its fraction of a second cut."""
+    return re.sub(r"\.[0-9]+Z$", "Z", stamp)
+
+
+def is_stamp(text: str) -> bool:
+    """Is this a GitHub timestamp that names a real time?"""
+    if not ISO_STAMP.fullmatch(text):
+        return False
+    try:
+        jqsem.fromdateiso8601(to_second(text))
+    except jqsem.JqError:
+        return False
+    return True
+
+
+def event_age(stamp: str, now: float) -> int | None:
+    """``age_of`` for the time GitHub gave an event that has happened: one ahead of ``now`` is a box
+    whose clock runs behind GitHub's, so it is age 0 and not no age."""
+    return max(0, math.floor(now - jqsem.fromdateiso8601(to_second(stamp)))) if is_stamp(stamp) else None
 
 
 def fmt_age(age: int | None) -> str:

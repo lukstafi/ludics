@@ -656,7 +656,7 @@ test_the_exit_trap_cleans_up_and_names_an_unchosen_exit() {
 # the same PR, and the world grows the fields it pins.
 IFS= read -r -d '' HEALTHY_VERDICTS <<'EOF' || :
 ok    repos/<owner/name> carries default_branch (the drift anchor's ref when none is given)
-ok    commits/<encode_ref branch> answers the branch tip's sha and committer date (the drift anchor and the push clock)
+ok    commits/<encode_ref branch> answers the branch tip's sha and committer date (the drift anchor, and the age fleet-worker.sh prs prints)
 ok    git/ref/heads/<encode_ref branch> answers one ref whose object is the branch tip's commit (branchtip.py's read of a head's branch)
 ok    the tip's runs feed is workflow_runs[]
 ok    every row of the tip's runs feed carries what this contract selects on (id: id, run_attempt: id, check_suite_id: id, workflow_id: id, name: string, status: status)

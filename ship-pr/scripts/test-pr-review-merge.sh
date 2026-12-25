@@ -139,6 +139,7 @@ HEAD_RUNS_AFTER_MERGE=""
 RUN_JOBS_AFTER_MERGE=""
 RUNNER_WRITE_GATEWAY=""                # nonempty = a run cancel or rerun of that run id gets a 502
 RUN_JOBS_LATER=""                      # nonempty = what the gate's jobs read answers from its 2nd read on
+PUSH_LOG_FAIL=""                       # nonempty = the activity log, which dates the head's push, does not answer
 STATE_FAIL=""                          # nonempty = the merged-state read after the call does not answer
 DISABLE_AUTO_FAIL=""                   # nonempty = `pr merge --disable-auto` is refused
 MERGE_QUEUE_FAIL=""                    # nonempty = the merge-queue read gets a 503
@@ -338,8 +339,8 @@ gh() {
     *default_branch*)
       printf '%s\tclaude/topic\t%s\n' "${MERGED_HEAD:-$CURRENT_HEAD}" "$DEFAULT_BRANCH"
       ;;
-    # The branch-tip read, told by its head repository field, above every other head read.
-    *'.head.repo.full_name'*)
+    # The branch-tip read, told by its state and head repository fields, above every other head read.
+    *'.state // "-"'*'.head.repo.full_name'*)
       printf '%s\t%s\tclaude/topic\t%s\n' "$PR_OPEN_STATE" "$(fixture_head "$CURRENT_HEAD")" "${HEAD_REPO:-$REPO}"
       ;;
     *'\(.mergeable)'*)
@@ -403,7 +404,8 @@ gh() {
       printf '%s\t%s\tclean\n' "$PR_BASE" "$(fixture_head "$CURRENT_HEAD")"
       ;;
     *'.updated_at'*)
-      printf '%s\t2026-09-01T00:00:00Z\t%s\tclaude/topic\n' "$(fixture_head "$GATED_HEAD")" "$(fixture_base)"
+      printf '%s\t2026-09-01T00:00:00Z\t%s\tclaude/topic\t%s\t-\n' "$(fixture_head "$GATED_HEAD")" "$(fixture_base)" \
+        "${HEAD_REPO:-$REPO}"
       ;;
     *'--jq .head.sha // "-"') printf '%s\n' "${HEAD_AFTER_MERGE:-$CURRENT_HEAD}" ;;
     *'--jq .base.sha // "-"')
@@ -467,11 +469,18 @@ gh() {
     *) bail "unexpected pulls read: $*" ;;
     esac
     ;;
-  # The head's commit date (the gate's push clock, read only for a head with no check: long past
-  # the run-creation grace) and the base branch's tip (the drift read's anchor).
+  # The head's push (the gate's clock, read only for a head with no check): long past the
+  # run-creation grace.
+  "api repos/$REPO/activity?ref=refs/heads/claude/topic&per_page=1")
+    if [ -n "$PUSH_LOG_FAIL" ]; then
+      printf 'gh: 503 No server is currently available to service your request\n' >&2
+      return 1
+    fi
+    printf '%s\t2026-09-01T00:00:00Z\n' "$(fixture_head "$GATED_HEAD")"
+    ;;
+  # The base branch's tip (the drift read's anchor).
   "api repos/$REPO/commits/"*)
     case "$*" in
-    *committer.date*) printf '2026-09-01T00:00:00Z\n' ;;
     *)
       printf 'CALL live-base-tip\n' >>"$CALLS_FILE"
       if [ -n "$BUILD_LIVE_REMOTE" ]; then
@@ -938,6 +947,7 @@ reset() {
   RUN_JOBS_AFTER_MERGE=""
   RUNNER_WRITE_GATEWAY=""
   RUN_JOBS_LATER=""
+  PUSH_LOG_FAIL=""
   STATE_FAIL=""
   DISABLE_AUTO_FAIL=""
   MERGE_QUEUE_FAIL=""
@@ -1171,6 +1181,22 @@ test_an_absent_head_merges_and_a_close_out_refuses_it() {
   assert_contains "$MERGE_OUTPUT" "the build signal is absent" "the refusal names the verdict"
   assert_contains "$MERGE_OUTPUT" "path filters" "and points at the dispatch that would get one"
   assert_no_merge_call
+}
+
+# ludics#2034: how long ago the head was pushed is what the absence rests on, so an unread push merges
+# nothing. It is no missing verdict either, but an unread one, so the flag for the first is no way past.
+test_an_absent_head_whose_push_does_not_read_is_not_merged() {
+  local flag
+  for flag in "" --allow-no-verdict; do
+    reset
+    NO_CHECKS=1
+    PUSH_LOG_FAIL=1
+    run_merge ${flag:+"$flag"}
+    assert_eq "$MERGE_RC" 3 "$flag: an undecided absence is unread ($MERGE_OUTPUT)"
+    assert_not_contains "$MERGE_OUTPUT" ": ABSENT" "$flag: never the absence"
+    assert_contains "$MERGE_OUTPUT" "could not read when $REPO#7's head @head-sha was pushed (gh: 503" "$flag: the read is named"
+    assert_no_merge_call
+  done
 }
 
 # ludics#1658: lukstafi/ludics#1657 merged during an Actions outage as ABSENT, no run 8 minutes
@@ -5911,6 +5937,7 @@ tests=(
   test_require_green_disables_a_deferred_auto_merge
   test_require_green_refuses_a_merge_queue
   test_an_absent_head_merges_and_a_close_out_refuses_it
+  test_an_absent_head_whose_push_does_not_read_is_not_merged
   test_a_runless_head_a_workflow_could_build_is_not_merged
   test_an_override_waits_for_a_check_still_running
   test_a_check_that_turns_red_during_the_wait_is_not_waived

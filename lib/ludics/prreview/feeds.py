@@ -28,6 +28,7 @@ from ludics.prreview.core import (
 )
 from ludics.prreview import knobs
 from ludics.prreview.clock import Clock, clock_from_env
+from ludics.prreview.pushlog import Push
 from ludics.prreview.shtext import placeholder, tab_fields
 from ludics.prreview.threads import OpenThreads
 from ludics.prreview.jqsem import (
@@ -49,7 +50,7 @@ class Head:
     """``pr_head_read``'s fields: the head SHA ("" when the read failed), the mergeability
     ("unread" when it failed, "-" when the PR carried none), the PR's creation ("" when absent),
     the error line of a failed read, and the head's branch and repository ("" when absent), which
-    name the update log its push is dated in (state._pushed_at)."""
+    name the update log its push is dated in (pushlog.py)."""
 
     sha: str
     mstate: str
@@ -72,13 +73,10 @@ class Snapshot:
     # gate and the exit's thread count share it.
     threads_pr: str = ""
     threads: OpenThreads | None = None
-    # Head SHAs whose commit-date read failed during this poll round: kept only while the snapshot
-    # is armed, so the round's reads share one failed lookup while the next poll retries.
-    failed_commits: set[str] = field(default_factory=lambda: set[str]())
-    # Head SHAs whose push did not read since the last ``clear``, kept outside a watch too, whose
+    # The heads whose push did not read since the last ``clear``, by SHA, kept outside a watch too, whose
     # one command reads it once: item classification in watch.round() and the state read right after
     # it must agree on the head's arrival (ludics#1403), and the next poll retries.
-    unread_pushes: set[str] = field(default_factory=lambda: set[str]())
+    unread_pushes: dict[str, Push] = field(default_factory=lambda: dict[str, Push]())
 
     def clear(self) -> None:
         self.feeds_pr = ""
@@ -89,8 +87,7 @@ class Snapshot:
         self.review_cache = {}
         self.threads_pr = ""
         self.threads = None
-        self.failed_commits = set()
-        self.unread_pushes = set()
+        self.unread_pushes = {}
 
     def arm(self) -> None:
         """``snapshot_arm``: a new round, nothing observed before it readable as part of it."""
@@ -146,11 +143,8 @@ class Ctx:
     # The pickup margin (knobs.pickup): how long a head is new enough that a 👀 older than it is
     # not yet read as its stall.
     pickup: int = knobs.PICKUP
-    # Head commits' committer dates as they answered, by SHA: a commit's date never changes, so a
-    # watch reads each head's once (state._commit_read).
-    commit_dates: dict[str, str] = field(default_factory=lambda: dict[str, str]())
-    # When each head was pushed, by SHA, as state._pushed_at read it. Unlike a commit's date it
-    # changes when a head comes back after another, so the watch drops it on each arrival.
+    # When each head was pushed, by SHA, as state._push read it. It changes when a head comes back
+    # after another, so the watch drops it on each arrival.
     pushed: dict[str, str] = field(default_factory=lambda: dict[str, str]())
     # Earliest clock observation of each head SHA across every head read of this watch (the opening
     # status_state read, every poll round, and write_gate), never overwritten on re-arrival or

@@ -56,7 +56,14 @@ BRANCH_TIP=""
 HEAD_SEQ=()
 CHECK_RUNS_SEQ=()
 RUNS_SEQ=()
+# The head's push, as the activity log dates it. PUSH_LOG is how the log answers instead: `down` (a
+# 503), `gone` (the branch was deleted since), `fork` (the PR's head repository reads null).
+PUSH_AGE=""
+PUSH_LOG=""
+# The head's commit date, which no clock of the gate's reads (ludics#2034).
 COMMIT_AGE=""
+# How long ago the PR closed; empty is an open PR.
+PR_CLOSED_AGE=""
 PR_UPDATED_AGE=""
 JOBS_JSON=""
 FAIL_ENDPOINT=""
@@ -164,6 +171,12 @@ no_workflow() {
   SAMPLE_CHECKS_JSON=$(check_runs_json '[]')
 }
 
+# The same, but another app posts checks, so only the clock can call such a head ABSENT.
+no_workflow_unproven() {
+  no_workflow
+  SAMPLE_CHECKS_JSON=$(check_runs_json '[{"name":"buildkite","app":{"slug":"buildkite"}}]')
+}
+
 check_runs_json() { jq -cn --argjson runs "$1" '{check_runs:$runs}'; }
 # Each row gets a distinct workflow_id unless the case names one, because the gate folds the run
 # list per workflow and a shared id means "these are the same workflow's runs" — which is what the
@@ -237,7 +250,10 @@ reset_fixture() {
   HEAD_SEQ=("$HEAD_SHA")
   CHECK_RUNS_SEQ=("$(check_runs_json '[]')")
   RUNS_SEQ=("$(runs_json '[]')")
+  PUSH_AGE=3600
+  PUSH_LOG=""
   COMMIT_AGE=3600
+  PR_CLOSED_AGE=""
   PR_UPDATED_AGE=3600
   JOBS_JSON=$(jobs_json '[]')
   FAIL_ENDPOINT=""
@@ -299,7 +315,7 @@ gh() {
   # globs that also match a more specific endpoint's path — so the specific arm must come before
   # the glob it would otherwise fall into, or the endpoint is silently served the wrong canned
   # answer (no arm fails; the `*)` bail only fires for a path nothing matches). The traps:
-  #   - "commits/$HEAD_SHA" (commit date) and "commits/$SAMPLE_SHA/check-runs?…" (sample checks)
+  #   - "commits/$HEAD_SHA" (the commit) and "commits/$SAMPLE_SHA/check-runs?…" (sample checks)
   #     must precede "commits/"* (the files of a range commit), which matches both.
   #   - "contents/.github/workflows?ref=$BASE_SHA" (base's workflow dir) must precede
   #     "contents/.github/workflows?ref="* (head's), and both must precede
@@ -316,7 +332,8 @@ gh() {
   "repos/$REPO/pulls/7")
     # The branch-tip read (#960) reports on the head and reads none: this suite's heads move with
     # HEAD_SEQ, so it takes no entry, and the tip agrees with the head served last.
-    if [ "${FIXTURE_FILTER#*.head.repo.full_name}" != "$FIXTURE_FILTER" ]; then
+    # The gate's own head read names the head repository too, and no state.
+    if [[ "$FIXTURE_FILTER" == *'.state // "-"'*.head.repo.full_name* ]]; then
       [ ! -e "$TEST_ROOT/merged" ] || merged=true
       gh_fixture_answer "$(jq -cn --arg s "$(current_of HEAD_SEQ)" --arg r "$REPO" --argjson m "$merged" \
         '{state:(if $m then "closed" else "open" end), head:{sha:$s, ref:"topic", repo:{full_name:$r}}}')"
@@ -354,6 +371,9 @@ gh() {
           mergeable:true, mergeable_state:"clean"}
          + (if $base == "" then {base:{ref:"main"}} else {base:{sha:$base, ref:"main"}} end)')
     fi
+    [ "$PUSH_LOG" = fork ] || response=$(jq -c --arg r "$REPO" '.head.repo = {full_name:$r}' <<<"$response")
+    [ -z "$PR_CLOSED_AGE" ] ||
+      response=$(jq -c --arg at "$(iso_ago "$PR_CLOSED_AGE")" '.closed_at = $at | .state = "closed"' <<<"$response")
     ;;
   "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100")
     response=$(next_of CHECK_RUNS_SEQ)
@@ -364,6 +384,16 @@ gh() {
   "repos/$REPO/actions/runs/"*"/jobs?per_page=100") response="$JOBS_JSON" ;;
   "repos/$REPO/commits/$HEAD_SHA")
     response=$(jq -cn --arg at "$(iso_ago "$COMMIT_AGE")" '{commit:{committer:{date:$at}}}')
+    ;;
+  "repos/$REPO/activity?ref=refs/heads/"*"&per_page=1")
+    case "$PUSH_LOG" in
+    down)
+      echo "gh: 503 No server is currently available to service your request" >&2
+      return 1
+      ;;
+    gone) response="[{\"after\":\"0000000000000000000000000000000000000000\",\"timestamp\":\"$(iso_ago 60)\"}]" ;;
+    *) response=$(jq -cn --arg s "$HEAD_SHA" --arg at "$(iso_ago "$PUSH_AGE")" '[{after:$s, timestamp:$at}]') ;;
+    esac
     ;;
   # --- the recognition's feeds ---------------------------------------------------------------
   "repos/$REPO/actions/workflows?per_page=100")
@@ -523,7 +553,7 @@ run_checks() {
 # that head in_progress, and the gate answering exit 0 ABSENT.
 test_inflight_run_is_not_absent() {
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"in_progress"}]')")
   run_gate
   assert_eq "$GATE_RC" 4 "an in-flight run with no checks yet is no verdict, not absence"
@@ -535,7 +565,7 @@ test_inflight_run_is_not_absent() {
 
 test_queued_run_is_not_absent() {
   reset_fixture
-  COMMIT_AGE=99999
+  PUSH_AGE=99999
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"queued"}]')")
   run_gate
   assert_eq "$GATE_RC" 4 "a queued run is no verdict even long after the push"
@@ -545,7 +575,7 @@ test_queued_run_is_not_absent() {
 # No run at all, seconds after the push: the creation window, not path filters.
 test_fresh_push_without_a_run_waits() {
   reset_fixture
-  COMMIT_AGE=30
+  PUSH_AGE=30
   run_gate
   assert_eq "$GATE_RC" 4 "a run-less head inside the grace is no verdict"
   assert_contains "$GATE_OUTPUT" "creation grace" "the reason should name the grace"
@@ -556,7 +586,7 @@ test_fresh_push_without_a_run_waits() {
 # Past the grace with no run, in a repository with no workflow to create one: the clock settles it.
 test_stale_push_without_a_run_is_absent() {
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   no_workflow
   run_gate
   assert_eq "$GATE_RC" 0 "no run 30 min after the push, and no workflow, is the absence verdict"
@@ -567,7 +597,7 @@ test_stale_push_without_a_run_is_absent() {
   # The list carries the default branch's workflows and those that have run, so a PR adding the
   # repository's first workflow reads none there: only the head's own tree shows it.
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   no_workflow
   WORKFLOW_DIR_BASE='[]'
   WORKFLOW_DIR_HEAD='[".github/workflows/ci.yml"]'
@@ -578,7 +608,7 @@ test_stale_push_without_a_run_is_absent() {
   # proves nothing (round 1 of #1659; the recognition's own cap, as in
   # test_a_capped_workflow_directory_keeps_the_head_waiting).
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   no_workflow
   WORKFLOW_DIR_OTHER=$(jq -cn '[range(1000) | ".github/workflows/d\(.)"]')
   run_gate
@@ -591,7 +621,7 @@ test_stale_push_without_a_run_is_absent() {
 test_fresh_push_with_no_workflow_is_absent_at_once() {
   local buildkite
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   run_merge --wait
   assert_eq "$MERGE_RC" 0 "nothing to wait for merges at once ($MERGE_OUTPUT)"
@@ -600,14 +630,14 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   assert_contains "$MERGE_CALLS" "--match-head-commit $HEAD_SHA" "bound to the gated head"
   # The repository's first pull request: nothing merged to sample, and the base speaks alone.
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   MERGED_PRS_JSON='[]'
   run_gate
   assert_eq "$GATE_RC" 0 "a first pull request settles too ($GATE_OUTPUT)"
   # A full page of closed, unmerged ones says nothing of an older merged one.
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   MERGED_PRS_JSON=$(jq -cn '[range(20) | {merged_at:null, head:{sha:"00"}}]')
   run_gate
@@ -616,7 +646,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   # The page is in update order, and the sample is the last MERGE: an older one commented on since
   # stands first and is not it (its own check runs, unlisted here, would fail the case).
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   SAMPLE_CHECKS_JSON="$buildkite"
   MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" --arg old "$HEAD_SHA" \
@@ -627,7 +657,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   assert_contains "$GATE_OUTPUT" "another app's check may still appear" "and its app is seen"
   # A full page whose merges are all older than its oldest update: a later merge may lie below it.
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
     '[range(20) | {merged_at:"2026-09-01T00:00:\(10 + .)Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:$s}}]')
@@ -635,7 +665,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   assert_eq "$GATE_RC" 4 "a page that may miss the last merge is no sample ($GATE_OUTPUT)"
   # Times are to the second, so a merge in the page's oldest one may have a later one below the page.
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
     '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
@@ -644,7 +674,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   assert_eq "$GATE_RC" 4 "a merge in the page's oldest second is no sample ($GATE_OUTPUT)"
   # A second later, it is the last one.
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
     '[range(20) | {merged_at:"2026-09-01T00:00:00Z", updated_at:"2026-09-20T00:00:00Z", head:{sha:"00"}}]
@@ -653,27 +683,27 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
   assert_eq "$GATE_RC" 0 "a full page that holds the last merge is one ($GATE_OUTPUT)"
   # Two merged in one second: neither is known to be the last, whichever carries the checks.
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" \
     '[range(2) | {merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$s}}]')
   run_gate
   assert_eq "$GATE_RC" 4 "two merges in one second are no sample ($GATE_OUTPUT)"
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   SAMPLE_CHECKS_JSON="$buildkite"
   run_gate
   assert_eq "$GATE_RC" 4 "another app checked the last merged pull request ($GATE_OUTPUT)"
   assert_contains "$GATE_OUTPUT" "another app's check may still appear" "and the reason says so"
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   BASE_CHECKS_JSON="$buildkite"
   run_gate
   assert_eq "$GATE_RC" 4 "another app checked the base ($GATE_OUTPUT)"
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   no_workflow
   FAIL_ENDPOINT="repos/$REPO/commits/$BASE_SHA/check-runs*"
   run_gate
@@ -687,7 +717,7 @@ test_fresh_push_with_no_workflow_is_absent_at_once() {
 # no run is an outage or a startup failure: no verdict, never the path-filter allowance.
 test_a_stale_push_a_workflow_fires_on_is_no_verdict() {
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   WORKFLOW_YAML="$UNFILTERED_YAML"
   run_gate
   assert_eq "$GATE_RC" 4 "a run that should exist and does not is no verdict"
@@ -699,11 +729,11 @@ test_a_stale_push_a_workflow_fires_on_is_no_verdict() {
   assert_contains "$GATE_OUTPUT" "--allow-no-verdict after verifying locally" "and the remedy"
   # The same through `checks`' trailer: unjudged, not absent.
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   check_trailer 4 unjudged "NO VERDICT YET"
   # A recognition read that does not answer is unread, never green and never a guess.
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   FAIL_ENDPOINT="repos/$REPO/compare/*"
   run_gate
   assert_eq "$GATE_RC" 3 "an unanswered recognition read is unread ($GATE_OUTPUT)"
@@ -718,7 +748,7 @@ test_a_recognition_the_read_cap_stopped_says_so() {
   local age
   for age in 5 1800; do
     reset_fixture
-    COMMIT_AGE=$age
+    PUSH_AGE=$age
     WORKFLOW_YAML="$DOCS_IGNORED_YAML"
     COMPARE_COMMITS=$(jq -cn --arg h "$HEAD_SHA" '["2222222222222222222222222222222222222222", $h]')
     retune IGNORE_MAX_COMMITS=1
@@ -745,7 +775,7 @@ test_a_recognition_a_wide_commit_stopped_names_it() {
   local age
   for age in 5 1800; do
     reset_fixture
-    COMMIT_AGE=$age
+    PUSH_AGE=$age
     WORKFLOW_YAML="$DOCS_IGNORED_YAML"
     FILES_JSON=$(jq -cn '[range(300) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
     run_gate
@@ -761,7 +791,7 @@ test_a_recognition_a_wide_commit_stopped_names_it() {
 
 test_grace_of_zero_settles_at_once() {
   reset_fixture
-  COMMIT_AGE=1
+  PUSH_AGE=1
   no_workflow
   retune ABSENT_GRACE=0
   run_gate
@@ -787,7 +817,7 @@ test_finished_run_without_checks_is_absent() {
 # can be given a run by `pull_request` as readily as by `push`, so every trigger has to answer.
 test_a_docs_only_head_is_absent_without_waiting_out_the_grace() {
   reset_fixture
-  COMMIT_AGE=5 # seconds into a 300s grace: only the filter can settle this
+  PUSH_AGE=5 # seconds into a 300s grace: only the filter can settle this
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   run_gate
   assert_eq "$GATE_RC" 0 "a head whose whole range is paths-ignored is absence, not a wait"
@@ -807,7 +837,7 @@ test_a_docs_only_head_is_absent_without_waiting_out_the_grace() {
 # no paths-ignore is a run this cannot rule out.
 test_a_trigger_without_a_filter_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$UNFILTERED_YAML"
   run_gate
   assert_eq "$GATE_RC" 4 "a trigger with no filter can still create the run"
@@ -828,7 +858,7 @@ test_any_push_trigger_keeps_the_head_waiting() {
     branches: [main]
     paths-ignore: ["docs/**", "**.md"]'; do
     reset_fixture
-    COMMIT_AGE=5
+    PUSH_AGE=5
     WORKFLOW_YAML="name: ci
 on:
   pull_request:
@@ -850,7 +880,7 @@ jobs:
 # its creation window is what the grace exists to prevent (review round 4).
 test_a_dispatchable_trigger_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML='name: ci
 on:
   schedule:
@@ -871,7 +901,7 @@ jobs:
 # push, and a range that nets out to docs can still contain a push that touched source.
 test_a_source_file_in_the_range_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   FILES_JSON='[{"filename":"docs/notes.md"},{"filename":"src/main.ml"}]'
   run_gate
@@ -884,7 +914,7 @@ test_a_source_file_in_the_range_keeps_the_head_waiting() {
 # before it. A tab is YAML this state machine will not claim to have read.
 test_an_unreadable_workflow_file_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML=$(printf 'name: ci\non:\n\tpull_request:\n\t\tpaths-ignore: ["docs/**"]\n')
   run_gate
   assert_eq "$GATE_RC" 4 "a workflow file that does not parse explains nothing"
@@ -895,14 +925,14 @@ test_an_unreadable_workflow_file_keeps_the_head_waiting() {
 # of LF lines alone would call the head ABSENT. The same file in CRLF without the push still settles.
 test_a_push_after_a_bare_carriage_return_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML=${DOCS_IGNORED_YAML/$'\njobs:'/$'\n  merge_group:\r  push:\njobs:'}
   run_gate
   assert_eq "$GATE_RC" 4 "the hidden push is a run that may be coming"
   assert_contains "$GATE_OUTPUT" "creation grace" "the grace is what answers"
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and no absence is claimed"
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML=${DOCS_IGNORED_YAML//$'\n'/$'\r\n'}
   run_gate
   assert_eq "$GATE_RC" 0 "a CRLF file reads as its LF twin"
@@ -915,7 +945,7 @@ test_a_folded_paths_ignore_item_keeps_the_head_waiting() {
   local indent want
   for indent in '      ' '        '; do
     reset_fixture
-    COMMIT_AGE=5
+    PUSH_AGE=5
     WORKFLOW_YAML="name: ci
 on:
   pull_request:
@@ -939,7 +969,7 @@ ${indent}- notes.md
 
 test_an_unreadable_workflow_list_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   FAIL_ENDPOINT="*actions/workflows*"
   run_gate
@@ -952,7 +982,7 @@ test_an_unreadable_workflow_list_keeps_the_head_waiting() {
 # it asks the API anything at all.
 test_a_head_without_a_base_sha_is_never_recognized() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   PR_BASE=""
   run_gate
@@ -960,9 +990,10 @@ test_a_head_without_a_base_sha_is_never_recognized() {
   assert_eq "$(grep -c "compare/" "$REQUEST_LOG")" 0 "and nothing is asked of the API"
   # The branch is evidence too: without it a `push` trigger cannot be shown unreachable.
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   PR_HEAD_REF=""
+  PR_UPDATED_AGE=5
   run_gate
   assert_eq "$GATE_RC" 4 "with no branch a push trigger cannot be shown out of reach"
   assert_eq "$(grep -c "compare/" "$REQUEST_LOG")" 0 "and that too is settled before any read"
@@ -977,7 +1008,7 @@ test_an_event_outside_the_inert_list_keeps_the_head_waiting() {
   for ev in pull_request_target pull_request_review pull_request_review_comment release \
     schedule workflow_dispatch repository_dispatch workflow_run; do
     reset_fixture
-    COMMIT_AGE=5
+    PUSH_AGE=5
     WORKFLOW_YAML="name: ci
 on:
   pull_request:
@@ -999,7 +1030,7 @@ jobs:
 # inside the caller's.
 test_the_named_inert_events_do_not_block_the_recognition() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML='name: ci
 on:
   workflow_call:
@@ -1021,7 +1052,7 @@ jobs:
 # which closes that and the filter-that-moved-mid-range case with one rule and no extra read.
 test_a_workflow_added_by_the_range_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   # A filter that ignores the workflow directory too, so nothing but the guard can refuse this.
   WORKFLOW_YAML='name: ci
 on:
@@ -1042,7 +1073,7 @@ jobs:
 # an ordinary shape, and counting it would make every docs-only PR wait the grace out.
 test_an_unfiltered_merge_group_does_not_block_the_recognition() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML='name: ci
 on:
   merge_group:
@@ -1065,7 +1096,7 @@ jobs:
 # list does not shortcut the grace either.
 test_a_second_check_provider_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   SAMPLE_CHECKS_JSON=$(check_runs_json '[{"name":"ci","app":{"slug":"github-actions"}},
                                        {"name":"buildkite","app":{"slug":"buildkite"}}]')
@@ -1078,7 +1109,7 @@ test_a_second_check_provider_keeps_the_head_waiting() {
 # on every repository this skill is used in. Advisory names are dropped first, as everywhere else.
 test_an_advisory_provider_does_not_block_the_recognition() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   SAMPLE_CHECKS_JSON=$(check_runs_json '[{"name":"ci","app":{"slug":"github-actions"}},
                                        {"name":"claude","app":{"slug":"claude"}}]')
@@ -1092,13 +1123,13 @@ test_an_advisory_provider_does_not_block_the_recognition() {
 # repository with no merged pull request to sample.
 test_a_sample_without_checks_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   SAMPLE_CHECKS_JSON=$(check_runs_json '[]')
   run_gate
   assert_eq "$GATE_RC" 4 "an empty check list on the sample says nothing about providers"
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   MERGED_PRS_JSON=$(jq -cn '[{merged_at:null, head:{sha:"0000000000000000000000000000000000000000"}}]')
   run_gate
@@ -1112,7 +1143,7 @@ test_a_sample_without_checks_keeps_the_head_waiting() {
 # what the merge produces.
 test_a_base_side_workflow_edit_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOW_YAML_BASE="$UNFILTERED_YAML" # main dropped the paths-ignore after the branch diverged
   run_gate
@@ -1126,7 +1157,7 @@ test_a_base_side_workflow_edit_keeps_the_head_waiting() {
 # head-only revalidation would not notice, and `--match-head-commit` does not bind the base either.
 test_a_base_that_moves_under_the_recognition_settles_nothing() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   PR_BASE_NEXT=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
   run_gate
@@ -1141,7 +1172,7 @@ test_a_base_that_moves_under_the_recognition_settles_nothing() {
 # base the PR no longer has. Merge re-reads the base before the call, gates again, and refuses.
 test_merge_regates_an_absent_verdict_when_the_base_moved() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
   ADVANCE_ADDS_WORKFLOW=1
@@ -1159,7 +1190,7 @@ test_merge_regates_an_absent_verdict_when_the_base_moved() {
 # second read settles the same absence against the new base, and the merge goes on it.
 test_merge_lands_an_absent_verdict_the_moved_base_still_settles() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   BASE_ADVANCED=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
   run_merge
@@ -1169,7 +1200,7 @@ test_merge_lands_an_absent_verdict_the_moved_base_still_settles() {
   assert_contains "$MERGE_CALLS" "--match-head-commit $HEAD_SHA" "one merge, bound to the gated head"
   # And an unmoved base costs the one read and nothing more.
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   run_merge
   assert_eq "$MERGE_RC" 0 "an unmoved base merges ($MERGE_OUTPUT)"
@@ -1180,7 +1211,7 @@ test_merge_lands_an_absent_verdict_the_moved_base_still_settles() {
   # nothing builds has none to read (moved here from test-pr-review-merge.sh, whose gate is now
   # read black-box too and does not model the recognition's feeds).
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   run_merge --require-green
   assert_eq "$MERGE_RC" 4 "a close-out merge needs a green it READ ($MERGE_OUTPUT)"
@@ -1196,7 +1227,7 @@ test_merge_lands_an_absent_verdict_the_moved_base_still_settles() {
 # copy here cannot run, and a path present at either end is examined like any other.
 test_a_deleted_workflow_still_in_the_merge_context_is_examined() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$UNFILTERED_YAML" # the retained copy cannot explain itself
   WORKFLOWS_JSON=$(jq -cn '{workflows:[{id:1,name:"ci",state:"deleted"}]}')
   run_gate
@@ -1205,7 +1236,7 @@ test_a_deleted_workflow_still_in_the_merge_context_is_examined() {
   # The same row when the file really is gone from both ends: nothing to read, nothing to wait
   # for, and the OTHER workflow's filter answers.
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOWS_JSON=$(jq -cn '{workflows:[{id:1,name:"ci",state:"active"},
                                        {id:9,name:"gone",state:"deleted"}]}')
@@ -1222,7 +1253,7 @@ test_a_deleted_workflow_still_in_the_merge_context_is_examined() {
 # explained now — and one whose own filter cannot explain it costs the grace.
 test_a_workflow_the_list_calls_advisory_is_still_explained() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOWS_JSON=$(jq -cn '{workflows:[{id:1,name:"ci",state:"active"},
                                        {id:2,name:"claude",state:"active"}]}')
@@ -1232,7 +1263,7 @@ test_a_workflow_the_list_calls_advisory_is_still_explained() {
   assert_eq "$GATE_RC" 0 "an advisory-named workflow whose filter explains it settles like any other"
   # The same list, with the file at that path unable to explain itself: no name skips it now.
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$UNFILTERED_YAML"
   WORKFLOWS_JSON=$(jq -cn '{workflows:[{id:2,name:"claude",state:"active"}]}')
   run_gate
@@ -1244,7 +1275,7 @@ test_a_workflow_the_list_calls_advisory_is_still_explained() {
 # the cap is one this cannot read — and a workflow beyond it would be in neither inventory.
 test_a_capped_workflow_directory_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOW_DIR_HEAD=$(jq -cn '[range(1000) | ".github/workflows/w\(.).yml"]')
   run_gate
@@ -1253,7 +1284,7 @@ test_a_capped_workflow_directory_keeps_the_head_waiting() {
   # The cap is on ENTRIES, so a response padded to it with directories is truncated even though
   # its FILE count is far below (review round 7).
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOW_DIR_OTHER=$(jq -cn '[range(999) | ".github/workflows/d\(.)"]')
   run_gate
@@ -1267,7 +1298,7 @@ test_a_capped_workflow_directory_keeps_the_head_waiting() {
 # `.github/workflows/` guard over the range cannot see it either, since that range is head-side.
 test_a_workflow_only_on_the_base_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOW_DIR_BASE='[".github/workflows/ci.yml", ".github/workflows/added-on-main.yml"]'
   run_gate
@@ -1280,7 +1311,7 @@ test_a_workflow_only_on_the_base_keeps_the_head_waiting() {
 # before the cap's window is still a file nothing examined.
 test_a_workflow_only_on_the_head_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOW_DIR_HEAD='[".github/workflows/ci.yml", ".github/workflows/added-on-branch.yml"]'
   run_gate
@@ -1293,7 +1324,7 @@ test_a_workflow_only_on_the_head_keeps_the_head_waiting() {
 # exactly the heads this is meant to settle.
 test_the_range_is_read_once_for_every_workflow() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOWS_JSON=$(jq -cn '{workflows:[{id:1,name:"ci",state:"active"},
                                        {id:2,name:"docs",state:"active"}]}')
@@ -1312,7 +1343,7 @@ test_the_range_is_read_once_for_every_workflow() {
 # answer that settles a head wrongly.
 test_a_truncated_provider_sample_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   SAMPLE_CHECKS_TOTAL=2 # one row served, two claimed
   run_gate
@@ -1324,7 +1355,7 @@ test_a_truncated_provider_sample_keeps_the_head_waiting() {
 # silently left out — the ones that CAN run for this head, while the ones read say they cannot.
 test_a_truncated_workflow_list_keeps_the_head_waiting() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   WORKFLOW_TOTAL=2 # one row served, two claimed: a page, not the list
   run_gate
@@ -1336,7 +1367,7 @@ test_a_truncated_workflow_list_keeps_the_head_waiting() {
 # and only that run can answer for it. The question is not even asked.
 test_a_head_with_a_run_never_consults_the_filter() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"in_progress","conclusion":null}]')")
   run_gate
@@ -1350,7 +1381,7 @@ test_a_head_with_a_run_never_consults_the_filter() {
 # clears is the absence it always was.
 test_a_head_past_the_grace_consults_the_filter() {
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
   run_gate
   assert_eq "$GATE_RC" 0 "a head the filter clears is absence past the grace too"
@@ -1370,7 +1401,7 @@ test_the_recognition_does_not_need_to_know_the_last_merge() {
     '[range(20) | {merged_at:"2026-09-01T00:00:\(10 + .)Z", updated_at:"2026-09-20T00:00:00Z",
        head:{sha:(if . == 0 then $s else $other end)}}]'; do
     reset_fixture
-    COMMIT_AGE=1800
+    PUSH_AGE=1800
     WORKFLOW_YAML="$DOCS_IGNORED_YAML"
     MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" --arg other "$HEAD_SHA" "$page")
     run_gate
@@ -1383,7 +1414,7 @@ test_the_recognition_does_not_need_to_know_the_last_merge() {
 # build wait open.
 test_advisory_run_does_not_hold_the_gate() {
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   # The build workflow filters this change out (past the grace an unfiltered one that created no
   # run is an outage, ludics#1658), so the advisory run is all there is.
   WORKFLOW_YAML="$DOCS_IGNORED_YAML"
@@ -1397,7 +1428,7 @@ test_advisory_run_does_not_hold_the_gate() {
 # must not become is a reassuring exit 0.
 test_unreadable_run_list_is_unknown() {
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   FAIL_ENDPOINT="*actions/runs*"
   run_gate
   assert_eq "$GATE_RC" 3 "an unreadable run list is unknown"
@@ -1408,7 +1439,7 @@ test_unreadable_run_list_is_unknown() {
 test_unreadable_push_time_is_unknown() {
   reset_fixture
   PR_UPDATED_AGE=""
-  FAIL_ENDPOINT="repos/$REPO/commits/$HEAD_SHA"
+  PUSH_LOG=down
   run_gate
   assert_eq "$GATE_RC" 3 "with both clocks gone the absence is undecidable"
   assert_contains "$GATE_OUTPUT" "UNKNOWN" "an unreadable push time should say UNKNOWN"
@@ -1420,7 +1451,7 @@ test_unreadable_push_time_is_unknown() {
 # its rows created, and holding every fresh green head for the grace would buy nothing.
 test_green_over_finished_runs_is_green() {
   reset_fixture
-  COMMIT_AGE=5
+  PUSH_AGE=5
   PR_UPDATED_AGE=5
   CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"ci","conclusion":"success","html_url":"u"}]')")
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
@@ -1524,7 +1555,7 @@ test_pending_with_an_unreadable_run_list_is_unknown() {
 # proves nothing about whether Actions has created its rows.
 test_non_actions_check_without_runs_keeps_the_grace() {
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   PR_UPDATED_AGE=20
   CHECK_RUNS_SEQ=("$(check_runs_json '[{"name":"codecov","conclusion":"success","html_url":"u"}]')")
   run_gate
@@ -1599,25 +1630,88 @@ test_same_second_tie_prefers_the_higher_run_id() {
   assert_contains "$GATE_OUTPUT" "ci (failure)" "the higher-id row should be the one classified"
 }
 
-# Round 3, P2: a committer date in the future (clock skew, an explicit GIT_COMMITTER_DATE) is the
-# newest timestamp there is, and its age is unreadable. The PR clock must still decide.
-test_future_commit_date_falls_back_to_the_pr_clock() {
+# ludics#2034: the grace is dated by the push. The commit's date is the committer's clock: neither one
+# ahead of GitHub's nor one from long before the push is read.
+test_the_commit_date_is_no_clock_of_the_grace() {
   reset_fixture
-  COMMIT_AGE=-86400
+  # The commit is a minute old by its own date, the push and the PR two hours old by GitHub's.
+  COMMIT_AGE=60
+  PUSH_AGE=7200
   PR_UPDATED_AGE=7200
   no_workflow
   run_gate
-  assert_eq "$GATE_RC" 0 "a future commit date must not block the absence verdict"
-  assert_contains "$GATE_OUTPUT" ": ABSENT" "the PR clock should carry it past the grace"
+  assert_eq "$GATE_RC" 0 "a commit date ahead of the push does not hold the absence verdict"
+  assert_contains "$GATE_OUTPUT" ": ABSENT" "the push is past the grace"
+  # The converse: committed a day ago and pushed 20 seconds ago, with no other clock to say so.
+  reset_fixture
+  COMMIT_AGE=86400
+  PUSH_AGE=20
+  run_gate
+  assert_eq "$GATE_RC" 4 "an old commit just pushed is inside the grace"
+  assert_contains "$GATE_OUTPUT" "in place at most 2" "and its age is the push's"
 }
 
-test_future_commit_date_still_holds_a_fresh_pr() {
+# GitHub dated the push, so one ahead of this box's clock has just happened. Read as no clock at all
+# it ended a --wait at once, on every head pushed from a box a few seconds behind.
+test_a_push_ahead_of_this_box_s_clock_holds() {
   reset_fixture
-  COMMIT_AGE=-86400
-  PR_UPDATED_AGE=20
+  PUSH_AGE=-30
+  PR_UPDATED_AGE=-30
   run_gate
-  assert_eq "$GATE_RC" 4 "a fresh PR clock still holds under a future commit date"
-  assert_contains "$GATE_OUTPUT" "run-creation grace" "the hold should name the grace"
+  assert_eq "$GATE_RC" 4 "a push GitHub dates half a minute ahead holds the head"
+  assert_contains "$GATE_OUTPUT" "in place at most 0s" "as one that just arrived"
+}
+
+# An unread push never carries a head past the grace, whatever the PR's updated_at says: exit 3, and
+# the line says which read failed and why.
+test_an_unread_push_never_ends_the_grace() {
+  local log why
+  for log in down gone fork; do
+    reset_fixture
+    PR_UPDATED_AGE=86400
+    PUSH_LOG=$log
+    no_workflow_unproven
+    run_gate
+    assert_eq "$GATE_RC" 3 "$log: the absence is not decided"
+    assert_not_contains "$GATE_OUTPUT" ": ABSENT" "$log: and is not printed"
+    assert_contains "$GATE_OUTPUT" "could not read when $REPO#7's head @${HEAD_SHA:0:8} was pushed" "$log: the read is named"
+    case "$log" in
+    down) why="503 No server is currently available" ;;
+    gone) why="newest update in $REPO's activity log left it at 0000000, not this head" ;;
+    fork) why="the PR names no head repository and branch" ;;
+    esac
+    assert_contains "$GATE_OUTPUT" "$why" "$log: with the reason"
+  done
+  # The control: the same head with its push read is the absence it was.
+  reset_fixture
+  PR_UPDATED_AGE=86400
+  no_workflow_unproven
+  run_gate
+  assert_eq "$GATE_RC" 0 "control: the push read, past the grace"
+  # What passes without a clock passes without the push: nothing here can create a run or a check.
+  reset_fixture
+  PR_UPDATED_AGE=86400
+  PUSH_LOG=down
+  no_workflow
+  run_gate
+  assert_eq "$GATE_RC" 0 "no workflow and no other app's check needs no clock"
+}
+
+# A closed PR's head was pushed before it closed. Its branch is usually deleted by the merge, and
+# `base` gates it all the same.
+test_a_closed_pr_s_head_was_pushed_before_it_closed() {
+  reset_fixture
+  PR_UPDATED_AGE=7200
+  PUSH_LOG=gone
+  PR_CLOSED_AGE=7200
+  no_workflow_unproven
+  run_gate
+  assert_eq "$GATE_RC" 0 "a head closed over long ago is past the grace"
+  assert_contains "$GATE_OUTPUT" ": ABSENT" "and absent"
+  PR_CLOSED_AGE=30
+  PR_UPDATED_AGE=30
+  run_gate
+  assert_eq "$GATE_RC" 4 "one closed just now may have been pushed just before"
 }
 
 # Round 2, P2: a head with a long re-run history can push a queued run off the first page.
@@ -1632,7 +1726,7 @@ test_run_lookup_is_paginated() {
 # which is the whole point of backgrounding it.
 test_wait_holds_until_the_checks_appear() {
   reset_fixture
-  COMMIT_AGE=10
+  PUSH_AGE=10
   retune CHECKS_HEARTBEAT=0
   CHECK_RUNS_SEQ=(
     "$(check_runs_json '[]')"
@@ -1657,7 +1751,7 @@ test_wait_holds_until_the_checks_appear() {
 # when the reason changes; two rounds held for one reason say it once.
 test_a_wait_says_why_before_its_first_pause() {
   reset_fixture
-  COMMIT_AGE=10
+  PUSH_AGE=10
   CHECK_RUNS_SEQ=(
     "$(check_runs_json '[]')"
     "$(check_runs_json '[]')"
@@ -1683,7 +1777,7 @@ test_a_wait_says_why_before_its_first_pause() {
 # gate refuses instead of merging unread.
 test_wait_ceiling_with_a_queued_run_is_no_verdict() {
   reset_fixture
-  COMMIT_AGE=30
+  PUSH_AGE=30
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"queued"}]')")
   run_gate 2
   assert_eq "$GATE_RC" 4 "a spent ceiling over a queued run is no verdict"
@@ -1912,7 +2006,7 @@ test_cancelled_run_is_not_absent() {
 # where A finishes with every job skipped while B's run row is not created yet must still hold.
 test_one_finished_run_does_not_bypass_the_grace() {
   reset_fixture
-  COMMIT_AGE=30
+  PUSH_AGE=30
   PR_UPDATED_AGE=30
   RUNS_SEQ=("$(runs_json '[{"name":"a","status":"completed","conclusion":"skipped"}]')")
   run_gate
@@ -1924,26 +2018,26 @@ test_one_finished_run_does_not_bypass_the_grace() {
     "a finished run inside the grace must not print ABSENT"
 }
 
-# Round 1 of the same review, P1: an old commit pushed just now has a committer date older than any
-# grace. The PR's updated_at moves with the push, so the fresher of the two clocks wins.
-test_old_commit_freshly_pushed_waits() {
+# A PR opened or reopened just now over an old push gets its run now, and its updated_at says so: the
+# fresher of the two clocks wins.
+test_an_old_push_under_a_fresh_pr_waits() {
   reset_fixture
-  COMMIT_AGE=86400
+  PUSH_AGE=86400
   PR_UPDATED_AGE=20
   run_gate
-  assert_eq "$GATE_RC" 4 "a day-old commit pushed 20s ago is inside the creation window"
+  assert_eq "$GATE_RC" 4 "a day-old push under a PR that moved 20s ago is inside the creation window"
   assert_contains "$GATE_OUTPUT" "in place at most 2" \
-    "the fresher clock (~20s) should be the one reported, not the day-old commit date"
+    "the fresher clock (~20s) should be the one reported, not the day-old push"
   assert_not_contains "$GATE_OUTPUT" "in place at most 1440m" \
-    "the committer date must not be the clock here"
+    "the push must not be the clock here"
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" \
-    "a freshly pushed old commit must not print ABSENT"
+    "a freshly opened PR must not print ABSENT"
 }
 
 # ... and the converse: a stale PR whose head really has no CI still reaches its verdict.
-test_old_commit_and_quiet_pr_is_absent() {
+test_old_push_and_quiet_pr_is_absent() {
   reset_fixture
-  COMMIT_AGE=86400
+  PUSH_AGE=86400
   PR_UPDATED_AGE=7200
   no_workflow
   run_gate
@@ -1951,11 +2045,11 @@ test_old_commit_and_quiet_pr_is_absent() {
   assert_contains "$GATE_OUTPUT" ": ABSENT" "a quiet old head should print ABSENT"
 }
 
-# The push clock has two sources, and only losing BOTH is unknown.
-test_unreadable_commit_still_decides_on_the_pr_clock() {
+# An unread push leaves the PR's own clock to hold the head, and to do no more than hold it.
+test_an_unread_push_still_holds_on_the_pr_clock() {
   reset_fixture
   PR_UPDATED_AGE=20
-  FAIL_ENDPOINT="repos/$REPO/commits/$HEAD_SHA"
+  PUSH_LOG=down
   run_gate
   assert_eq "$GATE_RC" 4 "the PR's own clock is enough to hold"
   assert_contains "$GATE_OUTPUT" "run-creation grace" "the hold should name the grace"
@@ -2697,11 +2791,11 @@ test_checks_ends_with_its_verdict_trailer() {
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"success"}]')")
   check_trailer 0 green "green — 1 build checks passed"
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   no_workflow
   check_trailer 0 absent ": ABSENT"
   reset_fixture
-  COMMIT_AGE=20
+  PUSH_AGE=20
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"in_progress"}]')")
   check_trailer 4 unjudged "NO VERDICT YET"
   reset_fixture
@@ -2714,7 +2808,7 @@ test_checks_ends_with_its_verdict_trailer() {
   RUNS_SEQ=("$(runs_json '[{"name":"ci","status":"completed","conclusion":"startup_failure"}]')")
   check_trailer 1 runred ": RED"
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   FAIL_ENDPOINT="*actions/runs*"
   check_trailer 3 unknown ""
   reset_fixture
@@ -2758,7 +2852,7 @@ test_a_stopped_check_over_judged_runs_is_incomplete() {
 # commit with no checks are told apart (build_checks prints nothing on a failed read).
 test_an_unreadable_check_list_is_unknown() {
   reset_fixture
-  COMMIT_AGE=1800
+  PUSH_AGE=1800
   FAIL_ENDPOINT="*/check-runs?filter=latest&per_page=100"
   run_gate
   assert_eq "$GATE_RC" 3 "an unread check list is unknown"
@@ -2848,9 +2942,9 @@ tests=(
   test_unreadable_push_time_is_unknown
   test_cancelled_run_is_not_absent
   test_one_finished_run_does_not_bypass_the_grace
-  test_old_commit_freshly_pushed_waits
-  test_old_commit_and_quiet_pr_is_absent
-  test_unreadable_commit_still_decides_on_the_pr_clock
+  test_an_old_push_under_a_fresh_pr_waits
+  test_old_push_and_quiet_pr_is_absent
+  test_an_unread_push_still_holds_on_the_pr_clock
   test_green_over_finished_runs_is_green
   test_green_over_a_queued_sibling_is_not_green
   test_checkless_red_run_is_red
@@ -2866,8 +2960,10 @@ tests=(
   test_superseded_red_run_does_not_stay_red
   test_newest_run_of_a_workflow_still_counts
   test_same_second_tie_prefers_the_higher_run_id
-  test_future_commit_date_falls_back_to_the_pr_clock
-  test_future_commit_date_still_holds_a_fresh_pr
+  test_the_commit_date_is_no_clock_of_the_grace
+  test_a_push_ahead_of_this_box_s_clock_holds
+  test_an_unread_push_never_ends_the_grace
+  test_a_closed_pr_s_head_was_pushed_before_it_closed
   test_two_events_of_one_workflow_are_two_runs
   test_queued_invocation_survives_a_finished_twin
   test_stopped_checks_with_a_queued_run_keep_waiting

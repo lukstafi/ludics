@@ -84,10 +84,10 @@
 #     the verdict that nothing is coming polls ONE more time before it says so, because a nudge
 #     recommended over a round that landed while the state was being read re-requests a review
 #     and clears the 👍 it was about to get;
-#   - how late a due review is cannot be read off the head commit's date alone: that date is
+#   - how late a due review is cannot be read off the head commit's date: that date is
 #     commit metadata, and a force-push to an older commit or a first push of a morning's work
-#     predates the push it arrived in. The push time is not an API field, so the clock starts at
-#     the newest of that date and the PR's created_at — a floor that cannot be wrong, since
+#     predates the push it arrived in. The head repository's activity log dates the push
+#     (ludics#2034), so the clock starts at the newest of that and the PR's created_at, since
 #     nothing about a PR is due before the PR exists (ludics-lite#72, where a PR opened seconds
 #     earlier reported its review "due for 22m" and recommended a nudge);
 #   - the reviewer can fail at INITIALIZATION and say so in a plain summary comment, which is its

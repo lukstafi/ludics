@@ -513,7 +513,7 @@ fi
 # encoder that did not answer stops the contract (exit 2) instead of reading an empty ref.
 BASE_ENC=$(encode_ref "$BASE")
 tip=$(api "repos/$REPO/commits/$BASE_ENC")
-pin "commits/<encode_ref branch> answers the branch tip's sha and committer date (the drift anchor and the push clock)" \
+pin "commits/<encode_ref branch> answers the branch tip's sha and committer date (the drift anchor, and the age fleet-worker.sh prs prints)" \
   "(.sha | test(\"$HEX40\")) and (.commit.committer.date | test(\"$ISO\"))" "$tip"
 HEAD=$(jq -r '.sha // empty' <<<"$tip")
 is_sha "$HEAD" || { echo "pr-review-api-contract.sh: the tip read carries no usable sha; nothing below can be anchored (1 moved)" >&2; exit 1; }
@@ -1227,7 +1227,7 @@ if [ "$(jq length <<<"$open_prs")" -ge 1 ]; then
     "all(.[]; (.head_sha | test(\"$HEX40\")) and (.base_ref | type == \"string\" and length > 0) and (.updated_at | test(\"$ISO\")) and (.mergeable == true or .mergeable == false or .mergeable == null))" "$open_prs"
   pin "... and head.ref and head.repo.full_name, the branch and the repository branchtip.py reads its tip on" \
     'all(.[]; (.head_ref | type == "string" and length > 0) and (.head_repo | type == "string" and test("^[^/]+/[^/]+$")))' "$open_prs"
-  # state.py's _pushed_at (ludics#1623): when a head was pushed is its branch's newest update in the
+  # pushlog.py (ludics#1623, #2034): when a head was pushed is its branch's newest update in the
   # head repository's activity log, and in no other answer: a PR's timeline dates a force push only.
   # On the anchor, whose branch nobody pushes, else on the first open PR.
   pushed_pr=$(jq -c --arg a "$OPEN_PR" '(map(select((.number | tostring) == $a)) + .)[0]' <<<"$open_prs")
@@ -1258,10 +1258,9 @@ else
   skip "open PRs' mergeability and clock fields" "no open PR right now"
 fi
 skip "a push made while mergeable_state=dirty gets no pull_request run" "needs a dirty PR pushed to under observation; not manufactured here"
-# The push clock: the gate (gate.py) reads updated_at because a push to the head branch moves it, and
-# status_state's review clock reads created_at instead, as a floor that comments cannot move. The
-# PR itself carries no push time (the activity log pinned above does), and a committer date is not
-# one (a skewed or assigned date can be later than the real push), so the belief was measured live on
+# The gate (gate.py) reads updated_at beside the push, since opening or reopening a PR moves it, and
+# holds a head on it alone while the push does not read; status_state's review clock reads created_at
+# instead, as a floor that comments cannot move. That a push moves updated_at too was measured live on
 # ludics-lite#38 (09:12:31Z before a push, 09:17:29Z five seconds after) and is not re-checkable
 # without pushing; the field's shape on the single-PR read is pinned above.
 skip "a push moves the PR's updated_at (the push clock)" "the PR carries no push time; measured live on ludics-lite#38, not re-checkable without a push"
