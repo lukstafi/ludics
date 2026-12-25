@@ -165,7 +165,7 @@ class Far(Fixture):
 
     def left(self, name: str = "w", k: int = 1, *, build: bool = True) -> tuple[Path, Path]:
         """A worktree as a leg sets one aside (leg.py's THE DIRTY WORKTREE), at a commit no branch has, and its mark."""
-        wt = self.worktree(f".fleet-leg-aside/{name}.{k}/{name}", build=build)
+        wt = self.worktree(f".fleet-leg-aside.{name}.{k}", build=build)
         self.commit_in(wt)
         mark = Path(self.git(wt, "rev-parse", "--git-dir").strip()) / "fleet-leg"
         mark.write_text(self.git(wt, "rev-parse", "HEAD"))
@@ -183,9 +183,9 @@ class Far(Fixture):
         self.assertEqual(self.close(wt, "_build"), ("KEPT", "2 uncommitted path(s):  M mine;?? stray;"), "only as one set aside")
         other, _ = self.left(k=2)
         self.assertEqual(self.close(wt, "_build", aside=True), ("REMOVED", want))
-        self.assertEqual((wt.parent.exists(), other.exists()), (False, True), "the directory the leg made for it goes too")
+        self.assertEqual((wt.exists(), other.exists()), (False, True))
         self.assertEqual(self.close(other, "_build", aside=True)[0], "REMOVED")
-        self.assertFalse((self.tmp / ".fleet-leg-aside").exists())
+        self.assertEqual(list(self.tmp.glob(".fleet-leg-aside*")), [])
 
     def test_a_worktree_set_aside_keeps_every_other_gate(self) -> None:
         def commit(wt: Path, mark: Path) -> None:
@@ -275,13 +275,37 @@ class Far(Fixture):
 
     def test_the_verdict_lists_what_was_set_aside_whatever_it_is(self) -> None:
         wt = self.worktree("w", build=False)
-        there = self.tmp / ".fleet-leg-aside"
-        for name in ("w.1/w", "w.10/w", "w.x/w", "w./w", "w.2.bak/w", "ww.3/ww", "w.4/other"):
-            (there / name).mkdir(parents=True)
+        for name in ("w.1", "w.10", "w.x", "w.", "w.2.bak", "ww.3", "w.4.5"):
+            (self.tmp / f".fleet-leg-aside.{name}").mkdir()
+        (self.tmp / ".fleet-leg-aside.w.6").symlink_to("nowhere")
         for verdict in ("REMOVED", "GONE"):
             said, why = self.close(wt)
-            self.assertEqual((said, why.partition("\t")[2]), (verdict, "1 10"))
-        self.assertNotIn("\t", self.close(there / "w.1" / "w", aside=True)[1])
+            self.assertEqual((said, sorted(why.partition("\t")[2].split())), (verdict, ["1", "10", "6"]))
+        self.assertNotIn("\t", self.close(self.tmp / ".fleet-leg-aside.w.1", aside=True)[1])
+
+    def test_a_hidden_worktrees_only_tree_set_aside_is_listed_and_goes(self) -> None:
+        wt, (left, _) = self.worktree(".worker", build=False), self.left(".worker", build=False)
+        for verdict in ("REMOVED", "GONE"):
+            said, why = self.close(wt)
+            self.assertEqual((said, why.partition("\t")[2]), (verdict, "1"))
+        self.assertEqual(self.close(left, aside=True)[0], "REMOVED")
+        self.assertFalse(left.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists every directory")
+    def test_a_parent_that_cannot_be_listed_keeps_the_worktree_never_reads_as_none_set_aside(self) -> None:
+        (self.tmp / "up" / "p").mkdir(parents=True)
+        wt = self.worktree("up/p/w", build=False)
+        for shut, mode in ((wt.parent, 0o300), (wt.parent, 0o600), (wt.parent.parent, 0)):
+            with self.subTest(shut=shut.name, mode=oct(mode)):
+                shut.chmod(mode)
+                try:
+                    for path in (wt, wt.parent / "gone"):
+                        self.assertEqual(self.close(path), ("KEPT", "cannot list the directory it is in, where a leg sets worktrees aside"))
+                finally:
+                    shut.chmod(0o700)
+                self.assertTrue(wt.exists())
+        self.assertEqual(self.close(self.tmp / "no" / "such" / "w")[0], "GONE", "a parent that is not there holds none")
+        self.assertEqual(self.close(wt)[0], "REMOVED")
 
     def test_ignored_data_the_flag_does_not_name_keeps_it_build_included(self) -> None:
         wt = self.worktree("w")
@@ -869,20 +893,20 @@ class Near(unittest.TestCase):
                                                             Done(0, "KEPT\tten\n"), Done(0, "GONE\twhy\n")])
         self.assertEqual(rc, 3)
         self.assertEqual(said.splitlines()[:-1], [
-            "FARSIDE GONE rog:/h/a/ (t1): why", "FARSIDE REMOVED rog:/h/.fleet-leg-aside/a.2/a (t1): two",
-            "FARSIDE KEPT rog:/h/.fleet-leg-aside/a.10/a (t1): ten", "FARSIDE GONE rog:/h/b (t1): why"])
+            "FARSIDE GONE rog:/h/a/ (t1): why", "FARSIDE REMOVED rog:/h/.fleet-leg-aside.a.2 (t1): two",
+            "FARSIDE KEPT rog:/h/.fleet-leg-aside.a.10 (t1): ten", "FARSIDE GONE rog:/h/b (t1): why"])
         # (cfg, box, script, [path, remote, bound, dry, token, observed, aside, ...])
         self.assertEqual([(call.args[3][0], call.args[3][6]) for call in boxes.call_args_list],
-                         [("/h/a/", "0"), ("/h/.fleet-leg-aside/a.2/a", "1"), ("/h/.fleet-leg-aside/a.10/a", "1"), ("/h/b", "0")])
+                         [("/h/a/", "0"), ("/h/.fleet-leg-aside.a.2", "1"), ("/h/.fleet-leg-aside.a.10", "1"), ("/h/b", "0")])
 
     def test_what_was_set_aside_is_kept_while_a_record_or_a_live_row_is_on_it(self) -> None:
         far = [Done(0, "REMOVED\twhy\t1 2\n")]
-        record = {"request_id": "r9", "state": "running", "checkout": "/h/.fleet-leg-aside/a.1/a", "request": {"execution_host": "rog"}}
-        doc = self.board(self.row("t1", [("rog", "/h/a")]), self.row("t2", [("rog", "/h/.fleet-leg-aside/a.2/a")], state="reviewing"))
+        record = {"request_id": "r9", "state": "running", "checkout": "/h/.fleet-leg-aside.a.1", "request": {"execution_host": "rog"}}
+        doc = self.board(self.row("t1", [("rog", "/h/a")]), self.row("t2", [("rog", "/h/.fleet-leg-aside.a.2")], state="reviewing"))
         rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], doc, reg=Done(0, json.dumps([record])), far=far)
         self.assertEqual((rc, boxes.call_count), (3, 1), said)
-        self.assertIn("FARSIDE KEPT rog:/h/.fleet-leg-aside/a.1/a (t1): outstanding reservation: r9", said)
-        self.assertIn("FARSIDE KEPT rog:/h/.fleet-leg-aside/a.2/a (t1): a row that is not done names it too", said)
+        self.assertIn("FARSIDE KEPT rog:/h/.fleet-leg-aside.a.1 (t1): outstanding reservation: r9", said)
+        self.assertIn("FARSIDE KEPT rog:/h/.fleet-leg-aside.a.2 (t1): a row that is not done names it too", said)
         # A record open on the placement itself keeps what was set aside from it: the box is not asked.
         rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], doc, reg=Done(0, json.dumps([{**record, "checkout": "/h/a"}])))
         self.assertEqual((rc, boxes.call_count), (3, 0), said)
@@ -895,7 +919,7 @@ class Near(unittest.TestCase):
                 rc, said, _, boxes = self.run_verb(["w"], self.board(self.row(placed=[("rog", placed)])), reg=Done(0, json.dumps([record])))
                 self.assertEqual((rc, boxes.call_count), (3, 0), said)
                 self.assertIn("outstanding reservation: r9", said)
-        for name, bound in (("a", "/H/.Fleet-Leg-Aside/A.1/A"), ("caf\u00e9", "/h/.fleet-leg-aside/cafe\u0301.1/cafe\u0301")):
+        for name, bound in (("a", "/H/.Fleet-Leg-Aside.A.1"), ("caf\u00e9", "/h/.fleet-leg-aside.cafe\u0301.1")):
             with self.subTest(aside=bound):
                 record = {"request_id": "r9", "state": "running", "checkout": bound, "request": {"execution_host": "rog"}}
                 rc, said, _, boxes = self.run_verb(["w"], self.board(self.row(placed=[("rog", f"/h/{name}")])),

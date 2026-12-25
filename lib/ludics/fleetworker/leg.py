@@ -101,7 +101,7 @@ worktree in no promised order; its bound and the slot's are two waits, each unde
 THE DIRTY WORKTREE (ludics#1742). A run that left its worktree dirty made the next leg there refuse
 before it ran. One policy for a placed run's worktree and a wave's leg worktree, applied here, under
 the worktree's lock: the leg moves the dirty tree whole (``git worktree move``) to
-``<parent>/.fleet-leg-aside/<name>.<k>/<name>``, says so, and makes a fresh one at its own path. Nothing is
+``<parent>/.fleet-leg-aside.<name>.<k>``, beside it, says so, and makes a fresh one at its own path. Nothing is
 reset: the tree may be a red run's evidence, and the leg cannot tell its runner's output from a person's
 edits. The path stays the record's, which THE RECORD'S CHECKOUT, a hand-back's ``--observed-from`` and
 ``farside-close`` all read, so no run is sent to another index: a standing leg could not follow one.
@@ -115,11 +115,14 @@ Its boundary, a fail-closed allowlist; any other dirty tree is refused as it sta
   - its HEAD is detached, as a leg leaves it: a branch checked out there is someone's work;
   - ``--worktree`` is the directory itself by its own name, no symlink;
   - git moves it: it refuses a locked worktree, and one with initialized submodules.
-The destination is no worktree's own path: a leg refuses a ``--worktree`` anywhere under a
-``.fleet-leg-aside``. ``<k>`` is the first from 1 with nothing of any kind at ``<name>.<k>``, so nothing is
-replaced, and only the holder of the worktree's lock makes one of its name, so no other leg picks the same. The moved tree's git directory then says where it came from
-(aside_mark). ``farside-close`` clears what was set aside with the worktree it came from (its SET ASIDE). A
-tree set aside keeps its build output until then, and the fresh one is cold: THE FREE-SPACE FLOOR is
+The destination is no worktree's own path: a leg refuses a ``--worktree`` whose physical path has a component
+that begins ``.fleet-leg-aside.``. ``<k>`` is the first from 1 with nothing of any kind there, chosen under the
+lock of the worktree it is named after, so nothing is replaced and no other leg picks the same; the parent is
+the worktree's own, physical, and ``git worktree move`` makes the rest, so legs share no directory of these.
+This protects the wave's legs from each other. A process of the same user that plants or swaps a path between
+the look and the move is out of scope, as for every worktree the scripts make.
+The moved tree's git directory then says where it came from (aside_mark). ``farside-close`` clears what was
+set aside with the worktree it came from (its SET ASIDE). A tree set aside keeps its build output until then, and the fresh one is cold: THE FREE-SPACE FLOOR is
 what refuses a disk they fill.
 
 THE GATE (ludics#1662, #1620). Every reading of the registry a leg makes before it waits is a
@@ -972,8 +975,8 @@ sweep_staged() {
 #     status, never an empty (clean) answer.
 #   leg_mark: the file in a linked worktree's git directory that says a leg made it, holding the
 #     commit the last leg checked out there; aside_mark: beside it, in one a leg set aside, the physical
-#     path it was moved from (THE DIRTY WORKTREE); aside_dir: the name of the
-#     directory those go to; on_branch <path>: HEAD is a branch.
+#     path it was moved from (THE DIRTY WORKTREE); aside_prefix: how the name of
+#     such a tree begins (ASIDE); on_branch <path>: HEAD is a branch.
 #   canon <path>: the nearest existing ancestor's physical path, then the rest as given, so a leg
 #     before the worktree exists and one after it name the same lock.
 #   leg_lock_file <canon's output>, leg_flock [<seconds> [<line> [<pid>]]]: the lock's file, and a flock on
@@ -1041,10 +1044,11 @@ if time.monotonic() > end or gone():
     os._exit(3)
 os._exit(10)
 """
-WORKTREE = f"LEG_FLOCK_PY={shlex.quote(LEG_FLOCK_PY)}\n" + r"""common() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
+ASIDE = ".fleet-leg-aside."  # a tree set aside is <parent>/<ASIDE><name>.<k> (THE DIRTY WORKTREE)
+WORKTREE = f"LEG_FLOCK_PY={shlex.quote(LEG_FLOCK_PY)}\naside_prefix={ASIDE}\n" + r"""common() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
 gitdir() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
 dirt() { git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null; }
-leg_mark=fleet-leg aside_mark=fleet-leg-aside aside_dir=.fleet-leg-aside
+leg_mark=fleet-leg aside_mark=fleet-leg-aside
 on_branch() { git -C "$1" symbolic-ref -q HEAD >/dev/null 2>&1; }
 canon() {
   local p="$1" rest="" base
@@ -1565,23 +1569,18 @@ unfit() {
 }
 # set_aside: 0 once $wt, which is $wrong, is moved away; else 1, $wt as it was and $stays saying why.
 set_aside() {
-  local k=1 said name="${wkey##*/}" dir="${wkey%/*}/$aside_dir" to
+  local k=1 said to="${wkey%/*}/$aside_prefix${wkey##*/}"
   if [ "$wkey" != "$(canon "${wt%/*}/")/${wt##*/}" ]; then stays="it is a symlink, or not named by its own name"; return 1; fi
   if [ ! -f "$(gitdir "$wt")/$leg_mark" ]; then stays="no leg's mark is on it"; return 1; fi
   if on_branch "$wt"; then stays="a branch is checked out there"; return 1; fi
-  mkdir -p "$dir" 2>/dev/null
-  # mkdir-not-a-claim: the lock of the worktree the name is of is held, and it is what keeps another leg out
-  until mkdir "$dir/$name.$k" 2>/dev/null; do
-    if [ ! -e "$dir/$name.$k" ] && [ ! -L "$dir/$name.$k" ]; then stays="cannot make $dir/$name.$k"; return 1; fi
-    k=$((k + 1))
-  done
-  to="$dir/$name.$k/$name"
+  # Between legs only: a process of the same user that puts something there after this look is out of scope.
+  while [ -e "$to.$k" ] || [ -L "$to.$k" ]; do k=$((k + 1)); done
+  to="$to.$k"
   if said=$(git -C "$co" worktree move "$wt" "$to" 2>&1 </dev/null); then
     say "--worktree $wt $wrong: set aside whole as $to, which farside-close clears with it; this leg makes a fresh one"
     printf '%s\n' "$wkey" >"$(gitdir "$to")/$aside_mark" || say "NOTE: cannot mark $to, so farside-close will keep it"
     return 0
   fi
-  rmdir "${dir:?}/${name:?}.${k:?}" "${dir:?}" 2>/dev/null  # what this made
   stays="git worktree move: $(printf '%s\n' "$said" | head -n 1)"
   return 1
 }
@@ -1618,7 +1617,7 @@ cdir=$(common "$co"); [ -n "$cdir" ] || refuse "--checkout $co is not a git chec
 # the worktree.
 wkey=$(canon "$wt") || refuse "cannot resolve --worktree $wt on $BOX$(not_home "$wt")"
 case "$(printf '%s/' "$wkey" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in
-  */"$aside_dir"/*) refuse "--worktree $wt is under a $aside_dir, where legs set worktrees aside; name another path" ;;
+  */"$aside_prefix"*) refuse "--worktree $wt is at or under a ${aside_prefix}*, a worktree a leg set aside; name another path" ;;
 esac
 # An explicit site floor can be checked before fetching the project config.
 pin_writes=""

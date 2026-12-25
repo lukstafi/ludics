@@ -6937,7 +6937,7 @@ if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the unread w
   expect "a worktree git cannot read whole is not run in: the leg makes a fresh one" 0 \
     "^EXECUTION LEG testbox: created $lwt at $lb .* for request leg-a, worktree clean; observed_sha=$lb$" -- \
     leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
-  lleft="${lwt%/*}/.fleet-leg-aside/${lwt##*/}.1/${lwt##*/}"
+  lleft="${lwt%/*}/.fleet-leg-aside.${lwt##*/}.1"
   grep -q "^EXECUTION LEG testbox: --worktree $lwt cannot be read whole: UNREAD (git exit 0: warning: .*shut.*): set aside whole as " <<<"$out" &&
     ok "...saying why" || ko "no word of the tree set aside: $out"
   chmod 700 "$lleft/shut" && [ -e "$lleft/shut/new" ] && [ ! -e "$lwt/shut" ] && ok "...and keeps the first as it was" || ko "the unread tree was not kept"
@@ -7916,14 +7916,14 @@ sreq() { # <id> <worktree> <standing>: a record of worker w-left bound to that w
 for skind in placed leg; do
   if [ "$skind" = placed ]; then swt="$lco-placed/w-left-1"; sfirst=leg-s1; sreq leg-s1 "$swt" false; snext=leg-s2
   else swt="$lco-worktrees/w-left-gpu"; sfirst=leg-s3; sreq leg-s3 "$swt" true; snext=leg-s3; fi
-  sleft="${swt%/*}/.fleet-leg-aside/${swt##*/}.1/${swt##*/}"
+  sleft="${swt%/*}/.fleet-leg-aside.${swt##*/}.1"
   expect "a run may leave its $skind worktree dirty" 0 "sets this worktree aside" -- \
     leg --request "$sfirst" --rev main --checkout "$lco" --worktree "$swt" --cpu -- sh -c 'echo promoted > README; : > stray'
   if [ "$skind" = placed ]; then fixture_done leg-s1; sreq leg-s2 "$swt" false; fi
   n=$(marks)
   expect "...and the next run there runs, in a fresh tree" 0 "^EXECUTION LEG testbox: created $swt at $la .*worktree clean; observed_sha=$la$" -- \
     leg --request "$snext" --rev "$la" --checkout "$lco" --worktree "$swt" --cpu -- tools/check.sh
-  grep -q "^EXECUTION LEG testbox: --worktree $swt has uncommitted changes (2 path(s): .*): set aside whole as .*/\.fleet-leg-aside/${swt##*/}\.1/${swt##*/}," <<<"$out" &&
+  grep -q "^EXECUTION LEG testbox: --worktree $swt has uncommitted changes (2 path(s): .*): set aside whole as .*/\.fleet-leg-aside\.${swt##*/}\.1," <<<"$out" &&
     [ "$(marks)" = $((n + 1)) ] && [ "$(cat "$sleft/README")" = promoted ] && [ -e "$sleft/stray" ] &&
     ok "...what the first left whole, out of its way" || ko "the $skind worktree was not set aside: $out"
   "$FW" board set --new-row fcw "s-$skind" state=done "$(placed testbox "$swt")" >/dev/null || ko "could not set the row (setup)"

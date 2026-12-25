@@ -105,9 +105,10 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     move. Bounded by FLEET_FETCH_TIMEOUT.
 
 SET ASIDE (ludics#1742). A leg that finds its worktree dirty moves it to
-``<parent>/.fleet-leg-aside/<name>.<k>/<name>`` (leg.py's THE DIRTY WORKTREE), a path no board names and no
-worktree is made at. So a placement the near side's gates let through is asked, whatever its own verdict,
+``<parent>/.fleet-leg-aside.<name>.<k>`` (leg.py's THE DIRTY WORKTREE), a path no board names and no
+leg takes. So a placement the near side's gates let through is asked, whatever its own verdict,
 for what stands at exactly those paths (``<k>`` all digits), and each is a word of its own, listed after it.
+A parent that cannot be listed keeps the placement, unjudged: what stands there is unknown, not none.
 Every gate above applies to each, the two near-side ones a path can
 fail (a row not done names it, an outstanding record) read again for its own path, but three:
   - its uncommitted paths do not keep it: they are why it was set aside, and the verdict names them.
@@ -172,7 +173,7 @@ from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
-from ludics.fleetworker.leg import REMOTE, WORKTREE
+from ludics.fleetworker.leg import ASIDE, REMOTE, WORKTREE
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of, row_state, state_word
 from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.operations import ACTIVE_OPERATIONS
@@ -224,6 +225,26 @@ CLOSE = WORKTREE + f"operations={shlex.quote(' '.join(ACTIVE_OPERATIONS))}\n" + 
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}
 ns="refs/fleet-close/$token"; pref="refs/fleet-close-policy/$token"; cdir=""
+# SET ASIDE: $left, a ` <k>` for each tree set aside from $wt; 1 where that cannot be known.
+left="" unlisted="cannot list the directory it is in, where a leg sets worktrees aside"
+asides() {
+  local p="${wt%/*}/" e k name="${wt##*/}" listed=""
+  left=""
+  [ "$aside" = 0 ] || return 0
+  while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done
+  [ -x "$p" ] || return 1
+  [ -e "${wt%/*}/" ] || return 0
+  while IFS= read -r -d '' e; do
+    case "$e" in find=*) listed=${e#find=}; continue ;; esac
+    k=${e##*.}
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    case "$left " in *" $k "*) continue ;; esac
+    # The filesystem compares the name, so a spelling of the placement it takes for the leg's finds them.
+    e="${wt%/*}/$aside_prefix$name.$k"
+    if [ -e "$e" ] || [ -L "$e" ]; then left="$left $k"; fi
+  done < <(LC_ALL=C find "${wt%/*}/" -mindepth 1 -maxdepth 1 -name "$aside_prefix*" -print0 2>/dev/null; printf 'find=%s\0' "$?")
+  [ "$listed" = 0 ]
+}
 verdict() {
   if [ -n "$cdir" ]; then
     git --git-dir="$cdir" update-ref -d "$pref" >/dev/null 2>&1
@@ -231,21 +252,12 @@ verdict() {
       git --git-dir="$cdir" update-ref -d "$r" >/dev/null 2>&1
     done
   fi
-  local p k left="" name="${wt##*/}"
-  if [ "$aside" = 0 ]; then
-    # The filesystem compares the name, so a spelling of the placement it takes for the leg's finds them.
-    for p in "${wt%/*}/$aside_dir"/*.*; do
-      k=${p##*.}
-      case "$k" in ''|*[!0-9]*) continue ;; esac
-      case "$left " in *" $k "*) continue ;; esac
-      p="${wt%/*}/$aside_dir/$name.$k/$name"
-      if [ -e "$p" ] || [ -L "$p" ]; then left="$left $k"; fi
-    done
-  fi
+  asides || [ "$1" = KEPT ] || set -- KEPT "$2; but now $unlisted"
   printf '%s\t%s%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')" "${left:+$(printf '\t')${left# }}"
   exit 0
 }
 kept() { verdict KEPT "$1"; }
+asides || kept "$unlisted"
 [ -e "$wt" ] || [ -L "$wt" ] || verdict GONE "no such path on $BOX"
 [ -d "$wt" ] && [ ! -L "$wt" ] || kept "not a directory"
 found=$(common "$wt"); [ -n "$found" ] || kept "not the top of a worktree"
@@ -268,7 +280,7 @@ named=""
 state=clean force=() marked=""
 if [ "$aside" = 1 ]; then
   [ -f "$wdir/$leg_mark" ] && [ -f "$wdir/$aside_mark" ] || kept "no leg's mark is on it"
-  from=${wkey%/*/*/*}/${wkey##*/}
+  from=${wkey##*/"$aside_prefix"}; from=${wkey%/*}/${from%.*}
   [ "$(cat "$wdir/$aside_mark")" = "$from" ] || kept "no leg set it aside from $from"
   marked=$(cat "$wdir/$leg_mark") || kept "cannot read the leg's mark on it"
   ! on_branch "$wt" || kept "a branch is checked out there"
@@ -381,8 +393,6 @@ fi
 if [ -n "$proof" ]; then
   [ "$dry" != 1 ] || verdict WOULD-REMOVE "$state, and $proof"
   why=$(git --git-dir="$cdir" worktree remove ${force[@]+"${force[@]}"} "$wt" 2>&1 </dev/null) || kept "git worktree remove failed: $(printf '%s\n' "$why" | head -n 1)"
-  # The directory the leg made for it, and theirs once it is empty.
-  if [ "$aside" = 1 ]; then own=${wt%/*} all=${wt%/*/*}; rmdir "${own:?}" "${all:?}" 2>/dev/null; fi
   verdict REMOVED "$([ "$aside" = 0 ] || printf '%s, and ' "$state")$proof"
 fi
 if [ "$frc" -eq 0 ]; then why="HEAD $head is on no branch of $remote"; else why="cannot ask $remote about HEAD $head (git fetch exit $frc)"; fi
@@ -564,7 +574,7 @@ def set_aside(cfg: Config, wave: str, rows: list[Row], records: list[dict[str, A
     out: list[Word] = []
     for k in left:
         parent, _, name = word.path.rstrip("/").rpartition("/")
-        path = f"{parent}/.fleet-leg-aside/{name}.{k}/{name}"
+        path = f"{parent}/{ASIDE}{name}.{k}"
         why = (LIVE if place_key(cfg, word.box, path) in live_places(cfg, rows)
                else reserved(cfg, records, wave, fields, word.box, path))
         out.append(Word(word.task, f"{word.box}:{path}", word.box, path, word.observed, why, aside=True))
