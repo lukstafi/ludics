@@ -22,7 +22,9 @@ THE BOUNDARY (closed). ``judge`` counts a module as run by a job when, in a suit
 - a function that was called names a constant of the module, or names one whose value is built at
   import from the module's functions and constants, through any number of such steps. A constant is a
   plain-name assignment at a module's top level. Names are resolved through the import statements of
-  the function's own module, and a name counts whether or not its branch ran.
+  the function's own module, and a name counts whether or not its branch ran. Of imports from the
+  package only ``from ludics... import <module or name>``, with or without ``as``, is read, and a module
+  with any other (``import ludics...``, a relative or a ``*`` import) is refused, exit 2.
 Not seen, and so never reported:
 - a module that is only imported, or of which another uses only a class it never calls into;
 - a module file run without the package (cache-misses.py loads winargs.py so, run-against-base.sh
@@ -38,10 +40,15 @@ THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, a
 job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
 whose files outside Markdown are not this checkout's, since what a suite would have run is unknown. ``run`` exits 1 when a suite failed. Before each suite it runs PROBE in the
 clone and refuses (exit 2) when that leaves no record, so a hook that stopped recording is never read
-as a suite that runs nothing.
+as a suite that runs nothing. A suite that runs nothing for another reason must fail too, so each gets
+the caller's environment without its test knobs (KNOB: they select cases, among others) and with
+GITHUB_ACTIONS=true, under which the suites refuse a missing tool and a subset.
 
-OUT is a directory that ``run`` creates when absent; ``<suite>.json`` and ``<suite>.log`` in it are
-replaced. A suite with sections is one run per section. ``--row I/N`` takes every N-th run from the
+DESTINATIONS (closed). OUT is a directory, or a link to one, and is created when absent. ``run``
+writes ``<suite>.json`` and ``<suite>.log`` there. It removes both names before the first suite, and
+renames a finished file over each, so whatever stood there (a regular file, a symlink, a FIFO, a socket,
+a device) is replaced and never opened. A directory in either place, or an OUT of another kind, is
+refused (exit 2) before any suite runs. A suite with sections is one run per section. ``--row I/N`` takes every N-th run from the
 I-th (0-based), and ``--jobs`` runs K at once, each in a clone of its own.
 """
 
@@ -60,11 +67,12 @@ from functools import partial
 from pathlib import Path
 from typing import cast
 
-from ludics import cijobs, cli, owed, proc
+from ludics import cijobs, cli, fs, owed, proc, trackedfiles
 from ludics.checkprompts import suitemap as sm
 from ludics.checkprompts.tree import Report, Tree
 
 USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N] [--jobs K] | judge OUT)"
+KNOB = re.compile(r"(?:.*_)?TEST_.*")  # as SHIP_PR_TEST_CASES, TEST_FLEET_WORKER_WATCH
 CUTS = "FLEET_WORKER_TEST_CUTS"  # the launcher's own cut list, which selects a section by its exact name
 TEXT = "(text)"  # the name recorded for a module file opened as text
 PROBE = ("-m", "ludics.cijobs", "--paths", "README.md")
@@ -154,8 +162,15 @@ def items(tree: Tree, jobs: cijobs.Jobs) -> list[Item]:
     return found
 
 
+def environment() -> dict[str, str]:
+    """A suite's environment (THE VERDICT). git_env, since a hook's GIT_INDEX_FILE would send the clone's
+    commit, and a suite's own, to the caller's index."""
+    return {**{name: value for name, value in trackedfiles.git_env().items() if not KNOB.fullmatch(name)},
+            "GITHUB_ACTIONS": "true"}
+
+
 def git(*args: str, cwd: str | None = None) -> str:
-    done = proc.run_tool("git", args, cwd=cwd, stdin=subprocess.DEVNULL)
+    done = proc.run_tool("git", args, cwd=cwd, env=trackedfiles.git_env(), stdin=subprocess.DEVNULL)
     if done.rc:
         cli.exit_with(2, f"git {args[0]} failed:", done.stderr.strip())
     return done.stdout
@@ -178,38 +193,51 @@ def recorded(hits: Path) -> dict[str, list[str]]:
     return dict(reached)
 
 
+def outputs(item: Item, out: Path) -> tuple[Path, Path]:
+    return out / (item.stem + ".log"), out / (item.stem + ".json")
+
+
 def trace(commit: str, out: Path, item: Item) -> int:
-    with tempfile.TemporaryDirectory(prefix="suitetrace.") as scratch:
+    with tempfile.TemporaryDirectory(prefix="suitetrace.") as scratch, \
+            tempfile.TemporaryDirectory(prefix="running.", dir=out) as fresh:
         clone, hits = Path(scratch, "clone"), Path(scratch, "hits")
         hits.mkdir()
         git("clone", "-q", ".", str(clone))
+        git("reset", "-q", "--hard", commit, cwd=str(clone))  # the source may have moved on since the first run
         instrument(clone, hits)
-        proc.run_tool(str(clone / "scripts/py"), PROBE, cwd=str(clone), stdin=subprocess.DEVNULL)
+        proc.run_tool(str(clone / "scripts/py"), PROBE, cwd=str(clone), env=environment(), stdin=subprocess.DEVNULL)
         if PROBED not in recorded(hits):
             cli.exit_with(2, "the hook records nothing in", str(clone))
         for path in hits.iterdir():
             path.unlink()
         argv, env = item.command()
-        with (out / (item.stem + ".log")).open("wb") as log:
+        log, record = outputs(item, Path(fresh))
+        with log.open("wb") as printed:
             began = time.monotonic()
-            rc = subprocess.run(argv, cwd=clone, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
-                                stdout=log, stderr=subprocess.STDOUT, check=False).returncode
-        record = {"commit": commit, "title": item.title, "rc": rc, "reached": recorded(hits)}
-        (out / (item.stem + ".json")).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+            rc = subprocess.run(argv, cwd=clone, env={**environment(), **env}, stdin=subprocess.DEVNULL,
+                                stdout=printed, stderr=subprocess.STDOUT, check=False).returncode
+        record.write_text(json.dumps({"commit": commit, "title": item.title, "rc": rc, "reached": recorded(hits)},
+                                     indent=1) + "\n", encoding="utf-8")
+        for made, name in zip((log, record), outputs(item, out), strict=True):
+            os.replace(made, name)
     cli.say(f"rc={rc} {time.monotonic() - began:.0f}s {item.title}")
     return rc
 
 
 def run_items(chosen: list[Item], out: Path, jobs: int) -> int:
-    out.mkdir(parents=True, exist_ok=True)
-    for item in chosen:
-        (out / (item.stem + ".json")).unlink(missing_ok=True)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        for item in chosen:
+            for name in outputs(item, out):
+                name.unlink(missing_ok=True)
+    except OSError as e:
+        cli.exit_with(2, "cannot write the traces:", str(e))
     commit = git("rev-parse", "HEAD").strip()
     with ThreadPoolExecutor(jobs) as pool:
         codes = list(pool.map(partial(trace, commit, out), chosen))
     failed = [item for item, rc in zip(chosen, codes, strict=True) if rc]
     for item in failed:
-        cli.say(f"FAILED {item.title}: {out / (item.stem + '.log')}")
+        cli.say(f"FAILED {item.title}: {outputs(item, out)[0]}")
     return 1 if failed else 0
 
 
@@ -226,7 +254,7 @@ class Source:
     imports: dict[str, tuple[str, str | None]] = field(default_factory=dict[str, tuple[str, str | None]])
 
 
-def read_source(text: bytes, modules: set[str]) -> Source:
+def read_source(module: str, text: bytes, modules: set[str]) -> Source:
     source = Source()
     tree = ast.parse(text)
     for node in tree.body:
@@ -239,22 +267,33 @@ def read_source(text: bytes, modules: set[str]) -> Source:
                 if isinstance(own, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     source.functions[f"{node.name}.{own.name}"] = own
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] == "ludics":
+        if isinstance(node, ast.Import):
+            unread = any(alias.name.split(".")[0] == "ludics" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            unread = True
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "ludics":
             package = "/".join((node.module or "").split(".")[1:])
+            unread = False
             for alias in node.names:
-                module = f"{package}/{alias.name}.py".lstrip("/")
-                bound = alias.asname or alias.name
-                if module in modules:
-                    source.imports[bound] = module, None
-                elif package + ".py" in modules:
-                    source.imports[bound] = package + ".py", alias.name
+                imported = f"{package}/{alias.name}.py".lstrip("/")
+                if imported in modules:
+                    source.imports[alias.asname or alias.name] = imported, None
+                elif package + ".py" in modules and alias.name != "*":
+                    source.imports[alias.asname or alias.name] = package + ".py", alias.name
+                else:
+                    unread = True
+        else:
+            continue
+        if unread:
+            cli.exit_with(2, f"{sm.PACKAGE}/{module} line {node.lineno}: an import of the package in a form that is not"
+                             " read, so a constant it names would be missed (suitetrace.py, THE BOUNDARY)")
     return source
 
 
 class Sources:
     def __init__(self, tree: Tree) -> None:
         modules = set(sm.modules(tree))
-        self.of = {module: read_source(tree.read_bytes(f"{sm.PACKAGE}/{module}") or b"", modules)
+        self.of = {module: read_source(module, tree.read_bytes(f"{sm.PACKAGE}/{module}") or b"", modules)
                    for module in modules}
 
     def names(self, module: str, node: ast.AST) -> Iterator[Name]:
@@ -314,8 +353,10 @@ class Trace:
 
 def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
     """The run's record, or why there is none to judge."""
+    path = outputs(item, out)[1]
     try:
-        record = cast(object, json.loads((out / (item.stem + ".json")).read_text(encoding="utf-8")))
+        fs.require_regular(path)
+        record = cast(object, json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as e:
         return f"no trace: {e}"
     match record:
@@ -389,7 +430,8 @@ def judge(out: Path, tree: Tree) -> int:
     unknown += [f"{one.item.title}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
     for commit in sorted({one.commit for one in traces}):
         # Markdown aside, so a corrected map is judged by the trace that found it short.
-        if proc.run_tool("git", ["diff", "--quiet", commit, "--", ".", ":(exclude)*.md"], stdin=subprocess.DEVNULL).rc:
+        if proc.run_tool("git", ["diff", "--quiet", commit, "--", ".", ":(exclude)*.md"],
+                         env=trackedfiles.git_env(), stdin=subprocess.DEVNULL).rc:
             unknown.append(f"the traces of {commit}: its files outside Markdown are not this checkout's, or it is not here")
     for line in missed + ["NOT JUDGED " + line for line in unknown]:
         cli.say(line)

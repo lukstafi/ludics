@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 from ludics import cijobs, cli, suitetrace
 from ludics.checkprompts import suitemap
@@ -118,6 +119,15 @@ class Constants(unittest.TestCase):
         self.assertEqual(self.reached(files, "a.py", "three"), set())
 
 
+    def test_an_import_in_a_form_that_is_not_read_is_refused(self) -> None:
+        for name, line in (("dotted", "import ludics.b as b"), ("bare", "import ludics.b"), ("relative", "from .b import TABLE"),
+                           ("star", "from ludics.b import *"), ("a package", "from ludics import pack")):
+            with self.subTest(name), self.assertRaises(cli.Exit) as end:
+                self.reached({"a.py": f"def one():\n    {line}\n", "b.py": "TABLE = 1\n", "pack/__init__.py": ""}, "a.py", "one")
+            self.assertEqual(end.exception.rc, 2)
+            self.assertIn("lib/ludics/a.py line 2: an import of the package", end.exception.message)
+
+
 class Verdict(unittest.TestCase):
     """A small checkout: job one runs suite one, and job two suite two."""
 
@@ -208,19 +218,24 @@ class Runs(unittest.TestCase):
                                 capture_output=True, text=True, check=False)
         self.assertEqual(listed.stdout.splitlines(), ["execution leg"], listed.stderr)
 
-    def test_a_run_traces_the_suite_on_a_clone(self) -> None:
+    def package(self, one: str, two: str) -> tuple[Path, Path]:
+        """A checkout of the live package with these two suites, committed, and a place for the traces."""
         root = scratch(self)
-        tree, out = root / "tree", root / "out"
+        tree = root / "tree"
         shutil.copytree(ROOT / "lib", tree / "lib", ignore=shutil.ignore_patterns("tests", "__pycache__"))
         modules = "\n".join(suitemap.modules(Tree(str(tree))))
         write(tree, {
             SKILL_SCRIPTS: workflow(),
             suitemap.README: suite_map(f"{modules}\n    {ONE}\n"),
             "scripts/py": (ROOT / "scripts/py").read_text(encoding="utf-8"),
-            ONE: "#!/bin/sh\nexit 3\n",
-            TWO: "#!/bin/sh\nscripts/py -m ludics.owed --help 2>/dev/null || [ $? = 2 ]\n",
+            ONE: "#!/bin/sh\n" + one,
+            TWO: "#!/bin/sh\n" + two,
         })
         commit(tree)
+        return tree, root / "out"
+
+    def test_a_run_traces_the_suite_on_a_clone(self) -> None:
+        tree, out = self.package("exit 3\n", "scripts/py -m ludics.owed --help 2>/dev/null || [ $? = 2 ]\n")
         self.assertEqual(called(["run", "--row", "1/2"], out, tree)[0], 0)
         self.assertEqual(sorted(path.name for path in out.iterdir()), ["scripts%test-two.sh.json", "scripts%test-two.sh.log"])
         rc, printed = called(["run", "--row", "0/2", "--jobs", "2"], out, tree)
@@ -231,6 +246,75 @@ class Runs(unittest.TestCase):
         self.assertIn("owed.py: its line misses two, which runs ", printed)
         self.assertIn(f"NOT JUDGED {ONE}: it exited 3", printed)
 
+    def test_the_callers_index_and_test_knobs_do_not_reach_a_run(self) -> None:
+        tree, out = self.package("env; echo x >new && git add new\n", ":\n")
+        index = tree.parent / "index"
+        shutil.copy(tree / ".git/index", index)
+        before = index.read_bytes()
+        knobs = {"GIT_INDEX_FILE": str(index), "SHIP_PR_TEST_CASES": "test_one", "SHIP_PR_TEST_SHARD": "0/9",
+                 "TEST_FLEET_WORKER_WATCH": "1", "GITHUB_ACTIONS": "", "LATEST_KEPT": "1"}
+        with patch.dict(os.environ, knobs):
+            self.assertEqual(called(["run"], out, tree)[0], 0)
+        self.assertEqual(index.read_bytes(), before)
+        printed = (out / "scripts%test-one.sh.log").read_text().splitlines()
+        seen = {name: value for name, _, value in (line.partition("=") for line in printed)}
+        self.assertEqual({name: seen.get(name) for name in knobs},
+                         {**dict.fromkeys(knobs), "GITHUB_ACTIONS": "true", "LATEST_KEPT": "1"})
+
+    def test_the_launcher_fails_a_trace_without_its_tools(self) -> None:
+        tools = scratch(self)
+        for folder in os.environ["PATH"].split(os.pathsep):
+            for tool in os.listdir(folder) if os.path.isdir(folder) else ():
+                if tool != "tmux" and not (tools / tool).is_symlink():
+                    (tools / tool).symlink_to(Path(folder, tool))
+        runs = suitetrace.items(Tree(str(ROOT)), cijobs.read_jobs(Tree(str(ROOT))))
+        argv, env = next(run for run in runs if run.section == "load").command()
+        done = subprocess.run([str(tools / "bash"), *argv], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env={**suitetrace.environment(), **env, "PATH": str(tools)}, check=False)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("FAIL: tmux not installed", done.stderr)
+
+    def test_each_run_is_of_the_commit_it_records(self) -> None:
+        tree, out = self.package("echo first\n", ":\n")
+        first = suitetrace.git("rev-parse", "HEAD", cwd=str(tree)).strip()
+        write(tree, {ONE: "#!/bin/sh\necho second\n"})
+        commit(tree)
+        out.mkdir()
+        before = os.getcwd()
+        os.chdir(tree)
+        self.addCleanup(os.chdir, before)
+        with contextlib.redirect_stdout(io.StringIO()):
+            suitetrace.trace(first, out, suitetrace.Item(ONE))
+        self.assertEqual((out / "scripts%test-one.sh.log").read_text(), "first\n")
+
+    def test_what_stands_at_an_output_is_replaced_and_never_opened(self) -> None:
+        tree, out = self.package("echo ran\n", ":\n")
+        out.mkdir()
+        kept = out.parent / "kept"
+        kept.write_text("kept\n")
+        names = [out / f"scripts%test-one.sh{suffix}" for suffix in (".log", ".json")]
+        for kind in ("symlink", "FIFO", "file"):
+            with self.subTest(kind):
+                for path in names:
+                    path.unlink(missing_ok=True)
+                    if kind == "symlink":
+                        path.symlink_to(kept)
+                    elif kind == "FIFO":
+                        os.mkfifo(path)
+                    else:
+                        path.write_text("old")
+                self.assertEqual(called(["run", "--row", "0/2"], out, tree)[0], 0)
+                self.assertEqual(names[0].read_text(), "ran\n")
+                self.assertTrue(all(path.is_file() and not path.is_symlink() for path in names))
+                self.assertEqual(kept.read_text(), "kept\n")
+        names[1].unlink()
+        names[1].mkdir()
+        for refused in (out, kept):
+            with self.subTest(refused=refused), self.assertRaises(cli.Exit) as end:
+                called(["run", "--row", "0/2"], refused, tree)
+            self.assertEqual(end.exception.rc, 2)
+            self.assertIn("cannot write the traces", end.exception.message)
+
     def test_a_hook_that_records_nothing_is_refused(self) -> None:
         root = scratch(self)
         write(root, {"lib/ludics/__init__.py": "", "scripts/py": "#!/bin/sh\n", ONE: "#!/bin/sh\n"})
@@ -239,7 +323,7 @@ class Runs(unittest.TestCase):
         os.chdir(root)
         self.addCleanup(os.chdir, before)
         with self.assertRaises(cli.Exit) as end:
-            suitetrace.trace("c", root, suitetrace.Item(ONE))
+            suitetrace.trace("HEAD", root, suitetrace.Item(ONE))
         self.assertEqual(end.exception.rc, 2)
         self.assertIn("the hook records nothing", end.exception.message)
 
