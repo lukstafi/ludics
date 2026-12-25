@@ -677,7 +677,7 @@ What no template can know is the coordinator's, written in the task's part (`tas
   shipped part: plan first, alone, under the headings of
   [paired-planning.md](references/paired-planning.md#the-brief-addition), and end the turn with the
   plan in its `PLAN_READY` ... `END_PLAN_READY` block (a paired worker reconciles as that addition
-  says, then ends its turn with `PLAN_RECONCILED <the plan comment's URL>`). No edit and no batch
+  says, then ends with `PENDING PLAN_RECONCILED <the plan comment's URL>`). No edit and no batch
   before GO. Resumed with `GO_IMPLEMENT <sha>`, the worker rebases onto that SHA, re-checks the
   plan against what landed since its base (`git diff --stat <base> <sha>`), notes in the PR body
   any change that forces, and implements and ships as the rest of the brief says.

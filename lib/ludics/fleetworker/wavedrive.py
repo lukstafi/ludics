@@ -318,8 +318,9 @@ A PLAN GATE (ludics#2040). A row with ``plan_gate=waiting`` is a plan-first work
 it beyond what it does for any row, its peer planner's relays included, and never sends
 ``GO_IMPLEMENT``: GO also approves the plan, which no rule here can judge. Its turn that waits for GO
 is a ``plan`` turn of a row with no paired planning, or, for any planning, one whose only handoff line
-starts with ``PLAN_RECONCILED``: attention, once, as any such turn is, naming the wait, its ledger line
-carrying ``awaits`` (``GO``). Then, once a full round finds launches not halted and THE GATE open, one
+is ``PENDING PLAN_RECONCILED <url>`` (or ``PLAN_RECONCILED <url>``, as briefs had it first): attention,
+once, as any such turn is, naming the wait. The wait itself is read each round off that turn's saved
+final message, never off a field of the ledger's, so a turn an older driver handed up counts too. Then, once a full round finds launches not halted and THE GATE open, one
 more attention line says that the worker waits, with the steps of a GO. It is told only while the
 row still says ``waiting`` and the worker is still at that turn, with no message on its way to it. ONCE a
 turn: the attention record carries the wait's identity (``plan_gate``) and is looked for there, so a
@@ -330,7 +331,8 @@ gate the driver does not read: the line says that at once instead, and names the
 BOUNDARY: the gate alone is read. Whether the task's prerequisites merged, or the gate closed again
 after the line, is the coordinator's to check, whose own ``gate`` call gives GO its SHA. ``wave turn``
 does not look, nor does a driver whose wave file names no ``vars.MAIN``. A driver older than this
-reads neither field: such a turn is plain attention to it, and it tells nothing when the gate opens.
+hands up such a turn as plain attention and tells nothing when the gate opens. ``PENDING`` is there for
+it: without a token it knows, it asks a Gemini worker to send its message again.
 
 THE WAKE (ludics#1475; assign.py's THE WAKE ROUTINE, which ``execution assign --wake`` runs too). A box
 assign found asleep is woken once a turn. Its target must be one word
@@ -942,7 +944,7 @@ RETRY, TRIES = 300, 6
 GATE_REMINDER = 1800  # seconds between alerts while the snapshot shows no verdict or activity
 FILL = 300.0  # THE FILL: a tick's launch pass starts no further task once it has run this long
 FINAL = ("answered", "attention")
-GO = "GO"  # A PLAN GATE: what a plan-first worker's ended turn ``awaits``, on its final ledger line
+RECONCILED = re.compile(r"(?:PENDING\s+)?PLAN_RECONCILED(?![A-Za-z0-9_]).*")  # A PLAN GATE: a paired worker's handoff that waits for GO
 WAKING = "waking"  # THE WAKE's ledger status: not final
 OPEN_REVIEW = ("reviewing", "review-interrupted")
 PLANNING, CRITIQUING, EXPIRED = "planning", "critiquing", "expired"
@@ -1402,9 +1404,9 @@ def classify(message: str) -> Turn:
         return found[0]
     if found:
         return Turn("other", "a final message with more than one marker: " + ", ".join(t.kind for t in found))
-    tokens = [token for line in lines if (token := handoff_token(line))]
-    return Turn("reconciled" if tokens == ["PLAN_RECONCILED"] else "other",
-                f"no marker this driver answers; the last line starts {original[-1].split()[0][:40]!r}", markerless=not tokens)
+    handoffs = [line for line in lines if handoff_token(line)]
+    return Turn("reconciled" if len(handoffs) == 1 and RECONCILED.fullmatch(handoffs[0]) else "other",
+                f"no marker this driver answers; the last line starts {original[-1].split()[0][:40]!r}", markerless=not handoffs)
 
 
 def rows_of(doc: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:
@@ -1562,8 +1564,9 @@ class Driver:
         self.wake_told: dict[str, str] = {}
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
+        self.halt: tuple[int, str] | None = None  # ``halted``'s exit and a standing halt's generation (A TRIAGE ENTRY), once a tick
         self.admitted: bool | None = None  # this round's one read of launches not halted and THE GATE open, made when first wanted
-        self.awaiting_go: list[tuple[Worker, int, str]] = []  # A PLAN GATE: this round's (worker, turn, saved plan)
+        self.awaiting_go: list[tuple[Worker, int, str]] = []  # A PLAN GATE: this round's (worker, turn, saved message)
         self.gate_refusal, self.gate_next = "", 0.0  # THE GATE's refusal last told, and when it is read again
         self.gate_pending_tip: str | None = None
         self.gate_pending_since = 0.0
@@ -1757,9 +1760,10 @@ class Driver:
             return self.attention(worker, turn, "state", f"the worker is {state} on {worker.box} after {label(turn)} was answered,"
                                                          f" and no turn has ended since:{what}")
         if last is not None and last.get("status") in FINAL:
-            if (last.get("awaits") == GO and waits_for_go(worker) and RETURNED.fullmatch(state)
-                    and (state != "IDLE" or self.replied(read))):
-                self.awaiting_go.append((worker, turn, str(last.get("file", ""))))
+            if waits_for_go(worker) and RETURNED.fullmatch(state) and (state != "IDLE" or self.replied(read)):
+                message = self.turn_file(worker, turn, "md")
+                if last.get("status") == "attention" and last.get("file") == message and self.ended_for_go(worker, turn, message):
+                    self.awaiting_go.append((worker, turn, message))
             return
         if state in GONE:
             peer = (f"; its peer run {last.get('run')} is still open: stop it (`bg-run.sh stop`) or relay it by hand"
@@ -1823,11 +1827,32 @@ class Driver:
                 else:
                     self.attention(worker, turn, "turn", what.why, message)
 
+    def halt_read(self) -> tuple[int, str]:
+        if self.halt is None:
+            done = self.call("halted")
+            found = HALT_LINE.match(done.out) if done.rc == 1 else None
+            self.halt = (done.rc, found.group(1) if found else "")
+        return self.halt
+
+    def admits(self, slot: Worker) -> bool:
+        """Launches not halted and THE GATE open: one read a round, for the queue and A PLAN GATE alike."""
+        if self.admitted is None:
+            self.admitted = self.halt_read()[0] == 0 and self.gate_open(slot)
+        return self.admitted
+
+    def ended_for_go(self, worker: Worker, turn: int, message: str) -> bool:
+        """A PLAN GATE (the header): the turn's saved final message is one that waits for GO."""
+        try:
+            kind = classify(read_text(message)).kind
+        except (OSError, ValueError):
+            return False
+        return kind == "reconciled" or kind == "plan" and self.planning(worker, turn)[1] not in PAIRED
+
     def await_go(self, worker: Worker, turn: int, kind: str, what: str, message: str, **more: Any) -> None:
         """A PLAN GATE (the header): the turn that waits for GO, told as the coordinator's."""
         self.attention(worker, turn, kind, f"{what}, and the worker waits for GO (plan_gate={PLAN_GATE_WAITING}): the plan is yours to"
                                            " read, a line tells you when the launch gate is open, and this driver sends no GO",
-                       message, awaits=GO, **more)
+                       message, **more)
 
     def plan_gates(self) -> None:
         """A PLAN GATE (the header): each wait for GO told once, when launches are not halted and THE GATE is open."""
@@ -1842,18 +1867,15 @@ class Driver:
             record = self.prepared(worker.task)
             read, own = (self.wave.repository, main), (record.repository, record.main) if record is not None else None
             if own in (None, read):
-                if self.admitted is None:
-                    slot = Worker(worker.task, "", worker.box, {})
-                    self.admitted = self.call("halted").rc == 0 and self.gate_open(slot)
-                if not self.admitted:
+                if not self.admits(Worker(worker.task, "", worker.box, {})):
                     continue
                 gate = "the launch gate is open"
             else:
                 gate = f"this driver does not read the launch gate the task was prepared for (it reads {read[1]} of {read[0]})"
             repository, branch = own or read
+            command = shlex.join(["fleet-worker.sh", "gate", "--target-repo", repository, "--base-branch", branch])
             self.tell(worker, turn, f"{gate}, and the plan-first worker waits for GO. When you approve its plan and"
-                                    f" what the task waited on has merged: `fleet-worker.sh gate --target-repo {repository}"
-                                    f" --base-branch {branch}`, `GO_IMPLEMENT <the SHA of its tip line>` to {worker.box} {worker.name} with"
+                                    f" what the task waited on has merged: `{command}`, `GO_IMPLEMENT <the SHA of its tip line>` to {worker.box} {worker.name} with"
                                     f" unstick, then `board set {self.wave.wave} {worker.task} plan_gate=go`", plan, plan_gate=identity)
 
     def open_review(self, worker: Worker, turn: int) -> dict[str, Any] | None:
@@ -2428,17 +2450,21 @@ class Driver:
         self.tell(slot, LAUNCH, f"launched {mode} at {base}, and its peer planner did not start: {why}; {hand}")
         return f"; its peer planner did not start ({why[:200]})"
 
-    def plan(self, worker: Worker, turn: int, message: str) -> None:
-        """A PLAN_READY turn: the first plan saved and the planner's run waited on, or, in
-        ``paired+critique``, the reconciled plan saved and the critique started on it."""
+    def planning(self, worker: Worker, turn: int) -> tuple[list[dict[str, Any]], str]:
+        """The session's plan lines before the turn, and the mode the turn is read by: the one recorded at the
+        first PLAN_READY; the row's before it, and over a ledger that predates the record."""
         plans = [e for e in self.ledger
                  if e.get("task") == worker.task and e.get("worker") == worker.name and e.get("session") == worker.session
                  and e.get("count", "resumes") == worker.count and e.get("kind") == "plan"
                  and type(e.get("turn")) is int and 0 <= e["turn"] < turn]
-        stages = {e.get("stage") for e in plans}
-        # The mode recorded at the first PLAN_READY; the row's before it, and over a ledger that predates the record.
         recorded = next((str(e["planning"]) for e in plans if e.get("stage") == "first" and e.get("planning")), "")
-        mode, d = recorded or worker.fields.get("planning", ""), worker.fields.get("plan_dir", "")
+        return plans, recorded or worker.fields.get("planning", "")
+
+    def plan(self, worker: Worker, turn: int, message: str) -> None:
+        """A PLAN_READY turn: the first plan saved and the planner's run waited on, or, in
+        ``paired+critique``, the reconciled plan saved and the critique started on it."""
+        (plans, mode), d = self.planning(worker, turn), worker.fields.get("plan_dir", "")
+        stages = {e.get("stage") for e in plans}
         stage = "first" if "first" not in stages else "reconciled" if mode == "paired+critique" and "reconciled" not in stages else ""
         if mode not in PAIRED and waits_for_go(worker):
             return self.await_go(worker, turn, "plan", "the plan is ready", message, stage="unpaired")
@@ -3013,25 +3039,11 @@ class Driver:
                 live[str(entry["holds"])] = live.get(str(entry["holds"]), 0) + 1
         began: float | None = None  # THE FILL: when this tick's first start began
         self.unread = {}
-        halt: tuple[int, str] | None = None  # ``halted``'s exit and a standing halt's generation (A TRIAGE ENTRY), once a tick
 
         def ranked(boxes: list[str]) -> list[str]:
             """Most free places first, retaining queue order on ties."""
             return sorted((box for box in boxes if capacity[box] > live.get(box, 0)),
                           key=lambda box: live.get(box, 0) - capacity[box])
-
-        def halt_read() -> tuple[int, str]:
-            nonlocal halt
-            if halt is None:
-                done = self.call("halted")
-                found = HALT_LINE.match(done.out) if done.rc == 1 else None
-                halt = (done.rc, found.group(1) if found else "")
-            return halt
-
-        def admits(slot: Worker) -> bool:
-            if self.admitted is None:
-                self.admitted = halt_read()[0] == 0 and self.gate_open(slot)
-            return self.admitted
 
         for queued in tasks:
             slot = Worker(queued.task, "", queued.host, {})
@@ -3059,7 +3071,7 @@ class Driver:
                 # A TRIAGE ENTRY (the header): under a halt with an id, one final cue; never prepared or launched here.
                 if missing and self.queue_missing.get(queued.task) == missing:
                     continue
-                standing, generation = halt_read()
+                standing, generation = self.halt_read()
                 if standing not in (0, 1):
                     return  # a halt that did not answer is the next tick's, for every task
                 if not generation:
@@ -3083,9 +3095,9 @@ class Driver:
                 # A NATIVE ENTRY (the header): cued once when due, and never prepared, launched or counted.
                 if missing and self.queue_missing.get(queued.task) == missing:
                     continue
-                if halt_read()[0] == 1:
+                if self.halt_read()[0] == 1:
                     continue  # A TRIAGE ENTRY (the header): a halt holds this entry, not the scan
-                if not admits(slot):
+                if not self.admits(slot):
                     return  # a halt, a closed gate or an unreachable anchor is the next tick's, for every task
                 if missing:
                     self.tell_missing(slot, queued, missing)
@@ -3162,9 +3174,9 @@ class Driver:
                 continue  # already told: do not spend another potentially blocking gate read on it
             if row is None and self.drifted(slot, queued):
                 continue  # THE DRIVER'S CONFIG (the header): nothing is prepared, and the next task may start
-            if halt_read()[0] == 1:
+            if self.halt_read()[0] == 1:
                 continue  # A TRIAGE ENTRY (the header): a halt holds this entry, not the scan
-            if not admits(slot):
+            if not self.admits(slot):
                 return  # a closed gate or an unreachable anchor (or halt) is the next tick's, for every task
             if missing:
                 self.tell_missing(slot, queued, missing)
@@ -3172,8 +3184,8 @@ class Driver:
             if began is not None:
                 if now() - began >= FILL:
                     return  # THE FILL (the header): the returned turns are answered before the next start
-                halt = None
-                if halt_read()[0] != 0:
+                self.halt = None
+                if self.halt_read()[0] != 0:
                     return  # ...and a halt raised since the pass began ends it: a prep under one is refused, final
             boxes = self.available_boxes(slot, boxes)
             if not boxes:
@@ -3493,7 +3505,7 @@ class Driver:
             return 1
         self.load()
         self.stalls, self.listed = load_quiet(self.stall_path), None
-        self.admitted, self.awaiting_go = None, []
+        self.halt, self.admitted, self.awaiting_go = None, None, []
         self.busy = load_busy(self.busy_path)
         busy_before = dict(self.busy)
         workers = workers_of(doc)
