@@ -281,10 +281,10 @@ MERGE TURNS (#1921). ``.github/ship-pr-merge-turns`` on the default branch, hold
 repository with this config take the fleet merge lease before it reads the base: merge.py's MERGE LEASE.
 It is a file of its own because ``merge --wait`` reads this config only after its CI wait, in the
 code it started with, and an older reader refuses any new line here but never opens that file. It is not
-read where the config itself has ``lease fleet``. While a merge holds its turn, THE SLOT WAIT and THE
-WINDOW WAIT are each cut to ``TURN_SLOT_WAIT``. A first build the slot refuses within them is ``SlotRefused``,
-on which merge gives its turn back and queues again within its whole slot wait; a refresh's refusal
-stands.
+read where the config itself has ``lease fleet``. THE SLOT WAIT and THE WINDOW WAIT are a merge's whole
+allowances, and one turn spends at most ``TURN_SLOT_WAIT`` of each. When the slot refuses a first build, merge gives
+its turn back and queues again with what is left of both, until the wait that was refused is spent
+(``TurnWaits``; the slot's ``--tell-window`` says which one it was). A refresh's refusal stands.
 
 THE WINDOW WAIT (ludics-lite#764). A measurement holding the box (a window) is waited for by the
 slot (``--wait-window=<n>``, fleetworker/slot.py), never by this module, for ``n`` =
@@ -653,6 +653,7 @@ FETCH_TIMEOUT = 600
 GIT_TIMEOUT = 300
 PROBE_TIMEOUT = 60
 OWN_STATUS = 5  # `execution slot --own-checkout`'s refusal, the command never run (fleetworker/slot.py)
+WINDOW_STATUS = 6  # `execution slot --tell-window`'s: a measurement outlasted the window wait
 SHOWN_HEAD = 100  # a long build log is shown as its first and last lines
 SHOWN_TAIL = 100
 SHOWN_BYTES = 64 * 1024  # at most this much is read from each end of a long log
@@ -1517,9 +1518,39 @@ def slot_bound(ceiling: Ceiling | None, override: SlotOverride | None) -> tuple[
     return min(window_bound(ceiling), SLOT_WAIT_MAX), f"what is left of --wait, at least {SLOT_WAIT}s"
 
 
+@dataclass(frozen=True)
+class TurnWaits:
+    """MERGE TURNS: what is left, over a merge's turns, of THE SLOT WAIT (``slot``, set by ``source``) and
+    of THE WINDOW WAIT (``window``), each its own. One turn spends at most ``TURN_SLOT_WAIT`` of either."""
+
+    slot: int
+    source: str
+    window: int
+
+    def turn(self) -> "TurnWaits":
+        """One turn's part. At least a second of each: the wait that is left decides, not one the box is free of."""
+        source = self.source if self.slot <= TURN_SLOT_WAIT else "the most one merge turn waits"
+        return TurnWaits(max(1, min(self.slot, TURN_SLOT_WAIT)), source, max(1, min(self.window, TURN_SLOT_WAIT)))
+
+    def after(self, gave: "TurnWaits", status: int, took: int) -> "TurnWaits | None":
+        """What a refusal with ``status``, ``took`` seconds after the slot was given ``gave``, leaves;
+        None when the wait it ended is spent. The slot waits a window out before it waits for a free
+        slot, so a window's refusal spent that wait alone, and a busy slot's spent all of its own
+        after whatever the window took."""
+        if status == WINDOW_STATUS:
+            left = replace(self, window=self.window - gave.window)
+            return left if left.window > 0 else None
+        left = replace(self, slot=self.slot - gave.slot, window=self.window - max(0, took - gave.slot))
+        return left if left.slot > 0 else None
+
+
 class SlotRefused(cli.Exit):
-    """MERGE TURNS: the slot refused a turn's first build before its command started, so the merge
-    may give its turn back and queue again; its message is the ordinary refusal's."""
+    """MERGE TURNS: the slot refused a turn's first build before its command started, so the merge may give
+    its turn back and queue again with ``left`` (None: the wait is spent). Its message is the ordinary refusal's."""
+
+    def __init__(self, rc: int, message: str, left: TurnWaits | None) -> None:
+        super().__init__(rc, message)
+        self.left = left
 
 
 def config_touched(drift: Drift) -> bool:
@@ -1561,14 +1592,14 @@ def retained_build_logs(paths: tuple[str, ...]) -> str:
 def merge_build(
     session: GhSession, repo: str, pr: str, gated: str, drift: Drift, config: BuildConfig | None, *,
     checkout: str | None = None, ceiling: Ceiling | None = None, override: str = "",
-    slot_wait: SlotOverride | None = None, clock: Clock | None = None, turn: bool = False,
+    slot_wait: SlotOverride | None = None, clock: Clock | None = None, turn: TurnWaits | None = None,
 ) -> BuildVerdict | None:
     """Build the would-be merge commit when ``config`` (``read_config``'s: read on every merge, since
     its trigger may be ``always``) and the drift read ask for it (the module docstring); return to
     merge, or end the command with its refusal. ``checkout`` is ``merge -C``'s clone (None: the
     working directory); ``override`` is ``--override``'s reason;
     ``slot_wait`` THE SLOT WAIT's override; ``clock`` dates THE MERGE REF's jobs (None: the
-    environment's); ``turn`` says the merge holds its turn (MERGE TURNS). A skip carries a verdict only for a PR touching a guard input."""
+    environment's); ``turn`` the waits left to a merge that holds its turn (MERGE TURNS). A skip carries a verdict only for a PR touching a guard input."""
     touched = config_touched(drift)
 
     def note(state: str) -> None:
@@ -1628,7 +1659,7 @@ def merge_build(
 def refresh_build(
     repo: str, pr: str, verdict: BuildVerdict, base_sha: str, *,
     checkout: str | None, ceiling: Ceiling | None, prior_override_base: str | None, require_disjoint: bool = False,
-    slot_wait: SlotOverride | None = None, turn: bool = False,
+    slot_wait: SlotOverride | None = None, turn: TurnWaits | None = None,
 ) -> BuildVerdict:
     """Rebuild an admitted candidate on the newly observed base (BASE FRESHNESS)."""
     if os.name == "nt":
@@ -1693,7 +1724,7 @@ class _Subject:
     disjoint_from: str | None = None
     clone: str = ""  # the clone the build borrows from, once found (THE WINDOW WAIT's --own-checkout)
     slot_wait: SlotOverride | None = None  # THE SLOT WAIT's override
-    turn: bool = False  # MERGE TURNS: the merge holds its turn, so both of the slot's waits are capped
+    turn: TurnWaits | None = None  # MERGE TURNS: the waits left to a merge that holds its turn; None: no turn
     unnamed: str = ""  # what a dry run's plan report ends by saying when its base names no branch
     dry_logs: str = "dry-run"  # what stands for the PR in a dry run's log path (LOG RETENTION)
 
@@ -1707,7 +1738,7 @@ def _build(
     refresh: bool = False,
     prior_shared_failure: bool = False,
     slot_wait: SlotOverride | None = None,
-    turn: bool = False,
+    turn: TurnWaits | None = None,
     merge_ref: MergeRef | None = None,
     unnamed: str = "",
     dry_logs: str = "dry-run",
@@ -1926,10 +1957,11 @@ def _build_in_scratch(
             try:
                 _no_verdict(subject.label, stop, run_config, ran, "the build of its merge commit")
             except cli.Exit as exc:
-                # The slot's exit 1 with the command never started is its own refusal (fleetworker/slot.py).
+                # These exits with the command never started are the slot's own refusals (fleetworker/slot.py).
                 # Not for a refresh: a merge write may already have been sent.
-                if subject.turn and not refresh and not ran.started and ran.done.rc == 1:
-                    raise SlotRefused(exc.rc, exc.message) from None
+                if (subject.turn is not None and ran.gave is not None and not refresh and not ran.started
+                        and ran.done.rc in (1, WINDOW_STATUS)):
+                    raise SlotRefused(exc.rc, exc.message, subject.turn.after(ran.gave, ran.done.rc, ran.took)) from None
                 raise
         cli.say(f"merge build {subject.label}: FAILED (exit {ran.status}) after {ran.took}s; its output:")
         for line in _shown(ran.log):
@@ -2272,7 +2304,7 @@ class _Ran:
     ``took`` the seconds the command ran (with no sign of its start, the whole wait for the
     wrapper), ``log_dir`` the durable copy's directory when kept, and ``started`` whether it did start;
     ``earlier`` the build history as this run found it; ``slot_wait`` THE SLOT WAIT's bound and what
-    set it, when the run went through a slot (None: bare)."""
+    set it, when the run went through a slot (None: bare); ``gave`` both waits, under a merge turn."""
 
     status: str
     done: proc.Completed
@@ -2282,6 +2314,7 @@ class _Ran:
     started: bool = True
     earlier: tuple[buildhistory.Row, ...] = ()
     slot_wait: tuple[int, str] | None = None
+    gave: TurnWaits | None = None
 
 
 _STAGING_AGE = 7 * 86400
@@ -2474,15 +2507,15 @@ def _run(
         wrapped.append(f"{subject.repo}#{subject.pr}")
     bound = float(config.timeout)
     slot_wait: tuple[int, str] | None = None
+    gave: TurnWaits | None = None
     if runner:
         # THE SLOT WAIT and THE WINDOW WAIT: their bounds read now, after the setup, from what is
         # left of the ceiling. The one slot call: a flag the slot takes goes here.
         slot_wait = slot_bound(ceiling, subject.slot_wait)
         window = window_bound(ceiling)
-        if subject.turn:
-            window = min(window, TURN_SLOT_WAIT)
-            if slot_wait[0] > TURN_SLOT_WAIT:
-                slot_wait = TURN_SLOT_WAIT, "the most one merge turn waits"
+        if subject.turn is not None:
+            gave = subject.turn.turn()
+            slot_wait, window = (gave.slot, gave.source), gave.window
         where_run = (
             f"in a run-time slot (a free slot waited for up to {slot_wait[0]}s, {slot_wait[1]};"
             f" a measurement on this box waited for up to {window}s)"
@@ -2494,8 +2527,8 @@ def _run(
                       f" within {SHORT_BOUND}s)" if short else
                       f"; an ordinary batch, not the short class (timeout {config.timeout}s exceeds its {SHORT_BOUND}s)")
         wrapped = ["bash", runner, "execution", "slot", "--cpu", "--wait", str(slot_wait[0]),
-                   f"--wait-window={window}", *own, *(["--short"] if short else []), "--deadline", str(config.timeout),
-                   "--", *wrapped]
+                   f"--wait-window={window}", *own, *(["--tell-window"] if gave is not None else []),
+                   *(["--short"] if short else []), "--deadline", str(config.timeout), "--", *wrapped]
         bound += slot_wait[0] + window + 120
     else:
         where_run = "bare (this box has no run-time slots)"
@@ -2554,7 +2587,7 @@ def _run(
     if candidate is not None and outcome == "passed" and log_dir is not None and ran_for is not None:
         buildhistory.settle(subject.repo, config.command, ran_for, log_dir, candidate)  # the retention completed
     return _Ran("" if timed_out else rc_text, done, took if ran_for is None else ran_for,
-                log, log_dir, ran_for is not None, tuple(earlier), slot_wait)
+                log, log_dir, ran_for is not None, tuple(earlier), slot_wait, gave)
 
 
 def _guard(subject: _Subject, command: str, checkout: str, env: dict[str, str]) -> None:

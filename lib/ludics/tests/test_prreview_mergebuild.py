@@ -37,6 +37,7 @@ from ludics import cli, grammar, proc
 from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, load_config
+from ludics.fleetworker import slot as slot_mod
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
 
@@ -2048,38 +2049,43 @@ class OwnMeasurement(Repo):
         self.assertNotIn("is your own", out)
         self.assertNotIn("conclude your", out)
 
-    def test_a_turn_caps_both_slot_waits_and_its_first_refusal_can_be_requeued(self) -> None:
+    def test_a_turn_gives_the_slot_part_of_each_wait_and_its_first_refusal_says_what_is_left(self) -> None:
         """MERGE TURNS (#1921). A refresh's refusal stands: a merge write may be out."""
         head, _ = self.sides("keep", "seam() { :; }")
         config = BuildConfig("true", ("*.sh",))
+        waits = mergebuild.TurnWaits(1800, "the default", 1800)
 
-        def refused(*, turn: bool, refresh: bool = False, rc: int = 1, override: int | None = None) -> cli.Exit:
-            wait = None if override is None else mergebuild.SlotOverride(override, "--slot-wait")
+        def refused(turn: mergebuild.TurnWaits | None, rc: int = 1, *, refresh: bool = False) -> cli.Exit:
             with (
                 mock.patch.object(mergebuild, "_slot_runner", return_value=self.runner(rc)),
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
                 self.assertRaises(cli.Exit) as caught,
             ):
                 mergebuild._build(  # pyright: ignore[reportPrivateUsage]
-                    "owner/repo", "7", head, "main", self.tip, config, "test", checkout=self.clone,
-                    turn=turn, refresh=refresh, slot_wait=wait,
+                    "owner/repo", "7", head, "main", self.tip, config, "test", checkout=self.clone, turn=turn, refresh=refresh,
                 )
             return caught.exception
 
-        def waits() -> tuple[str, str]:
+        def given() -> tuple[str, str, bool]:
             argv = Path(self.dir, "argv").read_text().split("\n")
-            return argv[argv.index("--wait") + 1], next(w for w in argv if w.startswith("--wait-window="))
+            return (argv[argv.index("--wait") + 1], next(w for w in argv if w.startswith("--wait-window=")),
+                    "--tell-window" in argv)
 
-        exc = refused(turn=True)
-        self.assertIsInstance(exc, mergebuild.SlotRefused)
-        self.assertEqual(exc.rc, 3)
-        self.assertEqual(waits(), ("600", "--wait-window=600"))
-        refused(turn=True, override=5)
-        self.assertEqual(waits(), ("5", "--wait-window=600"), "a shorter --slot-wait stands")
-        self.assertNotIsInstance(refused(turn=True, refresh=True), mergebuild.SlotRefused)
-        self.assertNotIsInstance(refused(turn=True, rc=4), mergebuild.SlotRefused, "an unread registry is no busy slot")
-        self.assertNotIsInstance(refused(turn=False), mergebuild.SlotRefused)
-        self.assertEqual(waits(), ("1800", "--wait-window=1800"), "no turn: as before")
+        for rc, slot, window in ((1, 1200, 1800), (mergebuild.WINDOW_STATUS, 1800, 1200)):
+            with self.subTest(rc=rc):
+                exc = refused(waits, rc)
+                assert isinstance(exc, mergebuild.SlotRefused) and exc.left is not None
+                self.assertEqual((exc.rc, exc.left.slot, exc.left.window), (3, slot, window))
+                self.assertEqual(given(), ("600", "--wait-window=600", True))
+        exc = refused(mergebuild.TurnWaits(5, "--slot-wait", 1800))
+        assert isinstance(exc, mergebuild.SlotRefused)
+        self.assertIsNone(exc.left)
+        self.assertEqual(given(), ("5", "--wait-window=600", True), "a shorter --slot-wait stands")
+        self.assertNotIsInstance(refused(waits, refresh=True), mergebuild.SlotRefused)
+        self.assertNotIsInstance(refused(waits, 4), mergebuild.SlotRefused, "an unread registry is no busy slot")
+        self.assertNotIsInstance(refused(None), mergebuild.SlotRefused)
+        self.assertEqual(given(), ("1800", "--wait-window=1800", False), "no turn: as before")
+        self.assertEqual(mergebuild.WINDOW_STATUS, slot_mod.WINDOW_STATUS)
 
 
 class ShortLane(Repo):

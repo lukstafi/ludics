@@ -431,34 +431,33 @@ class ClientLease(unittest.TestCase):
         self.assertIn("held by owner/name#8", refused.exception.message)
         self.assertEqual(call.call_args_list, [mock.call("take", timeout=10), mock.call("take", timeout=5)])
 
-    def test_a_turn_goes_on_unleased_only_when_the_anchor_never_answers(self) -> None:
-        """#1921: an outage as long as the lease's life; any answer starts that time again."""
-        for rcs, unleased in (([255] * 60, True), ([124] * 60, True), ([1], False), ([127], False)):
-            for turn in (True, False):
-                with self.subTest(rc=rcs[0], turn=turn):
-                    elapsed = 0.0
+    def test_a_turn_rides_out_a_short_silence_and_never_enters_on_a_long_one(self) -> None:
+        """#1921: a silent anchor says nothing of a holder another box may be renewing for."""
+        silent, taken = [255, 124, 255], proc.Completed(0, "taken\n", "")
+        for rcs, turn, entered in ((silent, True, True), (silent, False, False), ([255] * 60, True, False),
+                                   ([1], True, False), ([127], True, False)):
+            with self.subTest(rcs=rcs[:3], turn=turn):
+                elapsed = 0.0
 
-                    def advance(seconds: float) -> None:
-                        nonlocal elapsed
-                        elapsed += seconds
+                def advance(seconds: float) -> None:
+                    nonlocal elapsed
+                    elapsed += seconds
 
-                    replies = [proc.Completed(0, "held\t8\n", ""), *(proc.Completed(rc, "", "") for rc in rcs)]
-                    lease = mergelease.MergeLease("owner/name", "7", wait=3600, turn=turn)
-                    err = io.StringIO()
-                    entered = False
-                    with (
-                        mock.patch.object(proc, "run_tool", side_effect=replies),
-                        contextlib.redirect_stderr(err),
-                        contextlib.suppress(cli.Exit),
-                        lease.held(FuncClock(time=lambda: elapsed, sleep=advance)),
-                    ):
-                        entered = True
-                        lease.verify()
-                        lease.require_current()
-                    self.assertEqual(entered, unleased and turn)
-                    if entered:
-                        self.assertGreaterEqual(elapsed, mergelease.TTL)
-                        self.assertIn("merging without a turn", err.getvalue())
+                replies = [proc.Completed(0, "held\t8\n", ""), *(proc.Completed(rc, "", "") for rc in rcs), taken,
+                           proc.Completed(0, "released\n", "")]
+                lease = mergelease.MergeLease("owner/name", "7", wait=3600, turn=turn)
+                inside = False
+                refused: cli.Exit | None = None
+                with mock.patch.object(proc, "run_tool", side_effect=replies), contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        with lease.held(FuncClock(time=lambda: elapsed, sleep=advance)):
+                            inside = True
+                    except cli.Exit as exc:
+                        refused = exc
+                self.assertEqual(inside, entered)
+                self.assertEqual(None if refused is None else refused.rc, None if entered else 3)
+                if len(rcs) > 3:
+                    self.assertGreaterEqual(elapsed, mergelease.TTL)
 
     def test_a_turns_wait_that_runs_out_refuses(self) -> None:
         elapsed = 0.0

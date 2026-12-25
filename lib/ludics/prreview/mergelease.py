@@ -3,7 +3,6 @@
 Reads only the configured fleet anchor and its merge-lease protocol. Only a recognized acquisition
 or renewal sets a deadline. An unanswered renewal leaves the current deadline in force. An
 explicit loss or a reply outside the renewal allowlist invalidates the proof immediately.
-Only a merge turn may go on without a lease, and only when the anchor gives no answer (``MergeLease``).
 """
 
 import os
@@ -51,14 +50,12 @@ class _Unanswered(cli.Exit):
 
 
 class MergeLease:
-    """``wait``: how long acquisition may take, ``WAIT`` by default. ``turn``: a merge turn (merge.py's MERGE LEASE), which
-    goes on unleased once the anchor has not answered for ``TTL`` seconds: by then the lease of any holder
-    that cannot reach it either has expired."""
+    """``wait``: how long acquisition may take, ``WAIT`` by default. ``turn``: a merge turn
+    (merge.py's MERGE LEASE), whose long wait rides out an anchor that gives no answer for less than ``TTL``."""
 
     def __init__(self, repo: str, pr: str, *, wait: float | None = None, turn: bool = False) -> None:
         self._wait = wait
         self.turn = turn
-        self.unleased = False
         self.repo = repo
         self.pr = pr
         self.subject = f"{shlex.quote(repo)}#{pr}"
@@ -110,12 +107,8 @@ class MergeLease:
             try:
                 reply = self._call("take", timeout=min(_CALL_TIMEOUT, max(1, remaining)))
             except cli.Exit as exc:
-                if not (self.turn and isinstance(exc, _Unanswered)):
+                if not (self.turn and isinstance(exc, _Unanswered)) or clock.time() - answered >= TTL:
                     fail(exc.rc, f"NOT merging {self.subject}: {exc.message}")
-                if clock.time() - answered >= TTL:
-                    self.unleased = True
-                    warn(f"{self.subject}: {exc.message} No answer for {TTL}s: merging without a turn, so another merge may move the base")
-                    return
                 clock.sleep(_POLL)
                 continue
             answered = clock.time()
@@ -162,9 +155,6 @@ class MergeLease:
     @contextmanager
     def held(self, clock: Clock) -> Generator[None]:
         self._take(clock)
-        if self.unleased:
-            yield
-            return
         heartbeat = threading.Thread(target=self._heartbeat, name="merge-lease", daemon=True)
         try:
             warn(f"{self.subject}: acquired merge lease on {self._anchor}")
@@ -185,14 +175,10 @@ class MergeLease:
 
     def verify(self) -> None:
         """Renew before the final ref read, leaving the ref read adjacent to the merge call."""
-        if self.unleased:
-            return
         self._renew()
         self.require_current()
 
     def require_current(self) -> None:
-        if self.unleased:
-            return
         if self._lost or _lease_time() >= self._valid_until:
             detail = f" Last renewal: {self._renewal_failure}" if self._renewal_failure else ""
             fail(3, f"NOT merging {self.subject}: merge lease ownership expired or was lost on {self._anchor}.{detail} Re-run merge.")
