@@ -112,9 +112,29 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/bg-run-test.XXXXXX") || exit 1
 # Physical path, so the directories the cases name are the ones bg-run.sh sees; on macOS $TMPDIR
 # sits under /var, a link to /private/var.
 TMP=$(CDPATH= cd "$TMP" && pwd -P) || exit 1
-# Every background process a case starts is recorded here and killed on the way out, so a failed
-# case cannot leave a sleeper behind.
+# Every background process a case starts is recorded here, `<pid>:<SECONDS when recorded>`, and
+# killed on the way out, so a failed case cannot leave a sleeper behind. Most have ended by then, and
+# macOS hands pids out in order and wraps at 99999: a busy Mac gives the same pid to another process
+# within a minute, less than this suite takes. Killed by bare pid, that process was some other
+# suite's (ludics#2031). So only a process at least as old as its record is still the suite's.
+# Boundary: this trap alone; a case that kills its own process does so seconds after recording it.
+# Where ps does not list processes, nothing is killed, and a leftover sleeper runs out by itself.
 BGPIDS=
+bg_note() { local p; for p in "$@"; do BGPIDS="$BGPIDS $p:$SECONDS"; done; }
+# bg_ours: the recorded pids that still name the process recorded. A process taking a freed pid
+# starts after the record, by a whole wrap; the one second allows for the two clocks' rounding.
+bg_ours() {
+  local now=$SECONDS
+  # shellcheck disable=SC2086 # one record per word
+  { printf '%s\n' $BGPIDS; echo --; ps -A -o pid=,etime= 2>/dev/null; } | awk -v now="$now" '
+    $0 == "--" { listing = 1; next }
+    !listing { if (split($0, r, ":") == 2) age[r[1]] = now - r[2]; next }
+    $1 in age {
+      n = split($2, t, /[-:]/); s = t[n] + 60 * t[n - 1] + (n > 2 ? 3600 * t[n - 2] : 0) + (n > 3 ? 86400 * t[n - 3] : 0)
+      if (s + 1 >= age[$1]) print $1
+    }'
+}
+bg_end() { local p; for p in $(bg_ours); do kill -9 "$p" 2>/dev/null; done; }
 # ludics#925: a 0 exit counts only from the foot. SUITE_AT_FOOT is set after the last case, so a
 # stray `exit 0` (a helper's, or a skip's) that leaves cases unrun fails here instead of passing.
 # Boundary: the shell's own exit, read in this trap; a subshell's early exit is its caller's to read.
@@ -126,7 +146,7 @@ suite_foot() {
     exit 1
   }
 }
-trap 'suite_rc=$?; for p in $BGPIDS; do kill -9 "$p" 2>/dev/null; done; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
+trap 'suite_rc=$?; bg_end; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 # From inside it, so the relative-directory cases below cannot touch the caller's tree.
 cd "$TMP" || exit 1
 
@@ -159,7 +179,7 @@ fresh() { d=$("$BG" new "$TMP/$1") || ko "new under $TMP/$1 failed"; }
 bg_start() {
   local d=$1; shift
   "$BG" start "$d" -- "$@" > /dev/null 2>&1 &
-  S=$!; BGPIDS="$BGPIDS $S"
+  S=$!; bg_note "$S"
 }
 
 # --- a finished run ------------------------------------------------------------------------------
@@ -226,7 +246,7 @@ twin_news() {
   a=$!
   env BG_RUN_NEW_GATE="$gate" "$@" "$bg" new "$par" > "$par.b" 2>&1 &
   b=$!
-  BGPIDS="$BGPIDS $a $b"
+  bg_note "$a" "$b"
   while [ ! -e "$gate.$a" ] || [ ! -e "$gate.$b" ]; do
     [ "$i" -lt 1000 ] || break
     sleep 0.01; i=$((i + 1))
@@ -259,7 +279,7 @@ env BG_RUN_NEW_GATE="$par.g1" PATH="$TMP/bin-racy:$PATH" "$BG" new "$par" > "$pa
 a=$!
 env BG_RUN_NEW_GATE="$par.g2" PATH="$TMP/bin-racy:$PATH" "$BG" new "$par" > "$par.b" 2>&1 &
 b=$!
-BGPIDS="$BGPIDS $a $b"
+bg_note "$a" "$b"
 while [ ! -e "$par.g1.$a" ] || [ ! -e "$par.g2.$b" ]; do
   [ "$i" -lt 1000 ] || break
   sleep 0.01; i=$((i + 1))
@@ -319,7 +339,7 @@ expect "...and start there runs and reads rc=5" 0 'rc=5' -- "$BG" wait "$d" --wi
 fresh killed
 bg_start "$d" sh -c 'echo "$$" > "$0"; exec sleep 60' "$TMP/killed.child"
 if until_file "$d/pid" 10 && until_file "$TMP/killed.child" 10; then
-  child=$(cat "$TMP/killed.child"); BGPIDS="$BGPIDS $child"
+  child=$(cat "$TMP/killed.child"); bg_note "$child"
   expect "control: while the task lives, a wait reads RUNNING (exit 3)" 3 RUNNING -- "$BG" wait "$d" --within 0
   kill -9 "$S" "$child" 2>/dev/null
   { wait "$S"; } 2>/dev/null
@@ -334,7 +354,7 @@ fi
 fresh orphan
 bg_start "$d" sleep 60
 if until_file "$d/pid" 10 && until_file "$d/cpid" 10; then
-  child=$(head -n 1 "$d/cpid"); BGPIDS="$BGPIDS $child"
+  child=$(head -n 1 "$d/cpid"); bg_note "$child"
   kill -9 "$S" 2>/dev/null
   { wait "$S"; } 2>/dev/null
   expect "a wrapper killed alone, its command still running, reads RUNNING, not DIED" 3 RUNNING -- \
@@ -350,7 +370,7 @@ fi
 # which never waits for it.
 d="$TMP/zombie"; mkdir -p "$d"
 sh -c 'sleep 0 & echo "$!" > "$0"; exec sleep 30' "$d/cpid" &
-zp=$!; BGPIDS="$BGPIDS $zp"
+zp=$!; bg_note "$zp"
 printf '99999999\n' > "$d/pid"
 zombie_seen=false
 if until_file "$d/cpid" 10; then
@@ -372,7 +392,7 @@ kill -9 "$zp" 2>/dev/null; { wait "$zp"; } 2>/dev/null
 # than the run recorded. A live sleep stands in for the unrelated process; the controls are the
 # same pid with its own start time recorded, and with none recorded (where ps could not say).
 sleep 30 &
-sp=$!; BGPIDS="$BGPIDS $sp"
+sp=$!; bg_note "$sp"
 sp_start=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$sp" 2>/dev/null | tr -d ' ') # ps-pipe-ok: ps -p prints one process, a line the pipe buffer holds whole
 if [ -n "$sp_start" ]; then
   d="$TMP/reused"; mkdir -p "$d"
@@ -390,6 +410,22 @@ printf '%s\n' "$sp" > "$d/pid"
 expect "control: a pid with no start time recorded falls back to kill -0 (RUNNING)" 3 RUNNING -- \
   "$BG" wait "$d" --within 0
 kill -9 "$sp" 2>/dev/null; { wait "$sp"; } 2>/dev/null
+
+# The suite's own exit trap over a reused pid (ludics#2031): a process younger than the record of its
+# pid is another's, and lives; the control is the same kind of process recorded as it started. Each is
+# judged by what ended it, since kill -0 answers for a killed child this shell has yet to reap: a
+# TERM sent after the trap ends (143) only what the trap's KILL (137) did not.
+sleep 30 &
+sp=$!; bg_note "$sp"
+sleep 30 &
+own=$!; bg_note "$own"
+( BGPIDS="$sp:$((SECONDS - 60)) $own:$SECONDS"; bg_end )
+kill -TERM "$sp" "$own" 2>/dev/null
+{ wait "$own"; own_rc=$?; wait "$sp"; sp_rc=$?; } 2>/dev/null
+[ "$own_rc" -eq 137 ] && ok "control: the exit trap ends a process the suite recorded" \
+  || ko "the exit trap left a process the suite recorded (it ended $own_rc)"
+[ "$sp_rc" -eq 143 ] && ok "the exit trap spares a process that took a recorded pid later" \
+  || ko "the exit trap killed a process younger than the record of its pid (it ended $sp_rc)"
 
 # THE START TOKEN (ludics#786): what a real start records is this platform's kind -- on Linux the
 # tick, field 22 of /proc/<pid>/stat, which the oracle here reads with awk's $22 off a process whose
@@ -426,7 +462,7 @@ if [ "$os" = Linux ]; then
   cp "$(command -v sh)" "$TMP/paren/x) 1 2 3"
   sh -c 'read -r l < "/proc/$$/stat"; printf "%s\n" "$l" > "$0.tmp"; mv "$0.tmp" "$0"; exec "$1" -c "sleep 30; :"' \
     "$TMP/paren/stat0" "$TMP/paren/x) 1 2 3" &
-  sp=$!; BGPIDS="$BGPIDS $sp"
+  sp=$!; bg_note "$sp"
   if until_file "$TMP/paren/stat0" 10; then
     tk=$(awk '{ print $22 }' "$TMP/paren/stat0")
     for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(cat "/proc/$sp/comm" 2>/dev/null)" = 'x) 1 2 3' ] && break; sleep 0.2; done
@@ -520,7 +556,7 @@ expect "an explicit --within is taken as given, whatever the cap" 4 "of --within
 
 fresh late
 "$BG" wait "$d" --within 30 > "$TMP/late.out" 2>&1 &
-W=$!; BGPIDS="$BGPIDS $W"
+W=$!; bg_note "$W"
 sleep 2
 bg_start "$d" sh -c 'exit 0'
 wait "$W"; wrc=$?
@@ -581,7 +617,7 @@ twin_starts() {
   a=$!
   BG_RUN_CLAIM_GATE=$gate "$1" start "$TWIN_DIR" -- sh -c 'echo x >> "$0"; sleep 1' "$ran" > /dev/null 2>&1 &
   b=$!
-  BGPIDS="$BGPIDS $a $b"
+  bg_note "$a" "$b"
   # Open the gate once both starts stand at it (or after 10 s, when the counts below say why).
   while [ -z "$(find "$TMP" -maxdepth 1 -name "${gate##*/}.$a")" ] \
     || [ -z "$(find "$TMP" -maxdepth 1 -name "${gate##*/}.$b")" ]; do
@@ -604,7 +640,7 @@ expect "...and the losing start left the winner's verdict alone (rc=0)" 0 'rc=0'
 # nothing, so the winner's rc is what a wait reads.
 fresh lost-to-finished
 BG_RUN_CLAIM_GATE="$d.gate" "$BG" start "$d" -- sh -c 'touch "$0"' "$TMP/lost.ran" > "$TMP/lost.out" 2>&1 &
-L=$!; BGPIDS="$BGPIDS $L"
+L=$!; bg_note "$L"
 if until_exists "$d.gate.$L" 10; then
   printf '%s\n' 99999999 > "$d/pid"; printf '0\n' > "$d/rc"; : > "$d/log"
   : > "$d.gate"
@@ -751,7 +787,7 @@ set -m
 sleep 30 &
 sp=$!
 set +m
-BGPIDS="$BGPIDS $sp"
+bg_note "$sp"
 d="$TMP/stopped-reused"; mkdir -p "$d"
 printf '%s\n%s\n' "$sp" 'ThuJan100:00:001970' > "$d/pid"; cp "$d/pid" "$d/cpid"; : > "$d/stopped"
 expect "a stopped run whose wrapper pid a new group leader has taken reads STOPPED" 7 STOPPED -- "$BG" wait "$d" --within 0
@@ -764,7 +800,7 @@ expect "spawn returns while its command runs, printing the run directory new all
   "$BG" spawn "$p" -- sh -c 'while [ ! -e "$0" ]; do sleep 0.1; done; printf "%s\n" "$@"; exit 5' "$TMP/spawn-gate" 'a b' '$HOME'
 [ "$out" = "$p/run-1" ] && ok "...and prints that path and nothing else" || ko "spawn printed: $out"
 d="$p/run-1"
-for f in pid cpid; do [ -s "$d/$f" ] && BGPIDS="$BGPIDS $(head -n 1 "$d/$f")"; done
+for f in pid cpid; do [ -s "$d/$f" ] && bg_note "$(head -n 1 "$d/$f")"; done
 [ -s "$d/pid" ] && ok "...having waited for the start to publish its pid" || ko "spawn returned before the claim: $(ls -A "$d")"
 expect "a wait on a spawned run that is still going reads RUNNING" 3 RUNNING -- "$BG" wait "$d" --within 0
 : > "$TMP/spawn-gate"
@@ -830,12 +866,12 @@ set -m
 bash "$TMP/stopper.sh" "$BG" "$TMP/stop" "$TMP/tree.sh" "$TMP/stop.gc" > "$TMP/stopper.out" 2>&1 &
 sp=$!
 set +m
-BGPIDS="$BGPIDS $sp"
+bg_note "$sp"
 wait "$sp"; sprc=$?
 sout=$(cat "$TMP/stopper.out")
 d=$(sed -n 's/^dir //p' "$TMP/stopper.out")
 gc=$(cat "$TMP/stop.gc" 2>/dev/null)
-[ -n "$gc" ] && BGPIDS="$BGPIDS $gc"
+[ -n "$gc" ] && bg_note "$gc"
 [ "$sprc" -eq 0 ] && contains "$sout" caller-survived && contains "$sout" 'stop-rc 0' \
   && contains "$sout" "STOPPED $d: process group" \
   && ok "stop ends a live spawned run (STOPPED, exit 0), and its caller survives it" \
@@ -859,10 +895,10 @@ expect "a second stop there signals nothing (NOT RUNNING, exit 1)" 1 'NOT RUNNIN
 printf '%s\n' '#!/bin/sh' '( sh -c '"'"'trap "" TERM; echo $$ > "$0"; while :; do sleep 1; done'"'"' "$1" & )' 'exec sleep 300' > "$TMP/stubborn-tree.sh"
 d=$("$BG" spawn "$TMP/remnant" -- sh "$TMP/stubborn-tree.sh" "$TMP/remnant.gc")
 until_file "$TMP/remnant.gc" 10
-rgc=$(cat "$TMP/remnant.gc" 2>/dev/null); BGPIDS="$BGPIDS $rgc"
+rgc=$(cat "$TMP/remnant.gc" 2>/dev/null); bg_note "$rgc"
 rw=$(head -n 1 "$d/pid" 2>/dev/null)
 env BG_RUN_STOP_GRACE=60 "$BG" stop "$d" > "$TMP/remnant.stop" 2>&1 &
-rs=$!; BGPIDS="$BGPIDS $rs"
+rs=$!; bg_note "$rs"
 # A wrapper a non-reaping PID 1 leaves a zombie has exited, as bg-run.sh's own `running` reads it.
 proc_live() {
   kill -0 "$1" 2>/dev/null || return 1
@@ -885,7 +921,7 @@ fi
 # A command that ignores TERM gets KILL after the grace.
 d=$("$BG" spawn "$TMP/stubborn" -- sh -c 'trap "" TERM; : > "$0"; while :; do sleep 1; done' "$TMP/stubborn.ready")
 until_exists "$TMP/stubborn.ready" 10
-c=$(head -n 1 "$d/cpid" 2>/dev/null); BGPIDS="$BGPIDS $c"
+c=$(head -n 1 "$d/cpid" 2>/dev/null); bg_note "$c"
 expect "stop sends KILL to a command that ignores TERM, after BG_RUN_STOP_GRACE" 0 'TERM, then KILL after 1 s' -- \
   env BG_RUN_STOP_GRACE=1 "$BG" stop "$d"
 sleep 0.5
@@ -899,7 +935,7 @@ case $(ps -o stat= -p "${c:-99999999}" 2>/dev/null) in ''|Z*) ok "...and the com
 # signalling nothing.
 d=$(env -u FLEET_RUNNER_GRACE "$BG" spawn "$TMP/recorded" -- sh -c 'trap "" TERM; : > "$0"; while :; do sleep 1; done' "$TMP/recorded.ready")
 until_exists "$TMP/recorded.ready" 10
-c=$(head -n 1 "$d/cpid" 2>/dev/null); BGPIDS="$BGPIDS $c"
+c=$(head -n 1 "$d/cpid" 2>/dev/null); bg_note "$c"
 [ "$(sed -n 3p "$d/pid")" = 35 ] && ok "a start with no FLEET_RUNNER_GRACE records a 35 s stop grace in its pid" \
   || ko "the pid's third line is $(sed -n 3p "$d/pid" | od -c | head -n 2)"
 sed -n 1,2p "$d/pid" > "$TMP/recorded.pid2"
@@ -943,7 +979,7 @@ escape_spawn() {
   lock="$TMP/$2.lock"
   d=$("$1" spawn "$TMP/$2" -- sh "$TMP/slot-shaped.sh" "$TMP/batch.sh" "$TMP/escapee.pl" "$lock" "$TMP/$2.esc")
   esc=
-  until_file "$TMP/$2.esc" 10 && esc=$(cat "$TMP/$2.esc") && BGPIDS="$BGPIDS $esc"
+  until_file "$TMP/$2.esc" 10 && esc=$(cat "$TMP/$2.esc") && bg_note "$esc"
 }
 # lock_free <file>: 0 when no process holds its flock.
 lock_free() { perl -e 'use Fcntl qw(:flock); open my $f, ">>", $ARGV[0] or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$1"; }
@@ -995,7 +1031,7 @@ escape_spawn "$BG" escape-remnant
 if [ -n "$esc" ]; then
   ew=$(head -n 1 "$d/pid" 2>/dev/null); ec=$(head -n 1 "$d/cpid" 2>/dev/null)
   env BG_RUN_STOP_GRACE=60 "$BG" stop "$d" > "$TMP/escape-remnant.stop" 2>&1 &
-  rs=$!; BGPIDS="$BGPIDS $rs"
+  rs=$!; bg_note "$rs"
   i=0
   while { proc_live "${ew:-99999999}" || proc_live "${ec:-99999999}"; } && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
   sleep 0.5
@@ -1022,7 +1058,7 @@ printf '%s\n' '#!/bin/sh' 'for a do [ "$a" = -A ] && exit 1; done' 'exec /bin/ps
 chmod +x "$TMP/nops/ps"
 d=$("$BG" spawn "$TMP/stop-nops" -- sleep 300)
 if until_file "$d/cpid" 10; then
-  BGPIDS="$BGPIDS $(head -n 1 "$d/cpid")"
+  bg_note "$(head -n 1 "$d/cpid")"
   expect "without ps -A, stop still ends a live run" 0 "STOPPED $d: process group" -- \
     env PATH="$TMP/nops:$PATH" BG_RUN_STOP_GRACE=1 "$BG" stop "$d"
   expect "...which then reads STOPPED" 7 STOPPED -- env PATH="$TMP/nops:$PATH" "$BG" wait "$d" --within 0
@@ -1036,7 +1072,7 @@ expect "stop on a finished run signals nothing (exit 1)" 1 'NOT RUNNING: rc=0' -
 fresh stop-never
 expect "stop on a directory no start has claimed signals nothing" 1 'NOT RUNNING: STARTING' -- "$BG" stop "$d"
 sleep 30 &
-sp=$!; BGPIDS="$BGPIDS $sp"
+sp=$!; bg_note "$sp"
 d="$TMP/stop-reused"; mkdir -p "$d"
 printf '%s\n%s\n' "$sp" 'ThuJan100:00:001970' > "$d/pid"; cp "$d/pid" "$d/cpid"
 expect "stop on a pid the system reused (another start time) signals nothing" 1 'NOT RUNNING: DIED' -- "$BG" stop "$d"
@@ -1049,9 +1085,9 @@ set -m
 sh -c '"$0" start "$1" -- sleep 300; :' "$BG" "$d" > /dev/null 2>&1 &
 par=$!
 set +m
-BGPIDS="$BGPIDS $par"
+bg_note "$par"
 if until_file "$d/cpid" 10; then
-  BGPIDS="$BGPIDS $(head -n 1 "$d/pid") $(head -n 1 "$d/cpid")"
+  bg_note "$(head -n 1 "$d/pid")" "$(head -n 1 "$d/cpid")"
   expect "stop refuses a start-launched run that shares its caller's group (exit 2)" 2 'no process group of its own' -- \
     "$BG" stop "$d"
   expect "...which runs on (RUNNING)" 3 RUNNING -- "$BG" wait "$d" --within 0
@@ -1093,7 +1129,7 @@ if command -v zsh > /dev/null 2>&1; then
   fresh zsh
   # shellcheck disable=SC2016 # the single quotes are zsh's to expand
   zsh -fc '"$0" start "$1" -- printf "%s\n" "owner/repo#12" "a b" "\$HOME"' "$BG" "$d" > /dev/null 2>&1 &
-  BGPIDS="$BGPIDS $!"
+  bg_note "$!"
   expect "zsh: a start issued through zsh -c finishes (rc=0)" 0 'rc=0' -- "$BG" wait "$d" --within 20
   [ "$(cat "$d/log")" = "$(printf '%s\n' 'owner/repo#12' 'a b' '$HOME')" ] \
     && ok "...with its arguments passed through intact" || ko "zsh start logged: $(cat "$d/log")"
