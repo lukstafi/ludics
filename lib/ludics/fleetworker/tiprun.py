@@ -150,6 +150,15 @@ execution until a pass runs. The registry rechecks loop citations and excludes a
 halt under lock. After a refused credit retry the ordinary start only on a confirmed still
 launching reservation bound to the same commit. An uncertain conclusion needs reconciliation, never a blind start.
 
+THE LEG (ludics#964). ``--leg <name>``, on an ``"integration": true`` request with no backend, says the
+run is one of the integration legs the tested commit declares (``.github/integration-legs``,
+ludics/integrationlegs.py). The file is read from GitHub at the revision, before anything is reserved,
+and the run starts only when its command is word for word the one declared for that leg: a leg not
+declared, another command, or a file that is missing, malformed or unread is ``TIP-RUN NOT STARTED``
+(exit 1). So one leg's pass can never be recorded as another's. The mark goes to the registry beside
+the request (``integration_leg``, registry.py). The boundary: it compares words, and does not judge
+what the command runs.
+
 THE FREE-SPACE FLOOR (ludics#991): ``execution leg``'s (leg.py, THE FREE-SPACE FLOOR; one program,
 ``FLOOR_PY``, and one knob, FLEET_LEG_MIN_FREE_GIB, read where the verb runs and carried to the box as
 an argument; a value that is no whole number is a usage refusal before GitHub or the anchor is asked,
@@ -290,7 +299,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any, cast
 
-from ludics import bgrun, cli, proc
+from ludics import bgrun, cli, integrationlegs, proc
 from ludics.fleetworker.config import Config, fetch_timeout_s
 from ludics.fleetworker import lease, revision
 from ludics.fleetworker.execution import field, gh_timeout, listing, pending_windows, record_of, records_of, same_checkout
@@ -312,7 +321,7 @@ from ludics.fleetworker.transport import (
 USAGE = (
     "execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop]"
     " [--pin-backend <backend>] [--credit]"
-    " [--reserved <id>] -- <command> [args...],"
+    " [--reserved <id>] [--leg <leg>] -- <command> [args...],"
     " or tip-run --wait <id> [--within <s>] [--tip <branch>]"
 )
 SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -441,6 +450,7 @@ class TipRunArgs:
     reserved: str = ""  # THE RESERVED RUN: the slot reservation the run takes its slot under
     credit: bool = False
     pin_backend: str = ""  # THE PINNED CC LOOP: the backend the command must pin, on a purpose naming none
+    leg: str = ""  # THE LEG: the declared integration leg the command must be
 
 
 @dataclass(frozen=True)
@@ -473,7 +483,7 @@ def parse_wait(args: list[str]) -> WaitArgs:
 
 def parse(args: list[str]) -> TipRunArgs:
     payload, checkout, runs, cpu, tip, id_prefix, base, full_loop, reserved, pin = "", "", "", False, "", "", "", False, "", ""
-    credit = False
+    credit, leg = False, ""
     i = 0
     while i < len(args):
         arg = args[i]
@@ -496,6 +506,12 @@ def parse(args: list[str]) -> TipRunArgs:
             if i + 1 >= len(args) or not BACKEND.fullmatch(args[i + 1]):
                 die("execution tip-run: --pin-backend takes a backend name ([A-Za-z0-9][A-Za-z0-9_.-]*)")
             pin = args[i + 1]
+            i += 2
+            continue
+        if arg == "--leg":
+            if i + 1 >= len(args) or not integrationlegs.NAME.fullmatch(args[i + 1]):
+                die("execution tip-run: --leg takes an integration leg's name ([a-z0-9][a-z0-9-]*)")
+            leg = args[i + 1]
             i += 2
             continue
         if arg == "--reserved":
@@ -533,7 +549,9 @@ def parse(args: list[str]) -> TipRunArgs:
                 die(f"execution tip-run: {'--base' if base else '--tip'} names the base, so it must be a branch name of origin, not {named!r}")
             if credit and not (tip and id_prefix and pin and not full_loop):
                 die("execution tip-run: --credit requires --tip, --id-prefix and --pin-backend on a cc loop")
-            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved, credit, pin)
+            if leg and (pin or full_loop):
+                die("execution tip-run: --leg is one leg of a repository's integration run, so it goes with no backend pin and no --credit")
+            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved, credit, pin, leg)
         elif not payload and not arg.startswith("-"):
             payload = arg
         else:
@@ -563,6 +581,8 @@ def request_problem(request: Any, tip: bool = False, allocate: bool = False) -> 
         return "transport must be coordinator: a loop run is the coordinator's own"
     if "standing" in fields:
         return "a loop run is never standing: it is one run, concluded when it ends"
+    if "integration_leg" in fields:
+        return "--leg names the leg, once the command is found to be that leg's (THE LEG), so the payload names no integration_leg"
     named = fields.get("requested_revision")
     if tip:
         if "requested_revision" in fields:
@@ -571,6 +591,26 @@ def request_problem(request: Any, tip: bool = False, allocate: bool = False) -> 
     if not (isinstance(named, str) and SHA40.fullmatch(named)):
         return "requested_revision must be exactly one full 40-hex commit SHA, the revision the run checks out, or --tip <branch>"
     return None
+
+
+def leg_problem(repo: str, sha: str, leg: str, command: list[str], timeout: float) -> str:
+    """THE LEG: why the run may not be ``leg`` of the commit, or ""."""
+    done = proc.run_tool("gh", ["api", "--hostname", "github.com", "-H", "Accept: application/vnd.github.raw",
+                                f"repos/{repo}/contents/{integrationlegs.PATH}?ref={sha}"],
+                         stdin=subprocess.DEVNULL, timeout=timeout)
+    if done.rc != 0:
+        said = (done.stderr.strip().splitlines() or [f"gh exit {done.rc}"])[-1].strip()
+        return f"{integrationlegs.PATH} at {sha} in {repo} could not be read ({said})"
+    legs = integrationlegs.parse(done.stdout)
+    if isinstance(legs, str):
+        return f"at {sha} in {repo}, {legs}"
+    declared = legs.commands.get(leg)
+    if declared is None:
+        return f"{integrationlegs.PATH} at {sha} declares no leg {leg} (it has {', '.join(legs.commands)})"
+    if declared != command:
+        return (f"the command is not leg {leg}'s at {sha}: {integrationlegs.PATH} declares {shlex.join(declared)},"
+                f" and this run is {shlex.join(command)}")
+    return ""
 
 
 def ran_prefix(command: list[str]) -> str:
@@ -826,6 +866,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     named_backend = loop_backend(cast(dict[str, Any], request))
     if parsed.credit and (named_backend or cast(dict[str, Any], request).get("integration") is not True):
         die("execution tip-run: --credit requires a non-GPU integration request")
+    if parsed.leg and cast(dict[str, Any], request).get("integration") is not True:
+        die("execution tip-run: --leg requires an integration request (\"integration\": true)")
     if parsed.pin_backend and named_backend and parsed.pin_backend != named_backend:
         die(f"execution tip-run: --pin-backend {parsed.pin_backend} is not the backend this request's purpose names"
             f" ({named_backend}); THE PINNED CC LOOP's flag names the purpose's own backend or stands alone")
@@ -844,6 +886,9 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         fields = {**fields, "requested_revision": read}
         err(f"TIP-RUN TIP {label}: {parsed.tip} is {read} in {repo} on GitHub now; the run checks out that commit")
     box, sha = fields["execution_host"], fields["requested_revision"]
+    if parsed.leg and (why := leg_problem(str(fields["repository"]), sha, parsed.leg, parsed.command, gh_timeout(cfg))):
+        cli.say(f"TIP-RUN NOT STARTED {label}: {why}; nothing reserved")
+        return 1
 
     listed = listing(cfg)
     records = records_of(listed.out) if listed.rc == 0 else None
@@ -874,7 +919,8 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     # THE RESERVED RUN: a run in the reserved slot names it beside the request (registry.py, THE SLOT RESERVATION).
     refused: list[str] = []
     rc = fleet_worker(cfg, ["execution", "run"], {**fields, "tip_run": True,
-                                                   **({"reserved_by": parsed.reserved} if parsed.reserved else {})},
+                                                   **({"reserved_by": parsed.reserved} if parsed.reserved else {}),
+                                                   **({"integration_leg": parsed.leg} if parsed.leg else {})},
                       refusal=refused)
     if rc != 0:
         if rc == 4:

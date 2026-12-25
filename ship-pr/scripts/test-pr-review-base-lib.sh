@@ -142,6 +142,7 @@ TIP_PULLS=""
 # `.github/ship-pr-advisory-checks` as the Contents API serves it raw: what `--advisory-red` reads
 # for the jobs of a red run (ludics-lite#651).
 ADVISORY_LIST=""
+LEGS=""
 HEAD_PR=""
 HEAD_CHECKS=""
 HEAD_RUNS=""
@@ -313,6 +314,7 @@ reset_fixture() {
   WORKFLOW_DIR='[{"type":"file","path":".github/workflows/ci.yml"}]'
   TIP_PULLS='[]'
   ADVISORY_LIST=""
+  LEGS=""
   HEAD_PR='{}'
   HEAD_CHECKS='{"check_runs":[]}'
   HEAD_RUNS='{"workflow_runs":[]}'
@@ -448,6 +450,16 @@ gh() {
     ;;
   # The repository's advisory list, which only `--advisory-red` reads (ludics-lite#651), raw.
   "repos/$REPO/contents/.github/ship-pr-advisory-checks") response="$ADVISORY_LIST" ;;
+  # The integration legs the commit declares (ludics#964), read only where a record stands: LEGS, or
+  # none (a 404, confirmed by the directory's listing).
+  "repos/$REPO/contents/.github/integration-legs?ref="*)
+    response="$LEGS"
+    if [ -z "$response" ]; then
+      printf 'gh: Not Found (HTTP 404)\n' >&2
+      return 1
+    fi
+    ;;
+  "repos/$REPO/contents/.github?ref="*) response='[{"name":"workflows"}]' ;;
   "repos/$REPO/contents/"*) response="$WORKFLOW_YAML" ;;
   "repos/$REPO/compare/"*)
     # Oldest first, so each commit's first parent is the one before it and the first commit's is

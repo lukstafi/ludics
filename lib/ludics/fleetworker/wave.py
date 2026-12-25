@@ -76,14 +76,16 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     file is ``reserve/<task>-<suffix>.json``
   loops             {<name>: {box, purpose, checkout, tip, command    default: {}
                     [, cpu][, integration][, poll][, reserve_slot][, standby {box, checkout}]
-                    [, failover_after][, backend][, red_lines]}}: an integration loop (waveloop.py;
+                    [, failover_after][, backend][, red_lines][, leg][, wake]}}: an integration loop (waveloop.py;
                     ``reserve_slot``, ``standby`` and ``failover_after`` are THE RESERVED SLOT's:
                     ``reserve_slot`` needs ``cpu``, ``standby`` needs ``reserve_slot`` and another
                     box, ``failover_after`` -- whole seconds, default 1800 -- needs ``standby``;
                     ``backend``, a backend name its command pins, needs ``integration`` and makes
                     the loop publish its statement, loopstatement.py; ``red_lines``, one line, is a
                     ``grep -E`` pattern of the log lines that name a failing test in the project's
-                    runner, waveloop.py's THE RED LINES)
+                    runner, waveloop.py's THE RED LINES; ``leg``, the integration leg its command is,
+                    needs ``integration`` and no ``backend``, and ``wake`` wakes the box a start goes
+                    to: THE LEG and THE WAKE there)
   split             {by, odd, even}: an A/B split of the wave's tasks  default: none
                     (waveprep.py, THE ISSUE-NUMBER SPLIT, whose NOTE it enables): ``by`` is
                     "issue-number", ``odd`` and ``even`` each name one of ``profiles``, the arm
@@ -337,7 +339,7 @@ from ludics import cli
 from ludics.fleetworker.briefparts import BUILTIN
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, ref_name_ok
+from ludics.fleetworker.registry import LEG_NAME, WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, ref_name_ok
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wavebrief import NAME, cmd_render, write_atomically
 
@@ -410,7 +412,8 @@ PLANNING_MODEL_REQUIRED, PLANNING_MODEL_OPTIONAL = ("model",), ("effort",)
 REVIEW_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._+/-]*[A-Za-z0-9._+/-])?")
 LEG_REQUIRED, LEG_OPTIONAL = ("checkout", "suffix", "purpose"), ("vars",)
 LOOP_REQUIRED = ("box", "purpose", "checkout", "tip", "command")
-LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failover_after", "backend", "red_lines")
+LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failover_after", "backend", "red_lines",
+                 "leg", "wake")
 LOOP_BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # one ref component of the statement's name (loopstatement.py)
 FAILOVER_AFTER = 1800  # a loop's failover_after default: longer than about one cc tip run (ludics#1187)
 
@@ -440,6 +443,8 @@ class Loop:
     failover_after: int = FAILOVER_AFTER  # seconds of home refusals before it does
     backend: str = ""  # THE STATEMENT (loopstatement.py): the backend the loop's command pins; "" publishes none
     red_lines: str = ""  # THE RED LINES (waveloop.py): the pattern of a line naming a failing test; "" names none
+    leg: str = ""  # THE LEG (waveloop.py): the declared integration leg the loop's command is
+    wake: bool = False  # THE WAKE (waveloop.py): a start wakes its box first
 
 
 @dataclass(frozen=True)
@@ -862,7 +867,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         command: Any = entry.get("command")
         if not (isinstance(command, list) and command and all(isinstance(c, str) for c in cast(list[Any], command))):
             raise ValueError(f"{what}.command must be a non-empty list of argv words")
-        for flag in ("cpu", "integration"):
+        for flag in ("cpu", "integration", "wake"):
             if flag in entry and not isinstance(entry[flag], bool):
                 raise ValueError(f"{what}.{flag} must be true or false")
         poll: Any = entry.get("poll", 300)
@@ -904,10 +909,17 @@ def parse_wave(path: str, data: Any) -> Wave:
         red_lines: Any = entry.get("red_lines", "")
         if "red_lines" in entry and not (isinstance(red_lines, str) and red_lines.strip() and red_lines.isprintable()):
             raise ValueError(f"{what}.red_lines must be one non-blank line, a grep -E pattern")
+        leg: Any = entry.get("leg", "")
+        if "leg" in entry:
+            if not (isinstance(leg, str) and LEG_NAME.fullmatch(leg)):
+                raise ValueError(f"{what}.leg must be an integration leg's name ([a-z0-9][a-z0-9-]*)")
+            if entry.get("integration") is not True or "backend" in entry:
+                raise ValueError(f"{what}.leg needs integration: true and no backend (a leg is part of a repository's"
+                                 " integration run, .github/integration-legs)")
         loops[name] = Loop(name, box, text(entry, "purpose", what), absolute(entry, "checkout", what),
                            text(entry, "tip", what), list(cast(list[str], command)), bool(entry.get("cpu", False)),
                            bool(entry.get("integration", False)), poll, reserve, standby, failover, str(backend),
-                           str(red_lines))
+                           str(red_lines), str(leg), bool(entry.get("wake", False)))
     review, reviews_by_kind = parse_review(top["review"]) if "review" in top else (None, {})
     planning = parse_planning(top["planning"]) if "planning" in top else None
     repository = text(top, "repository", w, REPOSITORY)

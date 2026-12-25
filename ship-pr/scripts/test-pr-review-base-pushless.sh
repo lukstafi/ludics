@@ -343,6 +343,50 @@ test_a_malformed_records_file_is_refused() {
   assert_eq "$BASE_RC" 2 "an unreadable records file refuses the read"
 }
 
+# --- the integration legs: records that together judge a push workflow (ludics#964) ------------
+# The commit declares the legs; every one's pass at the tip stands in for the push run that has not
+# judged it, and one failed leg is the tip's red whatever else passed.
+legs_fixture() { # legs_fixture <push runs json>
+  reset_fixture
+  LEGS=$(printf 'workflow .github/workflows/ci.yml\nleg linux run linux\nleg macos run macos\n')
+  WORKFLOWS_JSON='{"workflows":[{"id":1,"name":"ci","path":".github/workflows/ci.yml"}]}'
+  RUNS_1=$(runs_json 1 "$1")
+}
+
+test_integration_legs_judge_a_tip_its_push_run_has_not() {
+  local file older
+  local linux="$SHA_C	pass	w-linux-1	2026-09-26T09:00:00+00:00	linux	tuf-amd-linux"
+  local macos="$SHA_C	pass	w-macos-1	2026-09-26T09:30:00+00:00	macos	mac-studio"
+  local later="$SHA_C	pass	w-linux-2	2026-09-26T11:00:00+00:00	linux	tuf-amd-linux"
+  local red="$SHA_C	fail	w-macos-1	2026-09-26T09:30:00+00:00	macos	mac-studio"
+  older="{\"conclusion\":\"success\",\"head_sha\":\"$SHA_A\",\"id\":7100}"
+  legs_fixture "[{\"status\":\"queued\",\"conclusion\":null,\"head_sha\":\"$SHA_C\",\"id\":7101},$older]"
+  file=$(records "$linux" "$macos")
+  run_base --wait=0 --snapshot --interim --integration-records "$file"
+  assert_eq "$BASE_RC" 0 "both legs passed at the tip while its push run is queued ($BASE_OUTPUT)"
+  assert_contains "$BASE_OUTPUT" "green (tip ${SHA_C:0:8}; ci judged by integration legs linux w-linux-1 on tuf-amd-linux, macos w-macos-1 on mac-studio)" \
+    "the verdict line names each leg's record and box"
+  legs_fixture "[$older]"
+  run_base --wait=0 --snapshot --interim --integration-records "$file"
+  assert_eq "$BASE_RC" 0 "and with no push run at the tip at all ($BASE_OUTPUT)"
+  legs_fixture "[$older]"
+  file=$(records "$linux")
+  run_base --wait=0 --snapshot --interim --integration-records "$file"
+  assert_eq "$BASE_RC" 4 "one leg is no verdict ($BASE_OUTPUT)"
+  # The newest record at the tip is a pass, of the other leg.
+  legs_fixture "[{\"conclusion\":\"success\",\"head_sha\":\"$SHA_C\",\"id\":7101}]"
+  file=$(records "$red" "$later")
+  run_base --wait=0 --snapshot --interim --integration-records "$file"
+  assert_eq "$BASE_RC" 1 "a red leg is red under the other's later pass and beside a green push run ($BASE_OUTPUT)"
+  assert_contains "$BASE_OUTPUT" "RED      integration legs — integration record macos w-macos-1 on mac-studio judged the tip ${SHA_C:0:8} and concluded fail" \
+    "naming the leg"
+  # What the legs cannot run stays the push run's to answer.
+  legs_fixture "[{\"conclusion\":\"failure\",\"head_sha\":\"$SHA_B\",\"id\":7101}]"
+  file=$(records "$linux" "$macos")
+  run_base --integration-records "$file"
+  assert_eq "$BASE_RC" 1 "a judged push red at an older commit holds ($BASE_OUTPUT)"
+}
+
 # --- the other direction: repositories that still run on push --------------------------------
 # A workflow whose file at the tip still declares push reads exactly as before #401: an older
 # verdict under a tip with no run of its own is still that older verdict, named as such, and no
@@ -1163,6 +1207,7 @@ tests=(
   test_an_integration_record_at_the_tip_is_the_first_source
   test_a_record_at_another_commit_is_not_the_tips
   test_a_malformed_records_file_is_refused
+  test_integration_legs_judge_a_tip_its_push_run_has_not
   test_a_workflow_that_still_runs_on_push_reads_as_before
   test_a_file_the_reader_refuses_is_read_as_a_push_workflow
   test_a_tab_past_the_triggers_does_not_unread_the_file

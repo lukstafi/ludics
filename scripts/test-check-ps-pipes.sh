@@ -101,7 +101,7 @@ expect "this checkout passes" 0 'check-ps-pipes.sh: clean (' -- "$CP"
 # A site the literal grammar admits, with an exit added to its awk.
 naps='naps() { '"$P"' -eo pid,command 2>/dev/null | awk'
 undo "test-wake-lab.sh's literal naps() read" "$ROOT/scripts/test-wake-lab.sh" \
-  's/{ print $1 }/{ print $1; exit }/' "$naps" "$naps" "10: refused ps pipe: awk's exit at"
+  's/{ print }/{ print; exit }/' "$naps" "$naps" "21: refused ps pipe: awk's exit at"
 # Annotated sites, each with its annotation taken away (the comment left empty, so no line moves).
 strip='s/# ps-pipe-ok: .*/#/'
 a917='# ps-pipe-ok: the probe of #917'

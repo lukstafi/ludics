@@ -91,21 +91,28 @@ def code(text: str) -> str:
     return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
 
 
-def read_jobs(tree: Tree) -> Jobs:
-    text = tree.read(SKILL_SCRIPTS)
-    if text is None:
-        cli.exit_with(2, "cannot read", SKILL_SCRIPTS)
+def job_blocks(text: str) -> dict[str, list[str]]:
+    """Each job's lines, by its key, in the workflow's order; those under ``jobs:`` before the first
+    key are under ``""``. A column-0 comment ends nothing (localci.py reads the text with its comments)."""
     blocks: dict[str, list[str]] = {}
     block: list[str] = []
     in_jobs = False
-    for line in code(text).split("\n"):
-        if line and not line.startswith(" "):
+    for line in text.split("\n"):
+        if line and line[0] not in " #":
             in_jobs = line == "jobs:"
-            block = []
+            block = blocks.setdefault("", []) if in_jobs else []
         elif in_jobs and (key := JOB.fullmatch(line)):
             block = blocks.setdefault(key[1], [])
         else:
             block.append(line)
+    return blocks
+
+
+def read_jobs(tree: Tree) -> Jobs:
+    text = tree.read(SKILL_SCRIPTS)
+    if text is None:
+        cli.exit_with(2, "cannot read", SKILL_SCRIPTS)
+    blocks = job_blocks(code(text))
     known = sm.suites(tree)
     suites: dict[str, frozenset[str]] = {}
     for job, lines in blocks.items():

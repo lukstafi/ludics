@@ -340,6 +340,7 @@ scripts/wake-lab.sh
     scripts/test-workflow-reporters.py
     ship-pr/scripts/test-pr-review-api-contract.sh
     lib/ludics/tests/test_prreview_base.py
+    lib/ludics/tests/test_localci.py
 
 owed.py
     lib/ludics/tests/test_owed.py
@@ -347,6 +348,18 @@ owed.py
 
 cijobs.py
     lib/ludics/tests/test_cijobs.py
+    lib/ludics/tests/test_localci.py
+
+localci.py
+    lib/ludics/tests/test_localci.py
+    lib/ludics/tests/test_integrationlegs.py
+
+integrationlegs.py
+    ship-pr/scripts/test-pr-review-base-pushless.sh
+    issue-wave/scripts/test-fleet-worker.sh tip-run
+    lib/ludics/tests/test_integrationlegs.py
+    lib/ludics/tests/test_prreview_base.py
+    lib/ludics/tests/test_fleetworker_tiprun.py
 
 cli.py proc.py
     issue-wave/scripts/test-fleet-worker.sh
@@ -674,6 +687,7 @@ fleetworker/preflight.py
 fleetworker/gate.py
     issue-wave/scripts/test-fleet-worker.sh "base gate" halt "execution run and conclude" "the real checkout" "coordinator lease" "launch /" "failure verdicts" unstick "codex workers" usage
     lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_prreview_base.py
 
 fleetworker/workers.py
     issue-wave/scripts/test-cache-misses.py

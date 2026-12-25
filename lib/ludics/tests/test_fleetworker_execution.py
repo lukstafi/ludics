@@ -1243,6 +1243,16 @@ class IntegrationRecords(unittest.TestCase):
         self.assertEqual(integration_rows([], "example/project"), "")
 
 
+    def test_a_legs_row_names_its_leg_and_box_and_its_timeout_is_one(self) -> None:
+        """THE INTEGRATION LEG (ludics#964): a leg that did not finish is a red one."""
+        records = [record("leg-a", integration_leg="linux", request={"execution_host": "tuf"}),
+                   record("leg-b", integration_leg="macos", verdict="timeout", request={"execution_host": "mx"}),
+                   record("leg-c", integration_leg="macos", verdict="cancelled")]
+        at = "2026-10-05T00:00:00+00:00"
+        self.assertEqual(integration_rows(records, "example/project").split("\n"),
+                         [f"{SHA}\tpass\tleg-a\t{at}\tlinux\ttuf", f"{SHA}\ttimeout\tleg-b\t{at}\tmacos\tmx"])
+
+
 class IntegrationRecordsVerb(unittest.TestCase):
     """ludics-lite#811: ``execution integration-records`` prints the gate's own selection, the GPU
     loop's marked records with ``--pinned-backend``, and exits 3, printing nothing, on an unread
@@ -1311,6 +1321,20 @@ class IntegrationRecordsVerb(unittest.TestCase):
         self.assertEqual(self.run_verb(["example/project"], done)[1], integration_rows(self.records(), "example/project") + "\n",
                          "the cc loop's rows are unchanged")
 
+    def test_a_last_green_read_over_legs_names_the_leg(self) -> None:
+        """A commit one leg passed is not green, so --shas over legs is refused without --leg (ludics#964)."""
+        done = Done(0, json.dumps([record("leg-a", integration_leg="linux", observed_sha=self.GREEN),
+                                   record("leg-b", integration_leg="macos", observed_sha=self.OTHER)]))
+        for args in (["--verdict", "pass", "--shas"], ["--shas"]):
+            with self.assertRaises(cli.Exit) as caught:
+                self.run_verb(["example/project", *args], done)
+            self.assertEqual(caught.exception.rc, 2)
+            self.assertIn("integration legs linux, macos: name one with --leg", caught.exception.message)
+        self.assertEqual(self.run_verb(["example/project", "--verdict", "pass", "--shas", "--leg", "macos"], done),
+                         (0, self.OTHER + "\n", ""))
+        rc, out, _ = self.run_verb(["example/project", "--leg", "linux"], done)
+        self.assertEqual((rc, [line.split("\t")[2] for line in out.splitlines()]), (0, ["leg-a"]))
+
     def test_an_unread_registry_is_exit_3_with_nothing_printed(self) -> None:
         for done in (Done(1, ""), Done(0, "not json"), Done(0, '{"a": 1}')):
             rc, out, errs = self.run_verb(["example/project", "--verdict", "pass", "--shas"], done)
@@ -1320,7 +1344,8 @@ class IntegrationRecordsVerb(unittest.TestCase):
     def test_usage(self) -> None:
         cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
         for bad in ([], ["example"], ["--shas"], ["o/r", "--verdict"], ["o/r", "--verdict", "timeout"],
-                    ["o/r", "--pinned-backend"], ["o/r", "--pinned-backend", "-x"], ["o/r", "--active"]):
+                    ["o/r", "--pinned-backend"], ["o/r", "--pinned-backend", "-x"], ["o/r", "--active"],
+                    ["o/r", "--leg"], ["o/r", "--leg", "Mac"], ["o/r", "--leg", "mac", "--pinned-backend", "cc"]):
             with mock.patch("ludics.fleetworker.gate.listing") as listed, self.assertRaises(cli.Exit) as caught, \
                     contextlib.redirect_stderr(io.StringIO()):
                 execution.cmd_execution(cfg, ["integration-records", *bad])
