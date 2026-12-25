@@ -56,8 +56,12 @@ reading's. Anything else is no verdict, the answer kept in ``answer.txt``.
 
 WHAT IT WRITES. Each pair's outputs go to ``<out>/<family>/<PAIR>/``: ``inputs.sha256`` (the
 pair's four files' digest, ``inputs_digest``), ``prompt.md``, ``run.out`` and ``run.err`` (the
-judge's streams), ``answer.txt`` and, last, ``verdict.json`` (the verdict object, JSON-escaped),
-written only for a verdict. A judge runs only into a pair directory that is absent or empty. A pair
+judge's streams), ``answer.txt``, ``judge.json`` (who gave that answer: ``family``, the ``model``
+and ``effort`` asked for, and ``model_ran``, the id the answer reports, "" when unknown,
+``wavereview.judge_model_ran``: ``model`` may be an alias, ludics#2041) and, last, ``verdict.json``
+(the verdict object, JSON-escaped), written only for a verdict. The run's lines name both models
+from ``judge.json``; one that is absent (a run before it was written) or does not read names both
+``unknown``, and the verdict stands. A judge runs only into a pair directory that is absent or empty. A pair
 directory whose ``verdict.json`` reads as a verdict for it (the check above) and whose
 ``inputs.sha256`` matches its files is skipped as judged. Any other pair path that is not an empty
 directory (a failed run's outputs, a verdict of another export's P01, an unblinding key put there,
@@ -114,7 +118,7 @@ from ludics.fleetworker.wave import REPOSITORY, REVIEW_KINDS, REVIEW_NAME
 from ludics.fleetworker.waveabpairs import is_inside
 from ludics.fleetworker.wavebrief import Part, render
 from ludics.fleetworker.waveprep import TEMPLATES
-from ludics.fleetworker.wavereview import codex_argv, final_message
+from ludics.fleetworker.wavereview import codex_argv, final_message, judge_model_ran
 
 USAGE = ("wave ab judge <claude|codex|gemini> --pairs <dir> --out <dir> --checkout <dir> --model <model>"
          " [--effort <effort>] [--repository <owner/name>] [--pair <P..>]... [--timeout <seconds>]")
@@ -128,6 +132,7 @@ FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*)\n```", re.DOTALL)
 TIMEOUT = 1800
 VERDICT = "verdict.json"
 INPUTS = "inputs.sha256"
+JUDGE = "judge.json"
 PARTIAL = 3
 
 
@@ -344,6 +349,9 @@ def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
             if not text:
                 return f"{tool} gave no answer: {why}"
             publish(os.path.join(where, "answer.txt"), text)
+            ran, _ = judge_model_ran(opts.family, done.stdout)
+            publish(os.path.join(where, JUDGE), json.dumps(
+                {"family": opts.family, "model": opts.model, "effort": opts.effort, "model_ran": ran}, indent=2) + "\n")
             verdict, why = read_verdict(text, pair.id)
             if verdict is None:
                 return why
@@ -351,6 +359,17 @@ def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
             return ""
     except (OSError, UnicodeError, RecursionError) as exc:
         return f"{type(exc).__name__}: {str(exc)[:300]}"
+
+
+def judged_by(where: str) -> str:
+    """The judge ``where``'s ``judge.json`` names, asked for and ran (WHAT IT WRITES)."""
+    try:
+        with open(os.path.join(where, JUDGE), encoding="utf-8") as f:
+            found: Any = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        found = None
+    record = cast(dict[str, Any], found) if isinstance(found, dict) else {}
+    return f"by {record.get('model') or 'unknown'}, ran {record.get('model_ran') or 'unknown'}"
 
 
 def inputs_digest(pair: Pair) -> str:
@@ -468,7 +487,7 @@ def cmd_ab_judge(_cfg: Config, args: list[str]) -> int:
             where = os.path.join(family_dir, pair.id)
             state = standing(where, pair)
             if state == "judged":
-                print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}); a fresh --out judges it anew")
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}) {judged_by(where)}; a fresh --out judges it anew")
                 kept += 1
                 continue
             if state:
@@ -482,7 +501,7 @@ def cmd_ab_judge(_cfg: Config, args: list[str]) -> int:
                       " judge this pair into a fresh --out")
                 without.append(pair.id)
             else:
-                print(f"WAVE AB JUDGE {opts.family} {pair.id}: judged ({where}/{VERDICT})")
+                print(f"WAVE AB JUDGE {opts.family} {pair.id}: judged ({where}/{VERDICT}) {judged_by(where)}")
                 judged += 1
     print(f"WAVE AB JUDGE {opts.family}: {judged} judged, {kept} already judged, {len(without)} without a verdict"
           f"{' (' + ', '.join(without) + ')' if without else ''}; outputs under {family_dir}")

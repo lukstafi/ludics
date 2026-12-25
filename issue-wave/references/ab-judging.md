@@ -76,8 +76,8 @@ CO=<the local checkout both PRs are merged in>
 Take each model ID from the box (for Codex, `~/.codex/models_cache.json`). Run the Claude judge when
 an arm is Claude, or as a third-family check. Each pair's outputs land in
 `$RETRO/judges/<family>/<PAIR>/`, outside the read-only `$RETRO/pairs`: `prompt.md`, the judge's
-streams, its `answer.txt`, and `verdict.json` only when the answer is one JSON object naming that
-pair and its `prefer`. A judge is slow (minutes per pair), so run each family as a background job.
+streams, its `answer.txt`, `judge.json` (the model asked for and, where known, the one that ran),
+and `verdict.json` only when the answer is one JSON object naming that pair and its `prefer`. A judge is slow (minutes per pair), so run each family as a background job.
 A judge writes only into an absent or empty pair directory; the verb never replaces a file and
 removes nothing. A rerun skips pairs that already hold a verdict of the same pair files and names
 every other non-empty one (a failed run's outputs, another export's verdict) without judging it: to

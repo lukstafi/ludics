@@ -34,6 +34,8 @@ _FAKE_GH = """\
 import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 argv = sys.argv[1:]
+if os.environ.get("GH_HOST", "github.com") != "github.com":
+    sys.exit("fake gh: asked of another server")
 with open(os.path.join(here, "fixture.json"), encoding="utf-8") as f:
     fx = json.load(f)
 
@@ -678,6 +680,18 @@ class TestFixtureWaveExport(BaseWaveAbPairs):
         # Diffs remain intact (no corruption of code identifiers).
         self.assertIn("+sol = solve()", all_diffs_text)
         self.assertIn("+claude_mode = True", all_diffs_text)
+
+    def test_github_com_is_read_whatever_gh_host_names(self) -> None:
+        wpath, fixture = self._build_fixture()
+        with FakeTool("gh") as gh, mock.patch.dict(os.environ, {"GH_HOST": "ghe.example.com"}):
+            _install_gh_fake(gh, fixture)
+            rc, stdout, stderr = self.run_cmd(
+                ["ab-pairs", wpath, "--out", os.path.join(self.root, "host", "pairs"),
+                 "--key", os.path.join(self.root, "host", "key.json")],
+                gh_dir=gh.dir,
+            )
+        self.assertEqual(rc, 0, stderr)
+        self.assertIn("exported 2 pair(s)", stdout)
 
     def test_from_json_matches_wave_export_and_legacy_fallback(self) -> None:
         wpath, fixture = self._build_fixture()

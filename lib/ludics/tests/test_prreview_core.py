@@ -23,7 +23,7 @@ from ludics.prreview.core import (
     ListUnparsed,
     Ref,
 )
-from ludics.tests.fake import Answer, FakeTool
+from ludics.tests.fake import Answer, FakeTool, When
 
 GATEWAY = Answer(1, "", "gh: HTTP 503: No server is currently available to service your request\n")
 NOT_FOUND = Answer(1, "", "gh: Not Found (HTTP 404)\n")
@@ -242,6 +242,19 @@ class Retry(unittest.TestCase):
             s = Session()
             self.assertEqual(s.retry("read", ["api", "x"]), GhOk("https://x"))
             self.assertEqual(s.session.err_line(), "")
+
+    def test_without_a_budget_gh_is_asked_of_github_com_whatever_gh_host_names(self) -> None:
+        elsewhere = "ghe.example.com"
+        with FakeTool("gh") as gh, mock.patch.dict(os.environ, {"GH_HOST": elsewhere}):
+            gh.route((When(env=(("GH_HOST", "github.com"),)), Answer(0, "github.com\n")),
+                     (When(env=(("GH_HOST", elsewhere),)), Answer(0, "another server\n")))
+            self.assertEqual(Session().retry("read", ["api", "x"]), GhOk("github.com"))
+            # With a budget the caller's GH_HOST stands: the budget refuses it, and a caller's own
+            # `retry` call, which the budget does not gate, may name another server.
+            budget = mock.Mock(spec=Budget)
+            session = GhSession(config(), sleep=lambda _s: None, budget=budget)
+            self.assertEqual(session.retry_caller("read", ["api", "x"], listed=True), GhOk("another server"))
+            budget.require_github.assert_not_called()
 
     def test_a_gateway_failure_is_retried_with_doubling_backoff_capped_at_20(self) -> None:
         with FakeTool("gh") as gh:

@@ -34,6 +34,8 @@ _GRAPHQL_GH = """\
 import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__))
 argv = sys.argv[1:]
+if os.environ.get("GH_HOST", "github.com") != "github.com":
+    sys.exit("fake gh: asked of another server")
 with open(os.path.join(here, "prs.json"), encoding="utf-8") as f:
     prs = json.load(f)
 query = ""
@@ -443,6 +445,16 @@ class MissingPartialAndErrors(BaseWaveAb):
         self.assertEqual(cell["launch_to_merge_hours"]["median"], 2.0)
         self.assertEqual(cell["open_to_merge_hours"]["n"], 3)
         self.assertTrue(any("negative launch->merge" in n for n in doc["notes"]))
+
+    def test_github_com_is_read_whatever_gh_host_names(self) -> None:
+        wpath = self.make_wave("w-host")
+        self.add_row("w-host", "t1", state="merged", tier="D1", transport="cli", kind="codex", model="sol",
+                     agent_host="mac-studio", repository="o/repo", pr="11", launched_at="2026-11-22T10:00:00Z")
+        with FakeTool("gh") as gh, mock.patch.dict(os.environ, {"GH_HOST": "ghe.example.com"}):
+            _install_graphql_fake(gh, {("o/repo", 11): _pr_node(11)})
+            cfg = load_config(SCRIPT, {**self.env, "PATH": os.environ["PATH"]}, host="testbox")
+            rc, out, err = self.run_ab(wpath, "--json", cfg=cfg)
+        self.assertEqual((rc, json.loads(out)["errors"]), (0, []), err)
 
     def test_graphql_rounds_filter_fixed_replies_and_fallback_on_pagination(self) -> None:
         wpath = self.make_wave("w-gh")
