@@ -64,7 +64,8 @@ switch there breaks every wave launch.
   via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and verifies `env bash --version` is
   3.2), slot-wrapped, every suite your change reaches: the suites whose files you change, the suites
   `lib/ludics/README.md` maps to each module you change, and the `test-fleet-worker.sh` sections the
-  change reaches. Report those runs. A change only macOS exercises dispatches
+  change reaches. `owed` prints them as one `--jobs` command, which one slot or leg runs. Report
+  those runs. A change only macOS exercises dispatches
   `gh workflow run macos-weekly.yml --ref @@BR@@` and cites the run.
 - **The Bash 5 record is CI's Ubuntu jobs, not a local run** (#754). In the PR body, name the job of
   `skill-scripts.yml` that runs each suite your change reaches, and add the run's link once it is

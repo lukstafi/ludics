@@ -23,6 +23,15 @@ LAUNCH = f'{BASH} {FLEET} --jobs "$(scripts/py scripts/run-python-tests.py --pri
 WHOLE = ('"""', '"""Edited. ')  # a module's docstring is no part, so the module's own line runs
 
 
+def runs(printed: str) -> list[str]:
+    """The printed lines, with each suite of the one side-by-side command as the line that runs it alone."""
+    lines: list[str] = []
+    for line in printed.replace(" \\\n", " ").splitlines():
+        words = shlex.split(line) if line.startswith(BASH + " --jobs ") else []
+        lines += [f"{BASH} {suite}" for suite in words[3:]] or [line]
+    return lines
+
+
 def git(cwd: str, *args: str) -> None:
     done = proc.run_tool("git", args, cwd=cwd)
     if done.rc:
@@ -47,7 +56,7 @@ class Selections(unittest.TestCase):
     def select(self, *paths: str) -> list[str]:
         result = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", *paths], cwd=str(ROOT))
         self.assertEqual(result.rc, 0, result.stderr + result.stdout)
-        return result.stdout.splitlines()
+        return runs(result.stdout)
 
     def test_1797_preflight(self) -> None:
         lines = self.select("lib/ludics/fleetworker/preflight.py")
@@ -75,10 +84,10 @@ class Selections(unittest.TestCase):
             return [f"scripts/py -m unittest ludics.tests.test_{name}" for name in names]
 
         for path, want in (
-            ("lib/ludics/prreview/gate.py", [*reviews, f"{LAUNCH} 'prs ('", shards]),
-            ("lib/ludics/prreview/ere.py", [*reviews, f"{LAUNCH} 'prs ('", shards]),
-            ("lib/ludics/prreview/images.py", [*reviews, f"{LAUNCH} 'prs ('", shards, contract]),
-            ("lib/ludics/prreview/checkruns.py", [*reviews, f"{LAUNCH} 'prs (' usage", shards, contract, misses]),
+            ("lib/ludics/prreview/gate.py", [*reviews, f'{LAUNCH} "prs ("', shards]),
+            ("lib/ludics/prreview/ere.py", [*reviews, f'{LAUNCH} "prs ("', shards]),
+            ("lib/ludics/prreview/images.py", [*reviews, f'{LAUNCH} "prs ("', shards, contract]),
+            ("lib/ludics/prreview/checkruns.py", [*reviews, f'{LAUNCH} "prs (" usage', shards, contract, misses]),
             ("ship-pr/scripts/pr-review.sh", [*reviews, *units(*(f"prreview_{name}" for name in (
                 "base", "body", "localreview", "merge", "mergebuild", "parity", "pathargs", "scan", "watch", "writers")))]),
             ("issue-wave/scripts/fleet-worker.sh", [fleet, execution, misses, reviews[1], *units(
@@ -102,6 +111,8 @@ class Selections(unittest.TestCase):
         for path, want in (
             ("lib/ludics/tests/fake.py", "# only unit modules import helper lib/ludics/tests/fake.py, and CI runs them all"),
             ("scripts/run-bash32.sh", "# no suite mapping: scripts/run-bash32.sh; these preflight.sh guards list it: bash32-wrapper"),
+            ("scripts/run-suites.sh", "# no suite mapping: scripts/run-suites.sh; these preflight.sh guards list it:"
+                                      " bash32-wrapper suite-runner"),
             ("ship-pr/SKILL.md", "# no suite mapping: ship-pr/SKILL.md; these preflight.sh guards list it:"
                                  " prompt-fixtures prompt-checks-fixtures"),
             ("lib/ludics/prreview/__init__.py", "# no suite mapping: lib/ludics/prreview/__init__.py"),
@@ -136,7 +147,7 @@ class Selections(unittest.TestCase):
 
     def test_guards_templates_and_uncovered(self) -> None:
         lines = self.select("issue-wave/templates/shared/landing.md", "bad\nname")
-        self.assertIn(f"{LAUNCH} 'wave kit'", lines)
+        self.assertIn(f'{LAUNCH} "wave kit"', lines)
         for name in ("fleetworker_wave", "fleetworker_wavecritiques", "fleetworker_waveabjudge",
                      "fleetworker_board", "checkprompts_cli_checks"):
             self.assertIn("scripts/py -m unittest ludics.tests.test_" + name, lines)
@@ -155,6 +166,39 @@ class Selections(unittest.TestCase):
         self.assertIn("# CI (ubuntu): scripts/test-workflow-reporters.py", lines)
         self.assertIn("# CI (ubuntu): ship-pr/scripts/test-pr-review-hostile.py", lines)
         self.assertFalse(any(line.startswith(BASH) for line in lines))
+
+
+class SideBySide(unittest.TestCase):
+    """The printed command is run by bash itself, with stand-ins that only say what they were given."""
+
+    def test_the_printed_command_hands_each_suite_over_whole(self) -> None:
+        names = ["prs (", "it's", "$HOME", 'a "b" $c `d` \\e !', "usage"]
+        lines = [" ".join([FLEET, owed.JOBS, *map(owed.quoted, names)]), "python3 scripts/x.py", "scripts/y.sh"]
+        with tempfile.TemporaryDirectory() as tmp:
+            for path, text in ((BASH, 'printf "%s\\n" "$1" "$2"; shift 2; for c; do bash -c "$c"; done'),
+                               ("scripts/py", "echo 7"), (FLEET, 'printf "[%s]\\n" "$@"'),
+                               ("scripts/y.sh", 'echo "y $#"')):
+                target = Path(tmp) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"#!/bin/bash\n{text}\n", encoding="utf-8")
+                target.chmod(0o755)
+            (Path(tmp) / "scripts/x.py").write_text("print('x')\n", encoding="utf-8")
+            [command] = owed.bash32(lines)
+            done = proc.run_tool("bash", ["-c", command], cwd=tmp)
+        self.assertEqual((done.rc, done.stdout.splitlines()),
+                         (0, ["--jobs", "7", "[--jobs]", "[7]", *(f"[{name}]" for name in names), "x", "y 0"]))
+
+    def test_several_suites_are_one_command_and_one_is_as_it_was(self) -> None:
+        def select(*paths: str) -> list[str]:
+            done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", *paths], cwd=str(ROOT))
+            return [line for line in done.stdout.splitlines() if not line.startswith("#")]
+
+        cleanup = "ship-pr/scripts/test-post-merge-cleanup.sh"
+        self.assertEqual(select("scripts/test-py.sh"), [f"{BASH} scripts/test-py.sh"])
+        self.assertEqual(select(cleanup), [f"{BASH} env SHIP_PR_TEST_JOBS=4 {cleanup}"])
+        self.assertEqual(select("scripts/test-py.sh", cleanup, "scripts/test-python-shards.py"), [
+            f"{BASH} {owed.JOBS} \\", "  scripts/test-py.sh \\", "  'python3 scripts/test-python-shards.py' \\",
+            f"  'env SHIP_PR_TEST_JOBS=4 {cleanup}'"])
 
 
 class ReaderParts(unittest.TestCase):
@@ -176,7 +220,7 @@ class ReaderParts(unittest.TestCase):
             return edits[change.path.removeprefix("lib/ludics/")]
 
         with patch.object(owed.Change, "sources", sources):
-            return owed.commands(diff, self.tree, self.mapping)
+            return runs("\n".join(owed.commands(diff, self.tree, self.mapping)))
 
     def test_one_config_reader(self) -> None:
         config = "fleetworker/config.py"
@@ -211,7 +255,7 @@ class ReaderParts(unittest.TestCase):
         ):
             with self.subTest(module=module):
                 lines = self.select({f"fleetworker/{module}.py": (before, after)})
-                self.assertIn(f"{LAUNCH} {shlex.join(sorted(sections))}", lines)
+                self.assertIn(f"{LAUNCH} {' '.join(sorted(map(owed.quoted, sections)))}", lines)
                 self.assertEqual(f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py" in lines,
                                  module == "registry")
 
@@ -263,7 +307,7 @@ class CommittedRange(unittest.TestCase):
         result = proc.run_tool(str(ROOT / "scripts/py"),
                                ["-m", "ludics.owed", "--base", "main", "--head", "edit"], cwd=self.tmp)
         self.assertEqual(result.rc, 0, result.stderr + result.stdout)
-        return result.stdout.splitlines()
+        return runs(result.stdout)
 
     def test_new_option_starts_with_its_classification(self) -> None:
         lines = self.select("lib/ludics/prreview/status.py", "\ndef run(",
@@ -280,10 +324,10 @@ class CommittedRange(unittest.TestCase):
                 f"{BASH} scripts/test-wake-lab-linux.sh",
                 f"{BASH} scripts/test-wake-lab.sh"]),
             (".github/workflows/macos-weekly.yml", [
-                f"{LAUNCH} 'shard selection'",
                 "scripts/py -m unittest ludics.tests.test_localci",
                 "scripts/py -m unittest ludics.tests.test_prreview_base",
                 "# CI (ubuntu): scripts/test-workflow-reporters.py",
+                f'{LAUNCH} "shard selection"',
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
             ("ship-pr/scripts/pr-review-api-contract.sh", [
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
@@ -343,7 +387,7 @@ class CommittedRange(unittest.TestCase):
         ):
             with self.subTest(name):
                 lines = self.select(path, *assignment(path, name))
-                self.assertIn(f"{LAUNCH} {' '.join(sorted(map(shlex.quote, sections)))}", lines)
+                self.assertIn(f"{LAUNCH} {' '.join(sorted(map(owed.quoted, sections)))}", lines)
                 self.assertEqual(execution in lines, name == "DEFAULT_SLOTS")
                 for unit in units:
                     self.assertIn(f"scripts/py -m unittest ludics.tests.test_fleetworker_{unit}", lines)
@@ -395,7 +439,7 @@ class CommittedRange(unittest.TestCase):
 
     def test_one_part(self) -> None:
         lines = self.select("lib/ludics/fleetworker/execution.py", 'BATCH_SLOT_WAIT = "1800"', 'BATCH_SLOT_WAIT = "2400"')
-        self.assertIn(f"{LAUNCH} 'execution assign' 'execution slot' 'wave kit'", lines)
+        self.assertIn(f'{LAUNCH} "execution assign" "execution slot" "wave kit"', lines)
 
 
 class Narrowing(unittest.TestCase):

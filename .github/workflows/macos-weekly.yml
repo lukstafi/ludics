@@ -263,6 +263,9 @@ jobs:
       - name: background-run waiter
         if: ${{ !cancelled() }}
         run: issue-wave/scripts/test-bg-run.sh || { echo '::error title=macOS suite failed::test-bg-run.sh'; exit 1; }
+      - name: side-by-side suite runner
+        if: ${{ !cancelled() }}
+        run: scripts/test-run-suites.sh || { printf '%s\n' '::error title=macOS suite failed::test-run-suites.sh'; exit 1; }
       - name: Provision Bash 5 for the Bash 3.2 coverage helper's negative control
         # Placed last in the job (after every other Bash 3.2 suite) so Homebrew Bash 5 on PATH
         # cannot turn earlier `#!/usr/bin/env bash` suites from Bash 3.2 into Bash 5.

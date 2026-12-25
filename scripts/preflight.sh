@@ -77,7 +77,8 @@
 #   - nudge-fixtures       ship-pr/hooks/test-ship-pr-nudge.py  } edit cannot break them, so they
 #   - base-helper-fixtures scripts/test-run-against-base.sh     } run under --guards all or by
 #   - py-wrapper           scripts/test-py.sh                   } name, and CI runs them always
-#   - bash32-wrapper       scripts/test-run-bash32.sh, on scripts/run-bash32.sh and its suite
+#   - bash32-wrapper       scripts/test-run-bash32.sh, on scripts/run-bash32.sh, run-suites.sh and its suite
+#   - suite-runner         scripts/test-run-suites.sh, on scripts/run-suites.sh and its suite
 #   - python-shards        scripts/test-python-shards.py, on runner, timings, cuts, workflow, merge config and lib/
 #   - suite-foot           scripts/test-suite-foot.sh, on any test-*.sh it classifies: each flat
 #                          suite's early exit 0 must fail, every suite be classified (ludics#925)
@@ -200,7 +201,8 @@ GUARDS=(
   'nudge-fixtures:ship-pr/hooks/test-ship-pr-nudge.py:'
   'base-helper-fixtures:scripts/test-run-against-base.sh:'
   'py-wrapper:scripts/test-py.sh:'
-  'bash32-wrapper:scripts/test-run-bash32.sh:scripts/run-bash32.sh scripts/test-run-bash32.sh'
+  'bash32-wrapper:scripts/test-run-bash32.sh:scripts/run-bash32.sh scripts/run-suites.sh scripts/test-run-bash32.sh'
+  'suite-runner:scripts/test-run-suites.sh:scripts/run-suites.sh scripts/test-run-suites.sh'
   'python-shards:scripts/test-python-shards.py:scripts/test-python-shards.py scripts/run-python-tests.py scripts/python-timings.py scripts/python-test-cuts.txt .github/workflows/skill-scripts.yml .github/ship-pr-merge-build lib/*'
   'suite-foot:scripts/test-suite-foot.sh:scripts/test-suite-foot.sh:scripts/test-*.sh */scripts/test-*.sh */hooks/test-*.sh'
 )
