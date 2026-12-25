@@ -25,9 +25,8 @@ A fourth box, **tuf** (`tuf-amd-linux`, native Ubuntu only), runs hip AGAIN, and
 it: its RX 7700S (gfx1102) is the fleet's one DISCRETE-memory AMD GPU, where a missing or misplaced
 host↔device transfer reads stale memory, while minix's gfx1151 is an iGPU whose device memory is
 host memory and can read the right bytes anyway (ludics-lite#320, gh-ocannl-1035). tuf has no
-Wake-on-LAN path, so this routine never wakes it: its own RTC timer does, a few minutes before this
-routine fires (a `WakeSystem=true` systemd timer that `scripts/install-linux.sh` installs), or a
-person does. Its lane is therefore **gated**: the sweep asks `wake-lab.sh status
+Wake-on-LAN path, so this routine never wakes it: it is meant to stay up, and when it is down only a
+person can start it. Its lane is therefore **gated**: the sweep asks `wake-lab.sh status
 tuf` itself, runs the unit only when that reaches tuf's Linux, and otherwise records the unit as
 `gate` — nothing tested, nothing failed, and nothing for this routine to repair. tuf is NOT one of
 the five backends' gates: hip's gate stays minix, and tuf/hip is an additional unit reported on its
@@ -487,7 +486,7 @@ liveness row. hip's is minix's: `lanes:` lists hip under both `minix(...)` and `
 backend rows of the run record carry hip twice, once per box — age each unit by its own box's rows,
 and gate hip on minix's as before. Age tuf/hip separately, as its own line ("hip on tuf, discrete
 memory: last full-scope pass <age>, last forced pass <age>"): flag its liveness only when that pass
-is more than 7 days old, since a week of gates means the RTC wake is not waking it and
+is more than 7 days old, since a week of gates means nobody has started it and
 discrete-memory hip has quietly lost its only coverage; and flag its EXECUTION coverage by its own
 forced pass on the same 14-day rule as the five backends — hip's forced pass on minix does not
 stand in for it, and weekday `incremental-pass` rows on tuf cannot either. Flag backends with no pass in more than 2 days. For cuda, hip or multidev_cc,
