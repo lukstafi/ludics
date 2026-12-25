@@ -67,6 +67,18 @@ def run_far(cfg: Config, box: str, tail: str, env: Mapping[str, str],
                           check=False, timeout=timeout)
 
 
+class CallersGit(unittest.TestCase):
+    def test_no_far_side_command_sees_the_callers_repository_variables(self) -> None:
+        planted = {name: "/caller" for name in (
+            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")}
+        kept = {"GIT_CONFIG_COUNT": "0"}  # names no repository, and may carry a box's credentials
+        done = run_far(coordinator(FLEET_BOXES="hub far"), "hub", "env\n", {**planted, **kept})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        seen = dict(line.split("=", 1) for line in done.stdout.splitlines() if line.startswith("GIT_"))
+        self.assertEqual(seen, kept)
+
+
 class Forwarded(unittest.TestCase):
     def test_a_far_fleet_worker_resolves_every_fact_as_the_coordinator_does(self) -> None:
         cfg = coordinator(FLEET_BOXES="hub far", FLEET_ANCHOR="hub", FLEET_ANCHOR_STATE="/srv/registry",

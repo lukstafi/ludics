@@ -1600,6 +1600,19 @@ B=(env ISSUE_WAVE_STATE="$TMP/state-b" FLEET_ANCHOR_STATE="$ISSUE_WAVE_STATE" "$
 # lease_dir <owner/repo>: the anchor directory of the lease holding it (its `lease`, its HALT).
 lease_dir() { dirname "$(grep -lx "repo=$1" "$ISSUE_WAVE_STATE"/leases/*/lease)"; }
 need_lease() { "$FW" claim --repos example/project >/dev/null || ko "could not claim the coordinator lease (setup, not the launcher)"; }
+# foreign_repo: a clone at $foreign, on a branch of its own and one commit behind its origin, that no
+# case names to the launcher: with GIT_DIR=$foreign/.git, a far side that follows its caller's git
+# variables reads or moves it (ludics#2042). foreign_unmoved: its refs are as foreign_repo left them.
+foreign="$TMP/foreign"
+foreign_repo() {
+  if [ ! -d "$foreign" ]; then
+    git init -q -b main "$foreign-up" && git -C "$foreign-up" commit -q --allow-empty -m one &&
+      git clone --no-local -q "$foreign-up" "$foreign" && git -C "$foreign" checkout -q -b foreign-branch &&
+      git -C "$foreign-up" commit -q --allow-empty -m two || ko "could not make the foreign repository (setup, not the launcher)"
+  fi
+  foreign_refs=$(git -C "$foreign" show-ref --head)
+}
+foreign_unmoved() { [ -n "$foreign_refs" ] && [ "$(git -C "$foreign" show-ref --head)" = "$foreign_refs" ]; }
 REPLY_WAIT=90   # seconds: for a reply, and for an echo where a case pins `delivered`
 # end_worker <worker>: end its session, by its exact name, then the CLI and the feeder if they
 # outlived it: the pids the fake claude and run.sh recorded, each only while its command line still
@@ -2400,6 +2413,13 @@ git clone --no-local -q -b main "$origin" "$TMP/other" && echo more >> "$TMP/oth
   || ko "could not advance the scratch origin (setup, not the launcher)"
 expect "behind origin fast-forwards and passes" 0 "PREFLIGHT OK" -- "$FW" preflight testbox --no-probe
 [ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$TMP/other" rev-parse HEAD)" ] && ok "checkout was fast-forwarded" || ko "checkout not fast-forwarded"
+foreign_repo
+echo again >> "$TMP/other/ship-pr/SKILL.md" && git -C "$TMP/other" commit -q -am upstream-2 && git -C "$TMP/other" push -q origin main \
+  || ko "could not advance the scratch origin (setup, not the launcher)"
+expect "a preflight under a caller's GIT_DIR checks the skills checkout" 0 "PREFLIGHT OK testbox skills=$(git -C "$TMP/other" rev-parse HEAD | cut -c1-9)" -- \
+  env GIT_DIR="$foreign/.git" "$FW" preflight testbox --no-probe
+[ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$TMP/other" rev-parse HEAD)" ] && ok "...and fast-forwards it" || ko "the skills checkout was not fast-forwarded under a caller's GIT_DIR"
+foreign_unmoved && ok "...leaving the caller's repository as it was" || ko "the preflight moved the caller's repository: $(git -C "$foreign" show-ref --head)"
 echo local >> "$repo/after-merge/SKILL.md" && git -C "$repo" commit -q -am "unpushed"
 expect "ahead of origin (unpushed local commit) refuses" 1 "!= origin/main" -- "$FW" preflight testbox --no-probe
 git -C "$repo" reset -q --hard origin/main
@@ -2868,6 +2888,8 @@ expect "FLEET_BASE_REF sets the worktree's start point when --base is not given"
 settle wb
 [ "$(cat "$ISSUE_WAVE_STATE/workers/w1/brief.md")" = "$(cat "$brief")" ] && ok "brief crossed byte-for-byte" || ko "brief mangled"
 expect "status after exit names head and branch" 0 "EXITED(0) testbox/w1 kind=claude .*branch=claude/w1" -- "$FW" status testbox w1
+foreign_repo
+expect "...the worktree's own, under a caller's GIT_DIR" 0 " | head=$(git -C "$proj-worktrees/w1" rev-parse --short HEAD) .* branch=claude/w1 " -- env GIT_DIR="$foreign/.git" "$FW" status testbox w1
 expect "log prints the assistant text" 0 "did: Fix issue #1" -- "$FW" log testbox w1
 expect "unknown worker is UNKNOWN, exit 3" 3 "UNKNOWN testbox/nope" -- "$FW" status testbox nope
 expect "the literal box name local is the same box, labelled as typed" 0 "EXITED(0) local/w1 kind=claude" -- "$FW" status local w1
@@ -8380,6 +8402,11 @@ mkdir -p "$TMP/refresh-up/lib/ludics" && printf '"""fixture"""\n\nVERSION = 7\n'
 expect "a stale checkout is fast-forwarded, and says from where, with the grammar it now reads" 0 "^REFRESH OK testbox skills=[0-9a-f]* grammar=7 (fast-forwarded from ${cur:0:9})$" -- "$FW" refresh testbox
 [ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$TMP/refresh-up" rev-parse HEAD)" ] && ok "...to origin/main" || ko "refresh did not bring the checkout to origin/main"
 expect "...and a second refresh of that versioned checkout reports its grammar, already current" 0 "^REFRESH OK testbox skills=$(git -C "$repo" rev-parse HEAD | cut -c1-9) grammar=7 (already current)$" -- "$FW" refresh testbox
+foreign_repo; upstream stale-git-dir; cur=$(git -C "$repo" rev-parse HEAD)
+expect "a refresh under a caller's GIT_DIR fast-forwards the skills checkout" 0 "^REFRESH OK testbox skills=$(git -C "$TMP/refresh-up" rev-parse HEAD | cut -c1-9) grammar=7 (fast-forwarded from ${cur:0:9})$" -- \
+  env GIT_DIR="$foreign/.git" "$FW" refresh testbox
+[ "$(git -C "$repo" rev-parse HEAD)" = "$(git -C "$TMP/refresh-up" rev-parse HEAD)" ] && ok "...to origin/main" || ko "the skills checkout was not fast-forwarded under a caller's GIT_DIR"
+foreign_unmoved && ok "...leaving the caller's repository as it was" || ko "the refresh moved the caller's repository: $(git -C "$foreign" show-ref --head)"
 upstream stale-2; cur=$(git -C "$repo" rev-parse HEAD)
 echo local-fix >> "$repo/issue-wave/SKILL.md"
 expect "a divergent checkout is reported, not refreshed" 1 "^REFRESH FAILED testbox: 1 local change(s) in the served tree" -- "$FW" refresh testbox
