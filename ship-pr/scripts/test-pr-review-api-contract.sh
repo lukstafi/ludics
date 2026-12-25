@@ -1443,7 +1443,8 @@ test_a_moved_wrapper_is_one_moved_and_its_rows_skip() {
 
 # A single object is projected as it is read, with no feed's row claim ahead of it, so a jq stops on
 # one of another shape with exit 5, its own. That is a moved belief, named by its section and
-# annotated on a runner, and never a refused read, whose exit is another (the case below).
+# annotated on a runner, and never a refused read, whose exit is another (the case below). The
+# stop's own counts are the verdict lines printed, a belief that moved before it included.
 test_a_projection_that_stops_on_a_response_is_a_moved_belief() {
   local stopped="every response has the shape this contract projects it by: jq stopped on one, in the section pulls/<n> — pr_head_read"
   world_healthy
@@ -1458,6 +1459,21 @@ test_a_projection_that_stops_on_a_response_is_a_moved_belief() {
   assert_not_contains "$CONTRACT_ERR" "refused the read" "the stop is not a refused read"
   assert_not_contains "$CONTRACT_OUT" "beliefs checked" "no verdict should be claimed"
   assert_nothing_left "a stopped projection"
+  stopped_counts_agree
+  # The same response moves a pin first, then stops the projection after it.
+  world_healthy
+  doctor "repos/$REPO" '[]'
+  run_contract CONTRACT_SECTIONS=anchors
+  assert_eq "$CONTRACT_RC" 1 "a repository read that is a list should end the run 1 ($CONTRACT_ERR)"
+  assert_eq "$(verdicts | grep -c '^MOVED ' || true)" 2 "the pin and the stop should each be a MOVED"
+  stopped_counts_agree
+}
+stopped_counts_agree() {
+  local claims moved
+  claims=$(verdicts | grep -cE '^(ok    |MOVED )' || true)
+  moved=$(verdicts | grep -c '^MOVED ' || true)
+  assert_contains "$CONTRACT_ERR" "the contract stopped there, after $claims beliefs ($moved moved)" \
+    "the stop should count the beliefs the run printed"
 }
 
 # Exit 3 is transport, not drift, and it ends the run at once — after the retries, with the

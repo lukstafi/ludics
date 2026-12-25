@@ -289,6 +289,7 @@ on_exit() {
   case "$rc" in
   0 | 1 | 2 | 3 | 4 | 7) ;;
   5)
+    CLAIMS=$((CLAIMS + 1))
     MOVED=$((MOVED + 1))
     belief="every response has the shape this contract projects it by: jq stopped on one, in the section ${SECTION:-before the first}"
     printf 'MOVED %s\n' "$belief"
