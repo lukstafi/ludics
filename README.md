@@ -457,7 +457,7 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   `--revert` is for a committed change; `--mutate` for a mutant that is no commit.
 - `--timeout <s>` (or `RUN_AGAINST_BASE_TIMEOUT`) stops a hanging suite's process group and
   reports the base as failing, exit 124: a hang is a valid negative control for a fix that ends
-  one.
+  one. With neither, only a spec's mutants are capped (below).
 - `--tally <ERE>` (or `RUN_AGAINST_BASE_TALLY`; #779) names the project's verdict line: the
   result line shows the last output line matching it, and says so when none does, rather than
   show the last line (a runner's trace row, say). Without it, the last `<n> passed, <m> failed`
@@ -477,8 +477,9 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   head's tests). Each mutant names the test it must turn `red`. The tree with no mutant runs first,
   must pass, and is where every mutant is checked to apply, before any of them runs. A run that
   fails without the named red line (a build error, a filter matching no test), or that timed out, is
-  `MISSED`, and exits 1 as a survivor does. The closed list of forms, with an example of each kind,
-  is the head of `lib/ludics/mutants.py`.
+  `MISSED`, and exits 1 as a survivor does. With no timeout given, a mutant is stopped after 5 times
+  what the run with no mutant took, 60 s at least (`--timeout 0` lifts that; #2027). The closed list
+  of forms, with an example of each kind, is the head of `lib/ludics/mutants.py`.
 
 In the run's tree the copies come first, then the reverts, then the mutations, whatever the
 flags' order. A plain base run warns when every file the branch changes is carried into it (#501):
@@ -524,7 +525,10 @@ to pick cases (repeat `-k` for OR, not pytest's `"a or b"`) — for example,
 `scripts/run-against-base.sh --command --also lib/ludics/tests/test_bgrun.py -- scripts/py -m unittest ludics.tests.test_bgrun.Parse.test_every_form`).
 When unittest exits 5 (`NO TESTS RAN`, e.g. a `-k` filter matched nothing), that is refused with
 125 and the corrected command rather than reported as a base failure (#1338). So is a run, in either
-form, naming a test that unittest cannot load, a misspelled one say (#1622). A `lib/`
+form, naming a test that unittest cannot load, a misspelled one say (#1622); in the suite form,
+before any test runs (#2027). A red test that ended in an import error tested nothing: the lines
+after the result line name each one, the file `--also` could carry, and whether any other test was
+red; the exit status stays (#2027; the header's *AN IMPORT IS NO TEST* says what is read). A `lib/`
 file that discovery never runs (not `test_*.py`, or below a directory with no `__init__.py`) is
 refused, and so is a run whose `scripts/py` never started an interpreter (125, not a base failure). A base older
 than `scripts/py` falls back to plain `python3 <file>` and says so. A `*.py` file outside `lib/`
