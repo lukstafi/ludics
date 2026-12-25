@@ -1087,6 +1087,22 @@ sys.exit(slot.cmd_slot(cfg, ['--wait-window=50', '--', 'true']))
 """
         stopped_caller_ends_its_reader(self, verb, (("first read", []), ("the wait's poll", [[measurement("win")]])))
 
+    def test_a_stopped_slot_ends_its_reader_while_it_queues_and_at_its_timeout(self) -> None:
+        queued = """
+import fcntl, os
+cfg = load_config('/x/issue-wave/scripts/fleet-worker.sh',
+                  {'FLEET_LOCAL_BOX': 'testbox', 'FLEET_BOXES': 'testbox', 'FLEET_SLOT_STATE': state},
+                  host='testbox')
+slot.OWN_POLL = 0
+os.mkdir(os.path.join(state, 'testbox'))
+held = os.open(os.path.join(state, 'testbox', 'slot.1'), os.O_CREAT | os.O_RDWR, 0o644)
+fcntl.flock(held, fcntl.LOCK_EX)
+sys.exit(slot.cmd_slot(cfg, [%s, '--', 'true']))
+"""
+        for stage, flags in (("the own-measurement read", "'--wait', '50', '--own-checkout', '/wt/a'"),
+                             ("the read at the slot wait's timeout", "'--wait', '0'")):
+            stopped_caller_ends_its_reader(self, queued % flags, ((stage, [[]]),))
+
 
 class WindowDeadline(unittest.TestCase):
     """THE WINDOW'S DEADLINE (ludics-lite#737): a bare --wait-window gives up at the window's own
@@ -1242,7 +1258,7 @@ class WindowDeadline(unittest.TestCase):
                     self.assertEqual(await_measurements(cfg, "testbox", [pending], slot.BY_DEADLINE, ["true"]), [])
                 self.assertGreater(reads[0], 1)
                 if not slow_read:
-                    self.assertEqual(reader.call_args_list[1].kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": False})
+                    self.assertEqual(reader.call_args_list[1].kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": True})
 
     def test_the_final_pending_check_never_admits_a_late_free_box_and_is_not_retried(self) -> None:
         pending = {**measurement("win", due_in=10), "hold_opened_at": None}
@@ -1260,29 +1276,28 @@ class WindowDeadline(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(await_measurements(cfg, "testbox", [pending], slot.BY_DEADLINE, ["true"]), 1)
                 self.assertEqual(reader.call_count, 2)
-                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": False})
+                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": True})
 
-    def test_the_waiters_id_and_the_readers_owner_are_told_apart_on_every_read(self) -> None:
+    def test_the_waiters_id_and_the_readers_owner_are_told_on_every_read(self) -> None:
         # The poll and the final pending check both, through read_registry to the listing itself.
         pending = {**measurement("win", due_in=10), "hold_opened_at": None}
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
         for named in (None, "leg-7"):
-            for owned in (False, True):
-                with self.subTest(named=named, owned=owned):
-                    clock = [0.0]
+            with self.subTest(named=named):
+                clock = [0.0]
 
-                    def nap(seconds: float) -> None:
-                        clock[0] += seconds
+                def nap(seconds: float) -> None:
+                    clock[0] += seconds
 
-                    with mock.patch.object(slot.time, "monotonic", side_effect=lambda: clock[0]), \
-                            mock.patch.object(slot.time, "sleep", side_effect=nap), \
-                            mock.patch.object(slot, "listing", return_value=Done(0, json.dumps([pending]))) as reader, \
-                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                        self.assertEqual(await_measurements(cfg, "testbox", [pending], slot.BY_DEADLINE, ["true"],
-                                                            waiter_id_override=named, owned=owned), 1)
-                    self.assertEqual([c.kwargs for c in reader.call_args_list],
-                                     [{"timeout": None, "owned": owned}, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": owned}])
-                    self.assertEqual({c.args[1]["id"] for c in reader.call_args_list}, {named or slot.waiter_id(cfg)})
+                with mock.patch.object(slot.time, "monotonic", side_effect=lambda: clock[0]), \
+                        mock.patch.object(slot.time, "sleep", side_effect=nap), \
+                        mock.patch.object(slot, "listing", return_value=Done(0, json.dumps([pending]))) as reader, \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(await_measurements(cfg, "testbox", [pending], slot.BY_DEADLINE, ["true"],
+                                                        waiter_id_override=named), 1)
+                self.assertEqual([c.kwargs for c in reader.call_args_list],
+                                 [{"timeout": None, "owned": True}, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": True}])
+                self.assertEqual({c.args[1]["id"] for c in reader.call_args_list}, {named or slot.waiter_id(cfg)})
 
     def test_a_successful_final_pending_check_clears_an_earlier_failed_poll(self) -> None:
         pending = {**measurement("win", due_in=10), "hold_opened_at": None}
@@ -1314,7 +1329,7 @@ class WindowDeadline(unittest.TestCase):
                                                 voice, leg_holders if leg_ended else None)
 
                 self.assertEqual(reader.call_count, 2)
-                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": False})
+                self.assertEqual(reader.call_args.kwargs, {"timeout": slot.WINDOW_OPEN_CHECK, "owned": True})
                 self.assertEqual(result, 1, out.getvalue())
                 # THE HOLDER'S FACTS (registry.py, ludics#1698): only a measurement still holding the box has them.
                 facts = ("; measurement window win of wave wv, task w, due by \\S+ \\(in 1 min\\); its hold has not"

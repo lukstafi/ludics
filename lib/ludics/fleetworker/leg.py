@@ -2241,8 +2241,7 @@ def await_window(cfg: Config, request: str, record: dict[str, Any], records: lis
         return [execution.record_of(read, by) or {"request_id": by, "window": True}]
 
     waited = slot.await_measurements(cfg, host, records, bound, runner, LEG_VOICE, holders, registered=True,
-                                     patience=int(slot_wait(slot_flags)), cutoff=cutoff, waiter_id_override=waiter_id,
-                                     owned=True)
+                                     patience=int(slot_wait(slot_flags)), cutoff=cutoff, waiter_id_override=waiter_id)
     if isinstance(waited, int):
         return waited
     again = execution.record_of(waited, request)
