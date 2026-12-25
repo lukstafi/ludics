@@ -34,20 +34,23 @@ into the issue like an overdue item and keeps it open; it is never read as fresh
   ``YYYY-MM-DDTHH:MM:SSZ``, not ahead of now. A hand edit has no such line and does not make a
   plan younger.
 - Movement, only for a plan past the limit: the last push to each repository's default branch, and
-  any issue or pull request updated at or after the plan's time, a comment included. This script's
-  own issues do not count, or each one would age the project whose repository it is in.
+  any issue or pull request updated at or after the plan's time, a comment included. For a
+  repository the configuration narrows, only its issues, or only one author's pull requests. This
+  script's own issues do not count, or each one would age the project whose repository it is in.
 
 What the issue says: projects, backends, boxes and days, and which check could not be made. It is
 public, so no error text goes into it and no name the configuration lacks: a plan with no ``project``
 line is counted there, and an overdue unit's backend or box is called one the configuration does not
 name. The names and the errors go to stderr, which is launchd's log.
 
-ONE ISSUE. It is found among the open issues of the configured repository by its author, the account
-``gh`` is logged in as, and its body's first line, ``MARK`` exactly; a text that quotes the mark
-elsewhere is not taken for it. A run holds the lock below from before that look until it ends, and
-one that finds the lock held leaves the day to the other. An unclear answer to the creation is
-not sent again: the next run finds the issue if it landed. Should two be open all the same (a run
-on another box), the lowest number is kept and the others are closed. Closed by hand while
+ONE ISSUE. It is found among the open issues of the configured repository by its label, ``LABEL``, its
+author, the account ``gh`` is logged in as, and its body's first line, ``MARK`` exactly; a text that
+quotes the mark elsewhere is not taken for it. The label is there so that one request answers: over
+a list of several pages, an issue closed between two of them can hide another. A run holds the lock
+below from before that look until it ends, and one that finds the lock held leaves the day to the
+other. The creation is sent once, whatever the answer: a gateway's refusal can come after GitHub
+made the issue, and the next run finds it. Should two be open all the same (a run on another box),
+the lowest number is kept and the others are closed. Closed by hand, or without its label, while
 something is overdue, it is opened anew the next day.
 
 Not covered: a box that is off (launchd starts a missed run at the next wake), a launchd job that is
@@ -70,7 +73,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, assert_never
 
@@ -87,6 +90,7 @@ USAGE = "usage: age-check.sh [--dry-run] [--config FILE]"
 CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "age-check.conf")
 LIMIT = timedelta(days=8)
 MARK = "<!-- ludics-age-check -->"
+LABEL = "age-check"
 TITLE = "Age check: a slow sweep or a plan is overdue, or could not be checked"
 HEADER = "when\tmachine\tbackend\tref\toutcome\tseconds\ttarget\tslow\tlog\texecution"
 # A gh that never answers would hold the lock, and every later run would leave the day to it.
@@ -106,12 +110,16 @@ class NotRead(Exception):
 
 @dataclass(frozen=True)
 class Watched:
-    """One repository of a project: ``by`` narrows its issues and pull requests to one author's, and
-    ``pushes`` is off where only issues and pull requests count."""
+    """One repository of a project and what moves it: everything, its issues alone, or the pull
+    requests of ``by`` alone."""
 
     repo: str
-    pushes: bool = True
+    kind: Literal["all", "issues", "prs"] = "all"
     by: str = ""
+
+    def counts(self, issue: dict[str, Json]) -> bool:
+        """GitHub lists pull requests among the issues, each with a ``pull_request`` field."""
+        return self.kind == "all" or ("pull_request" in issue) == (self.kind == "prs")
 
 
 @dataclass(frozen=True)
@@ -206,10 +214,10 @@ def _watched(word: str) -> Watched | None:
     if not colon:
         return Watched(repo)
     if rest == "issues":
-        return Watched(repo, pushes=False)
-    author = rest.removeprefix("by=")
+        return Watched(repo, "issues")
+    author = rest.removeprefix("prs-by=")
     if author != rest and NAME.fullmatch(author):
-        return Watched(repo, pushes=False, by=author)
+        return Watched(repo, "prs", author)
     return None
 
 
@@ -305,24 +313,19 @@ def check_sweeps(settings: Settings, now: datetime) -> list[Finding]:
 # --- GitHub ---------------------------------------------------------------------------------------
 
 
-def _pages(session: GhSession, args: Sequence[str], path: str) -> list[Json]:
-    """A GET's documents, one a page and at least one: an empty answer is no empty list."""
-    result = session.retry("read", ["api", *args, path])
+def _get(session: GhSession, path: str) -> Json:
+    """One GET, one page; only one whole JSON document is an answer."""
+    result = session.retry("read", ["api", path])
     match result:
         case GhOk(stdout=text):
             docs = json_stream(text)
-            if not docs:
-                raise NotRead(f"{path}: the answer is not JSON")
-            return docs
+            if docs is None or len(docs) != 1:
+                raise NotRead(f"{path}: the answer is not one JSON document")
+            return docs[0]
         case GhFailed() | GhUnanswered():
             raise NotRead(f"{path}: {session.err_line()}")
         case _:
             assert_never(result)
-
-
-def _get(session: GhSession, path: str) -> Json:
-    """One page of a GET."""
-    return _pages(session, (), path)[0]
 
 
 def _records(answer: Json, what: str) -> list[dict[str, Json]]:
@@ -360,7 +363,7 @@ def _planned(session: GhSession, settings: Settings, project: str, now: datetime
 
 
 def _moved(session: GhSession, watched: Watched, since: datetime, login: str) -> bool:
-    if watched.pushes:
+    if watched.kind == "all":
         branch = _text(_get(session, f"repos/{watched.repo}"), "default_branch")
         path = f"repos/{watched.repo}/activity?ref=refs/heads/{encode_ref(branch)}&per_page=1"
         for push in _records(_get(session, path), path):
@@ -371,8 +374,15 @@ def _moved(session: GhSession, watched: Watched, since: datetime, login: str) ->
                 return True
     author = f"&creator={watched.by}" if watched.by else ""
     path = f"repos/{watched.repo}/issues?state=all&per_page=100&since={since.strftime(UTC_STAMP[1])}{author}"
-    # One page settles it: any issue but ours is movement, and a page full of ours cannot arise.
-    return any(not is_ours(issue, login) for issue in _records(_get(session, path), path))
+    page = 1
+    while True:
+        # Newest first, and nothing leaves this list, so a change between two pages hides no issue.
+        issues = _records(_get(session, f"{path}&page={page}"), path)
+        if any(watched.counts(issue) and not is_ours(issue, login) for issue in issues):
+            return True
+        if len(issues) < 100:
+            return False
+        page += 1
 
 
 def _check_plan(session: GhSession, settings: Settings, project: str, now: datetime, login: str) -> Finding | None:
@@ -447,22 +457,20 @@ def issue_body(findings: Sequence[Finding]) -> str:
 
 def _open_issues(session: GhSession, repo: str, login: str) -> list[tuple[int, str]]:
     """This script's open issues, each with its body, the lowest number first."""
-    path = f"repos/{repo}/issues?state=open&per_page=100&creator={login}"
+    path = f"repos/{repo}/issues?state=open&per_page=100&creator={login}&labels={LABEL}"
     found: list[tuple[int, str]] = []
-    for page in _pages(session, ("--paginate",), path):
-        for issue in _records(page, path):
-            if is_ours(issue, login):
-                number = issue.get("number")
-                if not isinstance(number, int):
-                    raise NotRead("an open issue has no number")
-                found.append((number, _text(issue, "body")))
+    for issue in _records(_get(session, path), path):
+        if is_ours(issue, login):
+            number = issue.get("number")
+            if not isinstance(number, int):
+                raise NotRead("an open issue has no number")
+            found.append((number, _text(issue, "body")))
     return sorted(found)
 
 
-def _write(session: GhSession, mode: Literal["read", "write"], args: Sequence[str], doing: str) -> str:
-    """A write, giving the issue's page. A PATCH sets the same state again, so it goes under the
-    read policy, which repeats an unclear failure; the creation goes under the write policy."""
-    result = session.retry(mode, ["api", *args, "--jq", ".html_url"])
+def _write(session: GhSession, args: Sequence[str], doing: str) -> str:
+    """A write, giving its answer's page."""
+    result = session.retry("read", ["api", *args, "--jq", ".html_url"])
     match result:
         case GhOk(stdout=url):
             return url
@@ -472,30 +480,40 @@ def _write(session: GhSession, mode: Literal["read", "write"], args: Sequence[st
             assert_never(result)
 
 
+def _open(session: GhSession, repo: str, body: str, doing: str) -> str:
+    once = GhSession(replace(session.config, api_attempts=1), run=_gh)
+    # The label comes first: an issue without it would not be found again.
+    try:
+        _get(session, f"repos/{repo}/labels/{LABEL}")
+    except NotRead:
+        _write(once, ["-X", "POST", f"repos/{repo}/labels", "-f", f"name={LABEL}"], f"make the label {LABEL}")
+    return _write(once, ["-X", "POST", f"repos/{repo}/issues", "-f", f"title={TITLE}", "-f", f"body={body}",
+                                   "-f", f"labels[]={LABEL}"], doing)
+
+
 def settle(session: GhSession, repo: str, login: str, findings: Sequence[Finding], dry_run: bool) -> None:
     ours = _open_issues(session, repo, login)
     keep = ours[0] if findings and ours else None
     body = issue_body(findings)
 
-    def act(mode: Literal["read", "write"], args: Sequence[str], doing: str, done: str) -> None:
+    def patch(number: int, fields: Sequence[str], doing: str, done: str) -> None:
+        """Setting the same state again changes nothing, so an unclear failure is repeated."""
         if dry_run:
-            cli.say(f"dry run: {doing}")
-        else:
-            cli.say(f"{done} {_write(session, mode, args, doing)}")
+            cli.say(f"dry run: {doing} {repo}#{number}")
+            return
+        words = [word for field in fields for word in ("-f", field)]
+        cli.say(f"{done} {_write(session, ['-X', 'PATCH', f'repos/{repo}/issues/{number}', *words], doing)}")
 
     if findings and dry_run:
         cli.say(f"{TITLE}\n\n{body}")
     if findings and keep is None:
-        act("write", ["-X", "POST", f"repos/{repo}/issues", "-f", f"title={TITLE}", "-f", f"body={body}"],
-            f"open an issue in {repo}", "opened")
+        doing = f"open an issue in {repo}"
+        cli.say(f"dry run: {doing}" if dry_run else f"opened {_open(session, repo, body, doing)}")
     if keep is not None and keep[1].replace("\r\n", "\n").rstrip("\n") != body.rstrip("\n"):
-        act("read", ["-X", "PATCH", f"repos/{repo}/issues/{keep[0]}", "-f", f"body={body}"],
-            f"update {repo}#{keep[0]}", "updated")
+        patch(keep[0], [f"body={body}"], "update", "updated")
     for number, _ in ours:
         if keep is None or number != keep[0]:
-            reason = "not_planned" if keep else "completed"
-            act("read", ["-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=closed", "-f", f"state_reason={reason}"],
-                f"close {repo}#{number}", "closed")
+            patch(number, ["state=closed", f"state_reason={'not_planned' if keep else 'completed'}"], "close", "closed")
 
 
 # --- the run --------------------------------------------------------------------------------------

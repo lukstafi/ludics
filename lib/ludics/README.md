@@ -521,6 +521,7 @@ shellquote.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
+    lib/ludics/tests/test_agecheck.py
 
 agecheck.py
     lib/ludics/tests/test_agecheck.py
@@ -1115,9 +1116,14 @@ prreview/jqsem.py
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan
     lib/ludics/tests/test_prreview_parity.py
 
-prreview/knobs.py prreview/shtext.py prreview/clock.py
+prreview/knobs.py prreview/clock.py
     ship-pr/scripts/test-pr-review-*.sh
     lib/ludics/tests/test_prreview_parity.py
+
+prreview/shtext.py
+    ship-pr/scripts/test-pr-review-*.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_agecheck.py
 
 prreview/knobs.py:merge_slot_wait prreview/knobs.py:positive_seconds prreview/knobs.py:SLOT_WAIT_MAX
 prreview/knobs.py:never_started prreview/knobs.py:absent_grace prreview/knobs.py:advisory_from_env

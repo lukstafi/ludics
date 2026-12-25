@@ -39,16 +39,23 @@ while argv:
         method = argv.pop(0)
     elif word == "-f":
         key, _, value = argv.pop(0).partition("=")
-        fields[key] = value
+        if key == "labels[]":
+            fields.setdefault("labels", []).append(value)
+        else:
+            fields[key] = value
     elif word == "--jq":
         assert argv.pop(0) == ".html_url"
-    elif word != "--paginate":
+    else:
         path = word
 path, _, query = path.partition("?")
 query = dict(urllib.parse.parse_qsl(query))
 if method != "GET":
     hub["writes"].append([method, path, fields])
-    if method == "POST":
+    if path == "repos/o/report/labels":
+        issue = {"number": 0}
+        hub["labels"].append(fields["name"])
+    elif method == "POST":
+        assert set(fields["labels"]) <= set(hub["labels"]), fields
         issue = {"number": 100 + len(hub["issues"]), "user": {"login": "me"}, "state": "open"}
         hub["issues"].append(issue)
     else:
@@ -56,6 +63,8 @@ if method != "GET":
     issue.update(fields)
     with open(store, "w", encoding="utf-8") as f:
         json.dump(hub, f)
+    if method == "POST" and hub["gateway"]:
+        sys.exit("gh: HTTP 502: Bad gateway")
     print(f"https://github.test/{issue['number']}")
     sys.exit(0)
 if path == "user":
@@ -64,8 +73,19 @@ elif path == "repos/o/plans/contents/plans":
     answer = [{"name": name} for name in hub["listing"]]
 elif path == "repos/o/plans/commits":
     answer = [{"commit": {"message": m}} for m in hub["commits"][query["path"]]]
+elif found := re.fullmatch("repos/o/report/labels/(.*)", path):
+    if found[1] not in hub["labels"]:
+        sys.exit("gh: Not Found (HTTP 404)")
+    answer = {"name": found[1]}
 elif path == "repos/o/report/issues" and query["state"] == "open":
-    answer = [i for i in hub["issues"] if i["state"] == "open" and i["user"]["login"] == query["creator"]]
+    answer = [i for i in hub["issues"] if i["state"] == "open" and i["user"]["login"] == query["creator"]
+              and query.get("labels") in (None, *i.get("labels", []))]
+    # Work goes on: the first of the listed issues is closed as soon as this page is read.
+    if hub["busy"]:
+        next(i for i in hub["issues"] if i["state"] == "open")["state"] = "closed"
+        with open(store, "w", encoding="utf-8") as f:
+            json.dump(hub, f)
+    answer = hub["open_answer"] or answer
 elif found := re.fullmatch("repos/([^/]+/[^/]+)/issues", path):
     own = hub["issues"] if found[1] == "o/report" else []
     answer = [i for i in [*own, *hub["moves"].get(found[1], [])] if i.get("updated_at", "9") >= query["since"]
@@ -77,9 +97,10 @@ elif re.fullmatch("repos/[^/]+/[^/]+", path):
     answer = {"default_branch": "trunk+1"}
 else:
     sys.exit(f"gh stand-in: no answer for {path}")
+if isinstance(answer, list) and "per_page" in query:
+    size, page = int(query["per_page"]), int(query.get("page", 1))
+    answer = answer[(page - 1) * size:page * size]
 print(json.dumps(answer))
-if "--paginate" in sys.argv:
-    print(hub["second_page"])
 '''
 
 CONFIG = """\
@@ -89,7 +110,7 @@ plans o/plans plans
 sweep {state} cc hip
 boxes mac mini laptop new-box
 project alpha o/alpha o/report
-project beta o/beta:issues o/fork:by=me
+project beta o/beta:issues o/fork:prs-by=me
 """
 
 
@@ -128,11 +149,12 @@ class AgeCheck(unittest.TestCase):
         self.history(row(30, "mac", "cc"), row(2, "mac", "cc"), row(2, "mini", "hip"), row(7.9, "laptop", "hip"),
                      row(1, "mac", "cc-extra", slow="0"))
         self.hub: dict[str, Any] = {
-            "fail": [], "writes": [], "issues": [], "second_page": "[]",
+            "fail": [], "writes": [], "issues": [], "labels": [agecheck.LABEL],
+            "open_answer": None, "busy": False, "gateway": False,
             "listing": ["alpha.md", "beta.md", "README"],
             "commits": {"plans/alpha.md": ["Plans: by hand", self.planned(3)], "plans/beta.md": [self.planned(20)]},
             "pushes": {"o/alpha": [ago(0.1)], "o/beta": [ago(0.1)], "o/fork": [ago(0.1)]},
-            "moves": {"o/beta": [self.issue(21)], "o/fork": [self.issue(1, login="somebody")]},
+            "moves": {"o/beta": [self.issue(21)], "o/fork": [self.issue(1, login="somebody", pull_request={}), self.issue(1)]},
         }
 
     # --- the fixture ---
@@ -152,8 +174,12 @@ class AgeCheck(unittest.TestCase):
     def planned(self, days: float) -> str:
         return f"Plans: rebuild\n\nsecret-narrative\n\nPlans-checked: {ago(days)}\nCo-Authored-By: x"
 
-    def issue(self, updated: float, login: str = "me", body: str = "text", number: int = 1) -> dict[str, Any]:
-        return {"number": number, "user": {"login": login}, "body": body, "updated_at": ago(updated), "state": "open"}
+    def issue(self, updated: float, login: str = "me", body: str = "text", number: int = 1, **more: Any) -> dict[str, Any]:
+        return {"number": number, "user": {"login": login}, "body": body, "updated_at": ago(updated), "state": "open", **more}
+
+    def report(self, number: int) -> dict[str, Any]:
+        """An issue this script opened earlier."""
+        return self.issue(1, body=agecheck.MARK + "\nold", number=number, labels=[agecheck.LABEL])
 
     def stale_sweep(self) -> None:
         self.history(row(2, "mac", "cc"), row(2, "mini", "hip"), row(8.1, "laptop", "hip"))
@@ -161,13 +187,13 @@ class AgeCheck(unittest.TestCase):
     def stale_plan(self) -> None:
         self.hub["moves"]["o/beta"] = [self.issue(1)]
 
-    def run_check(self, *args: str, rc: int = 0) -> subprocess.CompletedProcess[str]:
+    def run_check(self, *args: str, rc: int = 0, attempts: int = 1) -> subprocess.CompletedProcess[str]:
         """One run, its writes in ``self.writes`` and GitHub's state after it in ``self.hub``."""
         store = os.path.join(self.gh.dir, "github.json")
         self.hub["writes"] = []
         with open(store, "w", encoding="utf-8") as f:
             json.dump(self.hub, f)
-        env = dict(os.environ, GH_HOST="ghe.example", AGE_CHECK_LOCK=self.lock, SHIP_PR_API_ATTEMPTS="1", SHIP_PR_API_BACKOFF="0")
+        env = dict(os.environ, GH_HOST="ghe.example", AGE_CHECK_LOCK=self.lock, SHIP_PR_API_ATTEMPTS=str(attempts), SHIP_PR_API_BACKOFF="0")
         done = subprocess.run([SCRIPT, "--config", os.path.join(self.dir, "conf"), *args], env=env, text=True,
                               stdin=subprocess.DEVNULL, capture_output=True, check=False)
         self.assertEqual(done.returncode, rc, done.stderr)
@@ -258,6 +284,20 @@ class AgeCheck(unittest.TestCase):
                 self.run_check()
                 self.assertIn("- `alpha`: last planned", self.opened())
 
+    def test_a_narrowed_repository_counts_one_kind(self) -> None:
+        excluded = {"o/beta": self.issue(1, pull_request={}), "o/fork": self.issue(1)}
+        counted = {"o/beta": self.issue(1), "o/fork": self.issue(1, pull_request={})}
+        for repo in excluded:
+            for name, moves, moved in (("excluded alone", [excluded[repo]] * 101, False),
+                                       ("counted on a later page", [*[excluded[repo]] * 101, counted[repo]], True)):
+                with self.subTest(repo=repo, moves=name):
+                    self.hub["issues"], self.hub["moves"] = [], {repo: moves}
+                    self.run_check()
+                    if moved:
+                        self.assertIn("- `beta`: last planned", self.opened())
+                    else:
+                        self.assertEqual(self.writes, [])
+
     def test_this_scripts_own_issues_are_no_movement(self) -> None:
         self.hub["commits"]["plans/alpha.md"] = [self.planned(20)]
         self.hub["pushes"] = {}
@@ -342,7 +382,7 @@ class AgeCheck(unittest.TestCase):
 
     def test_a_page_that_is_no_list_opens_nothing(self) -> None:
         self.stale_sweep()
-        self.hub["second_page"] = '{"message": "x"}'
+        self.hub["open_answer"] = {"message": "x"}
         self.assertIn("not known to say this", self.run_check(rc=1).stderr)
         self.assertEqual(self.writes, [])
 
@@ -378,15 +418,38 @@ class AgeCheck(unittest.TestCase):
         self.run_check()
         self.opened()
 
+    def test_issues_closed_during_the_look_hide_nothing(self) -> None:
+        self.stale_sweep()
+        self.run_check()
+        ours = self.hub["issues"][0]
+        self.hub["issues"] = [*(self.issue(1, number=n) for n in range(300, 180, -1)), ours]
+        self.hub["busy"] = True
+        self.assertEqual((self.run_check().stdout, self.writes), ("", []))
+
+    def test_a_creation_the_gateway_refused_is_not_repeated(self) -> None:
+        self.stale_sweep()
+        self.hub["gateway"] = True
+        self.assertIn("HTTP 502", self.run_check(rc=1, attempts=3).stderr)
+        self.opened()
+        self.hub["gateway"] = False
+        self.assertEqual((self.run_check(attempts=3).stdout, self.writes), ("", []))
+        self.assertEqual(len(self.hub["issues"]), 1)
+
+    def test_the_label_is_made_before_the_first_issue(self) -> None:
+        self.stale_sweep()
+        self.hub["labels"] = []
+        self.run_check()
+        self.assertEqual([path for _, path, _ in self.writes], ["repos/o/report/labels", "repos/o/report/issues"])
+
     def test_two_open_issues_become_one(self) -> None:
         self.stale_sweep()
-        self.hub["issues"] = [self.issue(1, body=agecheck.MARK + "\nold", number=n) for n in (9, 7)]
+        self.hub["issues"] = [self.report(9), self.report(7)]
         self.run_check()
         self.assertEqual([(i["number"], i["state"]) for i in self.hub["issues"]], [(9, "closed"), (7, "open")])
 
     def test_an_issue_that_only_quotes_the_mark_is_left_alone(self) -> None:
         self.stale_sweep()
-        self.hub["issues"] = [self.issue(1, body=f"about `{agecheck.MARK}`")]
+        self.hub["issues"] = [self.issue(1, body=f"about `{agecheck.MARK}`", labels=[agecheck.LABEL])]
         self.run_check()
         self.opened()
 
@@ -426,7 +489,7 @@ class AgeCheck(unittest.TestCase):
     def test_the_shipped_configuration_reads(self) -> None:
         settings = agecheck.read_settings(agecheck.CONFIG)
         self.assertEqual((settings.report, settings.plans), ("lukstafi/ludics", "lukstafi/self-improve"))
-        self.assertIn(agecheck.Watched("lukstafi/self-improve", pushes=False), settings.projects["ludics"])
+        self.assertIn(agecheck.Watched("lukstafi/self-improve", "issues"), settings.projects["ludics"])
 
     def test_the_shipped_projects_are_the_planning_skills(self) -> None:
         with open(os.path.join(ROOT, "issue-planning", "SKILL.md"), encoding="utf-8") as f:
