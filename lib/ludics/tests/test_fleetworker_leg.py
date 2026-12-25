@@ -2283,6 +2283,133 @@ class WorktreeReading(unittest.TestCase):
         self.assertEqual(done.stderr, f"EXECUTION LEG REFUSED box: --checkout {self.plain} is not a git checkout on box\n")
 
 
+class DirtyWorktree(unittest.TestCase):
+    """THE DIRTY WORKTREE (ludics#1742): the whole far side against real git, up to a control patch that applies
+    nowhere, the first refusal past the worktree. A run on the fresh tree is the shell suite's."""
+
+    bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
+    PAST = "the control patch does not apply to"
+
+    def git(self, where: Path, *args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(where), *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def setUp(self) -> None:
+        made = tempfile.TemporaryDirectory()
+        self.addCleanup(made.cleanup)
+        self.tmp = Path(made.name).resolve()
+        self.co, remote = self.tmp / "co", self.tmp / "r.git"
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(remote))
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.co))
+        self.git(self.co, "remote", "add", "origin", str(remote))
+        (self.co / ".gitignore").write_text("*.out\n")
+        (self.co / "golden").write_text("a\n")
+        self.git(self.co, "add", "-A")
+        self.git(self.co, "commit", "-q", "-m", "A")
+        self.a = self.git(self.co, "rev-parse", "HEAD")
+        (self.co / ".gitignore").write_text("")
+        self.git(self.co, "commit", "-q", "-am", "B: ignores nothing")
+        self.b = self.git(self.co, "rev-parse", "HEAD")
+        self.git(self.co, "push", "-q", "origin", "main")
+
+    def leg(self, wt: Path, rev: str) -> str:
+        """The far side's stderr."""
+        root = Path(leg.__file__).resolve().parents[3]
+        staged = self.tmp / "state" / "leg-control"
+        staged.mkdir(parents=True, exist_ok=True)
+        (staged / "p.patch").write_text("no patch\n")
+        script = f"STATE={shlex.quote(str(self.tmp / 'state'))}\nSKILLS_REPO={shlex.quote(str(root))}\nBOX=box\n" + farside.HELPERS + leg.LEG
+        done = subprocess.run(
+            [self.bash, "-s", *leg_args(str(self.co), str(wt), rev=rev, pname="p.patch", wrap=("execution", "slot"))],
+            input=script, env={**os.environ, "HOME": str(self.tmp)}, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        return done.stderr
+
+    def made(self, name: str = "wt") -> Path:
+        wt = self.tmp / name
+        self.assertIn(self.PAST, self.leg(wt, self.a))
+        return wt
+
+    def test_a_dirty_worktree_is_set_aside_whole_and_the_leg_goes_on_in_a_fresh_one(self) -> None:
+        # The two kinds: a placed run's path (placement.py) and a wave's leg's (waveprep.py), both used again.
+        for name in ("co-placed/w-1", "co-worktrees/w-gpu"):
+            with self.subTest(name=name):
+                wt, left = self.made(name), self.tmp / f"{name}.left-1"
+                (wt / "golden").write_text("promoted\n")
+                (wt / "stray").write_text("s\n")
+                (wt / "log.out").write_text("ignored\n")
+                said = self.leg(wt, self.b)
+                self.assertIn(self.PAST, said)
+                self.assertIn(f"--worktree {wt} has uncommitted changes (2 path(s):  M golden;?? stray;): set aside whole as {left},", said)
+                self.assertEqual([(left / f).read_text() for f in ("golden", "stray", "log.out")], ["promoted\n", "s\n", "ignored\n"])
+                self.assertEqual(self.git(left, "rev-parse", "HEAD"), self.a)
+                self.assertEqual((self.git(wt, "rev-parse", "HEAD"), self.git(wt, "status", "--porcelain", "--ignored")), (self.b, ""))
+
+    def test_each_goes_to_the_first_free_path_and_nothing_there_is_replaced(self) -> None:
+        wt = self.made()
+        (self.tmp / "wt.left-1").symlink_to("nowhere")
+        (self.tmp / "wt.left-2").write_text("mine\n")
+        for k in (3, 4):
+            (wt / "stray").write_text(f"{k}\n")
+            self.assertIn(f"set aside whole as {wt}.left-{k},", self.leg(wt, self.a))
+            self.assertEqual((self.tmp / f"wt.left-{k}" / "stray").read_text(), f"{k}\n")
+        self.assertEqual((os.readlink(self.tmp / "wt.left-1"), (self.tmp / "wt.left-2").read_text()), ("nowhere", "mine\n"))
+
+    def test_output_only_the_old_commit_ignored_is_set_aside_too(self) -> None:
+        wt = self.made()
+        (wt / "log.out").write_text("x\n")
+        said = self.leg(wt, self.b)
+        self.assertIn(self.PAST, said)
+        self.assertIn(f"is not clean at {self.b} (1 path(s): ?? log.out;): set aside whole as {wt}.left-1,", said)
+        self.assertTrue((self.tmp / "wt.left-1" / "log.out").exists())
+        # farside-close reads the mark against HEAD, which this leg had moved.
+        marks = Path(self.git(self.tmp / "wt.left-1", "rev-parse", "--git-dir"))
+        self.assertEqual([(marks / f).read_text() for f in ("fleet-leg", "fleet-leg-aside")], [f"{self.b}\n", f"{wt}\n"])
+
+    def test_a_dirty_worktree_past_the_boundary_is_refused_as_it_stands(self) -> None:
+        def branch(wt: Path) -> None:
+            self.git(wt, "checkout", "-q", "-b", "mine")
+
+        def unmarked(wt: Path) -> None:
+            (Path(self.git(wt, "rev-parse", "--git-dir")) / "fleet-leg").unlink()
+
+        def locked(wt: Path) -> None:
+            self.git(wt, "worktree", "lock", str(wt))
+
+        def linked(wt: Path) -> None:
+            wt.rename(self.tmp / "real")
+            wt.symlink_to("real")
+            self.git(self.tmp / "real", "worktree", "repair")
+
+        for n, (change, why) in enumerate(((branch, "a branch is checked out there"), (unmarked, "no leg's mark is on it"),
+                                           (locked, "git worktree move: fatal: "), (linked, "it is a symlink"))):
+            with self.subTest(why=why):
+                wt = self.made(f"wt{n}")
+                change(wt)
+                (wt / "stray").write_text("s\n")
+                said = self.leg(wt, self.b)
+                self.assertIn(f"--worktree {wt} has uncommitted changes (1 path(s)), which a leg never overwrites", said)
+                self.assertIn(f"(not set aside: {why}", said)
+                self.assertEqual((wt / "stray").read_text(), "s\n")
+                self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.a)
+                self.assertFalse(os.path.lexists(self.tmp / f"wt{n}.left-1"))
+
+    def test_a_worktree_no_leg_made_gets_no_mark_from_a_leg_that_moves_it(self) -> None:
+        wt = self.tmp / "own"
+        self.git(self.co, "worktree", "add", "-q", "--detach", str(wt), self.a)
+        self.assertIn(self.PAST, self.leg(wt, self.b))
+        (wt / "stray").write_text("s\n")
+        self.assertIn("(not set aside: no leg's mark is on it)", self.leg(wt, self.a))
+
+    def test_a_status_git_cannot_read_is_set_aside_or_refused_never_run_on(self) -> None:
+        wt = self.made()
+        index = Path(self.git(wt, "rev-parse", "--git-dir")) / "index"
+        index.write_bytes(b"not an index")
+        said = self.leg(wt, self.b)
+        self.assertNotIn(self.PAST, said)
+        self.assertIn(f"cannot read the status of {wt} (not set aside: git worktree move: ", said)
+
+
 class CopyReceipts(unittest.TestCase):
     """THE RECEIPT on each copy branch of ``run_leg``: a staged file that could not reach the box."""
 

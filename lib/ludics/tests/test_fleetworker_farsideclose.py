@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -62,9 +63,10 @@ class Fixture(unittest.TestCase):
         self.git(path, "commit", "-q", "-m", "mine")
 
     def close(self, path: Path | str, *regenerable: str, dry: bool = False, remote: str = "origin",
-              env: dict[str, str] | None = None, observed: str = "") -> tuple[str, str]:
+              env: dict[str, str] | None = None, observed: str = "", aside: bool = False) -> tuple[str, str]:
         head = f"STATE={shlex.quote(str(self.state))}\nSKILLS_REPO={shlex.quote(str(ROOT))}\nBOX=box\n"
-        done = subprocess.run([BASH, "-s", "--", str(path), remote, "30", "1" if dry else "0", "t0k", observed, *regenerable],
+        done = subprocess.run([BASH, "-s", "--", str(path), remote, "30", "1" if dry else "0", "t0k", observed,
+                               "1" if aside else "0", *regenerable],
                               input=head + HELPERS + farsideclose.CLOSE, text=True, capture_output=True, cwd="/",
                               env={**ENV, **(env or {})})
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -160,6 +162,76 @@ class Far(Fixture):
                 self.assertEqual(verdict, "KEPT")
                 self.assertIn("uncommitted", why)
                 self.assertTrue((wt / "_build").exists())
+
+    def left(self, name: str = "w.left-1", *, build: bool = True) -> tuple[Path, Path]:
+        """A worktree as a leg sets one aside (leg.py's THE DIRTY WORKTREE), at a commit no branch has, and its mark."""
+        wt = self.worktree(name, build=build)
+        self.commit_in(wt)
+        mark = Path(self.git(wt, "rev-parse", "--git-dir").strip()) / "fleet-leg"
+        mark.write_text(self.git(wt, "rev-parse", "HEAD"))
+        (mark.parent / "fleet-leg-aside").write_text(str(wt).partition(".left-")[0] + "\n")
+        (wt / "mine").write_text("promoted\n")
+        (wt / "stray").write_text("x\n")
+        return wt, mark
+
+    def test_a_worktree_set_aside_goes_dirty_as_it_is_and_the_line_names_its_paths(self) -> None:
+        wt, mark = self.left()
+        head = mark.read_text().strip()
+        want = f"set aside by a leg, with 2 uncommitted path(s):  M mine;?? stray;, and HEAD {head} is the commit the last leg checked out there"
+        self.assertEqual(self.close(wt, "_build", dry=True, aside=True), ("WOULD-REMOVE", want))
+        self.assertTrue((wt / "stray").exists())
+        self.assertEqual(self.close(wt, "_build"), ("KEPT", "2 uncommitted path(s):  M mine;?? stray;"), "only as one set aside")
+        self.assertEqual(self.close(wt, "_build", aside=True), ("REMOVED", want))
+        self.assertFalse(wt.exists())
+
+    def test_a_worktree_set_aside_keeps_every_other_gate(self) -> None:
+        def commit(wt: Path, mark: Path) -> None:
+            self.git(wt, "commit", "-q", "-am", "later")
+
+        def repository(wt: Path, mark: Path) -> None:
+            self.git(self.tmp, "init", "-q", str(wt / "a clone"))
+            self.git(wt / "a clone", "commit", "-q", "--allow-empty", "-m", "only here")
+
+        def early_in_a_long_listing(wt: Path, mark: Path) -> None:
+            repository(wt, mark)
+            for i in range(1500):  # past a pipe's buffer, so a reader that stops early fails its writer
+                (wt / f"b{i:04}{'x' * 100}").touch()
+
+        def staged(wt: Path, mark: Path) -> None:
+            repository(wt, mark)
+            self.git(wt, "add", "a clone")
+
+        cases: list[tuple[Callable[[Path, Path], object], str]] = [
+            (lambda wt, mark: mark.unlink(), "no leg's mark is on it"),
+            # A worktree a leg made at that very path, and one set aside from another.
+            (lambda wt, mark: (mark.parent / "fleet-leg-aside").unlink(), "no leg's mark is on it"),
+            (lambda wt, mark: (mark.parent / "fleet-leg-aside").write_text("/other\n"), "no leg set it aside from "),
+            (lambda wt, mark: self.git(wt, "checkout", "-q", "-b", "mine"), "a branch is checked out there"),
+            (lambda wt, mark: (mark.parent / "modules").mkdir(), "it holds a submodule's repository"),
+            (lambda wt, mark: (wt / "a.log").write_text("x"), "ignored data that --regenerable does not name: a.log"),
+            (lambda wt, mark: self.git(wt, "worktree", "lock", str(wt)), "git worktree remove failed: "),
+            (lambda wt, mark: (mark.parent / "index.lock").touch(), "a Git operation is under way"),
+            (repository, "a git repository of its own is in it, of "),
+            (early_in_a_long_listing, "a git repository of its own is in it, of "),
+            (staged, "a git repository of its own is in it: a\\ clone"),
+            (commit, "is on no branch of origin")]
+        for n, (change, why) in enumerate(cases):
+            with self.subTest(why=why):
+                wt, mark = self.left(f"w{n}.left-1", build=False)
+                change(wt, mark)
+                verdict, said = self.close(wt, aside=True)
+                self.assertEqual(verdict, "KEPT")
+                self.assertIn(why, said)
+                self.assertTrue((wt / "stray").exists())
+
+    def test_the_verdict_lists_what_was_set_aside_whatever_it_is(self) -> None:
+        wt = self.worktree("w", build=False)
+        for name in ("w.left-1", "w.left-10", "w.left-x", "w.left-", "w.left-2.bak", "ww.left-3"):
+            (self.tmp / name).mkdir()
+        for verdict in ("REMOVED", "GONE"):
+            said, why = self.close(wt)
+            self.assertEqual((said, why.partition("\t")[2]), (verdict, "1 10"))
+        self.assertNotIn("\t", self.close(self.tmp / "w.left-1", aside=True)[1])
 
     def test_ignored_data_the_flag_does_not_name_keeps_it_build_included(self) -> None:
         wt = self.worktree("w")
@@ -740,6 +812,30 @@ class Near(unittest.TestCase):
         self.assertEqual(rc, 4)
         self.assertIn("FARSIDE UNREACHABLE rog:/h/a (t1): rog did not answer", said)
         self.assertIn("FARSIDE CLOSE w: 1 kept, 1 unreachable", said)
+
+    def test_what_was_set_aside_is_a_word_of_its_own_after_its_placement(self) -> None:
+        doc = self.board(self.row(placed=[("rog", "/h/a/"), ("rog", "/h/b")]))
+        rc, said, _, boxes = self.run_verb(["w"], doc, far=[Done(0, "GONE\twhy\t10 2\n"), Done(0, "REMOVED\ttwo\n"),
+                                                            Done(0, "KEPT\tten\n"), Done(0, "GONE\twhy\n")])
+        self.assertEqual(rc, 3)
+        self.assertEqual(said.splitlines()[:-1], [
+            "FARSIDE GONE rog:/h/a/ (t1): why", "FARSIDE REMOVED rog:/h/a.left-2 (t1): two",
+            "FARSIDE KEPT rog:/h/a.left-10 (t1): ten", "FARSIDE GONE rog:/h/b (t1): why"])
+        # (cfg, box, script, [path, remote, bound, dry, token, observed, aside, ...])
+        self.assertEqual([(call.args[3][0], call.args[3][6]) for call in boxes.call_args_list],
+                         [("/h/a/", "0"), ("/h/a.left-2", "1"), ("/h/a.left-10", "1"), ("/h/b", "0")])
+
+    def test_what_was_set_aside_is_kept_while_a_record_or_a_live_row_is_on_it(self) -> None:
+        far = [Done(0, "REMOVED\twhy\t1 2\n")]
+        record = {"request_id": "r9", "state": "running", "checkout": "/h/a.left-1", "request": {"execution_host": "rog"}}
+        doc = self.board(self.row("t1", [("rog", "/h/a")]), self.row("t2", [("rog", "/h/a.left-2")], state="reviewing"))
+        rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], doc, reg=Done(0, json.dumps([record])), far=far)
+        self.assertEqual((rc, boxes.call_count), (3, 1), said)
+        self.assertIn("FARSIDE KEPT rog:/h/a.left-1 (t1): outstanding reservation: r9", said)
+        self.assertIn("FARSIDE KEPT rog:/h/a.left-2 (t1): a row that is not done names it too", said)
+        # A record open on the placement itself keeps what was set aside from it: the box is not asked.
+        rc, said, _, boxes = self.run_verb(["w", "--task", "t1"], doc, reg=Done(0, json.dumps([{**record, "checkout": "/h/a"}])))
+        self.assertEqual((rc, boxes.call_count), (3, 0), said)
 
     def test_a_far_side_that_gave_no_verdict_is_kept_never_counted_removed(self) -> None:
         doc = self.board(self.row())

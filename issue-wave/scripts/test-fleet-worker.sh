@@ -6697,9 +6697,10 @@ expect "a runner whose output ends without a newline still reports its status, t
 [ "$(last_line)" = "execution-leg: exit: 255" ] && ok "...as the last line" || ko "last line: $(last_line)"
 n=$(marks)
 : > "$lwt/stray"
-expect "a worktree with uncommitted changes is refused, never overwritten" 1 "EXECUTION LEG REFUSED testbox: --worktree $lwt has uncommitted changes (1 path(s))" -- \
+git -C "$lwt" checkout -q -b mine
+expect "a worktree with uncommitted changes on a branch is refused, never overwritten" 1 "EXECUTION LEG REFUSED testbox: --worktree $lwt has uncommitted changes (1 path(s)).*(not set aside: a branch is checked out there)" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
-rm -f "$lwt/stray"
+rm "$lwt/stray" && git -C "$lwt" checkout -q --detach && git -C "$lwt" branch -q -D mine || ko "could not restore the worktree (setup)"
 grep -q "execution-leg: exit" <<<"$out" && ko "a refusal printed the runner's sentinel: $out" || ok "...with no sentinel, the runner never started"
 expect "a revision the remote does not have is refused" 1 "git fetch origin claude/none in $lco failed" -- \
   leg --request leg-a --rev claude/none --checkout "$lco" --worktree "$lwt" -- tools/check.sh
@@ -7901,6 +7902,34 @@ expect "past every gate the worktree goes" 0 "^FARSIDE REMOVED testbox:.*/fcwts/
 git -C "$lco" worktree list | grep -q fcwts && ko "git still lists it" || ok "...and from the checkout's worktree list"
 expect "a re-run says it is gone" 0 "^FARSIDE GONE testbox:.*/fcwts/a (t1): " -- "${FWC[@]}" fcw
 grep -q "^FARSIDE CLOSE fcw: 1 gone$" <<<"$out" && ok "...and counts it" || ko "no count line: $out"
+# THE DIRTY WORKTREE (ludics#1742), both kinds: a placed run's worktree, handed to the next record once the
+# first concluded, and a wave's leg worktree, used again under one standing record. The next run there
+# runs, in a fresh tree, and the close takes what the first left once no record is open.
+sreq() { # <id> <worktree> <standing>: a record of worker w-left bound to that worktree
+  jq -n --arg id "$1" --arg wt "$2" --argjson standing "$3" '{request_id:$id, wave:"w", worker:"w-left", transport:"subagent",
+    issue:"o/r#1742", purpose:"leg fixture", agent_host:"testbox", execution_host:"testbox", repository:"o/r",
+    requested_revision:"origin/main", kind:"correctness", checkout:$wt} + (if $standing then {standing:true} else {} end)' > "$TMP/$1.json"
+  setup_step "could not run $1 (setup)" "${FWL[@]}" execution run "$TMP/$1.json"
+}
+for skind in placed leg; do
+  if [ "$skind" = placed ]; then swt="$lco-placed/w-left-1"; sfirst=leg-s1; sreq leg-s1 "$swt" false; snext=leg-s2
+  else swt="$lco-worktrees/w-left-gpu"; sfirst=leg-s3; sreq leg-s3 "$swt" true; snext=leg-s3; fi
+  expect "a run may leave its $skind worktree dirty" 0 "sets this worktree aside" -- \
+    leg --request "$sfirst" --rev main --checkout "$lco" --worktree "$swt" --cpu -- sh -c 'echo promoted > README; : > stray'
+  if [ "$skind" = placed ]; then fixture_done leg-s1; sreq leg-s2 "$swt" false; fi
+  n=$(marks)
+  expect "...and the next run there runs, in a fresh tree" 0 "^EXECUTION LEG testbox: created $swt at $la .*worktree clean; observed_sha=$la$" -- \
+    leg --request "$snext" --rev "$la" --checkout "$lco" --worktree "$swt" --cpu -- tools/check.sh
+  grep -q "^EXECUTION LEG testbox: --worktree $swt has uncommitted changes (2 path(s): .*): set aside whole as .*\.left-1," <<<"$out" &&
+    [ "$(marks)" = $((n + 1)) ] && [ "$(cat "$swt.left-1/README")" = promoted ] && [ -e "$swt.left-1/stray" ] &&
+    ok "...what the first left whole beside it" || ko "the $skind worktree was not set aside: $out"
+  "$FW" board set --new-row fcw "s-$skind" state=done "$(placed testbox "$swt")" >/dev/null || ko "could not set the row (setup)"
+  expect "...kept while a record on it is open" 3 "^FARSIDE CLOSE fcw: 1 kept$" -- "${FWC[@]}" fcw --task "s-$skind"
+  [ -e "$swt.left-1/stray" ] && ok "...still whole" || ko "it went under an open record"
+  fixture_done "$snext"
+  expect "...and cleared with its worktree once none is" 0 "^FARSIDE CLOSE fcw: 2 removed$" -- "${FWC[@]}" fcw --task "s-$skind"
+  [ ! -e "$swt" ] && [ ! -e "$swt.left-1" ] && ok "...both gone" || ko "still there: $(ls "$(dirname "$swt")")"
+done
 # A leg running in a worktree the row does not otherwise tie to any record: the leg's own lock keeps it.
 lreq leg-busy
 "$FW" board set --new-row fcw t2 state=done "$(placed testbox "$TMP/fcwts/busy")" >/dev/null

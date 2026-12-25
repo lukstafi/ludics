@@ -62,9 +62,9 @@ outside it.
 THE CHECKOUT AND THE REVISION, on the box (paths absolute, or ``~/``): ``--checkout`` is a git
 checkout of the project there, ``--worktree`` a LINKED worktree of it (never the main one), made
 with ``git worktree add --detach`` when the path does not exist and checked out ``--detach`` at
-the commit when it does -- refused when it is another repository's, or has uncommitted changes,
-which a leg never overwrites; and refused when it is not clean once at the commit, submodules
-included (a submodule the checkout moved past is refused, never updated). A ``~/`` must arrive
+the commit when it does -- refused when it is another repository's; one that is not clean, before
+or once at the commit, submodules included, is never overwritten: it is set aside where a leg made
+it, else refused (THE DIRTY WORKTREE). A ``~/`` must arrive
 quoted: one the caller's shell expanded names that host's home, and a checkout or worktree refused
 under a home directory that is not the box's says so (``NOT_HOME``, ludics-lite#669). A runner that is no
 executable command in the worktree is refused before it is counted as run. A full SHA already in the checkout is used as it is; anything else is
@@ -97,6 +97,28 @@ REFUSES a ``--worktree`` that no longer exists: a close-out
 removed it (``farside-close``, of any revision, marked or not), or the leg ahead never made it; only a
 leg that did not wait makes a worktree. Its boundary: a wait, not a queue, so waiters take the
 worktree in no promised order; its bound and the slot's are two waits, each under it.
+
+THE DIRTY WORKTREE (ludics#1742). A run that left its worktree dirty made the next leg there refuse
+before it ran. One policy for a placed run's worktree and a wave's leg worktree, applied here, under
+the worktree's lock: the leg moves the dirty tree whole (``git worktree move``) to
+``<worktree>.left-<k>``, says so, and makes a fresh one at its own path. Nothing is reset: the tree
+may be a red run's evidence, and the leg cannot tell its runner's output from a person's edits. The
+path stays the record's, which THE RECORD'S CHECKOUT, a hand-back's ``--observed-from`` and
+``farside-close`` all read, so no run is sent to another index: a standing leg could not follow one.
+Dirty is what ``dirt`` prints, or a status git cannot read, read before the checkout and again at
+the commit (output the old commit ignored and the new one does not).
+Its boundary, a fail-closed allowlist; any other dirty tree is refused as it stands, saying why:
+  - a leg made it: its git directory holds leg_mark, which ``git worktree add`` here is followed by, and
+    which names the commit the last leg checked out there. A worker's own worktree, or one made
+    before this rule, has none;
+  - its HEAD is detached, as a leg leaves it: a branch checked out there is someone's work;
+  - ``--worktree`` is the directory itself, no symlink;
+  - git moves it: it refuses a locked worktree, and one with initialized submodules.
+The destination is the first ``<k>`` from 1 with nothing at its path, a dangling link included; what
+is there, of any kind, is never replaced. The moved tree's git directory then says where it came from
+(aside_mark), which is what tells it from a worktree that merely has the name. ``farside-close`` clears what was set aside with the
+worktree it came from (its SET ASIDE). A tree set aside keeps its build output until then, and the
+fresh one is cold: THE FREE-SPACE FLOOR is what refuses a disk they fill.
 
 THE GATE (ludics#1662, #1620). Every reading of the registry a leg makes before it waits is a
 snapshot, and a leg waits up to an hour for its worktree, then up to an hour for its slot (or for its
@@ -256,8 +278,8 @@ that failed is the leg's status, and the control does not run.
 
 After the run, beside the warning that the runner moved HEAD, a worktree the runner left with
 changed or untracked paths is said (``WARNING: <wt> has N uncommitted path(s) after the run``,
-ludics-lite#749): the next leg refuses that worktree, and the runner that auto-promoted goldens into
-it should be caught by the leg that ran it. It is a warning, never a status. It is not printed when
+ludics-lite#749): the next leg sets that worktree aside (THE DIRTY WORKTREE), and the runner that
+auto-promoted goldens into it should be caught by the leg that ran it. It is a warning, never a status. It is not printed when
 the control patch was applied (the after-control check judges that state) or when the main run
 already recorded the dirt as NO CONTROL.
 
@@ -946,6 +968,9 @@ sweep_staged() {
 #   dirt <path>: what makes a worktree not the commit at its HEAD: changed, staged or untracked paths
 #     and submodules, whatever the configuration says to show or ignore; git's own failure is its
 #     status, never an empty (clean) answer.
+#   leg_mark: the file in a linked worktree's git directory that says a leg made it, holding the
+#     commit the last leg checked out there; aside_mark: beside it, in one a leg set aside, the physical
+#     path it was moved from (THE DIRTY WORKTREE); on_branch <path>: HEAD is a branch.
 #   canon <path>: the nearest existing ancestor's physical path, then the rest as given, so a leg
 #     before the worktree exists and one after it name the same lock.
 #   leg_lock_file <canon's output>, leg_flock [<seconds> [<line> [<pid>]]]: the lock's file, and a flock on
@@ -1016,6 +1041,8 @@ os._exit(10)
 WORKTREE = f"LEG_FLOCK_PY={shlex.quote(LEG_FLOCK_PY)}\n" + r"""common() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-common-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
 gitdir() { (cd "$1" 2>/dev/null && d=$(git rev-parse --git-dir 2>/dev/null) && cd "$d" 2>/dev/null && pwd -P); }
 dirt() { git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null; }
+leg_mark=fleet-leg aside_mark=fleet-leg-aside
+on_branch() { git -C "$1" symbolic-ref -q HEAD >/dev/null 2>&1; }
 canon() {
   local p="$1" rest="" base
   while [ ! -d "$p" ] && [ "$p" != / ] && [ "$p" != . ]; do rest="/$(basename "$p")$rest"; p=$(dirname "$p"); done
@@ -1517,6 +1544,26 @@ tree_state() {
   if [ "$rc" = 0 ] && [ -z "$said" ]; then printf 'clean'; return; fi
   printf 'UNREAD (git exit %s: %s)' "$rc" "$(printf '%s\n' "$said" | head -n 1 | LC_ALL=C tr -d '\000-\037\177')"
 }
+# THE DIRTY WORKTREE (see the header). set_aside <what is wrong with it>: 0 once $wt is moved away;
+# else 1, $wt as it was and $stays saying why.
+stays=""
+set_aside() {
+  local k=1 said
+  if [ -L "$wt" ]; then stays="it is a symlink"
+  elif [ ! -f "$(gitdir "$wt")/$leg_mark" ]; then stays="no leg's mark is on it"
+  elif on_branch "$wt"; then stays="a branch is checked out there"
+  else
+    while [ -e "$wkey.left-$k" ] || [ -L "$wkey.left-$k" ]; do k=$((k + 1)); done
+    if said=$(git -C "$co" worktree move "$wt" "$wkey.left-$k" 2>&1 </dev/null); then
+      say "--worktree $wt $1: set aside whole as $wkey.left-$k, which farside-close clears with it; this leg makes a fresh one"
+      printf '%s\n' "$wkey" >"$(gitdir "$wkey.left-$k")/$aside_mark" || say "NOTE: cannot mark $wkey.left-$k, so farside-close will keep it"
+      return 0
+    fi
+    stays="git worktree move: $(printf '%s\n' "$said" | head -n 1)"
+  fi
+  return 1
+}
+listed() { printf '%s path(s): %s' "$(printf '%s\n' "$1" | grep -c '')" "$(printf '%s\n' "$1" | head -n 3 | tr '\n' ';')"; }
 cleanup() {
   [ -z "$patch" ] || rm -f "$patch"
   [ -z "$lfile" ] || rm -f "$lfile"
@@ -1644,21 +1691,35 @@ if [ -e "$wt" ] || [ -L "$wt" ]; then
   [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" = "$(cd "$wt" && pwd -P)" ] || refuse "--worktree $wt is inside a worktree, not its top"
   [ "$(gitdir "$wt")" != "$cdir" ] || refuse "--worktree $wt is the repository's main checkout; a leg moves only a linked worktree"
   [ "$(cd "$wt" && pwd -P)" != "$(cd "$co" && pwd -P)" ] || refuse "--worktree $wt is --checkout $co itself; a leg moves only another worktree"
-  dirty=$(dirt "$wt") || refuse "cannot read the status of $wt"
-  [ -z "$dirty" ] || refuse "--worktree $wt has uncommitted changes ($(printf '%s\n' "$dirty" | grep -c '') path(s)), which a leg never overwrites: clean it, or name another worktree"
-  git -C "$wt" checkout -q --detach "$sha" </dev/null >&2 || refuse "git checkout --detach $sha in $wt failed (above)"
-  made=refreshed
-else
+  dirty=$(dirt "$wt"); drc=$?
+  if [ "$drc" -ne 0 ]; then
+    set_aside "has a status git cannot read (exit $drc)" || refuse "cannot read the status of $wt (not set aside: $stays)"
+  elif [ -n "$dirty" ]; then
+    set_aside "has uncommitted changes ($(listed "$dirty"))" ||
+      refuse "--worktree $wt has uncommitted changes ($(printf '%s\n' "$dirty" | grep -c '') path(s)), which a leg never overwrites: clean it, or name another worktree (not set aside: $stays)"
+  else
+    git -C "$wt" checkout -q --detach "$sha" </dev/null >&2 || refuse "git checkout --detach $sha in $wt failed (above)"
+    made=refreshed
+    # Only a mark already there is moved on: a checkout gives a worktree no leg made none.
+    mark="$(gitdir "$wt")/$leg_mark"
+    [ ! -f "$mark" ] || printf '%s\n' "$sha" >"$mark" || say "NOTE: cannot write $mark"
+    # Where it stays, the reading below refuses it.
+    if dirty=$(dirt "$wt") && [ -n "$dirty" ]; then set_aside "is not clean at $sha ($(listed "$dirty"))"; fi
+  fi
+fi
+if [ ! -e "$wt" ] && [ ! -L "$wt" ]; then
   git -C "$co" worktree prune >/dev/null 2>&1
   git -C "$co" worktree add -q --detach "$wt" "$sha" </dev/null >&2 || refuse "git worktree add --detach $wt $sha in $co failed (above)$(not_home "$wt")"
   made=created
+  mark="$(gitdir "$wt")/$leg_mark"
+  printf '%s\n' "$sha" >"$mark" || say "NOTE: cannot write $mark, so a later leg refuses this worktree if a run leaves it dirty"
 fi
 head=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}') || refuse "cannot read HEAD of $wt"
 [ "$head" = "$sha" ] || refuse "HEAD of $wt is $head after checking out $sha"
 # Clean at the commit, submodules included: a submodule the checkout moved past is refused, never
 # updated, since the runner would test its old commit under this one's observed_sha.
 dirty=$(dirt "$wt") || refuse "cannot read the status of $wt"
-[ -z "$dirty" ] || refuse "$wt is not clean at $sha ($(printf '%s\n' "$dirty" | head -n 3 | tr '\n' ';')): a submodule that does not follow the checkout, or a file it left; a leg updates no submodule"
+[ -z "$dirty" ] || refuse "$wt is not clean at $sha ($(printf '%s\n' "$dirty" | head -n 3 | tr '\n' ';')): a submodule that does not follow the checkout, or a file it left; a leg updates no submodule${stays:+ (not set aside: $stays)}"
 git -C "$co" update-ref -d "$ref" >/dev/null 2>&1
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse "the control patch did not arrive at $patch"
@@ -1930,7 +1991,7 @@ now=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)
 # A worktree the run left dirty (ludics-lite#749), unless the control's checks below judge it.
 if ! grep -qx applied "$results" && [ -z "$(fact dirty)" ]; then
   if left=$(dirt "$wt"); then
-    [ -z "$left" ] || say "WARNING: $wt has $(printf '%s\n' "$left" | grep -c '') uncommitted path(s) after the run ($(printf '%s\n' "$left" | head -n 3 | tr '\n' ';')): the runner left them, and the next leg refuses this worktree until it is cleaned"
+    [ -z "$left" ] || say "WARNING: $wt has $(printf '%s\n' "$left" | grep -c '') uncommitted path(s) after the run ($(printf '%s\n' "$left" | head -n 3 | tr '\n' ';')): the runner left them, and the next leg sets this worktree aside, or refuses it where it cannot"
   else
     say "WARNING: cannot read the status of $wt after the run"
   fi
@@ -1976,7 +2037,7 @@ if [ "$(fact revert)" != ok ] && grep -qx applied "$results"; then
     say "control patch reverted after the control run"
   else
     # The worktree is not the commit the leg reports, so no control verdict stands on it.
-    say "CONTROL NOT REVERTED: the control patch could not be reverted in $wt (above), which a later leg will refuse until it is cleaned; no control verdict"
+    say "CONTROL NOT REVERTED: the control patch could not be reverted in $wt (above), which a later leg sets aside, or refuses where it cannot; no control verdict"
     finish 1
   fi
 fi
@@ -1984,7 +2045,7 @@ fi
 if grep -qx applied "$results"; then
   left=$(dirt "$wt") || left="(git status failed)"; now=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)
   if [ -n "$left" ] || [ "$now" != "$head" ]; then
-    say "NO CONTROL: after the control run $wt is not clean at $head ($(printf '%s\n' "$left" | head -n 3 | tr '\n' ';') HEAD ${now:-unreadable}), which a later leg will refuse until it is cleaned; no control verdict"
+    say "NO CONTROL: after the control run $wt is not clean at $head ($(printf '%s\n' "$left" | head -n 3 | tr '\n' ';') HEAD ${now:-unreadable}), which a later leg sets aside, or refuses where it cannot; no control verdict"
     finish 1
   fi
 fi
