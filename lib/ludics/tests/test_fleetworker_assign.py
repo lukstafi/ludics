@@ -1679,12 +1679,17 @@ class Placement(AssignHarness):
         self.assertIn("in about 45 min (median of 1 run 30 min, wait 15 min)", out)
 
     def test_with_no_recorded_time_the_order_is_the_projects_and_the_message_says_so(self) -> None:
-        targeted = "tools/test-run.sh run test/one"
-        self.boxes = {"rog": self.timed(0, box="rog", runs=0), "minix": self.timed(1, box="minix", command=targeted),
-                      "tuf": self.timed(1, box="elsewhere")}
-        rc, out, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"))
-        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-rog"]]), err)
-        self.assertIn("placed: rog (request a; the first box of need cc's order; no recorded time of this command there)", out)
+        """What the boxes did record, slowest first in the project's order, is another command's or another project's."""
+        slower = (("rog", 50), ("minix", 40), ("tuf", 30))
+        for name, boxes in (("nothing", {box: self.timed(0, box=box, runs=0) for box, _ in slower}),
+                            ("another command", {box: self.timed(m, box=box, command="tools/test-run.sh run test/one") for box, m in slower}),
+                            ("another project", {box: self.timed(m, box="elsewhere") for box, m in slower})):
+            with self.subTest(name):
+                self.boxes = boxes
+                self.calls.clear()
+                rc, out, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"))
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-rog"]]), err)
+                self.assertIn("placed: rog (request a; the first box of need cc's order; no recorded time of this command there)", out)
 
     def test_a_box_without_a_time_or_unread_keeps_its_place(self) -> None:
         self.boxes = {"minix": self.timed(50, box="minix"), "tuf": self.timed(30, box="tuf")}
