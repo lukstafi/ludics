@@ -769,6 +769,24 @@ test_an_unreadable_workflow_file_keeps_the_head_waiting() {
   assert_contains "$GATE_OUTPUT" "creation grace" "and the grace answers as before"
 }
 
+# YAML breaks a line at a bare CR too, so the push behind one can still create a run, and a reader
+# of LF lines alone would call the head ABSENT. The same file in CRLF without the push still settles.
+test_a_push_after_a_bare_carriage_return_keeps_the_head_waiting() {
+  reset_fixture
+  COMMIT_AGE=5
+  WORKFLOW_YAML=${DOCS_IGNORED_YAML/$'\njobs:'/$'\n  merge_group:\r  push:\njobs:'}
+  run_gate
+  assert_eq "$GATE_RC" 4 "the hidden push is a run that may be coming"
+  assert_contains "$GATE_OUTPUT" "creation grace" "the grace is what answers"
+  assert_not_contains "$GATE_OUTPUT" ": ABSENT" "and no absence is claimed"
+  reset_fixture
+  COMMIT_AGE=5
+  WORKFLOW_YAML=${DOCS_IGNORED_YAML//$'\n'/$'\r\n'}
+  run_gate
+  assert_eq "$GATE_RC" 0 "a CRLF file reads as its LF twin"
+  assert_contains "$GATE_OUTPUT" ": ABSENT" "and settles"
+}
+
 # YAML folds a deeper dash into the item above it, so this filter ignores one path named
 # "release - notes.md" and a change to notes.md is a run that is coming (#1930).
 test_a_folded_paths_ignore_item_keeps_the_head_waiting() {
@@ -2633,6 +2651,7 @@ tests=(
   test_any_push_trigger_keeps_the_head_waiting
   test_a_source_file_in_the_range_keeps_the_head_waiting
   test_an_unreadable_workflow_file_keeps_the_head_waiting
+  test_a_push_after_a_bare_carriage_return_keeps_the_head_waiting
   test_a_folded_paths_ignore_item_keeps_the_head_waiting
   test_an_unreadable_workflow_list_keeps_the_head_waiting
   test_a_head_without_a_base_sha_is_never_recognized

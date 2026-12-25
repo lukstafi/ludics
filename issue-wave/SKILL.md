@@ -280,8 +280,8 @@ sprint, settled five more rules (ludics#867):
   makes no edits, so the base gate runs at GO, not at the spawn (wave-20261102 launched eight
   plan-gated workers before the gate's verdict came back, and the verdict refused): the
   coordinator creates the worktree at the verified base SHA, spawns, and when the issue is ready
-  runs `fleet-worker.sh gate` and resumes the worker with `GO_IMPLEMENT` naming the full SHA of the
-  tip the gate passed. A CLI worker starts with `launch ... --plan-only`, which skips the gate and
+  runs `fleet-worker.sh gate` and resumes the worker with `GO_IMPLEMENT` and the SHA on the gate's
+  final `tip` line. A CLI worker starts with `launch ... --plan-only`, which skips the gate and
   records the commit it started from (`startup_head`). Record it on the board (`board set
   <wave> <task> plan_gate=waiting`, then `plan_gate=go`). Planning overlaps the implementation
   waits, and the move at GO keeps the base fresh. This is sprint-only (the maintainer's call,

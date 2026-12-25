@@ -110,6 +110,23 @@ class Readers(unittest.TestCase):
         self.assertIsNone(workflow_keys("on:\n  push:\n# a\ttab\n  pull_request:\n"),
                           "a tab on a comment line inside the block is still reached")
 
+    def test_a_bare_carriage_return_is_refused_and_crlf_is_not(self) -> None:
+        for name, text in (("after a key", "on:\n  workflow_dispatch:\r  push:\njobs:\n"),
+                           ("after a comment", "on:\n  workflow_dispatch:\n  # by hand\r  push:\njobs:\n"),
+                           ("before on:", "name: ci\ron: push\non:\n  workflow_dispatch:\n"),
+                           ("before a CRLF", "on:\r\n  workflow_dispatch:\r  push:\r\njobs:\r\n")):
+            with self.subTest(name):
+                self.assertIsNone(workflow_keys(text))
+        self.assertIsNone(workflow_filter(DOCS_IGNORED.replace('docs/**"\n', 'docs/**"\r'), "push", "paths-ignore"))
+        for name, text in (("CRLF", DOCS_IGNORED.replace("\n", "\r\n")),
+                           ("CRLF, its last LF dropped", "on:\r\n  push:\r\n    branches: [main]\r\n    paths-ignore:\r\n"
+                                                         "      - docs/**\r\n      - '**.md'\r"),
+                           ("one past the triggers", DOCS_IGNORED + "    steps:\r      - run: x\n")):
+            with self.subTest(name):
+                self.assertEqual(workflow_keys(text), ["push"])
+                self.assertEqual(workflow_keys(text, "push"), ["branches", "paths-ignore"])
+                self.assertEqual(workflow_filter(text, "push", "paths-ignore"), ["docs/**", "**.md"])
+
     def test_the_real_workflows_read_as_their_triggers_say(self) -> None:
         # ludics#974 moved the macOS suites to a workflow with no push trigger, and the base gate
         # reads such a workflow by its file at the tip: `pushless` releases it, while a file the
@@ -326,7 +343,7 @@ class WaitLoop(unittest.TestCase):
     def test_a_covered_tip_is_green_on_the_first_round(self) -> None:
         rc, out, _, gh = base_run(world(C, runs({"conclusion": "success", "head_sha": C})), ["main"])
         self.assertEqual(rc, 0)
-        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertNotIn("repos/o/r/actions/workflows/1", gh.asked, "a covered tip reads no file")
 
     def test_snapshot_needs_the_waiting_gates_admission_proof_without_polling(self) -> None:
@@ -607,7 +624,7 @@ class WaitLoop(unittest.TestCase):
         rc, out, _, _ = base_run(answers, ["main", "--wait=900"], clock=clock,
                                  knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
         self.assertEqual(rc, 0, out)
-        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertEqual(len(clock.slept), 2, "three rounds")
 
     def test_a_judged_run_older_than_an_earlier_rounds_contradicts_it(self) -> None:
@@ -648,7 +665,7 @@ class WaitLoop(unittest.TestCase):
         rc, out, _, _ = base_run(answers, ["main", "--wait=900"], clock=clock,
                                  knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
         self.assertEqual(rc, 0, out)
-        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out, f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertEqual(len(clock.slept), 2, "three rounds")
 
     def test_a_page_with_no_judged_run_where_one_was_contradicts_it(self) -> None:
@@ -774,7 +791,7 @@ class WaitLoop(unittest.TestCase):
             rc = cli.main_guard("pr-review.sh", lambda a: base.run(session, a, clock=clock, env=dict(KNOBS)),
                                 ["main", "--wait=900"])
         self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
-        self.assertEqual(out.getvalue(), f"o/r main: green (tip {C[:8]})\n  green    ci — success at {C[:8]}\n")
+        self.assertEqual(out.getvalue(), f"o/r main: green (tip {C[:8]})\n  tip      {C}\n  green    ci — success at {C[:8]}\n")
         self.assertIn("a quota hold was waited out inside this round's reads; reading the round again",
                       err.getvalue())
         self.assertEqual(gh.asked.count(page), 2)
@@ -1645,6 +1662,24 @@ class InterimChain(unittest.TestCase):
                       out)
         self.assertEqual(out.count("  chain    "), 2, out)
 
+    def test_a_report_the_gate_can_pass_names_the_full_tip_and_no_other_does(self) -> None:
+        """GO_IMPLEMENT and a launch name the full SHA, so the gate's report carries it on a line of its
+        own under the verdict; a NO VERDICT keeps the lines the wave driver reads."""
+        tip_line = f"  tip      {C}"
+        done: dict[str, object] = {"conclusion": "success", "head_sha": C}
+        for name, answers, flags, expected in (
+            ("green", world(C, runs(done)), (), 0),
+            ("interim", self._world(), ("--wait=0", "--snapshot", "--interim"), 0),
+            ("red", world(C, runs({**done, "conclusion": "failure"})), (), 1),
+            ("no verdict", self._world(), ("--wait=0", "--snapshot"), 4),
+        ):
+            with self.subTest(name):
+                rc, out, _, _ = base_run(answers, ["main", *flags], clock=FakeClock(), gate=gate_by({}),
+                                         knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
+                self.assertEqual(rc, expected, out)
+                self.assertEqual(out.splitlines()[1:2] == [tip_line], expected != 4, out)
+                self.assertEqual(out.count(C), int(expected != 4), out)
+
     def test_without_interim_nothing_of_the_chain_is_read(self) -> None:
         rc, out, _, gh = base_run(self._world(), ["main", "--wait=120"], clock=FakeClock(), gate=gate_by({}),
                                   knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
@@ -2044,6 +2079,7 @@ class IntegrationLegs(unittest.TestCase):
                     rc, out, _ = self._base(self._world(*rows), BOTH, *flags)
                     self.assertEqual(rc, 1, out)
                     self.assertIn(f"  RED      ci — failure at {C[:8]}", out)
+                    self.assertNotIn("  green    ci", out, "the legs' line would say no push run judged the tip")
             answers = self._world(*rows)
             answers["repos/o/r/contents/.github/ship-pr-advisory-checks"] = ADVISORY
             answers["repos/o/r/actions/runs/5/attempts/1/jobs?per_page=100"] = json.dumps(
