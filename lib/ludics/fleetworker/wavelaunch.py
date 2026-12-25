@@ -1,7 +1,7 @@
 """``wave launch``: start prepared CLI workers (the second half of what each wave's ``next.sh`` did).
 
-    wave launch <wave.json> <task> [--status <file>] [--launch-id <id>]
-    wave launch <wave.json> <task> <task>...
+    wave launch <wave.json> <task> [--plan-only] [--status <file>] [--launch-id <id>]
+    wave launch <wave.json> <task> <task>... [--plan-only]
 
 ``wave prep`` prepares a CLI task and makes nothing on its box (waveprep.py's A CLI TASK): the
 worktree and the standing reservation are ``fleet-worker.sh launch --standing``'s to make, in one
@@ -123,6 +123,15 @@ The driver (wavedrive.py) still launches one task a call, several a tick (its TH
 each launch's ``launching`` hold and ``--launch-id`` before the call, and retries or unprepares each
 task on its own refusal, which a batch's one refusal for all would merge.
 
+PLAN ONLY (ludics#2040). ``--plan-only`` passes ``launch --plan-only`` (workers.py's PLAN ONLY) for every
+task named, so a prepared plan-first task starts while the base gate is closed, and step 6's write
+also sets ``plan_gate=waiting`` on the row: the coordinator sets ``plan_gate=go`` once it has sent
+``GO_IMPLEMENT``, and wavedrive.py's A PLAN GATE says what the driver does until then. Everything else
+is an ordinary launch's, a halt's refusal included. A triage owner is refused with it (it acts
+now), and a batch may span prep bases, since no verdict judges one tip for it. BOUNDARY: the brief
+is not read, so that it tells the worker to end its turn with the plan and wait for GO (SKILL.md, *Wave
+mode*) is the coordinator's to see to; the driver never passes this option.
+
 Exit: 0 launched; 1 refused; 2 usage; 3 launched, with a NOTE to reconcile; 4 unknown; 6 lease lost (under ``--lease-status``).
 """
 
@@ -162,6 +171,7 @@ MKDIR = 'mkdir -p -- "$1"\n'
 TEXTS = ("wave", "repository", "main", "transport", "kind", "model", "effort", "host", "host_checkout", "scratch", "worker",
          "branch", "base", "worktree", "number", "issue_ref", "standing")
 LEG_TEXTS = ("box", "suffix", "worktree", "standing")
+PLAN_GATE_WAITING = "waiting"  # the row's ``plan_gate`` until the coordinator's GO (PLAN ONLY, the header)
 TRIAGE = ("triage", "triage_halt")  # a triage owner's pair (waveprep.py's THE TRIAGE OWNER), both or neither
 
 
@@ -283,7 +293,7 @@ def read_wave_launch_status(path: str, rc: int, wave_name: str, task: str, host:
     )
 
 
-def launched(cfg: Config, path: str, task: str, *, status_file: str = "", launch_id: str = "") -> int:
+def launched(cfg: Config, path: str, task: str, *, status_file: str = "", launch_id: str = "", plan_only: bool = False) -> int:
     wave = load_wave(path, "launch")
     manifest_path = os.path.join(wave.directory, "prep", f"{task}.json")
     lock_path = os.path.join(wave.directory, "prep", f"{task}.lock")
@@ -299,7 +309,7 @@ def launched(cfg: Config, path: str, task: str, *, status_file: str = "", launch
 
     try:
         with task_lock(wave.directory, task, "WAVE LAUNCH"):
-            return launched_locked(cfg, wave, path, task, finish, status_host)
+            return launched_locked(cfg, wave, path, task, finish, status_host, plan_only)
     except Stop as stop:
         cli.say(stop.line)
         return finish(stop.rc, "pre-start")
@@ -363,14 +373,14 @@ def brief_path(wave: Wave, task: str) -> str:
     return os.path.join(wave.directory, "briefs", f"brief-{task}.md")
 
 
-def launch_words(wave: Wave, task: Task, result_path: str, status_path: str) -> list[str]:
+def launch_words(wave: Wave, task: Task, result_path: str, status_path: str, plan_only: bool) -> list[str]:
     """Step 4's ``launch`` arguments, ``<box> <name> <option>... -- <CLI args>`` (one batch entry as is)."""
     record = task.record
     return [record.host, record.worker, "--target-repo", record.repository, "--kind", record.kind,
             "--brief", brief_path(wave, task.name), "--repo", record.host_checkout,
             "--branch", record.branch, "--base", record.base, "--base-branch", record.main,
             "--standing", os.path.join(wave.directory, "reserve", f"{task.name}.json"), "--result-file", result_path,
-            "--status", status_path, *triage_args(record), "--", *cli_args(record)]
+            "--status", status_path, *(["--plan-only"] if plan_only else []), *triage_args(record), "--", *cli_args(record)]
 
 
 def started_worktree(result_path: str, record: Record) -> str | None:
@@ -404,14 +414,18 @@ def launched_locked(
     task: str,
     finish: Callable[[int, str, str], int],
     status_host: list[str],
+    plan_only: bool,
 ) -> int:
     prepared = read_task(wave, path, task, status_host)
     record = prepared.record
+    if plan_only and record.triage:
+        raise Stop(1, f"WAVE LAUNCH REFUSED {task}: a triage owner acts now, on a red base its record admits: launch it"
+                      " without --plan-only; nothing launched")
     ready_place(cfg, prepared)
     with tempfile.TemporaryDirectory(prefix="ludics-launch-") as result_dir:
         result_path = os.path.join(result_dir, "result.json")
         launch_status_path = os.path.join(result_dir, "status.json")
-        started = run([*cfg.shim_command(), "launch", *launch_words(wave, prepared, result_path, launch_status_path)], capture=True)
+        started = run([*cfg.shim_command(), "launch", *launch_words(wave, prepared, result_path, launch_status_path, plan_only)], capture=True)
         cli.emit(substitution(started.out))
         if started.rc != 0:
             child = read_launch_status(launch_status_path, started.rc, record.host, record.worker)
@@ -430,11 +444,11 @@ def launched_locked(
         if worktree is None:
             unknown_result(prepared)
             return finish(4, "uncertain", record.host)
-    rc, _ = after_start(cfg, wave, prepared, worktree, False)
+    rc, _ = after_start(cfg, wave, prepared, worktree, False, plan_only)
     return finish(rc, "started", record.host)
 
 
-def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lost: bool) -> tuple[int, bool]:
+def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lost: bool, plan_only: bool) -> tuple[int, bool]:
     """Steps 5-7 for a worker launch started on ``worktree``: its exit (0, 3 or the lost lease's) and
     whether the lease is lost now. A lease lost before (``lease_lost``: an earlier task of the same
     call lost it) makes no anchor write here, and the manifest still records the launch."""
@@ -467,14 +481,15 @@ def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lo
         placed = []
         notes.append(f"the row's placements are not recorded ({exc}); reconcile by hand")
     standing = " ".join([record.standing, *(leg.standing for leg in reserved)])
+    gate = [f"plan_gate={PLAN_GATE_WAITING}"] if plan_only else []
     if lost_lease:
-        notes.append("the lease was lost after startup; reconcile the remaining legs and the board row")
+        notes.append(" ".join(["the lease was lost after startup; reconcile the remaining legs and the board row", *gate]))
     else:
         rc = run([*command, "board", "set", record.wave, task, f"worktree={worktree}", "state=launched", f"standing={standing}",
-                  *placed],
+                  *gate, *placed],
                  stdout_to_stderr=True).rc
         if rc != 0:
-            notes.append(f"the row is not set (board set exit {rc}): worktree={worktree} state=launched standing={standing}")
+            notes.append(f"the row is not set (board set exit {rc}): {' '.join([f'worktree={worktree} state=launched standing={standing}', *gate])}")
         lost_lease = rc == LEASE_LOST_STATUS
     try:
         write_atomically(prepared.manifest_path, json.dumps({**manifest, "worktree": worktree, "done": [*done, f"launched {record.host}/{record.worker}"]},
@@ -487,19 +502,20 @@ def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lo
     return (LEASE_LOST_STATUS if lost_lease else (3 if notes else 0)), lost_lease
 
 
-def batch_problem(tasks: list[Task]) -> Stop | None:
+def batch_problem(tasks: list[Task], plan_only: bool) -> Stop | None:
     """THE BATCH's own refusals, from the records alone, before any rival, host or box is asked:
     a triage owner launches alone, and one base-gate verdict judges one repository, base branch
-    and prepared base."""
+    and prepared base (with no verdict, PLAN ONLY, the bases may differ)."""
     for task in tasks:
         if task.record.triage:
             return Stop(1, f"WAVE LAUNCH REFUSED {task.name}: a triage owner launches alone (launch --batch admits no"
                            " --force): wave launch it by itself; nothing launched")
-    for what, field in (("repository", "repository"), ("base branch", "main"), ("base", "base")):
+    one = "takes one repository and base branch" if plan_only else "reads one base gate"
+    for what, field in (("repository", "repository"), ("base branch", "main"), *(() if plan_only else (("base", "base"),))):
         values = [str(getattr(task.record, field)) for task in tasks]
         if len(set(values)) > 1:
-            return Stop(1, f"WAVE LAUNCH REFUSED {' '.join(task.name for task in tasks)}: one launch --batch reads one base"
-                           f" gate, and these tasks were prepared on {len(set(values))} {what}s"
+            return Stop(1, f"WAVE LAUNCH REFUSED {' '.join(task.name for task in tasks)}: one launch --batch {one},"
+                           f" and these tasks were prepared on {len(set(values))} {what}s"
                            f" ({', '.join(f'{task.name}={value}' for task, value in zip(tasks, values))}): launch the tasks of each"
                            f" {what} apart; nothing launched")
     return None
@@ -530,7 +546,7 @@ def batch_exit(rcs: list[int], outcomes: list[str]) -> int:
     return next((rc for rc in rcs if rc != 0), 0)
 
 
-def launched_batch(cfg: Config, path: str, names: list[str]) -> int:
+def launched_batch(cfg: Config, path: str, names: list[str], plan_only: bool = False) -> int:
     """THE BATCH (the header): every lock, every manifest, every place, then one ``launch --batch``."""
     wave = load_wave(path, "launch")
     label = " ".join(names)
@@ -539,19 +555,19 @@ def launched_batch(cfg: Config, path: str, names: list[str]) -> int:
             for name in names:
                 locks.enter_context(task_lock(wave.directory, name, "WAVE LAUNCH"))
             tasks = [read_task(wave, path, name, [""]) for name in names]
-            problem = batch_problem(tasks)
+            problem = batch_problem(tasks, plan_only)
             if problem is not None:
                 raise problem
             for task in tasks:
                 ready_place(cfg, task)
-            return launched_batch_locked(cfg, wave, tasks, label)
+            return launched_batch_locked(cfg, wave, tasks, label, plan_only)
     except Stop as stop:
         cli.say(stop.line)
         cli.say(f"WAVE LAUNCH BATCH REFUSED {label}: nothing launched (exit {stop.rc})")
         return stop.rc
 
 
-def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str) -> int:
+def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str, plan_only: bool) -> int:
     ends: list[tuple[int, str] | None] = []  # each task's (exit, outcome), or None: started, steps 5-7 to run
     worktrees: list[str] = []
     with tempfile.TemporaryDirectory(prefix="ludics-launch-") as result_dir:
@@ -559,7 +575,7 @@ def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str
                  for i in range(len(tasks))]
         batch = os.path.join(result_dir, "batch.json")
         with open(batch, "w", encoding="utf-8") as f:
-            json.dump([launch_words(wave, task, *where) for task, where in zip(tasks, paths)], f)
+            json.dump([launch_words(wave, task, *where, plan_only) for task, where in zip(tasks, paths)], f)
         started = run([*cfg.shim_command(), "launch", "--batch", batch], capture=True)
         cli.emit(substitution(started.out))
         # Every task's evidence is read before any task's steps 5-7, so a lease the batch reports
@@ -598,7 +614,7 @@ def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str
     said: list[str] = []
     for task, end, worktree in zip(tasks, ends, worktrees):
         if end is None:
-            rc, lease_lost = after_start(cfg, wave, task, worktree, lease_lost)
+            rc, lease_lost = after_start(cfg, wave, task, worktree, lease_lost, plan_only)
             end = (rc, "started")
         rcs.append(end[0])
         outcomes.append(end[1])
@@ -611,6 +627,7 @@ def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str
 def cmd_launch(cfg: Config, args: list[str]) -> int:
     positional: list[str] = []
     status_file = launch_id = ""
+    plan_only = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -629,6 +646,9 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
                     die(f"wave launch: --launch-id must be {LAUNCH_ID.pattern}; usage: {USAGE}")
                 launch_id = value
             i += 2
+        elif arg == "--plan-only":
+            plan_only = True
+            i += 1
         elif arg.startswith("--"):
             die(f"wave launch: unknown option {arg}; usage: {USAGE}")
         else:
@@ -641,10 +661,10 @@ def cmd_launch(cfg: Config, args: list[str]) -> int:
         if not TASK.fullmatch(task):
             die(f"wave launch: a task is {TASK.pattern}, as wave prep takes it, not {task!r}; usage: {USAGE}")
     if len(tasks) == 1:
-        return launched(cfg, positional[0], tasks[0], status_file=status_file, launch_id=launch_id)
+        return launched(cfg, positional[0], tasks[0], status_file=status_file, launch_id=launch_id, plan_only=plan_only)
     if len({task.lower() for task in tasks}) != len(tasks):
         die(f"wave launch: names one task twice; usage: {USAGE}")
     if status_file or launch_id:
         die(f"wave launch: --status and --launch-id are one task's (the driver's launch); several tasks print their"
             f" outcomes instead; usage: {USAGE}")
-    return launched_batch(cfg, positional[0], tasks)
+    return launched_batch(cfg, positional[0], tasks, plan_only)

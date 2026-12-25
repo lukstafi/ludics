@@ -483,6 +483,31 @@ class MixedWave(WaveDirCase):
             self.assertEqual((rc, self.shim_calls), (1, []))
             self.assertIn("records a launch already", out)
 
+    def test_a_plan_only_launch_defers_the_gate_and_sets_the_rows_plan_gate(self) -> None:
+        """wavelaunch.py's PLAN ONLY (ludics#2040): an ordinary launch but for the option and the field."""
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box")[0], 0)
+            self.shim_calls.clear()
+            self.shim_rc = {"board set": 4}
+            rc, out, err = self.start("t42", "--plan-only", "--status", os.path.join(self.dir, "s.json"))
+            self.assertEqual(rc, 3, out + err)
+            launch, leg, board = self.shim_calls
+            self.assertEqual(launch[launch.index("--status") + 2:launch.index("--") + 1], ["--plan-only", "--"])
+            self.assertEqual(leg, ["execution", "run", f"{self.wavedir}/reserve/t42-gpu.json"], "its legs are reserved")
+            self.assertEqual(board[5:8], ["state=launched", "standing=wv-t42-far-iterate wv-t42-gpu-box-iterate", "plan_gate=waiting"])
+            self.assertIn("state=launched standing=wv-t42-far-iterate wv-t42-gpu-box-iterate plan_gate=waiting\n", out,
+                          "a row that did not land is reconciled with its gate")
+            self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42")
+
+    def test_a_triage_owner_is_never_plan_only(self) -> None:
+        with self.world(), mock.patch.object(waveprep, "triage_gate", return_value=(0, "h1")):
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far", "--triage", "owner of red abc")[0], 0)
+            self.shim_calls.clear()
+            rc, out, _ = self.start("t42", "--plan-only")
+            self.assertEqual((rc, self.shim_calls, self.far_calls), (1, [], []), out)
+            self.assertIn("WAVE LAUNCH REFUSED t42: a triage owner acts now", out)
+            self.assertEqual(self.manifest()["done"][-1], "ready")
+
     def test_a_triage_owners_launch_admits_its_red_base_and_pins_its_halt(self) -> None:
         """waveprep.py's THE TRIAGE OWNER at the launch: prep's reason and halt, read off the record."""
         with self.world(), mock.patch.object(waveprep, "triage_gate", return_value=(0, "h1")):
@@ -1156,6 +1181,25 @@ class MixedWave(WaveDirCase):
             rc, out, _ = self.start("t42", "t44")
             self.assertEqual((rc, self.shim_calls), (1, []), out)
             self.assertIn("WAVE LAUNCH BATCH REFUSED t42 t44: nothing launched (exit 1)", out)
+
+    def test_a_plan_only_batch_may_span_bases_but_no_other_repository(self) -> None:
+        with self.world():
+            self.prep_both()
+            path = os.path.join(self.wavedir, "prep", "t44.json")
+            kept = self.manifest("t44")
+            for key, value, what in (("repository", "o/other", "repositorys"), ("main", "next", "base branchs")):
+                with open(path, "w") as f:
+                    json.dump({**kept, "launch": {**kept["launch"], key: value}}, f)
+                rc, out, _ = self.start("t42", "t44", "--plan-only")
+                self.assertEqual((rc, self.shim_calls), (1, []), out)
+                self.assertIn(f"one launch --batch takes one repository and base branch, and these tasks were prepared on 2 {what}", out)
+            with open(path, "w") as f:
+                json.dump({**kept, "launch": {**kept["launch"], "base": "b" * 40}}, f)
+            rc, out, err = self.start("t42", "t44", "--plan-only")
+            self.assertEqual(rc, 0, out + err)
+            (entries,) = self.batches
+            self.assertEqual([entry[entry.index("--") - 1] for entry in entries], ["--plan-only"] * 2)
+            self.assertEqual([c[3] for c in self.shim_calls if c[:2] == ["board", "set"] and "plan_gate=waiting" in c], ["t42", "t44"])
 
     def test_a_refused_batch_leaves_every_manifest_ready(self) -> None:
         with self.world():

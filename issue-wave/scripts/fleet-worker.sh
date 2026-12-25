@@ -419,12 +419,14 @@
 #                          # task's difficulty tier to its row as tier=; --triage appoints the
 #                          # standing halt's triage owner, the one prep the halt admits, its facts
 #                          # in its payloads, assign base, launch record and row (waveprep.py)
-#   fleet-worker.sh wave launch <wave.json> <task> [--status <file>] [--launch-id <id>]   # start a prepared CLI worker: the rivals read
+#   fleet-worker.sh wave launch <wave.json> <task> [--plan-only] [--status <file>] [--launch-id <id>]   # start a prepared CLI worker: the rivals read
 #                          # again, its scratch on its host, launch --standing with the profile's
 #                          # model and effort, its legs' reservations and the row; exit 3 when it
 #                          # launched with a NOTE to reconcile; --status records the outcome JSON
-#                          # (pre-start/not-started/reserved/started/uncertain) bound to --launch-id (wavelaunch.py)
-#   fleet-worker.sh wave launch <wave.json> <task> <task>...   # several prepared CLI workers through one
+#                          # (pre-start/not-started/reserved/started/uncertain) bound to --launch-id;
+#                          # --plan-only starts a plan-first worker while the base gate is closed and
+#                          # sets the row's plan_gate=waiting (wavelaunch.py's PLAN ONLY)
+#   fleet-worker.sh wave launch <wave.json> <task> <task>... [--plan-only]   # several prepared CLI workers through one
 #                          # launch --batch: one base-gate read, one initial lease read, one preflight
 #                          # per box and probe configuration; a refused batch leaves every manifest
 #                          # ready (wavelaunch.py's THE BATCH)
