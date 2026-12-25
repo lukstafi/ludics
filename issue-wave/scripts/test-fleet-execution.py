@@ -429,7 +429,9 @@ with tempfile.TemporaryDirectory(prefix='fleet-slots-') as temporary:
     # `conclude --from-run` on a standing record writes that worker's slot batches into the record
     # (ludics#181), each with its exit status, and no other worker's.
     slots = {'FLEET_BOXES': 'mac rog minix fixture', 'FLEET_SLOT_STATE': str(root / 'slots')}
-    checkouts = {name: root / name for name in ('batcher', 'neighbour')}
+    # Resolved: a batch that names no checkout is known by where it ran, which is logged with its
+    # links resolved (macOS's temporary directory is under one).
+    checkouts = {name: root.resolve() / name for name in ('batcher', 'neighbour')}
     for name, path in checkouts.items():
         subprocess.run(['git', 'init', '-q', str(path)], check=True)
         change('run', {**request(name, 'fixture'), 'standing': True, 'checkout': str(path)}, **slots)
