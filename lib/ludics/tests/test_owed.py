@@ -323,6 +323,8 @@ class CommittedRange(unittest.TestCase):
             (transport, '"""Reaching', '"""Reaching:', "line 1 is outside its parts"),
             # A deletion: the new version's next line is a part, unchanged, so the old one's is named.
             (transport, comment + tag, tag, f"line {gone} of the old version, deleted, is outside its parts"),
+            # Not one, though the new text ends as the old did.
+            (transport, comment + tag, comment + comment + tag, f"line {gone + 1} is outside its parts"),
             (transport, old + "\n", "", f"line {line} of the old version, deleted, is outside its parts, UNREACHABLE"),
             (config, "    lab_host: str\n", "    lab_host: str | None\n",
              "Config or load_config changed by more than one new field with one reader"),

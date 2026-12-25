@@ -138,7 +138,7 @@ def outside(old: str, new: str, before: Spans, after: Spans) -> tuple[str, str, 
         was, now = old[i:a], new[j:c]
         if was != now:
             same = len(os.path.commonprefix([was, now]))
-            if was.endswith(now[same:]):  # the new version holds none of the differing text
+            if was[same:].endswith(now[same:]):  # the new version holds none of the differing text
                 line = old.count("\n", 0, i + same) + 1
                 return f"line {line} of the old version, deleted, is outside its parts", old, line
             line = new.count("\n", 0, j + same) + 1
