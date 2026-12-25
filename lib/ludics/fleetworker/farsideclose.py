@@ -108,7 +108,8 @@ SET ASIDE (ludics#1742). A leg that finds its worktree dirty moves it to
 ``<parent>/.fleet-leg-aside.<name>.<k>`` (leg.py's THE DIRTY WORKTREE), a path no board names and no
 leg takes. So a placement the near side's gates let through is asked, whatever its own verdict,
 for what stands at exactly those paths (``<k>`` all digits), and each is a word of its own, listed after it.
-A parent that cannot be listed keeps the placement, unjudged: what stands there is unknown, not none.
+A parent that cannot be listed, for any reason but that it is missing (ASIDE_PY), keeps the placement,
+unjudged: what stands there is unknown, not none.
 Every gate above applies to each, the two near-side ones a path can
 fail (a row not done names it, an outstanding record) read again for its own path, but three:
   - its uncommitted paths do not keep it: they are why it was set aside, and the verdict names them.
@@ -221,29 +222,45 @@ VALID_REGEN = (
     "  return 0\n"
     "}\n"
 )
-CLOSE = WORKTREE + f"operations={shlex.quote(' '.join(ACTIVE_OPERATIONS))}\n" + VALID_REGEN + r"""wt=$(expand_tilde "$1") remote="$2" fetch_timeout="$3" dry="$4" token="$5" observed="$6" aside="$7"; shift 7
+# What stands beside a worktree (SET ASIDE), argv its path and ASIDE. The shell's `-e` reads any failed lookup as
+# missing; here only ENOENT is, and only where no link on the way leads nowhere (a volume not mounted). Prints
+# each `<k>` and exits 0, else the error and exits 1.
+ASIDE_PY = r"""import os, sys
+wt, prefix = sys.argv[1:]
+parent, name = os.path.split(wt)
+def there(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+try:
+    there(wt)
+    try:
+        entries = os.listdir(parent)
+    except FileNotFoundError:
+        entries = []
+        while not there(parent):
+            parent = os.path.dirname(parent) or "/"
+        if os.path.islink(parent) and not os.path.isdir(parent):
+            sys.exit(print("a link on its path leads nowhere") or 1)
+    # The filesystem compares the name, so a spelling of the placement it takes for the leg's finds them.
+    ends = {entry.rpartition(".")[2] for entry in entries if entry.startswith(prefix)}
+    print(*sorted(k for k in ends if k.isascii() and k.isdigit() and there(f"{parent}/{prefix}{name}.{k}")))
+except OSError as e:
+    sys.exit(print(e.strerror) or 1)
+"""
+CLOSE = WORKTREE + f"ASIDE_PY={shlex.quote(ASIDE_PY)}\noperations={shlex.quote(' '.join(ACTIVE_OPERATIONS))}\n" + VALID_REGEN + r"""wt=$(expand_tilde "$1") remote="$2" fetch_timeout="$3" dry="$4" token="$5" observed="$6" aside="$7"; shift 7
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}
 ns="refs/fleet-close/$token"; pref="refs/fleet-close-policy/$token"; cdir=""
-# SET ASIDE: $left, a ` <k>` for each tree set aside from $wt; 1 where that cannot be known.
-left="" unlisted="cannot list the directory it is in, where a leg sets worktrees aside"
+# SET ASIDE: $left, the `<k>` of each tree set aside from $wt; else 1, $unlisted saying why it cannot be known.
+left="" unlisted=""
 asides() {
-  local p="${wt%/*}/" e k name="${wt##*/}" listed=""
+  left=$("$SKILLS_REPO/scripts/py" -c "$ASIDE_PY" "$wt" "$aside_prefix" </dev/null) && return 0
+  unlisted="cannot list the directory it is in, where a leg sets worktrees aside: ${left:-no answer from scripts/py}"
   left=""
-  [ "$aside" = 0 ] || return 0
-  while [ ! -e "$p" ] && [ "$p" != / ]; do p=$(dirname "$p"); done
-  [ -x "$p" ] || return 1
-  [ -e "${wt%/*}/" ] || return 0
-  while IFS= read -r -d '' e; do
-    case "$e" in find=*) listed=${e#find=}; continue ;; esac
-    k=${e##*.}
-    case "$k" in ''|*[!0-9]*) continue ;; esac
-    case "$left " in *" $k "*) continue ;; esac
-    # The filesystem compares the name, so a spelling of the placement it takes for the leg's finds them.
-    e="${wt%/*}/$aside_prefix$name.$k"
-    if [ -e "$e" ] || [ -L "$e" ]; then left="$left $k"; fi
-  done < <(LC_ALL=C find "${wt%/*}/" -mindepth 1 -maxdepth 1 -name "$aside_prefix*" -print0 2>/dev/null; printf 'find=%s\0' "$?")
-  [ "$listed" = 0 ]
+  return 1
 }
 verdict() {
   if [ -n "$cdir" ]; then
@@ -253,10 +270,11 @@ verdict() {
     done
   fi
   asides || [ "$1" = KEPT ] || set -- KEPT "$2; but now $unlisted"
-  printf '%s\t%s%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')" "${left:+$(printf '\t')${left# }}"
+  printf '%s\t%s%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')" "${left:+$(printf '\t')$left}"
   exit 0
 }
 kept() { verdict KEPT "$1"; }
+# From here a $wt the shell does not see is missing, not out of its sight.
 asides || kept "$unlisted"
 [ -e "$wt" ] || [ -L "$wt" ] || verdict GONE "no such path on $BOX"
 [ -d "$wt" ] && [ ! -L "$wt" ] || kept "not a directory"

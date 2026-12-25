@@ -293,19 +293,33 @@ class Far(Fixture):
 
     @unittest.skipIf(os.geteuid() == 0, "root lists every directory")
     def test_a_parent_that_cannot_be_listed_keeps_the_worktree_never_reads_as_none_set_aside(self) -> None:
+        said = "cannot list the directory it is in, where a leg sets worktrees aside: "
         (self.tmp / "up" / "p").mkdir(parents=True)
-        wt = self.worktree("up/p/w", build=False)
+        (self.tmp / "h").mkdir()
+        (self.tmp / "h" / "legs").symlink_to(self.tmp / "up" / "p")  # a directory of another volume, as a board spells it
+        wt, (left, _) = self.worktree("up/p/w", build=False), self.left("w", build=False)
+        aside = wt.parent / left.name
+        self.git(self.co, "worktree", "move", str(left), str(aside))
+        linked = self.tmp / "h" / "legs"
         for shut, mode in ((wt.parent, 0o300), (wt.parent, 0o600), (wt.parent.parent, 0)):
             with self.subTest(shut=shut.name, mode=oct(mode)):
                 shut.chmod(mode)
                 try:
-                    for path in (wt, wt.parent / "gone"):
-                        self.assertEqual(self.close(path), ("KEPT", "cannot list the directory it is in, where a leg sets worktrees aside"))
+                    for parent in (wt.parent, linked):
+                        for name in ("w", "gone"):
+                            self.assertEqual(self.close(parent / name), ("KEPT", said + "Permission denied"))
+                    if mode != 0o300:  # out of sight, not gone, though listed a moment before
+                        self.assertEqual(self.close(linked / aside.name, aside=True), ("KEPT", said + "Permission denied"))
                 finally:
                     shut.chmod(0o700)
-                self.assertTrue(wt.exists())
-        self.assertEqual(self.close(self.tmp / "no" / "such" / "w")[0], "GONE", "a parent that is not there holds none")
-        self.assertEqual(self.close(wt)[0], "REMOVED")
+                self.assertTrue(wt.exists() and aside.exists())
+        for missing in ("no/such/w", "h/none/w", "h/legs/none/w"):
+            self.assertEqual(self.close(self.tmp / missing)[0], "GONE", "a parent that is not there holds none")
+        (self.tmp / "h" / "away").symlink_to(self.tmp / "unmounted" / "legs")
+        for path in ("h/away/w", "h/away/deeper/w"):
+            self.assertEqual(self.close(self.tmp / path), ("KEPT", said + "a link on its path leads nowhere"))
+        verdict, why = self.close(linked / "w")
+        self.assertEqual((verdict, why.partition("\t")[2]), ("REMOVED", "1"))
 
     def test_ignored_data_the_flag_does_not_name_keeps_it_build_included(self) -> None:
         wt = self.worktree("w")
