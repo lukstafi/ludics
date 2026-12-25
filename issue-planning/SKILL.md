@@ -18,9 +18,9 @@ The argument is a core name from this table, or one of the repositories beside i
 | `lukstafi.github.io` | lukstafi/lukstafi.github.io, lukstafi/curious-ocaml |
 | `ppx_minidebug` | lukstafi/ppx_minidebug, and the user's open PRs to ocaml-community/notty-community (from the fork lukstafi/notty-community, whose issues are disabled): list each as a PR a worker would adopt, never as an issue, since a wave reads a wavefront number as an issue |
 
-With no argument, one that matches no row, or more than one project, plan nothing and say which cores there are. Without a `~/self-improve` checkout on this box, or a `gh` that can read the row's repositories, plan nothing and say what is missing.
+With no argument, one that matches no row, or more than one project, plan nothing and say which cores there are. Without a `~/self-improve` checkout on this box, or a `gh` that can read each of the row's repositories (`gh api repos/<repo> --jq .full_name`), plan nothing and say what is missing.
 
-**Two runs never edit one plan.** A run holds its plan by a ref on GitHub, `refs/planning/<core>`, which only one run can create, whatever box each is on. Take it before you read anything else, and write out in full the values the commands print, since shell variables may not outlast a call:
+**Two runs never edit one plan.** A run holds its plan by a ref on GitHub, `refs/planning/<core>`, which only one run can create, whatever box each is on. Take it before you read the plan or an issue, and write out in full the values the commands print, since shell variables may not outlast a call:
 
     git -C ~/self-improve fetch origin main
     git -C ~/self-improve commit-tree -p origin/main -m "planning <core>: $(hostname), $(uuidgen)" "origin/main^{tree}"
@@ -31,7 +31,7 @@ With no argument, one that matches no row, or more than one project, plan nothin
     git -C ~/self-improve fetch origin refs/planning/<core>
     git -C ~/self-improve log -1 --format='%H %cr: %s' FETCH_HEAD
 
-- **Under two hours old**: that run is at work, and a run takes well under an hour. Stop here, edit nothing, and report its line. The caller reads that run's plan when it lands, and calls again only for something that run cannot have seen.
+- **Under two hours old**: that run is at work, and a run takes well under an hour. Stop here, edit nothing, and report its line. The caller reads that run's plan when it lands, and calls again only for something that run cannot have seen. A call that asks for a rebuild stops here too.
 - **Older**: that run died. Take its claim over by the same push with `--force-with-lease=refs/planning/<core>:<its commit>`; if that is rejected, another run took it first, so stop as above.
 
 After any other failure of a push here (authentication, network), you hold the claim only if `git -C ~/self-improve ls-remote origin refs/planning/<core>` shows `<claim>`; otherwise plan nothing and report the error.
@@ -40,9 +40,9 @@ Work in a tree of your own, since `~/self-improve` is read live and other sessio
 
     git -C ~/self-improve fetch origin main
     mktemp -d
-    git -C ~/self-improve worktree add --detach <that directory>/plan origin/main
+    git -C ~/self-improve worktree add --detach <tree> origin/main
 
-That worktree is `<tree>` below. Whenever you stop after this point without publishing, give the claim up and remove the tree:
+`<tree>` is the empty directory `mktemp` printed. Whenever you stop after this point without publishing, give the claim up and remove the tree:
 
     git -C ~/self-improve push --force-with-lease=refs/planning/<core>:<claim> origin :refs/planning/<core>
     git -C ~/self-improve worktree remove --force <tree>
@@ -64,7 +64,7 @@ Two exceptions:
 - `lukstafi/self-improve` counts by its issues alone, since sessions push there every day.
 - `ocaml-community/notty-community` counts by the user's PRs alone: `gh search prs --author lukstafi --repo ocaml-community/notty-community --updated ">=<since>" --json number --jq '.[].number'`.
 
-When every query answered and none printed a line, the plan is current: give the claim up, and report that with `<since>`. Go on all the same when the caller asked for a rebuild whatever moved. A query that failed counts as movement. With no trailer, `<since>` is the date of the plan's last commit and the project has moved; with no plan file, write one from every open issue, with run number 1.
+When every query answered and none printed a line, the plan is current: give the claim up, and report that with `<since>`. Go on all the same when the caller asked for a rebuild even if nothing moved. A query that failed counts as movement. With no trailer, `<since>` is the date of the plan's last commit and the project has moved; with no plan file, write one from every open issue, with run number 1.
 
 If the project's work needs particular hardware, read the fleet once, since the plan names its boxes: the roster (`FLEET_BOXES` where it is set, else the fleet list in the issue-wave skill's *Inputs*), the site's `kind_of` (in `~/.config/wake-lab/hosts.sh`, whose addresses go in no plan and no report), and `~/ludics/scripts/wake-lab.sh status`. Where this box can read neither, keep the box names the plan has and say so in the report.
 
@@ -139,6 +139,6 @@ Arrange the material without unhelpful redundancy, the following are needs, not 
 - Keep `nitpick` issues off the wavefront. They are polish with no behaviour change, worked in batches when a wave has a worker nearby; list at most a one-line count of them per area.
 - Keep an issue group's standing context when you rebuild its items: a deadline the work is bound to, a build prerequisite, the box that holds its checkout. A deadline stated there (a date the work must be done by, not the date something happened) orders that issue group's wavefront item ahead of the undated ones it competes with.
 
-Updating the plan means removing issues that are closed and adding issues that are missing. An issue that waits on one outside the project names it as `owner/repo#N` and says no more about it. For OCANNL, also check the milestone of every issue filed since `<since>`, not only the ones missing one, by the rule in the issue-wave skill's *Close out* section (`~/.claude/skills/issue-wave/SKILL.md`, "Give each one a milestone"), and correct the filer's pick where it breaks that rule. Planning is the one step every issue passes, so filers need not get it right. Leave older issues where they are, and any issue whose milestone has changed since filing: that is a deliberate move.
+Updating the plan means removing issues that are closed and adding issues that are missing. An issue that waits on one outside the project names it as `owner/repo#N`, checked to be still open, and says no more about it. For OCANNL, also check the milestone of every issue filed since `<since>`, not only the ones missing one, by the rule in the issue-wave skill's *Close out* section (`~/.claude/skills/issue-wave/SKILL.md`, "Give each one a milestone"), and correct the filer's pick where it breaks that rule. Planning is the one step every issue passes, so filers need not get it right. Leave older issues where they are, and any issue whose milestone has changed since filing: that is a deliberate move.
 
-Keep the file's "Last updated" header to a few lines (that the `issue-planning` skill maintains it, the date, the run number, and one line on what changed), because the issue-wave skill reads the whole file live at every invocation. The narrative of the activity since `<since>` goes into the commit message and the report, not into the header.
+Keep the file's "Last updated" header to a few lines (that the `issue-planning` skill maintains it, the date, the run number, and one line on what changed), because the issue-wave skill reads the whole file live at every invocation. The narrative of the activity since `<since>` goes into the commit message and the report, not into the file: a `## Notes from this run` section holds only what a reader of the plan needs and no other section says.
