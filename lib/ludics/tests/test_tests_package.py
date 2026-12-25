@@ -137,9 +137,15 @@ class BoxGit(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()
 
+    def after_import(self, name: str, env: dict[str, str]) -> str:
+        code = f"import os, ludics.tests; print(os.environ.get({name!r}))"
+        return subprocess.run([sys.executable, "-B", "-c", code], env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
     def test_the_box_git_does_not_reach_a_fixture(self) -> None:
-        # A signing program that is not there refuses every commit.
-        config = f"[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = {self.tmp}/planted-absent\n"
+        # A signing program that is not there refuses every commit. Relative: a temp directory's
+        # name may hold what Git's configuration syntax reads as its own.
+        config = "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = ./planted-absent\n"
         planted = self.write(config, "planted.gitconfig")
         self.write(config, "home", ".gitconfig")
         self.write("*\n", "ignore", "git", "ignore")
@@ -176,15 +182,16 @@ class BoxGit(unittest.TestCase):
             with self.subTest(tmpdir=os.path.basename(tmpdir)):
                 self.assertEqual(self.child(False, {**env, "TMPDIR": tmpdir}), "True False True False True")
                 self.assertEqual(self.child(True, {**env, "TMPDIR": tmpdir}), CLEAN)
-        # The stated boundary: a ceiling cannot name this directory, and half of one is not set.
+        # The stated boundary: a ceiling cannot name this directory, and half of one is not set. The
+        # variable itself is read, as Git finds the checkout under a split ceiling just the same.
         colon = self.write_dir("outer", f"a{os.pathsep}b")
+        self.assertEqual(self.after_import("GIT_CEILING_DIRECTORIES", {**env, "TMPDIR": colon}), "None")
+        self.assertEqual(self.after_import("GIT_CEILING_DIRECTORIES", {**env, "TMPDIR": inside}), inside)
         self.assertEqual(self.child(True, {**env, "TMPDIR": colon}), "True False True False True")
 
     def test_git_messages_are_untranslated(self) -> None:
         # LANGUAGE=C outranks a translating LC_ALL in gettext; no translation need be installed here.
-        done = subprocess.run([sys.executable, "-B", "-c", "import os, ludics.tests; print(os.environ['LANGUAGE'])"],
-                              env={**self.base, "LANGUAGE": "pl"}, check=True, capture_output=True, text=True)
-        self.assertEqual(done.stdout, "C\n")
+        self.assertEqual(self.after_import("LANGUAGE", {**self.base, "LANGUAGE": "pl"}), "C")
 
 
 if __name__ == "__main__":

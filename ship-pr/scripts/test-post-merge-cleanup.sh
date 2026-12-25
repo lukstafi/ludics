@@ -5967,26 +5967,27 @@ test_runner_isolates_ambient_git_config() {
   local tag="gc$$" copy="$TEST_ROOT/$COPY_DIR" out="$TEST_ROOT/copy.out" home="$TEST_ROOT/home"
   local hooks="$TEST_ROOT/ambient-hooks" planted="$TEST_ROOT/ambient.gitconfig" leg leg_env patched rc
   local race=test_remote_master_lease
+  local home_env=(env -u GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME=/dev/null HOME="$home")
   mkdir -p "$home" "$hooks" "$TEST_ROOT/xdg/git"
   printf '%s\n' '*' >"$TEST_ROOT/xdg/git/ignore"
   git config --file "$planted" core.hooksPath "$hooks"
   cp "$planted" "$home/.gitconfig"
   copy_runner "$copy" "$tag"
   for leg in home global system count parameters xdg; do
-    # The outer runner's own isolation is removed first, so the leg is what the copy inherits.
-    leg_env=(env -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME)
+    # A leg opens its own channel and no other, so the plant alone decides what Git reads: the
+    # box's real files could outrank it, or fail the case for a reason of their own.
+    leg_env=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null)
     case "$leg" in
-    home) leg_env+=(HOME="$home") ;;
+    home) leg_env=("${home_env[@]}") ;;
     global) leg_env+=(GIT_CONFIG_GLOBAL="$planted") ;;
-    system) leg_env+=(GIT_CONFIG_SYSTEM="$planted") ;;
+    system) leg_env+=(GIT_CONFIG_NOSYSTEM=0 GIT_CONFIG_SYSTEM="$planted") ;;
     count) leg_env+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$hooks") ;;
     parameters) leg_env+=(GIT_CONFIG_PARAMETERS="'core.hookspath'='$hooks'") ;;
-    # Nothing else of the user's here: a core.excludesFile of theirs would replace the planted file.
-    xdg) leg_env=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$TEST_ROOT/xdg") ;;
+    xdg) leg_env+=(XDG_CONFIG_HOME="$TEST_ROOT/xdg") ;;
     esac
     case "$leg" in
     xdg) git init -q "$TEST_ROOT/probe" && "${leg_env[@]}" git -C "$TEST_ROOT/probe" check-ignore -q any-path ;;
-    *) [ -n "$(cd "$TEST_ROOT" && "${leg_env[@]}" git config --get core.hooksPath)" ] ;;
+    *) [ "$(cd "$TEST_ROOT" && "${leg_env[@]}" git config --get core.hooksPath)" = "$hooks" ] ;;
     esac || fail "the planted configuration does not reach Git through the $leg leg, so the leg tests nothing"
     if run_copy "${leg_env[@]}" "$copy/test-post-merge-cleanup.sh" -j 1 "$race" >"$out" 2>&1 </dev/null; then
       rc=0
@@ -6003,7 +6004,7 @@ test_runner_isolates_ambient_git_config() {
   printf '%s\n' "$patched" >"$copy/test-post-merge-cleanup.sh"
   ! grep -q '^  isolate_git_config$' "$copy/test-post-merge-cleanup.sh" ||
     fail "could not strip the isolation from the copy"
-  if run_copy env -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME HOME="$home" \
+  if run_copy "${home_env[@]}" \
     "$copy/test-post-merge-cleanup.sh" -j 1 "$race" >"$out" 2>&1 </dev/null; then
     fail "negative control: without the isolation the race case passed under a global core.hooksPath, so the isolation is not what this case tests: $(cat "$out")"
   fi
