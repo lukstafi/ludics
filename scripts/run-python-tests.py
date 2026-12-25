@@ -35,6 +35,18 @@ watchdog.
 With --token (--all's children) the names are the list --all validated and froze, and are run as
 given, without reading lib/ again.
 
+--foreign-env, with --shard, --all (which passes it to each child) or --modules, runs the tests in
+the two environments a plain Linux run lacks (#2035); CI's shards take it. Without it nothing here
+touches the caller's environment. Closed list of what it changes, for this process and its children:
+  every name in transport.FORWARDED, the settings an execution leg gives its runner, and the leg's
+    registry pin: each names FOREIGN_BOX, which no fixture's roster holds, so a fixture that
+    inherits one is refused here as it is on a leg. Read from there, so a later name is covered;
+    one that takes no bare box name needs its form in FOREIGN_FORMS to be well-formed too.
+  TMPDIR: a link to a fresh directory beside it, both in a new directory under the caller's temp
+    directory and removed with it, so an unresolved temp path differs from its resolved one as on
+    macOS. A run the watchdog ends leaves them behind.
+A tree whose lib/ has no such list fails at the import, before any test.
+
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
 runner ratio measured in #1336), and refuses when any shard leaves less than
@@ -81,9 +93,9 @@ test_every_record_the_real_runner_writes_is_read_by_one_form reads this script's
 """
 
 import argparse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 import math
 import os
@@ -479,6 +491,39 @@ def resolve_modules(names: list[str], all_modules: list[str]) -> list[str]:
 JOBS = 2
 
 
+FOREIGN_BOX = "foreign-box"
+# The forwarded names whose value is not a bare box name. Well-formed, so that what a fixture
+# inherits is refused for the box it names, as on a leg, and not for its spelling.
+FOREIGN_FORMS = {
+    "FLEET_HOSTNAME_MAP": f"{FOREIGN_BOX}={FOREIGN_BOX}",
+    "FLEET_ANCHOR_STATE": f"/{FOREIGN_BOX}",
+    "FLEET_BOX_CORRECTNESS_SLOTS": f"{FOREIGN_BOX}=1",
+    "FLEET_BOX_GPU_TOKENS": f"{FOREIGN_BOX}=1",
+    "FLEET_SKILLS_REPO": f"/{FOREIGN_BOX}",
+    "FLEET_RUNNER_GRACE": "7",
+}
+
+
+@contextmanager
+def foreign_env() -> Iterator[None]:
+    """--foreign-env (the module docstring). Restores nothing: the run is the process's last act."""
+    # Imported here: this script also runs over trees with no ludics package, and under a python3
+    # too old for it (test-python-shards.py).
+    from ludics.fleetworker.config import REGISTRY_PIN, registry_pin
+    from ludics.fleetworker.transport import FORWARDED
+
+    os.environ.update({name: FOREIGN_FORMS.get(name, FOREIGN_BOX) for name in FORWARDED})
+    os.environ[REGISTRY_PIN] = registry_pin(FOREIGN_BOX, FOREIGN_FORMS["FLEET_ANCHOR_STATE"])
+    # What a test leaves behind (a directory without write permission, say) is no failure of the run.
+    with tempfile.TemporaryDirectory(prefix="lt-", ignore_cleanup_errors=True) as directory:
+        link = os.path.join(directory, "l")
+        os.mkdir(os.path.join(directory, "d"))
+        os.symlink("d", link)
+        os.environ["TMPDIR"] = link
+        tempfile.tempdir = None  # gettempdir() keeps its first answer, the directory above
+        yield
+
+
 def _replay(log: BinaryIO, size: int, shard: str) -> None:
     # A descendant can still hold the descriptor after the watchdog kills
     # the child. Don't wait for EOF or, on POSIX, change a surviving writer's offset.
@@ -502,6 +547,7 @@ def run_all_shards(
     *,
     script_path: Path | None = None,
     runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+    foreign: bool = False,
 ) -> int:
     total = len(cuts) + 1
     # Validate and freeze every shard slice before spawning any child process.
@@ -511,6 +557,8 @@ def run_all_shards(
     if sys.version_info >= (3, 11):
         base_cmd.append("-P")
     base_cmd.append(str(script))
+    if foreign:
+        base_cmd.append("--foreign-env")
     started = time.monotonic()
     failures: list[tuple[str, int]] = []
 
@@ -570,6 +618,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="validate shard cuts headroom against MODULE_TIMINGS and exit",
     )
+    parser.add_argument(
+        "--foreign-env",
+        action="store_true",
+        help="with --shard, --all or --modules: run under an execution leg's forwarded settings, naming a box of no "
+        "fixture's, and a TMPDIR that is a link, as CI's shards do",
+    )
     parser.add_argument("--list", action="store_true", help="list modules without importing them")
     parser.add_argument(
         "--watchdog",
@@ -590,6 +644,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.list and not args.shard:
         parser.error("--list requires --shard")
+    if args.foreign_env and (args.list or args.print_jobs or args.check_headroom):
+        parser.error("--foreign-env requires a run: --shard without --list, --all or --modules")
     if args.watchdog is not None and not args.check_headroom:
         parser.error("--watchdog requires --check-headroom")
 
@@ -604,7 +660,8 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
-        return 0 if run_modules(selected, args.token).wasSuccessful() else 1
+        with foreign_env() if args.foreign_env else nullcontext():
+            return 0 if run_modules(selected, args.token).wasSuccessful() else 1
 
     try:
         cuts = resolve_cuts()
@@ -614,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.all:
         try:
             all_modules = modules(root)
-            return run_all_shards(all_modules, cuts)
+            return run_all_shards(all_modules, cuts, foreign=args.foreign_env)
         except ValueError as error:
             print(f"run-python-tests.py: {error}", file=sys.stderr)
             return 1
@@ -654,7 +711,8 @@ def main(argv: list[str] | None = None) -> int:
     index, total = map(int, args.shard[0].split("/"))
     record(f"Python shard {index}/{total}: {len(selected)} modules")
     sys.path.insert(0, str(root))
-    return 0 if run_modules(selected).wasSuccessful() else 1
+    with foreign_env() if args.foreign_env else nullcontext():
+        return 0 if run_modules(selected).wasSuccessful() else 1
 
 
 if __name__ == "__main__":
