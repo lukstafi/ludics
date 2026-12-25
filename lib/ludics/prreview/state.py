@@ -796,6 +796,8 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     stale_note = f"the 👍 at {plus_at} is for {_short(row_sha)}, per {rev}'s summary"
             else:
                 stale_note = _not_an_approval(ctx, head, plus_at)
+        else:
+            stale_note = f"the 👍 at {plus_at} is no approval of a head that does not read"
         if not stale_note:
             return State("approved", None, mstate, f"👍 from {rev}")
         stale_plus_at = plus_at

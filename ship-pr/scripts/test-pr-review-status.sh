@@ -460,7 +460,7 @@ test_expected_dirty_says_conflicts() {
   assert_contains "$LINE" "$CONFLICT" "a push awaiting review on a conflicted PR should say CONFLICTS"
 }
 
-test_approved_dirty_says_conflicts_and_survives_a_failed_pr_read() {
+test_approved_dirty_says_conflicts_and_needs_the_pr_read() {
   reset_fixture
   MERGEABLE_STATE=dirty
   REACTIONS_JSON="[$(reaction +1 "$PAST")]"
@@ -469,12 +469,11 @@ test_approved_dirty_says_conflicts_and_survives_a_failed_pr_read() {
   assert_contains "$LINE" "$CONFLICT" "an approved conflicted PR should say the merge will not build"
   FAIL_PULLS=1
   run_status
-  assert_eq "$(state_tok "$STATE")" approved \
-    "a failed PR read must not hide a 👍 behind unknown: the reactions feed alone answers it"
+  assert_eq "$(state_tok "$STATE")" unknown \
+    "a 👍 over a head that did not read approves nothing: neither a row nor a push ties it to one (ludics#2034)"
+  assert_contains "$(state_detail "$STATE")" "the pulls API did not answer for the head SHA" "and the unread head is named"
   assert_eq "$(state_merge "$STATE")" unread "a failed PR read is 'unread', not a value"
   assert_not_contains "$LINE" "CONFLICTS" "an unread mergeability must not claim a conflict"
-  assert_contains "$LINE" "mergeability UNREAD" \
-    "an approved line that could not read the mergeability must say so, not look clean"
 }
 
 test_reviewing_with_a_failed_pr_read_says_unread() {
@@ -2876,7 +2875,7 @@ tests=(
   test_idle_draft_names_gh_pr_ready
   test_reviewing_dirty_still_says_conflicts
   test_expected_dirty_says_conflicts
-  test_approved_dirty_says_conflicts_and_survives_a_failed_pr_read
+  test_approved_dirty_says_conflicts_and_needs_the_pr_read
   test_reviewing_with_a_failed_pr_read_says_unread
   test_head_is_read_after_the_feeds
   test_computing_mergeability_is_not_a_conflict
