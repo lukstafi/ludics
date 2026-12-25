@@ -15,6 +15,8 @@ from ludics.fleetworker.transport import Done
 from ludics.tests.wave_harness import A, B, C, SCRIPT, captured, rec, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
 
 class Loop(unittest.TestCase):
     def setUp(self) -> None:
@@ -38,7 +40,7 @@ class Loop(unittest.TestCase):
     def stop(self, _: float) -> None:
         open(os.path.join(self.dir, "loops.stop"), "w").close()
 
-    def drive(self, records: list[dict[str, Any]], *extra: str) -> tuple[int, str]:
+    def drive(self, records: list[dict[str, Any]], *extra: str, name: str = "cc") -> tuple[int, str]:
         tips = iter(self.tips)
 
         def head(*_args: object) -> Any:
@@ -48,7 +50,7 @@ class Loop(unittest.TestCase):
               mock.patch.object(waveloop, "run", side_effect=self.fake_run),
               mock.patch.object(revision, "branch_head", side_effect=head),
               mock.patch.object(waveloop, "sleep", side_effect=self.stop)):
-            rc, out, err = captured(waveloop.cmd_loop, self.cfg, [self.path, "cc", *extra])
+            rc, out, err = captured(waveloop.cmd_loop, self.cfg, [self.path, name, *extra])
         return rc, out + err
 
     def starts(self) -> list[list[str]]:
@@ -149,6 +151,32 @@ class Loop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.starts()[0][3:], ["--tip", "master", "--id-prefix", "wv-cc", "--checkout", "/home/u/integ",
                                                 "--full-loop", "--", "env", "OCANNL_BACKEND=hip", "tools/run", "all"])
+
+    def test_the_kits_example_drives_a_loop_for_each_backend(self) -> None:
+        # The kit's own text, so what a coordinator copies is what the driver takes.
+        with open(os.path.join(ROOT, "issue-wave/references/coordinator-kit.md"), encoding="utf-8") as f:
+            text = f.read()
+        example = json.loads(next(b for b in (part.split("\n```")[0] for part in text.split("```json\n")[1:]) if '"loops"' in b))
+        with open(self.path, "w") as f:
+            json.dump(example, f)
+        wid = example["wave"]
+        seen: dict[str, tuple[bool, bool, int]] = {}
+        for name, loop in wave.load_wave(self.path, "loop").loops.items():
+            self.answers = [Done(0, f"TIP-RUN STARTED {wid}-{name}-1 {loop.box} {A} /r\n"),
+                            Done(0, f"TIP-RUN CONCLUDED {wid}-{name}-1 pass {loop.box} {A} /r\n")]
+            self.tips, self.calls = [A, A], []
+            rc, out = self.drive([], name=name)
+            self.assertEqual(rc, 0, out)
+            os.unlink(os.path.join(self.dir, "loops.stop"))
+            start = self.starts()[0]
+            with open(start[2]) as f:
+                self.assertNotIn("integration", json.load(f), "informative, never a gate")
+            self.assertEqual(start[3:], ["--tip", "master", "--id-prefix", f"{wid}-{name}", "--checkout", loop.checkout,
+                                         *(["--cpu"] if loop.cpu else []), "--full-loop", "--", *loop.command])
+            backend = tiprun.loop_backend({"purpose": loop.purpose})
+            self.assertIn(f"OCANNL_BACKEND={backend}", loop.command)
+            seen[backend] = (loop.cpu, loop.reserve_slot, loop.overdue_after)
+        self.assertEqual(seen, {"cuda": (False, False, 2), "metal": (False, False, 2), "multidev_cc": (True, False, 6)})
 
     def test_rerun_refuses_a_missing_non_red_or_unreadable_revision(self) -> None:
         for records in ([], [rec(2, "concluded", "pass", A)], [rec(2, "running", "fail", A)],
@@ -670,6 +698,9 @@ class ReservedLoop(unittest.TestCase):
                            ({**cc, "red_lines": " "}, "one non-blank line"), ({**cc, "red_lines": "a\nb"}, "one non-blank line"),
                            ({**cc, "reserve_slot": "yes"}, "true or false"),
                            ({**cc, "wake": "yes"}, "true or false"),
+                           ({**cc, "overdue_after": 6}, "needs a purpose naming a backend"),
+                           *(({**cc, "purpose": "GPU integration loop, b: x", "overdue_after": n}, "positive whole number of runs")
+                             for n in (0, True, "6")),
                            ({**cc, "leg": "Mac OS"}, "must be an integration leg's name"),
                            ({**cc, "leg": "macos", "integration": False}, "needs integration: true"),
                            ({**cc, "leg": "macos", "backend": "cc"}, "no backend")):

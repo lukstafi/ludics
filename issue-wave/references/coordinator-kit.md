@@ -106,7 +106,7 @@ on the shipped template:
  "project_part": ".github/wave-brief.md", "vars": {"COORDINATOR": "local_...", "MAIN": "main"}}
 ```
 
-A native Claude wave with one GPU home box and one loop looks like this:
+A native Claude wave with one GPU home box and three backend loops looks like this:
 
 ```json
 {"wave": "wave-20261110-ocannl", "repository": "lukstafi/ocannl-staging", "issue_repository": "ahrefs/ocannl",
@@ -118,7 +118,13 @@ A native Claude wave with one GPU home box and one loop looks like this:
                            "purpose": "standing GPU home box for @@T@@ via execution leg", "vars": {"BACKEND": "cuda"}}},
  "loops": {"cuda-rog": {"box": "rog-nv-linux", "purpose": "GPU integration loop, cuda: @runtest @train at master tip",
                         "checkout": "/home/lukstafi/ocannl-staging-worktrees/integ", "tip": "master",
-                        "command": ["env", "OCANNL_BACKEND=cuda", "tools/test-run.sh", "run", "--test-cap", "0", "build", "@runtest", "@train"]}}}
+                        "command": ["env", "OCANNL_BACKEND=cuda", "tools/test-run.sh", "run", "--test-cap", "0", "build", "@runtest", "@train"]},
+           "metal-studio": {"box": "mac-studio", "purpose": "GPU integration loop, metal: @runtest @train at master tip",
+                            "checkout": "/Users/lukstafi/ocannl-staging-worktrees/integ", "tip": "master",
+                            "command": ["env", "OCANNL_BACKEND=metal", "tools/test-run.sh", "run", "--test-cap", "0", "build", "@runtest", "@train"]},
+           "multidev-minix": {"box": "minix-amd-linux", "purpose": "GPU integration loop, multidev_cc: @runtest @train at master tip",
+                              "checkout": "/home/lukstafi/ocannl-staging-worktrees/integ", "tip": "master", "cpu": true, "overdue_after": 6,
+                              "command": ["env", "OCANNL_BACKEND=multidev_cc", "tools/test-run.sh", "run", "--test-cap", "0", "build", "@runtest", "@train"]}}}
 ```
 
 ## Worker defaults

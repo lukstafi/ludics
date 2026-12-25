@@ -246,6 +246,19 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.overdue(one_each), {"cuda": "overdue=no", "metal": "overdue=no", "multidev_cc": "overdue=no"})
         self.assertEqual(self.overdue([*one_each, self.ran("cuda", 2, 4)])["multidev_cc"], "overdue=yes")
 
+    def test_a_loops_own_overdue_after_is_its_backends_bound_alone(self) -> None:
+        # A long run's backend: the others' runs start while its own is running.
+        slow, own = {**self.loop("multidev_cc", "minix"), "overdue_after": 3}, self.ran("multidev_cc", 1, 1, "minix")
+        loops = {"a": self.loop("cuda", "rog"), "b": self.loop("metal", "studio"), "c": slow}
+        def rows(loops: dict[str, Any], runs: int) -> dict[str, tuple[str, str]]:
+            lines = self.coverage([own, *(self.ran("cuda", n, 1 + n) for n in range(1, runs + 1))], loops)[1]
+            return {row[2]: (row[3], row[-1]) for row in map(str.split, lines) if row[3].startswith("overdue=")}
+        self.assertEqual(rows(loops, 2)["multidev_cc"], ("overdue=no", "overdue_after=3"))
+        self.assertEqual(rows(loops, 2)["metal"], ("overdue=yes", "since=cuda:2,multidev_cc:1"), "the default stands, unsaid")
+        self.assertEqual(rows(loops, 3)["multidev_cc"], ("overdue=yes", "overdue_after=3"))
+        for both in ({**loops, "d": self.loop("multidev_cc", "tuf")}, {"d": self.loop("multidev_cc", "tuf"), **loops}):
+            self.assertEqual(rows(both, 2)["multidev_cc"][0], "overdue=yes", "of two loops of one backend, the sooner, in either order")
+
     def test_a_backend_never_covered_counts_from_the_waves_first_merge(self) -> None:
         before, after, second = self.ran("cuda", 1, 2), self.ran("cuda", 2, 6), self.ran("cuda", 3, 9)
         def metal(records: list[dict[str, Any]], merged: list[str]) -> str:
