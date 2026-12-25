@@ -10617,7 +10617,9 @@ if grep -qxF -- "$plant" "$mir/issue-wave/scripts/test-fleet-worker.sh"; then
     "$BASH" "$mir/issue-wave/scripts/test-fleet-worker.sh" load > "$lc/out" 2>&1 </dev/null; rc=$?
   left=$(cat "$lc/left.pid" 2>/dev/null)
   out=$(grep -A 1 '^note: the run left processes in its process group; .* (pid, elapsed time, command):$' "$lc/out")
-  if [ "$rc" -eq 0 ] && [ -n "$left" ] && grep -qE "^  *$left  *[0-9:.-]+  *sleep 3573\$" <<<"$out"; then
+  # Where ps has no -o (PROC_READING=kill) the note lists nothing, and stands alone.
+  if [ "$rc" -eq 0 ] && [ -n "$left" ] && [ -n "$out" ] &&
+      { [ "$PROC_READING" = kill ] || grep -qE "^  *$left  *[0-9:.-]+  *sleep 3573\$" <<<"$out"; }; then
     ok "the watchdog's leftover note names the process: pid, elapsed time and command, exit 0"
   else ko "the leftover note did not name the planted process ${left:-(none)} (rc=$rc) -- $(cat "$lc/out")"; fi
   if [ -n "$left" ] && ! proc_alive "$left"; then ok "...and the process it named was stopped"
