@@ -343,6 +343,41 @@ class LedgerAndSpotCheckTests(unittest.TestCase):
         self.assertEqual(labels, {"(unidentified codex)": False, "gpt-6.2-sol": True})
 
 
+    def test_a_ledger_from_before_the_ran_model_reads_unknown_never_the_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            table = os.path.join(tmp, "ledger.json")
+            ledger = wavecritiques.empty_ledger()
+            for i in range(1, 7):
+                ledger["entries"].append(_make_ledger_entry("w1", f"t1{i}", "gpt-6.2-sol/high", 4, 1, 2))
+                ledger["entries"].append(_make_ledger_entry("w1", f"t2{i}", "gemini-4-neon-high", 2, 3, 0))
+            ledger["entries"][-1]["judge_model_ran"] = "claude-opus-5-6"
+            wavecritiques.summarize_ledger(ledger, seed=1)
+            for item in ledger["spot_check"]["selections"]:  # as a packet frozen before the fields holds them
+                del item["judge_model"], item["judge_model_ran"]
+            wavecritiques.save_ledger(table, ledger)
+            summary = wavecritiques.summarize_ledger(wavecritiques.load_ledger(table), seed=1)
+        self.assertEqual({row["worker_model"]: row["judge_models"] for row in summary["models"]}, {
+            "gemini-4-neon-high": {"claude (opus, ran claude-opus-5-6)": 1, "claude (opus, ran unknown)": 5},
+            "gpt-6.2-sol": {"gemini (gemini-4-neon-high, ran unknown)": 6},
+        })
+        report = wavecritiques.format_report(mock.Mock(wave="w1"), table, summary,
+                                             newly_audited=[], reused=[], omissions=[], errors=[])
+        self.assertIn("judge=gemini (unknown, ran unknown)", report)
+
+    def test_a_key_only_packet_never_takes_a_later_audits_judge(self) -> None:
+        ledger = wavecritiques.empty_ledger()
+        entry = _make_ledger_entry("w1", "t11", "gemini-4-neon-high", 4, 1, 2)
+        ledger["entries"] = [entry]
+        # The first writer's packet: each selection a role and a key.
+        ledger["spot_check"] = {"id": "spot-1", "seed": 1, "decision": None, "selections": [{"role": "highest", "key": entry["key"]}]}
+        ledger["entries"] = wavecritiques.upsert_entry(ledger["entries"], {**entry, "judge_model_ran": "claude-opus-5-6"})
+        summary = wavecritiques.summarize_ledger(ledger, seed=1)
+        report = wavecritiques.format_report(mock.Mock(wave="w1"), "t", summary,
+                                             newly_audited=[], reused=[], omissions=[], errors=[])
+        self.assertIn("judge=claude (unknown, ran unknown)", report)
+        self.assertIn("judge models gemini-4-neon-high: claude (opus, ran claude-opus-5-6): 1", report)
+
+
 class ReconciledCommentTests(unittest.TestCase):
     def test_a_sibling_stages_plan_on_the_same_issue_is_never_this_tasks(self) -> None:
         """ludics#1491: the stages of one issue post their plans on it; past the exact heading, a
@@ -705,7 +740,8 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             )
             claude_tool.route((
                 When(has=("--strict-mcp-config", "--tools", "Read,Grep,Glob", "--no-session-persistence")),
-                Answer(stdout=json.dumps({"is_error": False, "result": json.dumps(v20), "session_id": "s"})),
+                Answer(stdout=json.dumps({"is_error": False, "result": json.dumps(v20), "session_id": "s",
+                                          "modelUsage": {"claude-opus-5-6": {}}})),
             ))
             codex_tool.route((
                 When(has=("exec", "-s", "read-only", "--ephemeral")),
@@ -721,6 +757,41 @@ class EndToEndAuditCritiquesTests(unittest.TestCase):
             # Failed plan-run (rc=1) must not feed peer-plan.md to the judge.
             with open(os.path.join(out_dir, "t20", "in", "second-plan.md"), encoding="utf-8") as f:
                 self.assertIn("produced no plan", f.read())
+            # The record holds the model asked for and the one that ran; codex names none (#2041).
+            with open(table, encoding="utf-8") as f:
+                entries = {e["task"]: e for e in json.load(f)["entries"]}
+            self.assertEqual((entries["t20"]["judge_model"], entries["t20"]["judge_model_ran"]), ("opus", "claude-opus-5-6"))
+            self.assertEqual((entries["t21"]["judge_model"], entries["t21"]["judge_model_ran"]), ("gpt-6.2-sol", ""))
+            self.assertIn("judge models gemini-4-neon-high: claude (opus, ran claude-opus-5-6): 1", stdout)
+            self.assertIn("judge models opus: codex (gpt-6.2-sol, ran unknown): 1", stdout)
+
+    def test_the_audit_reads_github_com_and_says_when_the_judge_is_unnamed(self) -> None:
+        board = {"wave": "w1", "tasks": [{"task": "t20", "fields": {
+            "state": "merged", "planning": "paired+critique",
+            "plan_dir": self._make_plan_dir("w1-20", 20, critic_model="gpt-6.3-astra"),
+            "kind": "gemini", "model": "gemini-4-neon-high", "pr": "20", "merge": self.merge_sha,
+            "repository": "owner/repo",
+        }}]}
+        pr_payload = {"state": "MERGED", "mergeCommit": {"oid": self.merge_sha}, "body": ""}
+        table = os.path.join(self.tmp, "ledger.json")
+        github = (("GH_HOST", "github.com"),)
+        with (FakeTool("gh") as gh, FakeTool("claude") as claude_tool,
+              mock.patch.dict(os.environ, {"GH_HOST": "ghe.example.com"})):
+            gh.route(
+                (When(prefix=("pr", "view"), env=github), Answer(stdout=json.dumps(pr_payload))),
+                (When(prefix=("issue", "view"), env=github), Answer(stdout=json.dumps({"title": "T", "body": "B", "comments": []}))),
+            )
+            claude_tool.script(Answer(stdout=json.dumps({
+                "is_error": False, "result": json.dumps(_sample_verdict("w1:t20", value=5, noise=1, unique=2)),
+                "modelUsage": {"claude-opus-5-5": {}, "claude-opus-5-6": {}},
+            })))
+            rc, stdout, stderr = self._run_cmd([self.wave_path, "--out", os.path.join(self.tmp, "o"), "--table", table], board)
+        self.assertEqual(rc, 0, stderr)
+        self.assertIn("NOTE t20: the model that judged is unknown: its modelUsage names 2 models", stderr)
+        with open(table, encoding="utf-8") as f:
+            [entry] = json.load(f)["entries"]
+        self.assertEqual((entry["judge_model"], entry["judge_model_ran"]), ("opus", ""))
+        self.assertIn("claude (opus, ran unknown): 1", stdout)
 
     def test_a_blank_output_was_never_delivered(self) -> None:
         """The rule peer-plan.sh and the driver give a plan (plan.plan_text), with and without a run on record."""

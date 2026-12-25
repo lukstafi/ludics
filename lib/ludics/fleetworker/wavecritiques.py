@@ -96,6 +96,14 @@ GEMINI CLONE RESIDUAL:
     checkout; it does not sandbox host filesystem or network calls beyond the prompt's read-only
     and untrusted-data directives.
 
+WHICH MODEL JUDGED (ludics#2041):
+  - ``judge_model`` is the model asked for, which may be an alias that runs two models on one box;
+    ``judge_model_ran`` is the id the judge's answer reports (``wavereview.judge_model_ran``: a claude
+    answer whose ``modelUsage`` names exactly one model), else "". An empty or absent
+    ``judge_model_ran`` (every codex and gemini judge, an entry or frozen packet from before the
+    field) reads ``unknown`` in the report, never as the alias. A packet frozen as roles and keys
+    alone is shown from the ledger's current entries with both models ``unknown``.
+
 CROSS-WAVE LEDGER, THRESHOLD, AND SPOT-CHECK:
   - Versioned JSON ledger (default ``<cfg.state>/critique-audit.json``, locked with ``fcntl.flock``
     and written via ``wavebrief.write_atomically``). A ``--table`` is under THE OUTPUT RULE
@@ -237,6 +245,7 @@ class GatheredTask:
 class JudgeOutcome:
     judge_family: str
     judge_model: str
+    judge_model_ran: str  # "" when unknown (WHICH MODEL JUDGED, the header)
     judge_effort: str
     verdict: dict[str, Any]
     parse_mode: str
@@ -1620,7 +1629,10 @@ def run_judge(
     if verdict is None:
         return None, f"not judged: {judge_family} answer unreadable ({parse_err}); answer kept in {answer_path_kept}"
     write_atomically(parsed_path, json.dumps({"parse_mode": parse_mode, "verdict": verdict}, indent=2) + "\n")
-    return JudgeOutcome(judge_family, model, effort, verdict, parse_mode), ""
+    model_ran, unnamed = wavereview.judge_model_ran(judge_family, done.stdout)
+    if judge_family == "claude" and unnamed:
+        err(f"WAVE AUDIT-CRITIQUES NOTE {task.task}: the model that judged is unknown: {unnamed}; its output is {raw_path}")
+    return JudgeOutcome(judge_family, model, model_ran, effort, verdict, parse_mode), ""
 
 
 # --- ledger, aggregation, threshold, and spot-check -----------------------------------------------
@@ -1704,6 +1716,7 @@ def build_entry(task: GatheredTask, outcome: JudgeOutcome) -> dict[str, Any]:
         "critic_family": task.critic_family,
         "judge_family": outcome.judge_family,
         "judge_model": outcome.judge_model,
+        "judge_model_ran": outcome.judge_model_ran,
         "judge_effort": outcome.judge_effort,
         "rubric_version": RUBRIC_VERSION,
         "parse_mode": outcome.parse_mode,
@@ -1766,6 +1779,12 @@ def _entry_model_info(entry: dict[str, Any]) -> tuple[str, bool]:
     return f"(unidentified {kind})", False
 
 
+def _judge_label(record: dict[str, Any]) -> str:
+    """A ledger entry's or spot-check snapshot's judge, asked for and ran (WHICH MODEL JUDGED, the header)."""
+    return (f"{record.get('judge_family') or 'unknown'} ({record.get('judge_model') or 'unknown'},"
+            f" ran {record.get('judge_model_ran') or 'unknown'})")
+
+
 def _spot_snapshot(role: str, entry: dict[str, Any]) -> dict[str, Any]:
     """Self-contained frozen snapshot of a spot-check selection so later --force re-audits never mutate it."""
     model_label, _ = _entry_model_info(entry)
@@ -1781,6 +1800,8 @@ def _spot_snapshot(role: str, entry: dict[str, Any]) -> dict[str, Any]:
         "worker_effort": str(entry.get("worker_effort") or effort),
         "critic_model": str(entry["critic_model"]),
         "judge_family": str(entry["judge_family"]),
+        "judge_model": str(entry.get("judge_model") or ""),
+        "judge_model_ran": str(entry.get("judge_model_ran") or ""),
         "value": int(entry["value"]),
         "noise": int(entry["noise"]),
         "unique_design_catches": int(entry["unique_design_catches"]),
@@ -1842,6 +1863,7 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
         ident, group = by_model[model_name]
         critics = dict(sorted(collections.Counter(str(e.get("critic_model", "")) for e in group).items()))
         judges = dict(sorted(collections.Counter(str(e.get("judge_family", "")) for e in group).items()))
+        judge_models = dict(sorted(collections.Counter(_judge_label(e) for e in group).items()))
         by_judge: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
         for e in group:
             by_judge[str(e.get("judge_family", ""))].append(e)
@@ -1872,6 +1894,7 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
             "noise_mean": _mean([int(e["noise"]) for e in group]),
             "critics": critics,
             "judges": judges,
+            "judge_models": judge_models,
             "judge_slices": judge_slices,
         })
 
@@ -1898,7 +1921,8 @@ def summarize_ledger(ledger: dict[str, Any], *, seed: int | None = None, freeze_
             e = entry_by_key.get(str(item.get("key", "")))
             if e is None:
                 continue
-            spot_details.append(_spot_snapshot(str(item["role"]), e))
+            # A --force re-audit keeps the key, so this entry's judge may be a later one than the packet's.
+            spot_details.append({**_spot_snapshot(str(item["role"]), e), "judge_model": "", "judge_model_ran": ""})
 
     return {
         "version": VERSION,
@@ -1954,6 +1978,8 @@ def format_report(
             f"{row['real_design_not_review_per_crit']} | {row['unique_design_per_crit']} | "
             f"{row['value_mean']} | {row['noise_mean']} | {critics_s} | {judges_s} |"
         )
+        judge_models_s = ", ".join(f"{k}: {v}" for k, v in cast(dict[str, int], row["judge_models"]).items())
+        lines.append(f"  judge models {row['worker_model']}: {judge_models_s}")
         for sl in cast(list[dict[str, Any]], row["judge_slices"]):
             if len(cast(list[Any], row["judge_slices"])) > 1:
                 lines.append(
@@ -1982,7 +2008,7 @@ def format_report(
         for item in cast(list[dict[str, Any]], summary["spot_check_details"]):
             lines.append(
                 f"  - [{item['role']}] {item['wave']} {item['task']} ({item['issue']} PR #{item['pr']}) "
-                f"worker={item['worker_model']} critic={item['critic_model']} judge={item['judge_family']} "
+                f"worker={item['worker_model']} critic={item['critic_model']} judge={_judge_label(item)} "
                 f"value={item['value']} noise={item['noise']} unique_design={item['unique_design_catches']}"
             )
             if item.get("summary"):

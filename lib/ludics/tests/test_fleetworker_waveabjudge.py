@@ -211,6 +211,19 @@ class TestJudges(JudgeBase):
         self.assertEqual(call["stdin"], self.read(self.pair_out("claude", "P01", "prompt.md")))
         self.assertTrue(os.path.isfile(self.pair_out("claude", "P01", "verdict.json")))
 
+    def test_the_record_names_the_model_asked_for_and_the_one_that_ran(self) -> None:
+        self.answer("claude", stdout=json.dumps({"is_error": False, "result": json.dumps(verdict()),
+                                                 "modelUsage": {"claude-opus-5-6": {}}}))
+        self.answer("codex", o=json.dumps(verdict()))
+        self.answer("agy", stdout=agy_stream(json.dumps(verdict())))
+        for family, effort, ran in (("claude", "", "claude-opus-5-6"), ("codex", "high", ""), ("gemini", "", "")):
+            with self.subTest(family=family):
+                rc, out, err = self.run_judge(family, "--pair", "P01")
+                self.assertEqual(rc, 0, out + err)
+                self.assertEqual(json.loads(self.read(self.pair_out(family, "P01", "judge.json"))),
+                                 {"family": family, "model": "m-1", "effort": effort, "model_ran": ran})
+                self.assertIn(f"verdict.json) by m-1, ran {ran or 'unknown'}", out)
+
     def test_a_template_naming_another_file_fails_every_judge(self) -> None:
         templates = os.path.join(self.root, "templates")
         os.makedirs(os.path.join(templates, "ab"))
@@ -310,6 +323,7 @@ class TestStaleOutput(JudgeBase):
         rc, out, err = self.run_judge("codex")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("P01: already judged", out)
+        self.assertIn("verdict.json) by unknown, ran unknown; a fresh --out", out, "a run before judge.json was written")
         self.assertEqual(len(self.calls("codex")), 1, "only P02 is judged")
         self.assertIn("1 judged, 1 already judged, 0 without a verdict", out)
 

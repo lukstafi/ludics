@@ -43,7 +43,8 @@ else:
     joined = " ".join(argv)
     for when, a in script["routes"]:
         if (argv[:len(when["prefix"])] == when["prefix"] and all(h in argv for h in when["has"])
-                and all(t in joined for t in when["text"])):
+                and all(t in joined for t in when["text"])
+                and all(os.environ.get(name) == value for name, value in when["env"])):
             break
     else:
         if script["through"]:
@@ -87,11 +88,13 @@ class Answer:
 class When:
     """Which runs a route answers: every condition holds. ``prefix``: argv starts with these
     arguments; ``has``: each is one whole argument somewhere in argv; ``text``: each is a substring
-    of argv joined by single spaces. An empty ``When`` answers every run."""
+    of argv joined by single spaces; ``env``: each (name, value) is in the run's environment. An empty
+    ``When`` answers every run."""
 
     prefix: tuple[str, ...] = ()
     has: tuple[str, ...] = ()
     text: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
 
 
 def _answer(a: Answer) -> dict[str, object]:
@@ -125,7 +128,8 @@ class FakeTool:
             raise ValueError(f"route: through must be an absolute path, not {through!r}")
         if through and os.path.dirname(os.path.realpath(through)) == self.dir:
             raise ValueError("route: through names this fake, which would exec itself")
-        self._write({"routes": [[{"prefix": list(w.prefix), "has": list(w.has), "text": list(w.text)},
+        self._write({"routes": [[{"prefix": list(w.prefix), "has": list(w.has), "text": list(w.text),
+                                  "env": list(w.env)},
                                  _answer(a)] for w, a in routes],
                      "otherwise": None if otherwise is None else _answer(otherwise), "through": through})
 

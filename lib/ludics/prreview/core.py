@@ -36,6 +36,7 @@ function through the shell bridge (see ``ludics.proc``).
 """
 
 import json
+import os
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -571,8 +572,19 @@ def _first_line(text: str) -> str:
     return text.split("\n", 1)[0]
 
 
+def _github_tool(name: str, args: Sequence[str]) -> proc.Completed:
+    """``proc.run_tool``, gh's default host fixed to github.com: a caller's GH_HOST, or a gh signed in
+    to one other server alone, would have a same-named repository there answer (#2041)."""
+    if name != "gh":
+        return proc.run_tool(name, args)
+    return proc.run_tool(name, args, env={**os.environ, "GH_HOST": "github.com"})
+
+
 class GhSession:
     """One command's gh calls: the retry policy, and the last error for messages.
+
+    Its own calls go to github.com: with a ``budget``, which refuses another GH_HOST
+    (``Budget.require_github``), or without one by ``_github_tool``. A caller's ``run`` says its own host.
 
     ``err_line()`` is ``gh_err_line``: the first stderr line of the last FAILED attempt, empty
     once a later call succeeded -- "a later message must not quote an error this call outlived".
@@ -589,7 +601,7 @@ class GhSession:
     ) -> None:
         self.config = config
         self._run: Callable[[str, Sequence[str]], proc.Completed] = (
-            run if run is not None else proc.run_tool
+            run if run is not None else _github_tool if budget is None else proc.run_tool
         )
         self._sleep = sleep
         self._err_line = ""

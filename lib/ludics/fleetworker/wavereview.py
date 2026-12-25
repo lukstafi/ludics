@@ -345,6 +345,13 @@ def ran_model(stdout: str) -> tuple[str, str]:
     return ids[0], ""
 
 
+def judge_model_ran(family: str, stdout: str) -> tuple[str, str]:
+    """The model id a judge's answer reports, for ``wave audit-critiques``' and ``wave ab judge``'s
+    records, or "" and why it is unknown. Only claude's answer is read (``ran_model``): codex's events name
+    no model, and agy's ``init`` event is not read, since it may only echo the ``--model`` it was given."""
+    return ran_model(stdout) if family == "claude" else ("", f"a {family} judge's answer is not read for a model id")
+
+
 def decision_of(kind: str, verdict: Verdict) -> str:
     """THE DECISION (the header)."""
     if verdict.word == "unreadable":
