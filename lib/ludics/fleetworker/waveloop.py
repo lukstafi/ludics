@@ -142,7 +142,10 @@ reservation and ``--rerun`` name none, and only a run marked with the leg makes 
 
 THE WAKE (ludics#964). With ``wake``, a start first wakes the box it goes to, home or standby, by
 assign.py's THE WAKE ROUTINE in the foreground, unless the box is this one or was asked within
-``WAKE_AGAIN``: a driver between tips wakes nothing. A wake that fails (tuf's always does: it has no
+``WAKE_AGAIN``: a driver between tips wakes nothing. Before each wake it asks whether this session
+still holds a lease (assign.py's ``lease_held``) and whether the roster is whole (``roster_split``),
+as that routine's other callers do: a lease another coordinator holds now ends the driver, nothing
+sent, and one that could not be read, or a split roster, sends no wake. A wake that fails (tuf's always does: it has no
 waking NIC) is a ``NOTE`` and the start goes on, so a box still asleep refuses it as ever and FAILOVER
 applies.
 
@@ -168,7 +171,7 @@ Bash ``run_in_background``, a native Codex coordinator's managed foreground sess
 (native-codex.md, *Local managed command sessions*).
 
 Exit: 0 stopped by a stop file (``--release``: released); 1 red, cancelled, refused at recovery, a slot
-reservation refused, or another driver holds the loop; 2 usage; 4 unknown.
+reservation refused, the lease found lost before a wake, or another driver holds the loop; 2 usage; 4 unknown.
 """
 
 import dataclasses
@@ -185,9 +188,10 @@ from typing import Any, TextIO
 from ludics import cli
 from ludics.fleetworker import assign, gate, loopstatement, revision, tiprun
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens
-from ludics.fleetworker.execution import field, gh_timeout, listing, records_of
+from ludics.fleetworker.execution import endpoint_map, field, gh_timeout, listing, records_of
 from ludics.fleetworker.loopstatement import HEARTBEAT, VALID_FACTOR, Event, Publisher, Statement
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.registry import one_line
 from ludics.fleetworker.slot import Reservation, lane_slot, slot_order
 from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, running_at, started_run
@@ -649,6 +653,16 @@ class Driver:
         """THE WAKE (the header)."""
         if is_local(self.cfg, box) or clock() - self.woken.get(box, -math.inf) < WAKE_AGAIN:
             return
+        if split := assign.roster_split(self.cfg, endpoint_map(self.cfg)):
+            return self.say(f"NOTE: {box} is not woken ({split}); starting there as it is")
+        held = assign.lease_held(self.cfg)
+        if held == LEASE_LOST_STATUS:
+            # No statement: the loop is the lease holder's to speak for now.
+            self.say(f"LEASE LOST: this session holds no lease, so {box} is not woken and nothing is started")
+            raise End(1)
+        if held != 0:
+            return self.say(f"NOTE: {box} is not woken (the lease check exited {held}, so whether this session holds one"
+                            " is unknown); starting there as it is")
         self.woken[box] = clock()
         rc, why = assign.wake(self.cfg, box)
         if rc != 0:

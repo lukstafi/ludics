@@ -126,7 +126,8 @@ cancel, every merge's run is going at once. It is excused when the whole SPAN is
 roll-forwards -- every commit from the tip's first parent down to the deepest commit with such a
 run, inclusive, whether its own runs are in flight, ended or never were -- each GitHub's clean
 merge of one PR into this branch whose head built green every workflow those runs are of (source
-(a)'s proof, ``tip_pr_head_verdict``), with no integration record at it but a pass (a pass does
+(a)'s proof, ``tip_pr_head_verdict``; not asked at a merge whose integration legs all passed, nor
+below one: THE INTEGRATION LEGS), with no integration record at it but a pass (an unmarked pass does
 not stand in for the head), and none of its push runs red (any run, its latest attempt; under
 ``--advisory-red`` an advisory-only red is released and written to the file). The verdict line
 names every link. BOUNDARY, fail closed: the span is read at most INTERIM_CHAIN_DEPTH (10)
@@ -2579,8 +2580,8 @@ class Wait:
         and no push run at it red (the run's latest attempt; under ``--advisory-red`` an
         advisory-only red is released and recorded, as the newest judged run's is). A merge whose
         integration legs all passed needs no PR head, where they speak for every workflow held
-        (THE INTEGRATION LEGS), and nor does a merge below it: that tree holds them, so the steps
-        below only show each excused commit is an ancestor (#964). The links,
+        (THE INTEGRATION LEGS), and nor does a merge below it, which that tree holds; a red record or
+        push run at any of them is a red in the span all the same (#964). The links,
         newest first, or why there is no chain. Fail closed: a read that fails, a parent that is
         not a SHA, a commit met twice, a root, or more than INTERIM_CHAIN_DEPTH steps before every
         excused commit is met is no chain. Each commit is read once (#1037): a step's parent is the
@@ -2616,11 +2617,6 @@ class Wait:
             here = tuple(sorted({r.name for r in excused if r.head_sha == parent}))
             flying = (f"{', '.join(here)} in flight at the merge {c8}" if here
                       else f"the merge {c8} between the tip and the run(s) in flight")
-            if above:
-                links.append(Link(parent, "", "", f"the tree {above} judged holds this merge", here, f"below {above}"))
-                owed.discard(parent)
-                cur, first = parent, None
-                continue
             rec = b.judged_at(parent, "the merge")
             if rec is None:
                 return [], f"{flying}: the integration legs it declares could not be read ({b.err_line()})"
@@ -2628,6 +2624,7 @@ class Wait:
                 return [], f"{flying}: {rec.why}"
             legs = rec.verdict == "green" and rec.workflow and b.speaks_for(rec, wants)
             tp = (TipPr("green", rec.why) if legs else
+                  TipPr("green", f"the tree {above} judged holds this merge") if above else
                   b.tip_pr_head_verdict(branch, parent, wants, noun="the merge"))
             if tp is None:
                 return [], f"{flying}: its PR head could not be judged ({b.err_line()})"
@@ -2647,8 +2644,8 @@ class Wait:
                     return [], (f"{flying}: its push run {r.run_id} of {r.name} concluded {r.conclusion},"
                                 f" a red in the span (not an advisory-only red: {standing})")
                 return [], f"{flying}: its push run {r.run_id} of {r.name} concluded {r.conclusion}, a red in the span"
-            links.append(Link(parent, tp.num, tp.head, tp.why, here, rec.name if legs else ""))
-            above = f"{c8}'s legs" if legs else ""
+            links.append(Link(parent, tp.num, tp.head, tp.why, here, rec.name if legs else f"below {above}" if above else ""))
+            above = f"{c8}'s legs" if legs else above
             owed.discard(parent)
             cur, first = parent, tp.first
         seen_red = {(run, job) for _, _, run, job, _ in rnd.advisory_red}

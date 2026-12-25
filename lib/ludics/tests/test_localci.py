@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -57,56 +58,106 @@ def refusal(text: str, platform: str = "ubuntu", workflow: str = "w.yml") -> str
     return ""
 
 
-def scanned(text: str) -> dict[str, list[str]]:
-    """Each job's step items by a scan that shares nothing with the reader: a line that opens a list
-    item at six blanks under ``jobs:``, given as its whole item's text."""
-    found: dict[str, list[str]] = {}
+Items = list[str]
+
+
+def scanned(text: str) -> dict[str, tuple[int, Items]]:
+    """Each job's matrix rows and step items, by a scan that shares nothing with the reader: a line
+    that opens a list item at six blanks under ``jobs:``, given as its whole item's text."""
+    found: dict[str, tuple[int, Items]] = {}
     job = ""
     for line in text.split("\njobs:\n", 1)[1].split("\n"):
         if re.match(r"  [^ #]", line):
             job = line.strip().rstrip(":")
-            found[job] = []
+            found[job] = (0, [])
+        elif part := re.fullmatch(r" +part: \[(.*)\]", line):
+            found[job] = (len(part[1].split(",")), found[job][1])
         elif line.startswith("      - "):
-            found[job].append(line)
-        elif found.get(job) and not line.lstrip().startswith("#"):
-            found[job][-1] += "\n" + line
+            found[job][1].append(line)
+        elif job and found[job][1] and not re.match(r" {0,9}#", line):
+            found[job][1][-1] += "\n" + line
     return found
 
 
-class Extraction(unittest.TestCase):
-    """The issue's fixture: every step of the live workflows is in the plan, stood in for by a check
-    of the box, or on the printed hosted-only list."""
+def wanted(item: str) -> tuple[str, str, dict[str, str]]:
+    """The item's kind (``uses`` or ``run``), its action or whole command, and its env."""
+    head = re.search(r"(?:^      - |\n        )(uses|run): (.*)", item)
+    assert head, item
+    text = head[2]
+    if text == "|":
+        lines = item[head.end() + 1:].split("\n")
+        ends = next((n for n, line in enumerate(lines) if line and not line.startswith(" " * 10)), len(lines))
+        text = "\n".join(line[10:] for line in lines[:ends]).rstrip("\n") + "\n"
+    env = re.search(r"\n        env:\n((?: {10}.*\n?)+)", item)
+    pairs = [line.strip().split(": ", 1) for line in env[1].splitlines()] if env else []
+    return head[1], text, {name: value.strip("'\"") for name, value in pairs if name != localci.BASH5}
 
-    def unaccounted(self, platform: str, text: str) -> list[str]:
-        workflow = localci.WORKFLOWS[platform]
-        read = plan(text, platform, workflow)
-        jobs = {job.key.split("/")[0]: job for job in read.jobs}
+
+class Extraction(unittest.TestCase):
+    """The issue's fixture: every step of the live workflows, in every matrix row, is in the plan, one
+    planned step each and in order; or stood in for by a check of the box, or printed as hosted-only."""
+
+    # What stands in for each action, said here again: the reader's own table would excuse its own gap.
+    CHECKS = {"actions/checkout@v4": "", "actions/upload-artifact@v4": "", "actions/setup-python@v5": localci.PYTHON,
+              "./.github/actions/setup-jq": localci.JQ, "./.github/actions/setup-tmux": localci.TMUX}
+
+    def unaccounted(self, read: localci.Plan, workflow: str, text: str) -> list[str]:
+        planned = {job.key: [(step.run, step.env) for step in job.steps] for job in read.jobs}
         left: list[str] = []
-        for key, items in scanned(text).items():
-            if key not in jobs:
-                left += [] if (workflow, key) in localci.HOSTED_JOBS else [key]
+        for key, (rows, items) in scanned(text).items():
+            if (workflow, key) in localci.HOSTED_JOBS:
+                left += [] if any(line.startswith(f"{key} (") for line in read.hosted) else [key]
                 continue
-            commands = [step.run for step in jobs[key].steps]
-            for item in items:
-                run = re.search(r"(?:^      - |\n        )run: (.*)", item)
-                uses = re.search(r"(?:^      - |\n        )uses: (\S+)", item)
-                if uses:
-                    known = uses[1] in localci.ACTIONS
-                elif run and run[1] == "|":
-                    body = "".join(line[10:] + "\n" for line in item.split("\nBODY")[0].split("\n") if line.startswith(" " * 10))
-                    known = any(body.endswith(command) for command in [*commands, *localci.PROVISIONED])
-                else:
-                    known = run is not None and (any(run[1] in (c, re.sub(r'"\d+/\d+"', SHARD, c)) for c in commands)
-                                                 or (workflow, key, run[1]) in localci.HOSTED_STEPS)
-                if not known:
-                    left.append(item)
-        return left
+            for row in range(rows or 1):
+                steps = planned.pop(f"{key}/{row}" if rows else key, [])
+                for item in items:
+                    kind, command, env = wanted(item)
+                    for name, value in (("strategy.job-index", str(row)), ("strategy.job-total", str(rows or 1)), ("runner.temp", "/tmp/r")):
+                        command = command.replace("${{ " + name + " }}", value)
+                        env = {k: v.replace("${{ " + name + " }}", value) for k, v in env.items()}
+                    if kind == "uses":
+                        version = re.search(r"python-version: '?([0-9]+)\.([0-9]+)", item)
+                        check = self.CHECKS[command].format(*version.groups()) if version else self.CHECKS[command]
+                        known = not check or check in read.checks
+                    elif command in localci.PROVISIONED:
+                        check = localci.PROVISIONED[command]
+                        known = not check or check in read.checks
+                    elif (workflow, key, command) in localci.HOSTED_STEPS:
+                        known = (workflow, key, command) in read.excused
+                    else:
+                        known = bool(steps) and steps.pop(0) == (command, env)
+                    if not known:
+                        left.append(f"{key}/{row}: {item}")
+                left += [f"{key}/{row}: planned and not in the workflow: {run}" for run, _ in steps]
+        return left + list(planned)
 
     def test_every_step_of_the_live_workflows_is_accounted_for(self) -> None:
         for platform, workflow in localci.WORKFLOWS.items():
             text = live(workflow)
-            self.assertGreater(sum(map(len, scanned(text).values())), 30)
-            self.assertEqual(self.unaccounted(platform, text), [])
+            self.assertGreater(sum(len(items) for _, items in scanned(text).values()), 30)
+            self.assertEqual(self.unaccounted(plan(text, platform, workflow), workflow, text), [])
+
+    def test_a_step_a_row_or_a_check_dropped_from_the_plan_is_noticed(self) -> None:
+        """The fixture's own control: each planned step of each row, and each box check, dropped in turn,
+        with a repeated command under another env and a new setup action among them."""
+        repeated = "      - name: again\n        env:\n          SHIP_PR_TEST_JQ_EOL: crlf\n        run: ship-pr/scripts/test-pr-review-base-red.sh\n"
+        setup = "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.14'\n"
+        for platform, workflow in localci.WORKFLOWS.items():
+            text = live(workflow)
+            step = re.search(r"\n      - name: [^\n]*\n(?:        [^\n]*\n)*?        run: ship-pr/scripts/test-pr-review-base-red\.sh[^\n]*\n", text)
+            assert step
+            text = text[:step.end()] + repeated + setup + text[step.end():]
+            read = plan(text, platform, workflow)
+            self.assertEqual(self.unaccounted(read, workflow, text), [])
+            self.assertIn(localci.PYTHON.format(3, 14), read.checks)
+            for at, job in enumerate(read.jobs):
+                for n in range(len(job.steps)):
+                    fewer = replace(job, steps=job.steps[:n] + job.steps[n + 1:])
+                    less = replace(read, jobs=[*read.jobs[:at], fewer, *read.jobs[at + 1:]])
+                    self.assertNotEqual(self.unaccounted(less, workflow, text), [], f"{job.key}: {job.steps[n].run}")
+            for check in read.checks[1:]:  # the first is the runner's own floor, which no step asks for
+                less = replace(read, checks=[c for c in read.checks if c != check])
+                self.assertNotEqual(self.unaccounted(less, workflow, text), [], check)
 
     def test_a_step_or_a_job_added_to_a_workflow_is_in_the_plan(self) -> None:
         for platform, workflow, anchor in (
@@ -150,9 +201,6 @@ class Extraction(unittest.TestCase):
         shards = [step.run for job in plan(live(MACOS_WEEKLY), "macos", MACOS_WEEKLY).jobs
                   for step in job.steps if job.key.startswith("fleet-worker/")]
         self.assertEqual([re.findall(r'"(\d+/\d+)"', run) for run in shards], [[f"{n}/6"] for n in range(6)])
-
-
-SHARD = '"${{ strategy.job-index }}/${{ strategy.job-total }}"'
 
 
 class Boundary(unittest.TestCase):

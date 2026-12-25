@@ -1,9 +1,11 @@
 """Integration loops and their standing reservations."""
 
+import contextlib
 import json
 import os
 import tempfile
 import unittest
+from collections.abc import Generator
 from typing import Any
 from unittest import mock
 
@@ -600,12 +602,19 @@ class ReservedLoop(unittest.TestCase):
                 self.assertIn("RESUME wv-cc-1", out)
                 os.unlink(os.path.join(self.dir, "loops.stop"))
 
+    @contextlib.contextmanager
+    def lease(self, held: int, rows: str | None = "rog\ntuf\n") -> Generator[mock.Mock]:
+        with mock.patch.object(waveloop.assign, "lease_held", return_value=held) as asked, \
+                mock.patch.object(waveloop.assign, "roster_split", return_value="" if rows else "no map"), \
+                mock.patch.object(waveloop, "endpoint_map", return_value=rows):
+            yield asked
+
     def test_a_start_wakes_the_box_it_goes_to_and_an_idle_step_wakes_none(self) -> None:
         """THE WAKE (ludics#964)."""
         self.edit(wake=True)
         self.records = [rec(1, "concluded", "pass", A)]
         busy = Done(1, "TIP-RUN NOT STARTED wv-cc-2: asleep\n")
-        with mock.patch.object(waveloop.assign, "wake", return_value=(3, "")) as wake:
+        with mock.patch.object(waveloop.assign, "wake", return_value=(3, "")) as wake, self.lease(0):
             rc, out = self.drive([A], [], 1)
             self.assertEqual((rc, wake.call_count), (0, 0), out)
             os.unlink(os.path.join(self.dir, "loops.stop"))
@@ -617,6 +626,26 @@ class ReservedLoop(unittest.TestCase):
         self.assertEqual([c.args[1] for c in wake.call_args_list], ["rog", "rog", "tuf"], out)
         self.assertEqual(len(self.starts()), 4, "a wake that failed stops no start")
         self.assertIn("NOTE: tuf was not woken (the wake exited 3); starting there as it is", out)
+
+    def test_a_driver_whose_lease_was_adopted_while_it_idled_wakes_nothing(self) -> None:
+        """The checkpoint's finding on ludics#2025: ``assign.wake`` leaves the lease to its caller."""
+        self.edit(wake=True)
+        self.records = [rec(1, "concluded", "pass", A)]
+        with mock.patch.object(waveloop.assign, "wake", return_value=(0, "")) as wake:
+            with self.lease(waveloop.LEASE_LOST_STATUS) as asked:
+                rc, out = self.drive([A, B], [0, 0, 0], 9)
+            self.assertEqual((rc, wake.call_count, self.starts()), (1, 0, []), out)
+            asked.assert_called_once()  # at the new tip, not on the idle step before it
+            self.assertIn("LEASE LOST: this session holds no lease, so rog is not woken and nothing is started", out)
+            for held, rows, why in ((1, "rog\n", "the lease check exited 1"), (4, "rog\n", "the lease check exited 4"),
+                                    (0, None, "no map")):
+                with self.subTest(held=held, rows=rows), self.lease(held, rows):
+                    self.calls.clear()
+                    self.answers = [Done(1, "TIP-RUN NOT STARTED wv-cc-2: asleep\n")]
+                    rc, out = self.drive([B], [0, 0, 0], 1)
+                    self.assertEqual((rc, wake.call_count, len(self.starts())), (0, 0, 1), out)
+                    self.assertIn(f"NOTE: rog is not woken ({why}", out)
+                    os.unlink(os.path.join(self.dir, "loops.stop"))
 
     def test_a_start_on_the_drivers_own_box_wakes_nothing(self) -> None:
         self.edit(wake=True)

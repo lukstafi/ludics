@@ -47,10 +47,8 @@ class Grammar(unittest.TestCase):
         legs = integrationlegs.parse((ROOT / integrationlegs.PATH).read_text(encoding="utf-8"))
         assert isinstance(legs, integrationlegs.Legs)
         self.assertEqual(legs.workflow, localci.WORKFLOWS["ubuntu"])
-        self.assertEqual({leg: words[-4:] for leg, words in legs.commands.items()},
-                         {"linux": ["-m", "ludics.localci", "--platform", "ubuntu"],
-                          "macos": ["-m", "ludics.localci", "--platform", "macos"]})
-        self.assertEqual(legs.commands["macos"][0], "scripts/run-bash32.sh")
+        runner = ["scripts/py", "-m", "ludics.localci", "--platform"]
+        self.assertEqual(legs.commands, {"linux": [*runner, "ubuntu"], "macos": ["scripts/run-bash32.sh", *runner, "macos"]})
 
 
 if __name__ == "__main__":

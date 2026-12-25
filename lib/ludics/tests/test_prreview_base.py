@@ -1742,6 +1742,16 @@ class InterimChain(unittest.TestCase):
         self.assertIn(f"{A[:8]} (below {B[:8]}'s legs), {B[:8]} (integration legs linux w-linux-9 on tuf,"
                       " macos w-macos-9 on mac-studio))", out)
         self.assertNotIn(f"repos/o/r/commits/{A}/pulls?per_page=100", gh.asked)
+        with self.subTest("two merges below the legs"):
+            page: list[dict[str, object]] = [
+                {"head_sha": sha, "id": rid, "created_at": f"2026-11-10T10:{30 - rid}:00Z", "run_attempt": 1, "workflow_id": 1,
+                 "name": "ci", "status": "completed" if sha == H else "in_progress", "conclusion": "success" if sha == H else None}
+                for rid, sha in enumerate((C, B, A, Z, H), 10)]
+            deep: dict[str, Answer] = {**self._world(page), **legs, **listed, self.at(Z): runs(page[3]),
+                                       f"repos/o/r/contents/.github?ref={Z}": '[{"name": "workflows"}]'}
+            rc, out, _ = self._base(deep, verdicts=red_heads, records=both)
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"{Z[:8]} (below {B[:8]}'s legs), {A[:8]} (below {B[:8]}'s legs), {B[:8]} (integration legs", out)
         cases: list[tuple[str, str, dict[str, Answer], str]] = [
             ("one leg", leg_row("linux", sha=B), {}, "is not a green roll-forward"),
             ("a red leg", both + leg_row("macos", "fail", sha=B, hour=10), {}, "macos w-macos-10 on mac-studio judged the merge"),
@@ -1757,6 +1767,41 @@ class InterimChain(unittest.TestCase):
                 rc, out, _ = self._base(answers, verdicts=red_heads, records=records)
                 self.assertEqual(rc, 4, out)
                 self.assertIn(why, out)
+
+    def test_a_red_below_a_link_whose_legs_passed_holds(self) -> None:
+        """The checkpoint's finding on ludics#2025: B's passes spare A its PR head, not its reds."""
+        both = "".join(leg_row(leg, sha=B) for leg in ("linux", "macos"))
+        world: dict[str, Answer] = {
+            **self._world(), "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "ci", "path": CI_YML}]}),
+            **{f"repos/o/r/contents/.github/integration-legs?ref={sha}": LEGS for sha in (A, B)}}
+        red_run: dict[str, Answer] = {self.at(A): runs({"head_sha": A, "id": 12, "status": "in_progress", "conclusion": None},
+                                    {"head_sha": A, "id": 99, "conclusion": "failure", "run_attempt": 1})}
+        red_heads = {"5": "red", "6": "red"}
+        cases: list[tuple[str, str, dict[str, Answer], str]] = [
+            ("a red leg", both + leg_row("macos", "fail", sha=A), {}, f"judged the merge {A[:8]} and concluded fail"),
+            ("a red push run", both, red_run, "its push run 99 of ci concluded failure, a red in the span"),
+            ("an unread listing", both, {self.at(A): (1, "gh: HTTP 502")}, "its push runs could not be read"),
+        ]
+        for name, records, more, why in cases:
+            with self.subTest(name):
+                rc, out, _ = self._base({**world, **more}, verdicts=red_heads, records=records)
+                self.assertEqual(rc, 4, out)
+                self.assertIn(f"ci in flight at the merge {A[:8]}: ", out)
+                self.assertIn(why, out)
+        with self.subTest("an advisory-only red push run"):
+            advisory: dict[str, Answer] = {
+                "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY,
+                "repos/o/r/actions/runs/99/attempts/1/jobs?per_page=100": json.dumps(
+                    {"jobs": [job(UBUNTU, "success"), job(MAC, "failure")]}),
+                **{f"repos/o/r/actions/runs/{rid}/jobs?per_page=100": json.dumps({"jobs": [job(UBUNTU, None)]}) for rid in (11, 12)},
+                f"repos/o/r/actions/runs/{8000 + 71}/jobs?per_page=100": json.dumps({"jobs": [job(UBUNTU, "success")]})}
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "adv.json")
+                rc, out, _ = self._base({**world, **red_run, **advisory}, "--advisory-red", path, verdicts=red_heads, records=both)
+                self.assertEqual(rc, 0, out)
+                with open(path, encoding="utf-8") as f:
+                    self.assertEqual([(row["sha"], row["run"], row["job"]) for row in json.load(f)], [(A, "99", MAC)])
 
     def test_the_walk_fails_closed(self) -> None:
         cases: list[tuple[str, dict[str, Answer], str]] = [
