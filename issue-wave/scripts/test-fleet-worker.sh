@@ -614,15 +614,19 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 # render, "prs (" mergebuild.py, which `prs` alone imports. Another section that comes to import it
 # fails on the missing module. The "fixture copy" section pins it.
 # copy_package <lib>: this checkout's package as that lib/. What is left out is named, so a new
-# module or data file travels by itself.
+# module or data file travels by itself, and is never opened: a file copied and then removed was read.
 copy_package() {
   local entry
   mkdir -p "$1/ludics" || return 1
   for entry in "$HERE/../../lib/ludics"/*; do
-    case "${entry##*/}" in tests|README.md|__pycache__) continue ;; esac
+    case "${entry##*/}" in tests|README.md|__pycache__|prreview) continue ;; esac
     cp -R "$entry" "$1/ludics/" || return 1
   done
-  rm -f "$1/ludics/prreview/mergebuild.py"
+  mkdir -p "$1/ludics/prreview" || return 1
+  for entry in "$HERE/../../lib/ludics/prreview"/*; do
+    case "${entry##*/}" in mergebuild.py|__pycache__) continue ;; esac
+    cp -R "$entry" "$1/ludics/prreview/" || return 1
+  done
 }
 # Copy the dispatcher beside a canned base helper: no live GitHub reads, and no
 # production bypass knob. The production helper's own suites pin its red diagnostics.
@@ -8002,8 +8006,6 @@ unset LEG_MARK
 section "prs (the supervision read)" && {
 # ludics-lite#405: one line per open PR, from ship-pr's pr-review.sh (stubbed: SHIM_PRS).
 P="$TMP/prs"; mkdir -p "$P"; export SHIM_PRS="$P"
-# Said here too: this section removes the file at its end, before "fixture copy" looks.
-[ ! -e "$TMP/dispatcher/lib/ludics/prreview/mergebuild.py" ] || ko "the setup copied mergebuild.py, this section's to install"
 cp "$HERE/../../lib/ludics/prreview/mergebuild.py" "$TMP/dispatcher/lib/ludics/prreview/" || ko "could not install mergebuild.py (setup)"
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 jq -n --arg now "$now" '[
@@ -9667,6 +9669,19 @@ if drift=$(same_package "$HERE/../../lib/ludics" "$TMP/dispatcher/lib/ludics" 2>
 else ko "the fixture's package differs, or could not be compared: $drift"; fi
 if [ ! -e "$TMP/dispatcher/issue-wave/templates" ]; then ok "...and the setup copies no shipped template part"
 else ko "the setup copied $(printf '%q' "$TMP/dispatcher/issue-wave/templates")"; fi
+# Left out means never read: with a cp that refuses it, and any directory holding it, the copy is whole.
+cat > "$fc/bin/cp" <<EOF
+#!/bin/sh
+for arg; do
+  if [ -n "\$(find "\$arg" -path '*prreview/mergebuild.py' 2>/dev/null)" ]; then echo "cp was given \$arg" >&2; exit 2; fi
+done
+exec '$(command -v cp)' "\$@"
+EOF
+chmod +x "$fc/bin/cp"
+if said=$(PATH="$fc/bin:$PATH"; copy_package "$fc/lib" 2>&1) && same_package "$HERE/../../lib/ludics" "$fc/lib/ludics" >/dev/null 2>&1; then
+  ok "...nor reads prreview/mergebuild.py, which it leaves out"
+else ko "the setup's copy reads prreview/mergebuild.py: $said"; fi
+rm "$fc/bin/cp"
 # The comparison itself: a tool that fails without a word is no match, nor are names that only a
 # newline tells apart.
 for tool in find sort diff; do
