@@ -616,17 +616,23 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 
 
 # WHAT THE FIXTURE COPIES (ludics#1731) is what a section's green depends on, so only what the copy
-# runs travels: the package without its unit tests and its README, and no shipped brief template
-# (the "wave kit" section, their one reader, installs the parts it renders). The "fixture copy"
-# section pins it.
+# runs travels: the package without its unit tests, its README and prreview/mergebuild.py, and no
+# shipped brief template. The one reader of each installs it: the "wave kit" sections the parts they
+# render, "prs (" mergebuild.py, which `prs` alone imports. Another section that comes to import it
+# fails on the missing module. The "fixture copy" section pins it.
 # copy_package <lib>: this checkout's package as that lib/. What is left out is named, so a new
-# module or data file travels by itself.
+# module or data file travels by itself, and is never opened: a file copied and then removed was read.
 copy_package() {
   local entry
   mkdir -p "$1/ludics" || return 1
   for entry in "$HERE/../../lib/ludics"/*; do
-    case "${entry##*/}" in tests|README.md|__pycache__) continue ;; esac
+    case "${entry##*/}" in tests|README.md|__pycache__|prreview) continue ;; esac
     cp -R "$entry" "$1/ludics/" || return 1
+  done
+  mkdir -p "$1/ludics/prreview" || return 1
+  for entry in "$HERE/../../lib/ludics/prreview"/*; do
+    case "${entry##*/}" in mergebuild.py|__pycache__) continue ;; esac
+    cp -R "$entry" "$1/ludics/prreview/" || return 1
   done
 }
 # Copy the dispatcher beside a canned base helper: no live GitHub reads, and no
@@ -8007,6 +8013,7 @@ unset LEG_MARK
 section "prs (the supervision read)" && {
 # ludics-lite#405: one line per open PR, from ship-pr's pr-review.sh (stubbed: SHIM_PRS).
 P="$TMP/prs"; mkdir -p "$P"; export SHIM_PRS="$P"
+cp "$HERE/../../lib/ludics/prreview/mergebuild.py" "$TMP/dispatcher/lib/ludics/prreview/" || ko "could not install mergebuild.py (setup)"
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 jq -n --arg now "$now" '[
   {number: 12, title: "second\tPR", headRefName: "claude/issue-12", headRefOid: "c12", createdAt: "2026-09-01T00:00:00Z", isDraft: true,
@@ -8211,6 +8218,7 @@ grep -q CROSS_REFERENCED_EVENT "$P/calls" && ko "a cross-reference read for a wa
 expect "...and only in the repository the worker's records name" 0 "^PRS o/other: no open PRs closing or referencing an issue of wave wvp, or on a branch of its workers$" -- "$FW" prs o/other --wave wvp
 fixture_done prs-p
 unset SHIM_PRS
+rm "$TMP/dispatcher/lib/ludics/prreview/mergebuild.py"
 }
 
 section "last-pushed" && {
@@ -9646,8 +9654,8 @@ expect "--probe takes no --deadline" 2 "--probe takes no --deadline" -- "${FWS[@
 
 section "fixture copy" && {
 # ludics#1731: a section's inputs are the files its run reads, so what the setup copies decides
-# which edits void every section's green. Before "wave kit", which installs template parts and
-# removes them. Boundary: the dispatcher copy's package (hidden files and bytecode aside) and its
+# which edits void every section's green. "prs (" and "wave kit" remove at their end what they
+# install. Boundary: the dispatcher copy's package (hidden files and bytecode aside) and its
 # templates; the single scripts beside them are named one by one in the setup.
 fc="$TMP/fixture copy"; mkdir -p "$fc/bin"
 # package_inventory <package> <out> [<find primaries> -prune -o]: its files, one shell-quoted path a
@@ -9660,14 +9668,27 @@ package_inventory() {
 }
 # same_package <checkout's> <copy>: exit 0 only when both listings and the comparison ran, and agree.
 same_package() {
-  package_inventory "$1" "$fc/want" '(' -path ./tests -o -path ./README.md ')' -prune -o &&
+  package_inventory "$1" "$fc/want" '(' -path ./tests -o -path ./README.md -o -path ./prreview/mergebuild.py ')' -prune -o &&
     package_inventory "$2" "$fc/got" && [ -s "$fc/want" ] && diff "$fc/want" "$fc/got"
 }
 if drift=$(same_package "$HERE/../../lib/ludics" "$TMP/dispatcher/lib/ludics" 2>&1); then
-  ok "the fixture's package is the checkout's, less its unit tests and README"
+  ok "the fixture's package is the checkout's, less its unit tests, README and mergebuild.py"
 else ko "the fixture's package differs, or could not be compared: $drift"; fi
 if [ ! -e "$TMP/dispatcher/issue-wave/templates" ]; then ok "...and the setup copies no shipped template part"
 else ko "the setup copied $(printf '%q' "$TMP/dispatcher/issue-wave/templates")"; fi
+# Left out means never read: with a cp that refuses it, and any directory holding it, the copy is whole.
+cat > "$fc/bin/cp" <<EOF
+#!/bin/sh
+for arg; do
+  if [ -n "\$(find "\$arg" -path '*prreview/mergebuild.py' 2>/dev/null)" ]; then echo "cp was given \$arg" >&2; exit 2; fi
+done
+exec '$(command -v cp)' "\$@"
+EOF
+chmod +x "$fc/bin/cp"
+if said=$(PATH="$fc/bin:$PATH"; copy_package "$fc/lib" 2>&1) && same_package "$HERE/../../lib/ludics" "$fc/lib/ludics" >/dev/null 2>&1; then
+  ok "...nor reads prreview/mergebuild.py, which it leaves out"
+else ko "the setup's copy reads prreview/mergebuild.py: $said"; fi
+rm "$fc/bin/cp"
 # The comparison itself: a tool that fails without a word is no match, nor are names that only a
 # newline tells apart.
 for tool in find sort diff; do

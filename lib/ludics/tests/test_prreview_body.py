@@ -358,7 +358,7 @@ class Snapshot(unittest.TestCase):
 
         for where in ("write", "close"):
             with self.subTest(where=where):
-                session = SimpleNamespace(config=SimpleNamespace(repo=""),
+                session = SimpleNamespace(config=SimpleNamespace(repo="", repo_flag=False),
                                           retry=mock.Mock(side_effect=AssertionError("a PATCH was sent")))
 
                 def full(fd: int, mode: str, where: str = where) -> Full:

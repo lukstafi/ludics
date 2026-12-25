@@ -48,6 +48,7 @@ from ludics.prreview.core import (
     die,
     fail,
     parse_ref,
+    repos_disagree,
     warn,
 )
 
@@ -78,7 +79,7 @@ def _value(args: list[str], i: int, flag: str, what: str) -> str:
 
 
 def _agree(first: str, a: str, second: str, b: str) -> None:
-    if a and b and a.casefold() != b.casefold():
+    if repos_disagree(a, b):
         die(
             f"run watch: {first} names {shlex.quote(a)} and {second} names {shlex.quote(b)} — two explicit",
             "targets that disagree; name the repo once.",

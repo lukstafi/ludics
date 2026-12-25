@@ -34,7 +34,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
-from ludics.prreview import budget, buildhistory, drift, mergebuild, mergeref, scratchspace
+from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
@@ -58,13 +58,13 @@ class SlotRunner(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO needs POSIX")
     def test_fifo_runner_refuses_without_opening_it(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ludics-fifo-runner.") as tmp:
-            source = os.path.join(tmp, "lib", "ludics", "prreview", "mergebuild.py")
+            source = os.path.join(tmp, "lib", "ludics", "prreview", "fleetpath.py")
             os.makedirs(os.path.dirname(source))
             scripts = os.path.join(tmp, "issue-wave", "scripts")
             os.makedirs(scripts)
             os.mkfifo(os.path.join(scripts, "fleet-worker.sh"))
             with (
-                mock.patch.object(mergebuild, "__file__", source),
+                mock.patch.object(fleetpath, "__file__", source),
                 mock.patch.object(mergebuild.Path, "open", side_effect=AssertionError("FIFO opened: would block")),
                 self.assertRaises(cli.Exit) as refused,
             ):
@@ -73,14 +73,14 @@ class SlotRunner(unittest.TestCase):
 
     def test_dangling_slot_runner_refuses_instead_of_running_bare(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ludics-slot-runner.") as tmp:
-            source = os.path.join(tmp, "lib", "ludics", "prreview", "mergebuild.py")
+            source = os.path.join(tmp, "lib", "ludics", "prreview", "fleetpath.py")
             os.makedirs(os.path.dirname(source))
             with open(source, "w", encoding="utf-8"):
                 pass
             scripts = os.path.join(tmp, "issue-wave", "scripts")
             os.makedirs(scripts)
             os.symlink("missing", os.path.join(scripts, "fleet-worker.sh"))
-            with mock.patch.object(mergebuild, "__file__", source), self.assertRaises(cli.Exit) as refused:
+            with mock.patch.object(fleetpath, "__file__", source), self.assertRaises(cli.Exit) as refused:
                 mergebuild._slot_runner()  # pyright: ignore[reportPrivateUsage]
             self.assertEqual(refused.exception.rc, 3)
 
@@ -2090,7 +2090,7 @@ class ShortLane(Repo):
                "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=3", "FLEET_BOX_GPU_TOKENS": "",
                "FLEET_BOX_CPU_ON_TOKENS": "", "FLEET_SLOT_STATE": slots,
                "FLEET_SYSTEMD_INHIBIT": "fleet-test-no-systemd-inhibit", "FLEET_CAFFEINATE": "fleet-test-no-caffeinate"}
-        runner = str(mergebuild.fleet_worker_path())
+        runner = str(fleetpath.fleet_worker_path())
         rc, out = self.run_build(head, 1200, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
         self.assertEqual(rc, 0, out)
         self.assertIn("slot 2 of 3, the short-batch lane, held for:", out)
@@ -4306,8 +4306,6 @@ class DryRun(Repo):
                           ("twin", ours), ("twin/a", ours), ("up\u2028stream", ours)):
             git(self.clone, "config", f"remote.{name}.url", url)
         git(self.clone, "branch", "origin/local", tip)
-        git(self.clone, "branch", "origin/both", tip)
-        git(self.clone, "update-ref", "refs/remotes/origin/both", tip)
         seen = Path(self.dir, "named")
         cfg = self.config(
             f'plan printf "%s\\n" "$SHIP_PR_MERGE_BASE_REF" > {shlex.quote(str(seen))} && echo "ship-pr-merge-plan: nothing-owed"\n'
@@ -4329,7 +4327,6 @@ class DryRun(Repo):
             ("twin/a/main", "owner/repo", "twin/a/main"),
             ("twin/a/main", "", "twin/a/main"),
             ("origin/local", "owner/repo", "origin/local"),
-            ("origin/both", "owner/repo", "origin/both"),
             ("origin/main~0", "owner/repo", "origin/main~0"),
             (tip, "owner/repo", tip),
         ):
@@ -4346,8 +4343,6 @@ class DryRun(Repo):
         self.fetched()
         git(self.clone, "tag", "v1", tip)
         git(self.clone, "branch", "local", tip)
-        git(self.clone, "branch", "origin/both", tip)
-        git(self.clone, "update-ref", "refs/remotes/origin/both", tip)
         git(self.clone, "update-ref", "refs/remotes/fork/main", tip)
         git(self.clone, "config", "remote.fork.url", "https://github.com/other/repo.git")
         # HEAD's branch ends in the word typed for it, and is still not named by it.
@@ -4366,7 +4361,7 @@ class DryRun(Repo):
         cfg = config(" nothing-owed")
         for base, names_one in (
             (tip, False), (tip[:12], False), ("v1", False), ("origin/main~0", False), ("HEAD", False),
-            ("origin/both", False), ("origin/main", True), ("local", True), ("heads/local", True),
+            ("origin/main", True), ("local", True), ("heads/local", True),
             ("refs/heads/local", True), ("topic/HEAD", True), ("fork/main", True),
         ):
             with self.subTest(base=base):
@@ -4392,22 +4387,92 @@ class DryRun(Repo):
                     self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
                     self.assertEqual(said in report(done, marker), base == tip)
 
+    def test_a_name_that_matches_two_refs_is_refused_and_one_ref_reads_as_before(self) -> None:
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        cfg = self.config("command true\ninput *.sh\n")
+        git(self.clone, "branch", "both", tip)
+        git(self.clone, "tag", "both", head)
+        git(self.clone, "tag", "origin", tip)
+        git(self.clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        git(self.clone, "branch", "one", tip)
+        git(self.clone, "branch", head[:10], tip)  # an abbreviated SHA too, and still one ref
+        two = "refs/tags/both and refs/heads/both"
+        for flag, rev, refs in (
+            ("--base", "both", two), ("--head", "both", two), ("--base", "both~0", two), ("--head", "both^{commit}", two),
+            ("--base", "origin", "refs/tags/origin and refs/remotes/origin/HEAD"),
+        ):
+            pair = {"--base": tip, "--head": head} | {flag: rev}
+            with self.subTest(flag=flag, rev=rev):
+                done = self.dry(*(word for item in pair.items() for word in item), "--config", cfg)
+                self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                self.assertIn(f"merge-build: {flag} {shlex.quote(rev)} is ambiguous in ", done.stderr)
+                self.assertIn(f" matches {refs}. Spell the one you mean whole.", done.stderr)
+        for rev in ("one", "heads/both", "refs/heads/both", "refs/remotes/origin/HEAD", "both@{0}", tip, head[:10]):
+            with self.subTest(rev=rev):
+                done = self.dry("--plan-only", "--base", rev, "--head", head, "--config", cfg)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f"base {rev} = {tip},", done.stdout)
+
+    def test_the_head_shorthand_is_looked_up_as_head(self) -> None:
+        """git expands ``@`` to ``HEAD`` before its lookup, so a tag named HEAD makes it ambiguous, and
+        refs named ``@`` do not."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        cfg = self.config("command true\ninput *.sh\n")
+        git(self.clone, "update-ref", "refs/tags/HEAD", tip)
+        for flag, rev in (("--head", "@"), ("--base", "@"), ("--head", "@~0"), ("--head", "@^{commit}"), ("--head", "HEAD")):
+            pair = {"--base": tip, "--head": head} | {flag: rev}
+            with self.subTest(flag=flag, rev=rev):
+                done = self.dry(*(word for item in pair.items() for word in item), "--config", cfg)
+                self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                self.assertIn(": HEAD matches HEAD and refs/tags/HEAD.", done.stderr)
+        git(self.clone, "update-ref", "-d", "refs/tags/HEAD")
+        git(self.clone, "update-ref", "refs/heads/@", tip)
+        git(self.clone, "update-ref", "refs/tags/@", head)
+        now = git(self.clone, "rev-parse", "HEAD")
+        for rev in ("@", "@~0"):
+            with self.subTest(rev=rev):
+                done = self.dry("--plan-only", "--base", rev, "--head", head, "--config", cfg)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f"base {rev} = {now},", done.stdout)
+
+    def test_a_lookup_git_does_not_answer_is_exit_3(self) -> None:
+        """The unread ref could be the second match: here it is, and the one read is the wrong one."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        git(self.clone, "branch", "origin/main", git(self.clone, "merge-base", tip, head))
+        real = shutil.which("git")
+        assert real is not None
+        shim = Path(self.dir, "bin", "git")
+        shim.parent.mkdir(exist_ok=True)
+        shim.write_text(f"""#!/bin/sh
+case "$*" in show-ref*" refs/remotes/origin/main") echo "timed out" >&2; exit 124 ;; esac
+exec {shlex.quote(real)} "$@"
+""", encoding="utf-8")
+        shim.chmod(0o755)
+        done = self.dry("--base", "origin/main", "--head", head, "--config", self.config("command true\ninput *.sh\n"))
+        self.assertEqual((done.returncode, done.stdout), (3, ""), done.stderr)
+        self.assertIn("git could not look up refs/remotes/origin/main in ", done.stderr)
+        self.assertIn("(timed out)", done.stderr)
+
     def test_open_recipe_plans_against_the_fetched_base(self) -> None:
         """#1958: a local branch or tag named ``origin/main`` at the merge base wins over the remote's
-        in git's short form, and its empty side is ``no plan``; a tracking ref the clone's refspec
-        does not cover stays stale. ship-pr's *Open* fetches into the ref it then spells whole."""
+        in git's short form, where its empty side would be ``no plan``, so that form is refused; a
+        tracking ref the clone's refspec does not cover stays stale. ship-pr's *Open* fetches into
+        the ref it then spells whole."""
         head, tip = self.sides("keep", "seam() { :; }")
         self.fetched()
         fork = git(self.clone, "merge-base", tip, head)
         cfg = self.config(f'plan echo "{mergebuild.PLAN_PREFIX} unadmitted $SHIP_PR_MERGE_BASE_REF"\ncommand true\ninput *.sh\n')
         tracking = "refs/remotes/origin/main"
         plan = ("--plan-only", "--head", head, "--config", cfg, "--base")
-        for kind in ("branch", "tag"):
+        for kind, local in (("branch", "refs/heads/origin/main"), ("tag", "refs/tags/origin/main")):
             with self.subTest(kind=kind):
                 git(self.clone, kind, "origin/main", fork)
                 short = self.dry(*plan, "origin/main", repo="owner/repo")
-                self.assertEqual(short.returncode, 0, short.stdout + short.stderr)
-                self.assertIn("no plan", short.stdout)
+                self.assertEqual((short.returncode, short.stdout), (2, ""), short.stderr)
+                self.assertIn(f"origin/main matches {local} and {tracking}.", short.stderr)
                 full = self.dry(*plan, tracking, repo="owner/repo")
                 self.assertEqual(full.returncode, 1, full.stdout + full.stderr)
                 self.assertIn("unadmitted main)", full.stderr)

@@ -53,6 +53,7 @@ lib/ludics/cachemisses.py        cache-misses.py's two readers (Claude subagent 
                                  streams), the script itself a forward through scripts/py (#1550)
 lib/ludics/mutants.py            run-against-base.sh --mutants: the spec, a mutant in the run's tree,
                                  the report and its PR-body table (run as a script, from a copy)
+lib/ludics/shellquote.py         shell_quote, bash's `printf %q`, for the guards, the driver and pr-review.sh (core.shell_quote)
 lib/ludics/agy.py                one headless agy (Gemini) turn in a disposable clone: argv, message,
                                  result, clone (the gemini reviewer's and planner's)
 lib/ludics/claude.py             shared read-only ``claude -p`` argv builder (--strict-mcp-config,
@@ -86,6 +87,7 @@ prreview/branchtip.py      whether a PR's head is its branch's tip (status, watc
 prreview/checkpoint.py     the review checkpoint's posted form (wave review writes it) and its hold on merge (#1242)
 prreview/evidence.py       merge's EVIDENCE: a run the PR owes, by its task record or the project's list, holds it until a result for the head is posted and every finding answered (#1966)
 prreview/measurement.py    merge's MEASUREMENT INPUTS: active measurements and passing results awaiting their PR hold overlapping changes, a settings-only one until it concludes (#1695, #1741, #1923)
+prreview/fleetpath.py      where this checkout's fleet-worker.sh is, for the modules that run it or load its configuration
 prreview/assignedrun.py    merge's ASSIGNED RUNS: an assigned correctness run holds a merge that would conflict with its commit (#1964)
 prreview/drift.py          warn_base_drift (merge, watch), and read_base_drift's Drift for the merge build
 prreview/commentonly.py    whether a change is to comments only (the merge build's comments lines, #861)
@@ -188,7 +190,7 @@ A port needs a helper another port already has: import it from the module above 
 its subcommand needed into its own module and marked it `# SHARED-CANDIDATE: <shell function>`;
 the integration consolidated those into the modules above, one implementation each, and removed
 the markers. Two remain, in `postmergecleanup/`, on purpose (`git grep SHARED-CANDIDATE` lists
-them with their reasons): its `printf %q` (bash 5's rules, computed) beside `core.shell_quote`
+them with their reasons): its `printf %q` (bash 5's rules, computed) beside `ludics/shellquote.py`
 (which asks the running bash), and its signal-safe process runner beside `proc.run_tool`.
 
 ## Wave prep host paths
@@ -311,7 +313,7 @@ A usage case matches the verb and its positional tail, not the option list betwe
 of every suite that drives the verb.
 
 The inputs of a `test-fleet-worker.sh` run (ludics#1731), for whether its green still counts: the
-suite's own file, this package without `tests/` and without this README, `scripts/py`, and
+suite's own file, this package without `tests/`, this README and `prreview/mergebuild.py`, `scripts/py`, and
 `fleet-worker.sh`, `bg-run.sh` and `windows-driver.ps1` beside the suite. The setup copies only
 those, and the "fixture copy" section pins the package and the templates. So an edit confined to
 `lib/ludics/tests/`, to this README or to `issue-wave/templates/` voids no section's green, with two
@@ -319,7 +321,8 @@ exceptions. Each "wave kit" section also reads the template parts it names at it
 part. "the real checkout under the README's install loops" reads the whole checkout. Two sections
 also read `scripts/check-silent-setup.sh`: "section call listing" runs it, and "section leftover
 check" copies it into its mirror of the suite. A run of several sections reads what each of them
-reads.
+reads. `prreview/mergebuild.py` is an input of the "prs (" section, which installs it, and of the
+whole-checkout one alone: only `prs` loads it, inside `supervision.merge_builds`.
 
 ```
 issue-wave/templates/
@@ -388,6 +391,17 @@ fs.py
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+
+shellquote.py
+    ship-pr/scripts/test-pr-review-*.sh
+    issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "wave kit"
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_core.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_owed.py
+    lib/ludics/tests/test_cijobs.py
 
 mutants.py
     lib/ludics/tests/test_mutants.py
@@ -1183,6 +1197,18 @@ prreview/measurement.py
 
 prreview/leasepreflight.py
     lib/ludics/tests/test_prreview_mergelease.py
+
+prreview/fleetpath.py
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    issue-wave/scripts/test-fleet-worker.sh "execution assign" "prs (" "wave kit"
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+    lib/ludics/tests/test_prreview_measurement.py
+    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergelease.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_review.py
 
 prreview/localreview.py
     lib/ludics/tests/test_prreview_localreview.py

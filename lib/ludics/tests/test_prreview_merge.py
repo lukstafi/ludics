@@ -199,7 +199,8 @@ class RetryGates(unittest.TestCase):
     def test_armed_auto_merge_after_a_refused_resend_keeps_the_gate_exit(self) -> None:
         armed = GhOk("merged=false state=open\thead-sha\t-\ttrue")
         for disable, note in (
-            (None, "auto-merge ARMED"), (GhOk(""), "auto-merge DISABLED again"),
+            (None, "o/r#7 auto-merge ARMED: gh pr merge 7 --repo o/r --disable-auto takes it back"),
+            (GhOk(""), "auto-merge DISABLED again"),
         ):
             refusal = cli.Exit(4, "the retry gate refused")
             self.merge.opts.require_green = disable is not None
@@ -265,7 +266,7 @@ class RetryGates(unittest.TestCase):
         ):
             self.merge.merge_call(None, None)
         self.assertEqual(caught.exception.rc, 3)
-        self.assertIn("auto-merge ARMED", caught.exception.message)
+        self.assertIn(", auto-merge ARMED: gh pr merge 7 --repo o/r --disable-auto takes it back)", caught.exception.message)
         # A close-out merge is never deferred: the first read that finds auto-merge armed takes it back.
         self.merge.opts.require_green = True
         with (
@@ -1242,12 +1243,16 @@ class Production(unittest.TestCase):
                     self.assertIn("PR o/r#7 and --repo x/y are two explicit targets that disagree", done.stderr)
                     self.assertEqual(self.calls(), [])
 
-    def test_rerun_tip_and_run_watch_refuse_conflicting_repositories_before_gh(self) -> None:
-        """#1924: the two entries that name a repository and no PR, so ``pr_arg`` never checks them."""
+    def test_every_command_naming_a_repository_alone_refuses_a_conflicting_one_before_gh(self) -> None:
+        """#1924: the entries that name a repository and no PR, so ``pr_arg`` never checks them
+        (``base``'s is test_prreview_base.py's)."""
         for entry in self.entries():
             for args in (
                 ("--repo", "x/y", "rerun", "tip", "o/r", "main"),
                 ("--repo=x/y", "rerun", "tip", "o/r", "main", "101"),
+                ("--repo", "x/y", "advisory-reds", "o/r", "main"),
+                ("--repo=x/y", "advisory-reds", "o/r", "main", "--post"),
+                ("--repo", "x/y", "advisory-reds", "o/r", "main", "--sightings-json"),
                 ("--repo", "x/y", "retry", "run", "watch", "o/r#101"),
                 ("--repo", "x/y", "retry", "--read", "run", "watch", "101", "-R", "o/r"),
                 ("--repo", "x/y", "retry", "run", "watch", "o/r#101", "-R", "O/R"),

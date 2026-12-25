@@ -185,12 +185,12 @@ STEPS=(
 # text (copied into a scratch tree, searched for a line) goes in `reads`, since the trigger owes the
 # import closure of each one it names. One the suite runs never does: there the pin cannot see it.
 # CHECKER: what check-prompts.sh runs, which both prompt suites run -- its whole import chain, the
-# brief-template check's lazy import of fleetworker/briefparts.py included. prreview/core.py, for
-# its shell_quote, brings in the other prreview modules. The lib/ part of every trigger is pinned to
-# its import closure by scripts/guard-import-closure.py, which scripts/test-preflight.sh runs.
+# brief-template check's lazy import of fleetworker/briefparts.py included. The lib/ part of every
+# trigger is pinned to its import closure by scripts/guard-import-closure.py, which
+# scripts/test-preflight.sh runs.
 # PROMPT_READS: the live files both prompt suites copy or search (checkprompts_cli_harness.py's
 # WORKER and drift(), test_checkprompts_cli.py's ROSTER_SOURCE, INSTALLER and PEERS).
-CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/fs.py lib/ludics/proc.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/__init__.py lib/ludics/fleetworker/briefparts.py lib/ludics/prreview/__init__.py lib/ludics/prreview/budget.py lib/ludics/prreview/clock.py lib/ludics/prreview/core.py lib/ludics/prreview/jqsem.py lib/ludics/prreview/knobs.py'
+CHECKER='scripts/check-prompts.sh scripts/py lib/ludics/__init__.py lib/ludics/cli.py lib/ludics/fs.py lib/ludics/proc.py lib/ludics/shellquote.py lib/ludics/winargs.py lib/ludics/checkprompts/* lib/ludics/fleetworker/__init__.py lib/ludics/fleetworker/briefparts.py'
 PROMPT_READS='issue-wave/scripts/fleet-worker.sh scripts/sync-routines.sh scripts/install-linux.sh scripts/fleet-peers.py lib/ludics/fleetworker/config.py'
 GUARDS=(
   "prompt-fixtures:lib/ludics/tests/test_checkprompts_cli.py:*.md lib/ludics/tests/test_checkprompts_cli.py lib/ludics/tests/checkprompts_cli_harness.py lib/ludics/tests/__init__.py $CHECKER ship-pr/scripts/post-merge-cleanup.sh lib/ludics/postmergecleanup/*:$PROMPT_READS"

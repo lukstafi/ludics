@@ -88,7 +88,8 @@ refused issue; and a last ``advisory-reds:`` trailer with the counts. With ``--s
 that report goes to stderr. Stdout is one JSON array of {issue, marker, body} for all confirmed
 matches, even on a partial read. The writer checks for earlier posts at write time (#1687).
 
-Exit: 0 every run read is green; 1 a red (matched or not); 2 usage; 3 a read or a post failed, so
+Exit: 0 every run read is green; 1 a red (matched or not); 2 usage, or a ``--repo`` naming another
+repository than ``<owner/name>`` (refused before any read; ``REPO=`` is only a default); 3 a read or a post failed, so
 the report is partial (the lines printed stand).
 """
 
@@ -101,7 +102,7 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from ludics import cli, proc
-from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, die, parse_ref
+from ludics.prreview.core import GhFailed, GhOk, GhSession, GhUnanswered, die, parse_ref, repos_disagree
 from ludics.prreview.rerun import read_job_log, sanitize_log
 from ludics.prreview.shtext import encode_ref
 
@@ -573,6 +574,9 @@ def run(session: GhSession, args: list[str]) -> int:
     rest = [arg for arg in args if arg not in ("--post", "--sightings-json")]
     if len(rest) != 2 or parse_ref(f"{rest[0]}#1") is None or not rest[1] or rest[1].startswith("-"):
         die(USAGE)
+    if session.config.repo_flag and repos_disagree(rest[0], session.config.repo):
+        die(f"advisory-reds: {shlex.quote(rest[0])} names the repository and --repo names"
+            f" {shlex.quote(session.config.repo)}, two explicit targets that disagree; name the repo once.")
     if not export:
         return Reader(session, rest[0], rest[1], post == 1).run()
     sightings: list[dict[str, int | str]] = []

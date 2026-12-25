@@ -1627,7 +1627,7 @@ class Merge:
                     return
                 if self.opts.require_green:
                     self.disarm(line, refusal=refusal)
-                warn(f"{self.repo}#{self.num} auto-merge ARMED: gh pr merge --disable-auto takes it back")
+                warn(f"{self.repo}#{self.num} auto-merge ARMED: {gh_text(self.disable_args())} takes it back")
                 return
         action = "the resend of a merge request the gateway refused" if resend else "the retry of a refused merge request"
         answer = f"it answered {state.stdout!r}" if isinstance(state, GhOk) else self.session.err_line()
@@ -1836,7 +1836,7 @@ class Merge:
             3,
             f"{said} {repo}#{pr} is NOT merged after {self.LANDING_READS} reads with {self.LANDING_PAUSE}s pauses ({line},",
             f"head {head[:8]}{'' if head == gated else f', no longer the gated {gated[:8]}'}"
-            f"{', auto-merge ARMED: gh pr merge --disable-auto takes it back' if armed else ''}),",
+            f"{f', auto-merge ARMED: {gh_text(self.disable_args())} takes it back' if armed else ''}),",
             f"and no further call was sent. Read it once more over REST (api repos/{repo}/pulls/{pr} --jq .merged)",
             "before retrying: the request may still land.",
         )
@@ -1928,11 +1928,16 @@ class Merge:
             f"{self.multi.deferred_note()} {self.series.deferred_note()}",
         )
 
+    def disable_args(self) -> list[str]:
+        """The gh call that takes auto-merge back, sent or advised. It names the PR and its repository:
+        without them gh acts on the current branch's PR, whatever checkout the reader is in."""
+        return ["pr", "merge", self.num, "--repo", self.repo, "--disable-auto"]
+
     def disarm(self, line: str, *, refusal: cli.Exit | None = None) -> NoReturn:
         """Take back a close-out's auto-merge. A gate that already refused owns the exit, unless the PR
         stays armed: the refusal's own advice (fix, re-run merge) is unsafe before the disable (#1925)."""
         repo, pr = self.repo, self.num
-        args = ["pr", "merge", pr, "--repo", repo, "--disable-auto"]
+        args = self.disable_args()
         disable = self.session.retry("write", args)
         if isinstance(disable, GhOk):
             disabled = f"NOT merged, and auto-merge DISABLED again: {repo}#{pr} ({line})"

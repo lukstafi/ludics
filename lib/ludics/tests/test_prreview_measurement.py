@@ -6,8 +6,11 @@ test_prreview_merge.py's ``Production``."""
 
 import json
 import os
+import subprocess
+import sys
 import unittest
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -337,6 +340,19 @@ class Wording(unittest.TestCase):
                      "due to conclude by 2026-12-10T13:00:00+00:00 (overdue)", "bench/run.py (bench/)"):
             self.assertIn(want, text)
         self.assertIn("no deadline recorded", m.describe(record(inputs=["x"])))
+
+
+class LauncherImports(unittest.TestCase):
+    def test_a_fleet_worker_call_does_not_load_the_merge_build(self) -> None:
+        """``fleetworker`` loads this module on every call, so a module it imports is an input of every
+        launcher section. ``prs`` alone loads mergebuild.py, inside ``supervision.merge_builds``."""
+        probe = "import sys, ludics.fleetworker.__main__; print(*sorted(k for k in sys.modules if k.startswith('ludics.prreview.')))"
+        lib = str(Path(__file__).resolve().parents[2])
+        done = subprocess.run([sys.executable, "-B", "-X", "utf8", "-P", "-c", probe], capture_output=True, text=True,
+                              env={**os.environ, "PYTHONPATH": lib}, check=True)
+        loaded = done.stdout.split()
+        self.assertIn("ludics.prreview.measurement", loaded)
+        self.assertNotIn("ludics.prreview.mergebuild", loaded)
 
 
 class Reader(unittest.TestCase):

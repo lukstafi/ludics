@@ -1377,18 +1377,21 @@ if gtree guards_clean && grep -q -- '^  --base [^ ]* --regenerable ' "$T/ship-pr
   expect_line "a change to fleetworker/config.py runs the prompt guard, whose suite copies its roster" \
     0 'ran-prompt-fixtures' -- "$PF" --root "$T" --guards changed --base main syntax
   git -C "$T" rm -qf lib/ludics/fleetworker/config.py
-  # The narrow closure (#1625): the wave module the brief-template check once imported is no input.
-  mkdir -p "$T/lib/ludics/fleetworker"
-  printf '# wave\n' >"$T/lib/ludics/fleetworker/wave.py"
-  git -C "$T" add lib/ludics/fleetworker/wave.py
-  guard_out=$("$PF" --root "$T" --guards changed --base main syntax 2>&1)
-  if grep -qF 'python-shards: due (lib/ludics/fleetworker/wave.py' <<<"$guard_out" &&
-    ! grep -qE '^ran-(prompt|routines)-' <<<"$guard_out"; then
-    ok "a change to fleetworker/wave.py runs neither the prompt guards nor the routines guard"
-  else
-    ko "a change to fleetworker/wave.py ran a prompt guard, or was not seen at all -- $guard_out"
-  fi
-  git -C "$T" rm -qf lib/ludics/fleetworker/wave.py
+  # The narrow closure (#1625): neither the wave module the brief-template check once imported nor
+  # the pr-review core the ceilings check read shell_quote from is an input.
+  for narrow in fleetworker/wave.py prreview/core.py; do
+    mkdir -p "$T/lib/ludics/${narrow%/*}"
+    printf '# edited\n' >"$T/lib/ludics/$narrow"
+    git -C "$T" add "lib/ludics/$narrow"
+    guard_out=$("$PF" --root "$T" --guards changed --base main syntax 2>&1)
+    if grep -qF "python-shards: due (lib/ludics/$narrow" <<<"$guard_out" &&
+      ! grep -qE '^ran-(prompt|routines)-' <<<"$guard_out"; then
+      ok "a change to $narrow runs neither the prompt guards nor the routines guard"
+    else
+      ko "a change to $narrow ran a prompt guard, or was not seen at all -- $guard_out"
+    fi
+    git -C "$T" rm -qf "lib/ludics/$narrow"
+  done
 
   drop_regenerable
   expect "THE INCIDENT (ludics-lite#553): a prose edit to ship-pr/SKILL.md that breaks a prompt rule fails preflight" \
