@@ -110,6 +110,23 @@ class Readers(unittest.TestCase):
         self.assertIsNone(workflow_keys("on:\n  push:\n# a\ttab\n  pull_request:\n"),
                           "a tab on a comment line inside the block is still reached")
 
+    def test_a_bare_carriage_return_is_refused_and_crlf_is_not(self) -> None:
+        for name, text in (("after a key", "on:\n  workflow_dispatch:\r  push:\njobs:\n"),
+                           ("after a comment", "on:\n  workflow_dispatch:\n  # by hand\r  push:\njobs:\n"),
+                           ("before on:", "name: ci\ron: push\non:\n  workflow_dispatch:\n"),
+                           ("before a CRLF", "on:\r\n  workflow_dispatch:\r  push:\r\njobs:\r\n")):
+            with self.subTest(name):
+                self.assertIsNone(workflow_keys(text))
+        self.assertIsNone(workflow_filter(DOCS_IGNORED.replace('docs/**"\n', 'docs/**"\r'), "push", "paths-ignore"))
+        for name, text in (("CRLF", DOCS_IGNORED.replace("\n", "\r\n")),
+                           ("CRLF, its last LF dropped", "on:\r\n  push:\r\n    branches: [main]\r\n    paths-ignore:\r\n"
+                                                         "      - docs/**\r\n      - '**.md'\r"),
+                           ("one past the triggers", DOCS_IGNORED + "    steps:\r      - run: x\n")):
+            with self.subTest(name):
+                self.assertEqual(workflow_keys(text), ["push"])
+                self.assertEqual(workflow_keys(text, "push"), ["branches", "paths-ignore"])
+                self.assertEqual(workflow_filter(text, "push", "paths-ignore"), ["docs/**", "**.md"])
+
     def test_the_real_workflows_read_as_their_triggers_say(self) -> None:
         # ludics#974 moved the macOS suites to a workflow with no push trigger, and the base gate
         # reads such a workflow by its file at the tip: `pushless` releases it, while a file the

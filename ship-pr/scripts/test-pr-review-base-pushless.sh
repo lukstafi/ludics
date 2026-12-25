@@ -422,6 +422,24 @@ test_a_file_the_reader_refuses_is_read_as_a_push_workflow() {
   assert_not_contains "$(cat "$REQUEST_LOG")" "/pulls" "no named source is consulted"
 }
 
+# YAML breaks a line at a bare CR too, so this file runs on push, whatever a reader of LF lines
+# sees: it is not retired, and no PR head answers for the push run the tip still owes. The same file
+# in CRLF without the push is retired as before.
+test_a_push_after_a_bare_carriage_return_is_not_retired() {
+  pushless_fixture
+  WORKFLOW_YAML=${PUSHLESS_YAML/$'  workflow_dispatch:\n'/$'  workflow_dispatch:\r  push:\n'}
+  run_base
+  assert_eq "$BASE_RC" 0 "the file keeps the old reading"
+  assert_contains "$BASE_OUTPUT" "(ci's file at the tip could not be parsed for its triggers, so it is read as a push workflow)" \
+    "it was refused, not read"
+  assert_not_contains "$BASE_OUTPUT" "retired" "and the push workflow is not set aside"
+  assert_not_contains "$(cat "$REQUEST_LOG")" "/pulls" "no named source is consulted"
+  pushless_fixture
+  WORKFLOW_YAML=${PUSHLESS_YAML//$'\n'/$'\r\n'}
+  run_base
+  assert_contains "$BASE_OUTPUT" "retired  ci" "a CRLF file reads as its LF twin"
+}
+
 # The reader refuses a tab only on a line it READS: it stops at the end of the `on:` block, so a
 # tab further down (a `<<-EOF` heredoc in a job's script) leaves the triggers read, and the retired
 # workflow stays retired. Refusing the whole file for it would read the workflow as a push one and
@@ -1210,6 +1228,7 @@ tests=(
   test_integration_legs_judge_a_tip_its_push_run_has_not
   test_a_workflow_that_still_runs_on_push_reads_as_before
   test_a_file_the_reader_refuses_is_read_as_a_push_workflow
+  test_a_push_after_a_bare_carriage_return_is_not_retired
   test_a_tab_past_the_triggers_does_not_unread_the_file
   test_a_file_read_that_fails_is_unknown
   test_a_file_confirmed_absent_at_the_tip_reads_as_before

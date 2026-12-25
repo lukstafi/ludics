@@ -70,11 +70,15 @@ class _Line:
 def _lines(text: str) -> Iterator[_Line | None]:
     """The records both programs read, preprocessed as their shared main rule does: trailing
     spaces and CRs dropped, empty lines and comment lines skipped. A line holding a TAB yields
-    None, which the readers take as a refusal. Lazily, as awk reads: the programs' first rule
-    refuses a tab only on a line they reach, and both ``exit`` once they leave the part of the
-    file they read, so a tab further down (a heredoc under ``jobs:``) is never seen."""
+    None, which the readers take as a refusal. So does one holding a CR anywhere but at its end:
+    YAML breaks a line there too, so what follows it can be a trigger this would read as part of
+    the line. LF, CRLF and CR are the only breaks looked for (YAML 1.1's NEL, LS and PS are not).
+    Lazily, as awk reads: the programs' first rule refuses either only on a line they reach, and
+    both ``exit`` once they leave the part of the file they read, so a tab further down (a heredoc
+    under ``jobs:``) is never seen."""
     for raw in text.split("\n"):
-        if "\t" in raw:
+        # A CR that ends the text is a CRLF whose LF a shell's $(...) dropped.
+        if "\t" in raw or "\r" in raw.removesuffix("\r"):
             yield None
             return
         line = re.sub(r"[ \r]+$", "", raw)
@@ -334,7 +338,7 @@ def _event_paths(text: str, event: str) -> tuple[str, list[str]]:
     value = ""
     for line in _lines(text):
         if line is None:
-            raise UnsupportedPaths("tab in workflow trigger")
+            raise UnsupportedPaths("tab or bare carriage return in workflow trigger")
         if not on:
             on = line.ind == 0 and bool(_ON_KEY.match(line.key)) and _no_value(line.rest)
             continue
