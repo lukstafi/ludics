@@ -41,7 +41,9 @@ class Live(unittest.TestCase):
             ("lib/ludics/postmergecleanup/transaction.py", {"cleanup"} | UNITS),
             ("lib/ludics/postmergecleanup/cleanup.py", {"cleanup"} | UNITS),
             ("ship-pr/scripts/test-post-merge-cleanup.sh", {"cleanup"} | UNITS),
-            ("lib/ludics/prreview/gate.py", PR_REVIEW | UNITS),
+            ("lib/ludics/prreview/gate.py", PR_REVIEW | {"fleet-worker"} | UNITS),  # prs imports it, by mergebuild.py
+            ("lib/ludics/prreview/images.py", PR_REVIEW | {"fleet-worker"} | UNITS),
+            ("lib/ludics/prreview/checkruns.py", PR_REVIEW | FLEET | UNITS),  # every fleet verb, at start-up
             ("lib/ludics/prreview/mergedry.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
             ("lib/ludics/fleetworker/board.py", {"fleet-worker"} | UNITS),
             ("lib/ludics/proc.py", EVERY - {"wake-lab", "windows-driver"}),
@@ -51,6 +53,14 @@ class Live(unittest.TestCase):
             ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | UNITS),
             ("issue-wave/templates/shared/landing.md", {"fleet-worker"} | UNITS),
             ("README.md", {"fleet-worker"} | UNITS),
+            ("ship-pr/scripts/pr-review.sh", PR_REVIEW | UNITS),
+            ("ship-pr/scripts/pr-review-api-contract.sh", {"pr-review-2", "pr-review-hostile"} | UNITS),
+            (".github/workflows/macos-weekly.yml", {"pr-review-2", "pr-review-hostile", "fleet-worker"} | UNITS),
+            ("scripts/py", EVERY - {"wake-lab", "windows-driver"}),
+            ("scripts/run-python-tests.py", UNITS),
+            ("scripts/wake-lab.sh", {"wake-lab", "fleet-helpers"} | UNITS),
+            ("scripts/wake-lab-wsl.sh", {"wake-lab"} | UNITS),
+            ("scripts/wake-lab-idle.sh", {"wake-lab"} | UNITS),
             (".github/wave-brief.md", UNITS),
             ("ship-pr/SKILL.md", set[str]()),
             # The map itself, which this module and test_owed.py judge.
@@ -91,12 +101,31 @@ class Live(unittest.TestCase):
                 self.assertLessEqual(jobs, self.runs("lib/ludics/" + module))
         self.assertLessEqual(merge | FLEET, self.runs("issue-wave/scripts/fleet-worker.sh"))
 
+    def test_an_edit_to_a_part_runs_the_jobs_of_its_line(self) -> None:
+        tree = Tree(str(ROOT))
+        mapping = suitemap.read_suite_map(Report(actions=False), tree)
+        assert mapping is not None
+        jobs = cijobs.read_jobs(tree)
+        config = "lib/ludics/fleetworker/config.py"
+        text = (ROOT / config).read_text(encoding="utf-8")
+        for name, want in (
+            ("DEFAULT_SLOTS", FLEET),  # test-fleet-execution.py reserves under it
+            ("GPU_TOKENS_DEFAULT", {"fleet-worker"}),
+            ("CPU_ON_TOKENS_DEFAULT", {"fleet-worker"}),
+            ("SHORT_BOUND", {"fleet-worker"}),
+        ):
+            edited = re.sub(rf"(?m)^{name} = .*$", f"{name} = None", text)
+            with self.subTest(name), patch.object(owed.Change, "sources", return_value=(text, edited)):
+                self.assertNotEqual(edited, text)
+                skipped = cijobs.skippable([owed.Change(config, ("a", "b"))], tree, mapping, jobs)
+                self.assertEqual(EVERY - {*skipped}, want | UNITS)
+
     def test_a_suite_others_source_runs_their_jobs(self) -> None:
         # Its own line in the workflow is in part 1 alone; every pr-review suite sources it.
         self.assertLessEqual(PR_REVIEW, self.runs("ship-pr/scripts/test-pr-review-lib.sh"))
 
     def test_an_undecided_path_runs_every_job(self) -> None:
-        for path in (SKILL_SCRIPTS, "scripts/py", "lib/ludics/__init__.py", "lib/ludics/prreview/gone.py",
+        for path in (SKILL_SCRIPTS, "scripts/preflight.sh", "lib/ludics/__init__.py", "lib/ludics/prreview/gone.py",
                      "ship-pr/scripts/test-gone.sh", "new-dir/tool", "bad\nname"):
             with self.subTest(path):
                 self.assertEqual(self.runs(path), EVERY)
@@ -122,16 +151,15 @@ class Live(unittest.TestCase):
         repeated = {s for s in suitemap.suites(Tree(str(ROOT))) if s.startswith("ship-pr/scripts/test-pr-review-")}
         self.assertEqual(jobs.suites["pr-review-hostile"], repeated)
 
-    def test_the_hand_kept_readers(self) -> None:
+    def test_every_other_file_has_its_line(self) -> None:
         tree = Tree(str(ROOT))
-        jobs = cijobs.read_jobs(tree)
-        for path, suites in cijobs.READ_BY.items():
-            with self.subTest(path):
-                self.assertTrue(tree.is_file(path))
-                for suite in suites:
-                    self.assertTrue(tree.files(suite), suite)
+        mapping = suitemap.read_suite_map(Report(actions=False), tree)
+        assert mapping is not None
+        self.assertLessEqual({*suitemap.FILES}, mapping.keys())
+
+    def test_no_suite_job_reads_the_unit_modules(self) -> None:
         # Why an edit under lib/ludics/tests/ reaches the package jobs alone.
-        for suite, text in jobs.texts.items():
+        for suite, text in cijobs.read_jobs(Tree(str(ROOT))).texts.items():
             self.assertNotRegex(text, r"ludics[./]tests|from ludics import .*\btests\b", suite)
 
     def test_no_line_without_a_suite_job_serves_a_module_with_one(self) -> None:

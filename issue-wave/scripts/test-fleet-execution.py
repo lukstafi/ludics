@@ -572,7 +572,20 @@ def one_entry_per_box():
                 shutil.copy(SCRIPT.with_name(name), bare / 'issue-wave' / 'scripts' / name)
         (bare / 'scripts').mkdir()
         shutil.copy(CHECKOUT / 'scripts' / 'py', bare / 'scripts' / 'py')
-        shutil.copytree(CHECKOUT / 'lib', bare / 'lib', ignore=shutil.ignore_patterns('__pycache__'))
+        # Each file copied is an input of this suite's green (ludics#2026), so the unit tests and the
+        # README are neither copied nor opened.
+        opened = []
+
+        def copy(source, target):
+            opened.append(Path(source))
+            return shutil.copy2(source, target)
+
+        package = CHECKOUT / 'lib' / 'ludics'
+        shutil.copytree(CHECKOUT / 'lib', bare / 'lib', copy_function=copy,
+                        ignore=shutil.ignore_patterns('__pycache__', 'tests', 'README.md'))
+        assert package / 'cli.py' in opened, opened
+        unread = [path for path in opened if package / 'tests' in path.parents or path.name == 'README.md']
+        assert not unread, unread
         copied = bare / 'issue-wave' / 'scripts' / 'fleet-worker.sh'
         with tempfile.NamedTemporaryFile(mode='w', dir=root, suffix='.input') as stream:
             json.dump(request('bare-wsl', 'rog-nv-wsl'), stream)

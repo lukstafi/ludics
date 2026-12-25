@@ -3,19 +3,23 @@
 Recognised forms (closed). Read only checkprompts.suitemap's validated fenced
 paragraphs: module paths, module.py:NAME, the literal issue-wave/templates/ key
 and suitemap.FILES over exact suite paths, section substrings or argument-free
-globs. No other Markdown or call graph is inferred. Also select edited suites
+globs, and for a path these leave uncovered the triggers that
+`scripts/preflight.sh guards` prints. No other Markdown or call graph is inferred. Also select edited suites
 themselves and, for lib/, pyright with a note on the unit modules, whose full run is CI's, and ahead of those the option
 classification for any prreview/ path, whether or not its options changed.
-Report every otherwise uncovered path.
+Report every otherwise uncovered path: a *.py below lib/ludics/tests/ that is no
+test_*.py is a helper of the unit modules alone (test_owed.py holds every suite
+outside that directory to importing none).
 
 --base compares committed blobs from the merge base to --head (default HEAD),
-including both sides of renames. --paths takes literal checkout-relative names.
+including both sides of renames. With --head left out, one line says that tracked
+files have uncommitted changes, staged or not, which are not read. --paths takes literal checkout-relative names.
 Narrow only regular-file edits with both blobs. Python parts are unique, whole
 top-level AST statement lines, including decorators. The remaining bytes and
 part order must agree. For run_verb, also take the modules in changed match
 arms' direct module.function(...) calls, even on a whole-module edit. An arm's
 pattern is one value or an or-pattern of values only.
-Config and load_config narrow only together: one new bare `name: str`, its
+In fleetworker/config.py the parts Config and load_config narrow only together: one new bare `name: str`, its
 Config keyword from _or_default/_unset_default(env, "KEY", default) or
 env.get("KEY", default), and optionally a new DEFAULT_NAME string assignment
 used there. Require one modified mapped module with a direct .name load in
@@ -25,13 +29,17 @@ No alias or import resolution. The fixture register marks CI-only runs.
 Fleet sections require suitecalls' exact column-zero headers in SECTIONS order
 and a standalone closing } completing the group under bash -n. Everything
 between groups, setup, helpers and SECTIONS itself is shared. Ambiguity selects
-the whole file. This reports selection only, never coverage or green carry.
+the whole file. A # note says only what was computed here: for a whole selection of a
+file that has parts, the old and new line where the versions first differ outside them,
+never which edit that was. One fixed note names the suites that judge the checkout.
+This reports selection only, never coverage or green carry.
 """
 
 import ast
 import os
 import shlex
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 
 from ludics import cli, proc
 from ludics.checkprompts import suitemap as sm
@@ -52,6 +60,18 @@ JOBS = '--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
 # The map names shell suites first: a module's own unit module is the author's to add.
 # No quote, bracket or operator: an interactive zsh may read the line as a command.
 UNIT_NOTE = "# also the unit modules the change reaches, by run-python-tests.py --modules, and CI runs the full set"
+CARRY_NOTE = ("# this list selects runs and does not show that an earlier green carries: that is judged"
+              " by whole file, as Which green counts in the brief says")
+# The suites with a case that judges the checkout's own files, each by its guard's scope. The note is
+# the same for every diff: a copy of those scopes here would drift from the guards'. None is a command,
+# as preflight.sh runs each when due, but test-wake-lab.sh, whose case looks for a hardware address.
+SWEEPS = tuple(f"scripts/test-{name}.sh" for name in (
+    "check-bidi-controls", "check-jq-shapes", "check-mkdir-claims", "check-parse-guards", "check-ps-pipes",
+    "check-scratch-dirs", "suite-foot", "wake-lab"))
+SWEEP_NOTE = ("# these suites also judge files across the checkout, so check a guard's own scope before carrying"
+              " its green: " + " ".join(SWEEPS))
+PREFLIGHT = "scripts/preflight.sh"
+UNCOMPARED = "no two versions were compared, as with --paths, a new file or a mode change"
 OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] | --paths PATH ...)"
@@ -101,19 +121,25 @@ def changes(args: list[str]) -> list[Change]:
 type Spans = dict[str, tuple[int, int]]
 
 
-def confined(old: str, new: str, before: Spans, after: Spans) -> list[str]:
+def outside(old: str, new: str, before: Spans, after: Spans) -> str:
+    """Where the versions first differ outside the spans; empty when only spans differ."""
     if list(before) != list(after):
-        return []
-    changed: list[str] = []
+        return "its two versions do not read as the same parts in the same order"
     i = j = 0
-    for name, (a, b) in before.items():
-        c, d = after[name]
+    for (a, b), (c, d) in zip([*before.values(), (len(old), len(old))],
+                              [*after.values(), (len(new), len(new))], strict=True):
         if old[i:a] != new[j:c]:
-            return []
-        if old[a:b] != new[c:d]:
-            changed.append(name)
+            same = len(os.path.commonprefix([old[i:a], new[j:c]]))
+            was, now = (text.count("\n", 0, start + same) + 1 for text, start in ((old, i), (new, j)))
+            return f"the versions first differ outside its parts at old line {was}, new line {now}"
         i, j = b, d
-    return changed if old[i:] == new[j:] else []
+    return ""
+
+
+def confined(old: str, new: str, before: Spans, after: Spans) -> list[str]:
+    if outside(old, new, before, after):
+        return []
+    return [name for name, (a, b) in before.items() if old[a:b] != new[slice(*after[name])]]
 
 
 def parts(source: str, module: str, mapping: sm.SuiteMap) -> Spans:
@@ -249,13 +275,22 @@ def module_keys(change: Change, module: str, mapping: sm.SuiteMap, diff: list[Ch
     if not change.blobs or not any(k.startswith(module + ":") for k in mapping):
         return [module]
     old, new = change.sources()
-    if module == CONFIG:
-        return config_keys(old, new, diff or [], mapping)
     keys = confined(old, new, parts(old, module, mapping), parts(new, module, mapping)) or [module]
+    if module == CONFIG and {module, *CONFIG_PARTS} & {*keys}:
+        return config_keys(old, new, diff or [], mapping)
     if module == DISPATCH.split(":")[0]:
         called = {name for _, modules in arms(old) ^ arms(new) for name in modules}
         keys.extend(sorted(called & mapping.keys()))
     return keys
+
+
+def why_whole(change: Change, module: str, mapping: sm.SuiteMap) -> str:
+    """What forced the whole line of a module that has parts."""
+    if not change.blobs:
+        return UNCOMPARED
+    old, new = change.sources()
+    return (outside(old, new, parts(old, module, mapping), parts(new, module, mapping))
+            or "Config or load_config changed, not in the one form that narrows")
 
 
 def sections(source: str) -> Spans:
@@ -286,14 +321,31 @@ def sections(source: str) -> Spans:
     return spans
 
 
-def fleet_sections(change: Change, tree: Tree) -> list[str]:
+def fleet_sections(change: Change, tree: Tree) -> tuple[list[str], str]:
+    """The sections the change is confined to, or none and what forced the whole suite."""
     names = sm.sections(tree, FLEET)
-    if change.blobs and isinstance(names, list):
+    if not change.blobs:
+        return [], UNCOMPARED
+    if isinstance(names, list):
         old, new = change.sources()
-        changed = confined(old, new, sections(old), sections(new))
+        before, after = sections(old), sections(new)
+        changed = confined(old, new, before, after)
+        if not changed:
+            return [], outside(old, new, before, after)
         if all(name in names and not name.startswith("-") for name in changed):
-            return changed
-    return []
+            return changed, ""
+    return [], "its sections are not the ones SECTIONS names"
+
+
+def guards(tree: Tree, path: str) -> list[str]:
+    """The guards of preflight.sh whose triggers or reads, git pathspecs, match the path."""
+    if not tree.is_file(PREFLIGHT):
+        return []
+    result = proc.run_tool("bash", [PREFLIGHT, "guards"])
+    if result.rc:
+        cli.exit_with(2, PREFLIGHT, "guards failed:", result.stderr.strip())
+    return [row[0] for row in (line.split("\t") for line in result.stdout.splitlines())
+            if any(fnmatchcase(path, spec) for spec in " ".join(row[2:]).split())]
 
 
 def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
@@ -315,8 +367,8 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         options |= path.startswith(sm.PACKAGE + "/prreview/")
         key = sm.TEMPLATES if path.startswith(sm.TEMPLATES) else path
         if path == FLEET and path in known:
-            selected = fleet_sections(change, tree)
-            names = shlex.join([u(name) for name in selected]) if selected else "all sections"
+            selected, why = fleet_sections(change, tree)
+            names = shlex.join([u(name) for name in selected]) if selected else "all sections, " + why
             notes.append(f"# {FLEET} changed: {names}")
             add(path, *selected)
         elif path in known:
@@ -325,9 +377,16 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
             for run in mapping[key]:
                 add(*run)
         elif path.startswith(sm.PACKAGE + "/") and (module := path[len(sm.PACKAGE) + 1:]) in mapping:
-            for part in module_keys(change, module, mapping, diff):
+            keys = module_keys(change, module, mapping, diff)
+            if module in keys and any(k.startswith(module + ":") for k in mapping):
+                notes.append(f"# whole file {path}: {why_whole(change, module, mapping)}")
+            for part in keys:
                 for run in mapping[part]:
                     add(*run)
+        elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
+            notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
+        elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
+            notes.append(f"# no suite mapping: {shell_quote(u(path))}; these preflight.sh guards list it: {' '.join(due)}")
         else:
             notes.append("# no suite mapping: " + shell_quote(u(path)))
 
@@ -353,7 +412,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         words = [shlex.join([*prefix, u(path)]), *([JOBS] if path == FLEET else []),
                  *sorted(shlex.quote(u(arg)) for arg in args)]
         result.append(" ".join(words))
-    return result
+    return [*result, SWEEP_NOTE, CARRY_NOTE] if diff else result
 
 
 def run(args: list[str]) -> int:
@@ -362,6 +421,13 @@ def run(args: list[str]) -> int:
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, no commands selected")
+    if args[0] == "--base" and len(args) == 2:
+        # Two reads: an edit staged and then undone in the working tree alone is no difference from HEAD there.
+        unread = sorted({path for against in (["--cached", "HEAD"], []) for path in
+                         git("diff", "--name-only", "-z", *against, "--").split("\0")[:-1]})
+        if unread:
+            cli.say(f"# uncommitted changes were not read, in {shell_quote(u(lat(unread[0])))}"
+                    + (f" and {len(unread) - 1} more" if len(unread) > 1 else ""))
     for line in commands(diff, tree, mapping):
         cli.say(line)
     return 0
