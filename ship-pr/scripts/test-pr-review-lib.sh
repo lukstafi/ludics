@@ -2028,6 +2028,7 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
 test_a_child_s_polling_budget_is_a_scratch_one() {
   local root host suite bare lib
   [ -z "$LIB_INNER_RUN" ] || return 0
+  unset -f gh # the hostile runner exports one, and the child would call it, not the stand-in on PATH
   test_tmpdir root child-budget
   host="$root/host"
   mkdir -p "$host/ship-pr/quota-holds" "$root/bin"
