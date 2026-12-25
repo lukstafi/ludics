@@ -442,8 +442,11 @@ arg:[-x]"
   || ko "-- passthrough: rc=$rc out='$out' want='$want'"
 
 # --jobs hands over to run-suites.sh: each suite and its child under 3.2, one failing status for all.
+# An argument is a shell line, so the path is quoted for it; the space shows that it is.
+mkdir "$TMP/two words"
+ln -s "$TMP/suite-bash4-child.sh" "$TMP/two words/suite.sh"
 out=$(PATH="$TMP/shadow-bash-bin:$PATH" RUN_BASH32_BIN_DIR="$active_bin_dir" "$HELPER" --jobs 2 \
-  "$TMP/suite-bash4-child.sh" "/bin/sh -c 'command -v bash'" 2>&1)
+  "$(printf '%q' "$TMP/two words/suite.sh")" "/bin/sh -c 'command -v bash'" 2>&1)
 rc=$?
 case "$out" in
 *"CHILD_OK=from-bash4plus"*) ko "--jobs let a suite's child run under Bash 4+ -- $out" ;;

@@ -82,6 +82,13 @@ cd "$TMP" || exit 1
 slow=$!
 "$RUN" --jobs 2 'echo half; echo $$ >one.pid; sleep 300' 'echo $$ >two.pid; sleep 300' ': >third' >stopped.out 2>&1 &
 stopped=$!
+# Two that end and leave behind what ignores TERM, and one that ignores it itself when the signal
+# comes: one grace after another would take three times the 8 s, and outlast the slot's own.
+stubborn='trap "" TERM; while :; do sleep 0.2; done'
+"$RUN" --jobs 3 "bash -c '$stubborn' & echo \$! >s1.pid" "bash -c '$stubborn' & echo \$! >s2.pid" \
+  "echo \$\$ >s3.pid; $stubborn" >grace.out 2>&1 &
+grace=$!
+{ while [ ! -s s3.pid ]; do sleep 0.1; done; sleep 2; kill -TERM "$grace"; } &
 # Two that each wait for the other: they pass only side by side.
 meet='touch $0; for i in {1..50}; do [ ! -e $1 ] || exit 0; sleep 0.1; done; echo "FAIL: alone"; exit 1'
 "$RUN" --jobs 2 "bash -c '$meet' a1 a2" "bash -c '$meet' a2 a1" >pair.out 2>&1 &
@@ -132,6 +139,14 @@ check "--jobs 1 starts the second only when the first has ended" "rc=$rc -- $out
 "$RUN" --jobs 2 --logs kept 'echo zero' 'echo one; exit 4' >out 2>&1
 check "--logs keeps each output and exit status" "$(ls -A kept) -- $(cat out)" \
   [ "$(cat kept/0.log kept/0.rc kept/1.log kept/1.rc)" = $'zero\n0\none\n4' ]
+# DIR is what was made, whatever its spelling resolves to: each of these has a neighbour to spoil.
+mkdir -p far/sub near nl
+ln -s far/sub link
+echo mine | tee near/0.log near/0.rc nl/0.log >nl/0.rc
+"$RUN" --jobs 1 --logs link/../near 'echo a' >out 2>&1
+"$RUN" --jobs 1 --logs $'nl\n' 'echo b' >>out 2>&1
+check "--logs writes only into the directory it made" "$(tail far/near/* near/* nl/* 2>&1) -- $(cat out)" \
+  [ "$(cat far/near/0.log near/0.log near/0.rc $'nl\n/0.log' nl/0.log nl/0.rc)" = $'a\nmine\nmine\nb\nmine\nmine' ]
 
 # --- refusals: nothing runs -----------------------------------------------------------------------
 refused() {
@@ -159,11 +174,13 @@ for kind in file directory dangling absent/below; do
 done
 
 # --- past its time, and a signal to the runner ----------------------------------------------------
-# gone <pid file>...: each was written, and its process is no more.
+# gone <pid file>...: each was written, and its process is no more. A zombie is no more, for as long
+# as a container's PID 1 does not reap it.
 gone() {
   local f
   for f in "$@"; do
-    [ -s "$f" ] && ! kill -0 "$(cat "$f")" 2>/dev/null || return
+    [ -s "$f" ] || return
+    case "$(ps -o stat= -p "$(cat "$f")" 2>/dev/null)" in '' | *Z*) ;; *) return 1 ;; esac
   done
 }
 tries=0
@@ -186,6 +203,19 @@ ended "$!"
 out=$(cat mid.out)
 check "a signal while another command is being reported ends the rest too" "rc=$rc -- $out" \
   eval '[ "$rc" -eq 130 ] && gone mid.pid && has "^INTERRUPTED \[1\] (exit 143, " "$out"'
+# The signal lands while the last log is replayed, with nothing left to end: still no pass.
+printf '#!/bin/sh\n/bin/cat\nkill -TERM "$(/bin/cat late.pid)"\nsleep 0.5\n' >fakes/cat
+chmod +x fakes/cat
+PATH="$TMP/fakes:$PATH" bash -c 'echo $$ >late.pid; exec "$@"' x "$RUN" --jobs 1 'echo fine' >late.out 2>&1 &
+ended "$!"
+out=$(cat late.out)
+check "a signal after the last suite passed is no pass" "rc=$rc -- $out" \
+  eval '[ "$rc" -eq 130 ] && has "^PASS \[0\]" "$out" && [ "$(tail -n 1 <<<"$out")" = "run-suites: exit: 130" ]'
+ended "$grace"
+out=$(cat grace.out)
+took=$(sed -n 's/^FAIL: a signal ended the run; .* in \([0-9]*\)s .*/\1/p' <<<"$out")
+check "several groups that ignore TERM have their graces at once" "rc=$rc, ${took:-no}s -- $out" \
+  eval '[ "$rc" -eq 130 ] && [ "${took:-99}" -le 14 ] && gone s1.pid s2.pid s3.pid'
 ended "$slow"
 out=$(cat slow.out)
 check "one past --timeout that ignores TERM is killed and fails" "rc=$rc -- $out" \

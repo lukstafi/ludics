@@ -32,16 +32,15 @@
 #         output is repeated.
 #   TIMED OUT, INTERRUPTED, NOT STARTED: the last two when INT, TERM or HUP ends this run.
 #
-# Exit status: 0 when all passed; 1 when any did not; 130 after a signal; 2 for a refusal, before
-# anything runs: usage, a command that is empty or does not parse, a DIR that cannot be made.
+# Exit status: 0 when all passed; 1 when any did not; 130 after a signal, even when all had passed;
+# 2 for a refusal, before anything runs: usage, a command that is empty or does not parse, a DIR that
+# cannot be made.
 #
 # Boundary:
 #   - Writes: its own scratch directory, removed at the end, and DIR. DIR must not exist yet. Any
 #     path that does (a file, a directory even if empty, a symlink even if dangling) is refused.
 #   - Ends a command's process group only: TERM, then KILL after GRACE seconds. A process that left the
 #     group (setsid, a `set -m` job) is the suite's to end, and a KILL of this run ends nothing.
-#   - --timeout is a guard against a stall, not a limit: it is read between other commands' cleanups,
-#     each up to GRACE seconds, and a command that ends before it is read keeps its own verdict.
 #   - Commands given together must be able to run together. It isolates TMPDIR and nothing else.
 
 set -uo pipefail
@@ -97,16 +96,17 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/run-suites.XXXXXX") || refuse "no scratch d
 SCRATCH=$(CDPATH= cd "$SCRATCH" && pwd -P) || refuse "no scratch directory"
 trap 'rm -rf "${SCRATCH:?}"' EXIT
 if [ -n "$LOGS" ]; then
+  # Used as spelled from here on (this shell stays where it is): resolving it could name another
+  # directory, through a `..` after a symlink or a newline at its end.
   # mkdir-not-a-claim: it refuses what is there already, and nothing here relies on being alone in DIR
   mkdir -- "$LOGS" || refuse "--logs needs a path that does not exist yet, in a directory that does"
-  LOGS=$(CDPATH= cd -- "$LOGS" && pwd -P) || refuse "cannot enter the --logs directory"
 else
   LOGS="$SCRATCH/logs"
   mkdir -p "$LOGS" || refuse "no log directory"
 fi
 
 # Indexed by a command's place in COMMANDS; PIDS holds the running ones only.
-PIDS=() STARTED=() RESULTS=()
+PIDS=() STARTED=() KILL_AT=() VERDICTS=() TOOK=() RESULTS=()
 NEXT=0 FAILED=0
 # Only a flag: an exit from inside the trap could fall between a spawn and its entry in PIDS.
 STOP=""
@@ -134,44 +134,38 @@ $1
 "*) ;; *) return 1 ;; esac
 }
 
-# end_groups <pid>...: what is left of each group, all inside one GRACE.
-end_groups() {
-  local pid left tries=0
-  for pid in "$@"; do kill -TERM -- "-$pid" 2>/dev/null; done
-  while [ "$tries" -lt $((GRACE * 5)) ]; do
-    left=""
-    for pid in "$@"; do ! kill -0 -- "-$pid" 2>/dev/null || left=1; done
-    [ -n "$left" ] || return 0
-    sleep 0.2
-    tries=$((tries + 1))
-  done
-  for pid in "$@"; do kill -KILL -- "-$pid" 2>/dev/null; done
+# end <n> [verdict]: TERM what is left of the group. The loop reports the command once the group is
+# gone, or KILLs it at its own KILL_AT, so no group waits for another's grace.
+end() {
+  VERDICTS[$1]=${2:-}
+  TOOK[$1]=$((SECONDS - STARTED[$1]))
+  KILL_AT[$1]=$((SECONDS + GRACE))
+  kill -TERM -- "-${PIDS[$1]}" 2>/dev/null
 }
 
-# finish <n> [verdict]: the command's process has ended, or was ended for the verdict given.
-finish() {
-  local n=$1 verdict=${2:-} why="" rc=0 file left=""
+# report <n>: only for a command whose group is gone or was sent KILL, so the wait returns.
+report() {
+  local n=$1 verdict=${VERDICTS[$1]} why="" rc=0 file left=""
   { wait "${PIDS[$n]}"; } 2>/dev/null || rc=$?
-  end_groups "${PIDS[$n]}"
   unset "PIDS[$n]"
   printf '%s\n' "$rc" >"$LOGS/$n.rc"
   if [ -n "$verdict" ]; then
     :
   elif [ "$rc" -eq 0 ]; then
     verdict=PASS
-  elif grep -Eq '^[[:space:]]*(FAIL|ERROR|not ok)' "$LOGS/$n.log"; then
+  elif grep -Eq '^[[:space:]]*(FAIL|ERROR|not ok)' <"$LOGS/$n.log"; then
     verdict=FAIL
   else
     verdict=DIED
-    why=": no FAIL line; its last line: $(awk 'NF { last = $0 } END { print (last == "" ? "none" : last) }' "$LOGS/$n.log")"
+    why=": no FAIL line; its last line: $(awk 'NF { last = $0 } END { print (last == "" ? "none" : last) }' <"$LOGS/$n.log")"
   fi
   for file in "$SCRATCH/$n"/* "$SCRATCH/$n"/.[!.]*; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || left="$left $(printf '%q' "${file##*/}")"
   done
   rm -rf "${SCRATCH:?}/$n"
-  record "$n" "$verdict" "exit $rc, $((SECONDS - STARTED[n]))s" "$why${left:+; left in its TMPDIR:$left}"
+  record "$n" "$verdict" "exit $rc, ${TOOK[$n]}s" "$why${left:+; left in its TMPDIR:$left}"
   printf '===== %s =====\n' "${RESULTS[$n]}"
-  cat "$LOGS/$n.log"
+  cat <"$LOGS/$n.log"
   printf '===== end of [%s] =====\n\n' "$n"
 }
 record() {
@@ -181,19 +175,25 @@ record() {
 
 SECONDS=0
 while :; do
-  # Read once a pass: a signal that lands inside the pass must not let `finish` wait for a command
-  # whose group was not ended.
-  stopping=$STOP
-  [ -z "$stopping" ] || [ "${#PIDS[@]}" -eq 0 ] || end_groups "${PIDS[@]}"
   for n in ${PIDS[@]+"${!PIDS[@]}"}; do
-    if [ -n "$stopping" ]; then
-      finish "$n" INTERRUPTED
+    if [ -n "${KILL_AT[$n]:-}" ]; then
+      :
     elif ! alive "${PIDS[$n]}"; then
-      finish "$n"
+      end "$n"
+    elif [ -n "$STOP" ]; then
+      end "$n" INTERRUPTED
     elif [ "$TIMEOUT" -gt 0 ] && [ $((SECONDS - STARTED[n])) -ge "$TIMEOUT" ]; then
-      end_groups "${PIDS[$n]}"
-      finish "$n" "TIMED OUT"
+      end "$n" "TIMED OUT"
     fi
+  done
+  for n in ${PIDS[@]+"${!PIDS[@]}"}; do
+    [ -n "${KILL_AT[$n]:-}" ] || continue
+    # A zombie that no PID 1 reaps answers too, which costs the grace and changes no verdict.
+    if kill -0 -- "-${PIDS[$n]}" 2>/dev/null; then
+      [ "$SECONDS" -ge "${KILL_AT[$n]}" ] || continue
+      kill -KILL -- "-${PIDS[$n]}" 2>/dev/null
+    fi
+    report "$n"
   done
   while [ -z "$STOP" ] && [ "$NEXT" -lt "${#COMMANDS[@]}" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
     start "$NEXT" || record "$NEXT" "NOT STARTED" "no exit status" ""
@@ -207,14 +207,17 @@ while [ "$NEXT" -lt "${#COMMANDS[@]}" ]; do
   NEXT=$((NEXT + 1))
 done
 
+trap '' INT TERM HUP # the verdict is decided here, and nothing may part it from the exit status
 for n in "${!RESULTS[@]}"; do printf '%s\n' "${RESULTS[$n]}"; done
-if [ "$FAILED" -eq 0 ]; then
+if [ -n "$STOP" ]; then
+  rc=130
+  printf 'FAIL: a signal ended the run; %s of %s did not pass in %ss (--jobs %s)\n' "$FAILED" "${#COMMANDS[@]}" "$SECONDS" "$JOBS"
+elif [ "$FAILED" -gt 0 ]; then
+  rc=1
+  printf 'FAIL: %s of %s did not pass in %ss (--jobs %s)\n' "$FAILED" "${#COMMANDS[@]}" "$SECONDS" "$JOBS"
+else
   rc=0
   printf 'PASS: all %s passed in %ss (--jobs %s)\n' "${#COMMANDS[@]}" "$SECONDS" "$JOBS"
-else
-  rc=1
-  [ -z "$STOP" ] || rc=130
-  printf 'FAIL: %s of %s did not pass in %ss (--jobs %s)\n' "$FAILED" "${#COMMANDS[@]}" "$SECONDS" "$JOBS"
 fi
 printf 'run-suites: exit: %s\n' "$rc"
 exit "$rc"
