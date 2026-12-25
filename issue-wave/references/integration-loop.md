@@ -152,7 +152,8 @@ not a regression to re-prove. Without such a merge, in order:
 A local integration run covers one backend, so a
 repository with backends that GitHub CI never builds (OCANNL: CUDA on rog-nv-linux, HIP on
 minix-amd-linux and tuf-amd-linux, Metal on mac-studio, and `multidev_cc`, below) gets
-opportunistic loops beside the cc one, whose passes say nothing about a red of theirs. It keeps the cc loop's shape - no queue; when it can
+opportunistic loops beside the cc one, whose
+passes say nothing about a red of theirs. Such a loop keeps the cc loop's shape - no queue; when it can
 next start it runs at the tip of that moment, and its verdict covers every merge since its
 previous run *on that backend* as a span - and differs in four ways.
 - **Where, and at what priority: a worker's or lower.** Among the GPU boxes free when it can
@@ -218,10 +219,12 @@ loop run is on its box finds one token fewer for at most that run.
 Metal's loop is CUDA's on a Mac. `multidev_cc` runs on the CPU and is still a loop of this kind:
 nothing else runs it, and its passes gate nothing. Its purpose begins `GPU integration loop,
 multidev_cc:`, the prefix being the reads' key, not a claim about hardware. Its entry adds `"cpu":
-true`: a run takes an ordinary slot, only when one is free at once, and no GPU token. Give it no
-`reserve_slot`, which costs the box a slot all wave. It runs on Linux, as its expected files were made.
-Give each loop a box no other loop uses, never the cc loop's home: its runs yield to any loop run
-outstanding there.
+true`: a run takes an ordinary slot, only when one is free at once, and needs no GPU token. Give it no
+`reserve_slot`, which costs the box a slot all wave. Home it on minix: Linux, as its expected files
+were made, and a box whose `--cpu` batches never take a GPU token (rog's and tuf's may).
+Never home a backend's loop on the cc loop's box: it yields to every loop run outstanding on its
+box, so a busier loop there shuts it out. Two that share a box (HIP and `multidev_cc` on minix) take
+a checkout each, and `--coverage` shows when one waits too long.
 
 **How often each is due.** A CUDA, HIP or Metal run takes about 15 minutes, and is overdue once
 another backend has run twice since. `multidev_cc` takes up to 42, almost three of theirs, so its

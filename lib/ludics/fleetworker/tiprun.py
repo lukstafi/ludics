@@ -129,7 +129,7 @@ for ``wave loop --rerun``. The command is never compared with anything to decide
 request whose purpose names no backend is a usage refusal (exit 2), before GitHub or the anchor is
 asked: there is no mark for it to qualify.
 The prefix names the kind of loop, not the hardware: a backend that needs no GPU keeps it, and its
-``--cpu`` takes an ordinary slot and no GPU token. It is fixed because registry.py refuses the whole
+``--cpu`` asks for an ordinary slot, not a GPU token (slot.py, THE SHARED TOKENS, says where it may take one). It is fixed because registry.py refuses the whole
 registry over a mark whose purpose lacks it, in every reader already running.
 
 THE PINNED CC LOOP (ludics#1705). ``--pin-backend <backend>`` asks the same check of a run whose
