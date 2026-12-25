@@ -2898,6 +2898,43 @@ class OwedRun(RegistryCase):
                 self.assertEqual((rc, err), (registry.ASSIGN_ACTION_REQUIRED, f"EXECUTION REFUSED: {refused[payload['request_id']]}\n"))
         self.assertEqual(self.call("list", {})[1], before)
 
+    def test_halted_judges_the_request_id_first_as_run_does(self) -> None:
+        self.assertEqual(self.call("run", request("Held"), boxes=self.BOXES)[0], 0)
+        want = {"run 1": "invalid request_id", "a;x": "invalid request_id",
+                "held": "request_id collides with an existing identity by case"}
+        for halt in (False, True):
+            if halt:
+                self.halt()
+            self.assertEqual(self.call("halted", {"requests": [request(name) for name in want]})[:2], (0, want))
+            for name, why in want.items():
+                rc, _, err = self.call("run", request(name), boxes=self.BOXES, assignment=True)
+                self.assertEqual((rc, err), (registry.ASSIGN_ACTION_REQUIRED, f"EXECUTION REFUSED: {why}\n"))
+
+    def test_halted_offers_no_owed_retry_of_a_record_run_would_not_dispatch(self) -> None:
+        """ludics#2038, round 1: a refusal no --owed would lift is run's own, not the halt's."""
+        for name, extra in (("other", {}), ("moved", {"checkout": "/w/a"}), ("adopted", {}), ("m", {"kind": "measurement"})):
+            self.assertEqual(self.call("reserve", request(name, execution_host="rog" if name == "m" else "mac", **extra),
+                                       boxes="mac rog", slots="mac=4")[0], 0)
+        path = os.path.join(self.root, "executions", "adopted.json")
+        with open(path) as f:
+            data = json.load(f)
+        with open(path, "w") as f:
+            json.dump({**data, "lease_token": "an earlier coordinator's"}, f)
+        cases = (("run", request("other", requested_revision="b" * 40), "already names a different assignment"),
+                 ("run", request("moved", checkout="/w/b"), "already names a different checkout"),
+                 ("run", request("adopted"), "adopted assignment must be reconciled before dispatch"),
+                 ("window", request("m", execution_host="rog", kind="measurement"), "opened no window"))
+        self.halt()
+        rc, refused, err = self.call("halted", {"requests": [{**sent, "evidence": "e"} for _, sent, _ in cases]})
+        self.assertEqual((rc, sorted(refused)), (0, ["adopted", "m", "moved", "other"]), err)
+        for action, sent, why in cases:
+            with self.subTest(sent["request_id"]):
+                payload = {"box": "rog", "request": sent} if action == "window" else sent
+                rc, _, err = self.call(action, payload, boxes=self.BOXES, assignment=True)
+                self.assertEqual((rc, err), (registry.ASSIGN_ACTION_REQUIRED, f"EXECUTION REFUSED: {refused[sent['request_id']]}\n"))
+                self.assertIn(why, err)
+                self.assertNotIn("--owed", err)
+
     def test_halted_takes_only_its_own_payload_and_judges_no_dispatched_record(self) -> None:
         self.assertEqual(self.call("run", request("a"), boxes=self.BOXES)[0], 0)
         self.halt()

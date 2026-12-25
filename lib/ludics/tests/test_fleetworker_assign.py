@@ -2610,6 +2610,43 @@ class Halted(AssignHarness):
         rc, _, err, _ = self.ask(block("a"))
         self.assertEqual((rc, self.asked), (0, [["b"], ["a"]]), err)
 
+    def test_a_colliding_request_keeps_its_refusal_and_is_neither_judged_nor_probed(self) -> None:
+        """A record that is no exact replay is refused under a fresh-id line naming no other record, never told a retry
+        of --owed that could not dispatch it."""
+        def held(request_id: str, sent: dict[str, Any], **top: Any) -> dict[str, Any]:
+            return {"request_id": request_id, "state": "reserved", "checkout": sent["checkout"], **top,
+                    "request": {**payload_of(BASE, {"execution_host": "tuf", **sent}), "request_id": request_id}}
+        need, wave = owed("a", host="tuf"), self.write("wave.json", json.dumps(wave_file(PLACES)))
+        ordered = mock.patch.object(placement, "project_order", return_value=placement.Order({"cc": ["rog", "tuf"]}))
+        ordered.start()
+        self.addCleanup(ordered.stop)
+        cases = {
+            "a placed record's own id": (block("a.on-rog"), held("a.on-rog", need, placed_for="a")),
+            "a direct record of another revision": (owed("a", host="tuf", requested_revision="c" * 40), held("a", need)),
+            "a direct record, a box-less block": (owed("a", host=None), held("a", need)),
+        }
+        for what, (sent, record) in cases.items():
+            for halt in (True, False):
+                with self.subTest(what, halt=halt):
+                    if not halt:
+                        os.unlink(os.path.join(self.root, "HALT"))
+                    self.events.clear()
+                    rc, out, err, _ = self.ask(sent, extra=["--wake", "--wave", wave], records=[record], asleep=["rog", "tuf"])
+                    why = f"request id {sent['request_id']} collides with an existing record; resend under a fresh request id"
+                    self.assertEqual((rc, out, self.events), (5, "", ["listing"]), err)
+                    self.assertEqual(err, f"ASSIGN REFUSED {sent['request_id']}: {why}; nothing asked\n"
+                                          f"ASSIGN ACTION REQUIRED {sent['request_id']}: {why}\n")
+            Path(self.root, "HALT").write_text("2026-12-25T00:00:00Z id=h1 cc red at abc\n", encoding="utf-8")
+
+    def test_a_request_id_no_command_could_carry_is_refused_as_one(self) -> None:
+        for bad in ("run 1", "a;touch x", "$(id)"):
+            with self.subTest(bad):
+                self.events.clear()
+                rc, _, err, _ = self.ask(block(bad), extra=["--wake"], asleep=["rog"])
+                self.assertEqual((rc, self.events), (5, ["listing", "halted"]), err)
+                self.assertTrue(err.splitlines()[-1].endswith(": invalid request_id"), err)
+                self.assertNotIn("--owed", err)
+
     def test_a_halt_that_could_not_be_read_asks_nothing(self) -> None:
         for what, answer, want, lost, said in (
                 ("the lease is lost", Done(6, "EXECUTION REFUSED fleet: you hold no coordinator lease"), 6, "the halt check", "ASSIGN LEASE LOST: "),

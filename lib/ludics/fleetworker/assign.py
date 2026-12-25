@@ -38,7 +38,7 @@ the registry is asked, so a malformed request reserves nothing, and neither do i
   without its box list could found a triage on whatever host a request names. ``triage_reason`` goes into each request; ``triage_boxes`` and ``triage_halt`` ride beside
   it, as THE CHECKOUT does, and the registry resolves them against the halt standing at the
   reservation (registry.py's THE APPOINTED TRIAGE): a triage under the halt the owner was appointed
-  under, an ordinary request with no halt, a refusal under any other. ``execution windows-witness``
+  under, an ordinary request with no halt, a refusal under any other (but for THE OWED RUN). ``execution windows-witness``
   reads the same base, so its reservation carries them the same way.
 - THE MEASUREMENT'S OWNER (ludics#1695): the base may give ``branch`` (one branch name), the branch
   the task's PR ships, as ``wave prep`` writes it. It is never a request field: it rides beside a
@@ -348,17 +348,19 @@ read, so that it is open and owes the run is the coordinator's to know.
 
 WHAT THE HALT REFUSES (ludics#2038). Once per call, after the listing and before THE PROBE, the
 registry is asked which of the blocks this call would ask the standing halt refuses (its ``halted``:
-the rule ``run`` and ``window`` apply, not a copy of it). Each such block is ``ASSIGN REFUSED``, action
-required (exit 5), its diagnostic the registry's, and nothing else of the call reads it: its host is
-not probed or woken, it holds no other block and nothing holds it, so a call whose every block is
-refused reaches no box. The other blocks go on as if it were not in the call. It is asked under the
-lease: a lost one is ``ASSIGN LEASE LOST``, and any other failure to read the halt asks nothing more
-(exit 4 for an anchor that did not answer, else 1, retryable), as the reservation would have been
-refused for the same cause. The boundary: a halt set after this read is met at the ``run`` or
-``window``, with the same diagnostic, and one lifted after it leaves the refusal to the next call; a
-triage request THE HALT'S TRIAGE has no place for now (another owner, a second record on the box) is
-the ``run``'s to refuse, since that ends with its records; and with no coordinator identity nothing is
-asked here, the step refusing the call in its own words.
+the rule ``run`` and ``window`` apply, not a copy of it, with a malformed request id or a ``reserved``
+record of another assignment refused as they refuse it). A block that collides with a record (THE
+PLACEMENT) is never asked for, so it is not in the question and its host is not probed: it keeps that
+refusal. Each block so refused is ``ASSIGN REFUSED``, action required (exit 5), its diagnostic the
+registry's, and nothing else of the call reads it: its host is not probed or woken, it holds no other
+block and nothing holds it, so a call whose every block is refused reaches no box. The other blocks go
+on as if it were not in the call. It is asked under the lease: a lost one is ``ASSIGN LEASE LOST``, and
+any other failure to read the halt asks nothing more (exit 4 for an anchor that did not answer, else 1,
+retryable), as the reservation would have been refused for the same cause. The boundary: a halt set
+after this read is met at the ``run`` or ``window``, with the same diagnostic, and one lifted after it
+leaves the refusal to the next call; a triage request THE HALT'S TRIAGE has no place for now (another
+owner, a second record on the box) is the ``run``'s to refuse, since that ends with its records; and
+with no coordinator identity nothing is asked here, the step refusing the call in its own words.
 
 THE QUEUE (ludics#1967). A worker's batch of requests can fill its own box: the first ones take the last
 slots and the rest are refused. With ``--queue`` (wave drive's), when a call assigned something and every
@@ -1509,13 +1511,6 @@ def answering(records: list[dict[str, Any]], request_id: str) -> dict[str, Any] 
     return next((r for r in records if isinstance(r.get("placed_for"), str) and r["placed_for"].casefold() == want), None)
 
 
-def would_ask(records: list[dict[str, Any]], block: dict[str, Any]) -> bool:
-    """Whether a call that reads ``records`` asks for ``block``: neither it nor a run placed for it is past ``reserved``,
-    and no placed record answers it."""
-    own = execution.record_of(records, block["request_id"])
-    return answering(records, block["request_id"]) is None and (own is None or own.get("state") == "reserved")
-
-
 def owned(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any]) -> bool:
     """THE PLACEMENT's owner check: the record's request names this wave and this worker, and a placed record
     was placed for this very request id."""
@@ -1531,6 +1526,23 @@ def answers(record: dict[str, Any], block: dict[str, Any], base: dict[str, Any])
     return (owned(record, block, base)
             and all(execution.field(record, "request", key) == block[key] for key in ("kind", "requested_revision", "purpose"))
             and not (record.get("placed_for") is not None and record.get("state") == "reserved"))
+
+
+def collides(records: list[dict[str, Any]], block: dict[str, Any], base: dict[str, Any]) -> bool:
+    """THE PLACEMENT's one collision rule: a record matches the block's id and is no exact replay of it (``answers``)."""
+    placed, own = answering(records, block["request_id"]), execution.record_of(records, block["request_id"])
+    return ((own is not None and isinstance(own.get("placed_for"), str))
+            or (own is not None and "needs" in block and "execution_host" not in block)
+            or any(found is not None and not answers(found, block, base)
+                   for found in ((placed, own) if "needs" in block else (placed,))))
+
+
+def would_ask(records: list[dict[str, Any]], block: dict[str, Any], base: dict[str, Any]) -> bool:
+    """Whether a call that reads ``records`` asks for ``block``: neither it nor a run placed for it is past ``reserved``,
+    no placed record answers it, and it does not collide with a record."""
+    own = execution.record_of(records, block["request_id"])
+    return (answering(records, block["request_id"]) is None and (own is None or own.get("state") == "reserved")
+            and not collides(records, block, base))
 
 
 def moved(block: dict[str, Any], box: str, clone: str, checkout: str, request_id: str) -> dict[str, Any]:
@@ -1715,13 +1727,9 @@ def ask_blocks(cfg: Config, call: Admitted, status: Status, turn: Turn, *, take:
             err(f"ASSIGN SKIPPED {shown_id}: the lease was lost ({status.lease_lost}); nothing asked")
             continue
         record = execution.record_of(call.records, request_id)
-        # THE PLACEMENT's one collision rule: a match counts only as an exact replay (``answers``); any other
-        # match under this id is refused with one generic line that names no other record.
         placed = answering(call.records, request_id)
-        if ((record is not None and isinstance(record.get("placed_for"), str))
-                or (record is not None and "needs" in block and "execution_host" not in block)
-                or any(found is not None and not answers(found, block, base)
-                       for found in ((placed, record) if "needs" in block else (placed,)))):
+        if collides(call.records, block, base):
+            # One generic line, which names no other record.
             why = f"request id {shown_id} collides with an existing record; resend under a fresh request id"
             err(f"ASSIGN REFUSED {shown_id}: {why}; nothing asked")
             turn.action_required.append(f"{shown_id}: {why}")
@@ -1946,7 +1954,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     # WHAT THE HALT REFUSES, before any host is probed: those blocks leave the call here, said.
     stopped: list[str] = []
     asking = selected
-    if would := [block for block in selected if would_ask(records, block)]:
+    if would := [block for block in selected if would_ask(records, block, base_fields)]:
         # A box-less block has no host before it is placed, and the halt's rule reads none.
         halted = halt_refusals(cfg, [payload_of(base_fields, {"execution_host": "", **block}, owed=block["request_id"] in parsed.owed)
                                      for block in would])
@@ -1969,7 +1977,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         """THE PROBE: each roster host a block to be asked names, once; those asleep in ``status.asleep``."""
         reached: dict[str, tuple[str, str]] = {}
         for block in asking:
-            if "execution_host" not in block or not would_ask(records, block):
+            if "execution_host" not in block or not would_ask(records, block, base_fields):
                 continue  # THE PLACEMENT probes its boxes as it reaches them
             box = block["execution_host"]
             if not is_local(cfg, box) and in_roster(cfg, box) and box not in reached:
@@ -2017,7 +2025,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         """THE SHARED CLONE over the blocks this call would ask: each refused one, said."""
         refused: list[str] = []
         for block in asking:
-            if not would_ask(listed, block):
+            if not would_ask(listed, block, base_fields):
                 continue
             why = shared_clone(block, base_fields, listed, facts.shared.get(block.get("execution_host", ""), []) if facts else [])
             if why:
@@ -2030,7 +2038,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     checked_heads: dict[str, str] = {}
 
     def measurements(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [block for block in asking if block["kind"] == "measurement" and would_ask(listed, block)]
+        return [block for block in asking if block["kind"] == "measurement" and would_ask(listed, block, base_fields)]
 
     def check_inputs(pending: list[dict[str, Any]]) -> list[str]:
         """THE DECLARED INPUTS. A wake can take minutes, so resolutions live for one admission."""

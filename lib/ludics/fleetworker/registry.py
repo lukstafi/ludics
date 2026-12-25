@@ -388,8 +388,10 @@ other check (lease, cap, measurement exclusivity, a window's suspension) applies
 `halted` asks this rule alone, ahead of the reservations (ludics#2038: `execution assign`, before it
 probes or wakes a box), under the caller's lease as they are: `{"requests": [<a run or window
 reservation>, ...]}` answers `{"<request id>": "<the refusal>", ...}` for those the standing halt
-refuses (`{}` with no halt) and writes nothing. It is what `run` and `window` apply, by the same
-functions, a request the ledger holds `reserved` judged as its dispatch. The boundary: it says nothing
+refuses and writes nothing. It is what `run` and `window` apply, by the same functions and in their
+order: a request id they would not take, and a retry of a `reserved` record they would not dispatch
+(another assignment, an adopted one), are refused as that, halt or none, since no `--owed` admits
+them; then such a retry is judged as its dispatch. The boundary: it says nothing
 of a check that is not this one, THE HALT'S TRIAGE's owner, boxes and one record per box included (they
 end with its records, not with the halt), and a request the ledger holds past `reserved` is not judged.
 
@@ -1206,8 +1208,72 @@ def check_halt_reservation(data: Record, request: Record, halt_identity: str | N
         raise halt_refusal("reservations", request, data.get("placed_for"))
 
 
-def halted_requests(asked: Any, records: dict[str, Record], halt_identity: str | None, halt_text: str | None) -> dict[str, str]:
-    """``halted``'s answer (WHAT A HALT ADMITS): the refusal of each reservation in ``asked`` that the halt refuses."""
+def check_request_id(identity: str, records: dict[str, Record]) -> None:
+    """A request id that a run, a window or any later action takes: its grammar, and no other spelling of a record's."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identity):
+        raise AssignmentInput("invalid request_id")
+    # APFS commonly preserves case but aliases filenames differing only by case.
+    # Preserve existing mixed-case identities; never publish another spelling over them.
+    if any(name.casefold() == identity.casefold() and name != identity for name in records):
+        raise AssignmentInput("request_id collides with an existing identity by case")
+
+
+def check_same_assignment(record: Record, request: Record, given: Record) -> None:
+    """A retry names its record's own assignment: the request, and what goes beside it (``given``)."""
+    if record["request"] != request:
+        raise AssignmentInput("request_id already names a different assignment")
+    if record.get("checkout") != given["checkout"]:
+        raise AssignmentInput(f"request_id already names a different checkout ({json.dumps(record.get('checkout'))});"
+                              f" a reservation's checkout is fixed when it is taken")
+    if record.get("triage_boxes") != given["triage_boxes"]:
+        raise AssignmentInput(f"request_id already names different triage_boxes ({json.dumps(record.get('triage_boxes'))});"
+                              f" a triage record's boxes are fixed when it is taken")
+    if record.get("tip_run") != given["tip_run"]:
+        raise AssignmentInput(f"request_id already names a different tip_run mark ({json.dumps(record.get('tip_run'))});"
+                              f" a record's tip_run mark is fixed when it is taken")
+    if record.get("slot_reservation") != given["slot_reservation"]:
+        raise AssignmentInput(f"request_id already names a different slot_reservation mark"
+                              f" ({json.dumps(record.get('slot_reservation'))}); a record's slot_reservation mark is fixed when it is taken")
+    if record.get("reserved_by") != given["reserved_by"]:
+        raise AssignmentInput(f"request_id already names a different reserved_by ({json.dumps(record.get('reserved_by'))});"
+                              f" a record's reserved_by is fixed when it is taken")
+    if record.get("integration_leg") != given["integration_leg"]:
+        raise AssignmentInput(f"request_id already names a different integration_leg"
+                              f" ({json.dumps(record.get('integration_leg'))}); a record's integration_leg is fixed when it is taken")
+    for key in ("inputs", "owner_branch", "settings_only"):
+        if record.get(key) != given[key]:
+            raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
+                                  f" a measurement's {key} is fixed when it is taken")
+    if record.get("placed_for") != given["placed_for"]:
+        raise AssignmentInput(f"request_id already names a different placed_for ({json.dumps(record.get('placed_for'))});"
+                              f" a placed run's original request is fixed when it is taken")
+
+
+def check_window_retry(record: Record) -> None:
+    if not record.get("window"):
+        raise AssignmentInput("request_id already names a measurement that opened no window")
+
+
+def check_dispatchable(identity: str, record: Record, records: dict[str, Record], token: str) -> None:
+    """The record ``run`` is asked to dispatch is this coordinator's, still ``reserved`` and no placed one."""
+    if record["state"] == "suspended":
+        # Never dispatched, if suspended from `reserved`: the window restores it, and its
+        # facts say when (THE HOLDER'S FACTS), as the suspension refusal below does.
+        refuse(suspended_refusal(record, records))
+    if record["state"] != "reserved":
+        refuse(f"assignment already dispatched (state {record['state']}); reconcile, never run twice")
+    if record.get("placed_for") is not None:
+        # THE PLACED REQUEST: a placed run back at reserved answers a request the registry does not store.
+        raise AssignmentInput(f"{identity} is a run placed for {record['placed_for']} and is reserved, not"
+                              " dispatched: a placed run is never dispatched again; conclude it not-launched")
+    if record["lease_token"] != token:
+        raise AssignmentInput("adopted assignment must be reconciled before dispatch")
+
+
+def halted_requests(asked: Any, records: dict[str, Record], token: str, halt_identity: str | None,
+                    halt_text: str | None) -> dict[str, str]:
+    """``halted``'s answer (WHAT A HALT ADMITS): the refusal of each reservation in ``asked`` that the halt, or before
+    it the request id or the record it names, refuses."""
     if not isinstance(asked, list):
         refuse("a halted payload is {requests: [<reservation>, ...]}")
     refused: dict[str, str] = {}
@@ -1218,13 +1284,21 @@ def halted_requests(asked: Any, records: dict[str, Record], halt_identity: str |
         nonempty(data, ["request_id", "kind"])
         identity = data["request_id"]
         record = records.get(identity)
-        request = {k: v for k, v in data.items() if k not in BESIDE}
+        request = {k: v for k, v in data.items() if k not in BESIDE | {"evidence", "resolved_revision"}}
+        if record is not None and record["state"] != "reserved":
+            continue
         try:
-            if record is None or record["state"] == "reserved":
-                resolve_appointment(data, request, record, halt_identity)
+            check_request_id(identity, records)
+            appointed_away = resolve_appointment(data, request, record, halt_identity)
             if record is None:
                 check_halt_reservation(data, request, halt_identity)
-            elif record["state"] == "reserved":
+                continue
+            given = {key: data.get(key) for key in BESIDE}
+            check_same_assignment(record, request, given | {"triage_boxes": None} if appointed_away else given)
+            if data["kind"] == "measurement":
+                check_window_retry(record)   # a retried window dispatches nothing, so no halt stops it
+            else:
+                check_dispatchable(identity, record, records, token)
                 check_halt_dispatch(dict(record), halt_identity, halt_text, "owed_run" in data)
         except AssignmentInput as exc:
             refused[identity] = str(exc)
@@ -2272,7 +2346,7 @@ def main(argv: list[str]) -> None:
         if payload is None or set(payload) != {"requests"}:
             refuse("a halted payload is {requests: [<reservation>, ...]}")
         text, identity = halt_here(root)
-        print(json.dumps(halted_requests(payload["requests"], records, identity, text)))
+        print(json.dumps(halted_requests(payload["requests"], records, token, identity, text)))
         return
     window_box: str | None = None
     window_gap = 0
@@ -2294,12 +2368,7 @@ def main(argv: list[str]) -> None:
     data: Record = request_data
     nonempty(data, ["request_id"])
     identity = data["request_id"]
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identity):
-        raise AssignmentInput("invalid request_id")
-    # APFS commonly preserves case but aliases filenames differing only by case.
-    # Preserve existing mixed-case identities; never publish another spelling over them.
-    if any(name.casefold() == identity.casefold() and name != identity for name in records):
-        raise AssignmentInput("request_id collides with an existing identity by case")
+    check_request_id(identity, records)
     clock = datetime.now(timezone.utc)
     now = clock.isoformat()
     halt_text, halt_identity = halt_here(root)
@@ -2403,33 +2472,10 @@ def main(argv: list[str]) -> None:
         queued: str | None = None      # the open window a standing request is admitted suspended by
         dispatch = action in {"run", "window"}
         if record:
-            if record["request"] != request:
-                raise AssignmentInput("request_id already names a different assignment")
-            if record.get("checkout") != checkout:
-                raise AssignmentInput(f"request_id already names a different checkout ({json.dumps(record.get('checkout'))});"
-                                      f" a reservation's checkout is fixed when it is taken")
-            if record.get("triage_boxes") != triage_boxes:
-                raise AssignmentInput(f"request_id already names different triage_boxes ({json.dumps(record.get('triage_boxes'))});"
-                                      f" a triage record's boxes are fixed when it is taken")
-            if record.get("tip_run") != tip_run:
-                raise AssignmentInput(f"request_id already names a different tip_run mark ({json.dumps(record.get('tip_run'))});"
-                                      f" a record's tip_run mark is fixed when it is taken")
-            if record.get("slot_reservation") != slot_reservation:
-                raise AssignmentInput(f"request_id already names a different slot_reservation mark"
-                                      f" ({json.dumps(record.get('slot_reservation'))}); a record's slot_reservation mark is fixed when it is taken")
-            if record.get("reserved_by") != reserved_by:
-                raise AssignmentInput(f"request_id already names a different reserved_by ({json.dumps(record.get('reserved_by'))});"
-                                      f" a record's reserved_by is fixed when it is taken")
-            if record.get("integration_leg") != integration_leg:
-                raise AssignmentInput(f"request_id already names a different integration_leg"
-                                      f" ({json.dumps(record.get('integration_leg'))}); a record's integration_leg is fixed when it is taken")
-            for key, value in (("inputs", inputs), ("owner_branch", owner_branch), ("settings_only", settings_only)):
-                if record.get(key) != value:
-                    raise AssignmentInput(f"request_id already names another {key} ({json.dumps(record.get(key))});"
-                                          f" a measurement's {key} is fixed when it is taken")
-            if record.get("placed_for") != placed_for:
-                raise AssignmentInput(f"request_id already names a different placed_for ({json.dumps(record.get('placed_for'))});"
-                                      f" a placed run's original request is fixed when it is taken")
+            check_same_assignment(record, request, {
+                "checkout": checkout, "triage_boxes": triage_boxes, "tip_run": tip_run, "slot_reservation": slot_reservation,
+                "reserved_by": reserved_by, "integration_leg": integration_leg, "inputs": inputs, "owner_branch": owner_branch,
+                "settings_only": settings_only, "placed_for": placed_for})
             if action == "reserve":
                 sync_directory(directory.parent)
                 sync_directory(directory)
@@ -2437,8 +2483,7 @@ def main(argv: list[str]) -> None:
                 return
             if action == "window":
                 # A retried window never dispatches again: it finishes the suspensions below.
-                if not record.get("window"):
-                    raise AssignmentInput("request_id already names a measurement that opened no window")
+                check_window_retry(record)
                 asked_deadline = record["asked_deadline"] if "asked_deadline" in record else record.get("deadline")
                 if asked_deadline != window_deadline:
                     raise AssignmentInput(f"request_id already names a window with a different deadline"
@@ -2452,18 +2497,7 @@ def main(argv: list[str]) -> None:
             else:
                 # A repeated `run` never repeats a launch: the connection that dropped after the
                 # first one may have started the runner. Only a still-reserved own record proceeds.
-                if record["state"] == "suspended":
-                    # Never dispatched, if suspended from `reserved`: the window restores it, and its
-                    # facts say when (THE HOLDER'S FACTS), as the suspension refusal below does.
-                    refuse(suspended_refusal(record, records))
-                if record["state"] != "reserved":
-                    refuse(f"assignment already dispatched (state {record['state']}); reconcile, never run twice")
-                if record.get("placed_for") is not None:
-                    # THE PLACED REQUEST: a placed run back at reserved answers a request the registry does not store.
-                    raise AssignmentInput(f"{identity} is a run placed for {record['placed_for']} and is reserved, not"
-                                          " dispatched: a placed run is never dispatched again; conclude it not-launched")
-                if record["lease_token"] != token:
-                    raise AssignmentInput("adopted assignment must be reconciled before dispatch")
+                check_dispatchable(identity, record, records, token)
                 # The dispatch step, rechecked: a reservation can wait hours for its launch.
                 if record["request"]["kind"] == "measurement":
                     check_lane_lock(record["request"]["execution_host"], map_spec, anchor, lab)
