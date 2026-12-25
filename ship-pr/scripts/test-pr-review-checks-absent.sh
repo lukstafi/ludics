@@ -1341,6 +1341,25 @@ test_a_head_past_the_grace_consults_the_filter() {
     "the recognition walked the range"
 }
 
+# Its provider sample is the first merged pull request in update order. A page that leaves the last
+# merge unknown holds back the early settle of ludics#2023 alone: here it would cost the verdict.
+test_the_recognition_does_not_need_to_know_the_last_merge() {
+  local page
+  for page in \
+    '[{merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$s}},
+      {merged_at:"2026-09-18T00:00:00Z", updated_at:"2026-09-18T00:00:00Z", head:{sha:$other}}]' \
+    '[range(20) | {merged_at:"2026-09-01T00:00:\(10 + .)Z", updated_at:"2026-09-20T00:00:00Z",
+       head:{sha:(if . == 0 then $s else $other end)}}]'; do
+    reset_fixture
+    COMMIT_AGE=1800
+    WORKFLOW_YAML="$DOCS_IGNORED_YAML"
+    MERGED_PRS_JSON=$(jq -cn --arg s "$SAMPLE_SHA" --arg other "$HEAD_SHA" "$page")
+    run_gate
+    assert_eq "$GATE_RC" 0 "the filter still clears the head ($GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "none can be created by ci" "on the filter's terms"
+  done
+}
+
 # The advisory list is the same list in both directions: the review app's own run must not hold a
 # build wait open.
 test_advisory_run_does_not_hold_the_gate() {
@@ -2804,6 +2823,7 @@ tests=(
   test_a_base_side_workflow_edit_keeps_the_head_waiting
   test_a_head_with_a_run_never_consults_the_filter
   test_a_head_past_the_grace_consults_the_filter
+  test_the_recognition_does_not_need_to_know_the_last_merge
   test_unreadable_run_list_is_unknown
   test_unreadable_push_time_is_unknown
   test_cancelled_run_is_not_absent

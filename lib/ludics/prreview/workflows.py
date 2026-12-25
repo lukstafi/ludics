@@ -169,6 +169,8 @@ class Reads:
         # The workflow files the most recent ``range_files`` call saw changed, each with the
         # newest commit that changed it.
         self.range_edits: dict[str, str] = {}
+        # ``check_apps``'s answers, by commit.
+        self._apps: dict[str, list[str] | None] = {}
 
     def _commit_cache_paths(self, sha: str) -> tuple[str, str, str] | None:
         budget = self.session.budget
@@ -484,29 +486,43 @@ class Reads:
             return None
         return [f for f in out if f]
 
-    def merged_sample(self) -> str | None:
-        """The head of the pull request merged last: "" when none was ever merged, None when the read
-        did not answer or its page does not establish which. The page lists the closed ones updated
-        last, not merged last, to the second. No pull request below a full page was merged later than
-        that page's oldest update, so a merge strictly after it, alone in its second, is the last
-        one; any other, or none, proves nothing."""
-        sample = self.read(
+    @cached_property
+    def merged_heads(self) -> tuple[str, str]:
+        """Two picks from one page of the closed pull requests, which lists those updated last:
+        - the head of the first one merged, the paths-ignore recognition's sample;
+        - the head of the one merged last, for ``no_check_provider`` alone: "none" when none ever was,
+          "-" when the page does not establish which. Merge times are to the second, and no pull
+          request below a full page was merged later than that page's oldest update, so only a merge
+          strictly after it, alone in its second, is the last one.
+        Apart on purpose: an uncertain last merge costs the early settle its grace, but the
+        recognition, which is asked past the grace too, its verdict."""
+        raw = self.read(
             [
                 "api",
                 f"repos/{self.repo}/pulls?state=closed&sort=updated&direction=desc&per_page=20",
                 "--jq",
-                "(map(select(.merged_at != null)) | max_by(.merged_at)) as $last\n"
-                '          | if length == 20 and ($last == null or $last.merged_at <= .[-1].updated_at) then "-"\n'
-                '            elif $last == null then ""\n'
-                '            elif (map(select(.merged_at == $last.merged_at)) | length) > 1 then "-"\n'
-                '            else ($last.head.sha // "-") end',
+                "map(select(.merged_at != null)) as $merged | ($merged | max_by(.merged_at)) as $last\n"
+                '          | [($merged[0].head.sha // "-"),\n'
+                '             (if length == 20 and ($last == null or $last.merged_at <= .[-1].updated_at) then "-"\n'
+                '              elif $last == null then "none"\n'
+                '              elif ($merged | map(select(.merged_at == $last.merged_at)) | length) > 1 then "-"\n'
+                '              else ($last.head.sha // "-") end)] | @tsv',
             ]
         )
-        return None if sample is None or re.search(r"[^0-9a-f]", sample) else sample
+        first, last = tab_fields(raw or "", 2)
+        return first, last
 
     def check_apps(self, sha: str) -> list[str] | None:
-        """The app of each build check run (an advisory one is none) on the commit, or None when its
-        check runs were not read whole."""
+        """The app of each build check run (an advisory one is none) on the commit, or None when it is
+        no SHA or its check runs were not read whole. Read once a commit: the two samples of
+        ``merged_heads`` are mostly one."""
+        if sha not in self._apps:
+            self._apps[sha] = self._read_check_apps(sha)
+        return self._apps[sha]
+
+    def _read_check_apps(self, sha: str) -> list[str] | None:
+        if not sha or re.search(r"[^0-9a-f]", sha):
+            return None
         raw = self.read(
             [
                 "api",
@@ -525,15 +541,8 @@ class Reads:
         rows = [tab_fields(line, 2) for line in listed.split("\n")]
         return [slug for name, slug in rows if name and not self.is_advisory(name)]
 
-    @cached_property
-    def merged_apps(self) -> list[str] | None:
-        """``check_apps`` of the pull request merged last, [] when none ever was, None when either
-        read does not say. Read once, so that a round's two questions rest on the same answer."""
-        sample = self.merged_sample()
-        return self.check_apps(sample) if sample else None if sample is None else []
-
     def providers_are_actions_only(self) -> bool:
-        apps = self.merged_apps
+        apps = self.check_apps(self.merged_heads[0])
         return bool(apps) and all(app == "github-actions" for app in apps)
 
     def no_check_provider(self, base: str) -> bool:
@@ -543,7 +552,8 @@ class Reads:
         were each read whole and carry none. Unlike ``providers_are_actions_only`` an empty sample
         is the answer here: with no workflow, no Actions check is missing from it. BOUNDARY: an app
         installed since those commits, or one that skipped both, is not seen."""
-        return self.merged_apps == [] and self.check_apps(base) == []
+        last = self.merged_heads[1]
+        return (last == "none" or self.check_apps(last) == []) and self.check_apps(base) == []
 
 
 def head_within_paths_ignore(reads: Reads, pr: str, head: str, base: str, ref: str) -> str | None:

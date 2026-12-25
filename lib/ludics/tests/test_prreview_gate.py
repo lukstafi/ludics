@@ -751,16 +751,16 @@ class GateLoop(unittest.TestCase):
         grace = "run-creation grace"
         for case, routes, want, says in (
             ("no merged PR", {}, 0, settles),
-            ("no check on either", {closed: "5a5a", merged: "0"}, 0, settles),
-            ("an advisory check", {closed: "5a5a", merged: "1\nclaude\tclaude"}, 0, settles),
+            ("no check on either", {closed: "5a5a\t5a5a", merged: "0"}, 0, settles),
+            ("an advisory check", {closed: "5a5a\t5a5a", merged: "1\nclaude\tclaude"}, 0, settles),
             ("an app on the base", {base: other}, 4, "another app's check may still appear"),
-            ("an app on the merged PR", {closed: "5a5a", merged: other}, 4,
+            ("an app on the merged PR", {closed: "5a5a\t5a5a", merged: other}, 4,
              "another app's check may still appear"),
             ("a page of the checks", {base: "101\nclaude\tclaude"}, 4, grace),
             ("the base unread", {base: None}, 4, grace),
             ("the merged PRs unread", {closed: None}, 4, grace),
-            ("a full page with none merged", {closed: "-"}, 4, "another app's check may still appear"),
-            ("the merged PR unread", {closed: "5a5a", merged: None}, 4, grace),
+            ("a full page with none merged", {closed: "-\t-"}, 4, "another app's check may still appear"),
+            ("the merged PR unread", {closed: "5a5a\t5a5a", merged: None}, 4, grace),
             ("the list unread", {"actions/workflows?per_page=100": None}, 4, grace),
             ("the head's tree unread", {"contents/.github/workflows?ref=h1": None}, 4, grace),
             ("a workflow the head adds", {"contents/.github/workflows?ref=h1": "1"}, 4, grace),
@@ -768,7 +768,7 @@ class GateLoop(unittest.TestCase):
         ):
             gh = FakeGh()
             # A sample that clears, but for what the case names, so that alone is what holds.
-            for needle, answer in {base: "0", closed: "", **routes}.items():
+            for needle, answer in {base: "0", closed: "-\tnone", **routes}.items():
                 if answer is None:
                     gh.on(needle, rc=1, err=down)
                 else:
