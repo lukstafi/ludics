@@ -241,7 +241,10 @@ There are two locks per box, because "in use" is two different claims:
 - `<box>.lock`, the **lane** lock — "no other lane runs on this box". A harness that is about to
   work on a box takes this one, for as long as it is working; `wake-lab.sh lock-path <box>`
   answers its path. The contract is only the path and a one-line holder description, so the
-  reserving tool needs nothing installed from here.
+  reserving tool needs nothing installed from here. The path is answered on the lab host alone:
+  the fleet's registry reads lane locks in that machine's directory, so where `FLEET_LOCAL_BOX` is
+  not `FLEET_LAB_HOST` (default `mac-studio`), or is not set, `lock-path` prints no path, says why
+  on stderr and exits 1 (ludics#504).
 - `<box>.hold.lock`, the **hold** lock — "this box's VM must not be destroyed". `--hold` takes it
   and the Windows-side holder carries it until `unhold`.
 
@@ -294,7 +297,8 @@ still takes its lane lock while that box's hold lock is held. The checkout is re
 read-only. Where it is absent, as in CI, the case prints a named `SKIP:` line that the summary
 counts, so a green run says what it did not check. The sweep checks part of the contract from
 its side at startup: `lab_contract_check` in ocannl-staging's `tools/lab-map.sh` asks
-`wake-lab.sh lock-path` for each lane box and refuses the run on a mismatch. That covers the
+`wake-lab.sh lock-path` for each lane box and refuses the run on a mismatch, a refused `lock-path`
+included, so a sweep started off the lab host ends before any lane does. That covers the
 directory and the `<box>.lock` name for the boxes a run selects; the hold-lock fact, and the
 behaviour behind the files, are `test-wake-lab.sh`'s alone.
 

@@ -57,6 +57,9 @@ trap 'suite_rc=$?; declare -F kill_stub_holders >/dev/null 2>&1 && kill_stub_hol
 # `env`.
 LOCKS="$TMP/locks"; mkdir -p "$LOCKS"
 WAKE_LAB_LOCK_DIR="$LOCKS"; export WAKE_LAB_LOCK_DIR
+# ...and this machine is the lab host, whatever the box running the suite is called: `lock-path`
+# answers nowhere else (ludics#504), and CI's runner has no fleet name at all.
+export FLEET_LOCAL_BOX=suite-lab FLEET_LAB_HOST=suite-lab
 # ...and the execution registry `status` counts reservations from (ludics-lite#359) and every
 # destroyer reads before it acts (#445): a stub reader, so no case reads the real registry or asks
 # the anchor box over ssh. It prints FW_LISTING, by default an empty registry, with status FW_RC;
@@ -2672,6 +2675,34 @@ out=$(env WAKE_LAB_HOSTS="$TMP/absent.sh" WAKE_LAB_LOCK_DIR="$LOCKS" "$WL" lock-
 [ "$rc" -eq 0 ] && [ "$out" = "$LOCKS/minix.lock" ] && grep -q 'minix-amd-wsl is an ssh alias of minix' "$TMP/alias.err" \
   && ok "lock-path takes an ssh alias as its box, answering that box's lock (rc=$rc)" \
   || ko "lock-path on an alias did not answer minix's lock (rc=$rc) -- $out / $(cat "$TMP/alias.err")"
+# The registry reads the lab host's lock directory alone, so off that machine there is no path to
+# answer (ludics#504): nothing on stdout, where a caller that ignores the status would take it for
+# one, and on stderr both machines, or the setting that is missing.
+lock_path_as() { # lock_path_as <env args...> -- the answer in $out, stderr in $err, status in $rc
+  out=$(env "$@" WAKE_LAB_HOSTS="$TMP/absent.sh" "$WL" lock-path minix 2>"$TMP/lab-host.err"); rc=$?
+  err=$(cat "$TMP/lab-host.err")
+}
+lock_path_as FLEET_LOCAL_BOX=other-box FLEET_LAB_HOST=the-lab
+[ "$rc" -eq 1 ] && [ -z "$out" ] && [[ "$err" == *REFUSED*"other-box (FLEET_LOCAL_BOX)"*"the-lab (FLEET_LAB_HOST)"* ]] \
+  && ok "lock-path off the lab host is refused with no path, naming both machines" \
+  || ko "lock-path off the lab host was not refused by name (rc=$rc) -- $out / $err"
+lock_path_as -u FLEET_LAB_HOST FLEET_LOCAL_BOX=other-box
+[ "$rc" -eq 1 ] && [ -z "$out" ] && [[ "$err" == *"mac-studio (FLEET_LAB_HOST)"* ]] \
+  && ok "...and an undeclared lab host is mac-studio, the registry's own default" \
+  || ko "lock-path with no FLEET_LAB_HOST did not refuse against mac-studio (rc=$rc) -- $out / $err"
+for unnamed in "-u FLEET_LOCAL_BOX" "FLEET_LOCAL_BOX="; do
+  # shellcheck disable=SC2086 # `-u NAME` is two words
+  lock_path_as $unnamed FLEET_LAB_HOST=local
+  [ "$rc" -eq 1 ] && [ -z "$out" ] && [[ "$err" == *"REFUSED: FLEET_LOCAL_BOX is not set"* ]] \
+    && ok "...and a machine with no fleet name is refused, naming the missing setting (env $unnamed)" \
+    || ko "lock-path with no local fleet name was not refused for it (env $unnamed, rc=$rc) -- $out / $err"
+done
+for lab in OTHER-Box local; do
+  lock_path_as FLEET_LOCAL_BOX=other-box FLEET_LAB_HOST="$lab"
+  [ "$rc" -eq 0 ] && [ "$out" = "$LOCKS/minix.lock" ] && [ -z "$err" ] \
+    && ok "...while FLEET_LAB_HOST=$lab names this machine, as the registry reads it, and is answered" \
+    || ko "FLEET_LAB_HOST=$lab did not name the local machine (rc=$rc) -- $out / $err"
+done
 
 # --- the lock contract with the ocannl sweep, compared across the two repositories ---------------
 # Every case above pins this side against a literal; none of them compares the two sides, and the
