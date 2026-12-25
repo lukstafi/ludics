@@ -1555,6 +1555,19 @@ control_run() {
   CONTROL_ERR=$(cat "$CONTROL_ROOT/err")
 }
 
+# copy_checkout <dir>: pr-review.sh in a copy of the checkout's layout, with the wrapper and the
+# package files the verbs of these controls run (`rounds`, `reply`), and no other: each file copied
+# is an input of this suite's green (ludics#2026). A verb that comes to import another part of the
+# package fails here on the missing module.
+copy_checkout() {
+  local checkout="$TEST_LIB_DIR/../.."
+  mkdir -p "$1/ship-pr/scripts" "$1/scripts" "$1/lib/ludics/prreview" &&
+    cp "$HELPER" "$1/ship-pr/scripts/" &&
+    cp -p "$checkout/scripts/py" "$1/scripts/" &&
+    cp "$checkout"/lib/ludics/*.py "$1/lib/ludics/" &&
+    cp "$checkout"/lib/ludics/prreview/*.py "$1/lib/ludics/prreview/"
+}
+
 # mutation_copy <destination> <old> <new>: patch exactly one literal occurrence in the sourced
 # preamble. Restricting the patch to the sourced section keeps the mutation's own quoted recipe
 # out of its match count. The tracked file is read only; a missing/ambiguous target refuses
@@ -1809,10 +1822,8 @@ test_the_forward_leaves_nothing_in_tmpdir() {
   # The control: a checkout copy whose forward never removes the file. A copy of the checkout's
   # layout, so the copy's scripts/py and lib are found where the forward looks for them.
   bare="$root/checkout"
-  mkdir -p "$bare/ship-pr/scripts" "$bare/scripts"
-  cp "$HELPER" "$TEST_LIB_FILE" "$bare/ship-pr/scripts/"
-  cp -p "$TEST_LIB_DIR/../../scripts/py" "$bare/scripts/"
-  cp -pR "$TEST_LIB_DIR/../../lib" "$bare/"
+  copy_checkout "$bare" || bail "could not copy the checkout (setup)"
+  cp "$TEST_LIB_FILE" "$bare/ship-pr/scripts/"
   perl -0777 -i -pe 'my $n = s/\n    rm -f "\$state"\n/\n/; die "expected one removal to delete, found $n\n" unless $n == 1' \
     "$bare/ship-pr/scripts/pr-review.sh"
   cp "$CONTROL_FILE" "$bare/ship-pr/scripts/control.sh"
@@ -1823,6 +1834,27 @@ test_the_forward_leaves_nothing_in_tmpdir() {
   assert_contains "$(find "$tmp" -mindepth 1 -print)" "/pr-review-bridge." \
     "control: without the removal the bridge file is left behind, so the assertion above can fail"
   rm -rf "$tmp"
+}
+
+# What the copy leaves out it never opens: a file copied and then removed was read, and an edit to
+# it would void this suite's green. So a cp that refuses any argument holding such a file still
+# makes the whole copy.
+test_the_copied_checkout_reads_only_what_its_verbs_run() {
+  local root said
+  test_tmpdir root copy-inputs
+  mkdir "$root/bin"
+  cat >"$root/bin/cp" <<EOF
+#!/bin/sh
+for arg; do
+  if [ -n "\$(find "\$arg" '(' -path '*/tests/test_*.py' -o -path '*/ludics/fleetworker/*' -o -path '*/ludics/README.md' ')' 2>/dev/null)" ]; then
+    echo "cp was given \$arg" >&2; exit 2
+  fi
+done
+exec '$(command -v cp)' "\$@"
+EOF
+  chmod +x "$root/bin/cp"
+  said=$(PATH="$root/bin:$PATH" && copy_checkout "$root/copy" 2>&1) || bail "the copy reads a file its verbs do not run: $said"
+  [ -f "$root/copy/lib/ludics/prreview/core.py" ] || bail "the copy holds no package"
 }
 
 # The network guard (ludics#939), shown both ways. A throwaway suite's case runs pr-review.sh as a
@@ -1925,10 +1957,7 @@ test_a_child_s_gh_call_is_refused_and_fails_its_case() {
   rm -f "$root/go"
   # The control: the guard reverted in a copy, beside a copy of the checkout's layout.
   bare="$root/copy"
-  mkdir -p "$bare/ship-pr/scripts" "$bare/scripts"
-  cp "$HELPER" "$bare/ship-pr/scripts/"
-  cp -p "$TEST_LIB_DIR/../../scripts/py" "$bare/scripts/"
-  cp -pR "$TEST_LIB_DIR/../../lib" "$bare/"
+  copy_checkout "$bare" || bail "could not copy the checkout (setup)"
   lib="$bare/ship-pr/scripts/$LIB_BASENAME"
   mutation_copy "$lib" 'export PATH="$LIB_GH_GUARD:$PATH"
 export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$GIT_CEILING_DIRECTORIES}"' ':'
@@ -3175,6 +3204,7 @@ tests=(
   test_tmpdir_writes_to_a_target_named_dir
   test_tmpdir_refuses_a_name_it_uses
   test_the_forward_leaves_nothing_in_tmpdir
+  test_the_copied_checkout_reads_only_what_its_verbs_run
   test_a_child_s_gh_call_is_refused_and_fails_its_case
   test_a_trap_in_pr_review_sh_is_refused
   test_gh_fixture_parse

@@ -20,7 +20,7 @@ that block every line is one of:
   A name bound any other way (a tuple target, an import, a
   ``for``, a name under an ``if``) is no part, and a module whose source does not parse has none.
   The one directory word allowed alongside modules is exactly ``issue-wave/templates/``, and the
-  one other kind of word is a file outside the package, exactly one of ``FILES`` below (#1920);
+  one other kind of word is a file that is no module, exactly one of ``FILES`` below (#1920);
 - a SUITE line: exactly four spaces, then words as POSIX ``shlex`` splits
   them. The first is a suite's path from the checkout root, or a glob (``*``, ``?``, ``[``; read
   by ``fnmatch``, whose ``*`` also crosses a ``/``) matching at least one. A suite is a
@@ -57,7 +57,25 @@ from ludics.checkprompts.tree import Report, Tree
 
 PACKAGE = "lib/ludics"
 TEMPLATES = "issue-wave/templates/"
-FILES = ("scripts/wake-lab.sh", ".github/workflows/macos-weekly.yml", "ship-pr/scripts/pr-review-api-contract.sh")
+# A file is listed only once its readers have been looked up: cijobs.py skips the jobs its line leaves out.
+FILES = (
+    "scripts/wake-lab.sh",
+    "scripts/wake-lab-wsl.sh",
+    "scripts/wake-lab-idle.sh",
+    "scripts/wake-lab-hosts.example.sh",
+    ".github/workflows/macos-weekly.yml",
+    "ship-pr/scripts/pr-review-api-contract.sh",
+    "ship-pr/scripts/pr-review.sh",
+    "issue-wave/scripts/fleet-worker.sh",
+    "scripts/py",
+    "README.md",
+    "lib/ludics/README.md",
+    ".github/wave-brief.md",
+    "scripts/prompt-word-ceilings.txt",
+    "scripts/python-test-cuts.txt",
+    "scripts/python-timings.py",
+    "scripts/run-python-tests.py",
+)
 type SuiteMap = dict[str, list[tuple[str, ...]]]
 README = "lib/ludics/README.md"
 HEADING = "## Which suites drive each module"

@@ -299,8 +299,10 @@ From the checkout root, `scripts/py -m ludics.owed --base origin/main` prints th
 the committed diff from the merge base to HEAD. Add `--head REF` to inspect another tip against
 the checkout's current map. Use `--paths PATH ...` instead for checkout-relative paths without
 hunks (whole files). The one directory key, `issue-wave/templates/`, covers every path below it.
-The files outside the package that may have a line are `FILES` in `checkprompts/suitemap.py`.
-Output names uncovered paths for a person to assess. See `owed.py` for the exact boundaries.
+The files that are no module and may have a line are `FILES` in `checkprompts/suitemap.py`.
+A `#` line is a note, every other line a command. The notes name uncovered paths for a person to
+assess, what forced the whole line of a module that has parts, and uncommitted changes, which are
+not read. See `owed.py` for the exact boundaries.
 CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips
 (#938), so a line that is too short also skips the suite there, until `main`'s full run.
 So give a module the suites of every job that runs its code, not only of its own command:
@@ -325,6 +327,22 @@ check" copies it into its mirror of the suite. A run of several sections reads w
 reads. `prreview/mergebuild.py` is an input of the "prs (" section, which installs it, and of the
 whole-checkout one alone: only `prs` loads it, inside `supervision.merge_builds`.
 
+The inputs of the other suites that copy the package (ludics#2026), each with its own file:
+
+- `test-pr-review-lib.sh`: `pr-review.sh`, `scripts/py`, the package's top-level modules and
+  `prreview/`. No other part of the package, so an edit to `fleetworker/`, to a unit test or to this
+  README leaves its green standing.
+- `test-fleet-execution.py`: `fleet-worker.sh`, `scripts/py`, `scripts/wake-lab.sh`, and the package
+  without `tests/` and this README.
+- `test-cache-misses.py`: `cache-misses.py`, `fleet-worker.sh`, `scripts/py`, and the package without
+  `tests/`. It copies this README.
+- `test-post-merge-cleanup.sh`, `scripts/test-py.sh` and CI's `run-pr-review-hostile.sh` copy all of
+  `lib/`, so any edit there, a unit test's included, voids their greens.
+
+The suites of the lint guards sweep the checkout: an edit to a tracked shell file voids the green of
+each one `owed` names in its note, and `check-bidi-controls.sh` reads every tracked text file,
+`check-mkdir-claims.sh` every Python file too.
+
 ```
 issue-wave/templates/
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
@@ -338,6 +356,19 @@ issue-wave/templates/
 scripts/wake-lab.sh
     scripts/test-wake-lab-linux.sh
     scripts/test-wake-lab.sh
+    issue-wave/scripts/test-fleet-execution.py
+
+scripts/wake-lab-wsl.sh
+    scripts/test-wake-lab-linux.sh
+    scripts/test-wake-lab.sh
+    scripts/test-check-ps-pipes.sh
+
+scripts/wake-lab-hosts.example.sh
+    scripts/test-wake-lab-linux.sh
+    scripts/test-wake-lab.sh
+
+scripts/wake-lab-idle.sh
+    scripts/test-wake-lab-idle.sh
 
 .github/workflows/macos-weekly.yml
     issue-wave/scripts/test-fleet-worker.sh "shard selection"
@@ -348,6 +379,46 @@ scripts/wake-lab.sh
 
 ship-pr/scripts/pr-review-api-contract.sh
     ship-pr/scripts/test-pr-review-api-contract.sh
+
+ship-pr/scripts/pr-review.sh
+    ship-pr/scripts/test-pr-review-*.sh
+
+issue-wave/scripts/fleet-worker.sh
+    issue-wave/scripts/test-fleet-worker.sh usage "execution slot" "the real checkout"
+    issue-wave/scripts/test-fleet-execution.py
+    issue-wave/scripts/test-cache-misses.py
+    ship-pr/scripts/test-pr-review-merge.sh
+    lib/ludics/tests/test_checkprompts_cli.py
+
+scripts/py
+    scripts/test-py.sh
+    issue-wave/scripts/test-fleet-worker.sh
+    issue-wave/scripts/test-fleet-execution.py
+    issue-wave/scripts/test-cache-misses.py
+    ship-pr/scripts/test-pr-review-*.sh
+    ship-pr/scripts/test-post-merge-cleanup.sh
+    scripts/test-check-bidi-controls.sh
+    scripts/test-check-mkdir-claims.sh
+    scripts/test-check-ps-pipes.sh
+    scripts/test-run-against-base.sh
+    scripts/test-sync-routines.sh
+
+README.md
+    issue-wave/scripts/test-fleet-worker.sh "the real checkout"
+    scripts/test-sync-routines.sh
+
+lib/ludics/README.md
+    lib/ludics/tests/test_owed.py
+    lib/ludics/tests/test_cijobs.py
+
+.github/wave-brief.md
+    lib/ludics/tests/test_fleetworker_wave.py
+
+scripts/prompt-word-ceilings.txt
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+scripts/python-test-cuts.txt scripts/python-timings.py scripts/run-python-tests.py
+    scripts/test-python-shards.py
 
 owed.py
     lib/ludics/tests/test_owed.py
@@ -1130,13 +1201,26 @@ prreview/closekw.py
     lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_wave_unprep.py
 
-prreview/gate.py prreview/ere.py prreview/checkruns.py prreview/images.py
+prreview/gate.py prreview/ere.py prreview/checkruns.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-base-*.sh
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-lib.sh
     ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-watch.sh
+
+prreview/images.py
+    ship-pr/scripts/test-pr-review-api-contract.sh
+    ship-pr/scripts/test-pr-review-checks-absent.sh
+    ship-pr/scripts/test-pr-review-merge.sh
+    ship-pr/scripts/test-pr-review-base-*.sh
+    ship-pr/scripts/test-pr-review-budget.sh
+    ship-pr/scripts/test-pr-review-lib.sh
+    ship-pr/scripts/test-pr-review-retry.sh
+    ship-pr/scripts/test-pr-review-status.sh
+    ship-pr/scripts/test-pr-review-watch.sh
 
 prreview/workflows.py prreview/workflow_yaml.py
     ship-pr/scripts/test-pr-review-base-*.sh

@@ -1,6 +1,8 @@
 """Regression paths from the at-open checkpoints and the limits of narrowing."""
 
+import ast
 import contextlib
+import re
 import shlex
 import shutil
 import tempfile
@@ -53,9 +55,62 @@ class Selections(unittest.TestCase):
         for name in ("reply", "retry", "lib", "status", "watch", "budget"):
             self.assertEqual(lines.count(f"{BASH} ship-pr/scripts/test-pr-review-{name}.sh"), 1)
 
+    def test_files_that_are_no_module(self) -> None:
+        """What each of these printed was only `# no suite mapping`, or left the named suites out."""
+        fleet, execution, misses = (f"{BASH} {FLEET}", f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py",
+                                    f"{BASH} python3 issue-wave/scripts/test-cache-misses.py")
+        reviews = [f"{BASH} ship-pr/scripts/test-pr-review-{name}.sh" for name in ("lib", "merge", "status", "watch")]
+        for path, want in (
+            ("lib/ludics/prreview/gate.py", reviews),
+            ("ship-pr/scripts/pr-review.sh", reviews),
+            ("issue-wave/scripts/fleet-worker.sh", [fleet, execution, misses, reviews[1]]),
+            ("scripts/py", [f"{BASH} scripts/test-py.sh", fleet, execution, misses, *reviews]),
+            ("scripts/wake-lab.sh", [execution]),
+            ("scripts/wake-lab-wsl.sh", [f"{BASH} scripts/test-wake-lab{name}.sh" for name in ("", "-linux")]),
+            ("scripts/wake-lab-idle.sh", [f"{BASH} scripts/test-wake-lab-idle.sh"]),
+            ("scripts/run-python-tests.py", [f"{BASH} python3 scripts/test-python-shards.py"]),
+            ("lib/ludics/README.md", ["scripts/py -m unittest ludics.tests.test_owed"]),
+        ):
+            with self.subTest(path):
+                lines = self.select(path)
+                for command in want:
+                    self.assertTrue(any(line == command or line.startswith(command + " ") for line in lines), command)
+                self.assertNotIn("# no suite mapping", "\n".join(lines))
+
+    def test_what_no_suite_covers_says_so(self) -> None:
+        for path, want in (
+            ("lib/ludics/tests/fake.py", "# only unit modules import helper lib/ludics/tests/fake.py, and CI runs them all"),
+            ("scripts/run-bash32.sh", "# only guards of preflight.sh cover scripts/run-bash32.sh: bash32-wrapper"),
+            ("ship-pr/SKILL.md", "# only guards of preflight.sh cover ship-pr/SKILL.md: prompt-fixtures prompt-checks-fixtures"),
+            ("lib/ludics/prreview/__init__.py", "# no suite mapping: lib/ludics/prreview/__init__.py"),
+        ):
+            with self.subTest(path):
+                self.assertEqual(self.select(path)[0], want)
+
+    def test_only_unit_modules_import_the_helpers(self) -> None:
+        tree = Tree(str(ROOT))
+        for suite in suitemap.suites(tree):
+            if suite.startswith(owed.UNITS):
+                continue
+            text = tree.read(suite) or ""
+            if suite.endswith(".py"):
+                names = [name for node in ast.walk(ast.parse(text)) if isinstance(node, (ast.Import, ast.ImportFrom))
+                         for name in [getattr(node, "module", None) or "", *(a.name for a in node.names)]]
+                self.assertFalse([name for name in names if name.startswith("ludics.tests")], suite)
+            for helper in tree.files(owed.UNITS + "*.py"):
+                if not helper.rsplit("/", 1)[-1].startswith(("test_", "__init__")):
+                    self.assertNotIn(helper, text, suite)
+
+    def test_a_script_edit_names_the_suites_that_sweep(self) -> None:
+        self.assertEqual(self.select("scripts/wake-lab-idle.sh")[-2:], [owed.SWEEP_NOTE, owed.CARRY_NOTE])
+        self.assertEqual(self.select("lib/ludics/owed.py")[-1], owed.CARRY_NOTE)
+        self.assertNotIn(owed.SWEEP_NOTE, self.select("lib/ludics/owed.py"))
+        # The suites that judge the checkout they are in, and the one that classifies every suite.
+        judges = [suite for suite in suitemap.suites(Tree(str(ROOT))) if suite.startswith("scripts/test-check-")
+                  and re.search(r'^expect "(this checkout|the current repository tree) passes', (ROOT / suite).read_text(), re.M)]
+        self.assertCountEqual(owed.SWEEPS, [*judges, "scripts/test-suite-foot.sh"])
+
     def test_guards_templates_and_uncovered(self) -> None:
-        self.assertEqual(self.select("lib/ludics/README.md")[-2:], [
-            "npx --yes pyright@1.1.414", owed.UNIT_NOTE])
         lines = self.select("issue-wave/templates/shared/landing.md", "bad\nname")
         self.assertIn(f"{LAUNCH} 'wave kit'", lines)
         for name in ("fleetworker_wave", "fleetworker_wavecritiques", "fleetworker_waveabjudge",
@@ -196,17 +251,60 @@ class CommittedRange(unittest.TestCase):
             self.select("lib/ludics/fleetworker/slot.py", *WHOLE)))
 
     def test_files_outside_the_package(self) -> None:
-        self.assertEqual(self.select("scripts/wake-lab.sh", "\n", "\n# edit\n"), [
-            f"{BASH} scripts/test-wake-lab-linux.sh",
-            f"{BASH} scripts/test-wake-lab.sh"])
-        self.assertEqual(self.select(".github/workflows/macos-weekly.yml", "\n", "\n# edit\n"), [
-            f"{LAUNCH} 'shard selection'",
-            "scripts/py -m unittest ludics.tests.test_localci",
-            "scripts/py -m unittest ludics.tests.test_prreview_base",
-            "# CI (ubuntu): scripts/test-workflow-reporters.py",
-            f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"])
-        self.assertEqual(self.select("ship-pr/scripts/pr-review-api-contract.sh", "\n", "\n# edit\n"), [
-            f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"])
+        for path, want in (
+            ("scripts/wake-lab.sh", [
+                f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py",
+                f"{BASH} scripts/test-wake-lab-linux.sh",
+                f"{BASH} scripts/test-wake-lab.sh",
+                owed.SWEEP_NOTE]),
+            (".github/workflows/macos-weekly.yml", [
+                f"{LAUNCH} 'shard selection'",
+                "scripts/py -m unittest ludics.tests.test_localci",
+                "scripts/py -m unittest ludics.tests.test_prreview_base",
+                "# CI (ubuntu): scripts/test-workflow-reporters.py",
+                f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
+            ("ship-pr/scripts/pr-review-api-contract.sh", [
+                f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh",
+                owed.SWEEP_NOTE]),
+        ):
+            with self.subTest(path):
+                self.assertEqual(self.select(path, "\n", "\n# edit\n"), [*want, owed.CARRY_NOTE])
+
+    def test_a_whole_file_names_what_forced_it(self) -> None:
+        transport, config = "lib/ludics/fleetworker/transport.py", "lib/ludics/fleetworker/config.py"
+        text = (ROOT / transport).read_text(encoding="utf-8")
+        line = text[:text.index("UNREACHABLE = 255")].count("\n") + 1
+        for path, old, new, why in (
+            (transport, "UNREACHABLE = 255", "UNREACHABLE = 254", f"line {line} is outside its parts, UNREACHABLE"),
+            (transport, '"""Reaching', '"""Reaching:', "line 1 is outside its parts"),
+            (config, "    lab_host: str\n", "    lab_host: str | None\n",
+             "Config or load_config changed by more than one new field with one reader"),
+        ):
+            with self.subTest(why):
+                lines = self.select(path, old, new)
+                self.assertEqual(lines[0], f"# whole file {path}: {why}")
+                self.assertIn(LAUNCH, lines)
+        lines = self.select(FLEET, "\nSECTIONS=(", "\n# edit\nSECTIONS=(")
+        self.assertRegex(lines[0], rf"^# {FLEET} changed: all sections, line [0-9]+ is outside its parts$")
+        # A module with no parts has the one line, so nothing forced it.
+        self.assertFalse(any(line.startswith("# whole file") for line in self.select(
+            "lib/ludics/fleetworker/slot.py", *WHOLE)))
+
+    def test_uncommitted_edits_are_named(self) -> None:
+        def select(*args: str) -> proc.Completed:
+            return proc.run_tool(str(ROOT / "scripts/py"), ["-m", "ludics.owed", "--base", "main", *args], cwd=self.tmp)
+
+        clean = select()
+        target = Path(self.tmp) / "lib/ludics/fleetworker/slot.py"
+        text = target.read_text(encoding="utf-8")
+        try:
+            target.write_text(text + "# edit\n", encoding="utf-8")
+            dirty, named = select(), select("--head", "main")
+        finally:
+            target.write_text(text, encoding="utf-8")
+        self.assertEqual((clean.stdout, named.stdout), ("", ""))
+        self.assertEqual((dirty.rc, dirty.stdout),
+                         (clean.rc, "# uncommitted changes were not read, in lib/ludics/fleetworker/slot.py\n"))
 
     def test_merge_build_without_its_neighbours(self) -> None:
         shards = f"{BASH} python3 scripts/test-python-shards.py"

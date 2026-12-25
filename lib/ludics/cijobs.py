@@ -16,7 +16,8 @@ UNDECIDED, which skips nothing at all, whatever else the diff holds:
   names the file outside its comments (a library that suites source, a suite another one reads);
 - a module of the suite map, or a path below its ``issue-wave/templates/``: the jobs that run a suite
   of the lines ``ludics.owed`` selects for the change, parts included, and the package jobs;
-- a path of READ_BY below: the jobs that run the suites named there, and the package jobs;
+- a file the suite map names outside its modules (``FILES`` in checkprompts/suitemap.py): the jobs
+  that run a suite of its line, and the package jobs, whose unit modules may read any of them;
 - any other Markdown file: none (the ``prompts`` job, never skipped, reads those).
 An empty diff is undecided too. A deleted or renamed-away module or suite is on no list, so it is
 undecided. The map is its author's reading of the call paths, and a job skipped on a line that is
@@ -47,29 +48,6 @@ USAGE = "usage: scripts/py -m ludics.cijobs (--base REF [--head REF] | --paths P
 PACKAGE_JOBS = frozenset(("python", "python-unit"))
 PR_REVIEW = "ship-pr/scripts/test-pr-review-*.sh"
 HOSTILE_RUNNER = "ship-pr/scripts/run-pr-review-hostile.sh"
-# Files no suite-map line can name, each with the suites that run or read the live file. The unit
-# modules may read any of them. A file is listed only once its readers have been looked up.
-READ_BY: Mapping[str, tuple[str, ...]] = {
-    # The launcher's suite extracts and executes its install loops.
-    "README.md": (owed.FLEET,),
-    # test_cijobs.py and test_owed.py judge the map in it.
-    "lib/ludics/README.md": (),
-    # test_fleetworker_wave.py renders briefs with it as their project part.
-    ".github/wave-brief.md": (),
-    # The merge suite's builds ask its real `execution slot --probe`. The other suites that name
-    # these two shims plant a stand-in under the same name.
-    "issue-wave/scripts/fleet-worker.sh": (
-        owed.FLEET, "issue-wave/scripts/test-fleet-execution.py", "issue-wave/scripts/test-cache-misses.py",
-        "ship-pr/scripts/test-pr-review-merge.sh"),
-    "ship-pr/scripts/pr-review.sh": (PR_REVIEW,),
-    "scripts/wake-lab-idle.sh": ("scripts/test-wake-lab-idle.sh",),
-    # Read by check-prompts and by the unit shards' runner.
-    "scripts/prompt-word-ceilings.txt": (),
-    "scripts/python-test-cuts.txt": (),
-    "scripts/python-timings.py": (),
-    "scripts/run-python-tests.py": (),
-}
-
 JOB = re.compile(r"  ([A-Za-z0-9_-]+):")
 NEEDS = re.compile(r"    needs:.*\bchanges\b")
 CONDITION = "if: ${{{{ !cancelled() && !contains(needs.changes.outputs.skip, ' {job} ') }}}}"
@@ -156,12 +134,12 @@ def reached(change: owed.Change, diff: list[owed.Change], tree: Tree, mapping: s
     keys: list[str] = []
     if path.startswith(sm.TEMPLATES) and sm.TEMPLATES in mapping:
         keys = [sm.TEMPLATES]
+    elif path in sm.FILES and path in mapping:
+        keys = [path]
     elif module != path and module in mapping:
         keys = owed.module_keys(change, module, mapping, diff)
     if keys:
         return PACKAGE_JOBS | jobs.running({run[0] for key in keys for run in mapping[key]})
-    if path in READ_BY:
-        return PACKAGE_JOBS | jobs.running({s for s in known if any(fnmatchcase(s, g) for g in READ_BY[path])})
     return frozenset() if path.endswith(".md") else None
 
 
