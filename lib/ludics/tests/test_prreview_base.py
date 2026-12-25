@@ -2033,6 +2033,28 @@ class IntegrationLegs(unittest.TestCase):
                 rc, out, _ = self._base(self._world(*rows), BOTH, "--wait=0")
                 self.assertEqual(rc, 1, out)
 
+    def test_the_tips_own_red_holds_under_another_commits_newer_green(self) -> None:
+        """The automated reviewer's finding on ludics#2025: a branch reset to a commit its push run had
+        failed. The interim's source is the same set of legs, so a re-run in flight changes nothing."""
+        red = {"conclusion": "failure", "head_sha": C, "id": 5, "run_attempt": 1}
+        for name, rows in (("no run in flight", [self.OLDER, red]),
+                           ("the tip's re-run in flight", [{**self.FLYING, "head_sha": C, "id": 9}, self.OLDER, red])):
+            for flags in ((), ("--wait=0",), ("--wait=120", "--interim")):
+                with self.subTest(name, flags=flags):
+                    rc, out, _ = self._base(self._world(*rows), BOTH, *flags)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(f"  RED      ci — failure at {C[:8]}", out)
+            answers = self._world(*rows)
+            answers["repos/o/r/contents/.github/ship-pr-advisory-checks"] = ADVISORY
+            answers["repos/o/r/actions/runs/5/attempts/1/jobs?per_page=100"] = json.dumps(
+                {"jobs": [job(UBUNTU, "success"), job(MAC, "failure")]})
+            with self.subTest(name, only="advisory jobs"):
+                rc, out, _ = self._base(answers, BOTH, "--wait=0", "--snapshot", "--interim", "--advisory-red", "@DIR@/adv.json")
+                self.assertEqual(rc, 0, out)
+        with self.subTest("the tip's own green there"):
+            rc, out, _ = self._base(self._world(self.OLDER, {**red, "conclusion": "success"}), BOTH)
+            self.assertEqual(rc, 0, out)
+
     def test_an_older_red_in_advisory_jobs_alone_does_not_hold(self) -> None:
         answers = self._world({"conclusion": "failure", "head_sha": B, "id": 5, "run_attempt": 1})
         answers["repos/o/r/contents/.github/ship-pr-advisory-checks"] = ADVISORY

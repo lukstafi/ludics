@@ -543,7 +543,8 @@ def load_records(path: str) -> list[Record]:
 #
 # At the tip that green stands in for a push run that has not judged it -- queued, in flight, stopped
 # or absent -- and older runs in flight do not hold it (`Wait.legs_stand`). A JUDGED push red holds,
-# the tip's or an older commit's, until a push run answers it: a leg runs the jobs its box can, not
+# the tip's (also under another commit's newer verdict, in the rows the round read) or an older
+# commit's, until a push run answers it: a leg runs the jobs its box can, not
 # the workflow's others (a Windows one), so its pass is no answer to them. A workflow no push run of
 # which stands on the branch is not covered. Before such a green, the tip's run is read again by id,
 # since one that finished meanwhile is the tip's verdict (`Wait.recheck`).
@@ -2190,6 +2191,11 @@ class Wait:
             rnd.red_at_tip += 1
             out.append(f"  RED      integration legs — {legs.why}\n")
         for f in rnd.folded:
+            if legs.verdict == "green" and legs.workflow and f.vsha != tip:
+                # The tip's own red under another commit's newer verdict (a branch reset to an older
+                # SHA) is no run the legs stand in for: it is read as if only the tip had runs.
+                own = fold([r for r in raw if r.wid == f.wfid and r.head_sha == tip])
+                f = own[0] if own and conclusion_class(own[0].vconcl) == "red" else f
             name, status, sha = f.name, f.status, f.sha
             concl, csha, cwhen, curl = f.concl, f.csha, f.cwhen, f.curl
             if not name or b.is_advisory(name):
