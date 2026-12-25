@@ -1847,7 +1847,7 @@ class ReferenceDiscoveryTest(Case):
         cli.cleanup()
         fake_src = os.path.join(self.base, "checkout")
         drift_tree(fake_src)
-        copy_prompts(fake_src, WORKER, cli.ROSTER_SOURCE, cli.PLANNER)
+        copy_prompts(fake_src, WORKER, cli.ROSTER_SOURCE, cli.PLANNER, cli.ROUTINE_PLANNER)
         return fake_src
 
     def unused_ref_name(self, fake_src: str, stem: str, suffix: str = ".md") -> str:

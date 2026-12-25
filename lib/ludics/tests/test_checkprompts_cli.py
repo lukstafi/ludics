@@ -1227,13 +1227,14 @@ class SlotCountTest(Case):
 
 
 # --- the fleet roster's prose lists (#853) ------------------------------------------------------
-# The planner's box-name sentence and issue-wave's fleet bullet, held to DEFAULT_BOXES in the
+# The planners' box-name sentences and issue-wave's fleet bullet, held to DEFAULT_BOXES in the
 # worker's config.py. The tree is the real files, copied, as the slot tree is: both READMEs for the
 # index lookup, link_targets() for the link check, and no fleet-worker.sh or fixture, so neither of
 # those agreements applies.
 
 ROSTER_SOURCE = "lib/ludics/fleetworker/config.py"
-PLANNER = "routines/daily-issue-planning/SKILL.md"
+PLANNER = "issue-planning/SKILL.md"
+ROUTINE_PLANNER = "routines/daily-issue-planning/SKILL.md"
 FLEET = "issue-wave/SKILL.md"
 SPARE = "spare-box"  # a box no roster names
 
@@ -1251,7 +1252,7 @@ def roster() -> tuple[str, ...]:
 
 def roster_tree(root: str) -> None:
     shutil.rmtree(root, ignore_errors=True)
-    copy_prompts(root, "README.md", "routines/README.md", FLEET, PLANNER, *link_targets(), ROSTER_SOURCE)
+    copy_prompts(root, "README.md", "routines/README.md", FLEET, PLANNER, ROUTINE_PLANNER, *link_targets(), ROSTER_SOURCE)
 
 
 def roster_value(root: str, *, to: str) -> None:
@@ -1259,7 +1260,7 @@ def roster_value(root: str, *, to: str) -> None:
 
 
 class RosterListsTest(Case):
-    AGREE = "the planner's box-name list and issue-wave's fleet list name DEFAULT_BOXES"
+    AGREE = "the planners' box-name lists and issue-wave's fleet list name DEFAULT_BOXES"
 
     def setUp(self) -> None:
         super().setUp()
@@ -1267,17 +1268,18 @@ class RosterListsTest(Case):
         roster_tree(self.root)
 
     def test_the_lists_and_the_roster_agree(self) -> None:
-        self.expect("both prose lists name the default roster", 0, self.AGREE)
+        self.expect("every prose list names the default roster", 0, self.AGREE)
 
     # The negative control the issue names: a box joins the roster and neither list follows.
     def test_a_roster_with_an_extra_box(self) -> None:
         roster_value(self.root, to=" ".join((*self.boxes, SPARE)))
         result = run(CP, self.root)
         self.check(
-            "a box added to DEFAULT_BOXES alone leaves both lists refused",
+            "a box added to DEFAULT_BOXES alone leaves every list refused",
             1,
             result,
             f"FAIL: {PLANNER}: the box-name sentence leaves out `{SPARE}`",
+            f"FAIL: {ROUTINE_PLANNER}: the box-name sentence leaves out `{SPARE}`",
             f"FAIL: {FLEET}: the fleet bullet leaves out `{SPARE}`",
         )
         self.lacks("...and no agreement is claimed", self.AGREE, result)
@@ -1286,10 +1288,11 @@ class RosterListsTest(Case):
         gone = self.boxes[-1]
         roster_value(self.root, to=" ".join(self.boxes[:-1]))
         self.check(
-            "a box retired from DEFAULT_BOXES alone leaves both lists refused",
+            "a box retired from DEFAULT_BOXES alone leaves every list refused",
             1,
             run(CP, self.root),
             f"FAIL: {PLANNER}: the box-name sentence names `{gone}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES",
+            f"FAIL: {ROUTINE_PLANNER}: the box-name sentence names `{gone}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES",
             f"FAIL: {FLEET}: the fleet bullet names `{gone}`, which",
         )
 

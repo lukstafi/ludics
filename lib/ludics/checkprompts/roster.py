@@ -11,8 +11,8 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
 - the roster: the ONE line of ``ROSTER_SOURCE`` that is exactly ``DEFAULT_BOXES = "<words>"`` at
   column zero, a plain double-quoted literal (no quote or backslash inside), its blank-separated
   words the boxes. No such line, two of them, or an empty value is a refusal, not a pass.
-- the two anchors in ``ROSTER_LISTS``, each of which must occur exactly once in its file: the
-  planner's ``box name is exactly one of`` (its words may wrap across lines), and
+- the anchors in ``ROSTER_LISTS``, each of which must occur exactly once in its file: the
+  planners' ``box name is exactly one of`` (its words may wrap across lines), and
   issue-wave's bullet opening ``- **The fleet**:`` at column zero. A file that is missing, or an
   anchor that is absent or repeated, is a refusal.
 - after each anchor, the rest of its SENTENCE: up to the first ``.`` outside parentheses and code
@@ -57,11 +57,19 @@ class RosterList:
     shown: str  # the anchor as a refusal names it
 
 
+_BOX_NAME = re.compile(_W.join(("box", "name", "is", "exactly", "one", "of")))
+
 ROSTER_LISTS = (
+    RosterList(
+        "issue-planning/SKILL.md",
+        "the box-name sentence",
+        _BOX_NAME,
+        "box name is exactly one of",
+    ),
     RosterList(
         "routines/daily-issue-planning/SKILL.md",
         "the box-name sentence",
-        re.compile(_W.join(("box", "name", "is", "exactly", "one", "of"))),
+        _BOX_NAME,
         "box name is exactly one of",
     ),
     RosterList(
@@ -257,7 +265,7 @@ def check_roster(report: Report, tree: Tree) -> None:
             report.ko(lst.file, f"{lst.label} leaves out `{box}`, which {ROSTER_SOURCE}'s DEFAULT_BOXES lists")
             bad = True
     if not bad:
-        report.ok(f"the planner's box-name list and issue-wave's fleet list name DEFAULT_BOXES: {shown}")
+        report.ok(f"the planners' box-name lists and issue-wave's fleet list name DEFAULT_BOXES: {shown}")
     check_code_copies(report, tree)
 
 
