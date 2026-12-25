@@ -123,16 +123,16 @@ Then refresh the skills checkout on each GPU box (ludics-lite#362), at the endpo
 selects: this wake is where a box the fleet only executes on is kept current.
 
     . ~/.config/wake-lab/hosts.sh
-    refresh_targets=()
     for box in rog minix tuf; do
       case "$box" in rog) stem=rog-nv ;; minix) stem=minix-amd ;; tuf) stem=tuf-amd ;; esac
-      refresh_targets+=("$stem-$(kind_of "$box")")
+      ~/ludics/issue-wave/scripts/fleet-worker.sh refresh "$stem-$(kind_of "$box")"
     done
-    ~/ludics/issue-wave/scripts/fleet-worker.sh refresh "${refresh_targets[@]}"
 
-One line per box, and its exit status does not change anything below. `REFRESH OK` (already current,
+One call and one line per box, since `refresh` checks every name it is given before it refreshes any,
+and no exit status changes anything below. `REFRESH OK` (already current,
 or fast-forwarded) needs nothing. `REFRESH UNREACHABLE` is a box `status` already shows down or
-booted into Windows. `REFRESH FAILED` is a finding for step 5, quoted: the checkout is divergent or
+booted into Windows. `<name> is no box of this fleet` (a WSL alias outside `FLEET_BOXES`) means that
+box was not refreshed: quote it in step 5. `REFRESH FAILED` is a finding for step 5, quoted: the checkout is divergent or
 could not fetch, and it is left exactly as it is. Never reset it from here: a divergent local edit
 may be a fix worth keeping.
 
@@ -237,14 +237,16 @@ holder file under the rule above:
       printf '%s\n' "$box" >>"$held_file"
 
 Rerun the units that skipped, once, as a part of the sweep (*A split sweep*, step 2), only when the
-re-kick reports both `wsl holder observed on <box>` for a holder this run owns and `wsl up`; step
-2's cleanup runs again when it finishes, or at once when there is no rerun. A `wsl HOLD FAILED` or
-`wsl still down` means no rerun (the `UNHELD` shape is the one this recovery can produce), and a
-holder already running that this run did not start is another session's: do not rerun into it. If
-the rerun skips for `reserved by wake-lab --hold`, the ludics-lite#224 fix has regressed rather than
-the box being busy. If the unit still skips, report it as "woken but `-wsl` gone" (step 4 names this
-outcome) and do not kick or rerun again. For native Linux, inspect `os=` and `linux=` instead; a
-Windows boot or lost sshd cannot be repaired by `kick-wsl`.
+re-kick reports both `wsl holder observed on <box>` for a holder this run owns and `wsl up`. The
+re-kick is the whole of that part's step 1: never run the wake above for it, since its
+`--restart-wsl` would be refused by the holder the re-kick has just taken. Go to step 2 with the
+same holder file; its cleanup runs again when the rerun finishes, or at once when there is no rerun.
+A `wsl HOLD FAILED` or `wsl still down` means no rerun (the `UNHELD` shape is the one this recovery
+can produce), and a holder already running that this run did not start is another session's: do not
+rerun into it. If the rerun skips for `reserved by wake-lab --hold`, the ludics-lite#224 fix has
+regressed rather than the box being busy. If the unit still skips, report it as "woken but `-wsl`
+gone" (step 4 names this outcome) and do not kick or rerun again. For native Linux, inspect `os=`
+and `linux=` instead; a Windows boot or lost sshd cannot be repaired by `kick-wsl`.
 
 Everything else about these boxes (WoL, waking from a full shutdown, `router-active=1`) is in
 `scripts/wake-lab.sh`'s header in ludics, which `~/bin/wake-lab.sh` links to, and the WSL holder's in
@@ -254,14 +256,17 @@ Do not power the boxes back down afterwards — the next waves use them.
 
 ## 2. Run the sweep
 
-**Fix the commit first**, once for the whole sweep: the one the call named, which must be on `master`
-(the only branch the boxes fetch), or the tip.
+**Fix the commit first**, once for the whole sweep. `<asked>` is the SHA the call named or an
+earlier part handed on, and `origin/master` only when there is neither:
 
     git -C ~/ocannl-staging fetch -q origin master
-    git -C ~/ocannl-staging rev-parse origin/master
+    git -C ~/ocannl-staging rev-parse --verify '<asked>^{commit}'
+    git -C ~/ocannl-staging merge-base --is-ancestor <ref> origin/master
 
-`<ref>` below is that full SHA. Every part and every rerun of this sweep names it, so that all the
-units test one tree however long the sweep takes.
+`<ref>`, here and below, is the full SHA the second command prints. When that command fails, or the
+third exits nonzero, sweep nothing and report it: the boxes fetch `master` alone, so they cannot
+check out a commit that is not on it. Every part and every rerun of this sweep names this `<ref>`, so
+that all the units test one tree however long the sweep takes.
 
 Never run the checkout's own copy of the script: the checkout is sometimes on a WIP branch. The
 script is NOT standalone either: it resolves siblings relative to its own directory (`tools/`,
@@ -310,7 +315,7 @@ results. Read the results from the history file instead.
 - One sweep runs at a time on this host (`another sweep is running` otherwise), so a part starts when
   the last has ended. Put all the boxes that are free now into one part: their lanes run side by side.
 - Each part does steps 1 and 2 again, its own wake, extraction, holds and `unhold` included, at the
-  `<ref>` already fixed. Steps 3 to 6 are done once, over all the parts: note each part's stamp (the
+  `<ref>` already fixed (step 1's one retry has the re-kick for its wake). Steps 3 to 6 are done once, over all the parts: note each part's stamp (the
   header's `sweep <stamp>`).
 - Between parts, end your turn rather than wait for hours, unless the call says to wait. A later
   session starts at step 0 from what you give it: `<ref>`, the units still to run, and for each part
@@ -339,8 +344,8 @@ which) and stopped, while the other lanes ran to completion. This is a PARTIAL s
 one: the rows the run did write, the ones with its `when` stamp in the history file, are real
 results, and steps 3–5 process them exactly as for a completed run — a failure in a lane that
 finished is news like any other. Units without a row, which only the stopped lane can have, are
-non-coverage; any row the stopped lane did write is a result like the rest, and no skip-coverage
-report was written. Do not relaunch for it: an unwritable state directory is the finding, and it is
+uncovered; any row the stopped lane did write is read like the rest, and no skip-coverage report was
+written. Do not relaunch for it: an unwritable state directory is the finding, and it is
 notify-worthy.
 
 The third kind comes after every lane has finished: any other `sweep:` line below a printed `run:`
@@ -381,8 +386,7 @@ precedence over 3, so a box can need the exit-3 handling under an exit 2):
   end) justifies `restart-wsl`, which is host-global and destroys every other session on the box
   (`scripts/wake-lab.sh`'s `unhold` comment states the exit precedence).
 
-Do the `unhold` before the retry budget's rerun too, or take the rerun's own `kick-wsl --hold` over
-the still-held box (it reuses a live holder rather than stacking a second one).
+Do the `unhold` before the retry budget's re-kick too, so that the re-kick takes a holder of its own.
 
 ## 3. Diff against the previous sweep
 
@@ -435,8 +439,8 @@ under its `skip coverage:` line. Compare the FAIL/POTENTIAL claim set against th
 (the last commit before this one with `forced` rows, all its reports read together), the same way
 fingerprints are diffed: a claim appearing or escalating (POTENTIAL → FAIL) is news.
 
-In a split sweep each run writes its own report, over its own units, and none can say `FAIL`: read
-them together. A claim has zero coverage, and is a `FAIL` for steps 5 and 6, when every report lists
+In a split sweep each run writes its own report, over its own units, and one without all five
+backends cannot say `FAIL`: read them together. A claim has zero coverage, and is a `FAIL` for steps 5 and 6, when every report lists
 it and the parts together completed all five backends (for the environment lines, all the required
 boxes); one report that says `CLEAR` rules that out. The set to compare with the previous sweep's is
 what every report lists, never one part's own. A run with fewer than two backends, or two boxes, says
@@ -540,7 +544,7 @@ refresh line unless it was a plain `REFRESH OK`, and step 3's schema line unless
 described`.
 
 Print a short summary: one line per unit (machine/backend, outcome, duration), preceded by a line
-on what step 1 did if any box needed waking, and by each `REFRESH FAILED` line step 1 printed. Then
+on what step 1 did if any box needed waking, and by each line of step 1's refresh that was not `REFRESH OK`. Then
 either "no change since the last sweep" or the
 specific new failures with the relevant log excerpt (the full log path is in the history row —
 quote a few lines, do not paste the whole thing). Also include the skip-coverage
@@ -568,14 +572,14 @@ raise the 12 hours where it is older):
 `wake-lab.sh` names the one that answered when it kicked the box.)
 
 Report a WSL update restart as such, name the active-hours values step 1 read, and file the fix as
-re-pinning active hours on that box. For native Linux, report the corresponding journal evidence
-and the cause it supports. If the script itself
-exits 2 at startup, no sweep happened at all: report that as the finding and do not read the history
-file as though the run had completed. The two kinds that come after testing
-(step 2) are the exception: report every row the run
-recorded — the stopped lane's own included, since it may have finished a unit (minix's hip) before
-stopping — including any new failures among them, as this step describes, and report only the
-units with no row as non-coverage.
+re-pinning active hours on that box. For native Linux, report the corresponding journal evidence and
+the cause it supports. If the script itself exits 2 at startup, no sweep happened at all: report
+that as the finding and do not read the history file as though the run had completed. The two kinds
+that come after testing (step 2) are the exception. Report every row the run recorded as for a
+completed run, the stopped lane's own included, since it may have finished a unit (minix's hip)
+before stopping, with any new failures among them. Step 4 says which units are uncovered there too:
+a `gate`, `skip` or `error` row is uncovered as in any run, and a stopped lane adds its units with
+no row.
 
 ## 6. Notify
 

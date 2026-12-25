@@ -585,7 +585,7 @@ class BootstrapSafety(unittest.TestCase):
         self.assertEqual(len(self.calls.of('sudo', 'apt-get', 'install', '-y', 'ca-certificates', 'curl', 'git', 'gh', 'jq')), 1)
         self.assertEqual(len(self.calls.of('sudo', 'install', '-m', '0755', str(self.root / 'jq'))), 1)
 
-    HOST_STUB = (CallRecorder.fake('ask') + 'id() { echo lukstafi; }; '
+    HOST_STUB = (CallRecorder.fake('ask') + 'prompt() { REPLY=$2; }; id() { echo lukstafi; }; '
                  'mkdir -p lid/LID0; export FLEET_LID_GLOB="$PWD/lid/*"; scratch=$PWD; ')
 
     def test_host_stage_skips_sshd_and_power_steps_in_wsl(self):
