@@ -16,6 +16,7 @@ the original project's `ludics#N` or `gh-ludics-N` from before that date is `lud
 | `ship-pr` | Land finished work: decide between a direct push and a PR, then carry the PR through automated review to merge, with a watcher that survives reviewer delays. |
 | `wait-and-proceed` | Block a task behind another branch or PR until it lands, then continue. |
 | `after-merge` | Right after a merge, brainstorm what the experience suggests about the codebase and route each idea to an issue, a task chip, or the bin. |
+| `issue-planning` | Update the sequencing plan of one project, named in the call, in the private `self-improve` checkout: what is open, what waits on what, and what a wave can start now. |
 | `issue-wave` | Run a wave with one coordinator per set of repositories, several waves sharing the fleet: pick issues from a sequencing plan, launch one worker per issue in its own worktree on a chosen box, and supervise the wave to full merge. |
 
 The `routines/` directory holds the prompts of the scheduled runs that feed these skills: the
@@ -51,7 +52,9 @@ The loop skips `routines/`, whose contents are scheduled-task prompts rather tha
 ([scripts/install-linux.md](scripts/install-linux.md)); both are installed separately, see the
 Routines and Lab script sections. It skips `lib/` too: that is the Python package the scripts
 run through `scripts/py` (ludics-lite#403), reached from the checkout, never as a skill, and
-`docs/`, which holds the design decisions ledger. Rerun the loop after adding a skill. Replace
+`docs/`, which holds the design decisions ledger. Rerun the loop after adding a skill. The
+preflight below refuses a box that lacks a skill's link, except `issue-planning`'s, which only a box
+that plans needs. Replace
 any pre-existing real directory in `~/.claude/skills/` by hand first, and diff it against this
 copy, since a divergent local edit may be a fix worth keeping.
 
@@ -75,11 +78,14 @@ for s in ship-pr wait-and-proceed after-merge; do
 done
 ```
 
-A box that runs the `issue-wave` coordinator itself under Codex needs that skill discoverable too:
+A box that runs the `issue-wave` coordinator itself under Codex, or plans there, needs those skills
+discoverable too:
 
 ```sh
 mkdir -p "$HOME/.codex/skills"
-ln -sfn "$HOME/ludics/issue-wave" "$HOME/.codex/skills/issue-wave"
+for s in issue-wave issue-planning; do
+  ln -sfn "$HOME/ludics/$s" "$HOME/.codex/skills/$s"
+done
 ```
 
 On a machine that runs Antigravity (`agy` CLI or Antigravity app) Gemini workers, link the worker
@@ -93,12 +99,14 @@ for s in ship-pr wait-and-proceed after-merge; do
 done
 ```
 
-A box that runs the `issue-wave` coordinator itself in the Antigravity app needs that skill
-discoverable too:
+A box that runs the `issue-wave` coordinator itself in the Antigravity app, or plans there, needs
+those skills discoverable too:
 
 ```sh
 mkdir -p "$HOME/.gemini/config/skills"
-ln -sfn "$HOME/ludics/issue-wave" "$HOME/.gemini/config/skills/issue-wave"
+for s in issue-wave issue-planning; do
+  ln -sfn "$HOME/ludics/$s" "$HOME/.gemini/config/skills/$s"
+done
 ```
 
 An optional [stop nudge](ship-pr/hooks/README.md) works with Claude Code and Codex to

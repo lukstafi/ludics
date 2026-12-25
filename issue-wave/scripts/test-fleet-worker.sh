@@ -1549,9 +1549,26 @@ expect "...and the codex preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --codex --no-probe
 expect "...and the native-gemini preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --native-gemini --no-probe
+# The skills only a planning box needs: the preflight passes without their link, and holds one that
+# is there to this checkout.
+unlinked_ok="issue-planning"
+for s in $unlinked_ok; do
+  grep -Fqx -- "$s" <<<"$tree_skills" || ko "$s, whose link the preflight may miss, is no skill of the tree"
+  rm "$real_home/.claude/skills/$s"
+  expect "a box without $s's link passes the claude preflight" 0 "PREFLIGHT OK" -- \
+    env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
+  ln -sfn "$real_home/ludics/ship-pr" "$real_home/.claude/skills/$s"
+  expect "...while one linked to another skill refuses" 1 "skills/$s -> .*/ship-pr (not " -- \
+    env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
+  ln -sfn "$real_home/ludics/gone" "$real_home/.claude/skills/$s"
+  expect "...and so does a dangling one" 1 "skills/$s -> missing/not a link" -- \
+    env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
+  ln -sfn "$real_home/ludics/$s" "$real_home/.claude/skills/$s"
+done
 unverified_skills=""
 while IFS= read -r s; do
   [ -n "$s" ] || continue
+  case " $unlinked_ok " in *" $s "*) continue ;; esac
   rm "$real_home/.claude/skills/$s"
   missing_out=$(env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe 2>&1); missing_rc=$?
   if [ "$missing_rc" -ne 1 ] || ! grep -Fq ".claude/skills/$s -> missing" <<<"$missing_out"; then
@@ -1562,7 +1579,7 @@ done <<EOF
 $tree_skills
 EOF
 [ -z "$unverified_skills" ] \
-  && ok "production preflight refuses every skill link derived from the tree when it is missing" \
+  && ok "production preflight refuses every other skill link derived from the tree when it is missing" \
   || ko "production preflight did not refuse these missing derived skill links:$unverified_skills"
 }
 section_left   # here, so the shared setup below is not timed as this section

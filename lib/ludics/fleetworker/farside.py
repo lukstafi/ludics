@@ -1094,11 +1094,14 @@ if [ $? -eq 2 ]; then echo "PREFLIGHT REFUSED $BOX: no skills checkout at $repo"
 # directory of THIS checkout - compared as resolved paths, so neither a link through `..` nor two
 # links swapped within the checkout can pass. Deriving this set from SKILL.md keeps a new skill
 # from falling outside preflight while the README's top-level install glob starts serving it.
+# A skill no worker runs is named in the `case`: its link may be missing, so that landing it stops
+# no launch on a box where nobody has rerun the README's loop, but a link that is there is held as any other.
 canon=$(cd "$repo" && pwd -P)
 resolved() { [ -L "$1" ] && (cd -P "$1" 2>/dev/null && pwd -P); }
 for skill_dir in "$repo"/*; do
   [ -f "$skill_dir/SKILL.md" ] || continue
   s=${skill_dir##*/}
+  case "$s" in issue-planning) [ -e "$HOME/.claude/skills/$s" ] || [ -L "$HOME/.claude/skills/$s" ] || continue ;; esac
   t=$(resolved "$HOME/.claude/skills/$s")
   [ "$t" = "$canon/$s" ] || note "~/.claude/skills/$s -> ${t:-missing/not a link} (not $repo/$s)"
 done
