@@ -6502,8 +6502,8 @@ expect "...on the box it reserved" 1 "leg-ot is reserved on other, not testbox" 
 # The leg proper: a branch, fetched from the remote into a private ref, a worktree made at it.
 expect "a leg at a branch makes the worktree there and runs the runner in it under a slot" 0 "runner argv: \\[two words\\] \\[\$(x)\\] \\[\\]" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh "two words" '$(x)' ''
-grep -q "^EXECUTION LEG testbox: created $lwt at $lb (claude/topic, fetched from origin) for request leg-a; observed_sha=$lb$" <<<"$out" &&
-  ok "...naming the worktree and the observed_sha" || ko "no creation line: $out"
+grep -q "^EXECUTION LEG testbox: created $lwt at $lb (claude/topic, fetched from origin) for request leg-a, worktree clean; observed_sha=$lb$" <<<"$out" &&
+  ok "...naming the worktree, that it was clean, and the observed_sha" || ko "no creation line: $out"
 grep -q "^runner slot: testbox [2-4] 4 cpu$" <<<"$out" && ok "...inside execution slot, which took a CPU slot for the --cpu it was given" || ko "the runner held no CPU slot: $out"
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...its sentinel the last line, after the runner's own" || ko "last line: $(last_line)"
 [ "$(git -C "$lwt" rev-parse HEAD)" = "$lb" ] && [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && ok "...at the branch's commit" || ko "the worktree is not at $lb"
@@ -6788,6 +6788,16 @@ expect "...a failed main run that leaves it dirty too, its control not run" 2 "W
 rm -f "$lwt/leftover"
 expect "...and a clean run says nothing of it" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 grep -q "uncommitted path" <<<"$out" && ko "a clean run warned of dirt: $out" || ok "...no warning"
+# ludics#2028: a directory git cannot open, left in the worktree, hides its paths from the clean check:
+# the leg runs as before, and its line does not call the tree clean.
+if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the unread worktree)"; else
+  mkdir "$lwt/shut" && : > "$lwt/shut/new" && chmod 000 "$lwt/shut" || ko "could not shut a directory of the worktree (setup)"
+  expect "a leg in a worktree git cannot read whole says UNREAD and why, its status the runner's" 0 \
+    "^EXECUTION LEG testbox: refreshed $lwt at $lb .* for request leg-a, worktree UNREAD (git exit 0: warning: .*shut.*); observed_sha=$lb$" -- \
+    leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
+  grep -q "worktree clean" <<<"$out" && ko "...yet called it clean: $out" || ok "...never clean"
+  chmod 700 "$lwt/shut" && rm -f "$lwt/shut/new" && rmdir "$lwt/shut" || ko "could not remove the shut directory"
+fi
 # ...and a record that names a checkout refuses a --worktree that is not it, lexically, as conclude
 # --observed-from does, before anything is copied to the box.
 jq -n --arg wt "$lwt" '{request_id:"leg-c", wave:"w", worker:"leg-c", transport:"subagent", issue:"o/r#749", purpose:"leg fixture", agent_host:"testbox",
@@ -6933,7 +6943,7 @@ git -C "$lsrc" checkout -q -b planned pinned && printf 'slot-plan tools/plan.sh\
 printf 'plan argv:'; printf ' [%s]' "$@"; printf '\n'
 printf 'plan slot: %s\n' "${FLEET_SLOT_HELD:-none}"
 for a in "$@"; do last=$a; done
-case $last in dirty) : > plan-left ;; fail) printf 'cpu\n'; exit 3 ;; slow) printf 'cpu\n'; sleep 40; last=cpu ;; esac
+case $last in dirty) : > plan-left ;; shut) mkdir shut; : > shut/new; chmod 000 shut; last=cpu ;; fail) printf 'cpu\n'; exit 3 ;; slow) printf 'cpu\n'; sleep 40; last=cpu ;; esac
 printf '%s\n\n' "$last"
 PLAN
   chmod +x "$lsrc/tools/plan.sh" && git -C "$lsrc" add -A && git -C "$lsrc" commit -q -m planned && lplan=$(git -C "$lsrc" rev-parse HEAD) &&
@@ -6976,6 +6986,12 @@ expect "a slot plan that leaves the worktree not clean refuses the leg" 1 "EXECU
   leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh dirty
 [ "$(marks)" = "$n" ] && ok "...the runner not run" || ko "the leg ran after a plan that dirtied the worktree"
 rm -f "$lwt/plan-left"
+if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the plan's unread worktree)"; else
+  expect "a slot plan that leaves a directory git cannot open: the leg runs, its worktree UNREAD" 0 \
+    "for request leg-p, worktree UNREAD (git exit 0: warning: .*shut.*); observed_sha=$lplan$" -- \
+    leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh shut
+  chmod 700 "$lwt/shut" && rm -f "$lwt/shut/new" && rmdir "$lwt/shut" || ko "could not remove the plan's shut directory"
+fi
 expect "a leg that declares --gpu asks no slot plan" 0 "^runner slot: testbox [1-4] 4 gpu$" -- \
   leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" --gpu -- env LEG_BACKEND=cc tools/check.sh cpu
 grep -q "^plan argv" <<<"$out" && ko "the --gpu leg asked the plan: $out" || ok "...its plan unasked"

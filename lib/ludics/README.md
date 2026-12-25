@@ -127,6 +127,8 @@ fleetworker/stalltree.py   A STALL's tree and slot readings (`status --tree`, `-
 fleetworker/outputs.py     THE OUTPUT RULE (ludics#1686): where a verb may write a file its caller names
 fleetworker/holdrecord.py  THE RUN RECORD: `execution hold --record <dir>`'s RunRecord, the files
                            `conclude --from-run` reads (execution.py's FROM_RUN), and its boundary
+fleetworker/treestate.py   THE TREE LINES: an `execution slot --own-checkout` batch's commit and tree state
+                           in its log, at its start and end (ludics#2028)
 ```
 
 A script other than `pr-review.sh` gets a sibling package, `lib/ludics/<script>/`, run as
@@ -782,7 +784,7 @@ fleetworker/leg.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slotrecord.py
-fleetworker/graces.py fleetworker/idleleg.py
+fleetworker/graces.py fleetworker/idleleg.py fleetworker/treestate.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run
     lib/ludics/tests/test_prreview_mergebuild.py
 

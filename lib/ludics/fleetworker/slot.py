@@ -149,6 +149,9 @@ brief:
   without the flag. The free-slot wait's read gets what is left of ``--wait`` (the timed read), and
   such a wait checks its deadline before every slot acquisition, so the ask never stretches it; a
   wait without the flag keeps its last flock attempt, as before.
+- THE TREE LINES (ludics#2028, ``treestate.py``): ``slot --own-checkout <dir>`` also writes the
+  commit and the state of that checkout to the batch's log, as its command starts and once it has
+  ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
 - THE RUN'S BINDING (ludics#1933): ``slot --request <id>`` names the reservation the batch's
   bg-run.sh directory belongs to, as leg.py's THE RUN'S REQUEST does for a leg, so a close-out can
   tie the run to it (execution.py's THE RUN'S REQUEST). ``--bg`` passes it to the run it spawns;
@@ -414,7 +417,7 @@ from ludics.fleetworker.config import (
     in_roster,
     short_hostname,
 )
-from ludics.fleetworker import cotenants, graces, group, holders, idleleg, slotrecord
+from ludics.fleetworker import cotenants, graces, group, holders, idleleg, slotrecord, treestate
 # HOLDER_READ is re-exported for the tests; ``read_holder`` is called by its name here, so a test
 # patching ``slot.read_holder`` reaches the drain.
 from ludics.fleetworker.slotrecord import HOLDER_READ as HOLDER_READ, Holder, read_holder, record_holder
@@ -938,7 +941,8 @@ def start_guard(box: str, guard: Guard, why: str) -> None:
 def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard | None, why: str,
                 deadline: int | None, nested: bool = False,
                 recorder: "Recorder | None" = None, on_start: Callable[[], None] | None = None,
-                record: RunRecord | None = None, expired: str = "") -> NoReturn:
+                record: RunRecord | None = None, expired: str = "",
+                tree: treestate.TreeLines | None = None) -> NoReturn:
     """Run the command: resolved before the guard (a command that cannot be found takes no
     inhibitor), the guard beside it when there is one, then the command as the leader of a process
     group of its own, which a deadline or a signal to this wrapper ends (THE GROUP, ``group.py``).
@@ -957,7 +961,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     ``on_start`` (THE HOLDER RECORD) is called first, once the command has started, the moment its
     deadline starts to count. ``record`` (THE RUN RECORD, ``holdrecord.py``: a hold's ``--record``)
     takes the command's output and, once it has ended, its status. ``expired`` (THE SHORT LANE) is
-    said once the deadline has ended the command, before the wrapper exits 124."""
+    said once the deadline has ended the command, before the wrapper exits 124. ``tree`` (THE TREE
+    LINES) is a slot batch's, written around the command."""
     if shutil.which(command[0]) is None:
         refuse_unrunnable(prefix, box, command, "no such executable")
     if prefix == SLOT_PREFIX and unguarded_pipeline(command):
@@ -975,6 +980,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
     pgid: list[int] = []
     if recorder is not None:
         recorder.prepare()
+    if tree is not None:
+        tree.started()
     # Last before the spawn, so the launch source is the tree the command starts on; a record that
     # cannot be written refuses the hold with nothing started (the guard ends with this wrapper).
     output = record.launch(command) if record is not None else None
@@ -1011,6 +1018,8 @@ def run_command(prefix: str, box: str, command: Sequence[str], inhibitor: Guard 
                 record.ended(pgid[0], 128 + signum, f"interrupted {signal_word(signum)}")
             case _:
                 assert_never(outcome)
+    if tree is not None:
+        tree.ended(f"SIG{signal_word(outcome.signum)}" if isinstance(outcome, group.Interrupted) else "")
     match outcome:
         case group.Exited(code=code):
             raise cli.Exit(code)
@@ -1264,7 +1273,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     taken past the wait's bound, but the read can delay the refusal by up to its own bound
     (``WINDOW_OPEN_CHECK``) when the anchor is slow. ``own_checkout`` (``--own-checkout``, resolved
     by the caller) goes into the holder record, so ``--holders`` can say whose checkout a confirmed
-    hold is (ludics#1745). ``lane`` is THE SHORT LANE's slot (``lane_slot``, resolved by the caller;
+    hold is (ludics#1745), and is the checkout THE TREE LINES read. ``lane`` is THE SHORT LANE's slot (``lane_slot``, resolved by the caller;
     None: no lane), ``short`` whether this batch declared ``--short``, ``cpu_on_tokens`` whether the
     box is under THE SHARED TOKENS."""
     order = slot_order(cap, tokens, cpu, reservation, lane, short, cpu_on_tokens)
@@ -1357,7 +1366,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             # The marker a nested `execution slot` (and a runner that takes its own slot) reads.
             os.environ["FLEET_SLOT_HELD"] = f"{box} {index} {cap} {'gpu' if not tokens or index <= tokens else 'cpu'}"
             run_command(SLOT_PREFIX, box, command, inhibitor, f"{box} {held}: {' '.join(command)}", bound,
-                        on_start=counting, expired=short_expired(box, bound) if short else "")
+                        on_start=counting, expired=short_expired(box, bound) if short else "",
+                        tree=treestate.TreeLines(f"{SLOT_PREFIX} {box}", own_checkout) if own_checkout else None)
         if leg_read is not None and waiting is not None and (left := deadline - time.monotonic()) > 0:
             try:
                 leg_read(left)
@@ -1545,7 +1555,7 @@ class SlotArgs:
     holders: bool = False  # --holders (ludics-lite#639): list who holds this box's slots, take nothing
     idle_leg: str = ""  # --idle-leg <runs parent> (THE IDLE LEG): name the worker's idle standing legs, take nothing
     reserved: str = ""  # --reserved <id> (THE RESERVED SLOT): the slot reservation this batch runs under
-    own_checkout: str = ""  # --own-checkout <dir> (THE OWN MEASUREMENT): whose worker's measurement it never waits for
+    own_checkout: str = ""  # --own-checkout <dir> (THE OWN MEASUREMENT): whose worker's measurement it never waits for, and the tree its log records
     short: bool = False  # --short (THE SHORT LANE): may take the lane, and ``deadline`` is at most SHORT_BOUND
     request: str = ""  # --request <id> (THE RUN'S BINDING): the reservation this bg-run.sh run belongs to
 
