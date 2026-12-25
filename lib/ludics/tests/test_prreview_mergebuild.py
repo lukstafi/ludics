@@ -4530,24 +4530,57 @@ class DryRun(Repo):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertIn(f"base {rev} = {now},", done.stdout)
 
-    def test_a_lookup_git_does_not_answer_is_exit_3(self) -> None:
-        """The unread ref could be the second match: here it is, and the one read is the wrong one."""
-        head, tip = self.sides("keep", "seam() { :; }")
-        self.fetched()
-        git(self.clone, "branch", "origin/main", git(self.clone, "merge-base", tip, head))
+    def unanswered(self, pattern: str, status: int = 124) -> None:
+        """A ``git`` first on the run's ``PATH`` that fails the calls whose words match ``pattern``."""
         real = shutil.which("git")
         assert real is not None
         shim = Path(self.dir, "bin", "git")
         shim.parent.mkdir(exist_ok=True)
         shim.write_text(f"""#!/bin/sh
-case "$*" in show-ref*" refs/remotes/origin/main") echo "timed out" >&2; exit 124 ;; esac
+case "$*" in {pattern}) echo "timed out" >&2; exit {status} ;; esac
 exec {shlex.quote(real)} "$@"
 """, encoding="utf-8")
         shim.chmod(0o755)
+
+    def test_a_lookup_git_does_not_answer_is_exit_3(self) -> None:
+        """The unread ref could be the second match: here it is, and the one read is the wrong one."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        git(self.clone, "branch", "origin/main", git(self.clone, "merge-base", tip, head))
+        self.unanswered('show-ref*" refs/remotes/origin/main"')
         done = self.dry("--base", "origin/main", "--head", head, "--config", self.config("command true\ninput *.sh\n"))
         self.assertEqual((done.returncode, done.stdout), (3, ""), done.stderr)
         self.assertIn("git could not look up refs/remotes/origin/main in ", done.stderr)
         self.assertIn("(timed out)", done.stderr)
+
+    def test_a_checkout_or_revision_read_git_does_not_answer_is_exit_3(self) -> None:
+        """#2050: none of them blames the checkout or the revisions, and the partial-clone read does not
+        pass for a full clone."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        cfg = self.config("command true\ninput *.sh\n")
+        for pattern, asked in (
+            ('rev-parse*" --is-shallow-repository"', "say whether the clone is shallow"),
+            ('config*partialclone*', "say whether the clone is partial"),
+            (f'rev-parse*" {tip}^{{commit}}"', f"resolve --base {tip}"),
+            (f'rev-parse*" {head}^{{commit}}"', f"resolve --head {head}"),
+            ("merge-base*", f"find the merge base of {tip[:8]} and {head[:8]}"),
+        ):
+            for status in (124, 128):
+                with self.subTest(asked=asked, status=status):
+                    self.unanswered(pattern, status)
+                    done = self.dry("--base", tip, "--head", head, "--config", cfg)
+                    self.assertEqual((done.returncode, done.stdout), (3, ""), done.stderr)
+                    self.assertIn(f"merge-build: git could not {asked} in ", done.stderr)
+                    self.assertIn("(timed out)", done.stderr)
+
+    def test_unrelated_histories_are_exit_2(self) -> None:
+        head, _ = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        other = git(self.clone, "commit-tree", "-m", "unrelated", f"{head}^{{tree}}")
+        done = self.dry("--base", other, "--head", head, "--config", self.config("command true\ninput *.sh\n"))
+        self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+        self.assertIn(f"{other[:8]} and {head[:8]} have no merge base in ", done.stderr)
 
     def test_open_recipe_plans_against_the_fetched_base(self) -> None:
         """#1958: a local branch or tag named ``origin/main`` at the merge base wins over the remote's
