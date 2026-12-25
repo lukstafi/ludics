@@ -870,8 +870,8 @@ three kinds of record:
   ([integration-loop.md](integration-loop.md#on-a-red-at-the-tip), *On a red at the tip*, steps 1
   and 4).
 - **An open PR's owed run.** `execution assign --owed <request_id>` admits the correctness run a
-  PR in review already owes; its record's `owed_halt` names the halt. Any other request is refused
-  at once.
+  PR in review owes, a triage owner's too (`owed_halt` names the halt). Others are refused before
+  any wake.
 
 How a halt keeps its identity is `lease.py`'s; the rest is `registry.py`'s.
 

@@ -2849,6 +2849,65 @@ class OwedRun(RegistryCase):
                 self.assertIn("launches halted; ordinary reservations refused", err)
                 self.assertTrue(err.endswith(said + "\n"), err)
 
+    def appointed(self, identity: str, appointed: str = "h1", **extra: object) -> dict[str, object]:
+        """A triage owner's reservation, as assign's base sends it."""
+        return request(identity, worker="t1", triage_reason="owner of red abc", **extra) | {
+            "triage_boxes": ["mac", "rog"], "triage_halt": appointed}
+
+    def test_a_triage_owners_owed_run_goes_beside_its_standing_record(self) -> None:
+        """ludics#2038: the run its fix-forward PR owes is an owed run, not a second triage record on the box."""
+        self.halt()
+        self.assertEqual(self.call("run", self.appointed("t1-mac", standing=True), boxes=self.BOXES)[0], 0)
+        rc, _, err = self.call("run", self.appointed("a"), boxes=self.BOXES)
+        self.assertEqual((rc, "(one triage record per box)" in err), (1, True), "unmarked, it is the triage's: " + err)
+        rc, out, err = self.call("run", self.appointed("a") | {"owed_run": True}, boxes=self.BOXES)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual((out["state"], out["owed_halt"]), ("launching", "h1"))
+        self.assertFalse({"halt_identity", "triage_boxes", "triage_halt"} & set(out) or "triage_reason" in out["request"], out)
+        self.assertEqual({r["request_id"]: r["state"] for r in self.call("list", {})[1]}, {"a": "launching", "t1-mac": "launching"})
+        # The triage is still the owner's, and it still holds one record per box.
+        rc, _, err = self.call("run", self.appointed("t1-rog", execution_host="rog"), boxes=self.BOXES)
+        self.assertEqual(rc, 0, err)
+
+    def test_a_triage_owners_owed_run_does_not_depend_on_its_appointment(self) -> None:
+        self.halt("h2")
+        rc, out, err = self.call("run", self.appointed("a") | {"owed_run": True}, boxes=self.BOXES)
+        self.assertEqual((rc, out and out["owed_halt"]), (0, "h2"), err)
+        # A retry follows its record: a triage record the mark finds reserved stays the triage's.
+        self.assertEqual(self.call("reserve", self.appointed("t", "h2", execution_host="rog"), boxes=self.BOXES)[0], 0)
+        rc, out, err = self.call("run", self.appointed("t", "h2", execution_host="rog") | {"owed_run": True}, boxes=self.BOXES)
+        self.assertEqual((rc, out and (out["halt_identity"], "owed_halt" in out)), (0, ("h2", False)), err)
+
+    def test_halted_answers_as_the_reservations_do_and_writes_nothing(self) -> None:
+        """ludics#2038: what assign asks before it probes a box is each reservation's own refusal."""
+        self.assertEqual(self.call("reserve", request("held", execution_host="rog"), boxes=self.BOXES)[0], 0)
+        asked: list[dict[str, object]] = [
+            request("a"), request("a.on-rog", execution_host="rog") | {"placed_for": "a"}, request("m", kind="measurement"),
+            request("s", standing=True), request("held", execution_host="rog"), self.appointed("stale", "h0"),
+            request("owed") | {"owed_run": True}, self.appointed("tri"), self.appointed("both", "h0") | {"owed_run": True}]
+        self.assertEqual(self.call("halted", {"requests": asked}, boxes=self.BOXES)[:2], (0, {}), "no halt refuses nothing")
+        self.halt()
+        rc, refused, err = self.call("halted", {"requests": asked}, boxes=self.BOXES)
+        self.assertEqual((rc, list(refused)), (0, ["a", "a.on-rog", "m", "s", "held", "stale"]), err)
+        before = self.call("list", {})[1]
+        self.assertEqual([r["request_id"] for r in before], ["held"], "nothing reserved")
+        for payload in asked[:6]:
+            with self.subTest(payload["request_id"]):
+                action, sent = ("window", {"box": "mac", "request": payload}) if payload["kind"] == "measurement" else ("run", payload)
+                rc, _, err = self.call(action, sent, boxes=self.BOXES, assignment=True)
+                self.assertEqual((rc, err), (registry.ASSIGN_ACTION_REQUIRED, f"EXECUTION REFUSED: {refused[payload['request_id']]}\n"))
+        self.assertEqual(self.call("list", {})[1], before)
+
+    def test_halted_takes_only_its_own_payload_and_judges_no_dispatched_record(self) -> None:
+        self.assertEqual(self.call("run", request("a"), boxes=self.BOXES)[0], 0)
+        self.halt()
+        self.assertEqual(self.call("halted", {"requests": [request("a")]})[:2], (0, {}))
+        malformed: tuple[object, ...] = ({}, [], {"requests": {}}, {"requests": ["a"]}, {"requests": [], "box": "mac"},
+                                         {"requests": [{"kind": "correctness"}]})
+        for payload in malformed:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.call("halted", payload)[:2], (1, None))
+
     def test_a_reserved_record_is_dispatched_on_the_mark_and_a_later_dispatch_forgets_the_halt(self) -> None:
         self.assertEqual(self.call("reserve", request("a"), boxes=self.BOXES)[0], 0)
         self.halt()

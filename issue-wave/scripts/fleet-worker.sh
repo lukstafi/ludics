@@ -306,8 +306,9 @@
 #                          # --allow-suspend names it; ludics#1715). Declared inputs require --wave:
 #                          # drift or conflict holds until --allow-drift names the measurement,
 #                          # an unavailable comparison holds too (exit 5; ludics#1828). Under a halt a
-#                          # request is exit 5, unless --owed names it as the correctness run an open
-#                          # PR in review already owes (ludics#1965). stdout is the
+#                          # request is exit 5, its box not probed or woken (ludics#2038), unless
+#                          # --owed names it as the correctness run an open PR in review already owes,
+#                          # a triage owner's included (ludics#1965). stdout is the
 #                          # EXECUTION_ASSIGNED text, printed only for a step that exited 0, a
 #                          # request's `runner` wrapped into the `execution leg` form; one ASSIGN
 #                          # ASSIGNED|REFUSED|ALREADY|ASLEEP|UNKNOWN line per request on stderr (ASLEEP: its

@@ -22,14 +22,15 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics.tests import test_prreview_measurement as gh
+from ludics.tests import test_fleetworker_registry as ledger, test_prreview_measurement as gh
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics import cli
 from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement, revision
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
-                                       leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
+                                       halt_refusals as real_halt_refusals, leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks, step as real_step, write_status as real_write_status)
 from ludics.fleetworker.config import Config, load_config
+from ludics.fleetworker.execution import halted_requests as real_halted_requests
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, WINDOW_START_WAIT
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
@@ -56,7 +57,11 @@ def message(*blocks: dict[str, Any]) -> str:
 def refuse_real_steps() -> None:
     """For a module's ``setUpModule``: ``cmd_assign`` with no fake fails here, before its real step or
     unstick runs fleet-worker.sh, which on the fleet's anchor could reserve a box or resume a worker. A
-    case of the real step imports it by name (``real_step``) and runs a script of its own."""
+    case of the real step imports it by name (``real_step``) and runs a script of its own. The halt
+    check, which would ask the real anchor, says no halt stands unless a case says otherwise."""
+    halted = mock.patch.object(assign, "halt_refusals", return_value={})
+    halted.start()
+    unittest.addModuleCleanup(halted.stop)
     for name in ("step", "unstick"):
         guard = mock.patch.object(assign, name, side_effect=AssertionError(f"a unit test reached assign's real {name}: pass a fake"))
         guard.start()
@@ -2516,6 +2521,116 @@ class OwedRun(AssignHarness):
                 self.ask(block("a"), block("b"), block("m", kind="measurement"), extra=extra)
         self.assertEqual(self.calls, [])
         self.assertIn("names owed_run", block_problem({**block("a"), "owed_run": True}) or "")
+
+
+class Halted(AssignHarness):
+    """WHAT THE HALT REFUSES (ludics#2038): read once, before any probe, by the registry's own rule (run here
+    in process on a scratch ledger)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        Path(self.root, "HALT").write_text("2026-12-25T00:00:00Z id=h1 cc red at abc\n", encoding="utf-8")
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf", "FLEET_LOCAL_BOX": "mac",
+                                        "FLEET_COORDINATOR": "fixture"})
+        self.asked: list[list[str]] = []
+
+        def ask(_cfg: Config, requests: Sequence[dict[str, Any]]) -> Done:
+            self.events.append("halted")
+            self.asked.append([r["request_id"] for r in requests])
+            rc, out, err = ledger.registry_call(self.root, "halted", {"requests": list(requests)}, boxes="mac rog tuf")
+            sys.stderr.write(err)
+            return Done(rc, out)
+
+        for patch in (mock.patch.object(assign, "halt_refusals", real_halt_refusals),
+                      mock.patch.object(execution, "halted_requests", side_effect=ask)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ask(self, *blocks: dict[str, Any], extra: Sequence[str] = (), records: Sequence[dict[str, Any]] = (),
+            asleep: Sequence[str] = (), base: str = "") -> tuple[int, str, str, dict[str, Any]]:
+        status = os.path.join(self.dir, "status.json")
+        reach, rouse = self.sleepers({box: ["asleep"] for box in asleep}, {box: (0, "") for box in asleep})
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+            rc, out, err = self.assign([base or self.base, self.write("r.txt", message(*blocks)), "--status", status, *extra],
+                                       {b["request_id"]: StepResult(0, "{}") for b in blocks}, records)
+        return rc, out, err, self.status(status)
+
+    def test_a_halted_request_to_a_sleeping_box_is_refused_without_a_probe_or_a_wake(self) -> None:
+        for what, sent in (("a run", block("a")), ("a measurement", block("a", kind="measurement"))):
+            with self.subTest(what):
+                self.events.clear()
+                rc, out, err, status = self.ask(sent, extra=["--wake"], asleep=["rog"])
+                self.assertEqual((rc, out, self.events, status["asleep"]), (5, "", ["listing", "halted"], []), err)
+                last = err.splitlines()[-1]
+                self.assertTrue(last.startswith("ASSIGN ACTION REQUIRED a: launches halted; ordinary reservations refused "), last)
+                self.assertEqual("execution assign --owed a;" in last, what == "a run")
+
+    def test_the_halt_is_named_before_what_else_the_request_wants(self) -> None:
+        """A request no box could take spends no retry: it is not told to wait for a box, a --wave or its inputs."""
+        for sent in (owed("a", host=None), owed("a"), block("a", kind="measurement", inputs=["src/"])):
+            with self.subTest(sent):
+                self.calls.clear()
+                rc, _, err, _ = self.ask(sent)
+                self.assertEqual((rc, self.calls), (5, []))
+                self.assertRegex(err, r"^ASSIGN REFUSED a: launches halted; .*; nothing asked\n"
+                                      r"ASSIGN ACTION REQUIRED a: launches halted; [^\n]*\n$")
+
+    def test_a_refused_request_neither_holds_nor_wakes_for_the_others(self) -> None:
+        rc, out, err, _ = self.ask(block("a"), block("b", host="tuf"), extra=["--owed", "b", "--wake"], asleep=["rog", "tuf"])
+        self.assertEqual(self.events, ["listing", "halted", "probe tuf", "wake tuf", "listing", "probe tuf", "step b"], err)
+        self.assertEqual((rc, [p.get("owed_run") for p in self.payloads]), (5, [True]))
+        self.assertIn("EXECUTION_ASSIGNED b\n", out)
+        self.assertNotIn("EXECUTION_ASSIGNED a", out)
+        self.assertTrue(err.splitlines()[-1].startswith("ASSIGN ACTION REQUIRED a: launches halted;"), err)
+        # ... and its refusal stands in the summary beside one that holds the rest of the call.
+        rc, _, err, _ = self.ask(block("a"), owed("n", host=None), extra=["--owed", "n"])
+        self.assertEqual(rc, 5)
+        self.assertRegex(err.splitlines()[-1], "^ASSIGN ACTION REQUIRED a: launches halted; .*; n: a request that names no box")
+
+    def test_a_triage_owners_run_is_admitted_with_and_without_the_mark(self) -> None:
+        base = self.write("triage.json", json.dumps({**BASE, **TRIAGE}))
+        rc, _, err, _ = self.ask(block("a"), block("b"), extra=["--owed", "b"], base=base)
+        self.assertEqual((rc, [p.get("owed_run") for p in self.payloads]), (0, [None, True]), err)
+        Path(self.root, "HALT").write_text("2026-12-25T00:00:00Z id=h2 another red\n", encoding="utf-8")
+        rc, _, err, _ = self.ask(block("c"), block("d"), extra=["--owed", "d"], base=base, asleep=["rog"])
+        self.assertEqual((rc, "c: the triage was appointed under halt h1, but the standing halt is h2" in err), (5, True), err)
+        self.assertIn("ASSIGN ASLEEP d rog", err, "the owed run is refused by no halt")
+
+    def test_only_what_the_call_would_ask_is_read(self) -> None:
+        def held(state: str) -> dict[str, Any]:
+            return {"request_id": "a", "state": state, "request": {**payload_of(BASE, block("a")), "request_id": "a"}}
+        rc, _, err, _ = self.ask(block("a"), records=[held("running")])
+        self.assertEqual((rc, self.asked), (0, []), err)
+        self.assertIn("ASSIGN ALREADY a", err)
+        rc, _, err, _ = self.ask(block("a"), block("b"), records=[held("running")])
+        self.assertEqual((rc, self.asked), (5, [["b"]]), err)
+        os.unlink(os.path.join(self.root, "HALT"))
+        rc, _, err, _ = self.ask(block("a"))
+        self.assertEqual((rc, self.asked), (0, [["b"], ["a"]]), err)
+
+    def test_a_halt_that_could_not_be_read_asks_nothing(self) -> None:
+        for what, answer, want, lost, said in (
+                ("the lease is lost", Done(6, "EXECUTION REFUSED fleet: you hold no coordinator lease"), 6, "the halt check", "ASSIGN LEASE LOST: "),
+                ("the registry refused", Done(1, ""), 1, "", "ASSIGN HALT UNREAD: "),
+                ("the anchor did not answer", Done(UNREACHABLE, ""), 4, "", "ASSIGN HALT UNREAD: "),
+                ("no answer in it", Done(0, "[]"), 1, "", "ASSIGN HALT UNREAD: ")):
+            with self.subTest(what), mock.patch.object(execution, "halted_requests", return_value=answer):
+                self.events.clear()
+                rc, out, err, status = self.ask(block("a"), extra=["--wake"], asleep=["rog"])
+                self.assertEqual((rc, out, self.events, status["lease_lost"], status["exit"]), (want, "", ["listing"], lost, want), err)
+                self.assertIn(said, err)
+
+    def test_the_read_goes_to_the_anchor_under_the_callers_lease(self) -> None:
+        with mock.patch.object(execution, "run_on", return_value=Done(0, "{}")) as ran, mock.patch.object(execution, "my_token", return_value="tok"):
+            real_halted_requests(self.cfg, [{"request_id": "a"}])
+        script, argv = ran.call_args.args[2:4]
+        self.assertIn('export FLEET_LEASE="$mine"', script)
+        self.assertEqual(argv[:4], ["EXECUTION", "tok", self.cfg.lock_wait, "halted"])
+        # With no coordinator identity the step refuses the call in its own words.
+        with mock.patch.object(assign, "check_identity", side_effect=cli.Exit(2, "no identity")):
+            self.assertEqual(real_halt_refusals(self.cfg, [{"request_id": "a"}]), {})
 
 
 class Wiring(unittest.TestCase):

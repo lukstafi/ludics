@@ -5890,15 +5890,15 @@ expect "a message with no block is refused" 2 "no EXECUTION_REQUEST ... END_EXEC
   "${FWA[@]}" execution assign "$(as_base subagent)" "$TMP/as-base-subagent.json"
 expect "--unstick needs the --message file it sends" 2 "--unstick sends the --message file" -- \
   "${FWA[@]}" execution assign "$(as_base subagent)" "$two" --unstick testbox w869
-# ludics#1234: a lost lease is assign's own exit, read off its gated calls' statuses (a new block's run,
+# ludics#1234: a lost lease is assign's own exit, read off its gated calls' statuses (a new block's halt check,
 # an ALREADY block's placement write), never their words; its --status file names the call.
 lost_msg=$(as_msg lost "$(as_block as-lost testbox correctness "$asha" '{"command":"true"}')")
 msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_base subagent)" "$lost_msg" --message "$TMP/as-lost.md" \
   --unstick testbox w869 --status "$TMP/as-status.json" 2>"$TMP/as-said"); rc=$?; said=$(cat "$TMP/as-said")
-[ "$rc" -eq 6 ] && [ -z "$msg" ] && grep -q '^ASSIGN LEASE LOST as-lost: the run was refused on the lease' <<<"$said" &&
-  [ -z "$(state_as as-lost)" ] && ok "a run refused on the lease is assign's lost lease status, nothing reserved" ||
-  ko "a lost lease at the run (rc=$rc): $msg -- $said"
-[ "$(jq -c . "$TMP/as-status.json")" = '{"exit":6,"unstick":"nothing-assigned","tally":[],"lease_lost":"the run of as-lost","asleep":[]}' ] &&
+[ "$rc" -eq 6 ] && [ -z "$msg" ] && grep -q '^ASSIGN LEASE LOST: the halt check was refused on the lease' <<<"$said" &&
+  [ -z "$(state_as as-lost)" ] && ok "a halt check refused on the lease is assign's lost lease status, nothing reserved" ||
+  ko "a lost lease at the halt check (rc=$rc): $msg -- $said"
+[ "$(jq -c . "$TMP/as-status.json")" = '{"exit":6,"unstick":"nothing-assigned","tally":[],"lease_lost":"the halt check","asleep":[]}' ] &&
   ok "...and its status file names the call" || ko "status: $(cat "$TMP/as-status.json")"
 msg=$(env FLEET_COORDINATOR=other-session "${FWA[@]}" execution assign "$(as_base subagent)" "$two" --request as-1 \
   --status "$TMP/as-status.json" 2>"$TMP/as-said"); rc=$?; said=$(cat "$TMP/as-said")
@@ -5936,6 +5936,12 @@ as_run "$(as_base subagent)" "$(as_msg ord "$(as_block as-ord other correctness 
 [ "$rc" -eq 5 ] && [ -z "$msg" ] && [ -z "$(state_as as-ord)" ] && tail -n 1 <<<"$said" | grep -q \
     '^ASSIGN ACTION REQUIRED as-ord: launches halted; ordinary reservations refused .*execution assign --owed as-ord; any other waits for resume-launches$' &&
   ok "under a halt an ordinary worker's assignment is refused, naming the route of an owed run" || ko "an ordinary assignment under a halt (rc=$rc): $msg -- $said"
+# ludics#2038: the halt is read before the probe, so a sleeping box is not even asked, let alone woken.
+msg=$(env SHIM_SSH_DOWN=other "${FWA[@]}" execution assign "$(as_base subagent)" "$TMP/as-ord.txt" --status "$TMP/as-status.json" 2>"$TMP/as-said"); rc=$?
+said=$(cat "$TMP/as-said")
+[ "$rc" -eq 5 ] && [ -z "$msg" ] && [ "$(jq -c .asleep "$TMP/as-status.json")" = '[]' ] && ! grep -q 'ASLEEP' <<<"$said" &&
+  tail -n 1 <<<"$said" | grep -q '^ASSIGN ACTION REQUIRED as-ord: launches halted; ' &&
+  ok "...as it is with its box asleep, which the call names for no wake" || ko "a halted request to a sleeping box (rc=$rc): $msg -- $said"
 # ludics#1965: the correctness run an open PR in review already owes, on the coordinator's word.
 as_run "$(as_base subagent)" "$TMP/as-ord.txt" --owed as-ord
 got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-ord") | "\(.state) \(.owed_halt) \(.halt_identity // "none") \(.request | has("owed_run"))|\(.history[-1].data.evidence)"')
@@ -5947,6 +5953,15 @@ as_run "$TMP/as-base-triage.json" "$(as_msg tri "$(as_block as-tri other correct
 got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-tri") | "\(.halt_identity) \(.triage_boxes | join(",")) \(.request.triage_reason)"')
 [ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-tri' <<<"$msg" && [ "$got" = "$ahid other,testbox owner of red abc" ] &&
   ok "...the triage owner's, from its base, is admitted as the halt's triage" || ko "a triage assignment (rc=$rc): $got -- $msg -- $said"
+# ludics#2038: the run the owner's fix-forward PR owes goes beside the triage record it holds on that box.
+as_run "$TMP/as-base-triage.json" "$(as_msg triowed "$(as_block as-triowed other correctness "$asha" '{"command":"true"}')")"
+[ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q 'one triage record per box' <<<"$said" &&
+  ok "...its second request on the box is not" || ko "a second triage request (rc=$rc): $msg -- $said"
+as_run "$TMP/as-base-triage.json" "$TMP/as-triowed.txt" --owed as-triowed
+got=$("$FW" execution list | jq -r '.[] | select(.request_id == "as-triowed") | "\(.owed_halt) \(.halt_identity // "none") \(.triage_boxes // "none") \(.request.triage_reason // "none")"')
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-triowed' <<<"$msg" && [ "$got" = "$ahid none none none" ] && [ "$(state_as as-tri)" = launching ] &&
+  ok "...unless --owed names it, an owed run beside the triage's record" || ko "a triage owner's owed run (rc=$rc): $got -- $msg -- $said"
+fixture_done as-triowed
 as_run "$TMP/as-base-stale.json" "$(as_msg stale "$(as_block as-stale testbox correctness "$asha" '{"command":"true"}')")"
 [ "$rc" -eq 5 ] && [ -z "$msg" ] && grep -Fq "the triage was appointed under halt h0, but the standing halt is $ahid" <<<"$said" &&
   [ -z "$(state_as as-stale)" ] && ok "...one appointed under another halt is refused" || ko "a stale triage assignment (rc=$rc): $msg -- $said"
