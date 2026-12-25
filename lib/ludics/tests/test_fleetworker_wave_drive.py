@@ -466,13 +466,38 @@ class Drive(DriveCase):
             self.assertIn("resumed the worker with the rest", out)
             self.assertNotIn("BOARD TALLY", out)
             # A status of another call (its exit is not this one's) is no status, nor is a malformed one.
-            for turn, bad in enumerate(({"exit": 0}, {"unstick": "resumed"}, {"tally": ["two\nlines"]}, {"extra": 1}), start=2):
+            for turn, bad in enumerate(({"exit": 0}, {"unstick": "resumed"}, {"tally": ["two\nlines"]}), start=2):
                 self.resumes, self.rc["execution assign"], self.assign_status = turn, 1, bad
                 out = self.once()[1]
                 with self.subTest(bad=bad):
                     self.assertIn("; no readable assign status (", out)
                     self.assertNotIn("BOARD TALLY", out)
         self.assertEqual(sum("BOARD TALLY" in why for why in self.attention()), 0)
+
+    def test_a_newer_assigns_unknown_fields_are_ignored_and_its_known_ones_still_checked(self) -> None:
+        """ludics#2032: assign runs from the served checkout, so a running driver can meet a field it predates."""
+        path = os.path.join(self.dir, "status.json")
+        window = {"request": "r-1", "pending": False, "left": 60, "facts": "window m-1 of wave other"}
+        known: dict[str, Any] = {"exit": 1, "unstick": "nothing-assigned", "tally": [], "lease_lost": ""}
+
+        def read(status: dict[str, Any]) -> dict[str, Any] | None:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(status, f)
+            return wavedrive.assign_status(path, 1)
+
+        got = read(known | {"asleep": ["far"], "windows": [window | {"new": 1}], "new": {"any": ["shape"]}})
+        assert got is not None
+        self.assertEqual((got["asleep"], got["unstick"], got["windows"][0]["facts"]),
+                         (["far"], "nothing-assigned", "window m-1 of wave other"))
+        for key in known:
+            with self.subTest(missing=key):
+                self.assertIsNone(read({k: v for k, v in known.items() if k != key} | {"new": 1}))
+        for key in window:
+            with self.subTest(missing_from_a_window=key):
+                self.assertIsNone(read(known | {"windows": [{k: v for k, v in window.items() if k != key} | {"new": 1}]}))
+        for bad in ({"exit": 0}, {"unstick": "resumed"}, {"asleep": "far"}, {"alternates": 1}, {"queued": [1]}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(read(known | bad | {"new": 1}))
 
     def test_exit_4_says_resumed_exactly_when_assigns_unstick_landed(self) -> None:
         """ludics#1234 (wave-20261118-ludics p2's second finding): an exit 4 beside a message is an UNKNOWN beside a landed
