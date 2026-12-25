@@ -61,7 +61,8 @@ class ReadPush(unittest.TestCase):
 class Stamps(unittest.TestCase):
     def test_a_stamp_has_the_shape_and_the_value_of_a_time(self) -> None:
         for text, want in (("2026-09-01T00:00:00Z", True), ("2026-09-01T00:00:00.5Z", True),
-                           ("2026-09-01T25:00:00Z", False), ("2026-09-01 00:00:00", False), ("", False)):
+                           ("2026-09-01T25:00:00Z", False), ("2026-02-31T00:00:00Z", False),
+                           ("0000-01-01T00:00:00Z", False), ("2026-09-01 00:00:00", False), ("", False)):
             self.assertEqual(is_stamp(text), want, text)
 
     def test_an_event_ahead_of_the_clock_just_happened(self) -> None:

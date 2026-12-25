@@ -275,34 +275,30 @@ def instant(at: Json) -> str:
 
 
 def _push(ctx: Ctx, head: Head, *, again: bool = False) -> Push:
-    """When the head was pushed (``pushlog.read_push``, which states what counts), read once a round.
+    """When the head was pushed (``pushlog.read_push``, which states what counts), for telling which
+    requests and answers are the head's.
 
     A read that answered is kept for the watch and dropped when a head arrives (``Ctx.pushed``), so a
     head pushed away and back between two polls keeps its first time: that counts more requests as
     the head's, and proves nothing about which head stood since. ``again`` is for the readers that
     need that proof (``_receipt_binding``, a 👍's approval): it asks GitHub whatever is kept, and
-    replaces nothing. How long the head has been due follows its answer for the rest of the round
-    (``_due_push``). One that did not read is kept until the next round."""
+    replaces nothing kept. One that did not read stands until the next round."""
     sha = head.sha
     if not again:
         if sha in ctx.pushed:
             return Push(at=ctx.pushed[sha])
-        if sha in ctx.snap.unread_pushes:
-            return ctx.snap.unread_pushes[sha]
-    push = read_push(ctx.session, head.repo, head.branch, sha)
-    if again:
-        ctx.snap.pushes_again[sha] = push
-    elif push.at:
+        if sha in ctx.snap.pushes:
+            return ctx.snap.pushes[sha]
+    push = ctx.snap.pushes[sha] = read_push(ctx.session, head.repo, head.branch, sha)
+    if push.at and not again:
         ctx.pushed[sha] = push.at
-    else:
-        ctx.snap.unread_pushes[sha] = push
     return push
 
 
 def _due_push(ctx: Ctx, head: Head) -> Push:
-    """The push the head has been due since: the round's second read where it made one, since a head
-    pushed away and back is due from its return."""
-    return ctx.snap.pushes_again.get(head.sha) or _push(ctx, head)
+    """The push the head has been due since: the newest, read once every round and never the kept
+    one, since a head pushed away and back between two polls is due from its return."""
+    return ctx.snap.pushes.get(head.sha) or _push(ctx, head, again=head.sha in ctx.pushed)
 
 
 def _pushed_at(ctx: Ctx, head: Head, *, again: bool = False) -> str:
@@ -1559,7 +1555,7 @@ def comment_about_other_head(
       actionable, and capping at ``first_seen`` ensures a head pushed away and back cannot discard a
       receipt or failure that arrived after this watch already saw it.
 
-    An unread push is shared for the lifetime of the poll snapshot (``ctx.snap.unread_pushes``), so
+    An unread push is shared for the lifetime of the poll snapshot (``ctx.snap.pushes``), so
     ``watch.round()`` and ``gated_state()`` never repeat retry delays or disagree within one poll,
     while the next poll retries.
 

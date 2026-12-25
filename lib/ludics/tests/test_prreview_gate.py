@@ -696,6 +696,27 @@ class GateLoop(unittest.TestCase):
                 self.assertEqual((gate.check("7", 3600), gate.verdict), (5, "superseded"))
                 self.assertEqual((clock.sleeps, len(gate.unread)), ([], 1), "on the first failed round")
 
+    def test_a_push_of_another_head_asks_the_pr_which_head_it_has(self) -> None:
+        # ludics#2034: the activity log names h2. A PR that has moved to h2 is superseded, and one
+        # that still names h1, or does not answer, leaves h1's push unread.
+        for select in ("", "^fast$"):
+            for reread, want in (
+                (proc.Completed(0, "h2\tb1\ttopic", ""), (5, "superseded")),
+                (proc.Completed(0, "h1\tb1\ttopic", ""), (3, "unknown")),
+                (proc.Completed(1, "", "gh: HTTP 503"), (3, "unknown")),
+            ):
+                gh = FakeGh()
+                gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
+                gh.routes.append(Route(("pulls/7",), [reread]))
+                gh.on("actions/workflows?per_page=100", out="1")
+                gh.on("check-runs", out="")
+                gh.on("actions/runs?head_sha=h1", out="")
+                gh.on("activity?ref=refs/heads/topic", out="h2\t2026-01-01T00:00:00Z")
+                clock = FakeClock()
+                gate = make_gate(gh, clock, select=select)
+                with self.subTest(select=select, reread=reread):
+                    self.assertEqual((gate.check("7", 0), gate.verdict), want)
+
     def test_a_recording_round_whose_run_read_fails_keeps_its_record(self) -> None:
         # merge --override records the reds of its first round. A round whose run read failed had
         # recorded them already: the next round applies that record, so a check that turned red

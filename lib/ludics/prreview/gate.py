@@ -1507,21 +1507,28 @@ class Gate:
             f" (last: {self.unread[-1]})"
         )
 
-    def _runs_unread(self, sig: RunSignal, pr: str, sha: str, deadline: int, then: str) -> bool:
-        """``run_signal``'s 3 through ``_unread`` (ludics#808). The round's waiver recording, if this
+    def _runs_unread(self, sig: RunSignal, pr: str, sha: str, deadline: int, then: str) -> Literal[3, 5] | None:
+        """``run_signal``'s 3 through ``_unread`` (ludics#808): the wait's exit code, or None to
+        pause and read again. An activity log that does not date the head may show a newer head's
+        push, so there the PR is asked before the 3: 5 when it names another head, and a head it
+        still names, or does not name, is the 3 (ludics#2034). The round's waiver recording, if this
         is the recording round, already took the check reds it read: the next round applies that
         record rather than recording again, so a check that turned red during the pause is never
         waived as red when --override was given -- and a run-level red the round never reached is
         not waived either (refused as red: fail closed)."""
         if self.waive_mode == "record":
             self.waive_mode = "apply"
-        return self._unread(
+        if sig.unread == "unusable" and self._moved(pr, sha):
+            return 5
+        if not self._unread(
             sig.unread,
             deadline,
             sig.unread_what or f"read the workflow runs of {self.repo}#{pr} @{sha[:8]}",
             sig.reason,
             then,
-        )
+        ):
+            return 3
+        return 5 if self._moved(pr, sha) else None
 
     def _superseded(self, pr: str, sha: str, current: str) -> None:
         self.verdict = "superseded"
@@ -1531,7 +1538,7 @@ class Gate:
         )
 
     def _moved(self, pr: str, sha: str) -> bool:
-        """After a round read the wait reads past (ludics#808): has the head moved? A round that
+        """After a round read that did not decide the head (ludics#808): has the head moved? A round that
         failed skips the round's own head re-read, so without this a head pushed over a failing read
         is not seen until the wait is spent, and the wait ends 3 rather than 5. One read; when it
         does not answer, the round already counts as one failed poll and the next round reads it
@@ -1688,12 +1695,11 @@ class Gate:
                 # is for a run not yet created, and finished runs have created their checks.
                 sig = self.run_signal(sha, pr_at, 1, base_sha, head_ref, pr, head_repo, closed_at)
                 if sig.rc == 3:
-                    if not self._runs_unread(
+                    ended = self._runs_unread(
                         sig, pr, sha, deadline, "Whether a check matching --check can still appear is UNKNOWN."
-                    ):
-                        return 3
-                    if self._moved(pr, sha):
-                        return 5
+                    )
+                    if ended is not None:
+                        return ended
                     last_pause = self._pause(pr, deadline, last_pause, False)
                     continue
                 match sig.rc:
@@ -1741,17 +1747,16 @@ class Gate:
                         self.red_runs = list(sig.red_ids)
                         self.check_lines += sig.unread_runs
                     case 3:
-                        if not self._runs_unread(
+                        ended = self._runs_unread(
                             sig,
                             pr,
                             sha,
                             deadline,
                             "The checks alone are not the build signal, so this is UNKNOWN, which is NOT"
                             " 'nothing is red'.",
-                        ):
-                            return 3
-                        if self._moved(pr, sha):
-                            return 5
+                        )
+                        if ended is not None:
+                            return ended
                         last_pause = self._pause(pr, deadline, last_pause, False)
                         continue
                     case 4:

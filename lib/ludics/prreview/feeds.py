@@ -73,12 +73,11 @@ class Snapshot:
     # gate and the exit's thread count share it.
     threads_pr: str = ""
     threads: OpenThreads | None = None
-    # The heads whose push did not read since the last ``clear``, by SHA, kept outside a watch too, whose
-    # one command reads it once: item classification in watch.round() and the state read right after
-    # it must agree on the head's arrival (ludics#1403), and the next poll retries.
-    unread_pushes: dict[str, Push] = field(default_factory=lambda: dict[str, Push]())
-    # The round's second reads of a push kept from an earlier one (state._push, ``again``), by SHA.
-    pushes_again: dict[str, Push] = field(default_factory=lambda: dict[str, Push]())
+    # When each head was pushed, by SHA, as the round's newest read of it answered or failed to
+    # (state._push), kept outside a watch too, whose one command reads it once: item classification
+    # in watch.round() and the state read right after it must agree on the head's arrival
+    # (ludics#1403), and the next poll reads again.
+    pushes: dict[str, Push] = field(default_factory=lambda: dict[str, Push]())
 
     def clear(self) -> None:
         self.feeds_pr = ""
@@ -89,8 +88,7 @@ class Snapshot:
         self.review_cache = {}
         self.threads_pr = ""
         self.threads = None
-        self.unread_pushes = {}
-        self.pushes_again = {}
+        self.pushes = {}
 
     def arm(self) -> None:
         """``snapshot_arm``: a new round, nothing observed before it readable as part of it."""

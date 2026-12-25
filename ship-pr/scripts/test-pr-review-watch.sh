@@ -1550,6 +1550,23 @@ test_a_kept_push_does_not_approve_a_head_that_came_back() {
   assert_contains "$WATCH_OUT" "due for 2m" "the head has been back for two minutes"
 }
 
+# ... and where no 👍 asks for the second read: with no reaction at all, and under one from before
+# even the first push. The return is inside its grace, so nothing is requested, although the first
+# push is past it and this watch has seen the head for longer than PICKUP.
+test_a_head_that_came_back_is_due_from_its_return() {
+  local thumb
+  for thumb in none early; do
+    reset_fixture
+    schedule pushed_at 0 "$(clock_at -1800)"
+    schedule pushed_at 2 "$(clock_at -10)"
+    PR_CREATED_AT=$(clock_at -9000)
+    [ "$thumb" = none ] || schedule reactions 0 "[$(reaction +1 "$(clock_at -2500)")]"
+    run_watch 0,0,0 60 600
+    assert_eq "$(nudges_posted)" 0 "$thumb: no request inside the returned head's grace"
+    assert_contains "$WATCH_OUT" "due for 10m" "$thumb: the age is the return's"
+  done
+}
+
 # --- duplicated inline threads ----------------------------------------------------------------
 
 # Round 11 of ludics-lite#66 posted nine inline threads for four findings: the reviewer had
@@ -3792,6 +3809,7 @@ tests=(
   test_a_head_whose_push_does_not_read_is_due_from_its_first_sight
   test_a_thumbs_up_waits_for_the_push_to_read
   test_a_kept_push_does_not_approve_a_head_that_came_back
+  test_a_head_that_came_back_is_due_from_its_return
   test_an_approval_over_findings_scrolled_past_is_not_clean
   test_the_exit_counts_threads_by_head
   test_an_approval_landing_in_the_final_poll_is_checked_too

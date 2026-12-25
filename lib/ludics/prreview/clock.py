@@ -27,6 +27,7 @@ import re
 import time as _time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from ludics import proc
@@ -159,21 +160,27 @@ def to_second(stamp: str) -> str:
     return re.sub(r"\.[0-9]+Z$", "Z", stamp)
 
 
+def _seconds(stamp: str) -> float | None:
+    """The epoch second a GitHub timestamp names, None for any other text. The calendar is strict,
+    where jq's rolls February 31st over into March."""
+    if not ISO_STAMP.fullmatch(stamp):
+        return None
+    try:
+        return datetime.fromisoformat(to_second(stamp)).timestamp()
+    except ValueError:
+        return None
+
+
 def is_stamp(text: str) -> bool:
     """Is this a GitHub timestamp that names a real time?"""
-    if not ISO_STAMP.fullmatch(text):
-        return False
-    try:
-        jqsem.fromdateiso8601(to_second(text))
-    except jqsem.JqError:
-        return False
-    return True
+    return _seconds(text) is not None
 
 
 def event_age(stamp: str, now: float) -> int | None:
     """``age_of`` for the time GitHub gave an event that has happened: one ahead of ``now`` is a box
     whose clock runs behind GitHub's, so it is age 0 and not no age."""
-    return max(0, math.floor(now - jqsem.fromdateiso8601(to_second(stamp)))) if is_stamp(stamp) else None
+    at = _seconds(stamp)
+    return None if at is None else max(0, math.floor(now - at))
 
 
 def freshest_age(*stamps: str, now: float) -> int | None:
