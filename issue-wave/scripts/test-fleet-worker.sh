@@ -59,6 +59,9 @@ set -uo pipefail
 # five that redirect a write are named outright too, so a failed probe cannot leave them set.
 # shellcheck disable=SC2046 # one variable name per word
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+# The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
+# and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 HERE=$(cd "$(dirname "$0")" && pwd)
 FW="$HERE/fleet-worker.sh"
 if [ "${1:-}" = --sections-calling ]; then

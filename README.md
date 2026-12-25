@@ -1013,6 +1013,10 @@ needs the exact `unset ... $(git rev-parse --local-env-vars)` line among its ope
 `--local-env-vars` loop as a top-level statement, and a unit module runnable by path a top-level
 `import ludics.tests` above its guard, each above the first trigger. The header states the
 accepted shapes as a fail-closed allowlist.
+The user's own Git configuration is kept out beside it (#502), by a line in each suite whose fixtures
+it was measured to reach and by `lib/ludics/tests/__init__.py` for the unit modules: the system and
+global files, and `XDG_CONFIG_HOME`, where Git finds its ignore and attributes files whatever
+`GIT_CONFIG_GLOBAL` names. No guard asks for that line.
 
 `check-bidi-controls.sh` (a forward to `lib/ludics/checkbidi/`) is the Trojan Source bidirectional
 control guard, run in the lint job on every head over tracked UTF-8 text files (`git ls-files -z`,

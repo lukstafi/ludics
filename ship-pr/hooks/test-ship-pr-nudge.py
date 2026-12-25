@@ -55,7 +55,9 @@ class NudgeTests(unittest.TestCase):
         # Unattended unless a test says otherwise: the suite may itself run in an attended session.
         self.env = dict(os.environ, PATH=str(self.bin), TMPDIR=str(self.root), N_PR="0", N_SHA="0",
                         CLAUDE_CODE_SESSION_ATTENDED="0",
+                        # XDG_CONFIG_HOME: Git's default ignore and attributes files are there (#502).
                         GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_ATTR_NOSYSTEM="1", XDG_CONFIG_HOME=os.devnull,
                         GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
                         GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org")
         self.git("init", "-q", "-b", "main")
