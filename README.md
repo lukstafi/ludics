@@ -786,7 +786,8 @@ it: by name when the PR opens, with the run's link once that job is green at the
 ran nothing and is no record. A pull request skips each suite job that no path it changes reaches
 by the suite map (#938): `scripts/py -m ludics.cijobs --base origin/main` prints which, and
 `lib/ludics/cijobs.py`'s header has the rules. A path it cannot place runs every job, as every push
-to `main` does. Where a skipped job's suite is owed all the same (a new top-level directory holding
+to `main` does. `.github/workflows/suite-map-weekly.yml` checks the map weekly against a trace of those suites, and
+opens an issue when a line misses a job or a suite could not be traced (#2036). Where a skipped job's suite is owed all the same (a new top-level directory holding
 only Markdown, which the launcher's suite judges), dispatch `gh workflow run skill-scripts.yml
 --ref <branch>`, which runs them all, and cite that run's job at the head. `pr-review.sh rerun <pr>` lists the head's runs and `rerun <pr> jobs
 <run-id>` a run's jobs; `test-fleet-worker.sh --list --shard I/N`, under the workflow's
