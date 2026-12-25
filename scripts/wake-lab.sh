@@ -1988,7 +1988,8 @@ lab_host_here() {
     return 1
   fi
   [ "$lab" != local ] || lab=$here
-  [ "$(printf '%s' "$here" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$lab" | tr '[:upper:]' '[:lower:]')" ] || return 0
+  # A builtin match, so that no failed command can make two different names compare equal.
+  ( shopt -s nocasematch; [[ "$here" == "$lab" ]] ) && return 0
   printf '%s\n' "wake-lab.sh: lock-path REFUSED: this machine is $(printf %q "$here") (FLEET_LOCAL_BOX) and the lab host is $(printf %q "$lab") (FLEET_LAB_HOST). The fleet's registry reads lane locks on the lab host alone, so one taken here would go unseen. Run the harness there, or, if the lab has moved here, set FLEET_LAB_HOST to this machine across the fleet." >&2
   return 1
 }
