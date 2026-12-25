@@ -1149,6 +1149,14 @@ sessions, with the fields in the script's header, for a dashboard to read.
 and cgroup tree; the Windows probe is PowerShell no runner here can run, so a fake answers in its
 place.
 
+`age-check.sh`, run once a day by a launchd agent on the machine that keeps the sweep's records,
+tells when no session has run the slow sweep on a backend and box, or planned a project that has
+moved, for more than eight days. It opens one issue, keeps its text current, and closes it when
+everything reads fresh; what it could not read is listed there too, never taken as fresh. The script's
+header has the installation, `scripts/age-check.conf` what is watched, and
+`lib/ludics/agecheck.py`'s header what is read. `ludics.tests.test_agecheck` runs it whole against a
+stand-in for GitHub.
+
 `test-wake-lab-linux.sh` exercises native Ubuntu status, wake and power handling with the WSL
 adapter absent, including the lab-lock columns (a held lock, a free one with a stale line, and no
 file at all, with status leaving every file and holder as it found them) and the reservation count

@@ -51,6 +51,8 @@ lib/ludics/grammar.py            THE GRAMMAR FLOOR (#936): the config grammar ve
                                  each later directive was added
 lib/ludics/cachemisses.py        cache-misses.py's two readers (Claude subagent transcripts, --agy
                                  streams), the script itself a forward through scripts/py (#1550)
+lib/ludics/agecheck.py           age-check.sh, launchd's daily look at the age of the slow sweeps and of the plans,
+                                 which opens, updates or closes one issue (#2055)
 lib/ludics/mutants.py            run-against-base.sh --mutants: the spec, a mutant in the run's tree,
                                  the report and its PR-body table (run as a script, from a copy)
 lib/ludics/shellquote.py         shell_quote, bash's `printf %q`, for the guards, the driver and pr-review.sh (core.shell_quote)
@@ -497,6 +499,7 @@ cli.py proc.py
     lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_checkpspipe.py
     lib/ludics/tests/test_trackedfiles.py
+    lib/ludics/tests/test_agecheck.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     issue-wave/scripts/test-cache-misses.py
@@ -511,6 +514,7 @@ fs.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_budget.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_agecheck.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
 
@@ -524,6 +528,10 @@ shellquote.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
+    lib/ludics/tests/test_agecheck.py
+
+agecheck.py
+    lib/ludics/tests/test_agecheck.py
 
 mutants.py
     lib/ludics/tests/test_mutants.py
@@ -1109,6 +1117,7 @@ prreview/core.py
     ship-pr/scripts/test-pr-review-*.sh
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan
     lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_agecheck.py
 
 prreview/jqsem.py
     issue-wave/scripts/test-cache-misses.py
@@ -1116,9 +1125,14 @@ prreview/jqsem.py
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan
     lib/ludics/tests/test_prreview_parity.py
 
-prreview/knobs.py prreview/shtext.py prreview/clock.py
+prreview/knobs.py prreview/clock.py
     ship-pr/scripts/test-pr-review-*.sh
     lib/ludics/tests/test_prreview_parity.py
+
+prreview/shtext.py
+    ship-pr/scripts/test-pr-review-*.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_agecheck.py
 
 prreview/knobs.py:merge_slot_wait prreview/knobs.py:positive_seconds prreview/knobs.py:SLOT_WAIT_MAX
 prreview/knobs.py:never_started prreview/knobs.py:absent_grace prreview/knobs.py:advisory_from_env
