@@ -86,6 +86,7 @@
 #   - the report ends in the PR-body table; a *.toml spec runs the tree with no mutant first, and
 #     a mutant whose run fails without naming its test is MISSED, exit 1; a stale anchor, a bad
 #     spec, one not named *.toml (#1967) and a tree that fails unmutated exit 125 before any mutant (#1622).
+#   - this suite itself refuses to start with SIGINT ignored, in one line.
 #
 # Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
 
@@ -117,6 +118,15 @@ suite_foot() {
   }
 }
 trap 'suite_rc=$?; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
+# A shell without job control starts `suite &` with SIGINT ignored, and bash cannot trap a signal
+# ignored on entry: the INT cases would fail, and dozens after them. A child inherits the ignore, so
+# it survives its own INT exactly when these cases cannot run. Below the trap, where test-suite-foot.sh
+# plants its early exit: that probe runs no INT case, and stands under an ignored one.
+# shellcheck disable=SC2016 # expanded by the inner bash
+if [ -n "$("$BASH" -c 'kill -INT $$; echo ignored' 2>/dev/null)" ]; then
+  printf '%s\n' "FAIL: SIGINT is ignored here (a script's \`&\` does that), so the INT cases cannot run: run this suite in the foreground or from Python" >&2
+  exit 1
+fi
 
 pass=0
 fail=0
@@ -540,6 +550,17 @@ signal_case() {
 }
 signal_case TERM 143
 signal_case INT 130
+# This suite's lines up to its first case, under an ignored INT: a copy that starts ends at once, by
+# the foot check, instead of running every case again, this one included.
+{ sed '/^pass=0$/,$d' "$HERE/test-run-against-base.sh" && printf '}\n'; } >"$TMP/int-ignored.sh"
+out=$(trap '' INT; "$BASH" "$TMP/int-ignored.sh" 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && [ "$(grep -c '' <<<"$out")" = 1 ] \
+  && grep -qF 'SIGINT is ignored here' <<<"$out" && grep -qF 'in the foreground or from Python' <<<"$out"; then
+  ok "this suite refuses to start with SIGINT ignored, in one line"
+else
+  ko "this suite with SIGINT ignored: rc=$rc -- $out"
+fi
 # A suite that ignores TERM: the helper's own wait is bounded, and KILL follows the grace.
 signal_case TERM 143 --stubborn
 signal_case TERM 143 --stubborn twice
