@@ -203,7 +203,7 @@ class Shards(unittest.TestCase):
         index, total = "${{ strategy.job-index }}", "${{ strategy.job-total }}"
         template = f"python unit tests, shard {index} of {total} (ubuntu)"
         self.assertIn(f"    name: {template}", job.splitlines())
-        self.assertIn(f'        run: scripts/py scripts/run-python-tests.py --shard "{index}/{total}"', job.splitlines())
+        self.assertIn(f'        run: scripts/py scripts/run-python-tests.py --foreign-env --shard "{index}/{total}"', job.splitlines())
         # Another axis, include or exclude would change strategy.job-total.
         self.assertIn(f"      matrix:\n        part: {rows}\n    steps:\n", job)
         expected = [["skill-scripts.yml", template.replace(index, str(i)).replace(total, str(len(rows)))]
@@ -757,6 +757,59 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
         self.assertRegex(lines[-2], r"^run-python-tests\.py: unittest run [0-9a-f]{16} failing test: FAIL AssertionError test_flushfx\.T\.test_a$")
         self.assertRegex(lines[-1], r"^run-python-tests\.py: unittest run [0-9a-f]{16} ends: 1 failing$")
 
+    def test_foreign_env_plants_every_forwarded_name_and_a_linked_tmpdir(self):
+        """#2035: the names are transport.FORWARDED's, one added later included, --all hands the
+        flag to its children, and a run without it leaves the environment as it was."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-foreign-") as temporary:
+            root = Path(temporary).resolve()
+            (root / "tmp").mkdir()
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
+            package = root / "lib" / "ludics" / "fleetworker"
+            package.mkdir(parents=True)
+            (package.parent / "__init__.py").write_text("", encoding="utf-8")
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "config.py").write_text(
+                "REGISTRY_PIN = 'FX_PIN'\ndef registry_pin(*where):\n    return ' '.join(where)\n", encoding="utf-8")
+            (package / "transport.py").write_text(
+                "FORWARDED = ('FLEET_BOX_GPU_TOKENS', 'FLEET_ADDED_LATER')\n", encoding="utf-8")
+            (root / "lib" / "test_seen.py").write_text(
+                "import json, os, tempfile, unittest\nclass T(unittest.TestCase):\n    def test_seen(self):\n"
+                "        t = tempfile.gettempdir()\n"
+                "        print('SEEN ' + json.dumps([os.environ.get(n) for n in ('FLEET_BOX_GPU_TOKENS',\n"
+                "            'FLEET_ADDED_LATER', 'FX_PIN')] + [os.environ['TMPDIR'], t, os.path.realpath(t), os.listdir(t)]))\n",
+                encoding="utf-8")
+
+            def seen(*argv: str):
+                done = subprocess.run(
+                    [sys.executable, "-B", str(root / "scripts/run-python-tests.py"), *argv],
+                    capture_output=True, text=True, check=False,
+                    env={**{k: v for k, v in os.environ.items() if not k.startswith("FLEET_")},
+                         "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp")})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                rows = re.findall(r"^SEEN (.*)$", done.stdout + done.stderr, re.M)
+                self.assertEqual(len(rows), 1, done.stderr)
+                return json.loads(rows[0])
+
+            for argv in (["--shard", "0/1"], ["--all"], ["--modules", "test_seen"]):
+                with self.subTest(argv=argv):
+                    *settings, tmpdir, used, real, inside = seen(*argv, "--foreign-env")
+                    box = shards.FOREIGN_BOX
+                    self.assertEqual(settings, [f"{box}=1", box, f"{box} /{box}"])
+                    self.assertEqual((used, inside), (tmpdir, []))
+                    self.assertNotEqual(used, real)
+                    self.assertEqual(Path(real).parents[1], root / "tmp")
+                    self.assertEqual(os.listdir(root / "tmp"), [])  # removed with the run
+                    plain = str(root / "tmp")
+                    self.assertEqual(seen(*argv), [None, None, None, plain, plain, plain, []])
+
+        for argv in (["--shard", "0/1", "--list"], ["--print-jobs"], ["--check-headroom", "--watchdog", "200"]):
+            with self.subTest(argv=argv):
+                rc, stderr, ran = _main_over(["a"], [*argv, "--foreign-env"])
+                self.assertEqual(rc, 2, stderr)
+                self.assertIn("--foreign-env requires a run", stderr)
+                ran.assert_not_called()
+
     def test_modules_names_resolve_or_refuse_before_loading(self):
         """#1733: a bare name runs as its one module; an unknown one exits 2 with nothing loaded,
         where each was unittest's _FailedTest ImportError, exit 1."""
@@ -907,8 +960,8 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
         self.assertIn("scripts/python-test-cuts.txt", str(env_err.exception))
 
         with_inline = base.replace(
-            '        run: scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
-            '        run: PYTHON_TEST_CUTS=a scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            '        run: scripts/py scripts/run-python-tests.py --foreign-env --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            '        run: PYTHON_TEST_CUTS=a scripts/py scripts/run-python-tests.py --foreign-env --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
             1,
         )
         self.assertNotEqual(base, with_inline)
@@ -917,10 +970,10 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
         self.assertIn("scripts/python-test-cuts.txt", str(inline_err.exception))
 
         with_github_env = base.replace(
-            '        run: scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            '        run: scripts/py scripts/run-python-tests.py --foreign-env --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
             "        run: |\n"
             "          echo 'PYTHON_TEST_CUTS=ludics.tests.test_a' >> \"$GITHUB_ENV\"\n"
-            '          scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
+            '          scripts/py scripts/run-python-tests.py --foreign-env --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"',
             1,
         )
         self.assertNotEqual(base, with_github_env)

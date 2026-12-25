@@ -654,9 +654,11 @@ jobs:
           python-version: '3.12'
       - name: The package's unit tests
         # One process timer dumps all thread stacks and exits 1 before the outer job cap.
+        # --foreign-env: a fixture that inherits a leg's setting, or compares an unresolved temp
+        # path, is red here and not first on a leg or a Mac (#2035).
         env:
           LUDICS_TEST_WATCHDOG: '200'
-        run: scripts/py scripts/run-python-tests.py --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"
+        run: scripts/py scripts/run-python-tests.py --foreign-env --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"
 
   # ---- the macOS suites: weekly, in macos-weekly.yml (THE MACOS QUEUE above) ----------------
 
