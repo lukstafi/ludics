@@ -1576,7 +1576,10 @@ class AdvisoryStopped(unittest.TestCase):
                             " none does,")
                     self.assertEqual(both[1].count(f"was cancelled;{wait} put the tip back in line with: {rerun}"),
                                      int(concl == "cancelled"), both[1])
-                    self.assertEqual(both[1].replace(lines, "").replace(wait, ""), alone[1])
+                    said = [f"  activity {word} {C}\n" if flags else "" for word in ("none", "tip")]
+                    self.assertIn(said[0], alone[1])
+                    self.assertIn(said[1], both[1])
+                    self.assertEqual(both[1].replace(lines, "").replace(wait, "").replace(said[1], said[0]), alone[1])
         with self.subTest("the older run is of another commit"):
             _, out, _, _ = self._base(page("cancelled", {**active, "head_sha": B}), "--snapshot", advisory=False)
             self.assertNotIn("older run", out)
@@ -1592,6 +1595,57 @@ class AdvisoryStopped(unittest.TestCase):
         self.assertIn("           (older run 1001 of ci\\ \\(a\\)\\;\\ b, under the cancelled run 1000,"
                       f" is running now at {C[:8]})\n", out)
         self.assertNotIn("rerun tip", out)
+
+
+class ActivityLine(unittest.TestCase):
+    """THE ACTIVITY LINE (ludics#2032): what may still settle an unjudged tip, for ``wave drive`` to read."""
+
+    def test_each_word_on_a_snapshots_no_verdict_and_on_nothing_else(self) -> None:
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None}
+        stop: dict[str, object] = {"conclusion": "cancelled", "head_sha": C}
+        tip = world(C, runs({**going, "head_sha": C}))
+        cases: list[tuple[str, dict[str, Answer], str]] = [
+            ("the tip's own run", tip, "tip"),
+            ("an older run under the tip's stopped one", world(C, runs(stop, {**going, "head_sha": C})), "tip"),
+            ("a run at another commit alone", world(C, runs({**going, "head_sha": A})), "older"),
+            ("a named source", pushless_world(), "source"),
+            ("nothing", world(C, runs(stop)), "none"),
+        ]
+        for name, answers, word in cases:
+            with self.subTest(name):
+                gate = gate_stub("pending", "checks still running")
+                rc, out, err, _ = base_run(answers, ["main", "--snapshot", "--interim"], gate=gate)
+                self.assertEqual(rc, 4, out + err)
+                self.assertEqual([line for line in out.splitlines() if "activity" in line], [f"  activity {word} {C}"])
+                self.assertEqual(base.read_activity(out, C), base.Activity(word))
+                _, out, _, _ = base_run(answers, ["main", "--interim"], gate=gate)
+                self.assertNotIn("activity", out, "the line is the snapshot's alone")
+        for conclusion, code in (("success", 0), ("failure", 1)):
+            rc, out, _, _ = base_run(world(C, runs({"conclusion": conclusion, "head_sha": C})), ["main", "--snapshot"])
+            self.assertEqual(rc, code, out)
+            self.assertNotIn("activity", out)
+
+    def test_passed_legs_whose_last_read_did_not_hold_are_no_pending_source(self) -> None:
+        """PR #2086's review: admission is held all the same, and nothing that runs would end it."""
+        unread = undated_tip_world()
+        unread[f"repos/o/r/contents/.github/workflows/other.yml?ref={C}"] = (1, "gh: HTTP 502")
+        for answers, why in ((undated_tip_world(), "the tip's age could not be read"), (unread, "runs on push could not be read")):
+            with self.subTest(why):
+                rc, out = undated_tip_report(answers)
+                self.assertEqual(rc, 4, out)
+                self.assertIn(why, out)
+                self.assertIs(base.read_activity(out, C), base.Activity.NONE, out)
+
+    def test_the_reader_takes_the_last_line_about_the_tip_and_no_other_words(self) -> None:
+        none, older = f"  activity none {C}\n", f"  activity older {C}\n"
+        cases: list[tuple[str, base.Activity | None]] = [
+            (none, base.Activity.NONE), (none + "(ci is running now)\n" + older, base.Activity.OLDER), (older + none, base.Activity.NONE),
+            ("", None), (none.replace(C, B), None), (older + none.replace(C, B), None), (f"  activity later {C}\n", None),
+            (f"           (ci is running now at {C[:8]})\n", None), (f"note:{none}", None)]
+        for report, word in cases:
+            with self.subTest(report=report):
+                self.assertIs(base.read_activity(report, C), word)
+        self.assertIsNone(base.read_activity(none, ""), "an unread tip sample matches nothing")
 
 
 class NamedSources(unittest.TestCase):
@@ -1741,7 +1795,7 @@ class InterimChain(unittest.TestCase):
 
     def test_a_report_the_gate_can_pass_names_the_full_tip_and_no_other_does(self) -> None:
         """GO_IMPLEMENT and a launch name the full SHA, so the gate's report carries it on a line of its
-        own under the verdict; a NO VERDICT keeps the lines the wave driver reads."""
+        own under the verdict; a snapshot's NO VERDICT has it on its activity line alone."""
         tip_line = f"  tip      {C}"
         done: dict[str, object] = {"conclusion": "success", "head_sha": C}
         for name, answers, flags, expected in (
@@ -1755,7 +1809,7 @@ class InterimChain(unittest.TestCase):
                                          knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
                 self.assertEqual(rc, expected, out)
                 self.assertEqual(out.splitlines()[1:2] == [tip_line], expected != 4, out)
-                self.assertEqual(out.count(C), int(expected != 4), out)
+                self.assertEqual(out.count(C), 1, out)
 
     def test_without_interim_nothing_of_the_chain_is_read(self) -> None:
         rc, out, _, gh = base_run(self._world(), ["main", "--wait=120"], clock=FakeClock(), gate=gate_by({}),
@@ -2043,6 +2097,31 @@ def leg_row(leg: str, verdict: str = "pass", sha: str = C, hour: int = 9, rid: s
 
 
 BOTH = leg_row("linux") + leg_row("macos")
+
+
+def undated_tip_world() -> dict[str, Answer]:
+    """A tip whose declared legs all passed, beside a push workflow with no run on the branch and no run at the
+    tip to date it by."""
+    older, other = runs({"conclusion": "success", "head_sha": A, "id": 1}), ".github/workflows/other.yml"
+    return world(C, older, **{
+        "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [
+            {"id": 1, "name": "ci", "path": CI_YML}, {"id": 2, "name": "other", "path": other}]}),
+        "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=100": older,
+        "repos/o/r/actions/workflows/2": json.dumps({"path": other}),
+        "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(),
+        f"repos/o/r/contents/{other}?ref={C}": "on: push\n",
+        f"repos/o/r/contents/.github/integration-legs?ref={C}": LEGS})
+
+
+def undated_tip_report(answers: dict[str, Answer]) -> tuple[int, str]:
+    """The launch gate's snapshot over ``answers`` with both legs' passes recorded."""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "records")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(BOTH)
+        rc, out, err, _ = base_run(answers, ["main", "--integration-records", path, "--snapshot", "--interim"],
+                                   gate=gate_stub("red", "o/r#7: red"))
+    return rc, out + err
 
 
 class IntegrationLegs(unittest.TestCase):

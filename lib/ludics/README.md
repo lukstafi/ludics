@@ -1874,8 +1874,9 @@ once and back off. Regression controls and macOS verification are recorded in
 
 Agent notes (wave-20261220-ludics, t1860). The ten-minute notice distinguishes a run at the
 tip, an earlier run and a pending verdict source. While the snapshot reports none of these
-and no verdict, the driver wakes the heartbeat every 30 minutes. `wavedrive.py`'s THE GATE defines the snapshot
-headers and resets. The Queue tests use the checker's own reports on gate stderr.
+and no verdict, the driver wakes the heartbeat every 30 minutes. `wavedrive.py`'s THE GATE defines the
+resets, and `prreview/base.py`'s THE ACTIVITY LINE the one line of the report it reads. The Queue tests
+use the checker's own reports on gate stderr.
 
 Agent notes (wave-20261117-ludics, t1192): shared/requests.md shows a multi-command
 leg using `--file` and the exact runner word `{file}`, with a leading project-supplied

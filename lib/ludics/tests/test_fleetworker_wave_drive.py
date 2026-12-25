@@ -2,10 +2,15 @@
 
 import fcntl
 import glob
+import io
 import json
 import os
 import re
 import shlex
+import signal
+import sys
+import tempfile
+import time
 import unittest
 from typing import Any
 from unittest import mock
@@ -20,6 +25,48 @@ from ludics.tests.wave_harness import (
     A, B, C, DriveCase, MIXED, NO_SCOPE, REVIEW_TEXT, SCRIPT, captured, git, row, wave_data,
 )
 from ludics.tests.wave_harness import setUpModule as setUpModule
+
+
+class Execute(unittest.TestCase):
+    """The driver's one way to run a command, on real processes."""
+
+    def test_a_commands_stderr_is_passed_on_while_it_runs_and_kept(self) -> None:
+        """ludics#2032: the child ends only once its first line was passed on, so a driver that waits for its end fails."""
+        with tempfile.TemporaryDirectory() as scratch:
+            seen = os.path.join(scratch, "seen")
+
+            class Relay(io.StringIO):
+                def write(self, text: str, /) -> int:
+                    if "HOLD" in text:
+                        open(seen, "w").close()
+                    return super().write(text)
+
+            script = ('echo "ASSIGN INPUTS HOLD a" >&2; n=0; while [ ! -e "$1" ]; do n=$((n + 1)); [ "$n" -lt 100 ] || exit 9;'
+                      ' sleep 0.1; done; echo answer; printf "last \\377" >&2; exit 3')
+            with mock.patch.object(sys, "stderr", Relay()) as relayed:
+                got = wavedrive.execute(["sh", "-c", script, "sh", seen])
+        self.assertEqual(got, (3, "answer\n", "ASSIGN INPUTS HOLD a\nlast \ufffd"))
+        self.assertEqual(relayed.getvalue(), got[2])
+
+    def test_a_large_stdout_and_a_command_that_does_not_start(self) -> None:
+        rc, out, err = wavedrive.execute(["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' x"])
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue(out == "x" * 300000, f"{len(out)} characters: {out[:40]!r}")
+        self.assertEqual(wavedrive.execute(["/nonexistent/verb"]), (127, "", "/nonexistent/verb: No such file or directory\n"))
+
+    def test_a_timeout_ends_the_read_even_with_the_pipe_held_open(self) -> None:
+        """The grandchild keeps the stderr pipe past the killed child, and a steady writer never lets a read wait."""
+        for what, script in (("held", 'sleep 20 & echo $! >"$1"; echo started >&2; wait'), ("exited", 'sleep 20 & echo $! >"$1"'),
+                             ("steady", "while :; do echo x >&2; done")):
+            with (self.subTest(what), tempfile.TemporaryDirectory() as scratch, mock.patch.object(sys, "stderr", io.StringIO())):
+                left, started = os.path.join(scratch, "pid"), time.monotonic()
+                got = wavedrive.execute(["sh", "-c", script, "sh", left], 1)
+                took = time.monotonic() - started
+                if what != "steady":
+                    with open(left) as f:
+                        os.kill(int(f.read()), signal.SIGKILL)
+                self.assertEqual(got, (124, "", "sh: no answer in 1s\n"))
+                self.assertLess(took, 10)
 
 
 class Drive(DriveCase):
@@ -439,7 +486,7 @@ class Drive(DriveCase):
         with self.world():
             out = self.once()[1]
             self.assertIn("DRIVE t42 turn 0: request answered: assigned and resumed with", out)
-            self.assertIn("; no free slot yet for b, c, which the worker was told to send again", out)
+            self.assertIn("; no free slot or window yet for b, c, which the worker was told to send again", out)
             # The worker never got what an earlier call dispatched: still the coordinator's.
             self.resumes, self.out["execution assign stderr"] = 1, "ASSIGN ALREADY z: an earlier call dispatched it\n"
             self.assertIn("DRIVE ATTENTION t42 turn 1", self.once()[1])
@@ -2422,6 +2469,30 @@ class DrivePaired(DriveCase):
                         self.once()
                         self.assertEqual("so clean it after the resume" in self.attention()[-1], ends)
                         self.assertEqual("peer-plan.sh clean" in self.attention()[-1], ends)
+
+    def test_a_mode_edited_after_the_first_plan_does_not_change_which_plan_is_next(self) -> None:
+        """ludics#2032: the second PLAN_READY is read by the mode the first one's ledger line recorded."""
+        for recorded, edited in (("paired", "paired+critique"), ("paired+critique", "paired"), ("paired+critique", "")):
+            with self.subTest(recorded=recorded, edited=edited), self.world():
+                self.session = f"0199-{recorded}-{edited}"
+                for name in ("claude-plan.md", "claude-plan.from", "critique-run"):
+                    if os.path.exists(os.path.join(self.plans, name)):
+                        os.remove(os.path.join(self.plans, name))
+                self.finish(self.plan_run, "peer-plan.md", "Peer.\n")
+                self.rows = [row("t42", planning=recorded, plan_dir=self.plans)]
+                self.resumes, self.message = 0, self.PLAN
+                self.once()
+                self.assertEqual(self.ledger()[-1], (0, "plan", "answered"))
+                told = len(self.attention())
+                self.rows = [row("t42", planning=edited, plan_dir=self.plans)]
+                self.resumes, self.message = 1, self.RECONCILED
+                self.once()
+                if recorded == "paired":
+                    self.assertIn("one more PLAN_READY than paired takes", self.attention()[-1])
+                    self.assertEqual(self.peer(), [], "no critique on a worktree the first relay cleaned")
+                else:
+                    self.assertEqual([c[1] for c in self.peer()], ["save-plan", "critique"])
+                    self.assertEqual((self.ledger()[-1], len(self.attention())), ((1, "plan", "critiquing"), told))
 
     def test_an_older_runs_relay_cleans_by_the_rows_mode_only_for_its_own_directory(self) -> None:
         os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)

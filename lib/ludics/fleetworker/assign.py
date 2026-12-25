@@ -365,12 +365,14 @@ with no coordinator identity nothing is asked here, the step refusing the call i
 THE QUEUE (ludics#1967). A worker's batch of requests can fill its own box: the first ones take the last
 slots and the rest are refused. With ``--queue`` (wave drive's), when a call assigned something and every
 block it did not assign was refused by a capacity refusal alone (THE PLACEMENT's exit 7, on each box that
-answered one), the message ends with an ``EXECUTION_QUEUED <id>...`` line: the worker runs what it was
-given, reports it, and sends the queued blocks again. The worker holds the queue: a slot frees when its
-own results are concluded, a refused ``run`` wrote nothing, and a block sent again is an ordinary
+answered one) or by a measurement (THE WINDOW REFUSAL: a window that waits for the runs on its box, those
+this call assigned included, or a request a window holds back; ludics#2032), the message ends with an
+``EXECUTION_QUEUED <id>...`` line: the worker runs what it was given, reports it, and sends the queued
+blocks again. The worker holds the queue: a slot frees when its own results are concluded, a refused ``run`` wrote nothing, and a block sent again is an ordinary
 request, with its retries, wakes and window waits. THE STATUS's ``queued`` names them. The boundary: a
 call that assigned nothing queues nothing (the caller's retry is the wait), and one block refused any
-other way, held, ALREADY or unknown leaves the whole call as it is without the flag.
+other way, held, ALREADY or unknown leaves the whole call as it is without the flag. A queued window keeps
+no place: its mark lapses (registry.py's PENDING_TTL) unless the worker's next request renews it.
 
 THE BOARD / RECOVERY BOUNDARY. For a selected block with an explicit checkout, a successful
 run/window, or ASSIGN ALREADY from the registry, unions the pair (execution_host, checkout) into
@@ -1575,7 +1577,7 @@ class Turn:
     raised part way leaves it readable: ``reconcile`` says whether that error is past a dispatch."""
 
     texts: list[str] = field(default_factory=lambda: list[str]())
-    crowded: list[str] = field(default_factory=lambda: list[str]())  # THE QUEUE: the blocks a capacity refusal alone kept back
+    crowded: list[str] = field(default_factory=lambda: list[str]())  # THE QUEUE: the blocks a capacity or window refusal alone kept back
     action_required: list[str] = field(default_factory=lambda: list[str]())
     windows: list[dict[str, Any]] = field(default_factory=lambda: list[dict[str, Any]]())  # THE WINDOW REFUSAL of each block refused by one alone
     refusal_status: int = 0
@@ -1831,6 +1833,8 @@ def ask_blocks(cfg: Config, call: Admitted, status: Status, turn: Turn, *, take:
                 turn.refusal_status = ASSIGN_ACTION_REQUIRED
             elif got.refusal is not None:
                 turn.windows.append(got.refusal)
+                if request_id not in turn.crowded:
+                    turn.crowded.append(request_id)
             elif request_id not in turn.crowded:
                 turn.refusal_status = turn.refusal_status or 1
             continue
@@ -2201,7 +2205,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             turn.texts.append(f"Run only the {len(turn.texts)} assignment{'s' if len(turn.texts) > 1 else ''} above, and end your turn"
                               " with one EXECUTION_RESULT line for each.")
             if status.queued:
-                turn.texts.append(f"EXECUTION_QUEUED {' '.join(status.queued)}: no slot is free for {'them' if len(status.queued) > 1 else 'it'}"
+                turn.texts.append(f"EXECUTION_QUEUED {' '.join(status.queued)}: no slot or window is free for {'them' if len(status.queued) > 1 else 'it'}"
                                   " yet, and nothing is reserved. Once those results are answered, send"
                                   f" {'these blocks' if len(status.queued) > 1 else 'this block'} again, unchanged, as a new request.")
             message = "\n\n".join(turn.texts)
