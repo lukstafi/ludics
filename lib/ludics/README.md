@@ -868,8 +868,15 @@ postmergecleanup/shellquote.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
-postmergecleanup/cleanup.py
+postmergecleanup/operations.py
     issue-wave/scripts/test-fleet-worker.sh "execution leg"
+    ship-pr/scripts/test-post-merge-cleanup.sh
+    lib/ludics/tests/test_fleetworker_farsideclose.py
+    lib/ludics/tests/test_postmergecleanup.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+postmergecleanup/cleanup.py
     ship-pr/scripts/test-post-merge-cleanup.sh
     lib/ludics/tests/test_postmergecleanup.py
     lib/ludics/tests/test_checkprompts_cli.py

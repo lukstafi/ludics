@@ -52,7 +52,7 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     gone. A runner that outlived its far shell still holds that lock.
   - The tree is clean: nothing changed, staged or untracked, submodules included (``leg``'s ``dirt``).
   - Nothing a clean status does not show, which is post-merge-cleanup.sh's gate for the same removal:
-    no Git operation under way (its list, ``cleanup.ACTIVE_OPERATIONS``, or an ``index.lock``), whose
+    no Git operation under way (its list, ``operations.ACTIVE_OPERATIONS``, or an ``index.lock``), whose
     state can hold pending commits and an autostash; no path whose index flag hides it from status
     (assume-unchanged, skip-worktree: refused outright, where that helper probes a copy of the index,
     since a leg's worktree carries neither); no private ref (``refs/worktree/``, ``refs/bisect/``,
@@ -157,7 +157,7 @@ from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import REMOTE, WORKTREE
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of, row_state, state_word
 from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
-from ludics.postmergecleanup.cleanup import ACTIVE_OPERATIONS
+from ludics.postmergecleanup.operations import ACTIVE_OPERATIONS
 
 USAGE = "farside-close <wave> [--task <task>]... [--regenerable <dir>]... [--remote <name>] [--dry-run]"
 # Single source of truth for the ASCII regenerable component character classes (shared by Python's
