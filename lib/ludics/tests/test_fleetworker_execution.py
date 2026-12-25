@@ -259,7 +259,7 @@ class FromBgRunFacts(unittest.TestCase):
             ("dir=1\nscratch=0", "FROM-BG-RUN REFUSED: cannot create a scratch file on testbox"),
             (bg_text(wait="3", said="RUNNING after 0 s of --within 0"), "FROM-BG-RUN REFUSED: bg-run.sh wait: RUNNING -- /runs/run-3 has no rc"),
             (bg_text(wait="4", said="STARTING after 0 s of --within 0"), "FROM-BG-RUN REFUSED: bg-run.sh wait: STARTING -- no task"),
-            (bg_text(wait="5", said="DIED"), "FROM-BG-RUN REFUSED: bg-run.sh wait: DIED -- the task was killed"),
+            (bg_text(wait="5", said="DIED"), "FROM-BG-RUN REFUSED: bg-run.sh wait: DIED -- the task ended with no exit status"),
             (bg_text(log="0"), "FROM-BG-RUN REFUSED: /runs/run-3 has an rc but no log"),
             # A line that states no verdict, or not the exit's, is refused on the line.
             (bg_text(said="rc=x"), "FROM-BG-RUN REFUSED: bg-run.sh wait exit 0: rc=x"),
@@ -269,6 +269,12 @@ class FromBgRunFacts(unittest.TestCase):
             ("status=stopped", "FROM-BG-RUN REFUSED: unreadable run facts from testbox (exit 0): status=stopped"),
         ):
             self.assertTrue(bg_refusal(out).startswith(want), (out, bg_refusal(out)))
+        # A DIED line's parenthesis (bg-run.sh, THE LOST RESULT) is repeated, and neither form claims a kill.
+        for note in ("", " (the exit status could not be published)"):
+            self.assertEqual(bg_refusal(bg_text(wait="5", said=f"DIED{note}")),
+                             f"FROM-BG-RUN REFUSED: bg-run.sh wait: DIED{note} -- the task ended with no exit status published;"
+                             " bg-run cannot rule out a command that outlived it unpublished, so make sure no process of"
+                             " the run remains, then conclude it with a JSON payload (cancelled)")
         self.assertEqual(bg_refusal("oops", rc=2), "FROM-BG-RUN REFUSED: unreadable run facts from testbox (exit 2): oops")
         unreachable = bg_conclude("", rc=UNREACHABLE)
         assert isinstance(unreachable, Refusal)

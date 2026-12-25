@@ -923,7 +923,9 @@ def bg_run_verdict(facts: dict[str, str], run_dir: str, box: str) -> bgrun.Verdi
         # DIED is never a conclusion: bg-run.sh's header names a window where it is wrong (a wrapper
         # killed alone before its command published `cpid`), and no pause bounds how late the
         # command may still publish and run. The coordinator checks for the run's processes itself.
-        why = ("bg-run.sh wait: DIED -- the task was killed before the command returned; bg-run cannot rule out"
+        # Nor does it say how the task ended: a full volume loses a finished command's rc as a kill
+        # does (THE LOST RESULT there), so wait's line is given whole, with what it adds about that.
+        why = (f"bg-run.sh wait: {said} -- the task ended with no exit status published; bg-run cannot rule out"
                " a command that outlived it unpublished, so make sure no process of the run remains, then conclude"
                " it with a JSON payload (cancelled)")
     elif verdict.word is bgrun.Word.RC and facts["log"] != "1":
