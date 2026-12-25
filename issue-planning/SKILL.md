@@ -50,6 +50,8 @@ Work in a tree of your own, since `~/self-improve` is read live and other sessio
     git -C ~/self-improve push --force-with-lease=refs/planning/<core>:<claim> origin :refs/planning/<core>
     git -C ~/self-improve worktree remove --force <tree>
 
+**Losing the claim.** Only a first command that succeeds gives the claim up, here and wherever a step below says to. When it is rejected (`stale info`), another run took this one for dead. Then, whatever that step goes on to say, remove the tree and stop as for a claim under two hours old: report that run, and that its plan may not be published yet. When it fails otherwise, try once more; if it fails again, stop the same way, and report that the claim may stand for two hours.
+
 ## 2. What moved
 
 First note this run's check time, `date -u +%Y-%m-%dT%H:%M:%SZ`. `<since>` is the check time the plan was last built from, a trailer of the commit that built it:
@@ -90,7 +92,7 @@ When it fails, read both refs and see which one moved:
 
 - **Either command fails** (authentication, network): you know nothing about the push, so drop nothing. Try both once more, then the push. If that still fails, leave the tree and the claim, and end the report with an explicit last line: the plan is committed in `<tree>` but not known to be published, the error, and that the claim keeps other runs off it for two hours.
 - **`origin/main` holds your commit** (`git -C <tree> merge-base --is-ancestor HEAD origin/main`): the push went through and only its answer was lost. Go on as after a push.
-- **The claim is not yours any more** (`ls-remote` answered with another commit, or with exit 0 and no line): another run took this one for dead. Do not push yours. Remove the tree without touching the claim, and stop as for a claim under two hours old: report that run, and that its plan may not be published yet.
+- **The claim is not yours any more** (`ls-remote` answered with another commit, or with exit 0 and no line): do not push your plan, and stop as *Losing the claim* (section 1) says.
 - **`main` moved, and `git -C <tree> diff --stat HEAD~1 origin/main -- plans/<core>.md` prints nothing**: `git -C <tree> rebase origin/main` and push again.
 - **`main` moved, and that command names your plan**: look at who wrote it, `git -C <tree> log --format=%B HEAD~1..origin/main -- plans/<core>.md`. A `Plans-checked:` trailer there is a whole planning run that takes no claim (the older `daily-issue-planning` routine): its plan stands, so give the claim up, remove the tree, bring up *The served copy* and report it. Otherwise somebody edited the plan by hand while you worked. Read their change (`git -C <tree> diff HEAD~1 origin/main -- plans/<core>.md`), carry it into your plan, and push again after a rebase whose result holds both. A hand edit is the maintainer's word: where it and your text disagree, it wins.
 - **Neither moved**: push once more; if it fails again, end as in the first case.
@@ -102,7 +104,7 @@ After the push, remove the tree and bring up the served copy.
     git -C ~/self-improve branch --show-current
     git -C ~/self-improve fetch origin main
     git -C ~/self-improve merge --ff-only origin/main
-    git -C ~/self-improve fetch origin main && git -C ~/self-improve show origin/main:plans/<core>.md | cmp - ~/self-improve/plans/<core>.md; echo $?
+    (set -o pipefail; git -C ~/self-improve fetch origin main && git -C ~/self-improve show origin/main:plans/<core>.md | cmp - ~/self-improve/plans/<core>.md); echo $?
 
 Merge only where the first command prints `main`. The merge moves nothing but a fast-forward: it leaves another session's unpushed commits and edits alone and refuses where they are in the way. The last command settles it: 0 means that the file waves read here is, byte for byte, the plan on `origin/main` at that moment. It compares the file itself, since `git diff` passes over one it was told to ignore or never checked out. On anything else, repair nothing, and report that this box is not known to serve the plan, with what stood in the way. Other boxes have the plan after their own pull.
 
