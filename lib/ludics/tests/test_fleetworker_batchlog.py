@@ -1,0 +1,252 @@
+"""``fleetworker/batchlog.py``: THE BATCH LOG of a box's ``execution slot`` batches (ludics#181), and
+THE BATCH EVIDENCE that ``execution.py`` reads from it."""
+
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from unittest import mock
+
+import ludics.tests  # pyright: ignore[reportUnusedImport]
+from ludics.fleetworker import batchlog, execution
+from ludics.fleetworker.config import load_config
+from ludics.tests import test_fleetworker_treestate as treestate_cases
+
+
+class Slots(treestate_cases.Fixture):
+    """Whole batches, each through ``slot.cmd_slot`` in a child process."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.slots = os.path.join(self.dir, "state", "testbox")
+        self.log = os.path.join(self.slots, batchlog.NAME)
+
+    def lines(self) -> list[dict[str, Any]]:
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def test_a_batch_leaves_one_line_with_what_ran_and_how_it_ended(self) -> None:
+        before = datetime.now(timezone.utc) - timedelta(seconds=1)
+        rc, _ = self.batch("sh", "-c", "exit 3", own=self.wt, flags=("--cpu",))
+        self.assertEqual(rc, 3)
+        [line] = self.lines()
+        times = [datetime.fromisoformat(line.pop(key)) for key in ("started", "ended")]
+        self.assertEqual([before, *times], sorted([before, *times]))
+        self.assertGreater(line.pop("pid"), 0)
+        self.assertIn(line.pop("waited"), (0, 1))
+        self.assertEqual(line, {"box": "testbox", "slot": 1, "kind": "cpu", "command": "sh -c 'exit 3'", "exit": 3,
+                                "outcome": "exited", "request": None, "checkout": self.wt, "cwd": self.wt})
+
+    def test_the_checkout_is_logged_as_it_was_named(self) -> None:
+        link = os.path.join(self.dir, "link")
+        os.symlink(self.wt, link)
+        self.assertEqual(self.batch("true", own=link)[0], 0)
+        self.assertEqual((self.lines()[-1]["checkout"], self.lines()[-1]["cwd"]), (link, self.wt))
+
+    def test_the_status_is_the_callers_and_the_outcome_says_how_it_ended(self) -> None:
+        for command, flags, status, exit_, outcome in (
+                (("sh", "-c", "exit 124"), (), 124, 124, "exited"),
+                (("sleep", "30"), ("--deadline", "1"), 124, 124, "deadline"),
+                (("sh", "-c", "kill -TERM $$"), (), -signal.SIGTERM, 143, "signal TERM"),
+                (("sh", "-c", 'kill -TERM "$PPID"; sleep 30'), (), -signal.SIGTERM, 143, "interrupted TERM")):
+            with self.subTest(outcome=outcome, command=command):
+                rc, log = self.batch(*command, flags=flags)
+                self.assertEqual(rc, status, log)
+                self.assertEqual((self.lines()[-1]["exit"], self.lines()[-1]["outcome"]), (exit_, outcome))
+
+    def test_the_wait_for_a_slot_is_counted_apart_from_the_run(self) -> None:
+        os.makedirs(self.slots)
+        held = os.open(os.path.join(self.slots, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+
+        def release_once_it_waits() -> None:
+            until = time.monotonic() + 60
+            while time.monotonic() < until and not any(n.startswith("waiting.") for n in os.listdir(self.slots)):
+                time.sleep(0.05)
+            time.sleep(2)
+            fcntl.flock(held, fcntl.LOCK_UN)
+
+        thread = threading.Thread(target=release_once_it_waits)
+        thread.start()
+        rc, log = self.batch("true", flags=("--wait", "60"))
+        thread.join()
+        self.assertEqual(rc, 0, log)
+        [line] = self.lines()
+        self.assertGreaterEqual(line["waited"], 2)
+        ran = datetime.fromisoformat(line["ended"]) - datetime.fromisoformat(line["started"])
+        self.assertLess(ran.total_seconds(), line["waited"])
+
+    def test_a_batch_that_never_ran_leaves_no_line(self) -> None:
+        self.assertEqual(self.batch("no-such-command-181")[0], 127)
+        held = os.open(os.path.join(self.slots, "slot.1"), os.O_RDWR)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        rc, log = self.batch("true", flags=("--wait", "0"))
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(self.lines(), [])
+
+    def test_a_destination_that_is_no_regular_file_is_left_alone(self) -> None:
+        os.makedirs(self.slots)
+        target = os.path.join(self.dir, "target")
+
+        def link() -> None:
+            open(target, "w", encoding="utf-8").close()
+            os.symlink(target, self.log)
+
+        for kind, make, remove in (("symlink", link, os.unlink), ("fifo", lambda: os.mkfifo(self.log), os.unlink),
+                                   ("directory", lambda: os.mkdir(self.log), os.rmdir)):
+            with self.subTest(kind=kind):
+                make()
+                rc, log = self.batch("sh", "-c", "exit 5")
+                self.assertEqual((rc, log.splitlines()[1:]), (5, []))
+                remove(self.log)
+        self.assertEqual(os.path.getsize(target), 0)
+
+    def test_a_leg_names_its_request_worktree_and_runner(self) -> None:
+        worktree = os.path.join(self.dir, "far wt")
+        gate = ("sh", "-c", 'printf "%s" "${FLEET_SLOT_LEG-unset}"', "gate")
+        rc, log = self.batch(*gate, "tools/check.sh", "a b", env={batchlog.LEG_ENV: f"w-t1-leg 2 {worktree}"})
+        self.assertEqual(rc, 0, log)
+        self.assertTrue(log.endswith("unset"), "the command does not inherit the leg's word")
+        line = self.lines()[-1]
+        self.assertEqual((line["request"], line["checkout"], line["cwd"], line["command"]),
+                         ("w-t1-leg", worktree, worktree, "tools/check.sh 'a b'"))
+        for said in ("w-t1-leg", "w-t1-leg x /w", "w-t1-leg 0 /w", "w-t1-leg 99 /w"):
+            with self.subTest(said=said):
+                self.batch("echo", "ran", env={batchlog.LEG_ENV: said})
+                line = self.lines()[-1]
+                self.assertEqual((line["request"], line["checkout"], line["command"]), (None, None, "echo ran"))
+
+    def test_a_nested_batch_is_its_enclosing_slots_line(self) -> None:
+        inner = ('exec "$0" -c "$1" "$2" -- sh -c "exit 6"', os.path.join(treestate_cases.CHECKOUT, "scripts", "py"),
+                 treestate_cases.BATCH, os.path.join(self.dir, "state"))
+        rc, log = self.batch("sh", "-c", *inner)
+        self.assertEqual(rc, 6, log)
+        self.assertEqual([line["exit"] for line in self.lines()], [6])
+
+    def test_the_far_side_reads_a_files_last_mebibyte(self) -> None:
+        cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_SLOT_STATE": os.path.dirname(self.slots)}, host="testbox")
+
+        def here(_cfg: object, _box: str, script: str, args: list[str], capture: bool = False) -> execution.Done:
+            done = subprocess.run(["bash", "-s", "--", *args], input=script, capture_output=True, text=True, check=False)
+            return execution.Done(done.returncode, done.stdout)
+
+        def answer() -> execution.SlotRecord | str:
+            with mock.patch.object(execution, "run_on", here), mock.patch.object(execution, "prelude", return_value=""):
+                return execution.slot_record(cfg, "testbox", batchlog.NAME, "the log")
+
+        os.makedirs(self.slots)
+        self.assertEqual(answer(), execution.SlotRecord(self.log, None))
+        with open(self.log, "w", encoding="utf-8") as f:
+            f.write("a\nb\n")
+        self.assertEqual(answer(), execution.SlotRecord(self.log, "a\nb\n"))
+        with open(self.log, "w", encoding="utf-8") as f:
+            f.write("x" * 100 + "\n" + ("y" * 99 + "\n") * 10486)
+        read = answer()
+        assert isinstance(read, execution.SlotRecord) and read.text is not None
+        self.assertEqual((read.size, set(read.text.split("\n"))), (1048701, {"y" * 99, ""}))
+
+
+class Lines(unittest.TestCase):
+    LINE: dict[str, Any] = {"started": "2026-12-25T10:00:00+00:00", "ended": "2026-12-25T10:05:12+00:00", "exit": 0,
+                            "command": "make check", "outcome": "exited", "waited": 40, "box": "b", "slot": 2, "pid": 7,
+                            "kind": "cpu", "request": "w-t1", "checkout": "/w/t1", "cwd": "/w/t1/sub"}
+
+    def batch(self, **over: Any) -> batchlog.Batch:
+        read = batchlog.batch_of({**self.LINE, **over})
+        assert read is not None
+        return read
+
+    def test_a_later_writers_line_is_read(self) -> None:
+        self.assertEqual(self.batch(energy={"j": 1}), self.batch())
+        self.assertEqual((self.batch().waited, self.batch().cwd), (40, "/w/t1/sub"))
+
+    def test_a_field_missing_or_of_another_type_is_absent(self) -> None:
+        self.assertIsNone(self.batch(waited="long").waited)
+        self.assertIsNone(self.batch(waited=True).waited)
+        self.assertIsNone(self.batch(request=["x"]).request)
+        bare = batchlog.batch_of({key: self.LINE[key] for key in ("started", "ended", "exit", "command")})
+        assert bare is not None
+        self.assertEqual((bare.waited, bare.checkout, bare.outcome), (None, None, None))
+
+    def test_a_line_that_is_no_batch_that_ran_is_skipped(self) -> None:
+        for key, value in (("ended", None), ("started", "10:00"), ("started", "2026-12-25T10:00:00"), ("exit", "0"),
+                           ("exit", None), ("command", ["make"]), ("command", None)):
+            self.assertIsNone(batchlog.batch_of({**self.LINE, key: value}), (key, value))
+
+    def test_a_worker_is_known_by_its_request_its_checkout_or_where_it_ran(self) -> None:
+        other: dict[str, Any] = {"request": None, "checkout": None, "cwd": None}
+        for over, theirs in (({"request": "w-t1"}, True), ({"checkout": "/w/t1/"}, True), ({"cwd": "/w/t1/lib"}, True),
+                             ({"checkout": "/w/t10", "cwd": "/w"}, False), ({}, False)):
+            with self.subTest(over=over):
+                self.assertEqual(batchlog.is_workers(self.batch(**{**other, **over}), "w-t1", "/w/t1"), theirs)
+        self.assertFalse(batchlog.is_workers(self.batch(**{**other, "cwd": "/w/t1"}), "w-t1", ""), "a record with no checkout")
+
+    def test_a_batch_is_described_on_one_line(self) -> None:
+        self.assertEqual(batchlog.described(self.batch()), "2026-12-25T10:00:00+00:00 exit 0, 312s, waited 40s: make check")
+        said = batchlog.described(self.batch(exit=124, outcome="deadline", waited=None, command="sh -c 'a\nb'" + "c" * 200))
+        self.assertTrue(said.startswith("2026-12-25T10:00:00+00:00 exit 124 (deadline), 312s: sh -c 'a\\u000ab'c"), said)
+        self.assertTrue(said.endswith("c..."), said)
+
+    def test_a_long_list_counts_the_batches_it_leaves_out(self) -> None:
+        said = batchlog.listed([self.batch(command=f"batch-{i}", exit=i % 2) for i in range(200)])
+        self.assertLess(len(said), batchlog.SHOWN_WIDTH + 400)
+        shown = said.count("make") + said.count("batch-")
+        self.assertTrue(said.startswith(f"200 ended, 100 of them not exit 0: the {200 - shown} earliest not listed; "), said)
+        self.assertTrue(said.endswith("batch-199"), said)
+
+
+class Evidence(unittest.TestCase):
+    """THE BATCH EVIDENCE at ``execution conclude``."""
+
+    def setUp(self) -> None:
+        self.cfg = load_config("/nonexistent/issue-wave/scripts/fleet-worker.sh", {}, host="testbox")
+
+    def read(self, answer: execution.SlotRecord | str) -> str:
+        with mock.patch.object(execution, "slot_record", return_value=answer):
+            return execution.batch_evidence(self.cfg, "rog", "w-t1", "/w/t1", "2026-12-25T09:00:00+00:00")
+
+    def test_the_workers_batches_since_the_reservation_are_listed(self) -> None:
+        lines = [{**Lines.LINE, "ended": "2026-12-24T10:00:00+00:00", "command": "an earlier wave"}, Lines.LINE,
+                 {**Lines.LINE, "request": None, "checkout": "/w/t2", "cwd": "/w/t2", "command": "another worker"},
+                 {**Lines.LINE, "exit": 1, "command": "red"}]
+        text = "torn {\n" + "".join(json.dumps(line) + "\n" for line in lines)
+        self.assertEqual(self.read(execution.SlotRecord("/s/rog/batches.jsonl", text)),
+                         "execution slot batches on rog (rog:/s/rog/batches.jsonl): 2 ended, 1 of them not exit 0:"
+                         " 2026-12-25T10:00:00+00:00 exit 0, 312s, waited 40s: make check;"
+                         " 2026-12-25T10:00:00+00:00 exit 1, 312s, waited 40s: red")
+
+    def test_nothing_logged_and_nothing_read_are_said_apart(self) -> None:
+        none = "no execution slot batch of this worker logged on rog (/s/b)"
+        self.assertEqual(self.read(execution.SlotRecord("/s/b", None)), none)
+        self.assertEqual(self.read(execution.SlotRecord("/s/b", "")), none)
+        unread = "execution slot batch log unread: rog did not answer"
+        self.assertEqual(self.read(unread), unread)
+
+    def test_a_cut_log_is_said_unless_it_reaches_back_to_the_reservation(self) -> None:
+        text = json.dumps(Lines.LINE) + "\n"
+        said = f"only the log's last {execution.SLOT_RECORD_READ} bytes were read"
+        self.assertIn(said, self.read(execution.SlotRecord("/s/b", text, 9999999)))
+        long = json.dumps({**Lines.LINE, "started": "2026-12-20T10:00:00+00:00"}) + "\n"
+        self.assertIn(said, self.read(execution.SlotRecord("/s/b", long, 9999999)), "begun before it, ended after")
+        older = json.dumps({**Lines.LINE, "ended": "2026-12-20T10:00:00+00:00"}) + "\n"
+        self.assertNotIn(said, self.read(execution.SlotRecord("/s/b", older + text, 9999999)))
+
+    def test_every_clause_marks_a_retry(self) -> None:
+        for answer in (execution.SlotRecord("/s/b", json.dumps(Lines.LINE)), execution.SlotRecord("/s/b", None),
+                       "execution slot batch log unread: rog did not answer"):
+            self.assertTrue(execution.box_clause("done", f"done; {self.read(answer)}", "rog"), answer)
+
+
+if __name__ == "__main__":
+    unittest.main()

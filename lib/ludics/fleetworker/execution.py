@@ -108,6 +108,11 @@ gets a summary of the GPU co-tenant record its ``execution hold --request`` left
 host (``cotenants.py``) appended to its evidence, read there by ``GPU_RECORD``. Nothing else is read,
 and a ``not-launched`` conclusion, which describes no run, reads nothing.
 
+THE BATCH EVIDENCE (ludics#181): a conclusion of a STANDING reservation, in any of its forms, gets
+its worker's batches since the reservation appended to its evidence the same way, read from the
+execution host's batch log (``batchlog.py``, whose header says which lines are normally missing).
+It is a convenience: an unread log or an empty list is said, and refuses nothing.
+
 THE RUN'S REQUEST (ludics#1063). A bg-run.sh directory may name the request it was made for, in its
 ``request`` file, which ``execution leg`` writes when it is the directory's own command (leg.py's
 THE RUN'S REQUEST). ``--from-bg-run`` reads it on every box it reads the directory on, and its
@@ -171,7 +176,7 @@ from dataclasses import dataclass
 from typing import Any, assert_never, cast
 
 from ludics import bgrun, cli, proc
-from ludics.fleetworker import cotenants, group, revision
+from ludics.fleetworker import batchlog, cotenants, group, revision
 from ludics.fleetworker.config import Config, in_roster
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
@@ -559,16 +564,16 @@ fi
 """
 
 
-# Far side of THE CO-TENANT EVIDENCE, on the execution host: the measurement's GPU co-tenant record,
-# which every `execution hold --request <id>` there appended to (cotenants.py). Args: box, request id.
-# Prints `none=<path>`, or `path=<path>`, `size=<bytes>` and the record's last MiB.
-GPU_RECORD = r"""f="$SLOT_STATE/$1/measurement.$2.gpu.jsonl"
+# Far side of THE CO-TENANT EVIDENCE and THE BATCH EVIDENCE, on the execution host: a file of JSON
+# lines in the box's slot directory. Args: box, file name.
+# Prints `none=<path>`, or `path=<path>`, `size=<bytes>` and the file's last MiB.
+SLOT_RECORD = r"""f="$SLOT_STATE/$1/$2"
 [ -f "$f" ] || { printf 'none=%s\n' "$f"; exit 0; }
 size=$(wc -c < "$f") || exit 1
 printf 'path=%s\nsize=%s\n' "$f" "$(printf '%s' "$size" | tr -d ' ')"
 tail -c 1048576 "$f"
 """
-GPU_RECORD_READ = 1048576  # the newest MiB of the record: a longer one names what it left out
+SLOT_RECORD_READ = 1048576  # the newest MiB of the file: a longer one names what it left out
 
 
 # How a conclusion's evidence names a revision the worker's result line gave.
@@ -1489,10 +1494,10 @@ def observed_sha_of(cfg: Config, record: dict[str, Any], host: str, checkout: st
 SKEW = timedelta(minutes=10)  # the clock difference allowed between the anchor and an execution host
 
 
-def reserved_since(lines: list[dict[str, Any]], created: str) -> tuple[list[dict[str, Any]], int]:
+def reserved_since(lines: list[dict[str, Any]], created: str, key: str = "at") -> tuple[list[dict[str, Any]], int]:
     """The snapshots taken since the reservation was made, and how many older ones were left out:
     a hold run under the id before it was reserved (a typo, an id reused later) is not this
-    measurement's. ``SKEW`` is the boundary: an older snapshot within it is kept. A line or a
+    measurement's. ``key`` is the field that holds a line's time. ``SKEW`` is the boundary: an older snapshot within it is kept. A line or a
     record whose time does not parse is kept."""
     try:
         since = datetime.fromisoformat(created) - SKEW
@@ -1500,7 +1505,7 @@ def reserved_since(lines: list[dict[str, Any]], created: str) -> tuple[list[dict
         return lines, 0
     kept: list[dict[str, Any]] = []
     for line in lines:
-        at = line.get("at")
+        at = line.get(key)
         try:
             older = isinstance(at, str) and datetime.fromisoformat(at) < since
         except (ValueError, TypeError):
@@ -1510,48 +1515,88 @@ def reserved_since(lines: list[dict[str, Any]], created: str) -> tuple[list[dict
     return kept, len(lines) - len(kept)
 
 
-def gpu_record_evidence(cfg: Config, host: str, request: str, created: str = "") -> str:
-    """THE CO-TENANT EVIDENCE: one clause for the conclusion's evidence, read on ``host``; only the
-    snapshots taken since the reservation (``created``, its ``created_at``) count."""
-    script = prelude(cfg, host) + emit_var("SLOT_STATE", cfg.slot_state) + GPU_RECORD
-    done = run_on(cfg, host, script, [host, request], capture=True)
+@dataclass(frozen=True)
+class SlotRecord:
+    """SLOT_RECORD's answer: ``text`` None for no such file; ``size`` its bytes when only the last
+    SLOT_RECORD_READ of them were read, else 0."""
+
+    path: str
+    text: str | None
+    size: int = 0
+
+
+def slot_record(cfg: Config, host: str, name: str, what: str) -> SlotRecord | str:
+    """The file ``name`` of ``host``'s slot directory, or the clause saying that ``what`` is unread."""
+    script = prelude(cfg, host) + emit_var("SLOT_STATE", cfg.slot_state) + SLOT_RECORD
+    done = run_on(cfg, host, script, [host, name], capture=True)
     if done.unreachable:
-        return f"GPU co-tenant record unread: {host} did not answer"
+        return f"{what} unread: {host} did not answer"
     first, _, rest = done.out.partition("\n")
     if done.rc != 0 or not first.startswith(("path=", "none=")):
-        return f"GPU co-tenant record unread on {host}: exit {done.rc}, {first[:200]!r}"
+        return f"{what} unread on {host}: exit {done.rc}, {first[:200]!r}"
     path = first.split("=", 1)[1]
     if first.startswith("none="):
-        return (f"no GPU co-tenant record on {host} ({path}): the measurement ran under no"
-                f" `execution hold --request {request}` there, or under one older than ludics-lite#566")
+        return SlotRecord(path, None)
     second, _, rest = rest.partition("\n")
     size = second.removeprefix("size=")
     if not (second.startswith("size=") and size.isdecimal() and size.isascii()):
-        return f"GPU co-tenant record unread on {host}: {second[:200]!r} is no size"
+        return f"{what} unread on {host}: {second[:200]!r} is no size"
+    if int(size) <= SLOT_RECORD_READ:
+        return SlotRecord(path, rest)
+    # The read starts mid-line: its first line is a fragment, dropped whole.
+    return SlotRecord(path, rest.partition("\n")[2], int(size))
+
+
+def gpu_record_evidence(cfg: Config, host: str, request: str, created: str = "") -> str:
+    """THE CO-TENANT EVIDENCE: one clause for the conclusion's evidence, read on ``host``; only the
+    snapshots taken since the reservation (``created``, its ``created_at``) count."""
+    read = slot_record(cfg, host, os.path.basename(cotenants.record_path("", request)), "GPU co-tenant record")
+    if isinstance(read, str):
+        return read
+    path = read.path
+    if read.text is None:
+        return (f"no GPU co-tenant record on {host} ({path}): the measurement ran under no"
+                f" `execution hold --request {request}` there, or under one older than ludics-lite#566")
     cut = ""
-    if int(size) > GPU_RECORD_READ:
-        # The read starts mid-line: its first line is a fragment, dropped whole.
-        rest = rest.partition("\n")[2]
-        cut = (f"the record is {size} bytes, of which its last {GPU_RECORD_READ} were read, so the"
+    if read.size:
+        cut = (f"the record is {read.size} bytes, of which its last {SLOT_RECORD_READ} were read, so the"
                " earliest snapshots are left out; ")
-    lines, older = reserved_since(cotenants.read_lines(rest), created)
+    lines, older = reserved_since(cotenants.read_lines(read.text), created)
     if older:
         cut += f"{older} snapshot(s) older than the reservation left out; "
     return f"GPU co-tenants on {host} ({host}:{path}): {cut}{cotenants.summary(lines)}"
 
 
-def gpu_clause(evidence: str, recorded: str, host: str) -> bool:
-    """Whether ``recorded`` is exactly ``evidence`` with THE CO-TENANT EVIDENCE's clause after it:
-    the remainder must open with one of the clause's own three openings. The boundary: an
-    ``evidence`` whose own text ends in such an opening is not told apart from a shorter one."""
+def batch_evidence(cfg: Config, host: str, request: str, checkout: str, created: str = "") -> str:
+    """THE BATCH EVIDENCE: one clause for a standing conclusion's evidence, read on ``host``: the batches
+    of the worker at ``checkout`` that ended since the reservation (``created``, its ``created_at``)."""
+    read = slot_record(cfg, host, batchlog.NAME, "execution slot batch log")
+    if isinstance(read, str):
+        return read
+    lines, older = reserved_since(cotenants.read_lines(read.text or ""), created, "ended")
+    batches = [batch for line in lines if (batch := batchlog.batch_of(line)) is not None
+               and batchlog.is_workers(batch, request, checkout)]
+    # The file is in the order the batches ended: with an older end in the part read, none is missed.
+    cut = f"only the log's last {SLOT_RECORD_READ} bytes were read; " if read.size and not older else ""
+    if not batches:
+        return f"no execution slot batch of this worker logged on {host} ({read.path}){'; ' + cut[:-2] if cut else ''}"
+    return f"execution slot batches on {host} ({host}:{read.path}): {cut}{batchlog.listed(batches)}"
+
+
+def box_clause(evidence: str, recorded: str, host: str) -> bool:
+    """Whether ``recorded`` is exactly ``evidence`` with THE CO-TENANT EVIDENCE's or THE BATCH
+    EVIDENCE's clause after it: the remainder must open with one of a clause's own three openings. The
+    boundary: an ``evidence`` whose own text ends in such an opening is not told apart from a shorter one."""
     remainder = recorded.removeprefix(f"{evidence}; ")
     return remainder != recorded and remainder.startswith(
-        (f"GPU co-tenants on {host} (", f"no GPU co-tenant record on {host} (", "GPU co-tenant record unread"))
+        (f"GPU co-tenants on {host} (", f"no GPU co-tenant record on {host} (", "GPU co-tenant record unread",
+         f"execution slot batches on {host} (", f"no execution slot batch of this worker logged on {host} (",
+         "execution slot batch log unread"))
 
 
-def with_gpu_record(cfg: Config, payload: str) -> str:
+def with_box_evidence(cfg: Config, payload: str) -> str:
     """A conclusion payload with THE CO-TENANT EVIDENCE appended, when it concludes a measurement
-    that ran; any other payload unchanged, as is one the registry will refuse on shape anyway (no
+    that ran, or THE BATCH EVIDENCE, when it concludes a standing reservation; any other payload unchanged, as is one the registry will refuse on shape anyway (no
     object, no request id, no evidence) and one whose record cannot be read here (the conclusion
     then meets the same anchor). A registry that cannot be read here refuses the conclusion, rather
     than letting it land without its clause. A conclusion's retry reuses the clause it recorded."""
@@ -1570,7 +1615,8 @@ def with_gpu_record(cfg: Config, payload: str) -> str:
     done = listing(cfg)
     if done.unreachable:
         cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot read request {request}'s record to tell whether"
-                " it is a measurement, whose conclusion carries its GPU co-tenant record; nothing concluded")
+                " it is a measurement, whose conclusion carries its GPU co-tenant record, or a standing"
+                " reservation, whose carries its worker's batches; nothing concluded")
         raise cli.Exit(4)
     records = records_of(done.out) if done.rc == 0 else None
     if records is None:
@@ -1578,18 +1624,22 @@ def with_gpu_record(cfg: Config, payload: str) -> str:
         cli.say("EXECUTION REFUSED: the anchor's registry could not be read; nothing concluded")
         raise cli.Exit(1)
     record = record_of(records, request)
-    if record is None or field(record, "request", "kind") != "measurement":
+    measurement = record is not None and field(record, "request", "kind") == "measurement"
+    if record is None or not (measurement or field(record, "request", "standing") is True):
         return payload
     host = jq_text(field(record, "request", "execution_host"))
     # THE RETRY RULE: the clause the landed conclusion recorded stands, so the payload is the
     # registry's identical retry however the box or its record has changed since.
-    landed = retried(record, evidence=lambda said: gpu_clause(evidence, said, host))
+    landed = retried(record, evidence=lambda said: box_clause(evidence, said, host))
     if landed is not None:
         data["evidence"] = landed["evidence"]
         return json.dumps(data, separators=(",", ":"), ensure_ascii=False)
     if record.get("state") == "concluded":
         return payload  # any other payload for a concluded record is the registry's to refuse
-    data["evidence"] = f"{evidence}; {gpu_record_evidence(cfg, host, request, jq_text(record.get('created_at')))}"
+    created = jq_text(record.get("created_at"))
+    clause = (gpu_record_evidence(cfg, host, request, created) if measurement
+              else batch_evidence(cfg, host, request, recorded_checkout(record), created))
+    data["evidence"] = f"{evidence}; {clause}"
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False)
 
 
@@ -2352,7 +2402,7 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
                 payload = never_started_payload(cfg, args)
             else:
                 payload = conclude_payload(cfg, args)
-            payload = with_gpu_record(cfg, payload)
+            payload = with_box_evidence(cfg, payload)
         case "reserve" | "run" | "dispatch" | "record" | "reconcile" | "rebind":
             payload = read_payload(action, args)
             check_identity(cfg)

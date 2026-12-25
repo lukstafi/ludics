@@ -184,7 +184,9 @@
 #                          # when the wrapper is signalled or killed; --own-checkout <dir> refuses
 #                          # it (exit 5) beside a measurement owed by the worker whose standing
 #                          # reservation is <dir> (slot.py's THE OWN MEASUREMENT), and writes <dir>'s commit
-#                          # and whether it is clean to the log, at the start and the end (treestate.py)
+#                          # and whether it is clean to the log, at the start and the end (treestate.py);
+#                          # a batch that ran leaves one JSON line (command, start, end, exit, seconds
+#                          # waited) in this box's batches.jsonl (lib/ludics/fleetworker/batchlog.py)
 #   fleet-worker.sh execution slot --bg <parent> [--request <id>] [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] -- <command...>
 #                          # the same batch detached, for one that can outlast a 600 s tool
 #                          # call: prints a bg-run.sh run directory under <parent> at once;
@@ -265,7 +267,9 @@
 #                          # a "standing": true reservation only, at its worker's hand-back: observed_sha
 #                          # read off the checkout; the verdict the run record's, else --verdict (no
 #                          # default); the record's dirty list, launch head and gone worktree go into
-#                          # the evidence, not a refusal (executions.md, Standing iteration reservation)
+#                          # the evidence, not a refusal (executions.md, Standing iteration reservation);
+#                          # every form's conclusion of a standing record also lists its worker's
+#                          # batches there, read from the execution host's batches.jsonl
 #   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--pin-backend <backend>] [--leg <leg>] [--credit] -- <command...>
 #                          # one integration-loop run (ludics-lite#615): yield to anything outstanding
 #                          # on the box but standing reservations, `execution run` the request (its
@@ -563,7 +567,7 @@
 #   FLEET_SKILLS_REPOSITORY: the skills checkout's GitHub owner/repo, which `gate` and `launch` keep to
 #     one coordinator per machine (THE ONE-MACHINE RULE in lib/ludics/fleetworker/lease.py); lukstafi/ludics.
 #   ISSUE_WAVE_STATE: local worker-state directory; ~/.local/state/issue-wave.
-#   FLEET_SLOT_STATE: where `execution slot` keeps a box's run-time slot locks;
+#   FLEET_SLOT_STATE: where `execution slot` keeps a box's run-time slot locks and its batch log;
 #     ~/.local/state/fleet-execution-slots. Deliberately NOT under ISSUE_WAVE_STATE, which is
 #     per-coordinator: the cap is the box's, so every agent on the box must resolve this to the
 #     same directory (as every coordinator must resolve FLEET_ANCHOR_STATE to the same one).

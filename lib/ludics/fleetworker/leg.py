@@ -1918,7 +1918,9 @@ FLEET_LEG_RUNS
 # does not end it before the control is reverted and its files are removed.
 stop_asked=""
 trap 'stop_asked=1' TERM INT HUP
-fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$SKILLS_REPO/scripts/py" "$co" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
+# THE BATCH LOG (batchlog.py, LEG_ENV): whose slot this is, and that its command ends in the runner's words.
+FLEET_SLOT_LEG="$request $# $wt" \
+  fleet_worker ${entry[@]+"${entry[@]}"} "${wrap[@]}" -- "${gate[@]}" "$gated.say" -- bash "$results.sh" "$SKILLS_REPO/scripts/py" "$co" "$wt" "$patch" "$results" "$BOX" "$fw" "$head" "$pin_report" "$pin_fail" "$pin_owed" "$request" "$run_record" "$receipt_link" "${#nest[@]}" "${nest[@]}" "$@" </dev/null; wrc=$?
 trap '' PIPE
 [ -z "$stop_asked" ] || say "stopped (a signal from the leg's stop, or its group's): the wrapper exit $wrc"
 # THE GATE's verdict, when the gate ran and the wrapper was not stopped (a stop is said as it was).

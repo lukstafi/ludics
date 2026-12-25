@@ -6246,6 +6246,25 @@ hreq hb-verdict
 expect "with no run named, the hand-back's own verdict concludes it" 0 "verdict fail as the worker's hand-back reports it, no run record named" -- \
   hb hb-verdict --evidence "the scans batch stayed red" --verdict fail
 grep -Fq '"handle": "standing-handback:hb-verdict"' <<<"$out" && grep -Fq '"verdict": "fail"' <<<"$out" && ok "...as fail, its handle naming the hand-back" || ko "no-run conclusion: $out"
+grep -Fq "; no execution slot batch of this worker logged on testbox (" <<<"$out" && ok "...and that the box's batch log has none of its batches" || ko "no word of the batch log: $out"
+# THE BATCH EVIDENCE (ludics#181): the conclusion lists the worker's own slot batches, each with its
+# exit status, and a batch that ends after it changes no retry.
+hbatch() { # <dir> <command...>: one slot batch run from <dir>
+  local d="$1"; shift
+  sh -c 'cd "$1" && shift && exec "$@"' x "$d" "${FWH[@]}" execution slot --wait 0 -- "$@"
+}
+hreq hb-batches
+expect "a batch in the worker's checkout runs under a slot" 0 "held for: true worker-green" -- hbatch "$hwt" true worker-green
+expect "...a red one keeps its status" 7 "" -- hbatch "$hwt" sh -c 'exit 7' worker-red
+expect "...and so does another worker's" 0 "" -- hbatch "$TMP" true someone-else
+expect "a standing conclusion lists the worker's batches, each with its exit status" 0 \
+  "last words; standing hand-back.*; execution slot batches on testbox (testbox:.*/batches.jsonl): 2 ended, 1 of them not exit 0: [^ ]* exit 0, [0-9]*s, waited [0-9]*s: true worker-green; [^ ]* exit 7, " -- \
+  hb hb-batches --evidence "last words" --verdict fail
+grep -Fq "someone-else" <<<"$out" && ko "another worker's batch is listed: $out" || ok "...and no other worker's"
+setup_step "could not run worker-later (setup)" hbatch "$hwt" true worker-later
+expect "...and its retry, a batch later, is the registry's harmless retry" 0 '"state": "concluded"' -- \
+  hb hb-batches --evidence "last words" --verdict fail
+grep -Fq "worker-later" <<<"$out" && ko "the retry recomposed its evidence: $out" || ok "...with the batches the conclusion recorded"
 # The answer lost, the retry comes after the worker moved its checkout on: the recorded SHA stands.
 git -C "$hwt" commit -q --allow-empty -m "moved on"
 expect "...and a retry once the checkout has moved on is the registry's harmless retry" 0 "\"observed_sha\": \"$hhead\"" -- \
@@ -6552,6 +6571,11 @@ grep -q "^EXECUTION LEG testbox: created $lwt at $lb (claude/topic, fetched from
   ok "...naming the worktree, that it was clean, and the observed_sha" || ko "no creation line: $out"
 grep -q "^runner slot: testbox [2-4] 4 cpu$" <<<"$out" && ok "...inside execution slot, which took a CPU slot for the --cpu it was given" || ko "the runner held no CPU slot: $out"
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...its sentinel the last line, after the runner's own" || ko "last line: $(last_line)"
+# THE BATCH LOG (ludics#181): the slot's own command is the leg's gate; the line names the runner.
+tail -n 1 "$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl" | jq -e --arg wt "$lwt" '.request == "leg-a" and .checkout == $wt
+  and .cwd == $wt and .command == "tools/check.sh '"'two words' '\$(x)' ''"'" and .exit == 0 and .kind == "cpu"' >/dev/null &&
+  ok "...and its line in the box's batch log, naming the request, the worktree and the runner" ||
+  ko "the leg's batch line: $(tail -n 1 "$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl" 2>&1)"
 [ "$(git -C "$lwt" rev-parse HEAD)" = "$lb" ] && [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && ok "...at the branch's commit" || ko "the worktree is not at $lb"
 [ -z "$(git -C "$lco" for-each-ref refs/fleet-leg)" ] && ok "...the private ref deleted" || ko "a fleet-leg ref was left: $(git -C "$lco" for-each-ref refs/fleet-leg)"
 [ "$(git -C "$lco" rev-parse HEAD)" = "$la" ] && ok "...the main checkout untouched" || ko "the main checkout moved"

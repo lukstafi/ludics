@@ -129,6 +129,8 @@ fleetworker/holdrecord.py  THE RUN RECORD: `execution hold --record <dir>`'s Run
                            `conclude --from-run` reads (execution.py's FROM_RUN), and its boundary
 fleetworker/treestate.py   THE TREE LINES: an `execution slot --own-checkout` batch's commit and tree state
                            in its log, at its start and end (ludics#2028)
+fleetworker/batchlog.py    THE BATCH LOG: one JSON line per `execution slot` batch of a box, its grammar and
+                           its reader (execution.py's THE BATCH EVIDENCE lists a worker's; ludics#181)
 ```
 
 A script other than `pr-review.sh` gets a sibling package, `lib/ludics/<script>/`, run as
@@ -961,6 +963,9 @@ fleetworker/slot.py fleetworker/holders.py fleetworker/group.py fleetworker/slot
 fleetworker/graces.py fleetworker/idleleg.py fleetworker/treestate.py
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" tip-run
     lib/ludics/tests/test_prreview_mergebuild.py
+
+fleetworker/batchlog.py
+    issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" "execution conclude --standing-handback"
 
 fleetworker/holdrecord.py
     issue-wave/scripts/test-fleet-worker.sh "execution run and conclude --from-run"

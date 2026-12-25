@@ -1,0 +1,203 @@
+"""THE BATCH LOG (ludics#181): one line per batch that ran in an ``execution slot`` of this box, in
+``<slot dir>/<box>/batches.jsonl`` (``FLEET_SLOT_STATE``, beside the slots' lock files).
+
+A convenience record, not an audit: nothing is refused for want of a line, and no batch run outside
+a slot is looked for. ``execution conclude`` of a standing reservation lists its worker's batches
+from it (execution.py, THE BATCH EVIDENCE).
+
+WHO WRITES THE END. The slot's own process, which has been the command's parent since ludics-lite#566
+(group.py): it appends the line once the command has ended, before it takes the command's status as
+its own. So the batch's pid, output and verdict are what they are without the log.
+
+THE GRAMMAR. One JSON object a line, in the order the batches ended:
+
+- ``started``, ``ended``: UTC, ISO 8601, whole seconds: when the slot was taken, and when the command
+  had ended;
+- ``exit``: the shell status the slot's caller read (124 at ``--deadline``, 128+N for signal N), and
+  ``outcome``: how it ended, in holdrecord.py's words (``exited``, ``deadline``, ``signal TERM``,
+  ``interrupted TERM``), since a status alone cannot tell ``exit 124`` from a deadline;
+- ``waited``: whole seconds from the slot's first look at the box to the slot taken: the wait for a
+  measurement to conclude and the queue for a free slot;
+- ``command``: shell-quoted, cut to ``COMMAND_WIDTH`` characters (a cut one ends in ``...``);
+- ``box``, ``slot`` (its index), ``pid`` (the slot's process);
+- ``kind``: ``cpu`` or ``gpu``, as the batch declared (a GPU batch is the default);
+- ``request``: the reservation the batch named (``--request``, or a leg's), else null;
+- ``checkout``: the checkout it named (``--own-checkout``, or a leg's ``--worktree``), as it was
+  spelled, which is how a reservation's is compared, else null;
+- ``cwd``: the directory it ran in, links resolved (a leg's: its worktree, as spelled).
+
+HOW IT GROWS. A later version may add a field, and never drops, renames or re-means one; what is not
+a batch that ran gets no ``ended``. A reader (``batch_of``) needs ``started``, ``ended``, ``exit`` and
+``command``, takes any other field it knows when it has its type and else as absent, ignores the rest,
+and skips a line that is anything else. So a line of a later writer is read by an older reader.
+
+LINES ARE MISSING, normally, and a reader says so rather than concluding from it. The closed list:
+
+- a batch of a fleet-worker older than this log, or one still running;
+- a batch whose slot process was killed outright, or whose box went down;
+- a batch refused a slot, or whose command could not be started: it did not run;
+- a command nested in a slot or a hold: it runs in its enclosing wrapper's place (slot.py,
+  ``run_command``), and the enclosing slot's line is the batch's;
+- an ``execution hold``: a measurement, which the registry records;
+- a line that could not be appended. The destination may be absent (made here) or a regular file
+  (appended to, in one write); a symlink, a FIFO, a device or any other kind is left alone, and a
+  failed write is dropped, since a batch's verdict is never the log's to change.
+
+A leg's line is its whole slot: its gate, the runner, its reports and its control run. Its command is
+the runner's, which the leg names through ``LEG_ENV``. ``ended`` is the command's own end: a process
+it left running holds the slot on (group.py).
+
+The file is never trimmed: a line is about 400 bytes.
+"""
+
+import contextlib
+import json
+import os
+import shlex
+import stat
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from ludics.fleetworker.registry import one_line
+
+NAME = "batches.jsonl"
+COMMAND_WIDTH = 1000  # characters of a command kept: a `sh -c` script can be any length
+# What a leg says of the slot it starts (leg.py): `<request id> <n> <worktree>`, the runner being the
+# last n words of the slot's command. An environment variable and not a flag, which the slot of a box
+# whose checkout is older would refuse; that one ignores this.
+LEG_ENV = "FLEET_SLOT_LEG"
+SHOWN_COMMAND = 120  # characters of a command a listing keeps
+SHOWN_WIDTH = 4000  # characters of a listing: every read of the registry carries its records' evidence
+
+
+def cut(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: width - 3] + "..."
+
+
+def stamp(when: float) -> str:
+    return datetime.fromtimestamp(when, timezone.utc).isoformat(timespec="seconds")
+
+
+def append(path: str, line: Mapping[str, Any]) -> None:
+    """One write on an O_APPEND descriptor, so two batches never interleave a line; a no-op for a
+    destination that is no regular file. Raises OSError for what the filesystem refuses."""
+    data = (json.dumps(line, separators=(",", ":")) + "\n").encode("ascii")
+    # O_NONBLOCK: a FIFO with no reader must not hold the slot's process here.
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    descriptor = os.open(path, flags, 0o644)
+    try:
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.write(descriptor, data)
+    finally:
+        os.close(descriptor)
+
+
+class BatchLine:
+    """One batch's line, from the slot's first look at the box to the command's end."""
+
+    def __init__(self, directory: str, box: str, command: Sequence[str], kind: str, request: str, checkout: str) -> None:
+        self.path = os.path.join(directory, NAME)
+        self.asked = time.monotonic()
+        try:
+            cwd: str | None = os.getcwd()
+        except OSError:
+            cwd = None
+        words = list(command)
+        # Taken out of the environment: what the command starts is not this leg's slot.
+        named = os.environ.pop(LEG_ENV, "").split(" ", 2)
+        if len(named) == 3 and named[1].isascii() and named[1].isdecimal() and 0 < int(named[1]) <= len(words):
+            request, checkout = named[0], named[2]
+            cwd, words = checkout, words[-int(named[1]) :]
+        self.fields: dict[str, Any] = {
+            "box": box, "pid": os.getpid(), "request": request or None, "command": cut(shlex.join(words), COMMAND_WIDTH),
+            "cwd": cwd, "checkout": checkout or None, "kind": kind}
+
+    def took(self, index: int, when: float) -> None:
+        """The slot is held, since ``when`` (its holder record's ``started``)."""
+        self.fields |= {"slot": index, "waited": round(time.monotonic() - self.asked), "started": stamp(when)}
+
+    def ended(self, code: int, outcome: str) -> None:
+        with contextlib.suppress(OSError):
+            append(self.path, {**self.fields, "ended": stamp(time.time()), "exit": code, "outcome": outcome})
+
+
+@dataclass(frozen=True)
+class Batch:
+    """A line as read: ``None`` for a field it lacks, or gives another type than the grammar's."""
+
+    started: datetime
+    ended: datetime
+    exit: int
+    command: str
+    outcome: str | None
+    waited: int | None
+    box: str | None
+    slot: int | None
+    pid: int | None
+    kind: str | None
+    request: str | None
+    checkout: str | None
+    cwd: str | None
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _time(value: object) -> datetime | None:
+    try:
+        when = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return when if when is not None and when.tzinfo is not None else None
+
+
+def batch_of(line: Mapping[str, Any]) -> Batch | None:
+    """One decoded line, or None when it is no batch that ran (THE GRAMMAR)."""
+    started, ended, code = _time(line.get("started")), _time(line.get("ended")), _count(line.get("exit"))
+    command = _text(line.get("command"))
+    if started is None or ended is None or code is None or command is None:
+        return None
+    return Batch(started, ended, code, command, _text(line.get("outcome")), _count(line.get("waited")),
+                 _text(line.get("box")), _count(line.get("slot")), _count(line.get("pid")), _text(line.get("kind")),
+                 _text(line.get("request")), _text(line.get("checkout")), _text(line.get("cwd")))
+
+
+def is_workers(batch: Batch, request: str, checkout: str) -> bool:
+    """Whether a batch is the worker's whose standing reservation is ``request`` at ``checkout``: it
+    named either, or ran in that checkout. Paths are compared as text (execution.py's THE CHECKOUT)."""
+    if batch.request == request:
+        return True
+    root = checkout.rstrip("/")
+    return bool(root) and any(path is not None and (path.rstrip("/") + "/").startswith(root + "/")
+                              for path in (batch.checkout, batch.cwd))
+
+
+def described(batch: Batch) -> str:
+    how = f" ({batch.outcome})" if batch.outcome not in (None, "exited") else ""
+    waited = "" if batch.waited is None else f", waited {batch.waited}s"
+    ran = max(round((batch.ended - batch.started).total_seconds()), 0)
+    return one_line(f"{batch.started.isoformat(timespec='seconds')} exit {batch.exit}{how}, {ran}s{waited}:"
+                    f" {cut(batch.command, SHOWN_COMMAND)}")
+
+
+def listed(batches: Sequence[Batch]) -> str:
+    """The batches on one line, oldest first; past ``SHOWN_WIDTH`` the oldest are counted instead."""
+    shown: list[str] = []
+    left = SHOWN_WIDTH
+    for batch in reversed(batches):
+        text = described(batch)
+        left -= len(text)
+        if left < 0:
+            break
+        shown.insert(0, text)
+    failed = sum(batch.exit != 0 for batch in batches)
+    earlier = f"the {len(batches) - len(shown)} earliest not listed; " if len(shown) < len(batches) else ""
+    return f"{len(batches)} ended, {failed} of them not exit 0: {earlier}" + "; ".join(shown)
