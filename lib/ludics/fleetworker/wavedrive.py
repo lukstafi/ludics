@@ -102,7 +102,7 @@ reads no marker from.
 
   re-prompt a Gemini final with no recognised or misplaced marker gets one automatic request
             to resend, per worker session. Explicit coordinator handoffs (``NEEDS_DESIGN``,
-            ``PLAN_ESCALATION``, ``PENDING``, ``EXECUTION_REBIND``) and malformed markers go to attention. The driver
+            ``PLAN_ESCALATION``, ``PLAN_RECONCILED``, ``PENDING``, ``EXECUTION_REBIND``) and malformed markers go to attention. The driver
             persists the attempt before calling unstick. If interrupted before it records an
             outcome and the same turn is still returned, it raises attention for reconciliation.
             A later marker-less final in that session goes to attention.
@@ -312,6 +312,25 @@ A Gemini CLI worker's plans are paired like any other's (#1754): agy's step sele
 (farside.LOG_LAST_RESULT) keeps the whole response when an earlier step holds a handoff line
 (handoff.HANDOFF_LINE, #1735, #1760), so a ``PLAN_ESCALATION`` beside the plan reaches THE MARKERS,
 which make the turn the coordinator's.
+
+A PLAN GATE (ludics#2040). A row with ``plan_gate=waiting`` is a plan-first worker's that has no GO yet
+(``wave launch --plan-only``; SKILL.md, *Wave mode*). The driver launches, answers and closes nothing for
+it beyond what it does for any row, its peer planner's relays included, and never sends
+``GO_IMPLEMENT``: GO also approves the plan, which no rule here can judge. Its turn that waits for GO
+is a ``plan`` turn of a row with no paired planning, or, for any planning, one whose only handoff line
+starts with ``PLAN_RECONCILED``: attention, once, as any such turn is, naming the wait, its ledger line
+carrying ``awaits`` (``GO``). Then, once a full round finds launches not halted and THE GATE open, one
+more attention line says that the worker waits, with the steps of a GO. It is told only while the
+row still says ``waiting`` and the worker is still at that turn, with no message on its way to it. ONCE a
+turn: the attention record carries the wait's identity (``plan_gate``) and is looked for there, so a
+restart repeats nothing; a plan sent back and returned is a new turn. The gate is the queue's read, one
+a round for both, with its notices and its backoff, and is not read once every wait is told. A task
+prepared for another repository or base branch than this driver's wave file names (edited since) has a
+gate the driver does not read: the line says that at once instead, and names the task's own.
+BOUNDARY: the gate alone is read. Whether the task's prerequisites merged, or the gate closed again
+after the line, is the coordinator's to check, whose own ``gate`` call gives GO its SHA. ``wave turn``
+does not look, nor does a driver whose wave file names no ``vars.MAIN``. A driver older than this
+reads neither field: such a turn is plain attention to it, and it tells nothing when the gate opens.
 
 THE WAKE (ludics#1475; assign.py's THE WAKE ROUTINE, which ``execution assign --wake`` runs too). A box
 assign found asleep is woken once a turn. Its target must be one word
@@ -849,7 +868,7 @@ from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slo
 from ludics.fleetworker.wave import (DELIVER, LAUNCH, USAGE, WAKE, WINDOW, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave,
                                      parse_wave, read_jsonl, save_quiet, shim, turn_label as label, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
-from ludics.fleetworker.wavelaunch import Record, read_manifest, read_wave_launch_status
+from ludics.fleetworker.wavelaunch import PLAN_GATE_WAITING, Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
     CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
@@ -923,6 +942,7 @@ RETRY, TRIES = 300, 6
 GATE_REMINDER = 1800  # seconds between alerts while the snapshot shows no verdict or activity
 FILL = 300.0  # THE FILL: a tick's launch pass starts no further task once it has run this long
 FINAL = ("answered", "attention")
+GO = "GO"  # A PLAN GATE: what a plan-first worker's ended turn ``awaits``, on its final ledger line
 WAKING = "waking"  # THE WAKE's ledger status: not final
 OPEN_REVIEW = ("reviewing", "review-interrupted")
 PLANNING, CRITIQUING, EXPIRED = "planning", "critiquing", "expired"
@@ -1292,8 +1312,8 @@ class PeerOutcome:
 
 @dataclass(frozen=True)
 class Turn:
-    kind: str  # windows, request, result, review, confirm, handback, plan, or other
-    why: str = ""  # other: what the turn is, for the attention line
+    kind: str  # windows, request, result, review, confirm, handback, plan, reconciled, or other
+    why: str = ""  # other, reconciled: what the turn is, for the attention line
     pr: str = ""
     sha: str = ""
     results: tuple[str, ...] = ()
@@ -1382,8 +1402,9 @@ def classify(message: str) -> Turn:
         return found[0]
     if found:
         return Turn("other", "a final message with more than one marker: " + ", ".join(t.kind for t in found))
-    return Turn("other", f"no marker this driver answers; the last line starts {original[-1].split()[0][:40]!r}",
-                markerless=not any(handoff_token(line) for line in lines))
+    tokens = [token for line in lines if (token := handoff_token(line))]
+    return Turn("reconciled" if tokens == ["PLAN_RECONCILED"] else "other",
+                f"no marker this driver answers; the last line starts {original[-1].split()[0][:40]!r}", markerless=not tokens)
 
 
 def rows_of(doc: dict[str, Any]) -> list[tuple[str, dict[str, str]]]:
@@ -1409,6 +1430,11 @@ def workers_of(doc: dict[str, Any]) -> list[Worker]:
         out.append(Worker(task, fields["worker"], fields["agent_host"], fields,
                           count="results" if fields.get("kind") == "claude" else "resumes"))
     return out
+
+
+def waits_for_go(worker: Worker) -> bool:
+    """A PLAN GATE (the header): the row says that the worker has no GO yet."""
+    return worker.fields.get("plan_gate") == PLAN_GATE_WAITING
 
 
 def status_of(worker: Worker, out: str) -> tuple[str, str, int | None, re.Match[str] | None]:
@@ -1536,6 +1562,8 @@ class Driver:
         self.wake_told: dict[str, str] = {}
         self.drifts: dict[str, str] = {}  # THE DRIVER'S CONFIG: each drifted task's difference
         self.drift_told: set[str] = set()  # ...and the differences told, each once whatever the tasks it holds
+        self.admitted: bool | None = None  # this round's one read of launches not halted and THE GATE open, made when first wanted
+        self.awaiting_go: list[tuple[Worker, int, str]] = []  # A PLAN GATE: this round's (worker, turn, saved plan)
         self.gate_refusal, self.gate_next = "", 0.0  # THE GATE's refusal last told, and when it is read again
         self.gate_pending_tip: str | None = None
         self.gate_pending_since = 0.0
@@ -1590,14 +1618,16 @@ class Driver:
         self.tell(worker, turn, why, file)
         self.note(worker, turn, kind, "attention", why, file=file, **more)
 
-    def tell(self, worker: Worker, turn: int, why: str, file: str = "", stall: str = "", *, launch_window: str = "") -> None:
+    def tell(self, worker: Worker, turn: int, why: str, file: str = "", stall: str = "", *, launch_window: str = "",
+             plan_gate: str = "") -> None:
         """The attention line itself, with no ledger entry: what must reach the coordinator before a
         step that would stop this turn from being read again (a resume, a close). ``stall``: A
-        STALL's identity, kept on the record (STALL ONCE)."""
+        STALL's identity, kept on the record (STALL ONCE); ``plan_gate``: A PLAN GATE's."""
         extra = {"session": worker.session} if worker.session else {}
         append_line(self.path("logs", "attention.jsonl"),
                     {"at": utc_now(), "task": worker.task, "turn": turn, **extra, "why": why, "file": file,
-                     **({"stall": stall} if stall else {}), **({"launch_window": launch_window} if launch_window else {})})
+                     **({"stall": stall} if stall else {}), **({"launch_window": launch_window} if launch_window else {}),
+                     **({"plan_gate": plan_gate} if plan_gate else {})})
         sid = f" session={worker.session}" if worker.session else ""
         self.say(f"DRIVE ATTENTION {worker.task} {label(turn)}{sid}: {why}" + (f" ({file})" if file else ""))
 
@@ -1727,6 +1757,9 @@ class Driver:
             return self.attention(worker, turn, "state", f"the worker is {state} on {worker.box} after {label(turn)} was answered,"
                                                          f" and no turn has ended since:{what}")
         if last is not None and last.get("status") in FINAL:
+            if (last.get("awaits") == GO and waits_for_go(worker) and RETURNED.fullmatch(state)
+                    and (state != "IDLE" or self.replied(read))):
+                self.awaiting_go.append((worker, turn, str(last.get("file", ""))))
             return
         if state in GONE:
             peer = (f"; its peer run {last.get('run')} is still open: stop it (`bg-run.sh stop`) or relay it by hand"
@@ -1782,11 +1815,46 @@ class Driver:
                 self.handback(worker, turn, message, what)
             case "plan":
                 self.plan(worker, turn, message)
+            case "reconciled" if waits_for_go(worker):
+                self.await_go(worker, turn, "turn", "the plan is reconciled", message)
             case _:
                 if what.markerless and worker.fields.get("kind") == "gemini":
                     self.reprompt(worker, turn, message, what.why, last)
                 else:
                     self.attention(worker, turn, "turn", what.why, message)
+
+    def await_go(self, worker: Worker, turn: int, kind: str, what: str, message: str, **more: Any) -> None:
+        """A PLAN GATE (the header): the turn that waits for GO, told as the coordinator's."""
+        self.attention(worker, turn, kind, f"{what}, and the worker waits for GO (plan_gate={PLAN_GATE_WAITING}): the plan is yours to"
+                                           " read, a line tells you when the launch gate is open, and this driver sends no GO",
+                       message, awaits=GO, **more)
+
+    def plan_gates(self) -> None:
+        """A PLAN GATE (the header): each wait for GO told once, when launches are not halted and THE GATE is open."""
+        main = self.wave.vars.get("MAIN")
+        if not self.awaiting_go or not main:
+            return
+        told = {record.get("plan_gate") for record in self.attention_records()}
+        for worker, turn, plan in self.awaiting_go:
+            identity = f"{worker.task} {worker.name} {worker.session} {turn}"
+            if identity in told or self.delivered_at(worker, turn):  # read here: this round's deliveries follow the ticks
+                continue
+            record = self.prepared(worker.task)
+            read, own = (self.wave.repository, main), (record.repository, record.main) if record is not None else None
+            if own in (None, read):
+                if self.admitted is None:
+                    slot = Worker(worker.task, "", worker.box, {})
+                    self.admitted = self.call("halted").rc == 0 and self.gate_open(slot)
+                if not self.admitted:
+                    continue
+                gate = "the launch gate is open"
+            else:
+                gate = f"this driver does not read the launch gate the task was prepared for (it reads {read[1]} of {read[0]})"
+            repository, branch = own or read
+            self.tell(worker, turn, f"{gate}, and the plan-first worker waits for GO. When you approve its plan and"
+                                    f" what the task waited on has merged: `fleet-worker.sh gate --target-repo {repository}"
+                                    f" --base-branch {branch}`, `GO_IMPLEMENT <the SHA of its tip line>` to {worker.box} {worker.name} with"
+                                    f" unstick, then `board set {self.wave.wave} {worker.task} plan_gate=go`", plan, plan_gate=identity)
 
     def open_review(self, worker: Worker, turn: int) -> dict[str, Any] | None:
         return open_review_in(self.ledger, worker, turn)
@@ -2372,6 +2440,8 @@ class Driver:
         recorded = next((str(e["planning"]) for e in plans if e.get("stage") == "first" and e.get("planning")), "")
         mode, d = recorded or worker.fields.get("planning", ""), worker.fields.get("plan_dir", "")
         stage = "first" if "first" not in stages else "reconciled" if mode == "paired+critique" and "reconciled" not in stages else ""
+        if mode not in PAIRED and waits_for_go(worker):
+            return self.await_go(worker, turn, "plan", "the plan is ready", message, stage="unpaired")
         unpaired, held = "", ""  # held: the stage a PLAN_READY is read as again (THE STAGE, the header)
         origin = os.path.join(d, "claude-plan.from") if os.path.isabs(d) else ""
         if mode not in PAIRED or not os.path.isabs(d):
@@ -2942,7 +3012,6 @@ class Driver:
             if entry.get("holds") and state_word(rows.get(task, {}).get("state", "pending")) == "pending":
                 live[str(entry["holds"])] = live.get(str(entry["holds"]), 0) + 1
         began: float | None = None  # THE FILL: when this tick's first start began
-        admitted: bool | None = None  # launches not halted and THE GATE open, read once a tick and only when wanted
         self.unread = {}
         halt: tuple[int, str] | None = None  # ``halted``'s exit and a standing halt's generation (A TRIAGE ENTRY), once a tick
 
@@ -2960,10 +3029,9 @@ class Driver:
             return halt
 
         def admits(slot: Worker) -> bool:
-            nonlocal admitted
-            if admitted is None:
-                admitted = halt_read()[0] == 0 and self.gate_open(slot)
-            return admitted
+            if self.admitted is None:
+                self.admitted = halt_read()[0] == 0 and self.gate_open(slot)
+            return self.admitted
 
         for queued in tasks:
             slot = Worker(queued.task, "", queued.host, {})
@@ -3425,6 +3493,7 @@ class Driver:
             return 1
         self.load()
         self.stalls, self.listed = load_quiet(self.stall_path), None
+        self.admitted, self.awaiting_go = None, []
         self.busy = load_busy(self.busy_path)
         busy_before = dict(self.busy)
         workers = workers_of(doc)
@@ -3452,6 +3521,7 @@ class Driver:
             save_busy(self.busy_path, self.busy)
         self.deliveries(doc, only=only)
         if not only:
+            self.plan_gates()
             self.launches(doc)
             self.windows()  # last: a registry that hangs to its bound delays no answer
         return 0

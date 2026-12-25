@@ -15,7 +15,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from ludics.fleetworker import assign, execution, gate, tally, wave, wavedrive, wavereview
+from ludics.fleetworker import assign, execution, gate, tally, wave, wavedrive, wavelaunch, wavereview
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
 from ludics.peerplan import plan
@@ -1911,6 +1911,159 @@ class DriveClaude(DriveCase):
             self.state, self.results = "IDLE", 2
             self.assertIn("DRIVE t42 turn 2: request answered", self.once()[1])
         self.assertEqual(self.tagged(), [(2, "results", "request", "answered")])
+
+
+class DrivePlanGate(DriveCase):
+    """A PLAN GATE (wavedrive.py's header, ludics#2040): a worker whose row says plan_gate=waiting."""
+
+    PLAN = "PLAN_READY\n## Approach\nA.\nEND_PLAN_READY\n"
+    RECONCILED = "Posted.\n\nPLAN_RECONCILED https://github.com/o/up/issues/42#issuecomment-1\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        with open(self.path, "w") as f:
+            json.dump(wave_data(self.dir, vars={"COORD": "s", "MAIN": "main"}, **MIXED), f)
+        self.rows = [row("t42", plan_gate="waiting")]
+        self.message = self.PLAN
+
+    def acts(self) -> list[list[str]]:
+        """The calls of a round that change something (its reads left out)."""
+        return [c for c in self.calls if c[0] not in ("log", "halted", "gate")]
+
+    def reads(self) -> list[str]:
+        return [c[0] for c in self.calls if c[0] in ("halted", "gate")]
+
+    def test_a_waiting_worker_is_answered_launched_and_closed_by_no_round(self) -> None:
+        """What a driver older than A PLAN GATE does too: this case passes on one."""
+        for kind in ("codex", "gemini"):
+            with self.subTest(kind=kind), self.world():
+                self.rows, self.session = [row("t42", kind=kind, plan_gate="waiting")], f"0199-{kind}"
+                for _ in range(3):
+                    self.assertEqual(self.once()[0], 0)
+                    self.assertEqual(self.acts(), [])
+                self.assertEqual(self.ledger()[-1], (0, "plan", "attention"))
+
+    def test_the_open_gate_is_told_once_and_no_go_is_sent(self) -> None:
+        paired = {"planning": "paired", "plan_dir": os.path.join(self.dir, "plans")}
+        for name, fields, message, why in (
+                ("unpaired", {}, self.PLAN, "the plan is ready"),
+                ("reconciled", paired, self.RECONCILED, "the plan is reconciled"),
+                ("gemini", {**paired, "kind": "gemini"}, self.RECONCILED, "the plan is reconciled")):
+            with self.subTest(name), self.world():
+                self.rows, self.message, self.session = [row("t42", plan_gate="waiting", **fields)], message, f"0199-{name}"
+                before = len(self.attention())
+                self.rc["gate"] = 1
+                self.once()
+                self.assertIn(f"{why}, and the worker waits for GO (plan_gate=waiting)", self.attention()[before])
+                self.assertEqual((len(self.attention()), self.reads(), self.acts()), (before + 1, [], []))
+                self.once()
+                self.assertIn("the launch gate refuses", self.attention()[before + 1])
+                self.assertEqual((len(self.attention()), self.reads(), self.acts()), (before + 2, ["halted", "gate"], []))
+                self.rc["gate"] = 0
+                _, out = self.once()
+                told = self.attention()[before + 2:]
+                self.assertEqual((len(told), self.reads(), self.acts()), (1, ["halted", "gate"], []))
+                self.assertIn("the launch gate is open, and the plan-first worker waits for GO", told[0])
+                self.assertIn("gate --target-repo o/staging --base-branch main`, `GO_IMPLEMENT <the SHA of its tip line>` to far w1-42", told[0])
+                self.assertIn("board set wv t42 plan_gate=go", told[0])
+                self.assertIn(f"DRIVE ATTENTION t42 turn 0 session={self.session}: the launch gate is open", out)
+                self.once()  # each round is a new driver, so the record alone says it was told
+                self.assertEqual((len(self.attention()), self.reads(), self.acts()), (before + 3, [], []))
+
+    def test_a_plan_sent_back_and_returned_is_a_new_wait(self) -> None:
+        with self.world():
+            self.once()
+            self.once()
+            self.resumes = 1
+            self.once()
+            self.once()
+            self.assertEqual([line.startswith("the launch gate is open") for line in self.attention()], [False, True, False, True])
+
+    def test_no_line_where_the_worker_does_not_wait_or_launches_are_halted(self) -> None:
+        with self.world():
+            self.once()
+            for name, change in (("GO on the row", {"rows": [row("t42", plan_gate="go")]}), ("no gate on the row", {"rows": [row("t42")]}),
+                                 ("running", {"state": "RUNNING"}), ("gone", {"state": "VANISHED"})):
+                kept = {key: getattr(self, key) for key in change}
+                with self.subTest(name):
+                    for key, value in change.items():
+                        setattr(self, key, value)
+                    self.once()
+                    self.assertEqual((len(self.attention()), self.reads()), (1, []))
+                for key, value in kept.items():
+                    setattr(self, key, value)
+            captured(wavedrive.cmd_turn, self.cfg, [self.path, "t42"])
+            self.assertEqual(len(self.attention()), 1, "wave turn does not look")
+            self.rc["halted"] = 1
+            self.once()
+            self.assertEqual((len(self.attention()), self.reads()), (1, ["halted"]), "a halt is waited out, silently")
+            self.rc["halted"] = 0
+            self.once()
+            self.assertEqual(len(self.attention()), 2)
+            self.resumes, self.message = 1, "NEEDS_DESIGN which lease?\n"
+            self.once()
+            self.once()
+            self.assertEqual((len(self.attention()), self.reads()), (3, []), "a question is no wait for GO")
+
+    def test_a_claude_worker_with_a_message_on_its_way_does_not_wait(self) -> None:
+        self.rows = [row("t42", kind="claude", plan_gate="waiting")]
+        self.state, self.results = "IDLE", 1
+        self.out["attach"] = "IDLE far/w1-42 turn answered\n"
+        with self.world():
+            self.once()
+            self.assertIn("the plan is ready", self.attention()[-1])
+            self.unread = 1  # the coordinator's GO, sent and not echoed yet
+            self.once()
+            self.assertEqual((len(self.attention()), self.reads()), (1, []))
+            self.unread = 0
+            self.once()
+            self.assertIn("the launch gate is open", self.attention()[-1])
+
+    def test_a_delivery_that_answered_the_turn_this_round_ends_the_wait(self) -> None:
+        with self.world():
+            self.once()
+
+            def deliver(driver: wavedrive.Driver, _doc: Any, only: str = "") -> None:
+                driver.note(wavedrive.Worker("t42", "w1-42", "far", {}, session=self.session), wavedrive.DELIVER, "deliver",
+                            "answered", "sent", basis_turn=0)
+
+            with mock.patch.object(wavedrive.Driver, "deliveries", autospec=True, side_effect=deliver):
+                self.once()
+            self.assertEqual((len(self.attention()), self.reads()), (1, []), "the worker has its message: it waits for none")
+
+    def test_a_task_prepared_for_another_gate_is_told_of_its_own(self) -> None:
+        os.makedirs(os.path.join(self.wavedir, "prep"))
+        self.rc["gate"] = 1
+        for n, (repository, main, other) in enumerate((("o/staging", "next", True), ("o/fork", "main", True), ("o/staging", "main", False))):
+            with self.subTest(repository=repository, main=main), self.world():
+                self.session = f"0199-{n}"
+                record: dict[str, Any] = {**{key: "x" for key in wavelaunch.TEXTS}, "repository": repository, "main": main,
+                                          "remote": True, "allow_rival": [], "legs": []}
+                with open(os.path.join(self.wavedir, "prep", "t42.json"), "w") as f:
+                    json.dump({"launch": record, "done": ["ready", "launched far/w1-42"]}, f)
+                self.once()
+                self.once()
+                self.assertEqual(self.reads(), [] if other else ["halted", "gate"])
+                if other:
+                    self.assertIn("this driver does not read the launch gate the task was prepared for (it reads main of o/staging)",
+                                  self.attention()[-1])
+                    self.assertIn(f"gate --target-repo {repository} --base-branch {main}`", self.attention()[-1])
+                else:
+                    self.assertIn("the launch gate refuses", self.attention()[-1])
+
+    def test_the_queue_and_the_wait_share_one_gate_read_a_round(self) -> None:
+        with open(os.path.join(self.wavedir, "queue.json"), "w") as f:
+            json.dump({"capacity": {"far": 3}, "tasks": [{"task": "t50", "profile": "sol", "host": "far"}]}, f)
+        self.rc["gate"] = 4  # pending: the queue's task stays due
+        with self.world():
+            self.once()
+            self.once()
+            self.assertEqual(self.reads().count("gate"), 1)
+            self.rc["gate"] = 0
+            self.once()
+            self.assertEqual(self.reads().count("gate"), 1)
+            self.assertIn(["wave", "launch"], [c[:2] for c in self.calls])
+            self.assertFalse([c for c in self.calls if "--plan-only" in c], "the driver starts no plan-only worker")
 
 
 class DrivePaired(DriveCase):

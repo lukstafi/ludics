@@ -10218,6 +10218,17 @@ got=$("${FWK[@]}" board show wkv --json | jq -r '[.tasks[] | select(.task == "t9
 [ "$got" = "t97=launched t98=launched" ] && [ "$(jq -r '.done[-1]' "$K/prep/t98.json")" = "launched testbox/wk-98" ] &&
   ok "...each task's row and manifest its own" || ko "rows: $got"
 for t in 97 98; do settle "wk-$t"; fixture_done "wkv-t$t-testbox-iterate"; "${FWK[@]}" board set wkv "t$t" state=dropped >/dev/null; done
+# ludics#2040: a prepared plan-first task starts under the closed gate that refuses the same launch
+# without --plan-only (wavelaunch.py's PLAN ONLY), and its row says that it waits for GO.
+printf '# Task @@T@@\n' > "$K/tasks/t100.md"
+"${FWK[@]}" wave prep "$K/wave.json" t100 --base master --profile sol >/dev/null || ko "could not prep t100 (setup)"
+expect "a closed gate refuses a prepared task's ordinary launch" 1 "BASE REFUSED" -- env SHIM_BASE_RC=1 "${FWK[@]}" wave launch "$K/wave.json" t100
+expect "...and wave launch --plan-only starts it" 0 "^WAVE LAUNCH t100: launched testbox/wk-100 worktree $cli_proj-worktrees/wk-100 standing wkv-t100-testbox-iterate$" -- \
+  env SHIM_BASE_RC=1 "${FWK[@]}" wave launch "$K/wave.json" t100 --plan-only
+got=$("${FWK[@]}" board show wkv --json | jq -r '.tasks[] | select(.task == "t100") | "\(.fields.state) \(.fields.plan_gate) \(.fields.standing)"')
+[ "$got" = "launched waiting wkv-t100-testbox-iterate" ] && [ "$(jq -r '.done[-1]' "$K/prep/t100.json")" = "launched testbox/wk-100" ] &&
+  ok "...its row waiting for GO, its manifest and reservation an ordinary launch's" || ko "row: $got"
+settle wk-100; fixture_done wkv-t100-testbox-iterate; "${FWK[@]}" board set wkv t100 state=dropped >/dev/null
 # wave drive: a CLI worker's returned turns answered without the coordinator. The fake codex says
 # what $K/say holds as each turn's final message: a review request, then the hand-back. The review
 # runs for real under bg-run.sh (the fake claude, the canned comment), and board close closes the task.
