@@ -964,9 +964,10 @@ def set_moment(value: str, now: datetime) -> str:
 
 
 def set_pause(value: str, now: datetime) -> str:
-    # A day's slack: the date is a person's, whose zone may be behind UTC.
-    if dated(value, DATE, "next_pause").date() < now.date() - timedelta(days=1):
-        refuse(f"next_pause {value} has passed ({now.strftime(DATE)} on the anchor's clock, UTC)")
+    # The date is a person's, in a zone this store does not know: it has passed once it has everywhere,
+    # which is when it ends at UTC-12.
+    if dated(value, DATE, "next_pause").date() < (now - timedelta(hours=12)).date():
+        refuse(f"next_pause {value} has passed in every time zone (it is {now.strftime(STAMP)})")
     return value
 
 

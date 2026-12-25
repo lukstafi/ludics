@@ -28,7 +28,7 @@ class Case(unittest.TestCase):
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-schedule-test."))
         self.path = os.path.join(self.root, "schedule.json")
         clock = mock.patch.object(boardstore, "now_utc", return_value=NOW)
-        clock.start()
+        self.clock = clock.start()
         self.addCleanup(clock.stop)
 
     def tearDown(self) -> None:
@@ -129,12 +129,40 @@ class Fields(Case):
     def test_one_bad_pair_refuses_the_whole_write(self) -> None:
         self.refuses("a wave must be", "ludics", "state=held", "wave=a b")
 
-    def test_a_time_in_the_future_and_a_pause_that_has_passed_refuse(self) -> None:
+    def test_a_time_in_the_future_refuses(self) -> None:
         self.write("ludics", f"planned_at={STAMPED}")
         self.refuses("in the future", "ludics", "planned_at=2026-12-25T16:00:06Z")
         self.refuses("in the future", None, "last_sweep_at=2026-12-26T00:00:00Z")
-        self.write(None, "next_pause=2026-12-24")  # still today in a zone behind UTC
+
+    def test_a_pause_has_passed_once_its_date_is_over_in_every_zone(self) -> None:
+        self.refuses("has passed", None, "next_pause=2026-12-24")
+        self.write(None, "next_pause=2026-12-25")
+        self.clock.return_value = NOW.replace(hour=11, minute=59)  # still the 24th at UTC-12
+        self.write(None, "next_pause=2026-12-24")
         self.refuses("has passed", None, "next_pause=2026-12-23")
+        self.clock.return_value = NOW.replace(hour=12, minute=0, second=0)
+        self.refuses("has passed", None, "next_pause=2026-12-24")
+
+    def test_each_write_stamps_what_it_wrote_and_nothing_else(self) -> None:
+        def stamps() -> list[str]:
+            doc = self.doc()
+            return [stamp[11:13] for stamp in (doc["created_at"], doc["keeper"]["since"], doc["updated_at"],
+                                               *(entry["updated_at"] for entry in doc["projects"].values()))]
+
+        self.write("ocannl", "state=ready", new=True)
+        self.assertEqual(stamps(), ["16", "16", "16", "16", "16"])
+        self.clock.return_value = NOW.replace(hour=17)
+        self.write("ludics", "planned_at=now")
+        self.assertEqual(stamps(), ["16", "16", "17", "17", "16"])
+        self.assertEqual(self.doc()["projects"]["ludics"]["planned_at"], "2026-12-25T17:00:05Z")
+        self.clock.return_value = NOW.replace(hour=18)
+        self.write(None, "last_sweep_at=now")
+        self.assertEqual(stamps(), ["16", "16", "18", "17", "16"])
+        self.clock.return_value = NOW.replace(hour=19)
+        self.assertEqual(self.take("tuf/two"), "SCHEDULE TAKEN by tuf/two -- was mac/one since 2026-12-25T16:00:05Z,"
+                                               " last written 2026-12-25T18:00:05Z\n")
+        self.assertEqual(stamps(), ["16", "19", "19", "17", "16"])
+        self.assertEqual(self.doc()["last_sweep_at"], "2026-12-25T18:00:05Z")
 
     def test_a_pause_may_fall_on_any_weekday(self) -> None:
         for day in range(1, 8):
