@@ -712,6 +712,7 @@ class GateLoop(unittest.TestCase):
     def test_a_checkless_head_inside_the_grace_holds_and_past_it_is_absent(self) -> None:
         # Past the grace in a repository with no workflow: nothing could have built it (the
         # recognition refuses "h1" before any read, so the count read is the one that decides).
+        # Inside it, a repository that lists a workflow may still get its run.
         for commit, want, verdict in (("2026-01-01T00:00:00Z", 0, "absent"), ("2025-12-31T23:59:00Z", 4, "unjudged")):
             gh = FakeGh()
             gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic")
@@ -719,7 +720,10 @@ class GateLoop(unittest.TestCase):
             gh.on("check-runs", out="")
             gh.on("actions/runs?head_sha=h1", out="")
             gh.on("commits/h1", out=commit)
-            self.no_workflow(gh)
+            if verdict == "absent":
+                self.no_workflow(gh)
+            else:
+                gh.on("actions/workflows?per_page=100", out="1")
             clock = FakeClock(t=1767225600.0 + 3600) if verdict == "absent" else FakeClock()
             with self.subTest(verdict=verdict):
                 gate = make_gate(gh, clock)
@@ -734,6 +738,93 @@ class GateLoop(unittest.TestCase):
         else:
             gh.on("contents/.github/workflows?ref=h1", out=head_files)
         gh.on("contents/.github/workflows?ref=b1", rc=1, err="gh: Not Found (HTTP 404)")
+
+    def test_no_workflow_settles_a_head_inside_the_grace_unless_another_app_posts_checks(self) -> None:
+        # ludics#2023: lukstafi/deep-schema#2 waited nine minutes for a run no workflow could create.
+        # The grace is also all the time another app's check gets to appear, so a sign of one, or a
+        # read that does not answer, leaves it to run.
+        base, merged = "commits/b1/check-runs", "commits/5a5a/check-runs"
+        closed = "pulls?state=closed"
+        other = "1\nbuildkite\tbuildkite"
+        down = "gh: HTTP 503"
+        settles = "has no workflow to create one"
+        grace = "run-creation grace"
+        for case, routes, want, says in (
+            ("no merged PR", {base: "0", closed: ""}, 0, settles),
+            ("no check on either", {base: "0", closed: "5a5a", merged: "0"}, 0, settles),
+            ("an advisory check", {base: "0", closed: "5a5a", merged: "1\nclaude\tclaude"}, 0, settles),
+            ("an app on the base", {base: other}, 4, "another app's check may still appear"),
+            ("an app on the merged PR", {base: "0", closed: "5a5a", merged: other}, 4,
+             "another app's check may still appear"),
+            ("a page of the checks", {base: "101\nclaude\tclaude"}, 4, grace),
+            ("the base unread", {base: None}, 4, grace),
+            ("the merged PRs unread", {base: "0", closed: None}, 4, grace),
+            ("the merged PR unread", {base: "0", closed: "5a5a", merged: None}, 4, grace),
+            ("the list unread", {"actions/workflows?per_page=100": None}, 4, grace),
+            ("the head's tree unread", {"contents/.github/workflows?ref=h1": None}, 4, grace),
+            ("a workflow the head adds", {"contents/.github/workflows?ref=h1": "1"}, 4, grace),
+            ("another app's check on the head", {"commits/h1/check-runs": "buildkite\tsuccess\tu\t1"}, 4, grace),
+        ):
+            gh = FakeGh()
+            for needle, answer in routes.items():
+                if answer is None:
+                    gh.on(needle, rc=1, err=down)
+                else:
+                    gh.on(needle, out=answer)
+            self.quiet_head(gh)
+            gh.on("actions/runs?head_sha=h1", out="")
+            gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+            self.no_workflow(gh)
+            clock = FakeClock(t=1767225600.0 + 20)
+            gate = make_gate(gh, clock)
+            self.out.truncate(0)
+            self.out.seek(0)
+            with self.subTest(case=case):
+                self.assertEqual((gate.check("7", 0), gate.verdict), (want, "unjudged" if want else "absent"))
+                self.assertIn(says, self.out.getvalue())
+
+    def reasons(self) -> list[str]:
+        """What a wait said it waits for, line by line."""
+        lead = "pr-review.sh: build gate for 'o/r#7': waiting: "
+        return [line.removeprefix(lead) for line in self.out.getvalue().splitlines() if line.startswith(lead)]
+
+    def test_a_wait_says_why_on_its_first_round_and_again_when_that_changes(self) -> None:
+        # ludics#2023: in the grace, past it, a run in flight, its checks. The head's age moves on
+        # every read and the running checks as each finishes; neither is another reason.
+        gh = FakeGh()
+        two = "a\tpending\tu\t1\tin_progress\nb\tpending\tv\t1\tin_progress"
+        one = "a\tsuccess\tu\t1\tcompleted\nb\tpending\tv\t1\tin_progress"
+        done = "a\tsuccess\tu\t1\tcompleted\nb\tsuccess\tv\t1\tcompleted"
+        self.quiet_head(gh, checks=[""] * 6 + [two, one, done])
+        run = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\t{}\t1"
+        queued, finished = run.format("queued\tpending"), run.format("completed\tsuccess")
+        gh.on("actions/runs?head_sha=h1", out=[""] * 4 + [queued] * 4 + [finished])
+        gh.on("actions/runs/100/jobs", out="")
+        gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+        gh.on("actions/workflows?per_page=100", out="1")
+        gate = make_gate(gh, FakeClock(t=1767225600.0 + 150), SHIP_PR_CHECKS_HEARTBEAT="86400")
+        gate.conflicts_on = False
+        self.assertEqual((gate.check("7", 86400), gate.verdict), (0, "green"))
+        said = self.reasons()
+        self.assertEqual(len(said), 4, said)
+        self.assertIn("at most 2m — inside the 5m run-creation grace", said[0])
+        self.assertIn("past the 5m run-creation grace", said[1])
+        self.assertIn("1 workflow run(s) for this head have no conclusion yet", said[2])
+        self.assertIn("held     workflow run 100 (ci): ", said[2])
+        self.assertEqual(said[3], "2 check(s) running: a, b")
+
+    def test_a_heartbeat_that_carries_the_reason_is_not_doubled(self) -> None:
+        gh = FakeGh()
+        self.quiet_head(gh, checks="a\tpending\tu\t1\tin_progress")
+        gh.on("actions/runs?head_sha=h1", out="")
+        gh.on("commits/h1", out="2026-01-01T00:00:00Z")
+        gate = make_gate(gh, FakeClock(), SHIP_PR_CHECKS_HEARTBEAT="0")
+        self.assertEqual(gate.check("7", 120), 4)
+        self.assertEqual(self.reasons(), [])
+        self.assertIn("(1 check(s) running: a)", self.out.getvalue())
+        # A single read waits for nothing, so it says nothing of a wait.
+        self.assertEqual(gate.check("7", 0), 4)
+        self.assertEqual(self.reasons(), [])
 
     def test_a_runless_head_past_the_grace_is_no_verdict_unless_nothing_could_build_it(self) -> None:
         # ludics#1658: in an Actions outage lukstafi/ludics#1657 had no run past the grace though
@@ -1435,6 +1526,13 @@ class RunningPause(unittest.TestCase):
                                        recover=lambda _orphans, _runs: Wait())
         self.assertEqual((rc, clk.sleeps), (4, [60, 120]))
         self.assertIn("next poll at 00:03:00Z (polling backoff while waiting for build recovery)", self.out.getvalue())
+
+    def test_a_recovery_with_no_check_running_is_not_an_empty_list(self) -> None:
+        rc, _gate, _clk, _gh = self.wait(lambda _at: "build\tcancelled\tu\t1\tcompleted", wait_for=180,
+                                        recover=lambda _orphans, _runs: Wait())
+        self.assertEqual(rc, 4)
+        self.assertIn("waiting: build recovery\n", self.out.getvalue())
+        self.assertNotIn("0 check(s) running", self.out.getvalue())
 
     def test_pending_names_include_checks_without_an_actions_job_url(self) -> None:
         gate = make_gate(FakeGh(), FakeClock())

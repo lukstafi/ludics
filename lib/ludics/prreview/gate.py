@@ -272,6 +272,10 @@ class RunSignal:
     # recognition did not clear (ludics#1658), which ``check`` asks about a conflict at once, as
     # it asks about an ABSENT head: GitHub creates no run for a head it cannot merge.
     runless: bool = False
+    # On a 4: the head's age as ``reason`` first spells it, "" where the reason names none. It is the
+    # one part of a reason that moves with the clock alone, so a wait leaves it out when it asks
+    # whether its reason changed (ludics#2023).
+    age: str = ""
     # On a 1: the ids of the red runs counted, in the run list's order (``Gate.red_runs``).
     red_ids: list[str] = field(default_factory=lambda: list[str]())
 
@@ -1133,6 +1137,14 @@ class Gate:
                 return self._absent_past_grace(reads, sha, base_sha, age, grace, waived_runs)
             if reads.range_refusal:
                 unproven = f"; the paths-ignore recognition does not clear it ({reads.range_refusal})"
+            elif checks == 0 and reads.unanswered is None and self._no_workflow(sha, base_sha) is True:
+                # The grace waits for a run to be created, and here none can be (ludics#2023). It is
+                # also all the time another app's check gets to appear, so that is asked too. Any read
+                # that does not answer leaves the grace to run.
+                if reads.no_check_provider(base_sha):
+                    return RunSignal(0, 0, waived_runs, self._absent_no_workflow(age))
+                unproven = (f"; {repo} has no workflow to create one, but another app's check may still appear: the"
+                            " base and the last merged pull request do not show that none posts any")
         if not past:
             return RunSignal(
                 4,
@@ -1141,6 +1153,7 @@ class Gate:
                 f"{seen_text}, and the head has been in place at most {fmt_age(age)} — inside the"
                 f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run"
                 f" may still appear{unproven}",
+                age=fmt_age(age),
             )
         return RunSignal(
             0,
@@ -1171,6 +1184,7 @@ class Gate:
                 f"{absent} did not finish: {reads.range_refusal}. Run this command again, or merge with"
                 " --allow-no-verdict after verifying locally",
                 runless=True,
+                age=fmt_age(age),
             )
         if reads.unanswered is not None:
             return RunSignal(
@@ -1196,13 +1210,7 @@ class Gate:
                 unread_what=what,
             )
         if none:
-            return RunSignal(
-                0,
-                0,
-                waived_runs,
-                f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and {repo}"
-                " has no workflow to create one: none is listed, and neither the head nor the base holds one",
-            )
+            return RunSignal(0, 0, waived_runs, self._absent_no_workflow(age))
         because = f" ({reads.range_refusal})" if reads.range_refusal else ""
         return RunSignal(
             4,
@@ -1214,7 +1222,12 @@ class Gate:
             " workflow). Re-push (or close and reopen the PR) once Actions runs, or merge with"
             " --allow-no-verdict after verifying locally",
             runless=True,
+            age=fmt_age(age),
         )
+
+    def _absent_no_workflow(self, age: int) -> str:
+        return (f"no workflow run exists for this head in the {fmt_age(age)} since it appeared, and {self.repo}"
+                " has no workflow to create one: none is listed, and neither the head nor the base holds one")
 
     def _no_workflow(self, sha: str, base_sha: str) -> bool | tuple[str, GhFailed | GhUnanswered]:
         """Has the repository no workflow at all, for this head (ludics#1658)? BOUNDARY, fail-closed:
@@ -1550,7 +1563,11 @@ class Gate:
           itself), a round held by stopped runs alone, nothing in flight, ends the wait
           (ludics#1097) once the rounds have been held THAT way for the grace, counted apart from
           the quiet time before it: no check run comes of a stopped run until someone re-runs it,
-          and the grace is what lets a re-run just sent show as a run in flight first."""
+          and the grace is what lets a re-run just sent show as a run in flight first.
+
+        A wait says what it waits for before its first pause, and again when that changes
+        (ludics#2023); the heartbeat repeats it. What changes is the reason, not the moving parts of
+        its text: not the head's age (``RunSignal.age``), nor which of the running checks are left."""
         repo = self.repo
         budget = self.session.budget
         # A wait is the PR's build observer (the polling budget, budget.py): one at a time, and it
@@ -1587,7 +1604,8 @@ class Gate:
             last_pause = self._pause(pr, deadline, last_pause, False)
         self.check_sha = sha
         beat = started
-        run_why = ""
+        run_why = run_age = ""
+        told = ""
         last_sig = ""
         quiet_since: float | None = None
         stopped_since: float | None = None
@@ -1655,6 +1673,7 @@ class Gate:
                     case 4 if not sig.stopped:
                         self.verdict = "unjudged"
                         run_why = f"no check run matches --check {shlex.quote(self.select)} yet — {sig.reason}"
+                        run_age = sig.age
                         run_holds = sig.holds
                         self.check_lines += run_holds
                         self.check_holds = run_holds
@@ -1668,6 +1687,7 @@ class Gate:
             elif self.verdict != "red":
                 sig = self.run_signal(sha, pr_at, self.check_total, base_sha, head_ref, pr)
                 run_why = sig.reason
+                run_age = sig.age
                 run_holds = sig.holds
                 for waived in sig.waived_runs:
                     self.run_waived += 1
@@ -1839,15 +1859,19 @@ class Gate:
                 break
             if stopped_since is not None and now - stopped_since >= self.config.absent_grace and self.recover is None:
                 break
+            # A recovery's Wait that names what it holds for (a settled red waiting on its run,
+            # #1065) speaks for a round with no check left running, whose list would be empty.
+            if self.verdict == "unjudged":
+                note = "; ".join([run_why, *(h.strip() for h in herestring_lines(run_holds) if h)])
+                topic = run_why.replace(run_age, "", 1)
+            elif self.check_pending == 0:
+                note = topic = held or "build recovery"
+            else:
+                note = f"{self.check_pending} check(s) running: {running_list(self.pending_names)}"
+                topic = "checks running"
+            tell = topic != told
+            told = topic
             if now - beat >= self.config.checks_heartbeat:
-                # A recovery's Wait that names what it holds for (a settled red waiting on its run,
-                # #1065) speaks for a round with no check left running, whose list would be empty.
-                if self.verdict == "unjudged":
-                    note = "; ".join([run_why, *(h.strip() for h in herestring_lines(run_holds) if h)])
-                elif held and self.check_pending == 0:
-                    note = held
-                else:
-                    note = f"{self.check_pending} check(s) running: {running_list(self.pending_names)}"
                 if self.steps_on and self.pending_jobs:
                     detail = step_diagnostic(self.session, repo, self.pending_jobs)
                     if detail:
@@ -1857,6 +1881,8 @@ class Gate:
                     f"{wait_for // 60} min ({note})",
                 )
                 beat = now
+            elif tell:
+                warn(f"build gate for {shlex.quote(f'{repo}#{pr}')}: waiting: {note}")
             # The budget's pause: back to the interval after a read that saw the signal move,
             # doubling toward the build cap while a queue sits still, and capped at the remaining
             # deadline. The signal's state alone, with its runs' (ludics-lite#551): run_why is prose

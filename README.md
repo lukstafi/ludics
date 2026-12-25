@@ -1231,8 +1231,9 @@ past that grace a head with no run and no check that the paths-ignore recognitio
 clear — an Actions outage or a startup failure created no run (ludics#1658), which is no path
 filter. Exit 1: a run
 that concluded red without producing a check to be red, over a green, pending or stopped check
-alike. Exit 0: green over a finished, judged run list; a checkless head past the grace in a
-repository with no workflow at all; and, for a head with no run at all, inside the grace or past
+alike. Exit 0: green over a finished, judged run list; a checkless head in a
+repository with no workflow at all, past the grace or, where neither the base nor the last merged
+pull request shows another app's check, inside it (ludics#2023); and, for a head with no run at all, inside the grace or past
 it, the absence once no workflow of
 the repository can create one for it (ludics-lite#176): every `pull_request` trigger's
 `paths-ignore` covers every commit from the PR's merge base up, every declared `push` trigger refuses outright — nothing about a

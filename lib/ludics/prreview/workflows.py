@@ -483,7 +483,9 @@ class Reads:
             return None
         return [f for f in out if f]
 
-    def providers_are_actions_only(self) -> bool:
+    def merged_sample(self) -> str | None:
+        """The head of the pull request merged last, as the closed list's first page has it: "" when
+        that page holds none, None when the read did not answer or answered no SHA."""
         sample = self.read(
             [
                 "api",
@@ -492,36 +494,45 @@ class Reads:
                 '[.[] | select(.merged_at != null) | .head.sha] | (.[0] // "")',
             ]
         )
-        if not sample or re.search(r"[^0-9a-f]", sample):
-            return False
+        return None if sample is None or re.search(r"[^0-9a-f]", sample) else sample
+
+    def check_apps(self, sha: str) -> list[str] | None:
+        """The app of each build check run (an advisory one is none) on the commit, or None when its
+        check runs were not read whole."""
         raw = self.read(
             [
                 "api",
-                f"repos/{self.repo}/commits/{sample}/check-runs?filter=latest&per_page=100",
+                f"repos/{self.repo}/commits/{sha}/check-runs?filter=latest&per_page=100",
                 "--jq",
                 "((.total_count // 0) | tostring),\n"
                 '          (.check_runs[] | [(.name // "-"), (.app.slug // "-")] | @tsv)',
             ]
         )
         if raw is None:
+            return None
+        # Not ``after_line``, which answers a count alone, a commit with no check run, with the count.
+        total, _, listed = raw.partition("\n")
+        if not is_digits(total) or count_nonempty(listed) != int(total):
+            return None
+        rows = [tab_fields(line, 2) for line in listed.split("\n")]
+        return [slug for name, slug in rows if name and not self.is_advisory(name)]
+
+    def providers_are_actions_only(self) -> bool:
+        sample = self.merged_sample()
+        apps = self.check_apps(sample) if sample else None
+        return bool(apps) and all(app == "github-actions" for app in apps)
+
+    def no_check_provider(self, base: str) -> bool:
+        """Is there no sign that any app posts build checks here (ludics#2023)? For a repository with
+        no workflow, where a check could only be another app's, which no workflow read speaks for.
+        True only when the PR's base commit, and the pull request merged last where there is one,
+        were each read whole and carry none. Unlike ``providers_are_actions_only`` an empty sample
+        is the answer here: with no workflow, no Actions check is missing from it. BOUNDARY: an app
+        installed since those commits, or one that skipped both, is not seen."""
+        if self.check_apps(base) != []:
             return False
-        total = head_line(raw)
-        raw = after_line(raw)
-        if not is_digits(total) or int(total) <= 0:
-            return False
-        if count_nonempty(raw) != int(total):
-            return False
-        seen = 0
-        for line in raw.split("\n"):
-            name, slug = tab_fields(line, 2)
-            if not name:
-                continue
-            if self.is_advisory(name):
-                continue
-            if slug != "github-actions":
-                return False
-            seen += 1
-        return seen > 0
+        sample = self.merged_sample()
+        return sample is not None and (not sample or self.check_apps(sample) == [])
 
 
 def head_within_paths_ignore(reads: Reads, pr: str, head: str, base: str, ref: str) -> str | None:
