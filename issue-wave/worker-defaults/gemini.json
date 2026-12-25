@@ -1,0 +1,14 @@
+{
+  "default": {
+    "kind": "gemini",
+    "profiles": {
+      "light": {"kind": "gemini", "model": "gemini-4-neon-high"},
+      "strong": {"kind": "gemini", "model": "gemini-4-neon-high"}
+    },
+    "review": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "label": "GPT-6.3 Astra"},
+    "planning": {
+      "planner": {"model": "gpt-6.3-astra", "effort": "high"},
+      "critic": {"model": "fable", "effort": "high"}
+    }
+  }
+}
