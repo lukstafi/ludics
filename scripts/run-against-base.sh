@@ -120,7 +120,8 @@
 # the changes' contents; a branch that changes anything not carried gets none. The exit status is
 # not affected.
 #   --timeout <s>    stop the suite after <s> whole seconds (default RUN_AGAINST_BASE_TIMEOUT; 0 is
-#                    none, and so is neither, but for a spec's mutants: THE CAP). On expiry its process group gets TERM, then KILL after the grace,
+#                    none, and so is neither, but for a spec's mutants: THE CAP). On expiry its
+#                    process group gets TERM, then KILL after the grace,
 #                    and the run is reported as the base FAILING, exit 124: a hang is a valid
 #                    negative control for a fix that ends one, not a refusal (ludics-lite#501).
 #   --tally <ERE>    the result line's verdict is the LAST output line matching this extended
@@ -177,19 +178,16 @@
 # of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
 # AN IMPORT IS NO TEST (#2027). A test that ends in an ImportError on the base, for want of a module or
 # a name there, tested nothing, though unittest counts it as an ERROR and its verdict is FAILED. After
-# the result line, a run that failed names each such ERROR and, in a plain base run, the
-# working-tree file --also could carry; then it says how many of the red tests they are. The exit
-# status and the result line stay what they were. BOUNDARY:
+# the result line, a run that failed names each such ERROR with Python's own message, then says how
+# many of the red tests they are. The exit status and the result line stay what they were. BOUNDARY:
 #   - the runs read are unittest's own main under scripts/py: a lib/ suite, and the command form's
 #     `scripts/py -m unittest ...`. Each is started with a few lines of this helper around that main,
 #     which note the exceptions its result is given; no printed text is read. Any other run gets no
 #     note: plain python3, another command or runner, a shell suite, a run the timeout stopped, and a
 #     module that raises anything but an ImportError as it is imported, which ends unittest itself;
 #   - the exception that ended the test (or its class's or module's set-up), when its class is
-#     ImportError or ModuleNotFoundError itself: no subclass, and no member of an exception group;
-#   - the file: for `No module named 'a.b'` and `cannot import name 'c' from 'a.b'`, the module's own
-#     below lib/, the one import root scripts/py sets, when the working tree's is not what ran and
-#     --also would take it. Any other import error is named with no file.
+#     ImportError or ModuleNotFoundError itself: no subclass, and no member of an exception group.
+# The file --also would carry is the reader's to name: which one an import reaches is Python's to say.
 # Whether the import is itself what the change repairs is the reader's to judge.
 # A suite that is not a `*.py` file runs as itself (it must be executable). A `*.py` suite is run
 # the way CI runs it, so the base run is the one CI would make:
@@ -1234,18 +1232,6 @@ fi
 # Submodules are not checked out in the base worktree. One on the suite's own path is refused
 # below; one elsewhere cannot be judged from here, so the result line names them instead.
 uninit_subs=$(git -C "$WT" ls-files -s 2>/dev/null | awk '$1 == "160000" { n++ } END { print n + 0 }')
-# not_below_submodule <rel>: dies when the base has a submodule above the path. It is checked out as an
-# empty directory: the suite would fail there for want of neighbours the base does have, which is a
-# false result, not a negative control.
-not_below_submodule() {
-  local dir=$1
-  while case "$dir" in */*) true ;; *) false ;; esac do
-    dir=${dir%/*}
-    case "$(git -C "$TOP" ls-tree "$sha" -- "$dir" 2>/dev/null)" in
-    160000\ *) die "$dir is a submodule in $base; run the helper inside that repository" ;;
-    esac
-  done
-}
 # install <abs> <rel>: the working tree's file at <rel>, written into the base worktree. The path
 # is installed one component at a time, and at each one whatever the base has there -- a symlink,
 # a file, a directory where the file now is -- is replaced, never followed: the working tree's
@@ -1253,10 +1239,14 @@ not_below_submodule() {
 # so every component above the file is a real directory in the working tree too.)
 install() {
   local dest=$WT rest=$2
-  not_below_submodule "$2"
   while case "$rest" in */*) true ;; *) false ;; esac do
     dest="$dest/${rest%%/*}"
     rest=${rest#*/}
+    # A submodule in the base is checked out as an empty directory: the suite would fail there
+    # for want of neighbours the base does have, which is a false result, not a negative control.
+    case "$(git -C "$TOP" ls-tree "$sha" -- "${dest#"$WT"/}" 2>/dev/null)" in
+    160000\ *) die "${dest#"$WT"/} is a submodule in $base; run the helper inside that repository" ;;
+    esac
     if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
       rm -f "$dest" || die "cannot replace ${dest#"$WT"/} in the base worktree"
     fi
@@ -1385,13 +1375,15 @@ def missing(name, test):
     absent = re.findall(r"^ModuleNotFoundError: No module named \x27(.*?)\x27", str(error), re.M)
     return any((name + ".").startswith(module + ".") for module in absent)
 def reason(error):
-    inside = re.findall(r"^(?:ImportError|ModuleNotFoundError): .*", str(error), re.M)
-    return inside[-1] if inside else type(error).__name__ + ": " + str(error)
+    text = str(error)
+    if text.startswith("Failed to import test module: "):
+        return text.rstrip().splitlines()[-1]
+    return type(error).__name__ + ": " + text
 def write_red(result):
     lines = [line for test, error in result.ended for line in (str(test), reason(error))]
     lines.append(str(len(result.errors) + len(result.failures) + len(result.unexpectedSuccesses)))
-    with open(mark + ".red", "w") as out:
-        out.writelines(" ".join(line.split()) + "\n" for line in lines)
+    with open(mark + ".red", "w", errors="backslashreplace") as out:
+        out.writelines(" ".join(line.splitlines()) + "\n" for line in lines)
 class Program(unittest.TestProgram):
     result = None
     def __init__(self, *args, **kwargs):
@@ -1729,48 +1721,16 @@ if [ -z "$timed_out" ] && [ -n "$ENV_UNCHECKED" ]; then
 fi
 [ "$uninit_subs" -eq 0 ] \
   || say "note: $base has $uninit_subs submodule(s), not checked out here; a failure that reaches into one is not the base's"
-# also_for <import error>: the working-tree file, if any, that --also could carry for it (header, AN
-# IMPORT IS NO TEST), judged by the checks --also itself makes, whose refusal ends their subshell.
-also_for() {
-  local quoted module= name= stem file
-  quoted=${1#*\'}
-  case "$1" in
-  "ModuleNotFoundError: No module named '"*) module=${quoted%%\'*} ;;
-  "ImportError: cannot import name '"*"' from '"*)
-    name=${quoted%%\'*}
-    module=${quoted#*"' from '"}
-    module=${module%%\'*}
-    ;;
-  esac
-  case "$module" in '' | *[!A-Za-z0-9_.]*) return ;; esac
-  case "$name" in *[!A-Za-z0-9_]*) return ;; esac
-  module=${module//.//}
-  # A name may be a submodule, which is then a file of its own; a package comes before a module.
-  for stem in ${name:+"$module/$name"} "$module"; do
-    for file in "lib/$stem/__init__.py" "lib/$stem.py"; do
-      if [ -f "$TOP/$file" ] && ! cmp -s "$TOP/$file" "$WT/$file" \
-        && (resolve "$TOP/$file" && [ "$R_REL" = "$file" ] && not_below_submodule "$file") >/dev/null 2>&1; then
-        # --also reads a path from the cwd.
-        [ "$(pwd -P)" = "$TOP" ] || file=$TOP/$file
-        printf '%s' "$file"
-        return
-      fi
-    done
-  done
-}
+# AN IMPORT IS NO TEST (header).
 if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && [ -n "$started" ] && [ -f "$started.red" ]; then
-  plain=
-  [ -n "$SNAPSHOT$MUTANT_K" ] || [ $((${#MUT_REL[@]} + ${#REV_SHA[@]})) -gt 0 ] || plain=1
   n=0
   while IFS= read -r red && IFS= read -r why; do
     n=$((n + 1))
-    file=
-    [ -z "$plain" ] || file=$(also_for "$why")
-    say "note: ERROR $red is an import error, not a test result: $why${file:+ (--also $(printf '%q' "$file") could carry it)}"
+    say "note: ERROR $red is an import error, not a test result: $why"
   done <"$started.red"
   if [ "$n" -gt 0 ]; then
     if [ "$n" -eq "$red" ]; then none=" -- nothing was tested, so this run is NO control"; else none=" -- those are no control"; fi
-    say "note: $n of $red red tests stopped at an import$none: carry a test's own helper with --also, or take --mutate or --revert on the code under test"
+    say "note: $n of $red red tests stopped at an import$none: if the change adds or changes that module, --also <its file> carries it (for the code under test itself, take --mutate or --revert instead)"
   fi
 fi
 # 125 is this helper's own "could not run it"; a suite that returns it failed, and says so as 1.

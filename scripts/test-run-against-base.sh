@@ -53,8 +53,7 @@
 #     e.g. a pytest-style `-k "a or b"` or unmatched `-k`) exits 125 with the corrected command,
 #     never a suite exit (#1338), and so does a test name unittest cannot load, unless the module
 #     is there and its own import fails (#1622), before any test runs (#2027); a test an import error
-#     ended is named beside the result line, with the file --also could carry, and one that only
-#     quotes such an error is not (#2027); a *.py outside lib/ runs under python3; any suite (shell or *.py)
+#     ended is named beside the result line, and one that only quotes such an error is not (#2027); a *.py outside lib/ runs under python3; any suite (shell or *.py)
 #     whose first suite argument is a bare `--` exits 125 with the corrected command without `--`
 #     and the `--command` verbatim form (#1296, #1338);
 #   - the options may come before the suite path or --command as well as after (#1449): leading
@@ -1562,6 +1561,9 @@ class T(unittest.TestCase):
             raise ExceptionGroup("the base lacks it", [error])
         self.assertEqual(add(2, 3), 5)
 
+    def test_message(self):
+        raise ImportError("no driver:\nImportError: quoted")
+
     def test_nested(self):
         unittest.TextTestRunner(stream=sys.stderr).run(unittest.TestSuite())
         import toy.fresh
@@ -1578,16 +1580,17 @@ class T(unittest.TestCase):
 EOF
 run_py lib/toy/tests/test_imports.py -k test_module -k test_name
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: exit 1 on origin/main: FAILED (errors=2)' <<<"$out" \
-  && grep -qxF "run-against-base: note: ERROR test_module (toy.tests.test_imports.T.test_module) is an import error, not a test result: ModuleNotFoundError: No module named 'toy.fresh' (--also lib/toy/fresh.py could carry it)" <<<"$out" \
-  && grep -qE "note: ERROR test_name \\(.*: ImportError: cannot import name 'twice' from 'toy.calc' .* \\(--also lib/toy/calc.py could carry it\\)\$" <<<"$out" \
-  && tail -n 1 <<<"$out" | grep -qF 'note: 2 of 2 red tests stopped at an import -- nothing was tested, so this run is NO control'; then
-  ok "a base run red only on import errors names each, the file --also could carry, and says it is no control"
+  && grep -qxF "run-against-base: note: ERROR test_module (toy.tests.test_imports.T.test_module) is an import error, not a test result: ModuleNotFoundError: No module named 'toy.fresh'" <<<"$out" \
+  && grep -qE "note: ERROR test_name \\(.*: ImportError: cannot import name 'twice' from 'toy.calc' \\(/.*/lib/toy/calc.py\\)\$" <<<"$out" \
+  && tail -n 1 <<<"$out" | grep -qF 'note: 2 of 2 red tests stopped at an import -- nothing was tested, so this run is NO control: if the change adds or changes that module, --also <its file> carries it'; then
+  ok "a base run red only on import errors names each with Python's message, says it is no control and how to carry the module"
 else
   ko "a run red only on import errors: rc=$rc -- $out"
 fi
 run_py lib/toy/tests/test_imports.py -b
-if [ "$rc" -eq 1 ] && [ "$(grep -c 'is an import error, not a test result' <<<"$out")" -eq 3 ] \
-  && grep -qF 'note: 3 of 8 red tests stopped at an import -- those are no control' <<<"$out"; then
+if [ "$rc" -eq 1 ] && [ "$(grep -c 'is an import error, not a test result' <<<"$out")" -eq 4 ] \
+  && grep -qF '(toy.tests.test_imports.T.test_message) is an import error, not a test result: ImportError: no driver: ImportError: quoted' <<<"$out" \
+  && grep -qF 'note: 4 of 9 red tests stopped at an import -- those are no control' <<<"$out"; then
   ok "...beside real failures only the import errors are named, not an error that quotes or groups one"
 else
   ko "import errors beside real failures: rc=$rc -- $out"
@@ -1610,30 +1613,8 @@ if [ "$rc" -eq 1 ] && grep -qF 'ExceptionGroup: the base lacks it' <<<"$out" && 
 else
   ko "an exception group: rc=$rc -- $out"
 fi
-# The file named is one --also takes, from lib/, the import root scripts/py sets.
-hint() { # LABEL WANT: the hint of test_module's note, WANT being all that follows the error
-  run_py lib/toy/tests/test_imports.py -k test_module
-  if [ "$rc" -eq 1 ] && grep -qxF "run-against-base: note: ERROR test_module (toy.tests.test_imports.T.test_module) is an import error, not a test result: ModuleNotFoundError: No module named 'toy.fresh'$2" <<<"$out"; then
-    ok "$1"
-  else
-    ko "$1: rc=$rc -- $out"
-  fi
-}
-mkdir -p "$P/lib/toy/tests/toy"
-: >"$P/lib/toy/tests/toy/fresh.py"
-hint "...the file beside the suite is not the one scripts/py would import" ' (--also lib/toy/fresh.py could carry it)'
-rm -rf "$P/lib/toy/tests/toy"
-mv "$P/lib/toy/fresh.py" "$TMP/fresh.py"
-ln -s "$TMP/fresh.py" "$P/lib/toy/fresh.py"
-hint "...a symlink, which --also refuses, is not named" ''
-rm -f "$P/lib/toy/fresh.py"
-g init -q "$P/lib/toy/fresh"
-: >"$P/lib/toy/fresh/__init__.py"
-hint "...nor is a file of a nested repository" ''
-rm -rf "$P/lib/toy/fresh"
-mv "$TMP/fresh.py" "$P/lib/toy/fresh.py"
 run_py lib/toy/tests/test_imports.py --also lib/toy/fresh.py -k test_module
-if [ "$rc" -eq 0 ]; then ok "...and carrying the file it named lets the test run"; else ko "--also the named file: rc=$rc -- $out"; fi
+if [ "$rc" -eq 0 ]; then ok "...and carrying the module's file lets the test run"; else ko "--also the missing module: rc=$rc -- $out"; fi
 # The command form's scripts/py -m unittest is the same main; any other command is not read.
 run_py --command --also lib/toy/tests/test_imports.py -- scripts/py -m unittest toy.tests.test_imports.T.test_module
 if [ "$rc" -eq 1 ] && grep -qF 'note: 1 of 1 red tests stopped at an import -- nothing was tested' <<<"$out" \
@@ -1683,6 +1664,15 @@ else
 fi
 rm -f "$P/lib/toy/fresh.py" "$P/lib/toy/tests/test_imports.py"
 printf '%s\n' 'def add(a, b):' '    return a + b' >"$P/lib/toy/calc.py"
+# A module that fails to import is named with the error inside unittest's own.
+printf '%s\n' 'import unittest' 'import toy.fresh' 'class T(unittest.TestCase):' '    def test_x(self): pass' >"$P/lib/toy/tests/test_fresh.py"
+run_py lib/toy/tests/test_fresh.py
+rm -f "$P/lib/toy/tests/test_fresh.py"
+if [ "$rc" -eq 1 ] && grep -qE "^run-against-base: note: ERROR test_fresh .* is an import error, not a test result: ModuleNotFoundError: No module named 'toy.fresh'$" <<<"$out"; then
+  ok "a test module that fails to import is named with the import that failed"
+else
+  ko "the note of a module that fails to import: rc=$rc -- $out"
+fi
 # Inside --mutants, the child's exit-5 refusal names the caller's helper path, not $SCRATCH/helper.
 printf '%s\n' 'lib/toy/calc.py s/+/-/' >"$TMP/py.mutants"
 q_rab=$(printf '%q' "$RAB")
