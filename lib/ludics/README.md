@@ -313,7 +313,7 @@ A usage case matches the verb and its positional tail, not the option list betwe
 of every suite that drives the verb.
 
 The inputs of a `test-fleet-worker.sh` run (ludics#1731), for whether its green still counts: the
-suite's own file, this package without `tests/` and without this README, `scripts/py`, and
+suite's own file, this package without `tests/`, this README and `prreview/mergebuild.py`, `scripts/py`, and
 `fleet-worker.sh`, `bg-run.sh` and `windows-driver.ps1` beside the suite. The setup copies only
 those, and the "fixture copy" section pins the package and the templates. So an edit confined to
 `lib/ludics/tests/`, to this README or to `issue-wave/templates/` voids no section's green, with two
@@ -321,9 +321,8 @@ exceptions. Each "wave kit" section also reads the template parts it names at it
 part. "the real checkout under the README's install loops" reads the whole checkout. Two sections
 also read `scripts/check-silent-setup.sh`: "section call listing" runs it, and "section leftover
 check" copies it into its mirror of the suite. A run of several sections reads what each of them
-reads. Of the package, `prreview/mergebuild.py` is an input of the "prs (" section and the
-whole-checkout one alone: only `prs` loads it, inside `supervision.merge_builds`, and
-`test_prreview_measurement.py` pins that importing `fleetworker.__main__` does not.
+reads. `prreview/mergebuild.py` is an input of the "prs (" section, which installs it, and of the
+whole-checkout one alone: only `prs` loads it, inside `supervision.merge_builds`.
 
 ```
 issue-wave/templates/

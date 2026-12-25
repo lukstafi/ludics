@@ -49,7 +49,8 @@ local ref and only warns, so a ``--base origin/main`` could judge a pair nobody 
 ``no plan``, exit 0. A ``--base`` or ``--head`` whose name matches more than one ref is therefore
 refused, exit 2, naming each (``matching_refs``: git's own lookup rules, gitrevisions(7)); spelled
 whole, ``refs/remotes/origin/main``, it is one ref. The name judged is the revision up to its first
-``~``, ``^`` or ``:``. Not judged, and read as git reads it: a name followed by ``@{...}``, which
+``~``, ``^`` or ``:``, ``@`` alone being ``HEAD``. A lookup git does not answer could be the second
+match, so it is exit 3. Not judged, and read as git reads it: a name followed by ``@{...}``, which
 git looks up by other rules, and one ref whose name is also an abbreviated SHA (git takes the ref).
 
 Exit: what merge's build step would make of the pair. 0 the merge would proceed (PASSED, or a ``no
@@ -185,8 +186,17 @@ def matching_refs(root: str, rev: str) -> tuple[str, list[str]]:
     name = rev[: mark.start()] if mark else rev
     if not name or (mark and mark[0] == "@{"):
         return name, []
-    spelled = [rule.format(name) for rule in REF_RULES]
-    return name, [ref for ref in spelled if run_git(["show-ref", "--verify", "--quiet", "--", ref], root).rc == 0]
+    if name == "@":  # git's shorthand, expanded before any lookup, so refs/heads/@ is not it
+        name = "HEAD"
+    found: list[str] = []
+    for rule in REF_RULES:
+        ref = rule.format(name)
+        done = run_git(["show-ref", "--verify", "--quiet", "--", ref], root)
+        if done.rc == 0:
+            found.append(ref)
+        elif done.rc != 1:  # 1 is git's "no such ref"; an unread one could be the second match
+            fail(3, f"merge-build: git could not look up {shlex.quote(ref)} in {shlex.quote(root)} ({first_line(done)}).")
+    return name, found
 
 
 def _take(rest: list[str], flag: str) -> tuple[str, list[str]]:

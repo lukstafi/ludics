@@ -4414,6 +4414,48 @@ class DryRun(Repo):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertIn(f"base {rev} = {tip},", done.stdout)
 
+    def test_the_head_shorthand_is_looked_up_as_head(self) -> None:
+        """git expands ``@`` to ``HEAD`` before its lookup, so a tag named HEAD makes it ambiguous, and
+        refs named ``@`` do not."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        cfg = self.config("command true\ninput *.sh\n")
+        git(self.clone, "update-ref", "refs/tags/HEAD", tip)
+        for flag, rev in (("--head", "@"), ("--base", "@"), ("--head", "@~0"), ("--head", "@^{commit}"), ("--head", "HEAD")):
+            pair = {"--base": tip, "--head": head} | {flag: rev}
+            with self.subTest(flag=flag, rev=rev):
+                done = self.dry(*(word for item in pair.items() for word in item), "--config", cfg)
+                self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
+                self.assertIn(": HEAD matches HEAD and refs/tags/HEAD.", done.stderr)
+        git(self.clone, "update-ref", "-d", "refs/tags/HEAD")
+        git(self.clone, "update-ref", "refs/heads/@", tip)
+        git(self.clone, "update-ref", "refs/tags/@", head)
+        now = git(self.clone, "rev-parse", "HEAD")
+        for rev in ("@", "@~0"):
+            with self.subTest(rev=rev):
+                done = self.dry("--plan-only", "--base", rev, "--head", head, "--config", cfg)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(f"base {rev} = {now},", done.stdout)
+
+    def test_a_lookup_git_does_not_answer_is_exit_3(self) -> None:
+        """The unread ref could be the second match: here it is, and the one read is the wrong one."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        git(self.clone, "branch", "origin/main", git(self.clone, "merge-base", tip, head))
+        real = shutil.which("git")
+        assert real is not None
+        shim = Path(self.dir, "bin", "git")
+        shim.parent.mkdir(exist_ok=True)
+        shim.write_text(f"""#!/bin/sh
+case "$*" in show-ref*" refs/remotes/origin/main") echo "timed out" >&2; exit 124 ;; esac
+exec {shlex.quote(real)} "$@"
+""", encoding="utf-8")
+        shim.chmod(0o755)
+        done = self.dry("--base", "origin/main", "--head", head, "--config", self.config("command true\ninput *.sh\n"))
+        self.assertEqual((done.returncode, done.stdout), (3, ""), done.stderr)
+        self.assertIn("git could not look up refs/remotes/origin/main in ", done.stderr)
+        self.assertIn("(timed out)", done.stderr)
+
     def test_open_recipe_plans_against_the_fetched_base(self) -> None:
         """#1958: a local branch or tag named ``origin/main`` at the merge base wins over the remote's
         in git's short form, where its empty side would be ``no plan``, so that form is refused; a
