@@ -254,6 +254,9 @@ class Coverage(unittest.TestCase):
         at = ["2026-12-25T10:05:00Z"]
         self.assertEqual(metal([before, after], at), "overdue=no since=cuda:1,multidev_cc:0")
         self.assertEqual(metal([before, after, second], at), "overdue=yes since=cuda:2,multidev_cc:0")
+        same_second = {**after, "created_at": "2026-12-25T10:05:00.750000+00:00"}
+        self.assertEqual(metal([before, same_second, second], at), "overdue=yes since=cuda:2,multidev_cc:0",
+                         "a fraction of the merge's own second is after it")
         self.assertEqual(metal([before, after, second], [""]), "overdue=no since=cuda:0,multidev_cc:0", "nothing merged, nothing to cover")
         self.assertEqual(metal([self.ran("metal", 1, 1, "studio"), before, after], at), "overdue=yes since=cuda:2,multidev_cc:0",
                          "a backend that ran counts from its own run")

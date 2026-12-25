@@ -307,8 +307,11 @@ against none. THE FIRST MERGE is the earliest merge, by GitHub's search, of a pu
 branch is a worker's of this wave (``<kind>/<worker_prefix>-...``, waveprep.py; of the 100 opened
 first): a run before it covered nothing the wave landed, so it makes no backend overdue, and with
 none merged every such count is 0. A pull request the wave adopted under another branch name is not
-seen. The two times are GitHub's and the anchor's, so a run reserved within their skew of that merge
-may be counted wrongly. Exit 0; 2 usage, the wave file's included; 4 ``TIP-RUN UNKNOWN``, the
+seen. Times are compared as instants, never as text (GitHub's end in ``Z``, the registry's in an
+offset). The decided boundary, two cases within seconds of that one merge, each off by the runs
+reserved there: the times are GitHub's and the anchor's, so their clocks' skew may put a run on the
+wrong side; and a run whose tip was read before the merge and which was reserved after it is
+counted, though its commit lacks the merge. Exit 0; 2 usage, the wave file's included; 4 ``TIP-RUN UNKNOWN``, the
 registry or GitHub unread.
 """
 
@@ -320,6 +323,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from ludics import bgrun, cli, integrationlegs, proc
@@ -700,6 +704,10 @@ def first_merge(wave: Wave, timeout: float) -> str | tuple[str]:
     return (read,) if isinstance(read, str) else "".join(read)
 
 
+def reserved_at(record: dict[str, Any]) -> datetime:
+    return datetime.fromisoformat(record["created_at"])
+
+
 def coverage_lines(records: list[dict[str, Any]], wave: str, repository: str, declared: list[tuple[str, str]],
                    merged: str) -> list[str]:
     """THE COVERAGE's lines, ``declared`` being the (backend, box) of each loop the wave file names and
@@ -708,7 +716,8 @@ def coverage_lines(records: list[dict[str, Any]], wave: str, repository: str, de
             and str(field(r, "request", "repository")).lower() == repository.lower()]
     marked = [(b, str(field(r, "request", "execution_host"))) for r in mine if isinstance(b := r.get("pinned_backend"), str)]
     places = list(dict.fromkeys([*declared, *marked]))
-    ran = {b: sorted(gate.loop_records(mine, repository, b), key=lambda r: str(r["created_at"]))
+    since_merge = datetime.fromisoformat(merged) if merged else None
+    ran = {b: sorted(gate.loop_records(mine, repository, b), key=reserved_at)
            for b in dict.fromkeys(b for b, _ in places)}
     lines: list[str] = []
     for backend, runs in ran.items():
@@ -716,8 +725,8 @@ def coverage_lines(records: list[dict[str, Any]], wave: str, repository: str, de
 
         def facts(own: list[dict[str, Any]]) -> tuple[str, int]:
             newest = own[-1] if own else {}
-            start = str(newest.get("created_at", merged))
-            since = {b: sum(str(r["created_at"]) > start for r in other) if start else 0 for b, other in ran.items() if b != backend}
+            start = reserved_at(newest) if own else since_merge
+            since = {b: sum(reserved_at(r) > start for r in other) if start else 0 for b, other in ran.items() if b != backend}
             shown = " ".join(f"{name}={newest.get(key, '-')}" for name, key in (
                 ("newest", "request_id"), ("verdict", "verdict"), ("sha", "observed_sha"), ("reserved", "created_at")))
             return f"{shown} since={','.join(f'{b}:{n}' for b, n in since.items()) or '-'}", max(since.values(), default=0)
