@@ -6,8 +6,17 @@ mix their histories. Also discarded: git's repository-local variables (``GIT_DIR
 ``GIT_INDEX_FILE`` ..., ``GIT_LOCAL_ENV``), which a git hook or ``git rebase --exec`` exports and
 which would send every scratch repository's ``git init``/``add`` into the caller's repository and
 index (#1437); ``test_tests_package`` pins both, and ``scripts/check-scratch-dirs.sh`` refuses a
-module runnable by path that does not import this package above its guard (#1538). Cases
-probing either set it themselves; other environment is untouched.
+module runnable by path that does not import this package above its guard (#1538).
+
+The box's Git does not reach a fixture either (#502): ``GIT_BOX_ENV`` shuts out the system and global
+configuration and the ignore and attributes files (Git reads those under ``XDG_CONFIG_HOME``
+whatever ``GIT_CONFIG_GLOBAL`` names), and keeps messages untranslated. ``LANGUAGE`` does the last,
+not ``LC_ALL``, which would change the character set too; sort order stays the box's.
+``GIT_CEILING_DIRECTORIES`` is the temp directory, so a scratch directory in it is in no checkout
+that encloses it. Git splits that variable at ``os.pathsep`` with no escape, so a temp directory
+with one in its name gets no ceiling: a checkout around such a directory is still found.
+
+Cases probing any of these set it themselves; other environment is untouched.
 
 Importing this package arms a watchdog: once ``LUDICS_TEST_WATCHDOG`` seconds (default 600) have
 passed, faulthandler prints every thread's stack to stderr and exits the process with status 1.
@@ -30,6 +39,7 @@ job's cap. A hang now fails with the blocked stack instead.
 
 import faulthandler
 import os
+import tempfile
 
 # Keep this common initializer independent of the application runtime: the prompt fixtures
 # also import it on native Windows.
@@ -45,6 +55,15 @@ GIT_LOCAL_ENV = (
 )
 for _name in GIT_LOCAL_ENV:
     os.environ.pop(_name, None)
+
+GIT_BOX_ENV = {
+    "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+    "XDG_CONFIG_HOME": os.devnull, "LANGUAGE": "C",
+}
+os.environ.update(GIT_BOX_ENV)
+os.environ.pop("GIT_CEILING_DIRECTORIES", None)
+if os.pathsep not in tempfile.gettempdir():
+    os.environ["GIT_CEILING_DIRECTORIES"] = tempfile.gettempdir()
 
 _WATCHDOG_SECONDS = float(os.environ.get("LUDICS_TEST_WATCHDOG", "600"))
 if _WATCHDOG_SECONDS > 0:

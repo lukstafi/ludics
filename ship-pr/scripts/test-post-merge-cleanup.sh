@@ -5956,7 +5956,8 @@ test_runner_counts_a_stated_boundary() {
 # ludics-lite#386: a `core.hooksPath` in the configuration the suite is run under sends Git past
 # the race-injection hook a case writes to `.git/hooks`. It is planted here through each channel
 # isolate_git_config closes -- the user's global file found through HOME, a GIT_CONFIG_GLOBAL file,
-# a GIT_CONFIG_SYSTEM file, a GIT_CONFIG_COUNT pair, GIT_CONFIG_PARAMETERS -- and each is first
+# a GIT_CONFIG_SYSTEM file, a GIT_CONFIG_COUNT pair, GIT_CONFIG_PARAMETERS -- and an ignore file
+# that takes every path is planted under XDG_CONFIG_HOME (#502); each is first
 # shown to reach Git from where the suite is started. A copy of the runner then runs a race case
 # under it, and the race must still fire: test_remote_master_lease's pre-push hook rewrites the
 # remote base, and the case fails if the helper never saw it. The negative control strips the
@@ -5966,11 +5967,12 @@ test_runner_isolates_ambient_git_config() {
   local tag="gc$$" copy="$TEST_ROOT/$COPY_DIR" out="$TEST_ROOT/copy.out" home="$TEST_ROOT/home"
   local hooks="$TEST_ROOT/ambient-hooks" planted="$TEST_ROOT/ambient.gitconfig" leg leg_env patched rc
   local race=test_remote_master_lease
-  mkdir -p "$home" "$hooks"
+  mkdir -p "$home" "$hooks" "$TEST_ROOT/xdg/git"
+  printf '%s\n' '*' >"$TEST_ROOT/xdg/git/ignore"
   git config --file "$planted" core.hooksPath "$hooks"
   cp "$planted" "$home/.gitconfig"
   copy_runner "$copy" "$tag"
-  for leg in home global system count parameters; do
+  for leg in home global system count parameters xdg; do
     # The outer runner's own isolation is removed first, so the leg is what the copy inherits.
     leg_env=(env -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME)
     case "$leg" in
@@ -5979,15 +5981,18 @@ test_runner_isolates_ambient_git_config() {
     system) leg_env+=(GIT_CONFIG_SYSTEM="$planted") ;;
     count) leg_env+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$hooks") ;;
     parameters) leg_env+=(GIT_CONFIG_PARAMETERS="'core.hookspath'='$hooks'") ;;
+    xdg) leg_env+=(XDG_CONFIG_HOME="$TEST_ROOT/xdg") ;;
     esac
-    [ -n "$(cd "$TEST_ROOT" && "${leg_env[@]}" git config --get core.hooksPath)" ] ||
-      fail "the planted core.hooksPath does not reach Git through the $leg leg, so the leg tests nothing"
+    case "$leg" in
+    xdg) git init -q "$TEST_ROOT/probe" && "${leg_env[@]}" git -C "$TEST_ROOT/probe" check-ignore -q any-path ;;
+    *) [ -n "$(cd "$TEST_ROOT" && "${leg_env[@]}" git config --get core.hooksPath)" ] ;;
+    esac || fail "the planted configuration does not reach Git through the $leg leg, so the leg tests nothing"
     if run_copy "${leg_env[@]}" "$copy/test-post-merge-cleanup.sh" -j 1 "$race" >"$out" 2>&1 </dev/null; then
       rc=0
     else
       rc=$?
     fi
-    [ "$rc" -eq 0 ] || fail "a core.hooksPath planted through the $leg leg reached the race case (exit $rc): $(cat "$out")"
+    [ "$rc" -eq 0 ] || fail "the configuration planted through the $leg leg reached the race case (exit $rc): $(cat "$out")"
   done
   assert_copy_root_gone "$tag"
 
@@ -6494,7 +6499,8 @@ report_errexit() {
 # helper's; a global `init.templateDir`, `user.*`, `init.defaultBranch` and the rest reached every
 # fixture the same way. Cleared: the system file (GIT_CONFIG_NOSYSTEM, which also outranks a
 # GIT_CONFIG_SYSTEM), the global and XDG files (GIT_CONFIG_GLOBAL names the scratch one instead;
-# Git >= 2.32), and the configuration the environment carries (GIT_CONFIG_COUNT with its
+# Git >= 2.32), the ignore and attributes files, which Git reads under XDG_CONFIG_HOME whatever
+# GIT_CONFIG_GLOBAL names (#502), and the configuration the environment carries (GIT_CONFIG_COUNT with its
 # GIT_CONFIG_KEY_n/VALUE_n pairs, GIT_CONFIG_PARAMETERS, the legacy GIT_CONFIG). The scratch file
 # pins `init.defaultBranch` to Git's built-in default, which also silences the hint every
 # `git init --bare` printed. Not cleared: Git's other environment (GIT_EDITOR, GIT_TRACE, GIT_SSH
@@ -6506,7 +6512,7 @@ report_errexit() {
 isolate_git_config() {
   local listed
   unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_CONFIG_SYSTEM
-  export GIT_CONFIG_NOSYSTEM=1
+  export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 XDG_CONFIG_HOME=/dev/null
   export GIT_CONFIG_GLOBAL="$TEST_ROOT/.ship-pr-test-gitconfig"
   printf '%s\n' '[init]' '	defaultBranch = master' >"$GIT_CONFIG_GLOBAL" ||
     fail "could not write the case's scratch global Git configuration"

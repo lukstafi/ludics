@@ -16,7 +16,7 @@
 #
 # And that its own fixtures are built: a fixture command that fails stops the suite red with a
 # FIXTURE FAILED line naming the command, and a global config planting a failing hook shows it
-# (#1537). The caller's git config is not masked, so an environment leak shows here as red.
+# (#1537). The caller's own Git configuration does not reach them (#502).
 #
 # Usage: test-wait-for.sh   (exit 0 all pass, 1 otherwise)
 
@@ -33,6 +33,11 @@ set -uo pipefail
 # five that redirect a write are named outright too, so a failed probe cannot leave them set.
 # shellcheck disable=SC2046 # one variable name per word
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+# The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
+# and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
+# WAIT_FOR_TEST_GITCONFIG is test_planted_hook_stops_the_suite's: the global file of its inner run.
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 XDG_CONFIG_HOME=/dev/null
+export GIT_CONFIG_GLOBAL="${WAIT_FOR_TEST_GITCONFIG:-/dev/null}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 WAIT_FOR="$HERE/wait-for.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/wait-for-test.XXXXXX") || exit 1
@@ -54,7 +59,6 @@ trap 'suite_rc=$?; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
-export GIT_CONFIG_NOSYSTEM=1
 
 # A fixture step: run it, and on a non-zero exit stop the whole suite red, naming the command. A
 # fixture that half-built its repositories verifies nothing -- a commit refused by a hook or a
@@ -205,13 +209,13 @@ test_non_checkout_dir_is_error() {
 # every commit. The suite run inside it must stop red at its first fixture commit, naming that
 # command, before any case reports -- not pass its cases against repositories it never built, nor
 # stop only at a later step the ignored commit broke. The hook's own line in the output shows the
-# refusal came from the plant. The plant is the global file of a scratch HOME, with
-# GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME cleared, so a Git older than GIT_CONFIG_GLOBAL (2.32)
-# loads it too. The inner run skips this case, so a regression ends in a summary line instead of
-# recursing.
+# refusal came from the plant, which the inner suite takes as its global file only because
+# WAIT_FOR_TEST_GITCONFIG names it. The same file as the user's (HOME's, and GIT_CONFIG_GLOBAL)
+# must not reach the suite, which then passes (#502). The inner run skips this case, so a
+# regression ends in a summary line instead of recursing.
 test_planted_hook_stops_the_suite() {
   [ -z "${WAIT_FOR_TEST_INNER:-}" ] || return 0
-  local first line
+  local first line user
   fixture mkdir -p "$TMP/planted/home" "$TMP/planted/hooks" "$TMP/planted/tmp"
   fixture write_to "$TMP/planted/hooks/pre-commit" <<'EOF'
 #!/bin/sh
@@ -220,7 +224,12 @@ exit 1
 EOF
   fixture chmod +x "$TMP/planted/hooks/pre-commit"
   fixture git config --file "$TMP/planted/home/.gitconfig" core.hooksPath "$TMP/planted/hooks"
-  OUT=$(env -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME WAIT_FOR_TEST_INNER=1 HOME="$TMP/planted/home" \
+  for user in HOME="$TMP/planted/home" GIT_CONFIG_GLOBAL="$TMP/planted/home/.gitconfig"; do
+    OUT=$(env -u GIT_CONFIG_GLOBAL "$user" WAIT_FOR_TEST_INNER=1 \
+      TMPDIR="$TMP/planted/tmp" "$HERE/test-wait-for.sh" 2>&1)
+    check "$?" 0 "planted failing hook through the user's ${user%%=*}: the suite passes"
+  done
+  OUT=$(env WAIT_FOR_TEST_GITCONFIG="$TMP/planted/home/.gitconfig" WAIT_FOR_TEST_INNER=1 \
     TMPDIR="$TMP/planted/tmp" "$HERE/test-wait-for.sh" 2>&1)
   RC=$?
   check "$RC" 1 "planted failing hook: the suite exits red"

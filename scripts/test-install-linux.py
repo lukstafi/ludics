@@ -20,6 +20,10 @@ SETUP_JQ = SCRIPT.parents[1] / '.github/actions/setup-jq/action.yml'
 for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
                             capture_output=True, text=True).stdout.split():
     os.environ.pop(_name, None)
+# The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
+# and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
+os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                  XDG_CONFIG_HOME=os.devnull)
 
 
 class CallRecorder:

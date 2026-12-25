@@ -1,4 +1,5 @@
-"""The test package's initializer clears git's repository-local variables (#1437).
+"""The test package's initializer clears git's repository-local variables (#1437) and shuts the
+box's Git out (#502, ``BoxGit``).
 
 A git hook or ``git rebase --exec`` exports ``GIT_INDEX_FILE`` (and ``GIT_DIR`` ...) as absolute
 paths. A case's scratch ``git init``/``git add`` under them stages its fixture files into the
@@ -84,6 +85,104 @@ class GitLocalEnvironment(unittest.TestCase):
                                   env=dict(base, PYTHONPATH=LIB, GIT_INDEX_FILE=index))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual(Path(index).read_bytes(), before, "the caller's index was rewritten")
+
+
+# Without `import ludics.tests` (argv[1] empty) the plant must reach the fixture, or the leg tests nothing.
+BOX_CHILD = """
+import os, subprocess, sys, tempfile
+if sys.argv[1]:
+    import ludics.tests
+scratch = tempfile.mkdtemp()
+def git(*args):
+    return subprocess.run(["git", *args], cwd=scratch, capture_output=True, text=True)
+found = git("rev-parse", "--show-toplevel").returncode == 0
+listed = git("config", "--list").stdout
+git("init", "-q")
+with open(os.path.join(scratch, "f"), "w") as handle:
+    handle.write("x\\n")
+git("add", "f")
+staged = git("ls-files").stdout
+attribute = git("check-attr", "planted", "f").stdout.strip().endswith(": set")
+git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c")
+committed = git("rev-parse", "-q", "--verify", "HEAD").returncode == 0
+print(found, "planted" in listed, staged == "f\\n", attribute, committed)
+"""
+CLEAN = "False False True False True"
+
+
+class BoxGit(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="tests-git-box-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = os.path.realpath(tmp.name)
+        self.base = {k: v for k, v in os.environ.items()
+                     if not k.startswith("GIT_") and k not in ("XDG_CONFIG_HOME", "LANGUAGE")}
+        self.base.update(PYTHONPATH=LIB, HOME=os.path.join(self.tmp, "home"), TMPDIR=self.write_dir("tmp"),
+                         GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=self.tmp)
+
+    def write_dir(self, *names: str) -> str:
+        path = os.path.join(self.tmp, *names)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def write(self, text: str, *names: str) -> str:
+        self.write_dir(*names[:-1])
+        path = Path(self.tmp, *names)
+        path.write_text(text)
+        return str(path)
+
+    def child(self, isolated: bool, env: dict[str, str]) -> str:
+        done = subprocess.run([sys.executable, "-B", "-c", BOX_CHILD, "yes" if isolated else ""], env=env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def test_the_box_git_does_not_reach_a_fixture(self) -> None:
+        # A signing program that is not there refuses every commit.
+        config = f"[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = {self.tmp}/planted-absent\n"
+        planted = self.write(config, "planted.gitconfig")
+        self.write(config, "home", ".gitconfig")
+        self.write("*\n", "ignore", "git", "ignore")
+        self.write("* planted\n", "attributes", "git", "attributes")
+        self.write(config, "xdg", "git", "config")
+        nohome = {"HOME": self.write_dir("nohome")}
+        legs: dict[str, tuple[dict[str, str], str]] = {
+            "HOME's global file": ({}, "False True True False False"),
+            "GIT_CONFIG_GLOBAL": ({"GIT_CONFIG_GLOBAL": planted}, "False True True False False"),
+            "GIT_CONFIG_SYSTEM": ({**nohome, "GIT_CONFIG_SYSTEM": planted, "GIT_CONFIG_NOSYSTEM": "0"},
+                                  "False True True False False"),
+            "XDG configuration": ({**nohome, "XDG_CONFIG_HOME": os.path.join(self.tmp, "xdg")},
+                                  "False True True False False"),
+            "XDG ignore": ({**nohome, "XDG_CONFIG_HOME": os.path.join(self.tmp, "ignore")},
+                           "False False False False True"),
+            "XDG attributes": ({**nohome, "XDG_CONFIG_HOME": os.path.join(self.tmp, "attributes")},
+                               "False False True True True"),
+        }
+        for leg, (env, reached) in legs.items():
+            with self.subTest(leg=leg):
+                self.assertEqual(self.child(False, {**self.base, **env}), reached, "the plant does not reach Git")
+                self.assertEqual(self.child(True, {**self.base, **env}), CLEAN)
+
+    def test_a_checkout_around_the_temp_directory_is_not_found(self) -> None:
+        env = {**self.base, "HOME": self.write_dir("nohome"), "GIT_CEILING_DIRECTORIES": ""}
+        outer = self.write_dir("outer")
+        _git(env, "init", "-q", outer)
+        inside = self.write_dir("outer", "tmp")
+        link = os.path.join(self.tmp, "link")
+        os.symlink(inside, link)
+        for tmpdir in (inside, link):
+            with self.subTest(tmpdir=os.path.basename(tmpdir)):
+                self.assertEqual(self.child(False, {**env, "TMPDIR": tmpdir}), "True False True False True")
+                self.assertEqual(self.child(True, {**env, "TMPDIR": tmpdir}), CLEAN)
+        # The stated boundary: a ceiling cannot name this directory, and half of one is not set.
+        colon = self.write_dir("outer", f"a{os.pathsep}b")
+        self.assertEqual(self.child(True, {**env, "TMPDIR": colon}), "True False True False True")
+
+    def test_git_messages_are_untranslated(self) -> None:
+        # LANGUAGE=C outranks a translating LC_ALL in gettext; no translation need be installed here.
+        done = subprocess.run([sys.executable, "-B", "-c", "import os, ludics.tests; print(os.environ['LANGUAGE'])"],
+                              env={**self.base, "LANGUAGE": "pl"}, check=True, capture_output=True, text=True)
+        self.assertEqual(done.stdout, "C\n")
 
 
 if __name__ == "__main__":
