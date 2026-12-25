@@ -345,6 +345,9 @@ scripts/wake-lab.sh
     lib/ludics/tests/test_prreview_base.py
     lib/ludics/tests/test_localci.py
 
+ship-pr/scripts/pr-review-api-contract.sh
+    ship-pr/scripts/test-pr-review-api-contract.sh
+
 owed.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
@@ -394,7 +397,7 @@ fs.py
 
 shellquote.py
     ship-pr/scripts/test-pr-review-*.sh
-    issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "wave kit"
+    issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "execution leg" "wave kit"
     scripts/test-preflight.sh
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_core.py

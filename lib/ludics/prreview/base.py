@@ -396,6 +396,12 @@ class Folded:
     vattempt: int = 0
 
 
+def judged_run(rows: Sequence[RunRow], wfid: str, sha: str) -> RunRow | None:
+    """The newest judged run of workflow ``wfid`` at ``sha`` in ``rows``, whatever ran after it."""
+    return next((r for r in rows if r.wid == wfid and r.head_sha == sha and r.status == "completed"
+                 and r.conclusion in _JUDGED), None)
+
+
 def fold(rows: Sequence[RunRow]) -> list[Folded]:
     """The awk fold over the assembled rows, grouped by workflow id in order of first sight."""
     order: list[str] = []
@@ -2290,9 +2296,7 @@ class Wait:
             # names the budgeted command.
             tip_rerun = ""
             if (status == "completed" and tip and f.csha == tip and f.concl == "cancelled"
-                    and f.crun and not released
-                    and not any(r.wid == f.wfid and r.head_sha == tip and r.status == "completed"
-                                and r.conclusion in _JUDGED for r in raw)):
+                    and f.crun and not released and judged_run(raw, f.wfid, tip) is None):
                 tip_rerun = (f"           (the tip's own run was cancelled; put the tip back in line with:"
                              f" {tip_whole_run_advice(f.crun, repo, branch)})\n")
             crun, cattempt = f.crun, f.cattempt
@@ -2403,7 +2407,9 @@ class Wait:
                 rnd.src_pending = True
                 out.append(f"  no verdict  {names} — not yet: {legs.why}, but {why}\n")
             elif green := ", ".join(name for wid, name in rnd.legs if wid not in tip_red):
-                out.append(f"  green    {green} — source (b): {legs.why}; no push run of it has judged the tip\n")
+                unjudged = all(judged_run(raw, wid, tip) is None for wid, _ in rnd.legs if wid not in tip_red)
+                out.append(f"  green    {green} — source (b): {legs.why}"
+                           f"{'; no push run of it has judged the tip' if unjudged else ''}\n")
             if rnd.legsfly:
                 out.append(f"           ({names} is running now at {tip[:8]})\n")
         rnd.out += "".join(out)
@@ -2412,8 +2418,7 @@ class Wait:
         """The tip's newest judged push run, where another commit's newer one is the fold's verdict:
         its red is one more red of the round, never in place of the fold's. Whether such a red
         stands, no advisory release excusing it."""
-        own = next((r for r in raw if r.wid == f.wfid and r.head_sha == tip and r.status == "completed"
-                    and r.conclusion in _JUDGED), None)
+        own = judged_run(raw, f.wfid, tip)
         if own is None or conclusion_class(own.conclusion) != "red":
             return False
         jobs = self.b.advisory_red(own.run_id, own.attempt)[0] if self.args.advisory_red else []

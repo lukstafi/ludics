@@ -1519,7 +1519,7 @@ SLOT_USAGE = (
 # THE IDLE LEG's one fixed sentence in the wait's output: a pointer, no lookup.
 IDLE_LEG_POINTER = ("a standing leg of yours on another box may be idle: from your worktree,"
                     " `execution slot --idle-leg <your runs parent>` names one no run of yours appears to hold")
-WINDOW_OPEN_CHECK = 15  # final pending-window read; proc.run_tool adds at most 5s of pipe drainage
+WINDOW_OPEN_CHECK = 15  # the final pending-window read and a slot wait's timeout read; ending a late one adds 1s
 WINDOW_WAIT = 3600  # a bare --wait-window's bound behind a measurement that records no deadline
 BY_DEADLINE: Literal["deadline"] = "deadline"  # a bare --wait-window: the window's own deadline (#737)
 type WindowBound = int | Literal["deadline"]  # --wait-window=<seconds>, or bare
@@ -2021,7 +2021,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
                        command: Sequence[str], voice: Voice = SLOT_VOICE,
                        holders: Callable[[list[dict[str, Any]]], list[dict[str, Any]] | Ended] | None = None,
                        registered: bool = False, patience: int | None = None, *, cutoff: float | None = None,
-                       waiter_id_override: str | None = None, owned: bool = False) -> list[dict[str, Any]] | int:
+                       waiter_id_override: str | None = None) -> list[dict[str, Any]] | int:
     """``--wait-window`` (ludics-lite#557): block until no measurement is outstanding on ``box``,
     re-reading the registry every ``FLEET_SLOT_WINDOW_POLL`` seconds (15), for at most ``bound``
     seconds -- or, for a bare ``--wait-window`` (``BY_DEADLINE``), until ``window_cutoff`` -- the
@@ -2034,8 +2034,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
     wait on a read that answers it otherwise (``Ended``, ludics#710): that read is handed back, and
     the line saying nothing holds the box is not said. ``patience``: the batch's ``--wait``, past which a
     bare wait is refused at once (THE LONG WAIT); None for a caller that is not. ``waiter_id_override``
-    is the id the caller registered under, and nothing else; ``owned`` is ``execution.listing``'s, for
-    every read of the wait. A returning leg gives, for an explicit wait, the monotonic cutoff
+    is the id the caller registered under, and nothing else. Every read of the wait is this process's
+    to end (``execution.listing``'s ``owned``). A returning leg gives, for an explicit wait, the monotonic cutoff
     taken before re-listing. Keep the fractional remainder even for a one-second wait."""
     poll = window_poll(cfg)
     # THE WAITERS (ludics-lite#719): every read in the wait tells the anchor this batch waits for the
@@ -2047,7 +2047,7 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
         waiter["id"] = waiter_id_override
 
     def reread(timeout: float | None = None) -> list[dict[str, Any]] | Unread:
-        return read_registry(cfg, box, voice, waiter, timeout=timeout, owned=owned)
+        return read_registry(cfg, box, voice, waiter, timeout=timeout, owned=True)
 
     beat = not registered
     start = time.monotonic()
@@ -2497,7 +2497,7 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
 
         try:
             waited = await_measurements(cfg, box, records, window_wait, command, registered=True,
-                                        holders=owed_or_holding if own else None, patience=parsed.wait, owned=True)
+                                        holders=owed_or_holding if own else None, patience=parsed.wait)
         except Owed as owed:
             waiting.done()
             release_waiter(cfg, waiter)
@@ -2549,7 +2549,7 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
         # THE OWN MEASUREMENT while queued for a free slot: a window of the worker's own whose hold
         # drains the box would keep this batch waiting for itself. The read gets what is left of the
         # wait (the timed read); an unread registry, a late one included, says nothing.
-        read = read_registry(cfg, box, timeout=budget)
+        read = read_registry(cfg, box, timeout=budget, owned=True)
         return None if isinstance(read, Unread) else own_measurement(read, box, own)
 
     def measuring_now() -> str:
@@ -2559,7 +2559,7 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
             # A short queue may expire before its first periodic check.
             leg_read(0)
             return ""
-        read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK)
+        read = read_registry(cfg, box, timeout=WINDOW_OPEN_CHECK, owned=True)
         return "" if isinstance(read, Unread) else outstanding_at_timeout(read, box)
 
     # The marker as it stands now: a stale one inherited from a finished hold was cleared above.

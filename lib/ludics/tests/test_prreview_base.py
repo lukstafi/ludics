@@ -1974,6 +1974,7 @@ class IntegrationLegs(unittest.TestCase):
 
     OLDER: dict[str, object] = {"conclusion": "success", "head_sha": A, "id": 1}
     FLYING: dict[str, object] = {"status": "in_progress", "conclusion": None}
+    UNJUDGED = "; no push run of it has judged the tip"
 
     def _world(self, *read: Mapping[str, object], legs: str = LEGS, more: Mapping[str, Answer] | None = None) -> dict[str, Answer]:
         rows = [dict(r) for r in read]
@@ -2018,6 +2019,7 @@ class IntegrationLegs(unittest.TestCase):
                         rc, out, _ = self._base(self._world(*rows), order, *flags)
                         self.assertEqual(rc, 0, out)
                         self.assertIn(line, out)
+                        self.assertIn(self.UNJUDGED, out)
             with self.subTest(shape, records="none"):
                 rc, out, _ = self._base(self._world(*rows), leg_row("linux", sha=A) + leg_row("macos", sha=B))
                 self.assertEqual(rc, 4, f"legs at other commits judge nothing here: {out}")
@@ -2087,9 +2089,13 @@ class IntegrationLegs(unittest.TestCase):
             with self.subTest(name, only="advisory jobs"):
                 rc, out, _ = self._base(answers, BOTH, "--wait=0", "--snapshot", "--interim", "--advisory-red", "@DIR@/adv.json")
                 self.assertEqual(rc, 0, out)
+                self.assertIn("  green    ci — source (b): ", out)
+                self.assertNotIn(self.UNJUDGED, out)
         with self.subTest("the tip's own green there"):
             rc, out, _ = self._base(self._world(self.OLDER, {**red, "conclusion": "success"}), BOTH)
             self.assertEqual(rc, 0, out)
+            self.assertIn("  green    ci — source (b): ", out)
+            self.assertNotIn(self.UNJUDGED, out)
 
     # A run by what its jobs say: the list, the run's conclusion, its Ubuntu job, its advisory macOS job.
     STATES: dict[str, tuple[str | None, str | None, str | None]] = {
