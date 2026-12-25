@@ -21,11 +21,14 @@
 #   --logs DIR         keep each command's output in DIR/<n>.log and its exit status in DIR/<n>.rc
 #
 # Each command runs from the current directory as `bash -eo pipefail -c <command>`, with stdin at
-# /dev/null, in a process group of its own. When it ends, its whole output is printed under a line
-# with its verdict, and what it left running or in its TMPDIR is removed. A failure stops nothing.
-# At the end come one line for each command, in the order given, a PASS or FAIL line, and
-# `run-suites: exit: <status>`, which `execution conclude --from-bg-run` reads: a suite's own output
-# may hold such a line of a run it meant to fail. The verdicts:
+# /dev/null, in a process group of its own. When it ends, what it left running is ended too. A failure
+# stops nothing.
+#
+# NOTHING IS PRINTED UNTIL ALL HAVE ENDED: the silence is no hang, and --logs DIR shows each output as
+# it is written. Then come, in the order given, each command's whole output under a line with its
+# verdict; one line for each command; a PASS or FAIL line; and `run-suites: exit: <status>`, which
+# `execution conclude --from-bg-run` reads: a suite's own output may hold such a line of a run it
+# meant to fail. The verdicts:
 #   PASS  it exited 0. What that is worth is the suite's own affair (ludics#925).
 #   FAIL  it exited nonzero, and a line of its output starts, after blanks, with FAIL, ERROR or `not ok`.
 #   DIED  it exited nonzero and no such line says why: `set -e`, a signal, a missing file. Its last line of
@@ -41,6 +44,9 @@
 #     path that does (a file, a directory even if empty, a symlink even if dangling) is refused.
 #   - Ends a command's process group only: TERM, then KILL after GRACE seconds. A process that left the
 #     group (setsid, a `set -m` job) is the suite's to end, and a KILL of this run ends nothing.
+#   - While a command runs, this one only starts, signals and collects: a reader that stops reading, or
+#     a TMPDIR slow to remove, must not hold up the end of another group past the caller's own KILL.
+#     So every TMPDIR stays until all have ended.
 #   - Commands given together must be able to run together. It isolates TMPDIR and nothing else.
 
 set -uo pipefail
@@ -105,8 +111,8 @@ else
   mkdir -p "$LOGS" || refuse "no log directory"
 fi
 
-# Indexed by a command's place in COMMANDS; PIDS holds the running ones only.
-PIDS=() STARTED=() KILL_AT=() VERDICTS=() TOOK=() RESULTS=()
+# Indexed by a command's place in COMMANDS; PIDS holds the running ones only, STATUS those that ended.
+PIDS=() STARTED=() KILL_AT=() ENDED_AS=() TOOK=() STATUS=() RESULTS=()
 NEXT=0 FAILED=0
 # Only a flag: an exit from inside the trap could fall between a spawn and its entry in PIDS.
 STOP=""
@@ -134,24 +140,65 @@ $1
 "*) ;; *) return 1 ;; esac
 }
 
-# end <n> [verdict]: TERM what is left of the group. The loop reports the command once the group is
-# gone, or KILLs it at its own KILL_AT, so no group waits for another's grace.
+# end <n> [verdict]: TERM what is left of the group, and set when what still runs then gets KILL.
 end() {
-  VERDICTS[$1]=${2:-}
+  ENDED_AS[$1]=${2:-}
   TOOK[$1]=$((SECONDS - STARTED[$1]))
   KILL_AT[$1]=$((SECONDS + GRACE))
   kill -TERM -- "-${PIDS[$1]}" 2>/dev/null
 }
 
-# report <n>: only for a command whose group is gone or was sent KILL, so the wait returns.
+# collect <n>: only for a command whose own process has ended, so the wait returns at once.
+collect() {
+  local rc=0
+  wait "${PIDS[$1]}" || rc=$?
+  unset "PIDS[$1]"
+  STATUS[$1]=$rc
+  printf '%s\n' "$rc" >"$LOGS/$1.rc"
+}
+
+# supervise: every command from its start to its status. It prints nothing and reads no output: what
+# stands in this loop can hold up the end of a group.
+supervise() {
+  local n
+  while :; do
+    for n in ${PIDS[@]+"${!PIDS[@]}"}; do
+      if [ -n "${KILL_AT[$n]:-}" ]; then
+        # A zombie that no PID 1 reaps answers too, which costs the grace and changes no verdict.
+        if ! kill -0 -- "-${PIDS[$n]}" 2>/dev/null; then
+          collect "$n"
+        elif [ "$SECONDS" -ge "${KILL_AT[$n]}" ]; then
+          kill -KILL -- "-${PIDS[$n]}" 2>/dev/null
+          alive "${PIDS[$n]}" || collect "$n"
+        fi
+      elif ! alive "${PIDS[$n]}"; then
+        end "$n"
+      elif [ -n "$STOP" ]; then
+        end "$n" INTERRUPTED
+      elif [ "$TIMEOUT" -gt 0 ] && [ $((SECONDS - STARTED[n])) -ge "$TIMEOUT" ]; then
+        end "$n" "TIMED OUT"
+      fi
+    done
+    while [ -z "$STOP" ] && [ "$NEXT" -lt "${#COMMANDS[@]}" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
+      start "$NEXT"
+      NEXT=$((NEXT + 1))
+    done
+    [ "${#PIDS[@]}" -gt 0 ] || return 0
+    sleep 0.2
+  done
+}
+
+# report <n>: its verdict and output, and its TMPDIR read and removed.
 report() {
-  local n=$1 verdict=${VERDICTS[$1]} why="" rc=0 file left=""
-  { wait "${PIDS[$n]}"; } 2>/dev/null || rc=$?
-  unset "PIDS[$n]"
-  printf '%s\n' "$rc" >"$LOGS/$n.rc"
+  local n=$1 verdict=${ENDED_AS[$1]:-} why="" file left=""
+  if [ -z "${STATUS[$n]:-}" ]; then
+    RESULTS[$n]="NOT STARTED [$n] (no exit status) ${COMMANDS[$n]}"
+    FAILED=$((FAILED + 1))
+    return
+  fi
   if [ -n "$verdict" ]; then
     :
-  elif [ "$rc" -eq 0 ]; then
+  elif [ "${STATUS[$n]}" -eq 0 ]; then
     verdict=PASS
   elif grep -Eq '^[[:space:]]*(FAIL|ERROR|not ok)' <"$LOGS/$n.log"; then
     verdict=FAIL
@@ -159,53 +206,22 @@ report() {
     verdict=DIED
     why=": no FAIL line; its last line: $(awk 'NF { last = $0 } END { print (last == "" ? "none" : last) }' <"$LOGS/$n.log")"
   fi
+  [ "$verdict" = PASS ] || FAILED=$((FAILED + 1))
   for file in "$SCRATCH/$n"/* "$SCRATCH/$n"/.[!.]*; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || left="$left $(printf '%q' "${file##*/}")"
   done
   rm -rf "${SCRATCH:?}/$n"
-  record "$n" "$verdict" "exit $rc, ${TOOK[$n]}s" "$why${left:+; left in its TMPDIR:$left}"
+  RESULTS[$n]="$verdict [$n] (exit ${STATUS[$n]}, ${TOOK[$n]}s) ${COMMANDS[$n]}$why${left:+; left in its TMPDIR:$left}"
   printf '===== %s =====\n' "${RESULTS[$n]}"
   cat <"$LOGS/$n.log"
   printf '===== end of [%s] =====\n\n' "$n"
 }
-record() {
-  RESULTS[$1]="$2 [$1] ($3) ${COMMANDS[$1]}$4"
-  [ "$2" = PASS ] || FAILED=$((FAILED + 1))
-}
 
 SECONDS=0
-while :; do
-  for n in ${PIDS[@]+"${!PIDS[@]}"}; do
-    if [ -n "${KILL_AT[$n]:-}" ]; then
-      :
-    elif ! alive "${PIDS[$n]}"; then
-      end "$n"
-    elif [ -n "$STOP" ]; then
-      end "$n" INTERRUPTED
-    elif [ "$TIMEOUT" -gt 0 ] && [ $((SECONDS - STARTED[n])) -ge "$TIMEOUT" ]; then
-      end "$n" "TIMED OUT"
-    fi
-  done
-  for n in ${PIDS[@]+"${!PIDS[@]}"}; do
-    [ -n "${KILL_AT[$n]:-}" ] || continue
-    # A zombie that no PID 1 reaps answers too, which costs the grace and changes no verdict.
-    if kill -0 -- "-${PIDS[$n]}" 2>/dev/null; then
-      [ "$SECONDS" -ge "${KILL_AT[$n]}" ] || continue
-      kill -KILL -- "-${PIDS[$n]}" 2>/dev/null
-    fi
-    report "$n"
-  done
-  while [ -z "$STOP" ] && [ "$NEXT" -lt "${#COMMANDS[@]}" ] && [ "${#PIDS[@]}" -lt "$JOBS" ]; do
-    start "$NEXT" || record "$NEXT" "NOT STARTED" "no exit status" ""
-    NEXT=$((NEXT + 1))
-  done
-  [ "${#PIDS[@]}" -gt 0 ] || break
-  sleep 0.2
-done
-while [ "$NEXT" -lt "${#COMMANDS[@]}" ]; do
-  record "$NEXT" "NOT STARTED" "no exit status" ""
-  NEXT=$((NEXT + 1))
-done
+# What bash and mkdir say meanwhile (a job killed, a full disk) waits in a file as well.
+supervise 2>"$SCRATCH/said"
+cat <"$SCRATCH/said" >&2
+for n in "${!COMMANDS[@]}"; do report "$n"; done
 
 trap '' INT TERM HUP # the verdict is decided here, and nothing may part it from the exit status
 for n in "${!RESULTS[@]}"; do printf '%s\n' "${RESULTS[$n]}"; done

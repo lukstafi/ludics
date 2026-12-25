@@ -28,10 +28,13 @@ suite_foot() {
     exit 1
   }
 }
-# end_strays: the processes of the commands below, which a broken runner may leave behind.
+# end_strays: the runs and waiters still going, and the processes a broken runner may leave behind.
 end_strays() {
   local f
-  for f in "$TMP"/*.pid; do [ ! -s "$f" ] || kill -KILL "$(cat "$f")" 2>/dev/null; done
+  : >"$TMP/go"
+  for f in $(jobs -p); do kill -KILL "$f" 2>/dev/null; done
+  # The runners first: one that lives on keeps its reader, and with it this suite's output, open.
+  for f in "$TMP"/*.run "$TMP"/*.pid; do [ ! -s "$f" ] || kill -KILL "$(cat "$f")" 2>/dev/null; done
 }
 trap 'suite_rc=$?; end_strays; rm -rf "$TMP"; suite_foot "$suite_rc"' EXIT
 
@@ -59,6 +62,18 @@ ended() {
   ! kill -KILL "$1" 2>/dev/null || ko "a run did not end within 20 s"
   wait "$1" 2>/dev/null
   rc=$?
+}
+# arrives <pid> <file>...: each file is written, unless the process ends first or 20 s pass.
+arrives() {
+  local pid=$1 f tries=0
+  shift
+  for f in "$@"; do
+    while [ ! -s "$f" ]; do
+      kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 200 ] || return 1
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+  done
 }
 # holds <label> <text> <line>...: each line is a whole line of the text.
 holds() {
@@ -88,7 +103,25 @@ stubborn='trap "" TERM; while :; do sleep 0.2; done'
 "$RUN" --jobs 3 "bash -c '$stubborn' & echo \$! >s1.pid" "bash -c '$stubborn' & echo \$! >s2.pid" \
   "echo \$\$ >s3.pid; $stubborn" >grace.out 2>&1 &
 grace=$!
-{ while [ ! -s s3.pid ]; do sleep 0.1; done; sleep 2; kill -TERM "$grace"; } &
+{ arrives "$grace" s3.pid && sleep 2 && kill -TERM "$grace"; } &
+# A reader that takes nothing until `go` exists, and a first command with more output than a pipe
+# holds: the second is due to end all the same, at a signal in its grace, at one in plain running, and
+# at its own timeout.
+blocked() { # <name> <option and value>... <command>...
+  local name=$1
+  shift
+  bash -c 'echo $$ >"$0"; exec "$@"' "$name.run" "$RUN" --jobs 2 "$@" 2>&1 |
+    { for ((i = 0; i < 300; i++)); do [ ! -e go ] || break; sleep 0.1; done; cat >"$name.out"; }
+}
+big='printf "%1048576s\n" x'
+blocked both "$big; echo \$\$ >both1.pid; $stubborn" "echo \$\$ >both2.pid; $stubborn" &
+both=$!
+blocked plain "$big" 'echo $$ >plain2.pid; sleep 300' &
+plain=$!
+blocked late --timeout 2 "$big" 'echo $$ >late2.pid; sleep 300' &
+late=$!
+{ arrives "$both" both.run both1.pid both2.pid && sleep 1 && kill -TERM "$(cat both.run)"; } &
+{ arrives "$plain" plain.run plain2.pid && sleep 1 && kill -TERM "$(cat plain.run)"; } &
 # Two that each wait for the other: they pass only side by side.
 meet='touch $0; for i in {1..50}; do [ ! -e $1 ] || exit 0; sleep 0.1; done; echo "FAIL: alone"; exit 1'
 "$RUN" --jobs 2 "bash -c '$meet' a1 a2" "bash -c '$meet' a2 a1" >pair.out 2>&1 &
@@ -185,8 +218,7 @@ gone() {
     case "$state" in '' | *Z*) ;; *) return 1 ;; esac
   done
 }
-tries=0
-while { [ ! -s one.pid ] || [ ! -s two.pid ]; } && [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+arrives "$stopped" one.pid two.pid
 kill -TERM "$stopped"
 ended "$stopped"
 out=$(sed 's/, [0-9]*s)/)/' stopped.out)
@@ -194,23 +226,13 @@ check "a TERM ends what runs, starts nothing more and exits 130" "rc=$rc -- $out
   eval '[ "$rc" -eq 130 ] && gone one.pid two.pid && [ ! -e third ]'
 holds "...and says so for each, with the output so far" "$out" half 'NOT STARTED [2] (no exit status) : >third' \
   'INTERRUPTED [0] (exit 143) echo half; echo $$ >one.pid; sleep 300' 'run-suites: exit: 130'
-# The signal lands inside a pass: a stand-in for `awk`, which reads the last line of a log for a
-# DIED verdict, sends it while the other command still runs.
 mkdir fakes
-printf '#!/bin/sh\nkill -TERM "$(cat runner.pid)"\nsleep 0.5\n' >fakes/awk
-chmod +x fakes/awk
-PATH="$TMP/fakes:$PATH" bash -c 'echo $$ >runner.pid; exec "$@"' x "$RUN" --jobs 2 \
-  'sleep 0.5; false' 'echo $$ >mid.pid; sleep 300' >mid.out 2>&1 &
-ended "$!"
-out=$(cat mid.out)
-check "a signal while another command is being reported ends the rest too" "rc=$rc -- $out" \
-  eval '[ "$rc" -eq 130 ] && gone mid.pid && has "^INTERRUPTED \[1\] (exit 143, " "$out"'
 # The signal lands while the last log is replayed, with nothing left to end: still no pass.
-printf '#!/bin/sh\n/bin/cat\nkill -TERM "$(/bin/cat late.pid)"\nsleep 0.5\n' >fakes/cat
+printf '#!/bin/sh\n/bin/cat\nkill -TERM "$(/bin/cat last.pid)"\nsleep 0.5\n' >fakes/cat
 chmod +x fakes/cat
-PATH="$TMP/fakes:$PATH" bash -c 'echo $$ >late.pid; exec "$@"' x "$RUN" --jobs 1 'echo fine' >late.out 2>&1 &
+PATH="$TMP/fakes:$PATH" bash -c 'echo $$ >last.pid; exec "$@"' x "$RUN" --jobs 1 'echo fine' >last.out 2>&1 &
 ended "$!"
-out=$(cat late.out)
+out=$(cat last.out)
 check "a signal after the last suite passed is no pass" "rc=$rc -- $out" \
   eval '[ "$rc" -eq 130 ] && has "^PASS \[0\]" "$out" && [ "$(tail -n 1 <<<"$out")" = "run-suites: exit: 130" ]'
 ended "$grace"
@@ -223,6 +245,29 @@ out=$(cat slow.out)
 check "one past --timeout that ignores TERM is killed and fails" "rc=$rc -- $out" \
   eval '[ "$rc" -eq 1 ] && has "^TIMED OUT \[0\] (exit 137, " "$out" && gone stuck.pid'
 check "a process a finished one left running is ended" "$out" eval 'has "^PASS \[1\]" "$out" && gone left.pid'
+# due <label> <run> <status> <verdict line's start> <pid file>...: gone while the reader still takes nothing.
+due() {
+  local label=$1 name=$2 want=$3 line=$4 tries=0 still=""
+  shift 4
+  while ! gone "$@"; do
+    [ "$tries" -lt 120 ] || { still="a process still runs; "; break; }
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  [ ! -s "$name.out" ] && [ ! -e go ] || still="${still}the reader was not blocked; "
+  DUE+=("$label|$name|$want|$line|$still")
+}
+DUE=()
+due "with its reader blocked, a signal kills every group that ignores TERM" both 130 'INTERRUPTED \[1\] (exit 137, ' both1.pid both2.pid
+due "with its reader blocked, a signal in plain running ends the rest" plain 130 'INTERRUPTED \[1\] (exit 143, ' plain2.pid
+due "with its reader blocked, a timeout ends the one it is for" late 1 'TIMED OUT \[1\] (exit 143, ' late2.pid
+: >go
+for each in "${DUE[@]}"; do
+  IFS='|' read -r label name want line still <<<"$each"
+  [ -n "$still" ] || ended "${!name}"
+  check "$label" "$still$(tail -n 4 "$name.out")" \
+    eval '[ -z "$still" ] && [ "$(tail -n 1 "$name.out")" = "run-suites: exit: $want" ] && grep -q "^$line" "$name.out"'
+done
 
 left=$(ls -A "$TMP/tmp")
 check "no run left its scratch behind" "$left" [ -z "$left" ]
