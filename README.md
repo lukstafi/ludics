@@ -410,7 +410,9 @@ contiguous parts of the case list, closing with `SHARD: part I of N, <n> of <m> 
 workflow that runs every I of the N. A suite hands its arguments to `run_tests "${tests[@]}" -- "$@"`, and a call without the
 `--` is refused, so a new suite cannot silently run whole when given case names. Every case `run_tests` is
 given must already be a defined function, or the run is refused before any case: PR #415 defined a
-case inside another case's body, which a full run reached but a subset could never select. A failed
+case inside another case's body, which a full run reached but a subset could never select. Every
+`test_*` function the suite defines must be on that list, or the run is refused by its name: PR #1988
+added a case without listing it, and the suite passed without running it. A failed
 case does not end the run (#809): `run_tests` runs each case in a subshell of its own, so a failure
 is tallied, the cases after it still run and report, and the run closes with `FAILED: <n> of <m>
 cases: <case>...` on stderr and exits with the first failed case's status. Nothing a case sets in
