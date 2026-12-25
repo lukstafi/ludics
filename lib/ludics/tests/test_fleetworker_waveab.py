@@ -475,8 +475,8 @@ class DeclaredArms(BaseWaveAb):
         self.plant("w-decl", "c", NEON_ARM, 1, first=300)
         self.plant("w-decl", "n", NEON_NATIVE_ARM, 1, first=400)
         reading = self.d2(self.document(opposed, other))
-        self.assertTrue(reading["ready"])
-        self.assertEqual(reading["at_ten"], {"cli/gemini gemini-4-neon-high": 11, "subagent/gemini gemini-4-neon-high": 11})
+        self.assertEqual(reading["at_ten"], {"cli/gemini gemini-4-neon-high": 10, "subagent/gemini gemini-4-neon-high": 10})
+        self.assertEqual(reading["below_ten"], {FOLDED_NEON: 2}, "each wave's rows by its own declaration")
 
     def test_another_model_a_missing_effort_and_a_reassigned_row_stay_out_of_the_arm(self) -> None:
         wpath = self.make_wave("w-part", split=SPLIT, profiles=PROFILES)
@@ -492,23 +492,51 @@ class DeclaredArms(BaseWaveAb):
         })
         self.assertEqual(reading["by_transport"], {})
 
+    def test_profiles_that_leave_the_effort_unnamed_declare_no_arm_to_fold(self) -> None:
+        bare = {"cli": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol"},
+                "native": {"transport": "subagent", "kind": "codex", "model": "gpt-6.2-sol"}, "neon": PROFILES["neon"]}
+        wpath = self.make_wave("w-bare", split={**SPLIT, "odd": "cli"}, profiles=bare)
+        self.plant("w-bare", "c", ("cli", "codex", "gpt-6.2-sol"), 5, first=101)
+        self.plant("w-bare", "n", ("subagent", "codex", "gpt-6.2-sol"), 5, first=201)
+        reading = self.d2(self.document(wpath))
+        self.assertEqual(reading["below_ten"], {"cli/codex gpt-6.2-sol": 5, "subagent/codex gpt-6.2-sol": 5})
+
+    def test_a_declared_split_leaves_an_unsplit_waves_reading_and_parity_alone(self) -> None:
+        chosen = self.make_wave("w-load", profiles=PROFILES)
+        self.plant("w-load", "s", SOL_ARM, 10, first=101)
+        self.plant("w-load", "c", NEON_ARM, 5, first=200)
+        self.plant("w-load", "n", NEON_NATIVE_ARM, 5, first=300)
+        alone = self.document(chosen)
+        declaring = self.make_wave("w-decl", split=SPLIT, profiles=PROFILES)
+        self.plant("w-decl", "c", NEON_ARM, 1, first=400, state="pending", tier="D1")
+        self.plant("w-decl", "n", NEON_NATIVE_ARM, 1, first=500, state="pending", tier="D1")
+        pooled = self.document(chosen, declaring)
+        self.assertFalse(self.d2(pooled)["ready"])
+        self.assertEqual(self.d2(pooled), self.d2(alone))
+        self.assertEqual(pooled["waves"][0]["parity"], alone["waves"][0]["parity"])
+        self.assertEqual(pooled["waves"][1]["parity"], {FOLDED_NEON: {"odd": 0, "even": 2, "no_number": 0}})
+        # In one tier group too: the declared arm is one, and the unsplit wave's rows keep their tuples.
+        self.plant("w-decl", "d", NEON_ARM, 3, first=600)
+        self.plant("w-decl", "e", NEON_NATIVE_ARM, 3, first=700)
+        self.assertEqual(self.d2(self.document(chosen, declaring))["below_ten"], {
+            "cli/gemini gemini-4-neon-high": 5, "subagent/gemini gemini-4-neon-high": 5, FOLDED_NEON: 6})
+
     def test_waves_that_declare_the_arm_under_different_transports_share_it(self) -> None:
         first = self.make_wave("w-cli", split=SPLIT, profiles=PROFILES)
         self.plant("w-cli", "c", NEON_ARM, 4, first=100)
         second = self.make_wave("w-nat", split={**SPLIT, "even": "neon-native"}, profiles=PROFILES)
         self.plant("w-nat", "n", NEON_NATIVE_ARM, 3, first=200)
-        chosen = self.make_wave("w-load", profiles=PROFILES)
-        self.plant("w-load", "c", NEON_ARM, 2, first=300)
-        self.assertEqual(self.d2(self.document(first, second, chosen))["below_ten"], {FOLDED_NEON: 9})
-        self.assertEqual(self.d2(self.document(second, first, chosen))["below_ten"], {FOLDED_NEON: 9})
+        self.assertEqual(self.d2(self.document(first, second))["below_ten"], {FOLDED_NEON: 7})
+        self.assertEqual(self.d2(self.document(second, first))["below_ten"], {FOLDED_NEON: 7})
 
-    def test_a_wave_without_a_split_does_not_widen_the_declared_arm(self) -> None:
+    def test_an_unsplit_wave_pools_by_its_own_tuple_and_never_widens_the_declared_arm(self) -> None:
         declaring = self.make_wave("w-cli", split=SPLIT, profiles=PROFILES)
         self.plant("w-cli", "c", NEON_ARM, 4, first=100)
         chosen = self.make_wave("w-load", profiles=PROFILES)
         self.plant("w-load", "n", NEON_NATIVE_ARM, 3, first=200)
+        self.plant("w-load", "c", NEON_ARM, 2, first=300)
         self.assertEqual(self.d2(self.document(declaring, chosen))["below_ten"],
-                         {"cli/gemini gemini-4-neon-high": 4, "subagent/gemini gemini-4-neon-high": 3})
+                         {"cli/gemini gemini-4-neon-high": 6, "subagent/gemini gemini-4-neon-high": 3})
 
 
 class MissingPartialAndErrors(BaseWaveAb):

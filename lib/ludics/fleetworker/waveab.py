@@ -48,16 +48,18 @@ GROUPING, THRESHOLD, AND HONESTY RULES:
     no model or profile names are hard-coded and no spelling is normalised. An incomplete arm (any
     missing component) stays visible in the table but cannot establish readiness.
   - THE DECLARED ARM (ludics#1565). A ``split`` that names profiles declares its arms by kind and
-    model, as ``wave prep`` reads them (waveprep.py, THE ISSUE-NUMBER SPLIT), so the transports the
-    declaring waves' rows of that kind and model ran under are one arm here (``declared_folds``),
-    labelled with all of them (``cli+subagent/gemini <model>``). Readiness, host balance, parity and
-    the comparison take that arm whole, each cell and reading with its ``by_transport`` breakdown
-    beside it. The row's model (``<model>/<effort>``) must equal the profile's as prep records it:
-    where either leaves a part unnamed, nothing says the two ran alike, and they stay apart. Not
-    folded either: a kind and model that some named split sets against itself (its arms differ in
-    transport alone, which is then what it compares), a wave without a ``split``, and the text form,
-    which names no profile. Such a wave's rows still join the arm of their own tuple, folded or not.
-    ``tasks[].arm`` stays the row's own tuple, which ``wave ab-pairs`` pairs by.
+    model (waveprep.py, THE ISSUE-NUMBER SPLIT), so its wave's rows of one such kind and model are
+    one arm whatever transports they ran under, labelled with all of them (``cli+subagent/gemini
+    <model>``). Readiness, host balance, parity and the comparison take that arm whole, each cell
+    and reading with its ``by_transport`` breakdown beside it. The fold is by the row's own wave and
+    among the rows compared (a tier group's, or a wave's for parity): no row elsewhere changes it,
+    and a row of a wave that declares no arm keeps its own tuple, so it shares a declared arm only
+    while that arm ran under the one transport they have in common. The row's model
+    (``<model>/<effort>``) must equal the profile's as prep records it, and a profile that leaves
+    its model or its effort unnamed declares nothing to fold (a gemini model's slug carries its
+    effort): each box's own default then decides, so nothing says the two ran alike. A split whose
+    arms are one kind and model compares their transports, and is not folded; the text form names no
+    profile. ``tasks[].arm`` stays the row's own tuple, which ``wave ab-pairs`` pairs by.
   - ``GROUPS`` partitions ``waveprep.TIERS`` into ``D1+D1/D2``, ``D2``, and ``D2/D3+D3``. Rows with
     no tier or a value outside ``TIERS`` land in ``untiered`` and never count toward a threshold.
   - Rows carrying a nonblank ``reassignment_reason`` (#1275) are set apart from the comparison
@@ -298,25 +300,27 @@ def arm_of(row: dict[str, Any]) -> Arm:
     return Arm(part("transport"), part("kind"), part("model"))
 
 
-def declared_folds(waves: list[Wave], tasks: list[Task]) -> dict[Arm, Arm]:
-    """Each row arm that is one transport of a declared arm, and that arm (THE DECLARED ARM, the header)."""
-    declared: dict[str, set[tuple[str, str]]] = {}
-    opposed: set[tuple[str, str]] = set()
-    for w in waves:
-        arms = [w.profiles[name] for name in w.split_arms.values()]
-        keys = [(arm.kind, board_model(arm.model, arm.effort)) for arm in arms]
-        declared[w.wave] = set(keys)
-        opposed |= {key for key in keys if keys.count(key) > 1}
+def declared_arms(wave: Wave) -> frozenset[tuple[str, str]]:
+    """The (kind, model) of each arm the wave's ``split`` declares (THE DECLARED ARM, the header)."""
+    arms = [wave.profiles[name] for name in wave.split_arms.values()]
+    keys = [(a.kind, board_model(a.model, a.effort)) for a in arms if a.model and (a.effort or a.kind == "gemini")]
+    return frozenset(key for key in keys if keys.count(key) == 1)
+
+
+def by_arm(rows: list[Task], declared: dict[str, frozenset[tuple[str, str]]]) -> dict[Arm, list[Task]]:
+    """The rows by the arm the table compares: a declared arm over its transports here, else the row's own."""
+    def folds(t: Task) -> bool:
+        return t.arm.complete and (t.arm.kind, t.arm.model) in declared[t.wave]
+
     ran: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
-    for t in tasks:
-        key = (t.arm.kind, t.arm.model)
-        if t.arm.complete and not t.reassigned and key in declared[t.wave] - opposed:
-            ran[key].add(t.arm.transport)
-    return {
-        Arm(transport, kind, model): Arm("+".join(sorted(transports)), kind, model)
-        for (kind, model), transports in ran.items() if len(transports) > 1
-        for transport in transports
-    }
+    for t in rows:
+        if folds(t):
+            ran[(t.arm.kind, t.arm.model)].add(t.arm.transport)
+    out: dict[Arm, list[Task]] = collections.defaultdict(list)
+    for t in rows:
+        transport = "+".join(sorted(ran[(t.arm.kind, t.arm.model)])) if folds(t) else t.arm.transport
+        out[Arm(transport, t.arm.kind, t.arm.model)].append(t)
+    return {arm: out[arm] for arm in sorted(out, key=lambda a: (a.transport, a.kind, a.model))}
 
 
 def group_of(tier: str | None) -> str:
@@ -910,12 +914,7 @@ def build_document(
     notes: list[str],
     errors: list[dict[str, str]],
 ) -> dict[str, Any]:
-    folds = declared_folds(waves, tasks)
-    folded = set(folds.values())
-
-    def table_arm(t: Task) -> Arm:
-        return folds.get(t.arm, t.arm)
-
+    declared = {w.wave: declared_arms(w) for w in waves}
     by_wave: dict[str, list[Task]] = collections.defaultdict(list)
     for t in tasks:
         by_wave[t.wave].append(t)
@@ -925,9 +924,7 @@ def build_document(
         wtasks = by_wave[w.wave]
         non_reassigned = [t for t in wtasks if not t.reassigned]
         parity_by_arm: dict[str, dict[str, int]] = {}
-        arms_here = sorted({table_arm(t) for t in non_reassigned}, key=lambda a: (a.transport, a.kind, a.model))
-        for arm in arms_here:
-            arm_rows = [t for t in non_reassigned if table_arm(t) == arm]
+        for arm, arm_rows in by_arm(non_reassigned, declared).items():
             parity_by_arm[arm.label] = {
                 "odd": sum(1 for t in arm_rows if t.issue_number is not None and t.issue_number % 2 == 1),
                 "even": sum(1 for t in arm_rows if t.issue_number is not None and t.issue_number % 2 == 0),
@@ -947,30 +944,26 @@ def build_document(
     non_reassigned_all = [t for t in tasks if not t.reassigned]
     reassigned_all = [t for t in tasks if t.reassigned]
 
-    by_cell: dict[tuple[str, Arm], list[Task]] = collections.defaultdict(list)
-    for t in non_reassigned_all:
-        by_cell[(t.group, table_arm(t))].append(t)
-
     group_order = [*GROUP_NAMES, UNTIERED]
     cells: list[dict[str, Any]] = []
     host_sections: list[dict[str, Any]] = []
     readings: list[dict[str, Any]] = []
 
     for gname in group_order:
-        arms_in_group = sorted({arm for grp, arm in by_cell if grp == gname}, key=lambda a: (a.transport, a.kind, a.model))
+        arms_in_group = by_arm([t for t in non_reassigned_all if t.group == gname], declared)
         group_arm_hosts: list[dict[str, int]] = []
         group_merged_by_arm: dict[str, int] = {}
         group_by_transport: dict[str, dict[str, int]] = {}
-        for arm in arms_in_group:
-            rows_here = by_cell[(gname, arm)]
+        for arm, rows_here in arms_in_group.items():
             cell = _cell(gname, arm, rows_here)
-            row_arms = sorted({t.arm for t in rows_here}, key=lambda a: a.transport) if arm in folded else []
-            cell["by_transport"] = [_cell(gname, a, [t for t in rows_here if t.arm == a]) for a in row_arms]
+            row_arms = sorted({t.arm for t in rows_here}, key=lambda a: a.transport)
+            parts = [_cell(gname, a, [t for t in rows_here if t.arm == a]) for a in row_arms] if len(row_arms) > 1 else []
+            cell["by_transport"] = parts
             cells.append(cell)
             group_arm_hosts.append(cell["hosts"])
             group_merged_by_arm[arm.label] = cell["merged"]
-            if row_arms:
-                group_by_transport[arm.label] = {a.transport: part["merged"] for a, part in zip(row_arms, cell["by_transport"])}
+            if parts:
+                group_by_transport[arm.label] = {part["arm"]["transport"]: part["merged"] for part in parts}
 
         if arms_in_group:
             balance = host_balance(group_arm_hosts)
