@@ -14,8 +14,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime, timedelta
 from typing import Any, assert_never, cast, get_args
 from pathlib import Path
 from unittest import mock
@@ -25,7 +28,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.tests import test_fleetworker_registry as ledger, test_prreview_measurement as gh
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics import cli
-from ludics.fleetworker import assign, boardstore, execution, leg as legverb, placement, revision
+from ludics.fleetworker import assign, batchlog, boardstore, execution, leg as legverb, placement, revision, runtimes
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
                                        halt_refusals as real_halt_refusals, leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks, step as real_step, write_status as real_write_status)
@@ -1420,6 +1423,82 @@ def owed(request_id: str = "a", host: str | None = "tuf", **fields: Any) -> dict
     return out
 
 
+class ReadBox(unittest.TestCase):
+    """THE RANKING's read of one box, its far side run here behind a stand-in ssh."""
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-readbox."))
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.tool("ssh", 'cat > "$0.stdin"\n[ -z "$FAKE_RC" ] || { echo "$FAKE_SAID" >&2; exit "$FAKE_RC"; }\nexec bash -c "${@: -1}" < "$0.stdin"\n')
+        self.holders = self.tool("skills/issue-wave/scripts/fleet-worker.sh", 'printf "%s\\n" "$*" >> "$0.asked"\ncat "$0.lines"\n')
+        self.lines("")
+        self.log = os.path.join(self.dir, "slots", "rog", batchlog.NAME)
+        os.makedirs(os.path.dirname(self.log))
+        environ = mock.patch.dict(os.environ, {"PATH": f"{self.dir}:{os.environ['PATH']}", "HOME": self.dir, "FAKE_RC": "", "FAKE_SAID": "",
+                                               "FLEET_SLOT_STATE": os.path.join(self.dir, "slots")})
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.cfg = load_config(SCRIPT, {"HOME": self.dir, "FLEET_BOXES": ROSTER, "FLEET_LOCAL_BOX": "mac",
+                                        "FLEET_SKILLS_REPO": os.path.join(self.dir, "skills")})
+
+    def tool(self, name: str, text: str) -> str:
+        path = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("#!/usr/bin/env bash\n" + text)
+        os.chmod(path, 0o755)
+        return path
+
+    def lines(self, text: str) -> None:
+        with open(self.holders + ".lines", "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_a_box_gives_its_clock_its_slots_and_its_batches(self) -> None:
+        line = {"started": "2026-12-25T01:00:00+00:00", "ended": "2026-12-25T01:30:00+00:00", "exit": 0, "command": "gate"}
+        with open(self.log, "w", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\nno JSON\n")
+        self.lines('{"event":"held","slot":1}\n{"event":"waiting"}\n')
+        before = int(time.time())
+        word, box = assign.read_box(self.cfg, "rog")
+        assert isinstance(box, runtimes.Box), box
+        self.assertEqual((word, [line["event"] for line in box.slots], [b.command for b in box.log.batches]), (("up", ""), ["held", "waiting"], ["gate"]))
+        self.assertTrue(before <= box.log.now <= time.time())
+        with open(self.holders + ".asked", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "execution slot --holders\n")
+
+    def test_a_box_that_has_no_log_or_no_batch_now_is_read_all_the_same(self) -> None:
+        self.assertEqual([(word, box.log.batches, box.slots) if isinstance(box, runtimes.Box) else box
+                          for word, box in [assign.read_box(self.cfg, "rog")]], [(("up", ""), [], [])])
+        os.makedirs(os.path.join(self.dir, "slots", "mac"))
+        word, box = assign.read_box(self.cfg, "mac")
+        self.assertEqual((word, isinstance(box, runtimes.Box)), (None, True), "this box: no ssh, so no word of one")
+
+    def test_an_answer_that_is_not_whole_is_unread(self) -> None:
+        for name, text in (("a line that is no JSON", "WARNING\n"), ("a line that is no object", "[1]\n")):
+            with self.subTest(name):
+                self.lines(text)
+                word, box = assign.read_box(self.cfg, "rog")
+                self.assertEqual((word, box), (("up", ""), "exit 0"))
+        os.unlink(self.holders + ".lines")
+        word, box = assign.read_box(self.cfg, "rog")
+        self.assertEqual(word, ("up", ""))
+        self.assertIn("exit 9, ", str(box))
+
+    def test_the_ssh_status_is_the_probes_word(self) -> None:
+        denied = "me@rog: Permission denied (publickey)."
+        for rc, said, word in (("255", "ssh: connect to host rog port 22: Connection timed out",
+                                ("asleep", "ssh: connect to host rog port 22: Connection timed out")),
+                               ("255", denied, None), ("255", "Host key verification failed.", None),
+                               ("1", "x", ("up", "")), ("124", "", None), ("127", "no ssh", None)):
+            with self.subTest(rc=rc, said=said), mock.patch.dict(os.environ, {"FAKE_RC": rc, "FAKE_SAID": said}):
+                got, box = assign.read_box(self.cfg, "rog")
+                self.assertEqual((got, str(box).split(",")[0]), (word, f"exit {rc}"))
+
+    def test_a_box_outside_the_roster_is_unread(self) -> None:
+        word, box = assign.read_box(self.cfg, "gone")
+        self.assertEqual((word, isinstance(box, str)), (None, True))
+
+
 class Placement(AssignHarness):
     """THE PLACEMENT (ludics#1694): a correctness runner that names a need is placed, inside one call, on
     the first eligible box that takes it -- its own first when it names one -- and a measurement never moves."""
@@ -1433,6 +1512,17 @@ class Placement(AssignHarness):
         ordered = mock.patch.object(placement, "project_order", side_effect=lambda *_: self.order)  # pyright: ignore[reportUnknownLambdaType]
         ordered.start()
         self.addCleanup(ordered.stop)
+        # THE RANKING's read of each box: none here unless a test gives one, and never the real box.
+        self.boxes: dict[str, runtimes.Box] = {}
+        self.reads: list[str] = []
+
+        def read(_cfg: Config, box: str) -> tuple[tuple[str, str] | None, runtimes.Box | str]:
+            self.reads.append(box)
+            return None, self.boxes.get(box, "no fixture")
+
+        reading = mock.patch.object(assign, "read_box", side_effect=read)
+        reading.start()
+        self.addCleanup(reading.stop)
 
     def place(self, *blocks: dict[str, Any], answers: dict[str, StepResult], records: Sequence[dict[str, Any]] = (),
               extra: Sequence[str] = ()) -> tuple[int, str, str]:
@@ -1456,7 +1546,7 @@ class Placement(AssignHarness):
                           ("minix", "floor_others=0")])
         self.assertEqual([c[-1] for c in self.calls], ["a.on-rog", "b.on-rog", "c.on-minix"])
         self.assertIn("ASSIGN NO ROOM c rog: only 70 GiB free, need 93 GiB", err)
-        self.assertIn("placed: minix (request c; no room: rog)", out)
+        self.assertIn("placed: minix (request c; no room: rog; no recorded time of this command there)", out)
 
     def test_named_home_counts_the_listing_and_new_dispatches_once(self) -> None:
         self.order = placement.Order(disk=legverb.DiskPolicy("45", 31))
@@ -1467,7 +1557,7 @@ class Placement(AssignHarness):
         self.assertEqual(rc, 0, err)
         self.assertIn("floor_others=1", room.call_args_list[0].args[4])
         self.assertIn("floor_others=2", room.call_args_list[1].args[4])
-        self.assertIn("placed: rog (request b; no room: tuf)", out)
+        self.assertIn("placed: rog (request b; no room: tuf; no recorded time of this command there)", out)
 
     def test_a_reserved_request_waits_for_disk_on_its_own_box(self) -> None:
         self.order = placement.Order(disk=legverb.DiskPolicy(writes=31))
@@ -1522,7 +1612,7 @@ class Placement(AssignHarness):
         self.assertIn("EXECUTION_ASSIGNED a.on-minix\n", out)
         self.assertIn(f"--request a.on-minix --rev {SHA} --checkout /srv/minix/r --worktree /srv/minix/r-placed/{WORKER}-1"
                       " --wait-window -- tools/test-run.sh run runtest", out)
-        self.assertIn("placed: minix (request a; full: tuf rog)", out)
+        self.assertIn("placed: minix (request a; full: tuf rog; no recorded time of this command there)", out)
         self.assertIn(f"ASSIGN ASSIGNED a.on-minix correctness minix {SHA}", err)
         self.assertEqual(self.placements, [("w", WORKER, "minix", f"/srv/minix/r-placed/{WORKER}-1")])
         self.assertNotIn("/srv/tuf", out.split("EXECUTION_ASSIGNED", 1)[1], "the named box's paths never reach the alternate")
@@ -1538,11 +1628,166 @@ class Placement(AssignHarness):
         self.order = placement.Order({"cc": ["minix", "rog"]}, source="fixture order")
         rc, out, _ = self.place(owed("a", host=None), answers={"a.on-minix": StepResult(0, "{}"), "a.on-rog": StepResult(0, "{}")})
         self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-minix"]]))
-        self.assertIn("placed: minix (request a; the first box of need cc's order)", out)
+        self.assertIn("placed: minix (request a; the first box of need cc's order; no recorded time of this command there)", out)
         self.order = placement.Order(source="no file")  # no order: the roster's
         self.calls.clear()
         rc, _, _ = self.place(owed("b", host=None), answers={"b.on-rog": StepResult(0, "{}")})
         self.assertEqual((rc, self.calls), (0, [["execution", "run", "b.on-rog"]]))
+
+    def timed(self, minutes: float, *slots: dict[str, Any], box: str = "", runs: int = 1, command: str = "tools/test-run.sh run runtest",
+              kind: str = "cpu") -> runtimes.Box:
+        """THE RANKING's read of ``box``: ``runs`` passes of ``owed``'s command there, and its slots."""
+        ran = [{"started": f"2026-12-25T0{n}:00:00+00:00", "ended": (datetime.fromisoformat(f"2026-12-25T0{n}:00:00+00:00")
+                + timedelta(minutes=minutes)).isoformat(), "exit": 0, "command": command, "kind": kind,
+                "checkout": f"/srv/{box}/r-placed/x-{n}"} for n in range(runs)]
+        batches = [batch for line in ran if (batch := batchlog.batch_of(line)) is not None]
+        return runtimes.Box(runtimes.Log(batches, datetime.fromisoformat("2026-12-25T12:00:00+00:00").timestamp()), slots)
+
+    @staticmethod
+    def busy(index: int, minutes: int, request: str | None = None, checkout: str = "/srv/x") -> dict[str, Any]:
+        """A held slot whose batch, of no recorded kind, has run for ``minutes``."""
+        taken = datetime.fromisoformat("2026-12-25T12:00:00+00:00") - timedelta(minutes=minutes)
+        return {"event": "held", "slot": index, "record": {"verdict": "confirmed", "taken": taken.isoformat(), "batch": {
+            "request": request, "command": "x", "checkout": checkout, "cwd": checkout, "kind": "cpu"}}}
+
+    def first(self, *names: str) -> dict[str, StepResult]:
+        return {name: StepResult(0, "{}") for name in names}
+
+    def test_the_box_expected_to_finish_first_is_asked_first(self) -> None:
+        """Done when (ludics#2055): the project's order is rog, minix, tuf; the times are the reverse."""
+        self.boxes = {box: self.timed(m, box=box, runs=2) for box, m in (("rog", 53), ("minix", 40), ("tuf", 30))}
+        rc, out, err = self.place(owed("a", host=None), answers=self.first("a.on-tuf"))
+        self.assertEqual((rc, self.calls, sorted(self.reads)), (0, [["execution", "run", "a.on-tuf"]], ["minix", "rog", "tuf"]), err)
+        self.assertIn("placed: tuf (request a; expected to finish first, in about 30 min (median of 2 runs 30 min, wait 0 min))\n", out)
+        self.assertIn("ASSIGN PLACED a.on-tuf tuf: for request a; expected to finish first, in about 30 min", err)
+        self.calls.clear()
+        full = StepResult(ASSIGN_CAPACITY, "")
+        rc, out, _ = self.place(owed("a", host=None), answers={"a.on-tuf": full, **self.first("a.on-minix")})
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-tuf"], ["execution", "run", "a.on-minix"]]))
+        self.assertIn("placed: minix (request a; full: tuf; of those left, expected to finish first, in about 40 min (", out)
+
+    def test_a_queue_can_make_the_faster_box_the_later_one(self) -> None:
+        self.boxes = {"rog": self.timed(30, self.busy(1, 25), box="rog"), "minix": self.timed(50, box="minix")}
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": "minix=1 rog=1"})
+        rc, out, err = self.place(owed("a", host=None), answers=self.first("a.on-minix"))
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-minix"]]), err)
+        self.assertIn("median of 1 run 50 min, wait 0 min", out)
+        self.boxes["rog"] = self.timed(30, self.busy(1, 15), box="rog")
+        self.calls.clear()
+        rc, out, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"))
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-rog"]]), err)
+        self.assertIn("in about 45 min (median of 1 run 30 min, wait 15 min)", out)
+
+    def test_with_no_recorded_time_the_order_is_the_projects_and_the_message_says_so(self) -> None:
+        targeted = "tools/test-run.sh run test/one"
+        self.boxes = {"rog": self.timed(0, box="rog", runs=0), "minix": self.timed(1, box="minix", command=targeted),
+                      "tuf": self.timed(1, box="elsewhere")}
+        rc, out, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"))
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-rog"]]), err)
+        self.assertIn("placed: rog (request a; the first box of need cc's order; no recorded time of this command there)", out)
+
+    def test_a_box_without_a_time_or_unread_keeps_its_place(self) -> None:
+        self.boxes = {"minix": self.timed(50, box="minix"), "tuf": self.timed(30, box="tuf")}
+        full = StepResult(ASSIGN_CAPACITY, "")
+        rc, out, err = self.place(owed("a", host=None), answers={"a.on-rog": full, "a.on-tuf": full, **self.first("a.on-minix")})
+        self.assertEqual((rc, [c[-1] for c in self.calls]), (0, ["a.on-rog", "a.on-tuf", "a.on-minix"]), err)
+        self.assertIn("ASSIGN NOTE a: rog keeps its place, unranked: its batch log and slots were not read (no fixture)", err)
+        self.assertIn("(request a; full: rog tuf; of those left, expected", out)
+
+    def test_a_named_box_that_takes_its_run_and_a_request_that_is_not_ranked_read_nothing(self) -> None:
+        self.boxes = {box: self.timed(m, box=box) for box, m in (("rog", 50), ("minix", 30))}
+        full = StepResult(ASSIGN_CAPACITY, "")
+        self.place(owed("a"), answers=self.first("a"))
+        self.place({**owed("b", host=None, leg_options=["--file", "/f"]), "runner": ["r", "{file}"]}, answers=self.first("b.on-rog"))
+        self.place(owed("c", host=None), answers=self.first("c.on-rog"), extra=["--skip", "minix", "--skip", "tuf"])
+        self.place({k: v for k, v in owed("d").items() if k != "needs"}, answers={"d": full})
+        done = {"request_id": "e", "state": "concluded", "checkout": owed()["checkout"],
+                "request": {**BASE, **owed("e"), "worker": WORKER}}
+        self.place(owed("e"), answers={}, records=[done])
+        with mock.patch.object(assign, "halt_refusals", return_value={"f": "halted"}):
+            self.place(owed("f", host=None), answers={})
+        self.assertEqual(self.reads, [])
+        self.assertEqual([c[-1] for c in self.calls], ["a", "b.on-rog", "c.on-rog", "d"])
+        rc, out, _ = self.place(owed("g"), answers={"g": full, **self.first("g.on-minix")}, extra=["--skip", "tuf"])
+        self.assertEqual((rc, sorted(self.reads)), (0, ["minix", "rog"]), "a full home: its alternates are ranked")
+        self.assertIn("placed: minix (request g; full: tuf; of those left, expected to finish first,", out)
+
+    def test_a_skipped_box_and_one_known_not_to_answer_are_not_read(self) -> None:
+        self.boxes = {box: self.timed(m, box=box) for box, m in (("rog", 50), ("minix", 40), ("tuf", 30))}
+        rc, _, err = self.place(owed("a", host=None), answers=self.first("a.on-minix"), extra=["--skip", "tuf"])
+        self.assertEqual((rc, sorted(self.reads)), (0, ["minix", "rog"]), err)
+
+    def test_the_reads_ssh_is_the_probe(self) -> None:
+        def read(_cfg: Config, box: str) -> tuple[tuple[str, str], runtimes.Box | str]:
+            return (("asleep", "timed out"), "exit 255") if box == "rog" else (("up", ""), self.timed(30, box=box))
+
+        status = os.path.join(self.dir, "status.json")
+        full = StepResult(ASSIGN_CAPACITY, "")
+        with mock.patch.object(assign, "read_box", side_effect=read), mock.patch.object(assign, "probe") as probe:
+            rc, _, err = self.place(owed("a", host=None), answers={"a.on-minix": full, "a.on-tuf": full}, extra=["--status", status])
+        probe.assert_not_called()
+        self.assertEqual((rc, self.status(status)["asleep"]), (1, ["rog"]), err)
+        self.assertIn("ASSIGN NOTE a: rog is skipped: it is no answering box here (asleep: timed out)", err)
+
+    def test_the_runs_of_one_call_queue_behind_each_other(self) -> None:
+        """One read a box, and a second run counts the first; two of tuf's three slots are free to an ordinary batch."""
+        self.boxes = {"rog": self.timed(50, box="rog"), "minix": self.timed(90, box="minix"), "tuf": self.timed(30, box="tuf")}
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER,
+                                        "FLEET_BOX_CORRECTNESS_SLOTS": "rog=3 minix=3 tuf=3"})
+        rc, out, err = self.place(*(owed(i, host=None) for i in "abc"), answers=self.first("a.on-tuf", "b.on-tuf", "c.on-rog"))
+        self.assertEqual((rc, [c[-1] for c in self.calls]), (0, ["a.on-tuf", "b.on-tuf", "c.on-rog"]), err)
+        self.assertEqual(sorted(self.reads), ["minix", "rog", "tuf"])
+        self.assertIn("placed: rog (request c; expected to finish first, in about 50 min", out)
+
+    def test_an_assigned_run_counts_until_a_batch_there_is_seen_to_be_it(self) -> None:
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": "rog=2 minix=2"})
+        launched = {"request_id": "old", "state": "launching", "created_at": "2026-12-25T11:00:00+00:00", "checkout": "/srv/rog/r-placed/o-1",
+                    "request": {"execution_host": "rog", "kind": "correctness"}}
+        minix = self.timed(45, box="minix")
+        idle, anonymous = self.timed(30, box="rog"), self.busy(2, 9)
+        anonymous["record"]["batch"] = None
+        running = self.timed(30, self.busy(2, 9, "old"), box="rog")
+        waiting = {"event": "waiting", "phase": "window", "order": None, "batch": {"request": "old"}}
+        ended = batchlog.batch_of({"started": "2026-12-25T11:10:00+00:00", "ended": "2026-12-25T11:20:00+00:00", "exit": 1,
+                                   "command": "x", "checkout": "/srv/rog/r-placed/o-1"})
+        assert ended is not None
+        cases: list[tuple[str, runtimes.Box, dict[str, Any], str]] = [
+            # rog's one slot for an ordinary batch: free, unless the assigned run is still to take it.
+            ("not started", idle, launched, "minix"),
+            ("running, by its id", running, launched, "rog"),
+            ("running, by its checkout", self.timed(30, self.busy(2, 9, None, "/srv/rog/r-placed/o-1"), box="rog"), launched, "rog"),
+            ("waiting", self.timed(30, waiting, box="rog"), launched, "rog"),
+            ("ended, not concluded yet", replace(idle, log=replace(idle.log, batches=[*idle.log.batches, ended])), launched, "rog"),
+            ("another box's", idle, {**launched, "request": {"execution_host": "tuf", "kind": "correctness"}}, "rog"),
+            ("concluded", idle, {**launched, "state": "concluded"}, "rog"),
+            ("a standing reservation", idle, {**launched, "request": {"execution_host": "rog", "kind": "correctness", "standing": True}}, "rog"),
+            ("a batch that does not say which it is", self.timed(30, anonymous, box="rog"), launched, "rog"),
+        ]
+        for name, rog, record, box in cases:
+            with self.subTest(name):
+                self.boxes = {"rog": rog, "minix": minix}
+                self.calls.clear()
+                rc, _, err = self.place(owed("a", host=None), answers=self.first(f"a.on-{box}"), records=[record], extra=["--skip", "tuf"])
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", f"a.on-{box}"]]), err)
+
+    def test_the_loops_reserved_slot_and_the_short_lane_are_not_this_runs(self) -> None:
+        """rog's three slots: one a batch's, one the lane, one the loop's once it is reserved."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": "rog=3 minix=3"})
+        loop = {"request_id": "loop", "state": "launching", "slot_reservation": True, "created_at": "2026-12-25T11:00:00+00:00",
+                "request": {"execution_host": "rog", "kind": "correctness"}}
+        self.boxes = {"rog": self.timed(30, self.busy(1, 60), box="rog"), "minix": self.timed(45, box="minix")}
+        for records, box in (([], "rog"), ([loop], "minix")):
+            with self.subTest(box):
+                self.calls.clear()
+                rc, _, err = self.place(owed("a", host=None), answers=self.first(f"a.on-{box}"), records=records, extra=["--skip", "tuf"])
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", f"a.on-{box}"]]), err)
+
+    def test_a_malformed_slot_setting_leaves_the_order(self) -> None:
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": "rog=x"})
+        self.boxes = {"rog": self.timed(50, box="rog"), "minix": self.timed(30, box="minix")}
+        rc, _, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"))
+        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-rog"]]), err)
+        self.assertIn("ASSIGN NOTE a: rog keeps its place, unranked: FLEET_BOX_CORRECTNESS_SLOTS entry must be", err)
 
     def test_a_measurement_is_asked_on_its_box_alone(self) -> None:
         """Done when (ludics#1694): a measurement refused on its box is retried there, never moved."""
@@ -1626,7 +1871,7 @@ class Placement(AssignHarness):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.calls, [["execution", "run", "a"], ["execution", "run", "a.on-minix"], ["execution", "run", "b"]])
         self.assertIn("ASSIGN NOTE a: rog is skipped", err)
-        self.assertIn("placed: minix (request a; full: tuf; skipped: rog)", out)
+        self.assertIn("placed: minix (request a; full: tuf; skipped: rog; no recorded time of this command there)", out)
 
     def test_sleeping_alternates_are_reported_only_for_a_block_no_box_took(self) -> None:
         """Done when (ludics#1743): every awake candidate full and an eligible box asleep, the status names it."""

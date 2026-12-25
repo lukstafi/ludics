@@ -146,8 +146,8 @@ refuses a copy that is no variant.
 
 ## Owed runs placed by need
 
-`--wave` places correctness runs by need (e.g. `cc-full`) on free boxes in `places`, ranked by
-`.github/fleet-placement` (`need <name> <box>...` at `origin/<MAIN>`), then roster.
+`--wave` places correctness runs by need (e.g. `cc-full`) on free `places` boxes: earliest
+finish, else `.github/fleet-placement` (`need <name> <box>...` at `origin/<MAIN>`), then roster.
 `.github/fleet-leg`'s `run-writes-gib` skips disk-short boxes (assign.py, THE PLACEMENT).
 Give the clone unless `hosts`, `legs` or the agent's `checkout` supplies it:
 

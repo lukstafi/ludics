@@ -11,7 +11,7 @@ from typing import Any
 from unittest import mock
 
 from ludics.fleetworker import (
-    assign, boardstore, execution, placement, registry, wave, wavedrive, wavelaunch, waveprep, waveunprep,
+    assign, batchlog, boardstore, execution, placement, registry, runtimes, wave, wavedrive, wavelaunch, waveprep, waveunprep,
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
@@ -135,6 +135,7 @@ class DrivePlacement(DriveCase):
         self.answers: dict[str, list[tuple[int, str]]] = {}
         self.payloads: list[dict[str, Any]] = []
         self.placements: list[tuple[str, str, str, str]] = []
+        self.boxes: dict[str, runtimes.Box] = {}  # THE RANKING's read of each box
         self.asleep: set[str] = set()  # the boxes assign's probe finds not answering
         self.boards = os.path.join(self.dir, "board-store")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -167,8 +168,12 @@ class DrivePlacement(DriveCase):
 
         with (mock.patch.object(execution, "listing", return_value=Done(0, "[]")),
               mock.patch.object(assign, "record_placement", side_effect=place),
-              mock.patch.object(assign, "probe", side_effect=reach)):
+              mock.patch.object(assign, "probe", side_effect=reach),
+              mock.patch.object(assign, "read_box", side_effect=self.read_box)):
             return captured(lambda: assign.cmd_assign(self.assign_cfg, args[2:], call=self.step, resend=self.resend))
+
+    def read_box(self, _cfg: Config, box: str) -> tuple[tuple[str, str] | None, runtimes.Box | str]:
+        return None, self.boxes.get(box, "no fixture")
 
     @staticmethod
     def resend(_cfg: Config, _box: str, _name: str, _file: str) -> Done:
@@ -180,6 +185,26 @@ class DrivePlacement(DriveCase):
                  "clone": "/srv/tuf/r", "checkout": "/srv/tuf/r-worktrees/w1-42", **fields}
         block = {key: value for key, value in block.items() if value is not None}  # None: the field left out
         return f"Owed run.\nEXECUTION_REQUEST\n{json.dumps(block)}\nEND_EXECUTION_REQUEST\n"
+
+    def test_the_box_expected_to_finish_first_is_where_the_tick_places(self) -> None:
+        """THE RANKING (ludics#2055) through the driver: the project's order is minix, rog, tuf."""
+        self.message = self.request(execution_host=None, clone=None, checkout=None)
+        self.answers = {"a.on-tuf": [(0, json.dumps({"resolved_revision": C}))]}
+        for box, minutes in (("minix", 50), ("rog", 40), ("tuf", 30)):
+            batch = batchlog.batch_of({"started": "2026-12-25T01:00:00+00:00", "ended": f"2026-12-25T01:{minutes}:00+00:00", "exit": 0,
+                                       "command": "tools/test-run.sh run runtest", "checkout": f"/srv/{box}/r-placed/w1-7-1"})
+            assert batch is not None
+            self.boxes[box] = runtimes.Box(runtimes.Log([batch], batch.ended.timestamp() + 60), [])
+        with self.world():
+            rc, out = self.once()
+        self.assertEqual(rc, 0, out)
+        with open(f"{self.wavedir}/msgs/t42.w1-42.0199-a.0.assigned.md") as f:
+            sent = f.read()
+        self.assertIn("EXECUTION_ASSIGNED a.on-tuf\n", sent)
+        self.assertIn(f"--request a.on-tuf --rev {C} --checkout /srv/tuf/r --worktree /srv/tuf/r-placed/w1-42-1", sent)
+        self.assertIn("placed: tuf (request a; expected to finish first, in about 30 min (median of 1 run 30 min, wait 0 min))", sent)
+        self.assertEqual(self.board_row()["placements"], [{"box": "tuf", "path": "/srv/tuf/r-placed/w1-42-1"}])
+        self.assertIn("DRIVE t42 turn 0: request answered", out)
 
     def test_a_full_box_is_placed_in_the_same_tick_and_its_result_concluded_by_the_placed_id(self) -> None:
         """Done when (ludics#1694), on the driver's fakes: one tick, one assignment, the board and the message
@@ -196,7 +221,7 @@ class DrivePlacement(DriveCase):
                 sent = f.read()
             self.assertIn("EXECUTION_ASSIGNED a.on-rog\n", sent)
             self.assertIn(f"--request a.on-rog --rev {C} --checkout /srv/rog/r --worktree /srv/rog/r-placed/w1-42-1", sent)
-            self.assertIn("placed: rog (request a; full: tuf minix)", sent)
+            self.assertIn("placed: rog (request a; full: tuf minix; no recorded time of this command there)", sent)
             row = self.board_row()
             self.assertEqual((row["placements"], row["fields"]["exec_hosts"]),
                              ([{"box": "rog", "path": "/srv/rog/r-placed/w1-42-1"}], "far,rog"), "persisted, the row's own")

@@ -127,6 +127,40 @@ class Slots(treestate_cases.Fixture):
                 line = self.lines()[-1]
                 self.assertEqual((line["request"], line["checkout"], line["command"]), (None, None, "echo ran"))
 
+    def test_holders_says_which_batch_runs_and_which_waits(self) -> None:
+        """THE IDENTITY (ludics#2055): what the batch's line will say, a leg's its request and runner, and a waiter's slots."""
+        os.makedirs(self.slots)
+        go = os.path.join(self.dir, "go")
+        marks = self.marks("main-started\n")
+        leg = {batchlog.LEG_ENV: f"w-t1-leg\n2\n{marks}\n/srv/r-placed/w-1"}
+        gate = ("sh", "-c", 'until [ -e "$0" ]; do sleep 0.1; done', go, "make", "-n")
+        ended: list[int] = []
+        threads = [threading.Thread(target=lambda: ended.append(self.batch(*gate, env=leg)[0])),
+                   threading.Thread(target=lambda: ended.append(self.batch(
+                       "true", own=self.wt, flags=("--cpu", "--wait", "60"))[0]))]
+        lines: list[dict[str, Any]] = []
+        try:
+            for thread, event in zip(threads, ("held", "waiting"), strict=True):
+                thread.start()
+                until = time.monotonic() + 60
+                while time.monotonic() < until and not any(line["event"] == event for line in lines):
+                    done = subprocess.run([os.path.join(treestate_cases.CHECKOUT, "scripts", "py"), "-c", treestate_cases.BATCH,
+                                           os.path.join(self.dir, "state"), "--holders"], stdin=subprocess.DEVNULL,
+                                          capture_output=True, text=True, timeout=60, check=True)
+                    lines = [json.loads(line) for line in done.stdout.splitlines()]
+        finally:
+            open(go, "w", encoding="utf-8").close()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join()
+        self.assertEqual(ended, [0, 0])
+        [held], [waiting] = ([line for line in lines if line["event"] == event] for event in ("held", "waiting"))
+        self.assertEqual(held["record"]["batch"], {"request": "w-t1-leg", "command": "make -n", "checkout": "/srv/r-placed/w-1",
+                                                   "cwd": "/srv/r-placed/w-1", "kind": "gpu"})
+        self.assertEqual((waiting["batch"], waiting["place"], waiting["order"]), (
+            {"request": None, "command": "true", "checkout": self.wt, "cwd": self.wt, "kind": "cpu"}, 1, [1]))
+        self.assertEqual([(line["request"], line["command"]) for line in self.lines()], [("w-t1-leg", "make -n"), (None, "true")])
+
     def marks(self, text: str) -> str:
         path = os.path.join(self.dir, "marks")
         with open(path, "w", encoding="utf-8") as f:

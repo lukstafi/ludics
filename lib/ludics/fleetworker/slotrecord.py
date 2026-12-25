@@ -9,7 +9,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -25,7 +25,8 @@ from typing import Any, cast
 # string starting with ``/``; a record written before #1745 has none), and THE SHORT LANE's two
 # (slot.py, ludics#1749): ``short`` (whether the batch declared ``--short``) and ``lane`` (whether the
 # slot it took is the box's short-batch lane), each absent or a JSON boolean; a record without them
-# (one written before #1749) is read as neither. Any other key is not read. A file that is
+# (one written before #1749) is read as neither; and ``batch`` (batchlog.py's THE IDENTITY, ludics#2055),
+# an object, else read as absent, as in a record written before it. Any other key is not read. A file that is
 # empty, longer, not that shape, or not readable is no record ("left no record"), never a partial one.
 
 HOLDER_READ = 65536
@@ -42,18 +43,22 @@ class Holder:
     own_checkout: str | None = None  # --own-checkout's checkout (ludics#1745), None for none
     short: bool = False  # THE SHORT LANE (ludics#1749): the batch declared --short
     lane: bool = False  # ...and the slot it took is the box's short-batch lane
+    batch: Mapping[str, Any] | None = None  # which batch it is, as its line of the batch log will say
 
 
 def record_holder(descriptor: int, command: Sequence[str], deadline: int | None,
                   expires: float | None = None, started: float | None = None,
-                  own_checkout: str | None = None, short: bool = False, lane: bool = False) -> float:
+                  own_checkout: str | None = None, short: bool = False, lane: bool = False,
+                  batch: Mapping[str, Any] | None = None) -> float:
     """Write this process's holder record into the slot file it has locked; the ``started`` it
     wrote, which a rewrite at the command's start passes back (with the same ``own_checkout``,
-    ``short`` and ``lane``).
+    ``short``, ``lane`` and ``batch``).
     Fail-open: a record that cannot be written leaves the drain saying the holder left none."""
     when = time.time() if started is None else started
-    record = {"pid": os.getpid(), "command": list(command), "started": when, "deadline": deadline,
-              "expires": expires, "own_checkout": own_checkout or None, "short": short, "lane": lane}
+    record: dict[str, Any] = {"pid": os.getpid(), "command": list(command), "started": when, "deadline": deadline,
+                              "expires": expires, "own_checkout": own_checkout or None, "short": short, "lane": lane}
+    if batch is not None:
+        record["batch"] = dict(batch)
     data = (json.dumps(record) + "\n").encode("utf-8", "backslashreplace")
     try:
         os.ftruncate(descriptor, 0)
@@ -114,6 +119,7 @@ def read_holder(path: str) -> Holder | None:
     own: Any = record.get("own_checkout")
     short: Any = record.get("short", False)
     lane: Any = record.get("lane", False)
+    batch: Any = record.get("batch")
     if not _whole(pid, PID_MAX) or command is None:
         return None
     if not _finite(started) or (deadline is not None and not _whole(deadline)):
@@ -126,4 +132,4 @@ def read_holder(path: str) -> Holder | None:
         return None
     return Holder(int(pid), command, float(started),
                   None if deadline is None else int(deadline), None if expires is None else float(expires),
-                  own, short, lane)
+                  own, short, lane, cast(dict[str, Any], batch) if isinstance(batch, dict) else None)

@@ -51,6 +51,11 @@ the runner's, which the leg names through ``LEG_ENV``. ``ended`` is the command'
 it left running holds the slot on (group.py).
 
 The file is never trimmed: a line is about 400 bytes.
+
+THE IDENTITY (ludics#2055): the fields that say which batch it is (``IDENTITY``) are also in the
+holder and waiting records of a batch still running or queued (slotrecord.py, slot.py), as the line
+will have them, so that a reader can match it to the lines of earlier ones (runtimes.py). A leg's
+slot would otherwise show only its gate script.
 """
 
 import contextlib
@@ -62,7 +67,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
 
 from ludics.fleetworker.registry import one_line
 
@@ -74,6 +79,7 @@ COMMAND_WIDTH = 1000  # characters of a command kept: a `sh -c` script can be an
 # ignores this.
 LEG_ENV = "FLEET_SLOT_LEG"
 LEG_STARTED = "main-started"  # the mark a leg's shell writes right before it execs its main runner
+IDENTITY = ("request", "command", "checkout", "cwd", "kind")  # THE IDENTITY
 SHOWN_COMMAND = 120  # characters of a command a listing keeps
 SHOWN_WIDTH = 4000  # characters of a listing: every read of the registry carries its records' evidence
 
@@ -121,6 +127,10 @@ class BatchLine:
             "box": box, "pid": os.getpid(), "request": request or None, "command": cut(shlex.join(words), COMMAND_WIDTH),
             "cwd": cwd, "checkout": checkout or None, "kind": kind}
 
+    def identity(self) -> dict[str, Any]:
+        """THE IDENTITY, for the batch's holder and waiting records."""
+        return {key: self.fields[key] for key in IDENTITY}
+
     def took(self, index: int, when: float) -> None:
         """The slot is held, since ``when`` (its holder record's ``started``)."""
         self.fields |= {"slot": index, "waited": round(time.monotonic() - self.asked), "started": stamp(when)}
@@ -135,6 +145,17 @@ class BatchLine:
         with contextlib.suppress(OSError):
             if self.ran():
                 append(self.path, {**self.fields, "ended": stamp(time.time()), "exit": code, "outcome": outcome})
+
+
+@dataclass(frozen=True)
+class Identity:
+    """THE IDENTITY as read: ``None`` for a field it lacks, or gives another type than the grammar's."""
+
+    request: str | None
+    command: str | None
+    checkout: str | None
+    cwd: str | None
+    kind: str | None
 
 
 @dataclass(frozen=True)
@@ -172,6 +193,14 @@ def _time(value: object) -> datetime | None:
     return when if when is not None and when.tzinfo is not None else None
 
 
+def identity_of(value: object) -> Identity | None:
+    """A record's ``batch`` field, or None when it has none."""
+    if not isinstance(value, dict):
+        return None
+    fields = cast(dict[str, Any], value)
+    return Identity(*(_text(fields.get(key)) for key in IDENTITY))
+
+
 def batch_of(line: Mapping[str, Any]) -> Batch | None:
     """One decoded line, or None when it is no batch that ran (THE GRAMMAR)."""
     started, ended, code = _time(line.get("started")), _time(line.get("ended")), _count(line.get("exit"))
@@ -183,7 +212,7 @@ def batch_of(line: Mapping[str, Any]) -> Batch | None:
                  _text(line.get("request")), _text(line.get("checkout")), _text(line.get("cwd")))
 
 
-def is_workers(batch: Batch, request: str, checkout: str) -> bool:
+def is_workers(batch: Batch | Identity, request: str, checkout: str) -> bool:
     """Whether a batch is the worker's whose standing reservation is ``request`` at ``checkout``: it
     named either, or ran in that checkout. Paths are compared as text (execution.py's THE CHECKOUT)."""
     if batch.request == request:
