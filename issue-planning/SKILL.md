@@ -26,13 +26,16 @@ With no argument, one that matches no row, or more than one project, plan nothin
     id=$(uuidgen) && git -C ~/self-improve commit-tree -p origin/main -m "planning <core>: $(hostname), $id" "origin/main^{tree}"
     git -C ~/self-improve push --force-with-lease=refs/planning/<core>: origin <claim>:refs/planning/<core>
 
-`<claim>` is the commit the second command prints; its `uuidgen` word keeps two runs of one second from printing the same one. The push succeeds only while the ref does not exist. When it is rejected (`stale info`), another run holds the plan; read whose it is:
+`<claim>` is the commit the second command prints; its `uuidgen` word keeps two runs of one second from printing the same one. The push succeeds only while the ref does not exist. When it is rejected (`stale info`), another run holds the plan. Read its claim by the commit `ls-remote` prints, `<held>`, never through `FETCH_HEAD`, which every run on this box shares; the last command prints its age in seconds:
 
-    git -C ~/self-improve fetch origin refs/planning/<core>
-    git -C ~/self-improve log -1 --format='%H %cr: %s' FETCH_HEAD
+    git -C ~/self-improve ls-remote origin refs/planning/<core>
+    git -C ~/self-improve fetch origin <held>
+    git -C ~/self-improve log -1 --format=%s <held>
+    echo $(( $(date +%s) - $(git -C ~/self-improve log -1 --format=%ct <held>) ))
 
-- **Under two hours old**: that run is at work, and a run takes well under an hour. Stop here, edit nothing, and report its line. The caller reads that run's plan when it lands, and calls again only for something that run cannot have seen. A call that asks for a rebuild stops here too.
-- **Older**: that run died. Take its claim over by the same push with `--force-with-lease=refs/planning/<core>:<its commit>`; if that is rejected, another run took it first, so stop as above.
+- **No line from `ls-remote`**: that run has just ended. Make your claim again.
+- **An age under 7200**: that run is at work, and a run takes well under an hour. Stop here, edit nothing, and report its claim's subject and age. The caller reads that run's plan when it lands, after *The served copy* of section 3, and calls again only for something that run cannot have seen. A call that asks for a rebuild stops here too.
+- **7200 or more**: that run died. Take its claim over by the same push with `--force-with-lease=refs/planning/<core>:<held>`; if that is rejected, another run took it first, so stop as above.
 
 After any other failure of a push here (authentication, network), you hold the claim only if `git -C ~/self-improve ls-remote origin refs/planning/<core>` shows `<claim>`; otherwise plan nothing and report the error.
 
@@ -53,11 +56,10 @@ First note this run's check time, `date -u +%Y-%m-%dT%H:%M:%SZ`. `<since>` is th
 
     git -C <tree> log -1 --grep='^Plans-checked: ' --format='%(trailers:key=Plans-checked,valueonly)' -- plans/<core>.md
 
-Then, for each of the project's repositories (`lukstafi/ocannl-staging` included), list the last push to its default branch and the issues and PRs filed, closed or reopened since (the push's time, not the commits', which can be older than the push):
+Then, for each of the project's repositories (`lukstafi/ocannl-staging` included), list the last push to its default branch (the push's time, not the commits', which can be older than the push) and every issue and PR updated since. An update alone counts: a decision posted on an old issue, a label or a prerequisite added to one, changes what a wave may start:
 
     gh api "repos/<repo>/activity?ref=<default branch>&per_page=1" --jq '.[] | select(.timestamp >= "<since>") | .after'
-    gh api "repos/<repo>/issues?state=all&per_page=100&since=<since>" --paginate \
-      --jq '.[] | select(.created_at >= "<since>" or (.closed_at // "") >= "<since>" or .state_reason == "reopened") | .number'
+    gh api "repos/<repo>/issues?state=all&per_page=100&since=<since>" --paginate --jq '.[].number'
 
 Two exceptions:
 
@@ -66,7 +68,7 @@ Two exceptions:
 
 Read the state of each issue outside the project that the plan waits on, too: one that is closed counts as movement.
 
-When every query answered and nothing moved, the plan is current: give the claim up, and report that with `<since>`. Go on all the same when the caller asked for a rebuild even if nothing moved. A query that failed counts as movement. With no trailer, `<since>` is the date of the plan's last commit and the project has moved; with no plan file, write one from every open issue, with run number 1.
+When every query answered and nothing moved, the plan is current: give the claim up, bring up *The served copy* (section 3), and report that with `<since>`. Go on all the same when the caller asked for a rebuild even if nothing moved. A query that failed counts as movement. With no trailer, `<since>` is the date of the plan's last commit and the project has moved; with no plan file, write one from every open issue, with run number 1.
 
 If the project's work needs particular hardware, read the fleet once, since the plan names its boxes: the roster (`FLEET_BOXES` where it is set, else the fleet list in the issue-wave skill's *Inputs*), the site's `kind_of` (in `~/.config/wake-lab/hosts.sh`, whose addresses go in no plan and no report), and `~/ludics/scripts/wake-lab.sh status`. Where this box can read neither, keep the box names the plan has and say so in the report.
 
@@ -88,14 +90,23 @@ When it fails, read both refs and see which one moved:
 
 - **Either command fails** (authentication, network): you know nothing about the push, so drop nothing. Try both once more, then the push. If that still fails, leave the tree and the claim, and end the report with an explicit last line: the plan is committed in `<tree>` but not known to be published, the error, and that the claim keeps other runs off it for two hours.
 - **`origin/main` holds your commit** (`git -C <tree> merge-base --is-ancestor HEAD origin/main`): the push went through and only its answer was lost. Go on as after a push.
-- **The claim is not yours any more** (`ls-remote` answered with another commit, or with exit 0 and no line): another run took this one for dead. Its plan stands; do not push yours. Remove the tree without touching the claim, and report it.
+- **The claim is not yours any more** (`ls-remote` answered with another commit, or with exit 0 and no line): another run took this one for dead. Its plan stands; do not push yours. Remove the tree without touching the claim, bring up *The served copy*, and report it.
 - **`main` moved, and `git -C <tree> diff --stat HEAD~1 origin/main -- plans/<core>.md` prints nothing**: `git -C <tree> rebase origin/main` and push again.
-- **`main` moved, and that command names your plan**: look at who wrote it, `git -C <tree> log --format=%B HEAD~1..origin/main -- plans/<core>.md`. A `Plans-checked:` trailer there is a whole planning run that takes no claim (the older `daily-issue-planning` routine): its plan stands, so give the claim up, remove the tree and report it. Otherwise somebody edited the plan by hand while you worked. Read their change (`git -C <tree> diff HEAD~1 origin/main -- plans/<core>.md`), carry it into your plan, and push again after a rebase whose result holds both. A hand edit is the maintainer's word: where it and your text disagree, it wins.
+- **`main` moved, and that command names your plan**: look at who wrote it, `git -C <tree> log --format=%B HEAD~1..origin/main -- plans/<core>.md`. A `Plans-checked:` trailer there is a whole planning run that takes no claim (the older `daily-issue-planning` routine): its plan stands, so give the claim up, remove the tree, bring up *The served copy* and report it. Otherwise somebody edited the plan by hand while you worked. Read their change (`git -C <tree> diff HEAD~1 origin/main -- plans/<core>.md`), carry it into your plan, and push again after a rebase whose result holds both. A hand edit is the maintainer's word: where it and your text disagree, it wins.
 - **Neither moved**: push once more; if it fails again, end as in the first case.
 
-After the push, remove the tree and bring this box's served copy up, which waves read live: `git -C ~/self-improve pull --rebase`. If that fails, change nothing in that checkout beyond `git -C ~/self-improve rebase --abort` for a rebase this pull itself left, and report that the plan is on `main` but this box still serves the old one. Other boxes have it after their own pull.
+After the push, remove the tree and bring up the served copy.
 
-Report, for a reader who has seen none of this: the project, the commit that published the plan, the one-line "what changed" of its header, the narrative, any milestone you corrected, and anything you could not do.
+**The served copy.** Waves read `~/self-improve/plans/<core>.md` live, so every run that ends with a published plan, its own, one it found current or one it gave way to, ends by bringing this box's copy to it:
+
+    git -C ~/self-improve branch --show-current
+    git -C ~/self-improve fetch origin main
+    git -C ~/self-improve merge --ff-only origin/main
+    git -C ~/self-improve diff --quiet origin/main -- plans/<core>.md; echo $?
+
+Merge only where the first command prints `main`. The merge moves nothing but a fast-forward: it leaves another session's unpushed commits and edits alone and refuses where they are in the way. The last command settles it: 0 means that the file waves read here is the plan on `origin/main`. On anything else, repair nothing, and report that this box still serves another text, with what stood in the way. Other boxes have the plan after their own pull.
+
+Report, for a reader who has seen none of this: the project, the commit that published the plan, the one-line "what changed" of its header, the narrative, any milestone you corrected, whether this box serves the plan, and anything you could not do.
 
 ## 4. Plan contents
 
