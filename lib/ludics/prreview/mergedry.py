@@ -53,6 +53,12 @@ whole, ``refs/remotes/origin/main``, it is one ref. The name judged is the revis
 match, so it is exit 3. Not judged, and read as git reads it: a name followed by ``@{...}``, which
 git looks up by other rules, and one ref whose name is also an abbreviated SHA (git takes the ref).
 
+AN UNANSWERED READ (ludics#2050). git's own "no" is status 1: no such ref, no such commit, no merge
+base, no partial-clone setting. Each of those reads, and the shallow one, ends the run with exit 3 on
+any other failure, a timeout included, since it says nothing of the checkout or the revisions. Two
+things are judged by the status alone: ``HEAD@{99}`` past the reflog's end is exit 3, git dying of it
+(128) as of a fault, and a commit whose object is corrupt is exit 2, git answering 1.
+
 Exit: what merge's build step would make of the pair. 0 the merge would proceed (PASSED, or a ``no
 build`` line saying why); 1 refused (the build failed, or the two do not merge cleanly); 2 usage,
 the config, the checkout or a revision; 3 could not run; 4 the build's timeout passed.
@@ -94,8 +100,9 @@ import os
 import re
 import shlex
 from dataclasses import replace
+from typing import NoReturn
 
-from ludics import cli
+from ludics import cli, proc
 from ludics.prreview.core import GhSession, die, fail
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
@@ -119,6 +126,11 @@ from ludics.prreview.mergebuild import (
 )
 
 USAGE = "usage: merge-build [--plan-only | --recheck-only] --base <rev> --head <rev> [--config <file>] [-C <dir>] [--slot-wait <seconds>]"
+
+
+def unanswered(asked: str, root: str, done: proc.Completed) -> NoReturn:
+    """Exit 3: ``done`` is no answer to what git was ``asked`` (AN UNANSWERED READ)."""
+    fail(3, f"merge-build: git could not {asked} in {shlex.quote(root)} ({first_line(done)}).")
 
 
 def local_sides(root: str, merge_base: str, side: str) -> tuple[list[str], dict[str, list[str]]] | None:
@@ -204,7 +216,7 @@ def matching_refs(root: str, rev: str) -> tuple[str, list[str]]:
         if done.rc == 0:
             found.append(ref)
         elif done.rc != 1:  # 1 is git's "no such ref"; an unread one could be the second match
-            fail(3, f"merge-build: git could not look up {shlex.quote(ref)} in {shlex.quote(root)} ({first_line(done)}).")
+            unanswered(f"look up {shlex.quote(ref)}", root, done)
     return name, found
 
 
@@ -280,6 +292,10 @@ def run(session: GhSession, args: list[str]) -> int:
     # partial clone would fetch the blobs it lacks -- a network call this run never makes.
     shallow = run_git(["rev-parse", "--is-shallow-repository"], root)
     partial = run_git(["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], root)
+    if shallow.rc != 0:
+        unanswered("say whether the clone is shallow", root, shallow)
+    if partial.rc not in (0, 1):
+        unanswered("say whether the clone is partial", root, partial)
     if shallow.stdout.strip() != "false" or partial.stdout.strip():
         die(
             f"merge-build: {root} is a shallow or partial clone (or its depth could not be read), and the",
@@ -294,15 +310,19 @@ def run(session: GhSession, args: list[str]) -> int:
                 f"{' and '.join(map(shlex.quote, refs))}. Spell the one you mean whole.",
             )
         done = run_git(["rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}"], root)
+        if done.rc == 1:
+            die(f"merge-build: {flag} {rev} is not a commit in {root}; fetch it first.")
         sha = done.stdout.strip()
         if done.rc != 0 or not sha:
-            die(f"merge-build: {flag} {rev} is not a commit in {root}; fetch it first.")
+            unanswered(f"resolve {flag} {shlex.quote(rev)}", root, done)
         shas.append(sha)
     base, head = shas
     found = run_git(["merge-base", base, head], root)
+    if found.rc == 1:
+        die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root}.")
     merge_base = found.stdout.strip()
     if found.rc != 0 or not merge_base:
-        die(f"merge-build: {base[:8]} and {head[:8]} have no merge base in {root} ({first_line(found)}).")
+        unanswered(f"find the merge base of {base[:8]} and {head[:8]}", root, found)
     base_ref, named = target_name(root, repo, base_arg)
     drift = local_drift(root, base, head, merge_base, base_ref)
     assert drift.pr_paths is not None and drift.base_paths is not None
