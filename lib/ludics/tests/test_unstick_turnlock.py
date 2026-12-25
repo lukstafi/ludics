@@ -157,8 +157,12 @@ BEGIN {
     return CORE::open($_[0], $_[1], @_[2 .. $#_]);
   };
   *CORE::GLOBAL::syscall = sub ($@) {
-    (unpack "i3", $_[1])[2] != $ENV{BREAK_PID} or meets() or return -1;
-    return CORE::syscall($_[0], $_[1], $_[2], $_[3], $_[4], $_[5], $_[6]);
+    my $ours = (unpack "i3", $_[1])[2] == $ENV{BREAK_PID};
+    !$ours or $ENV{BREAK_AS} =~ /^block-/ or meets() or return -1;
+    my $got = CORE::syscall($_[0], $_[1], $_[2], $_[3], $_[4], $_[5], $_[6]);
+    substr($_[3], 4) =~ s/^([^\0]*\0)\0+/$1/ if $ours && $ENV{BREAK_AS} eq "block-unpadded";
+    substr($_[3], 0, 4) = pack("i", 1 << 30) if $ours && $ENV{BREAK_AS} eq "block-argc";
+    return $got;
   } if $^O eq "darwin";
 }
 1;
@@ -205,6 +209,37 @@ BEGIN {
         sign = f"CODEX_SESSION_ID={self.sid}"
         self.sleeper(*self.NAP, sign, NOTE=f"a {sign} b")
         self.assertEqual(self.codex("turn_mark\nturn_clear\n"), (0, ""))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS's argument block")
+    def test_empty_leading_arguments_hide_no_session(self) -> None:
+        # The framework's own binary: the `python3` before it puts a path in place of an empty argv[0]. With
+        # no argument to run, it sleeps as it starts.
+        app = os.path.join(sys.base_prefix, "Resources/Python.app/Contents/MacOS/Python")
+        with open(os.path.join(self.dir, "sitecustomize.py"), "w") as f:
+            f.write("import time\ntime.sleep(300)\n")
+        for argv in ([""], ["", "300"], ["", "", ""]):
+            with self.subTest(argv=argv):
+                tool = subprocess.Popen(argv, executable=app if os.path.exists(app) else sys.executable, stdin=subprocess.DEVNULL,
+                                        env={"CODEX_SESSION_ID": self.sid, "PYTHONPATH": self.dir})
+                self.addCleanup(tool.wait)
+                self.addCleanup(tool.kill)
+                self.assertEqual(self.codex("turn_mark\n"), (0, ""))
+                rc, said = self.codex("turn_clear\n")
+                self.assertEqual((rc, f"still runs: pid {tool.pid} (" in said), (1, True), said)
+                tool.kill()
+                tool.wait()
+                self.assertEqual(self.codex("turn_clear\n"), (0, ""))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS's argument block")
+    def test_an_argument_block_of_another_layout_refuses(self) -> None:
+        # /bin/sleep's path does not end at an 8-byte boundary: without padding its arguments begin before one.
+        tool = self.sleeper("/bin/sleep", "300")
+        self.assertEqual(self.codex("turn_mark\nturn_clear\n"), (0, ""))
+        self.assertEqual(self.codex("turn_mark\n"), (0, ""))
+        for how in ("block-unpadded", "block-argc"):
+            with self.subTest(how=how):
+                rc, said = self.codex(self.broken(tool.pid, "environ", how) + "turn_clear\n")
+                self.assertEqual((rc, "cannot be told: its processes cannot be listed -- " in said), (1, True), said)
 
     def test_a_tool_that_hands_over_during_the_scan_refuses(self) -> None:
         # Below no CLI and reaped by init, it forks and exits after the scan listed it and before its

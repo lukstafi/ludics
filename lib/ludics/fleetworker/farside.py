@@ -2125,9 +2125,18 @@ codex_procs() {
           select(undef, undef, undef, 0.05);
           $size = pack("Q", length $block);
         }
-        (my $words = substr($block, 4, unpack("Q", $size) - 4)) =~ s/^[^\0]*\0+//;
-        my @words = split /\0/, $words;
-        $env = join "\0", splice(@words, unpack("i", $block));
+        # The arguments begin at the 8-byte boundary after the program path, so an empty first one is not
+        # padding. That is macOS 27 on arm64: a system that pads differently refuses here, or has arguments
+        # read as environment, and misses no tool. A process that has overwritten its own argument area is
+        # read as the kernel returns it.
+        my $argc = unpack("i", $block);
+        my $strings = substr($block, 4, unpack("Q", $size) - 4);
+        my $end = index($strings, "\0");
+        my $begin = ($end + 8) & ~7;
+        $end >= 0 && $begin <= length $strings && substr($strings, $end, $begin - $end) !~ /[^\0]/ or exit 1;
+        my @words = split /\0/, substr($strings, $begin), -1;
+        @words > $argc or exit 1;
+        $env = join "\0", @words[$argc .. $#words];
       }
       $left{$p} = 1 if grep { $sign{$_} } split /\0/, $env;
     }
