@@ -712,7 +712,7 @@ class Retry(unittest.TestCase):
             with self.subTest(args=args):
                 rc, _, errs = invoke(lambda a=args: retry.run(session(Gh(ok_any)), a))
                 self.assertEqual(rc, 2)
-                self.assertIn("usage: retry [--read] <gh args...>", errs)
+                self.assertIn("usage: retry [--read [--budgeted]] <gh args...>", errs)
 
     def test_the_policies(self) -> None:
         cases = (

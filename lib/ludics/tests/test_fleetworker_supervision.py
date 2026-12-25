@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -55,11 +56,11 @@ class PrsTally(unittest.TestCase):
         """The reads, every PR at one round and no confirm unless ``rounds`` gives ``(PR number,
         its rounds answer)``."""
         self.helper.route(
-            (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
+            (When(prefix=(*supervision.POLLED_READ, "pr", "list")), Answer(stdout=json.dumps(listing))),
             *((When(prefix=("rounds", f"o/r#{n}")), a) for n, a in rounds),
             (When(prefix=("rounds",)), trailer()),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
-            (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
+            (When(prefix=(*supervision.POLLED_READ, "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
         )
 
     def prs(self, *args: str) -> tuple[int, list[str]]:
@@ -80,11 +81,11 @@ class PrsTally(unittest.TestCase):
         listing = [pr(7, "claude/issue-7"), pr(9, "claude/issue-9"), pr(12, "claude/issue-12")]
         listing[0]["title"] = "a title" + supervision.converge_note("9", "unknown", "5")
         self.helper.route(
-            (When(prefix=("retry", "--read", "pr", "list")), Answer(stdout=json.dumps(listing))),
+            (When(prefix=(*supervision.POLLED_READ, "pr", "list")), Answer(stdout=json.dumps(listing))),
             (When(prefix=("rounds", "o/r#7")), trailer(1)),
             (When(prefix=("rounds",)), trailer(6)),
             (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
-            (When(prefix=("retry", "--read", "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
+            (When(prefix=(*supervision.POLLED_READ, "api")), Answer(stdout="2026-11-10T17:10:00Z\n")),
         )
         rc, lines = self.prs()
         self.assertEqual(rc, 1, lines)
@@ -238,6 +239,52 @@ class PrsTally(unittest.TestCase):
         self.assertEqual(rc, 1, "a flag on another PR wins over an unread round, as for review rounds")
 
 
+    def test_a_head_date_the_budget_held_is_said_and_is_a_read_that_did_not_answer(self) -> None:
+        held = Answer(rc=3, stdout="retry: held: quota hold until 12:00:00Z; no call was made\n")
+        self.helper.route(
+            (When(prefix=(*supervision.POLLED_READ, "pr", "list")),
+             Answer(stdout=json.dumps([pr(7, "claude/issue-7"), pr(9, "claude/issue-9")]))),
+            (When(prefix=("rounds",)), trailer()),
+            (When(prefix=("checks",)), Answer(stdout="green\nchecks: verdict=green branch=current\n")),
+            (When(prefix=(*supervision.POLLED_READ, "api")), held),
+        )
+        rc, lines = self.prs()
+        self.assertEqual(rc, 4, lines)
+        self.assertEqual(lines[-2:], [
+            "PRS UNREACHABLE: the head dates of o/r #7 #9 did not answer (held by the polling budget: quota hold"
+            " until 12:00:00Z; no call was made), so head= there is the PR's own age",
+            "PRS o/r: 2 open PRs listed above: #7 #9"])
+        self.assertEqual(supervision.prs_sets(lines), (frozenset(), frozenset({"o/r#7", "o/r#9"})),
+                         "the heartbeat's reader, an older one included, passes the line by")
+
+
+class HeldByTheBudget(unittest.TestCase):
+    """``prs`` through the checkout's own pr-review.sh while a quota hold stands (ludics#1628)."""
+
+    def test_a_held_list_is_said_and_never_empty(self) -> None:
+        root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-prs-held."))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        checkout = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
+        holds = os.path.join(root, "quota-holds")
+        os.mkdir(holds)
+        until = int(time.time()) + 3600
+        with open(os.path.join(holds, f"{until}.planted"), "w", encoding="utf-8") as f:
+            f.write("graphql\t3600\tits headers\n")
+        cfg = load_config(os.path.join(checkout, "issue-wave", "scripts", "fleet-worker.sh"),
+                          {"FLEET_LOCAL_BOX": ""}, host="unmapped")
+        out = io.StringIO()
+        with fake.FakeTool("gh") as gh, mock.patch.dict(os.environ, {"SHIP_PR_STATE_DIR": root}):
+            gh.script(Answer(stdout="[]\n"))
+            with contextlib.redirect_stdout(out):
+                rc = supervision.cmd_prs(cfg, ["o/r"])
+            self.assertEqual(gh.calls(), [], "no request while the hold stands")
+        lines = out.getvalue().splitlines()
+        self.assertEqual((rc, len(lines)), (4, 1), lines)
+        self.assertRegex(lines[0], r"\APRS UNREACHABLE: the open PRs of o/r did not answer \(held by the polling budget:"
+                                   r" quota hold until .*; no call was made\)\Z")
+        self.assertEqual(supervision.prs_sets(lines), (frozenset(), None), "a read that did not finish, not an empty list")
+
+
 class ClosingReferences(unittest.TestCase):
     """Use a fake gh 2.46 through the retry wrapper; never supply closing JSON via pr list."""
 
@@ -253,7 +300,7 @@ class ClosingReferences(unittest.TestCase):
         self.addCleanup(self.gh.__exit__, None, None, None)
         self.wrapper = os.path.join(self.root, "ship-pr", "scripts", "pr-review.sh")
         with open(self.wrapper, "w", encoding="utf-8") as f:
-            f.write('#!/bin/sh\nshift 2\nexec gh "$@"\n')
+            f.write('#!/bin/sh\nshift 3\nexec gh "$@"\n')
         os.chmod(self.wrapper, 0o755)
         record = {"request": {"wave": "w", "issue": "o/r#42"}}
         self.registry = mock.patch.object(supervision, "listing", return_value=Done(0, json.dumps([record])))
@@ -311,6 +358,23 @@ class ClosingReferences(unittest.TestCase):
         self.assertIn("closing references of o/r#7", out)
         self.assertIn("pr-review.sh exit 2", out)
         self.assertNotIn("did not parse", out)
+
+    def test_a_held_closing_or_cross_reference_read_is_said(self) -> None:
+        held = Answer(rc=3, stdout="retry: held: quota hold until 12:00:00Z\n")
+        why = "did not answer (held by the polling budget: quota hold until 12:00:00Z)"
+        row = pr(7, "feature")
+        del row["closingIssuesReferences"]
+        listed = (When(prefix=("pr", "list")), Answer(stdout=json.dumps([row])))
+        self.gh.route(listed, (When(prefix=("api", "graphql")), held))
+        rc, rows, out = self.selection()
+        self.assertEqual((rc, rows), (4, None), out)
+        self.assertIn(f"SIBLING-SCAN UNREACHABLE: the closing references of o/r#7: closing references {why}", out)
+        self.gh.route(listed, (When(prefix=("api", "graphql"), text=("closingIssuesReferences",)),
+                               Answer(stdout=json.dumps(self.page([], total=0)))),
+                      (When(prefix=("api", "graphql")), held))
+        rc, rows, out = self.selection()
+        self.assertEqual((rc, rows), (4, []), out)
+        self.assertIn(f"SIBLING-SCAN UNREACHABLE: the cross-references of o/r#42 {why}, so a PR", out)
 
     def test_graphql_pagination_finds_a_reference_on_the_second_page(self) -> None:
         self.route([self.page([41], True, 2), self.page([42], total=2)])

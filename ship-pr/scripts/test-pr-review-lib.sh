@@ -88,6 +88,9 @@
 #                                       GIT_CEILING_DIRECTORIES at TMPDIR, so a CHILD process,
 #                                       which a fixture `gh` function does not reach, sends
 #                                       nothing; run_tests fails the case it ran in (ludics#939)
+#   (the scratch budget)                sourcing exports a scratch SHIP_PR_STATE_DIR, so a child
+#                                       that runs the whole command never reads or extends this
+#                                       host's quota hold (ludics#1628)
 #   chained <case>...                   declares cases whose state the cases after them read:
 #                                       they run in the suite's own shell instead, and a failure
 #                                       in one ends the run there (fail-fast), naming how many
@@ -327,8 +330,16 @@ case "$lib_probe_rc$HELPER_CONSTANTS" in
 esac
 unset lib_probe_err lib_probe_rc
 
+# No child of a suite reads or extends this host's quota hold (ludics#1628). This shell's commands
+# get no state directory unless a case names one (BUDGET_DIR, which pr-review.sh sets as it is
+# sourced), so an inherited SHIP_PR_STATE_DIR goes first. A child that runs the whole command
+# (`env -u SHIP_PR_TEST_SOURCE_ONLY bash "$HELPER" ...`) would default to the host's own directory:
+# the export, after the source, gives it a scratch one, removed with the guard's. A child started
+# with `env -i` inherits neither and names SHIP_PR_STATE_DIR itself.
+unset SHIP_PR_STATE_DIR
 # shellcheck source=pr-review.sh
 source "$HELPER"
+export SHIP_PR_STATE_DIR="$LIB_GH_GUARD/ship-pr-state"
 
 # What sourcing pr-review.sh installed on EXIT, read HERE because this file installs a trap of its
 # own a few lines down and a trap is REPLACED, not chained: after that line the script's own is
@@ -2010,6 +2021,50 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   assert_not_contains "$CONTROL_OUT" "PASS:" "no case passes, and the case after it does not run"
 }
 
+# A child that runs the whole command reads a scratch polling budget, never the host's (ludics#1628):
+# not by default, and not through a SHIP_PR_STATE_DIR the suite's caller had set. A hold planted in a
+# stand-in for the host's directory is what a child that reached it would report. Like the case
+# above, it needs the checkout, so the renamed copy's inner run leaves it to the run that started it.
+test_a_child_s_polling_budget_is_a_scratch_one() {
+  local root host suite bare lib
+  [ -z "$LIB_INNER_RUN" ] || return 0
+  test_tmpdir root child-budget
+  host="$root/host"
+  mkdir -p "$host/ship-pr/quota-holds" "$root/bin"
+  printf 'graphql\t600\tits headers\n' >"$host/ship-pr/quota-holds/9999999999.planted"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "gh: Not Found (HTTP 404)" >&2; exit 1' >"$root/bin/gh"
+  chmod +x "$root/bin/gh"
+  suite="$root/suite.sh"
+  printf '%s\n' 'unset GITHUB_ACTIONS' \
+    'test_child() {' \
+    '  local out' \
+    "  out=\$(env -u SHIP_PR_TEST_SOURCE_ONLY PATH=$(printf '%q' "$root/bin"):\"\$PATH\" bash \"\$HELPER\" rounds o/n#7 2>&1) || :" \
+    '  case "$out" in *"quota hold until"*) echo child=host ;; *"HTTP 404"*) echo child=scratch ;; *) echo "child=? $out" ;; esac' \
+    '  echo "own=[$BUDGET_DIR]"' \
+    '}' \
+    'run_tests test_child -- "$@"' >"$suite.body"
+  { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")"; cat "$suite.body"; } >"$suite"
+  (unset SHIP_PR_STATE_DIR; XDG_STATE_HOME="$host" control_run "$suite"; printf '%s\n' "$CONTROL_RC" "$CONTROL_OUT" "$CONTROL_ERR") >"$root/default"
+  assert_contains "$(cat "$root/default")" "child=scratch" "a child's default budget is a scratch one"
+  XDG_STATE_HOME="$host" SHIP_PR_STATE_DIR="$host/ship-pr" control_run "$suite"
+  assert_eq "$CONTROL_RC" 0 "a suite under a caller's state directory passes ($CONTROL_ERR)"
+  assert_contains "$CONTROL_OUT" "child=scratch" "and its child does not read that directory"
+  assert_contains "$CONTROL_OUT" "own=[]" "nor do the suite's own commands"
+  # The controls: the export, then the unset, reverted in a copy.
+  bare="$root/copy"
+  copy_checkout "$bare" || bail "could not copy the checkout (setup)"
+  lib="$bare/ship-pr/scripts/$LIB_BASENAME"
+  { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$lib")"; cat "$suite.body"; } >"$suite"
+  mutation_copy "$lib" 'export SHIP_PR_STATE_DIR="$LIB_GH_GUARD/ship-pr-state"' ':'
+  XDG_STATE_HOME="$host" control_run "$suite"
+  assert_contains "$CONTROL_OUT" "child=host" "control: without the export the child reads the host's hold ($CONTROL_ERR)"
+  mutation_copy "$lib" 'unset SHIP_PR_STATE_DIR
+' ':
+'
+  SHIP_PR_STATE_DIR="$host/ship-pr" control_run "$suite"
+  assert_contains "$CONTROL_OUT" "own=[$host/ship-pr]" "control: without the unset the caller's directory is the suite's ($CONTROL_ERR)"
+}
+
 # And the guard that keeps the script trapless. A trap added back to pr-review.sh would be replaced
 # by this file's own and never run in a suite, so it is refused, inline body or named function.
 test_a_trap_in_pr_review_sh_is_refused() {
@@ -3207,6 +3262,7 @@ tests=(
   test_the_forward_leaves_nothing_in_tmpdir
   test_the_copied_checkout_reads_only_what_its_verbs_run
   test_a_child_s_gh_call_is_refused_and_fails_its_case
+  test_a_child_s_polling_budget_is_a_scratch_one
   test_a_trap_in_pr_review_sh_is_refused
   test_gh_fixture_parse
   test_gh_fixture_parse_knows_gh_s_option_table

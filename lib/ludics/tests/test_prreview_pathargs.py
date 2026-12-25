@@ -79,7 +79,7 @@ NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("reply.py", "--allow-mention"), ("reply.py", "--anchor"), ("reply.py", "--anchor="),
     ("rerun.py", "--all"), ("rerun.py", "--force"),
     ("scan.py", "--plain"),
-    ("retry.py", "--read"), ("retry.py", "--write"),
+    ("retry.py", "--read"), ("retry.py", "--budgeted"), ("retry.py", "--write"),
     ("runwatch.py", "--compact"), ("runwatch.py", "--exit-status"), ("runwatch.py", "--interval"),
     ("runwatch.py", "--interval="), ("runwatch.py", "--repo"), ("runwatch.py", "--repo="),
     ("runwatch.py", "-R"), ("runwatch.py", "-R="), ("runwatch.py", "-i"), ("runwatch.py", "-i="),

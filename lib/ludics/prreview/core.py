@@ -675,7 +675,8 @@ class GhSession:
         ``listed`` (the command passed ``gh_api_only_command``): a refusal of the arguments
         returns ``GhArgsRefused`` on the first attempt. Unlisted: stderr is not read as gh's.
         ``budgeted``: the call is still this script's own (merge's, with a caller's ``gh pr merge``
-        flags forwarded), so it passes the polling budget; a ``retry`` caller's is outside it."""
+        flags forwarded), so it passes the polling budget; a ``retry`` caller's is outside it
+        unless the caller asked for it (``retry --read --budgeted``)."""
         return self._retry(
             mode, args, "listed" if listed else "unlisted", budgeted=budgeted,
             before_retry=before_retry, before_dispatch=before_dispatch,

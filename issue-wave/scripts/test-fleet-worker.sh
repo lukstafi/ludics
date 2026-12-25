@@ -673,6 +673,12 @@ if [ "$1" = comment ]; then echo "https://github.com/${2%%#*}/pull/${2##*#}#issu
 # printed, or `exit <n>` alone for that status.
 if [ -n "${SHIM_PRS:-}" ]; then
   printf '%s\n' "$* threshold=${SHIP_PR_ROUND_THRESHOLD:-unset}" >> "$SHIM_PRS/calls"
+  # Every retry of prs passes the polling budget (ludics#1628); `held`, when there is one, is why it stops them.
+  if [ "$1" = retry ]; then
+    [ "$2 $3" = "--read --budgeted" ] || exit 2
+    set -- retry --read "${@:4}"
+    [ ! -f "$SHIM_PRS/held" ] || { echo "retry: held: $(cat "$SHIM_PRS/held")"; exit 3; }
+  fi
   if [ "$1 $3 $4" = "retry api graphql" ]; then
     xo="" xn="" xi=""
     for arg in "$@"; do
@@ -8176,7 +8182,7 @@ grep -q "^o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m claude/i
   ok "...and the line above it names the PR due, for the heartbeat's converge wake" || ko "the due line: $out"
 grep -q "^o/r#9 rounds=? confirms=? ci=absent branch=unread head=[01]m claude/issue-9: -$" <<<"$out" && ok "...an unread count reads as ?, never as 0, and an unread commit date leaves the age to the creation time" || ko "PR 9's line: $out"
 [ "$(grep -o '^o/r#[0-9]*' <<<"$out" | tr '\n' ' ')" = "o/r#7 o/r#9 o/r#12 " ] && ok "...in PR order" || ko "order: $out"
-grep -q "rounds o/r#12 threshold=${SHIP_PR_ROUND_THRESHOLD:-unset}\$" "$P/calls" && grep -q "^retry --read pr list --repo o/r --state open .*isCrossRepository" "$P/calls" && ok "...through pr-review.sh, the repo spelled out in every read, ship-pr's round threshold passed through (ludics#1653)" || ko "calls: $(cat "$P/calls")"
+grep -q "rounds o/r#12 threshold=${SHIP_PR_ROUND_THRESHOLD:-unset}\$" "$P/calls" && grep -q "^retry --read --budgeted pr list --repo o/r --state open .*isCrossRepository" "$P/calls" && ok "...through pr-review.sh, the repo spelled out in every read, ship-pr's round threshold passed through (ludics#1653)" || ko "calls: $(cat "$P/calls")"
 expect "--flag-at raises the flag; an unread count alone exits 4" 4 "o/r#9 rounds=?" -- "$FW" prs o/r --flag-at 7
 grep -q CONVERGE <<<"$out" && ko "a PR under --flag-at was flagged: $out" || ok "...and nothing is flagged under it"
 # ludics#1543: the peer-confirm round, read off pr-review.sh rounds' confirm line (it counts the PR's
@@ -8295,6 +8301,9 @@ echo '{}' > "$P/list.json"
 expect "an open-PR list of another shape is REFUSED, exit 1" 1 "^PRS REFUSED: the open-PR list of o/r did not parse" -- "$FW" prs o/r
 rm "$P/list.json" "$P/list-full.json"
 expect "an open-PR list that never answered is UNREACHABLE, exit 4" 4 "PRS UNREACHABLE: the open PRs of o/r did not answer" -- "$FW" prs o/r
+echo "quota hold until 12:00:00Z" > "$P/held"
+expect "...and one the polling budget holds says so, exit 4 too (ludics#1628)" 4 "^PRS UNREACHABLE: the open PRs of o/r did not answer (held by the polling budget: quota hold until 12:00:00Z)$" -- "$FW" prs o/r
+rm "$P/held"
 expect "prs needs an owner/repo" 2 "prs: <owner/repo> required" -- "$FW" prs
 expect "prs refuses a zero --flag-at" 2 "positive number of rounds" -- "$FW" prs o/r --flag-at 0
 # --wave: the wave's issues are the ones its execution records name.
@@ -8315,10 +8324,10 @@ xref o-other-7 o/elsewhere 12
 : > "$P/calls"
 expect "--wave keeps the PRs closing an issue its records name" 0 "^o/r#7 rounds=2" -- "$FW" prs o/r --wave wv
 grep -q "o/r#12" <<<"$out" && ko "a PR of no wave issue was listed: $out" || ok "...and drops the rest, a PR of another repository referencing the issue included"
-grep -q "^retry --read api graphql --paginate -f query=.*CROSS_REFERENCED_EVENT.* -f owner=o -f name=other -F number=7 " "$P/calls" && [ "$(grep -c CROSS_REFERENCED_EVENT "$P/calls")" = 1 ] \
+grep -q "^retry --read --budgeted api graphql --paginate -f query=.*CROSS_REFERENCED_EVENT.* -f owner=o -f name=other -F number=7 " "$P/calls" && [ "$(grep -c CROSS_REFERENCED_EVENT "$P/calls")" = 1 ] \
   && ok "...through one cross-reference read of the wave issue" || ko "cross-reference calls: $(grep graphql "$P/calls")"
-grep -q '^retry --read api graphql --paginate .*closingIssuesReferences.* -F number=7 ' "$P/calls" &&
-  ! grep -q '^retry --read pr list .*closingIssuesReferences' "$P/calls" &&
+grep -q '^retry --read --budgeted api graphql --paginate .*closingIssuesReferences.* -F number=7 ' "$P/calls" &&
+  ! grep -q '^retry --read --budgeted pr list .*closingIssuesReferences' "$P/calls" &&
   ok "...closing references use GraphQL, never gh 2.46's unsupported JSON field" || ko "closing-reference calls: $(cat "$P/calls")"
 # A wave PR for one item of a multi-item issue says `Refs #N` and closes nothing (lukstafi/ludics-lite#655).
 xref o-other-7 O/R 12

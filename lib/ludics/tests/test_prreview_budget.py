@@ -17,8 +17,8 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import proc
-from ludics.prreview import budget, core
+from ludics import cli, proc
+from ludics.prreview import budget, core, retry
 from ludics.prreview.budget import Budget, Hold, endpoint, pause
 from ludics.prreview.core import GhOk, GhSession, GhUnanswered
 
@@ -519,6 +519,76 @@ class Session(Scratch):
         # A retry caller's call is outside the budget: the hold does not stop it.
         self.assertEqual(s.retry_caller("write", args, listed=False), GhOk(""))
         self.assertEqual(len(self.gh.calls), 1)
+
+
+class BudgetedRetry(Scratch):
+    """``retry --read --budgeted``: a caller's read inside the budget (#1628)."""
+
+    def retry(self, *args: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        config = core.load_config({"SHIP_PR_API_ATTEMPTS": "4", "SHIP_PR_API_BACKOFF": "5"})
+        session = GhSession(config, run=self.gh, sleep=self.clock.sleep, budget=self.budget(env=env))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = retry.run(session, list(args))
+            except cli.Exit as stopped:
+                return stopped.rc, out.getvalue(), str(stopped)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_a_standing_hold_stops_it_and_stdout_says_why(self) -> None:
+        self.plant(T0 + 600, "graphql", 600)
+        rc, out, why = self.retry("--read", "--budgeted", "pr", "list", "--repo", "o/r")
+        self.assertEqual((rc, self.gh.calls, self.clock.slept), (3, [], []), "no call, no wait")
+        self.assertRegex(out, r"\Aretry: held: quota hold until \S+, set when graphql .*; no call was made\n\Z")
+        self.assertIn("UNKNOWN", why)
+        rc, out, _ = self.retry("--read", "pr", "list", "--repo", "o/r")
+        self.assertEqual((rc, out, len(self.gh.calls)), (0, "", 1), "without the flag the hold does not stop it")
+
+    def test_its_quota_refusal_sets_the_hold(self) -> None:
+        refused = proc.Completed(1, "", "gh: API rate limit exceeded for user\n")
+        self.gh = Gh(refused, headers("HTTP/2.0 403 Forbidden", "X-Ratelimit-Remaining: 0", f"X-Ratelimit-Reset: {T0 + 900}"))
+        rc, out, _ = self.retry("--read", "--budgeted", "api", "repos/o/r/commits/c7")
+        self.assertEqual((rc, out), (3, "retry: held: gh: API rate limit exceeded for user\n"))
+        hold = self.budget().hold_read()
+        assert hold is not None
+        self.assertEqual((hold.until, hold.ep), (T0 + 900, "repos/o/r/commits/c7"))
+
+    def test_an_answer_and_an_outage_read_as_without_the_flag(self) -> None:
+        self.gh = Gh(proc.Completed(0, "[]\n", ""))
+        self.assertEqual(self.retry("--read", "--budgeted", "pr", "list", "--repo", "o/r")[:2], (0, "[]\n"))
+        self.gh = Gh(proc.Completed(1, "", "gh: HTTP 502\n"))
+        rc, out, why = self.retry("--read", "--budgeted", "pr", "list", "--repo", "o/r")
+        self.assertEqual((rc, out, len(self.gh.calls)), (3, "", 4))
+        self.assertIn("did not go through after 4 attempts", why)
+
+    def test_only_a_read_takes_it(self) -> None:
+        for args in (["--budgeted", "api", "x/y"], ["--write", "--budgeted", "api", "x/y"],
+                     ["--read", "--budgeted", "--budgeted", "api", "x/y"]):
+            with self.subTest(args=args):
+                rc, _, why = self.retry(*args)
+                self.assertEqual((rc, self.gh.calls), (2, []))
+                self.assertIn("right after --read", why)
+
+    def test_only_the_listed_forms_join_the_shared_hold(self) -> None:
+        """A hold is github.com's, and its endpoint is probed from any directory: a call for another
+        server, or one gh completes from the cwd or GH_REPO, would hold every caller on a false end."""
+        for args in (["api", "graphql", "--paginate", "-f", "query=q"], ["api", "repos/o/r/commits/c7", "--jq", ".a"],
+                     ["pr", "list", "--repo", "o/r", "--state", "open"], ["gh", "api", "graphql"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.retry("--read", "--budgeted", *args)[0], 0)
+        self.gh.calls.clear()
+        for args in (["pr", "list"], ["pr", "list", "--state", "open", "--repo", "o/r"], ["pr", "list", "--repo", "ghe/o/r"],
+                     ["pr", "list", "--repo", "o/r", "--repo", "ghe/o/r"], ["pr", "list", "--repo", "o/r", "--repo=ghe/o/r"],
+                     ["pr", "list", "--repo", "o/r", "-dR", "ghe/o/r"], ["api", "repos/{owner}/{repo}/issues"],
+                     ["api", "--hostname", "ghe", "repos/o/r"], ["api", "repos/o/r", "--hostname=ghe"],
+                     ["api", "https://ghe/api/v3/repos/o/r"], ["api"], ["pr", "view", "7", "--repo", "o/r"]):
+            with self.subTest(args=args):
+                rc, _, why = self.retry("--read", "--budgeted", *args)
+                self.assertEqual((rc, self.gh.calls), (2, []))
+                self.assertIn("--budgeted takes", why)
+        rc, _, why = self.retry("--read", "--budgeted", "api", "repos/o/r", env={"GH_HOST": "ghe.example.com"})
+        self.assertEqual((rc, self.gh.calls), (2, []))
+        self.assertIn("GH_HOST names ghe.example.com", why)
 
 
 class Environment(unittest.TestCase):

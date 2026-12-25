@@ -169,6 +169,21 @@ def last_line(text: str) -> str:
     return text.split("\n")[-1]
 
 
+# A heartbeat repeats these reads on every tick, so each passes the polling budget as ``rounds`` and
+# ``checks`` do (ludics#1628): a standing quota hold stops them all.
+POLLED_READ = ("retry", "--read", "--budgeted")
+# The line such a read leaves on stdout, beside its exit 3, when the budget stopped it
+# (prreview/retry.py writes it).
+HELD_TRAILER = re.compile(r"retry: held: (.+)")
+
+
+def held_note(rc: int, out: str) -> str:
+    """`` (held by the polling budget: <why>)`` for a ``POLLED_READ`` the budget stopped, "" for any
+    other end: a hold is said, never read as no answer from GitHub or as an empty list."""
+    held = HELD_TRAILER.fullmatch(last_line(substitution(out))) if rc == 3 else None
+    return f" (held by the polling budget: {held.group(1)})" if held else ""
+
+
 def wave_records(records: Json, wave: str) -> list[Json]:
     """``[.[] | select(.request.wave == $w)]``: the execution records of one wave."""
     return [r for r in each(records) if path(r, "request", "wave") == wave]
@@ -345,12 +360,12 @@ def closing_read(helper: str, repo: str, number: Json) -> list[Json]:
         raise JqError("a PR without a positive number")
     owner, name = repo.split("/")
     done = run(
-        [helper, "retry", "--read", "api", "graphql", "--paginate", "-f", f"query={CLOSING_QUERY}",
+        [helper, *POLLED_READ, "api", "graphql", "--paginate", "-f", f"query={CLOSING_QUERY}",
          "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"],
         capture=True,
     )  # fmt: skip
     if done.rc == 3:
-        raise ConnectionError("closing references did not answer")
+        raise ConnectionError(f"closing references did not answer{held_note(done.rc, done.out)}")
     if done.rc != 0:
         raise JqError(f"closing references refused (pr-review.sh exit {done.rc})")
     pages = json_stream(done.out)
@@ -543,12 +558,12 @@ def referencing_read(helper: str, repo: str, issue: Json, label: str = "PRS") ->
         return set()
     owner, name, number = spelled.groups()
     done = run(
-        [helper, "retry", "--read", "api", "graphql", "--paginate", "-f", f"query={XREF_QUERY}",
+        [helper, *POLLED_READ, "api", "graphql", "--paginate", "-f", f"query={XREF_QUERY}",
          "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}"],
         capture=True,
     )  # fmt: skip
     if done.rc == 3:
-        return 4, (f"{label} UNREACHABLE: the cross-references of {issue} did not answer, so a PR of {repo}"
+        return 4, (f"{label} UNREACHABLE: the cross-references of {issue} did not answer{held_note(done.rc, done.out)}, so a PR of {repo}"
                    " that only references it is not shown")
     if done.rc != 0:
         return 1, (f"{label} REFUSED: the cross-references of {issue} were refused (pr-review.sh exit {done.rc}),"
@@ -656,7 +671,8 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     boundary above WAVE_WORKER). The last line names every PR printed (``listed_line``, ludics#1050),
     and the line above it the PRs with a review-rounds note, when any has one (``converge_line``),
     above that the PRs with a confirms note (``confirms_line``), above that the PRs past the cap,
-    each with its round (``cap_line``).
+    each with its round (``cap_line``), and above that the PRs whose head date the polling budget
+    held. Every read here passes that budget; a read it held says so and is one that did not answer.
     Exit: 0 read | 1 a PR is at the flag, or refused |
     4 some read did not answer (a flag wins)."""
     repo = wave = ""
@@ -698,6 +714,8 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     due: list[str] = []
     confirms_due: list[str] = []
     past_cap: list[tuple[str, str]] = []
+    undated: list[str] = []
+    held = ""
     cap = "off"
     for row in rows:
         n = row.number
@@ -715,7 +733,12 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         ci, agreement = parse_checks(checks_rc, checks_out)
         if ci == "unknown" and worst != 1:
             worst = 4
-        date_rc, date = helper_read([helper, "retry", "--read", "api", f"repos/{repo}/commits/{row.sha}", "--jq", ".commit.committer.date"])
+        date_rc, date = helper_read([helper, *POLLED_READ, "api", f"repos/{repo}/commits/{row.sha}", "--jq", ".commit.committer.date"])
+        if why := held_note(date_rc, date):
+            undated.append(n)
+            held = why
+            if worst != 1:
+                worst = 4
         age = head_age(date if date_rc == 0 else "", row.created, time.time())
         rounds_note, confirms_note = converge_note(rounds, first, flag), confirm_note(confirms)
         past_note = cap_note(rounds, threshold)
@@ -733,6 +756,9 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
         build = building.get(f"{repo}#{n}".casefold())
         running = f"merge-build={build} " if build else ""
         cli.say(f"{repo}#{n} rounds={rounds} confirms={confirms} ci={ci} branch={agreement} head={age} {running}{mark}{row.branch}: {row.title}{note}")
+    if undated:
+        cli.say(f"PRS UNREACHABLE: the head dates of {repo} {' '.join(f'#{n}' for n in undated)} did not answer{held},"
+                " so head= there is the PR's own age")
     if past_cap:
         cli.say(cap_line(repo, cap, past_cap))
     if confirms_due:
@@ -778,12 +804,12 @@ def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: 
     # `--limit` is a cap on what gh fetches, not a page size (it pages internally up to it), so a
     # list that reaches it may have lost PRs past it: said on its own line and read as exit 4.
     listed = run(
-        [helper, "retry", "--read", "pr", "list", "--repo", repo, "--state", "open", "--limit", limit,
+        [helper, *POLLED_READ, "pr", "list", "--repo", repo, "--state", "open", "--limit", limit,
          "--json", "number,title,headRefName,headRefOid,createdAt,isDraft,isCrossRepository"],
         capture=True,
     )  # fmt: skip
     if listed.rc == 3:
-        cli.say(f"{label} UNREACHABLE: the open PRs of {repo} did not answer")
+        cli.say(f"{label} UNREACHABLE: the open PRs of {repo} did not answer{held_note(listed.rc, listed.out)}")
         return 4, None
     if listed.rc != 0:
         cli.say(f"{label} REFUSED: the open-PR list of {repo} was refused (pr-review.sh exit {listed.rc})")
