@@ -904,6 +904,107 @@ test_a_first_failure_on_the_final_poll_is_answered_in_the_window() {
   assert_contains "$WATCH_OUT" "--- review id=502" "extension: its round is waited for past the spent deadline"
 }
 
+# ludics#2033: the same over a failed run. Its row is an edit of the summary, below the watermark, so
+# the final poll has no item to show for it: only the state read behind that poll says so.
+test_a_failed_run_on_the_final_poll_is_answered_in_the_window() {
+  local kind last
+  reset_fixture
+  schedule comments 2 "[$(failed_summary 100 "$(clock_at -10)" "${H2:0:7}")]"
+  schedule reviews 4 "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch 0,100,0 60 0
+  assert_eq "$(nudges_posted)" 1 "window end: the request is posted"
+  assert_contains "$WATCH_ERR" "extending watch for the live review or fresh nudge" "window end: with its grace"
+  assert_contains "$WATCH_OUT" "--- review id=502" "window end: the wait ends on the request's round"
+
+  # The final poll before a due head's verdict; the closed PR shows which round that is.
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z PR_STATE=closed
+  run_watch 0,100,0 60 900
+  assert_contains "$WATCH_OUT" "no review materialized" "control: the verdict, with nothing landing"
+  last=$(poll_rounds)
+  reset_fixture
+  HEAD_AT=2026-09-01T00:00:00Z PR_CREATED_AT=2026-09-01T00:00:00Z
+  schedule comments "$last" "[$(failed_summary 100 "$(clock_at)" "${H2:0:7}")]"
+  NUDGE_ANSWER=502
+  run_watch 0,100,0 60 900
+  NUDGE_ANSWER=""
+  assert_eq "$(nudges_posted)" 1 "verdict: one request is posted"
+  assert_contains "$WATCH_ERR" "re-requested the review with '@codex review' — the run on head ${H2:0:7} failed" \
+    "verdict: over the failed run"
+  assert_contains "$WATCH_OUT" "--- review id=502" "verdict: the wait ends on the request's round"
+
+  # A second run on the head: the first one's failure, read once and gone at the fresh read, is not
+  # this one's.
+  second_run_fixture() {
+    reset_fixture
+    schedule comments 1 "[$(failed_summary 100 "$(clock_at -50)" "${H2:0:7}")]"
+    schedule comments_again 1 "[$(running_summary 100 "$(clock_at -40)" "${H2:0:7}")]"
+    schedule comments 2 "[$(running_summary 100 "$(clock_at -40)" "${H2:0:7}")]"
+  }
+  second_run_fixture
+  run_watch 0,100,0 60 0
+  assert_eq "$(nudges_posted)" 0 "second run: control: a run that goes on draws no request"
+  last=$(poll_rounds)
+  second_run_fixture
+  schedule comments "$last" "[$(failed_summary 100 "$(clock_at -5)" "${H2:0:7}")]"
+  schedule reviews $((last + 2)) "[$(review 502 "$H2" "$(clock_at 60)" 'the round the request asked for')]"
+  run_watch 0,100,0 60 0
+  assert_eq "$(nudges_posted)" 1 "second run: its failure draws the request"
+  assert_contains "$WATCH_OUT" "--- review id=502" "second run: the wait ends on the request's round"
+
+  # Where nothing is to be posted, the window still ends on the failure, with its move.
+  for kind in no-nudge closed; do
+    reset_fixture
+    if [ "$kind" = closed ]; then PR_STATE=closed; else WATCH_FLAG=--no-nudge; fi
+    schedule comments 2 "[$(failed_summary 100 "$(clock_at -10)" "${H2:0:7}")]"
+    run_watch 0,100,0 60 0
+    assert_eq "$WATCH_RC" 0 "$kind: the failure is the caller's to act on"
+    assert_eq "$(nudges_posted)" 0 "$kind: nothing is posted"
+    if [ "$kind" = closed ]; then
+      assert_contains "$WATCH_OUT" "over the failed run on head ${H2:0:7}: the PR reads closed" "$kind: what bars it"
+    else
+      assert_contains "$WATCH_OUT" "post it yourself, once (pr-review.sh comment $REPO#7 '@codex review')" \
+        "$kind: the request is the caller's"
+    fi
+  done
+}
+
+# ludics#2033: the automatic request over a failed run reads the write gate first, as every other
+# request of the watch does.
+test_a_failed_run_s_request_reads_the_write_gate() {
+  local kind
+  for kind in open closed draft moved; do
+    reset_fixture
+    schedule comments 0 "[$(failed_summary 100 "$(clock_at -10)" "${H2:0:7}")]"
+    case "$kind" in
+    closed) PR_STATE=closed ;;
+    draft) DRAFT_AT_WRITE_GATE=1 ;;
+    moved) PUSH_AT_WRITE_GATE="$H1" ;;
+    esac
+    run_watch 0,100,0 60 900
+    assert_contains "$WATCH_ERR" "reviewer's run FAILED on head ${H2:0:7}" "$kind: control: the watch reads the failed run"
+    case "$kind" in
+    open)
+      assert_eq "$(nudges_posted)" 1 "control: on an open PR the request is posted"
+      continue
+      ;;
+    closed)
+      assert_contains "$WATCH_OUT" "over the failed run on head ${H2:0:7}: the PR reads closed, not open. Deal with that first" \
+        "closed: the exit names what bars the request"
+      ;;
+    draft)
+      assert_contains "$WATCH_OUT" "over the failed run on head ${H2:0:7}: the PR reads a draft, not open. Deal with that first" \
+        "draft: the exit names what bars the request"
+      ;;
+    moved)
+      assert_eq "$WATCH_RC" 1 "moved: the new head has not failed, so there is nothing to act on"
+      assert_contains "$WATCH_OUT" "re-arm" "moved: the exit says to re-arm"
+      ;;
+    esac
+    assert_eq "$(nudges_posted)" 0 "$kind: nothing is posted"
+  done
+}
+
 # One request per head and process, whichever path attempts it (review of #2014): the feed may not
 # show an attempt that failed ambiguously, or one it has not caught up with, so a failure after a
 # stall's or an overdue head's request draws no second, nor does a stall after a failure's.
@@ -2622,6 +2723,14 @@ running_summary() { # <id> <datetime> <short sha>
 | 📝 **Code Review** | 🔄 **Running** <relative-time datetime=\"${2%Z}.484070Z\">$2</relative-time> | \`$3\` | New commits |"
 }
 
+# The same summary once that run has failed, at <datetime>: an edit of one comment, so no new item.
+failed_summary() { # <id> <datetime> <short sha>
+  summary_comment "$1" "$2" "<!-- codex-pull-request-review-summary -->
+| Review | Status | Commit | Review trigger |
+| --- | --- | --- | --- |
+| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime=\"$2\">$2</relative-time> | \`$3\` | New commits |"
+}
+
 # The hung round on the head, as #759 saw it: its Running row and its 👀, both past STALL.
 hung_round_fixture() {
   reset_fixture
@@ -3554,6 +3663,8 @@ tests=(
   test_a_rearmed_watch_does_not_nudge_the_missing_environment_twice
   test_the_missing_environment_under_a_standing_thumb_posts_nothing
   test_a_first_failure_on_the_final_poll_is_answered_in_the_window
+  test_a_failed_run_on_the_final_poll_is_answered_in_the_window
+  test_a_failed_run_s_request_reads_the_write_gate
   test_a_failure_answered_by_a_request_ends_no_wait
   test_no_path_repeats_another_path_s_request
   test_a_head_sharing_seven_digits_has_its_own_request
