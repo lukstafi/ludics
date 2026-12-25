@@ -15,6 +15,8 @@ not ``LC_ALL``, which would change the character set too; sort order stays the b
 ``GIT_CEILING_DIRECTORIES`` is the temp directory, so a scratch directory in it is in no checkout
 that encloses it. Git splits that variable at ``os.pathsep`` with no escape, so a temp directory
 with one in its name gets no ceiling: a checkout around such a directory is still found.
+The ceiling stops Git alone. ``pr-review.sh base --advisory-red`` looks for a ``.git`` above its file
+by itself, so the modules that drive it still need a temp directory outside every checkout.
 
 Cases probing any of these set it themselves; other environment is untouched.
 
