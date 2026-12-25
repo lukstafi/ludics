@@ -54,7 +54,8 @@ rests on failed); 4 no verdict (nothing ran, nothing judged the tip, or --wait r
 THE ACTIVITY LINE (ludics#2032). Under ``--snapshot`` a no verdict also says, for a program, what may
 still settle the tip: one line ``  activity <word> <the tip's full sha>``, below the verdict line, the word one
 of ``Activity``'s: ``tip`` a run in flight at the tip, ``older`` one at another commit alone, ``source`` a named
-source still pending, ``none`` none of these. The first that holds is said, in that order. It is computed
+source still pending, ``none`` none of these. The first that holds is said, in that order. Legs that all
+passed and whose last read did not hold (``recheck``) are no pending source: nothing need be running. It is computed
 from the round's counts, so it covers what the report covers: the newest run per workflow, and an older one
 only at the tip under a newer stopped run. Its reader is ``read_activity``, which takes the last such line (one
 gate call can print two reports) and reads no other. BOUNDARY: a red, a green and an UNKNOWN carry none,
@@ -726,6 +727,8 @@ class _Round:
     # Owned by this round: never retain a PR head signal across tip reads (#1094).
     tip_proofs: dict[tuple[str, str, str], TipPr | None] = field(default_factory=lambda: {})
     src_pending: bool = False
+    # Of ``src_pending``, a named source that is itself pending, not one whose ``recheck`` did not hold.
+    src_waits: bool = False
     src_none: bool = False
     tipfly: list[Want] = field(default_factory=lambda: [])
     uncov_nofly: int = 0
@@ -749,7 +752,7 @@ class _Round:
         """THE ACTIVITY LINE's word. ``inflight`` counts ``tipfly``, so with that empty it is runs elsewhere."""
         if self.tipfly or self.legsfly or self.under_stop:
             return Activity.TIP
-        return Activity.OLDER if self.inflight else Activity.SOURCE if self.src_pending else Activity.NONE
+        return Activity.OLDER if self.inflight else Activity.SOURCE if self.src_waits else Activity.NONE
 
     @property
     def pushless_names(self) -> str:
@@ -2549,7 +2552,7 @@ class Wait:
                     out.append(f"  RED      {names} — {src.why}\n")
                 case "pending":
                     rnd.pend += 1
-                    rnd.src_pending = True
+                    rnd.src_pending = rnd.src_waits = True
                     out.append(f"  no verdict  {names} — not yet: {src.why}\n")
                 case "none":
                     rnd.pend += 1

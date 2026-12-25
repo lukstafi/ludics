@@ -50,7 +50,8 @@ class Execute(unittest.TestCase):
 
     def test_a_large_stdout_and_a_command_that_does_not_start(self) -> None:
         rc, out, err = wavedrive.execute(["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' x"])
-        self.assertEqual((rc, len(out), err), (0, 300000, ""))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue(out == "x" * 300000, f"{len(out)} characters: {out[:40]!r}")
         self.assertEqual(wavedrive.execute(["/nonexistent/verb"]), (127, "", "/nonexistent/verb: No such file or directory\n"))
 
     def test_a_timeout_ends_the_read_even_with_the_pipe_held_open(self) -> None:

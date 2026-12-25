@@ -1625,6 +1625,17 @@ class ActivityLine(unittest.TestCase):
             self.assertEqual(rc, code, out)
             self.assertNotIn("activity", out)
 
+    def test_passed_legs_whose_last_read_did_not_hold_are_no_pending_source(self) -> None:
+        """PR #2086's review: admission is held all the same, and nothing that runs would end it."""
+        unread = undated_tip_world()
+        unread[f"repos/o/r/contents/.github/workflows/other.yml?ref={C}"] = (1, "gh: HTTP 502")
+        for answers, why in ((undated_tip_world(), "the tip's age could not be read"), (unread, "runs on push could not be read")):
+            with self.subTest(why):
+                rc, out = undated_tip_report(answers)
+                self.assertEqual(rc, 4, out)
+                self.assertIn(why, out)
+                self.assertIs(base.read_activity(out, C), base.Activity.NONE, out)
+
     def test_the_reader_takes_the_last_line_about_the_tip_and_no_other_words(self) -> None:
         none, older = f"  activity none {C}\n", f"  activity older {C}\n"
         cases: list[tuple[str, base.Activity | None]] = [
@@ -2086,6 +2097,31 @@ def leg_row(leg: str, verdict: str = "pass", sha: str = C, hour: int = 9, rid: s
 
 
 BOTH = leg_row("linux") + leg_row("macos")
+
+
+def undated_tip_world() -> dict[str, Answer]:
+    """A tip whose declared legs all passed, beside a push workflow with no run on the branch and no run at the
+    tip to date it by."""
+    older, other = runs({"conclusion": "success", "head_sha": A, "id": 1}), ".github/workflows/other.yml"
+    return world(C, older, **{
+        "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [
+            {"id": 1, "name": "ci", "path": CI_YML}, {"id": 2, "name": "other", "path": other}]}),
+        "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=100": older,
+        "repos/o/r/actions/workflows/2": json.dumps({"path": other}),
+        "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(),
+        f"repos/o/r/contents/{other}?ref={C}": "on: push\n",
+        f"repos/o/r/contents/.github/integration-legs?ref={C}": LEGS})
+
+
+def undated_tip_report(answers: dict[str, Answer]) -> tuple[int, str]:
+    """The launch gate's snapshot over ``answers`` with both legs' passes recorded."""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "records")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(BOTH)
+        rc, out, err, _ = base_run(answers, ["main", "--integration-records", path, "--snapshot", "--interim"],
+                                   gate=gate_stub("red", "o/r#7: red"))
+    return rc, out + err
 
 
 class IntegrationLegs(unittest.TestCase):

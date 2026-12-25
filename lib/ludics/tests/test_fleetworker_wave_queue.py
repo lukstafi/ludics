@@ -16,7 +16,7 @@ from ludics.fleetworker import (
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
 from ludics.tests.test_fleetworker_registry import registry_call, request
-from ludics.tests.test_prreview_base import ADVISORY, MAC, UBUNTU, base_run, gate_stub, job, pushless_world, runs, world
+from ludics.tests.test_prreview_base import ADVISORY, MAC, UBUNTU, base_run, gate_stub, job, pushless_world, runs, undated_tip_report, undated_tip_world, world
 from ludics.tests.wave_harness import A, B, C, DriveCase, MIXED, SCRIPT, WaveDirCase, captured, git, row, wave_data
 from ludics.tests.wave_harness import setUpModule as setUpModule
 
@@ -620,6 +620,27 @@ class Queue(DriveCase):
                     self.assertFalse(driver.gate_open(slot))
                 self.assertEqual(len(self.attention()), before + 1)
                 self.assertIn(why, self.attention()[-1])
+
+    def test_pending_gate_reminds_where_passed_legs_last_read_did_not_hold(self) -> None:
+        """PR #2086's review: no run dates the tip, so the legs' passes cannot be used and nothing runs that would
+        change that, unlike the pending source above."""
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        slot = wavedrive.Worker("t50", "", "", {})
+        config = dataclasses.replace(wave.load_wave(self.path, "drive"), repository="o/r")
+        self.out["git ls-remote"] = C + "\trefs/heads/main\n"
+        self.rc["gate"] = 4
+        rc, report = undated_tip_report(undated_tip_world())
+        self.assertEqual(rc, 4, report)
+        self.assertIn("the tip's age could not be read", report)
+        self.out["gate stderr"] = report
+        with self.world():
+            driver = wavedrive.Driver(self.cfg, config)
+            for elapsed, notices in ((0, 0), (600, 1), (1799, 1), (1800, 2)):
+                self.clock = 1000 + elapsed
+                self.assertFalse(driver.gate_open(slot))
+                self.assertEqual(len(self.attention()), notices, elapsed)
+        self.assertIn("snapshot reports no run in flight or pending verdict source", self.attention()[0])
+        self.assertIn("cannot judge", self.attention()[-1])
 
     def test_pending_gate_needs_continuous_evidence_at_the_sampled_tip(self) -> None:
         os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
