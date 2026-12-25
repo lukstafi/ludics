@@ -18,6 +18,7 @@ the original project's `ludics#N` or `gh-ludics-N` from before that date is `lud
 | `after-merge` | Right after a merge, brainstorm what the experience suggests about the codebase and route each idea to an issue, a task chip, or the bin. |
 | `issue-planning` | Update the sequencing plan of one project, named in the call, in the private `self-improve` checkout: what is open, what waits on what, and what a wave can start now. |
 | `issue-wave` | Run a wave with one coordinator per set of repositories, several waves sharing the fleet: pick issues from a sequencing plan, launch one worker per issue in its own worktree on a chosen box, and supervise the wave to full merge. |
+| `ocannl-sweep` | Run the weekly OCANNL test sweep over every backend and box, whole or in parts as boxes come free, from the lab host, and report what changed. |
 
 The `routines/` directory holds the prompts of the scheduled runs that feed these skills: the
 daily sequencing plans `issue-wave` reads, the OCANNL test sweep, and the CI-red
@@ -54,7 +55,7 @@ Routines and Lab script sections. It skips `lib/` too: that is the Python packag
 run through `scripts/py` (ludics-lite#403), reached from the checkout, never as a skill, and
 `docs/`, which holds the design decisions ledger. Rerun the loop after adding a skill. The
 preflight below refuses a box that lacks a skill's link, except `issue-planning`'s, which only a box
-that plans needs. Replace
+that plans needs, and `ocannl-sweep`'s, which only the lab host needs. Replace
 any pre-existing real directory in `~/.claude/skills/` by hand first, and diff it against this
 copy, since a divergent local edit may be a fix worth keeping.
 
@@ -221,7 +222,7 @@ trailing failures to, runs in the cloud and is synced by hand.
 
 `scripts/wake-lab.sh` drives the home-lab boxes' power state: wake-on-LAN over the router's TR-064
 interface and as a direct magic packet, sleep/hibernate/shutdown, a WSL kick or restart, and a per-box
-reachability table. The cross-machine sweep routine calls it to wake the GPU boxes before testing
+reachability table. The `ocannl-sweep` skill calls it to wake the GPU boxes before testing
 them. It installs the way the skills do, as a symlink, so an edit made mid-run lands in this
 checkout as a normal `git status` (ludics-lite#31):
 

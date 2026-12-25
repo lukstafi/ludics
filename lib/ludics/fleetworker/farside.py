@@ -1101,7 +1101,7 @@ resolved() { [ -L "$1" ] && (cd -P "$1" 2>/dev/null && pwd -P); }
 for skill_dir in "$repo"/*; do
   [ -f "$skill_dir/SKILL.md" ] || continue
   s=${skill_dir##*/}
-  case "$s" in issue-planning) [ -e "$HOME/.claude/skills/$s" ] || [ -L "$HOME/.claude/skills/$s" ] || continue ;; esac
+  case "$s" in issue-planning|ocannl-sweep) [ -e "$HOME/.claude/skills/$s" ] || [ -L "$HOME/.claude/skills/$s" ] || continue ;; esac
   t=$(resolved "$HOME/.claude/skills/$s")
   [ "$t" = "$canon/$s" ] || note "~/.claude/skills/$s -> ${t:-missing/not a link} (not $repo/$s)"
 done

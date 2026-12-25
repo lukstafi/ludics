@@ -1549,9 +1549,9 @@ expect "...and the codex preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --codex --no-probe
 expect "...and the native-gemini preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --native-gemini --no-probe
-# The skills only a planning box needs: the preflight passes without their link, and holds one that
+# The skills only a planning box or the lab host needs: the preflight passes without their link, and holds one that
 # is there to this checkout.
-unlinked_ok="issue-planning"
+unlinked_ok="issue-planning ocannl-sweep"
 for s in $unlinked_ok; do
   grep -Fqx -- "$s" <<<"$tree_skills" || ko "$s, whose link the preflight may miss, is no skill of the tree"
   rm "$real_home/.claude/skills/$s"

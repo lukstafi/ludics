@@ -66,19 +66,6 @@ does not tell us the target Unix username.
   inhibitor, so on external power the lid is ignored; on battery it still suspends. Check:
   `busctl get-property org.freedesktop.login1 /org/freedesktop/login1
   org.freedesktop.login1.Manager HandleLidSwitchExternalPower` prints `s "ignore"`.
-- On a laptop, an optional daily RTC wake: `/etc/systemd/system/fleet-sweep-wake.timer`
-  (`WakeSystem=true`, `OnCalendar=` the local time you enter) and its do-nothing service. A
-  Wi-Fi laptop cannot be woken over the network, so this is what wakes it for the OCANNL
-  cross-machine sweep (ahrefs/ocannl#1035). The default, 06:55, is ten minutes before the sweep
-  routine fires (the Mac scheduler's `5 7 * * *`, plus up to 699 s of jitter); change both
-  together. A box bootstrapped before this step existed can install the timer alone, from the Mac:
-  `git -C ~/ludics fetch -q origin && ssh -t <box> "bash <(printf %s $(git -C ~/ludics
-  show origin/main:scripts/install-linux.sh | base64 | tr -d '\n') | base64 -d) --wake-timer"`
-  (append a `HH:MM` after `--wake-timer` for another time). The sweep's lane on the box ends with
-  `wake-lab.sh sleep`, so the box does not stay up all day. It wakes from suspend or hibernate,
-  not from power-off. Check: `systemctl show -p WakeSystem -p TimersCalendar
-  fleet-sweep-wake.timer` shows `WakeSystem=yes` and the time, and `systemctl list-timers
-  fleet-sweep-wake.timer` its next firing.
 - No GitHub token in `env.sh` (ludics-lite#567): once the login step has stored the PAT in gh,
   it removes the line that used to source `~/.config/fleet/gh-token.sh`, since a token in the
   environment reaches every process a session starts (dune recorded it in its build trace,
@@ -285,7 +272,7 @@ It differs from the native setup in three ways:
   `nvidia-smi` is found over SSH too.
   Check: `ldconfig -p | grep libcuda.so.1` points into `/usr/lib/wsl/lib`, and `nvcc --version`
   is at or below the ceiling.
-- **The Windows host owns power.** The sleep-inhibitor grant, the lid drop-in and the RTC wake are
+- **The Windows host owns power.** The sleep-inhibitor grant and the lid drop-in are
   skipped. Waking, holding and releasing the guest are `wake-lab.sh`'s (`--wsl`).
 
 ## Exchange peer keys once, from Mac Studio

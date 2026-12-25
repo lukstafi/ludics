@@ -585,7 +585,7 @@ class BootstrapSafety(unittest.TestCase):
         self.assertEqual(len(self.calls.of('sudo', 'apt-get', 'install', '-y', 'ca-certificates', 'curl', 'git', 'gh', 'jq')), 1)
         self.assertEqual(len(self.calls.of('sudo', 'install', '-m', '0755', str(self.root / 'jq'))), 1)
 
-    HOST_STUB = (CallRecorder.fake('ask') + 'prompt() { REPLY=$2; }; id() { echo lukstafi; }; '
+    HOST_STUB = (CallRecorder.fake('ask') + 'id() { echo lukstafi; }; '
                  'mkdir -p lid/LID0; export FLEET_LID_GLOB="$PWD/lid/*"; scratch=$PWD; ')
 
     def test_host_stage_skips_sshd_and_power_steps_in_wsl(self):
@@ -596,11 +596,10 @@ class BootstrapSafety(unittest.TestCase):
     def test_host_stage_natively_offers_sshd_and_every_power_step(self):
         self.run_shell(self.RECORD + self.HOST_STUB + 'host_stage native')
         asked = [argv[1] for argv in self.calls.of('ask')]
-        for question in ('Enable OpenSSH', 'Let fleet runs over SSH hold a sleep inhibitor', 'Keep this laptop running',
-                         'Wake this laptop'):
+        for question in ('Enable OpenSSH', 'Let fleet runs over SSH hold a sleep inhibitor', 'Keep this laptop running'):
             self.assertTrue(any(text.startswith(question) for text in asked), question)
-        for unit in ('ssh', 'fleet-sweep-wake.timer'):
-            self.assertIn(['sudo', 'systemctl', 'enable', '--now', unit], self.calls.argvs())
+        # No unit but sshd's: a fleet laptop stays up, so nothing wakes it on a timer (#2055).
+        self.assertEqual(self.calls.of('sudo', 'systemctl', 'enable'), [['sudo', 'systemctl', 'enable', '--now', 'ssh']])
         installed = [argv[-1] for argv in self.calls.of('sudo', 'install')]
         for path in ('/etc/polkit-1/rules.d/50-fleet-inhibit.rules', '/etc/systemd/logind.conf.d/50-fleet-lid.conf'):
             self.assertIn(path, installed)
@@ -630,56 +629,6 @@ class BootstrapSafety(unittest.TestCase):
         self.calls.clear()
         self.run_shell('scratch=$PWD; CMP_RC=1 install_lid_dropin')
         self.assertEqual(self.calls.argvs(), [cmp, ['sudo', 'install', '-D', '-m', '644'] + files, reload])
-
-    def test_wake_timer_wakes_the_system_at_the_given_time(self):
-        timer = self.run_shell('wake_timer 06:58').stdout
-        self.assertIn('[Timer]\nOnCalendar=*-*-* 06:58:00\nWakeSystem=true\n', timer)
-        self.assertIn('Persistent=false\n', timer)
-        self.assertIn('[Install]\nWantedBy=timers.target\n', timer)
-
-    def test_wake_timer_refuses_a_malformed_time(self):
-        for bad in ['7:00', '24:00', '06:60', '06:58; rm -rf /', '']:
-            self.run_shell('wake_timer ' + repr(bad), False)
-
-    def test_wake_service_runs_nothing(self):
-        service = self.run_shell('wake_service').stdout
-        self.assertIn('[Service]\nType=oneshot\nExecStart=/bin/true\n', service)
-
-    def test_wake_timer_installs_on_difference_and_reloads_every_run(self):
-        def files(unit):
-            return [str(self.root / unit), '/etc/systemd/system/' + unit]
-        units = ('fleet-sweep-wake.service', 'fleet-sweep-wake.timer')
-        converge = [['sudo', 'systemctl', 'daemon-reload'], ['sudo', 'systemctl', 'enable', '--now', 'fleet-sweep-wake.timer']]
-        self.run_shell('scratch=$PWD; CMP_RC=0 install_wake_timer 06:58')
-        self.assertEqual(self.calls.argvs(), [['sudo', 'cmp', '-s'] + files(unit) for unit in units] + converge)
-        self.calls.clear()
-        self.run_shell('scratch=$PWD; CMP_RC=1 install_wake_timer 06:58')
-        self.assertEqual(self.calls.of('sudo', 'install'),
-                         [['sudo', 'install', '-D', '-m', '644'] + files(unit) for unit in units])
-        self.assertEqual(self.calls.argvs()[-2:], converge)
-        self.assertIn('OnCalendar=*-*-* 06:58:00', (self.root / 'fleet-sweep-wake.timer').read_text())
-
-    def test_wake_timer_install_refuses_a_malformed_time_before_sudo(self):
-        self.run_shell('scratch=$PWD; install_wake_timer 7am', False)
-        self.assertEqual(self.calls.argvs(), [])
-
-    def test_wake_timer_default_precedes_the_sweep(self):
-        self.assertEqual(self.run_shell('echo "$DEFAULT_WAKE_TIME"').stdout, '06:55\n')
-        self.run_shell('admitted valid_wake_time "$DEFAULT_WAKE_TIME"')
-
-    def test_wake_timer_only_installs_the_default_or_a_given_time(self):
-        stub = 'uname() { echo Linux; }; '
-        self.run_shell(stub + 'wake_timer_only; cp "$scratch/fleet-sweep-wake.timer" default.timer')
-        self.assertIn('OnCalendar=*-*-* 06:55:00', (self.root / 'default.timer').read_text())
-        self.assertIn(['sudo', 'systemctl', 'enable', '--now', 'fleet-sweep-wake.timer'], self.calls.argvs())
-        self.run_shell(stub + 'wake_timer_only 06:40; cp "$scratch/fleet-sweep-wake.timer" given.timer')
-        self.assertIn('OnCalendar=*-*-* 06:40:00', (self.root / 'given.timer').read_text())
-
-    def test_wake_timer_only_refuses_before_sudo(self):
-        self.run_shell('uname() { echo Linux; }; wake_timer_only 6am', False)
-        self.run_shell('uname() { echo Linux; }; wake_timer_only 06:55 extra', False)
-        self.run_shell('uname() { echo Darwin; }; wake_timer_only', False)
-        self.assertEqual(self.calls.argvs(), [])
 
     def test_librocwmma_pin_blocks_the_distro_package(self):
         pin = self.run_shell('librocwmma_pin').stdout
