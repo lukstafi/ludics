@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from ludics.checkprompts.bytes_view import WS, WS_CLASS, records, u
 from ludics.checkprompts.links import PROMPT_FILE_GLOBS
 from ludics.checkprompts.tree import Report, Tree
-from ludics.prreview.core import shell_quote
+from ludics.shellquote import shell_quote
 
 CEILINGS = "scripts/prompt-word-ceilings.txt"
 PATTERNS = PROMPT_FILE_GLOBS

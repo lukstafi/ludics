@@ -53,6 +53,7 @@ lib/ludics/cachemisses.py        cache-misses.py's two readers (Claude subagent 
                                  streams), the script itself a forward through scripts/py (#1550)
 lib/ludics/mutants.py            run-against-base.sh --mutants: the spec, a mutant in the run's tree,
                                  the report and its PR-body table (run as a script, from a copy)
+lib/ludics/shellquote.py         shell_quote, bash's `printf %q`, for the guards, the driver and pr-review.sh (core.shell_quote)
 lib/ludics/agy.py                one headless agy (Gemini) turn in a disposable clone: argv, message,
                                  result, clone (the gemini reviewer's and planner's)
 lib/ludics/claude.py             shared read-only ``claude -p`` argv builder (--strict-mcp-config,
@@ -189,7 +190,7 @@ A port needs a helper another port already has: import it from the module above 
 its subcommand needed into its own module and marked it `# SHARED-CANDIDATE: <shell function>`;
 the integration consolidated those into the modules above, one implementation each, and removed
 the markers. Two remain, in `postmergecleanup/`, on purpose (`git grep SHARED-CANDIDATE` lists
-them with their reasons): its `printf %q` (bash 5's rules, computed) beside `core.shell_quote`
+them with their reasons): its `printf %q` (bash 5's rules, computed) beside `ludics/shellquote.py`
 (which asks the running bash), and its signal-safe process runner beside `proc.run_tool`.
 
 ## Wave prep host paths
@@ -391,6 +392,17 @@ fs.py
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+
+shellquote.py
+    ship-pr/scripts/test-pr-review-*.sh
+    issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "wave kit"
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_core.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_owed.py
+    lib/ludics/tests/test_cijobs.py
 
 mutants.py
     lib/ludics/tests/test_mutants.py
