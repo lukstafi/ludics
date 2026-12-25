@@ -177,10 +177,12 @@ done
 # gone <pid file>...: each was written, and its process is no more. A zombie is no more, for as long
 # as a container's PID 1 does not reap it.
 gone() {
-  local f
+  local f pid state
   for f in "$@"; do
     [ -s "$f" ] || return
-    case "$(ps -o stat= -p "$(cat "$f")" 2>/dev/null)" in '' | *Z*) ;; *) return 1 ;; esac
+    pid=$(cat "$f")
+    state=$(ps -o stat= -p "$pid" 2>/dev/null)
+    case "$state" in '' | *Z*) ;; *) return 1 ;; esac
   done
 }
 tries=0
