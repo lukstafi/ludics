@@ -77,11 +77,12 @@ CLI exited 0 and left a blank one fails, ``critique`` refuses a blank ``--plan``
 and ``wave audit-critiques`` read their files by the same function.
 ``<dir>/critic.json`` records its model and effort (empty for a gemini model, whose slug carries it).
 
-THE CRITIC'S BOUND (ludics#1961). One agy message holds ``agy.MESSAGE_BOUND`` bytes; the other CLIs
-have no bound here and get the issue whole. A gemini critic's brief past it has the issue's comments
-cut one at a time until it fits, each to the start of its first line, its author, date and URL, and
-the brief says so and marks each one. They go in three groups, each oldest first. The coordinator
-posts from the maintainer's account, so the author alone does not tell the groups apart:
+THE GEMINI BOUND (ludics#1961, ludics#2039). One agy message holds ``agy.MESSAGE_BOUND`` bytes; the
+other CLIs have no bound here and get the issue whole. A gemini planner's or critic's brief past it
+has the issue's comments cut one at a time until it fits, each to the start of its first line, its
+author, date and URL, and the brief says so and marks each one. They go in three groups, each oldest
+first. The coordinator posts from the maintainer's account, so the author alone does not tell the
+groups apart:
   1. those that record no decision: the author's comments do not bind, or the first line is a wave's
      own plan or landing report (``WAVE_REPORT``);
   2. the coordinator's own posts, which end with its footer (``FOOTER_OPENING``): a call the wave made,
@@ -89,7 +90,7 @@ posts from the maintainer's account, so the author alone does not tell the group
   3. every other one: it may be the maintainer's decision.
 The newest of group 2 and the newest of group 3 are never cut, each whatever the other holds. Nor
 are the issue body, the plans and the assigned scope. ``<dir>/issue.json`` stays whole, and a brief
-still past the bound is refused by its run, before agy starts. A planner's brief is not cut.
+still past the bound is refused by its run, before agy starts.
 
 THE ASSIGNED SCOPE (ludics#1491). With ``--wave-file`` and ``--task``, ``start`` also reads the prep
 manifest's ``task_section`` (``<wave dir>/prep/<task>.json``: the task part of the worker's brief as
@@ -465,9 +466,10 @@ def fenced(text: str, info: str = "") -> str:
     return f"{fence}{info}\n{text.rstrip()}\n{fence}\n"
 
 
-def cut_to_bound(issue: str, trusted: str, render: Callable[[str, str], str]) -> str:
-    """THE CRITIC'S BOUND (the header): ``render(note, issue)`` with as few of the issue's comments
-    cut as fit it. ``trusted`` is ``Meta.trusted``; gh lists comments oldest first."""
+def cut_to_bound(issue: str, trusted: str, answer: str, render: Callable[[str, str], str]) -> str:
+    """THE GEMINI BOUND (the header): ``render(note, issue)`` with as few of the issue's comments
+    cut as fit it. ``trusted`` is ``Meta.trusted``; ``answer`` is what the brief asks for, as its
+    note names it (a plan, a critique); gh lists comments oldest first."""
     text = render("", issue)
     if agy.size(text) <= agy.MESSAGE_BOUND:
         return text
@@ -497,7 +499,7 @@ def cut_to_bound(issue: str, trusted: str, render: Callable[[str, str], str]) ->
         done += 1
         note = (f"With every comment whole, this message would pass your {agy.MESSAGE_BOUND}-byte bound, so {done} of the"
                 f" issue's {len(comments)} comments are cut: each one marked `\"cut\": true` keeps only the start of its"
-                " first line and its URL. Where your critique turns on what a cut comment said, name its URL and say you"
+                f" first line and its URL. Where your {answer} turns on what a cut comment said, name its URL and say you"
                 " did not read it.\n\n")
         text = render(note, json.dumps(fields, ensure_ascii=False, separators=(",", ":")))
         if agy.size(text) <= agy.MESSAGE_BOUND:
@@ -730,7 +732,13 @@ def launch(
     if scope:
         write(os.path.join(d, "task-section.md"), scope)
     brief = PLAN_BRIEF.replace("<TRUSTED>", meta.trusted)
-    write(os.path.join(d, "plan-brief.md"), f"{brief}\n## The issue: {ref}\n\n{fenced(issue.strip(), 'json')}{scope_part(d)}")
+    issue, assigned = issue.strip(), scope_part(d)
+
+    def render(note: str, issue: str) -> str:
+        return f"{brief}\n## The issue: {ref}\n\n{note}{fenced(issue, 'json')}{assigned}"
+
+    write(os.path.join(d, "plan-brief.md"),
+          cut_to_bound(issue, meta.trusted, "plan", render) if is_gemini(meta.model) else render("", issue))
     cli.say(spawn(d, "plan", "--managed" in values))
     return 0
 
@@ -903,7 +911,7 @@ def critique(args: Sequence[str]) -> int:
                 f"\n## The second plan\n\n{second}"
                 f"\n## The reconciled plan\n\n{reconciled}")
 
-    write(brief, cut_to_bound(issue, meta.trusted, render) if is_gemini(model) else render("", issue))
+    write(brief, cut_to_bound(issue, meta.trusted, "critique", render) if is_gemini(model) else render("", issue))
     try:
         run = spawn(d, "critique", "--managed" in values)
     except cli.Exit:
