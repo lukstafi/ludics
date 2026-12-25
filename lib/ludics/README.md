@@ -277,6 +277,11 @@ matching keyword (optionally with a new literal default constant) and one change
 module reading the attribute. See its header for the exact forms. Other config edits
 keep the whole module line. In particular a change to validation can affect every verb.
 
+The other parts of `fleetworker/config.py` and `transport.py` name the sections that call them, by a
+trace of every section (ludics#2026). A site default is read under the default roster alone, so its
+line is the sections that run with no `FLEET_BOXES`. What the launcher suite's shared setup calls
+(the prelude, `run_on`, the registry's program) has no part: every section reaches it.
+
 In `prreview/knobs.py`, the gate loads its knobs together for base, checks and merge,
 even when only one verb uses a value. Watch also reads `stale_base`. The polling caps
 are read before dispatch, so `poll_caps` keeps the whole module line.
@@ -594,6 +599,15 @@ fleetworker/transport.py
     lib/ludics/tests/test_peerplan_runs.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
+fleetworker/transport.py:BG_RUN_TAG fleetworker/transport.py:bg_run_path
+fleetworker/transport.py:bg_run_source fleetworker/transport.py:carried_bg_run
+    issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" "execution tip-run" "execution revisions resolve" "execution leg (under bg-run" board "wave kit"
+    lib/ludics/tests/test_fleetworker_transport.py
+    lib/ludics/tests/test_fleetworker_execution.py
+    lib/ludics/tests/test_fleetworker_tiprun.py
+    lib/ludics/tests/test_fleetworker_closeout.py
+    lib/ludics/tests/test_fleetworker_takeover.py
+
 fleetworker/__main__.py fleetworker/identity.py
     issue-wave/scripts/test-fleet-worker.sh
     issue-wave/scripts/test-fleet-execution.py
@@ -611,6 +625,30 @@ fleetworker/__main__.py:VERBS
 
 fleetworker/config.py:Config fleetworker/config.py:load_config
     lib/ludics/tests/test_fleetworker_config.py
+
+fleetworker/config.py:DEFAULT_SLOTS fleetworker/config.py:GPU_TOKENS_DEFAULT
+fleetworker/config.py:CPU_ON_TOKENS_DEFAULT
+    issue-wave/scripts/test-fleet-worker.sh preflight "execution slot" "the real checkout"
+    lib/ludics/tests/test_fleetworker_config.py
+    lib/ludics/tests/test_checkprompts_cli.py
+
+fleetworker/config.py:SHORT_BOUND
+    issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" load board "wave kit"
+    ship-pr/scripts/test-pr-review-merge.sh
+    lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_wave.py
+    lib/ludics/tests/test_prreview_mergebuild.py
+
+fleetworker/config.py:SpecError fleetworker/config.py:box_spec_text fleetworker/config.py:box_spec_count
+fleetworker/config.py:box_correctness_slots fleetworker/config.py:box_correctness_slots_text
+fleetworker/config.py:box_gpu_tokens fleetworker/config.py:box_gpu_tokens_text
+fleetworker/config.py:box_cpu_on_tokens
+    issue-wave/scripts/test-fleet-worker.sh preflight "execution slot" "execution leg" "execution tip-run" "execution run and conclude" "conclude --from-bg-run" board "gemini workers" "prs (" "the real checkout"
+    lib/ludics/tests/test_fleetworker_config.py
+    lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_status.py
+    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_wave_loop.py
 
 fleetworker/farside.py
     ship-pr/scripts/test-pr-review-merge.sh

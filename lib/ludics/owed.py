@@ -387,7 +387,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
             for part in keys:
                 for run in mapping[part]:
                     add(*run)
-        elif path.startswith(UNITS) and path.endswith(".py"):
+        elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
             notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
         elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
             notes.append(f"# only guards of preflight.sh cover {shell_quote(u(path))}: {' '.join(due)}")

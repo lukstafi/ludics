@@ -290,6 +290,26 @@ class CommittedRange(unittest.TestCase):
         self.assertFalse(any(line.startswith("# whole file") for line in self.select(
             "lib/ludics/fleetworker/slot.py", *WHOLE)))
 
+    def test_parts_of_the_configuration_and_the_transport(self) -> None:
+        config, transport = "lib/ludics/fleetworker/config.py", "lib/ludics/fleetworker/transport.py"
+        defaults = {"preflight", "execution slot", "the real checkout"}
+        for path, old, new, sections in (
+            (config, 'DEFAULT_SLOTS = "mac-studio=6', 'DEFAULT_SLOTS = "mac-studio=5', defaults),
+            (config, 'GPU_TOKENS_DEFAULT = "', 'GPU_TOKENS_DEFAULT = "mac-studio=1 ', defaults),
+            # ludics#2019's own edit, which owed the whole launcher suite and two pr-review suites.
+            (config, 'CPU_ON_TOKENS_DEFAULT = "rog-nv-linux ', 'CPU_ON_TOKENS_DEFAULT = "', defaults),
+            (config, "SHORT_BOUND = 1800", "SHORT_BOUND = 1700",
+             {"execution slot", "execution leg", "load", "board", "wave kit"}),
+            (transport, 'BG_RUN_TAG = "', 'BG_RUN_TAG = "X',
+             {"conclude --from-bg-run", "execution tip-run", "execution revisions resolve", "execution leg (under bg-run",
+              "board", "wave kit"}),
+        ):
+            with self.subTest(old):
+                lines = self.select(path, old, new)
+                self.assertIn(f"{LAUNCH} {' '.join(sorted(map(shlex.quote, sections)))}", lines)
+                self.assertFalse(any("test-pr-review-checks-absent" in line or line.startswith("# whole file")
+                                     for line in lines))
+
     def test_uncommitted_edits_are_named(self) -> None:
         def select(*args: str) -> proc.Completed:
             return proc.run_tool(str(ROOT / "scripts/py"), ["-m", "ludics.owed", "--base", "main", *args], cwd=self.tmp)
