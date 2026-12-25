@@ -16,6 +16,7 @@ from unittest import mock
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, localci
 from ludics.checkprompts.registers import MACOS_WEEKLY, SKILL_SCRIPTS
+from ludics.tests.peerplan_harness import running
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = """\
@@ -417,8 +418,7 @@ class Run(unittest.TestCase):
                 child = int(f.read())
         self.assertEqual(len(failed), 1)
         self.assertRegex(failed[0], r"\Aone: ")
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child, 0)
+        self.assertFalse(running(child))  # a zombie a container's PID 1 never reaps has ended too
 
     def test_a_box_that_fails_a_check_runs_no_job(self) -> None:
         rc, out = self.drive(WORKFLOW, checks="echo python3 is too old; false")
