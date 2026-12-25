@@ -61,7 +61,7 @@ passes. A failure refuses (exit 1, no base comparison or override), a launch fai
 (60 seconds) refuses with exit 3. A guard alone still binds a verdict to the candidate. A refresh
 of a config with a guard checks the new local drift for newly due work, keeping previously due
 steps. A newly due command runs in full. The dry run does the same initial selection except that
---plan-only never runs a guard or lets one trigger a plan, and --recheck-only never runs one.
+--plan-only never runs a guard or lets one trigger a plan. --recheck-only runs a due one too (#2030).
 
 THE EVIDENCE LIST (#1966). Runs no box of the merge gate makes, such as a GPU backend's tests of the
 code that ranks or admits its schedules, which the project names here so that a PR changing that code
@@ -320,8 +320,8 @@ alone, for a base and a head revision in a local checkout, under a config file g
 branch's. It reads no PR and fetches nothing; its two sides are git's diff from their merge base
 (mergedry.py states how that stands in for the drift read), and the trigger, the scratch build and
 the verdicts are this module's. Its exit is the one merge's build step would make: 0 the merge
-would proceed (PASSED, or no build), 1 refused, 2, 3 and 4 as below. ``--plan-only`` and
-``--recheck-only`` (mergedry.py) each run that one command of the config alone.
+would proceed (PASSED, or no build), 1 refused, 2, 3 and 4 as below. ``--plan-only`` runs the
+config's plan alone, and ``--recheck-only`` its recheck and a due guard (mergedry.py).
 
 THE COMMAND'S CONTRACT. The command runs with its cwd at the root of the merged tree, which is the
 work tree of a git repository whose ``HEAD`` is the merge commit, detached. Its FIRST parent is the

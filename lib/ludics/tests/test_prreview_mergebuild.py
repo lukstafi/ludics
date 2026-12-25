@@ -4086,14 +4086,20 @@ class DryRun(Repo):
         self.assertEqual(skipped.returncode, 0, skipped.stderr)
         self.assertIn("no build", skipped.stdout)
         self.assertNotIn("merge commit", skipped.stdout)
+        # #2030: the read a worker makes before a confirm, by the same trigger.
+        early = self.dry("--recheck-only", *args, cwd=self.work)
+        self.assertEqual(early.returncode, 0, early.stderr)
+        self.assertNotIn("guard", early.stdout)
         notes.write_text("zero one\ntwo\nthree\n")
         git(self.work, "commit", "-qam", "base")
         subprocess.run([check], cwd=self.work, check=True)
-        done = self.dry(*args, cwd=self.work)
-        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn(NOTES_REF, done.stderr)
-        self.assertIn("5 words, over its ceiling of 4", done.stderr)
-        self.assertIn("guard failed", done.stderr)
+        for flags in ((), ("--recheck-only",)):
+            with self.subTest(flags=flags):
+                done = self.dry(*flags, *args, cwd=self.work)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn(NOTES_REF, done.stderr)
+                self.assertIn("5 words, over its ceiling of 4", done.stderr)
+                self.assertIn("guard failed", done.stderr)
 
     def test_a_second_checkout_is_refused_before_anything_is_read(self) -> None:
         # ludics#1759: the last -C no longer silently wins.
@@ -4186,10 +4192,10 @@ class DryRun(Repo):
         self.assertEqual(self.gh_calls(), "", "no gh call: no PR, no config read")
         self.assert_untouched(refs)
 
-    def test_recheck_only_builds_with_the_recheck_command_alone(self) -> None:
+    def test_recheck_only_builds_with_the_recheck_in_place_of_the_command(self) -> None:
         """#1963: the pair that merges cleanly and does not work is refused by ``recheck`` before any
-        owed run is recorded: the plan that would refuse for that run, the full command and the
-        guard stay out of it."""
+        owed run is recorded: the plan that would refuse for that run, the full command and a guard
+        that is not due stay out of it."""
         head, _ = self.sides("hook", "seam() { :; }")
         self.fetched()
         ran = Path(self.dir, "ran")
@@ -4197,14 +4203,14 @@ class DryRun(Repo):
         recheck = f'printf "recheck %s %s\\n" "$SHIP_PR_MERGE_BASE_REF" "$SHIP_PR_MERGE_REFRESH" >> {shlex.quote(str(ran))}'
         rest = "\n".join([
             "requires-grammar 4",
-            f"command {note.format('command')}", "input *.sh", f"guard {note.format('guard')}; exit 1", "guard-input *",
+            f"command {note.format('command')}", "input *.sh", f"guard {note.format('guard')}; exit 1", "guard-input *.md",
             f"plan {note.format('plan')}; echo 'ship-pr-merge-plan: unadmitted runtest'", "",
         ])
         pair = ("--base", "origin/main", "--head", head)
         cfg = self.config(f"{rest}recheck {recheck}; sh ./api.sh\n")
         done = self.dry("--recheck-only", *pair, "--config", cfg)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("its recheck alone, whatever the trigger, so the merge build still decides", done.stdout)
+        self.assertIn("its recheck in place of its command, whatever the trigger, so the merge build still decides", done.stdout)
         self.assertIn("main alone PASSED", done.stdout)
         self.assertIn("though each side is green on its own", done.stderr)
         self.assertEqual(ran.read_text().splitlines(), ["recheck main 0"] * 2, "the merge, then the base alone")
@@ -4224,6 +4230,32 @@ class DryRun(Repo):
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         self.assertIn("--plan-only and --recheck-only are two separate runs", done.stderr)
         self.assertFalse(ran.exists())
+
+    def test_recheck_only_runs_a_due_guard_first(self) -> None:
+        """#2030: the guard merge would run after a confirm is run here before it, ahead of the recheck,
+        and alone where the config has no recheck."""
+        head, tip = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        ran = Path(self.dir, "ran")
+        note = f"echo {{}} >> {shlex.quote(str(ran))}"
+        guard = f"{note.format('guard')}; sh ./api.sh"
+        for what, lines, rc, said in (
+            ("both pass", (f"guard {guard}", f"recheck {note.format('recheck')}"), 0, ["guard", "recheck"]),
+            ("the guard fails", (f"guard {guard}; exit 1", f"recheck {note.format('recheck')}"), 1, ["guard"]),
+            ("the recheck fails", (f"guard {guard}", f"recheck {note.format('recheck')}; exit 1"), 1,
+             ["guard", "recheck", "recheck"]),  # the merge, then the base alone
+            ("no recheck, the guard passes", (f"guard {guard}",), 0, ["guard"]),
+            ("no recheck, the guard fails", (f"guard {guard}; exit 1",), 1, ["guard"]),
+        ):
+            with self.subTest(what=what):
+                ran.unlink(missing_ok=True)
+                cfg = self.config("\n".join(["requires-grammar 4", f"command {note.format('command')}", "input *.sh",
+                                             "guard-input *.sh", *lines, ""]))
+                done = self.dry("--recheck-only", "--base", tip, "--head", head, "--config", cfg)
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+                self.assertEqual(ran.read_text().split(), said)
+                self.assertEqual("guard failed" in done.stderr, said == ["guard"] and rc == 1)
+                self.assertEqual("no recheck — no recheck line" in done.stdout, len(lines) == 1)
 
     def test_recheck_only_builds_whatever_the_trigger_and_comments_say(self) -> None:
         """Each pair is ``no build`` to the full dry run, whose trigger or ``comments`` line leaves it

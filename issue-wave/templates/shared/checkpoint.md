@@ -37,6 +37,11 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
      `NEEDS_DESIGN <PR number> <the invariant's class>` as the last line. The coordinator decides
      the class once; that decision answers its later instances.
 
+   Before every `CONFIRM_REQUEST`, here and in the items below, fetch @@MAIN@@ and run the
+   `merge-build --recheck-only` of *Requests* on the head you will name, and send the request only on
+   its exit 0. It runs the project's merge guard on the merged tree, where `merge` could otherwise
+   refuse a head already cleared: two changes can each fit a limit and exceed it together.
+
    `pr-review.sh merge` reads the checkpoint's posts on the PR and refuses a head no confirm has
    cleared, naming this step.
 4. **Evidence this task owes at its merge: @@EVIDENCE@@.** A run that ends after the review, such as

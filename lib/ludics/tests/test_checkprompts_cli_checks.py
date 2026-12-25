@@ -1717,6 +1717,9 @@ class BriefTemplateTest(Case):
             ("shared/checkpoint.md", "fail toward the alert"),
             ("shared/checkpoint.md", "any earlier confirm"),
             ("shared/checkpoint.md", "removal first"),
+            ("shared/checkpoint.md", "Before every `CONFIRM_REQUEST`"),
+            ("shared/checkpoint.md", "merge-build --recheck-only"),
+            ("shared/checkpoint.md", "only on its exit 0"),
         ):
             with self.subTest(part=part, phrase=phrase):
                 review_tree()

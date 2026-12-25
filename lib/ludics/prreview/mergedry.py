@@ -70,12 +70,20 @@ and a merge finds that out only after the long runs the head owes have been spen
 ``command``: in a slot, bounded by ``timeout``, and with the base alone built after a failure, as
 any dry run's. It always builds: the trigger and the ``comments`` lines choose when a merge is worth
 the full command, and ``same-input`` leaves out the very clash of a deleted function and its new
-caller in another file. It runs neither the plan, which would refuse the owed run this read comes
-before, nor the guard. Its logs go to a ``recheck-only`` directory. A config without a ``recheck``
+caller in another file. It never runs the plan, which would refuse the owed run this read comes
+before. Its logs go to a ``recheck-only`` directory. A config without a ``recheck``
 line answers ``no recheck``, and a repository without a config ``no build``, both exit 0. A pass
 says that ``recheck`` passed, and leaves admission to the merge build: its ``SHIP_PR_MERGE_REFRESH``
 is ``0``, and no receipt of it stands for a merge. To try two PRs together, give one's head as
 ``--base``.
+
+Its guard (ludics#2030). Merge runs the config's ``guard`` only after a confirm has cleared the head,
+so two prompt changes that each fit a word ceiling and exceed it together cost a second head and a
+second confirm. ``--recheck-only`` therefore runs the guard first, as merge does and with its
+verdicts, whenever merge's own trigger makes it due (mergebuild.py's THE GUARD): both sides changed
+a ``guard-input``. It needs no ``recheck`` line, and with none it takes no slot: the run says ``no
+recheck``, then the guard's verdict is the exit. A guard that is not due is not run, since the head's
+own CI judged that side. It reads the base as it is now: a base that moves later is merge's to judge.
 
 ``--slot-wait <seconds>``, else ``SHIP_PR_MERGE_SLOT_WAIT``, sets the build's free-slot wait as on
 merge (mergebuild.py's THE SLOT WAIT); a dry run has no ``--wait``, so its default is ``SLOT_WAIT``.
@@ -327,11 +335,15 @@ def run(session: GhSession, args: list[str]) -> int:
         cli.say(f"merge build {label}: no plan — no plan line in the merge-build config ({source})")
         return 0
     if recheck_only:
+        due, _ = select_steps(drift, config)
         if config.recheck is None:
-            cli.say(f"merge build {label}: no recheck — no recheck line in the merge-build config ({source})")
-            return 0
-        config = replace(config, command=config.recheck, plan=None, comments=())
-        steps, why = Steps(), "its recheck alone, whatever the trigger, so the merge build still decides"
+            left = "; its guard is due" if due.guard else ""
+            cli.say(f"merge build {label}: no recheck — no recheck line in the merge-build config ({source}){left}")
+            if not due.guard:
+                return 0
+        config = replace(config, command=config.recheck or config.command, plan=None, comments=())
+        steps = Steps(config.recheck is not None, due.guard)
+        why = "its recheck in place of its command, whatever the trigger, so the merge build still decides"
     else:
         steps, why = select_steps(drift, config, plan_only=plan_only)
     if not (steps.command or steps.guard):

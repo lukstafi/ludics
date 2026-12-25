@@ -146,6 +146,10 @@ REQUIRED: tuple[tuple[str, str, str], ...] = (
      "the last two confirms since the latest at-open both have positive blocking counts and the finding concerns machinery"
      " any earlier confirm since that at-open requested or its fix added. Propose one design, considering removal first.",
      "#1736 pins the worker's design handoff"),
+    (f"{TEMPLATES}/{SHARED_DIR}/checkpoint.md",
+     "Before every `CONFIRM_REQUEST`, here and in the items below, fetch @@MAIN@@ and run the `merge-build --recheck-only`"
+     " of *Requests* on the head you will name, and send the request only on its exit 0.",
+     "#2030 pins the merged-tree check before a confirm"),
     (PROJECT_PART,
      "So before merging, run via `scripts/run-bash32.sh` (which prepends `/bin` to `PATH` and verifies `env bash --version` is 3.2), slot-wrapped, every suite your change reaches:",
      "#1385 pins the macOS Bash 3.2 helper prescription in the project brief"),
