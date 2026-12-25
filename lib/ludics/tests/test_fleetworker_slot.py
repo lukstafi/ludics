@@ -10,6 +10,7 @@ import json
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -18,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 import unittest
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -45,6 +47,7 @@ from ludics.fleetworker.slot import (
 )
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.tests import fake
+from ludics.tests.test_fleetworker_leg import running_pid
 
 
 class PipelineWarning(unittest.TestCase):
@@ -1076,6 +1079,57 @@ class WindowWait(unittest.TestCase):
         self.assertIn("the registry could not be read while waiting", err)
         result, out, _ = self.wait([measurement("win")], [unread] * 10000, bound=1)
         self.assertEqual((result, out), (4, "EXECUTION SLOT UNREACHABLE anchor: registry unread, no slot taken\n"))
+
+    def test_a_stopped_caller_ends_its_reader_on_the_first_read_and_in_the_wait(self) -> None:
+        # The whole verb over a stand-in transport: its read number <stall> starts a descendant,
+        # publishes both pids and hangs; the reads before it answer. The caller alone is signalled.
+        script = """import json, sys
+from ludics.fleetworker import execution, slot, transport
+from ludics.fleetworker.config import load_config
+pids, stall, answers = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
+count = 0
+def far(*_):
+    global count
+    count += 1
+    if count == stall:
+        return ['bash', '-c', 'sleep 60 & echo "$$ $!" > "$1.new"; mv "$1.new" "$1"; wait', '_', pids]
+    return ['bash', '-c', 'cat > /dev/null; printf %s "$1"', '_', json.dumps(answers[count - 1])]
+for module in (execution, transport):  # an owned reader takes its transport from the one, an unowned from the other
+    module.far_argv = far
+cfg = load_config('/x/issue-wave/scripts/fleet-worker.sh',
+                  {'FLEET_LOCAL_BOX': 'testbox', 'FLEET_BOXES': 'testbox', 'FLEET_SLOT_STATE': sys.argv[4],
+                   'FLEET_SLOT_WINDOW_POLL': '0.05'}, host='testbox')
+sys.exit(slot.cmd_slot(cfg, ['--wait-window=50', '--', 'true']))
+"""
+        env = {k: v for k, v in os.environ.items() if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD")}
+        for stage, stall, answers in (("first read", 1, []), ("the wait's poll", 2, [[measurement("win")]])):
+            for signum in (signal.SIGTERM, signal.SIGKILL):
+                with self.subTest(stage=stage, signum=signum), tempfile.TemporaryDirectory() as tmp:
+                    pidfile = Path(tmp, "reader")
+                    pids: list[int] = []
+                    caller = subprocess.Popen([os.path.join(CHECKOUT, "scripts", "py"), "-c", script, str(pidfile),
+                                               str(stall), json.dumps(answers), tmp], env=env,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    try:
+                        for _ in range(400):
+                            if pidfile.exists():
+                                break
+                            time.sleep(.05)
+                        pids = [int(n) for n in pidfile.read_text().split()]
+                        self.assertTrue(all(running_pid(pid) for pid in pids))
+                        caller.send_signal(signum)
+                        self.assertEqual(caller.wait(timeout=10), -signum)
+                        for _ in range(100):  # a killed caller's guardian ends the group just after it
+                            if not any(running_pid(pid) for pid in pids):
+                                break
+                            time.sleep(.05)
+                        self.assertEqual([pid for pid in pids if running_pid(pid)], [])
+                    finally:
+                        caller.kill()
+                        caller.wait(timeout=10)
+                        for pid in pids:
+                            with contextlib.suppress(ProcessLookupError):
+                                os.kill(pid, signal.SIGKILL)
 
 
 class WindowDeadline(unittest.TestCase):

@@ -2452,9 +2452,11 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
     # read that may find one, so no window can conclude and the next open between that read and its
     # first heartbeat; a batch that then finds the box free leaves a heartbeat that only a window
     # opened in the next half minute reads, and that window's drain waits for the batch anyway.
+    # That read and the wait's own are this process's to end (``owned``): one that outlived a stopped
+    # batch could still write its heartbeat, and hold a window's drain for a batch that is gone.
     window_wait = parsed.window_wait if not marker_measure else None
     waiter = waiter_of(cfg, command, box=box) if window_wait is not None else None
-    records = read_registry(cfg, box, waiter=waiter) if leg_read is None else leg_read(None)
+    records = read_registry(cfg, box, waiter=waiter, owned=waiter is not None) if leg_read is None else leg_read(None)
     if isinstance(records, Unread):
         for line in records.lines:
             cli.say(line)
@@ -2495,7 +2497,7 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
 
         try:
             waited = await_measurements(cfg, box, records, window_wait, command, registered=True,
-                                        holders=owed_or_holding if own else None, patience=parsed.wait)
+                                        holders=owed_or_holding if own else None, patience=parsed.wait, owned=True)
         except Owed as owed:
             waiting.done()
             release_waiter(cfg, waiter)
