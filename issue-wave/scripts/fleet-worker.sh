@@ -467,9 +467,10 @@
 #                          # a re-run never buys a second review (wavereview.py)
 #   fleet-worker.sh wave ab <wave.json>... [--json] [--no-github]   # read-only A/B comparison across
 #                          # one or more waves: joins board rows, reviews/*.json and GitHub PRs by
-#                          # tier group and (transport, kind, model) arm, prints per-arm agent_host
-#                          # counts and ten-per-arm readings, sets reassigned rows apart, and prints
-#                          # missing or partial data without guessing (waveab.py)
+#                          # tier group and (transport, kind, model) arm (an arm a split names is one
+#                          # over its transports), prints per-arm agent_host counts and ten-per-arm
+#                          # readings, sets reassigned rows apart, and prints missing or partial data
+#                          # without guessing (waveab.py)
 #   fleet-worker.sh wave ab-pairs (<wave.json>... | --from-json <ab.json>) --out <dir> --key <file>
 #                          [--arms <armA> <armB>] [--group D1+D1/D2|D2|D2/D3+D3] [--max-pairs <N>]
 #                          [--seed <int>] [--scrub <word>]...       # export blinded, area-matched PR pairs
