@@ -6502,8 +6502,8 @@ expect "...on the box it reserved" 1 "leg-ot is reserved on other, not testbox" 
 # The leg proper: a branch, fetched from the remote into a private ref, a worktree made at it.
 expect "a leg at a branch makes the worktree there and runs the runner in it under a slot" 0 "runner argv: \\[two words\\] \\[\$(x)\\] \\[\\]" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --cpu -- tools/check.sh "two words" '$(x)' ''
-grep -q "^EXECUTION LEG testbox: created $lwt at $lb (claude/topic, fetched from origin) for request leg-a; observed_sha=$lb$" <<<"$out" &&
-  ok "...naming the worktree and the observed_sha" || ko "no creation line: $out"
+grep -q "^EXECUTION LEG testbox: created $lwt at $lb (claude/topic, fetched from origin) for request leg-a, worktree clean; observed_sha=$lb$" <<<"$out" &&
+  ok "...naming the worktree, that it was clean, and the observed_sha" || ko "no creation line: $out"
 grep -q "^runner slot: testbox [2-4] 4 cpu$" <<<"$out" && ok "...inside execution slot, which took a CPU slot for the --cpu it was given" || ko "the runner held no CPU slot: $out"
 [ "$(last_line)" = "execution-leg: exit: 0" ] && ok "...its sentinel the last line, after the runner's own" || ko "last line: $(last_line)"
 [ "$(git -C "$lwt" rev-parse HEAD)" = "$lb" ] && [ "$(tail -n 1 "$LEG_MARK")" = "$lb" ] && ok "...at the branch's commit" || ko "the worktree is not at $lb"

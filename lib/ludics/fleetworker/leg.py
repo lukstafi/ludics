@@ -72,7 +72,8 @@ fetched from ``--remote`` (``origin``) -- a branch as ``refs/heads/<rev>``, so a
 name is never taken for it -- INTO A PRIVATE REF of the checkout, ``refs/fleet-leg/<pid>``,
 and resolved there: never through ``FETCH_HEAD``, which a linked worktree cannot see and which two
 legs fetching in one checkout would overwrite. The ref is deleted once the worktree holds the
-commit. ``observed_sha`` is the worktree's ``git rev-parse HEAD`` before the runner starts. The fetch is
+commit. ``observed_sha`` is the worktree's ``git rev-parse HEAD`` before the runner starts, and its line
+says ``worktree clean``, which was just checked (ludics#2028). The fetch is
 bounded by FLEET_FETCH_TIMEOUT (300 s). One leg at a time holds a worktree, from its status check
 through the control's revert (a flock under ``$STATE/leg-locks``, keyed by the worktree's physical
 path, held by every process the leg starts, the runner's wrapper included, so it outlives a far
@@ -1661,7 +1662,7 @@ if [ -n "$lfile" ]; then
   set -- "${words[@]}"
 fi
 # Said by the gate once the record still stands (THE GATE): a leg its gate refuses names no observed_sha.
-observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $request; observed_sha=$head"
+observed="EXECUTION LEG $BOX: $made $wt at $sha ($rev, $how) for request $request, worktree clean; observed_sha=$head"
 [ -z "$lfile" ] || say "--file shipped as $lfile, the runner's {file}"
 # THE SLOT PLAN (see the header): a correctness leg that names neither --cpu nor --gpu, in a project
 # whose .github/fleet-leg names a slot-plan, asks it whether the runs hold the GPU. The plan runs
