@@ -14,7 +14,6 @@ outside it prints ``invalid: <value> (<why>)`` and is not used, a key the row la
   branch      its branch                                   base     the base SHA it started from
   agent       the runtime's agent identity                 transport how the worker runs
   agent_host  the box the worker's checkout and runs are on (a box name)
-  exec_hosts  where its executions run (free text)
   brief       the stored brief, absolute (or ``~/``) on brief_host
   brief_host  the box the brief is on (a box name); missing, the brief is read on this box, saying so
   repository  ``owner/name``                               issue    ``owner/name#N``
@@ -32,6 +31,15 @@ each and one ``- the hold:`` line carrying farside-close's ``recovery_hint`` (a 
 left intact until its launch or cancel); each part as boardstore's ``placement_part`` shows it
 (JSON-quoted when it is not plain printable text); never read. A row's old ``farside`` text prints with the
 row's other keys, unread.
+
+THE EXECUTION HOSTS (ludics#1646): the boxes a row's executions are placed on or open on, derived when
+the row is read (``exec_hosts``, which ``status --json`` prints too): the box of each placement the
+UNCONFIRMED hold does not name, then the ``execution_host`` of each registry record of the wave and the
+row's ``worker`` that is not concluded, each box once. So a leg whose reservation failed names no host.
+The ``exec_hosts`` text stored on a row is never read or printed: it can name such a leg, and it is
+written only for a reader outside this repository (boardstore's ``placement``). Printed as one
+``- exec_hosts:`` line, which says so when the registry or the worker key could not be read and the
+placements alone answered.
 
 THE STATE WORDS, the one vocabulary of a row's state (``board set`` warns on any other first word and
 on a ``status`` key; ``board check`` reads done-ness by them). A state's first word, compared
@@ -174,7 +182,6 @@ KEYS: list[tuple[str, Callable[[str], str | None]]] = [
     ("agent", _free),
     ("transport", _free),
     ("agent_host", _by(BOX, "a box name")),
-    ("exec_hosts", _free),
     ("brief", _by(PATH, "an absolute path")),
     ("brief_host", _by(BOX, "a box name")),
     ("repository", _by(REPOSITORY, "owner/name")),
@@ -286,6 +293,35 @@ def placement_lines(row: dict[str, Any], fields: dict[str, str]) -> list[str]:
     return out
 
 
+def open_records(records: list[dict[str, Any]], wave: str, worker: str | None) -> list[dict[str, Any]]:
+    """The registry's records of this wave and worker that are not concluded; none without a worker."""
+    out: list[dict[str, Any]] = []
+    for record in records:
+        request: Any = record.get("request")
+        if worker is None or record.get("state") == "concluded" or not isinstance(request, dict):
+            continue
+        asked = cast(dict[str, Any], request)
+        if asked.get("wave") == wave and asked.get("worker") == worker:
+            out.append(record)
+    return out
+
+
+def exec_hosts(row: dict[str, Any], wave: str, worker: str | None, records: list[dict[str, Any]]) -> list[str]:
+    """THE EXECUTION HOSTS (the header) of one board row, from its placements and the registry's records."""
+    held = unconfirmed_of(row)
+    boxes: list[Any] = [box for box, path in placements_of(row) if (box, path) not in held]
+    boxes += [record["request"].get("execution_host") for record in open_records(records, wave, worker)]
+    return list(dict.fromkeys(box for box in boxes if isinstance(box, str)))
+
+
+def exec_hosts_line(row: dict[str, Any], wave: str, worker: str | None, records: list[dict[str, Any]] | str) -> str:
+    """THE EXECUTION HOSTS as printed (the header); ``records`` a string is why the registry was not read."""
+    unread = records if isinstance(records, str) else "the row lacks a valid worker key" if worker is None else ""
+    boxes = exec_hosts(row, wave, worker, [] if isinstance(records, str) else records)
+    return (f"- exec_hosts: {', '.join(map(placement_part, boxes)) or 'none'}"
+            + (f" (from the placements alone: {unread})" if unread else ""))
+
+
 def checked(fields: dict[str, str]) -> tuple[dict[str, str], list[str]]:
     """The row's takeover keys within their grammar, and one line per documented key."""
     good: dict[str, str] = {}
@@ -301,7 +337,7 @@ def checked(fields: dict[str, str]) -> tuple[dict[str, str], list[str]]:
             lines.append(f"- {key}: {value}")
         else:
             lines.append(f"- {key}: invalid: {value} ({why})")
-    known = {key for key, _ in KEYS}
+    known = {key for key, _ in KEYS} | {"exec_hosts"}  # the stored copy: never read (THE EXECUTION HOSTS)
     for key, value in fields.items():
         if key not in known:
             lines.append(f"- {key} (another key of the row): {value}")
@@ -404,24 +440,27 @@ def pr_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
     return [f"- pr: missing; a lookup by head {keys['branch']} lists:"] + [f"  - {pr_line(p)}" for p in found]
 
 
-def request_lines(cfg: Config, wave: str, keys: dict[str, str]) -> list[str]:
+def registry_records(cfg: Config) -> list[dict[str, Any]] | str:
+    """The registry's records, or why there are none."""
     from ludics.fleetworker.execution import listing, records_of
 
+    done = listing(cfg)
+    if done.unreachable:
+        return f"the registry on {cfg.anchor} did not answer"
+    records = records_of(done.out) if done.rc == 0 else None
+    return "the registry could not be read" if records is None else records
+
+
+def request_lines(wave: str, keys: dict[str, str], records: list[dict[str, Any]] | str) -> list[str]:
     named: list[str] = []
     for key in ("standing", "requests"):
         if key in keys and keys[key] != "none":
             named += [w for w in keys[key].split() if w not in named]
-    done = listing(cfg)
-    if done.unreachable:
-        return [f"- the registry on {cfg.anchor} did not answer; the row names: {' '.join(named) or 'none'}"]
-    records = records_of(done.out) if done.rc == 0 else None
-    if records is None:
-        return [f"- the registry could not be read; the row names: {' '.join(named) or 'none'}"]
+    if isinstance(records, str):
+        return [f"- {records}; the row names: {' '.join(named) or 'none'}"]
     by_id = {r.get("request_id"): r for r in records}
     worker = keys.get("worker")
-    mine = [r for r in records if r.get("state") != "concluded" and isinstance(r.get("request"), dict)
-            and cast(dict[str, Any], r["request"]).get("wave") == wave
-            and worker is not None and cast(dict[str, Any], r["request"]).get("worker") == worker]
+    mine = open_records(records, wave, worker)
     lines: list[str] = []
     if worker is None:
         lines.append("- not looked up by worker: the row lacks a valid worker key")
@@ -516,6 +555,7 @@ def cmd_takeover(cfg: Config, args: list[str]) -> int:
     fields = {str(k): str(v) for k, v in cast(dict[Any, Any], raw).items()} if isinstance(raw, dict) else {}
     keys, key_lines = checked(fields)
     brief, where = brief_text(cfg, keys, fields)
+    records = registry_records(cfg)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     out: list[str] = []
     if brief is not None:
@@ -533,6 +573,7 @@ def cmd_takeover(cfg: Config, args: list[str]) -> int:
         "### Board keys",
         *key_lines,
         *placement_lines(row, fields),
+        exec_hosts_line(row, wave, keys.get("worker"), records),
         "",
         f"### Worktree ({keys.get('worktree', 'missing')})",
         *worktree_lines(cfg, keys),
@@ -541,7 +582,7 @@ def cmd_takeover(cfg: Config, args: list[str]) -> int:
         *pr_lines(cfg, keys),
         "",
         "### Execution requests",
-        *request_lines(cfg, wave, keys),
+        *request_lines(wave, keys, records),
         "",
         f"### bg-run runs ({keys.get('runs', 'missing')})",
         *run_lines(cfg, keys),

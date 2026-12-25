@@ -20,6 +20,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
 from ludics.fleetworker import boardstore, farsideclose, registry, takeover
 from ludics.fleetworker.config import load_config
+from ludics.fleetworker.transport import UNREACHABLE, Done
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SHA = "a" * 40
@@ -63,7 +64,7 @@ class Takeover(unittest.TestCase):
 
     def full(self, **over: str) -> dict[str, str]:
         fields = dict(worktree=self.wt, branch="claude/w-7", base=SHA[:8], agent="a1", transport="native",
-                      agent_host="local", exec_hosts="local", brief=self.brief, brief_host="local", repository="o/r",
+                      agent_host="local", exec_hosts="stale", brief=self.brief, brief_host="local", repository="o/r",
                       issue="o/r#7", worker="w-7", pr="42", runs=os.path.join(self.root, "runs"),
                       standing="w-7-iterate", requests="none",
                       placements='[{"box": "rog", "path": "/home/u/team wt"}, {"box": "rog", "path": "/home/u/new\\nline"}]', plan_dir="/plans/7",
@@ -115,6 +116,9 @@ class Takeover(unittest.TestCase):
         self.assertNotIn("missing", out.split("### Board keys")[1].split("###")[0])
         # The row's placements (boardstore's THE PLACEMENTS): one line each, a blank kept, a newline quoted.
         self.assertIn("- placement: rog /home/u/team wt\n- placement: rog \"/home/u/new\\nline\"\n", out)
+        # THE EXECUTION HOSTS: the placements' box, then the open record's; the row's stored text nowhere.
+        self.assertIn("\n- exec_hosts: rog, local\n", out)
+        self.assertNotIn("stale", out)
         self.assertNotIn("CONFLICT", out)
         self.assertEqual(self.gh, [["pr", "view", "42", "--repo", "o/r", "--json", takeover.PR_FIELDS]])
 
@@ -178,6 +182,7 @@ class Takeover(unittest.TestCase):
         self.assertIn("on this box (the row names no brief_host)", out)
         self.assertIn("- not read: the row lacks a valid runs or agent_host", out)
         self.assertIn("- not looked up by worker: the row lacks a valid worker key", out)
+        self.assertIn("- exec_hosts: none (from the placements alone: the row lacks a valid worker key)\n", out)
         # With no pr, a lookup by branch is made, and printed as one -- never as the row's.
         self.assertIn("- pr: missing; a lookup by head claude/w-7 lists:\n  - #43 OPEN", out)
         self.assertEqual(self.gh[0][:5], ["pr", "list", "--repo", "o/r", "--head"])
@@ -201,6 +206,7 @@ class Takeover(unittest.TestCase):
                               "- unconfirmed: gpu /w/leg\n- unconfirmed: gpu \"/w/new\\nline\"\n"
                               "- the hold: farside-close keeps every placement of this row until it is reconciled: "
                               + hint + "\n", out)
+                self.assertIn("\n- exec_hosts: far\n", out, "a held leg with no open record is no execution host")
                 os.remove(os.path.join(self.root, "boards", "w.json"))
 
     def test_a_value_outside_its_grammar_is_invalid_and_unused(self) -> None:
@@ -237,6 +243,16 @@ class Takeover(unittest.TestCase):
         self.assertIn("outstanding for worker w-7, NOT named on the row", section)
         self.assertIn("- gone-id: named on the row, not in the registry", section)
         self.assertIn("- w-7-leg: concluded pass, correctness, standing, on local", section)
+
+    def test_an_unread_registry_is_said_beside_the_placements_hosts(self) -> None:
+        self.board("t7", **self.full())
+        for done, why in ((Done(1, ""), "the registry could not be read"),
+                          (Done(UNREACHABLE, ""), "the registry on local did not answer")):
+            with self.subTest(why=why), mock.patch("ludics.fleetworker.execution.listing", return_value=done):
+                rc, out, _ = self.takeover()
+                self.assertEqual(rc, 0)
+                self.assertIn(f"- exec_hosts: rog (from the placements alone: {why})\n", out)
+                self.assertIn(f"- {why}; the row names: w-7-iterate\n", out)
 
     def test_a_live_branch_that_disagrees_with_the_row_is_a_conflict(self) -> None:
         self.board("t7", **self.full(branch="claude/other"))

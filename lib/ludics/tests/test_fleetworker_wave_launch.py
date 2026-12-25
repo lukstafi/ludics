@@ -15,7 +15,7 @@ from collections.abc import Generator
 from typing import Any
 from unittest import mock
 
-from ludics.fleetworker import boardstore, farside, farsideclose, gate, wave, wavelaunch, waveprep, workers
+from ludics.fleetworker import boardstore, farside, farsideclose, gate, takeover, wave, wavelaunch, waveprep, workers
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.transport import UNREACHABLE, Done
@@ -964,7 +964,8 @@ class MixedWave(WaveDirCase):
             row = json.load(f)["tasks"][0]
         self.assertEqual(row["placements"], placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu"), ("rog", "/extra"),
                                                    ("far", "/actual/wt old")))
-        self.assertEqual(row["fields"]["exec_hosts"], "far,gpu-box,rog")
+        self.assertEqual(row["fields"]["exec_hosts"], "far,gpu-box,rog")  # the copy kept for Flotilla...
+        self.assertEqual(takeover.exec_hosts(row, "wv", "w1-42", []), ["rog", "far"], "...names the failed leg; the readers' does not")
         self.assertEqual((row["fields"]["worktree"], row["fields"]["state"]), ("/actual/wt old", "launched"))
         self.assertEqual(row["unconfirmed"], placed(("gpu-box", "/home/u/repo-worktrees/w1-42-gpu")))
         # ...through cleanup (boardstore's UNCONFIRMED): once the row is done, farside-close keeps every placement
