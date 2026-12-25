@@ -51,8 +51,9 @@ before a lease was a set of repositories, ludics#1429). One JSON object on stdou
                  "model", "transport"}
                 ``state`` is the row's ``state`` (else its ``status``) as written, or null;
                 ``state_word`` its STATE WORD or null; ``phase`` one of active, merged, done, closed,
-                dropped, unknown (THE PHASE); ``exec_hosts`` a list, the row's value split at commas
-                and whitespace with ``none`` dropped; every other key above is the row's value as
+                dropped, unknown (THE PHASE); ``exec_hosts`` a list, takeover's THE EXECUTION
+                HOSTS, from the row's placements and ``executions`` below (the placements alone when
+                that is null), never the row's stored text; every other key above is the row's value as
                 written, or null when the row has none. The comparison fields are included only
                 when present on the row, as stored strings (including a recorded "0"):
                 ``tier``, ``source``, ``reassignment_reason``, ``planner``, ``planner_effort``, ``launched_at``,
@@ -103,7 +104,7 @@ from ludics.fleetworker.execution import listing, pending_windows, records_of
 from ludics.fleetworker.registry import holder_facts, pending_facts
 from ludics.fleetworker.slot import Reservation, lane_slot, measurement_records, slot_reservations, slots_text
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.takeover import phase_of, row_state, state_word
+from ludics.fleetworker.takeover import exec_hosts, phase_of, row_state, state_word
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, err, prelude, run_on
 
 USAGE = "status --json [--since <hours>] | status <box> <name> [--tree] [--slots]"
@@ -142,8 +143,8 @@ def text_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def task_of(row: dict[str, Any]) -> dict[str, Any]:
-    """One row as THE DOCUMENT's task."""
+def task_of(row: dict[str, Any], wave: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """One row as THE DOCUMENT's task, its execution hosts from the registry's ``records`` too."""
     raw: Any = row.get("fields")
     fields = {str(k): v for k, v in cast(dict[Any, Any], raw).items() if isinstance(v, str)} if isinstance(raw, dict) else {}
     state = row_state(fields)
@@ -156,14 +157,16 @@ def task_of(row: dict[str, Any]) -> dict[str, Any]:
     }
     for key in ROW_KEYS:
         out[key] = fields.get(key)
-    out["exec_hosts"] = [word for word in fields.get("exec_hosts", "").replace(",", " ").split() if word != "none"]
+    out["exec_hosts"] = exec_hosts(row, wave, fields.get("worker"), records)
     for key in TAIL_KEYS:
         out[key] = fields.get(key)
     out.update({key: fields[key] for key in COMPARISON_KEYS if key in fields})
     return out
 
 
-def wave_of(doc: dict[str, Any]) -> dict[str, Any]:
+def wave_of(doc: dict[str, Any], records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """One board as THE DOCUMENT's wave. Without the registry's ``records`` each task's ``exec_hosts`` is its
+    placements' alone."""
     notes: Any = doc.get("notes")
     tasks: Any = doc.get("tasks")
     return {
@@ -172,7 +175,8 @@ def wave_of(doc: dict[str, Any]) -> dict[str, Any]:
         "created_by": text_or_none(doc.get("created_by")),
         "updated_at": text_or_none(doc.get("updated_at")),
         "notes": {str(k): v for k, v in cast(dict[Any, Any], notes).items() if isinstance(v, str)} if isinstance(notes, dict) else {},
-        "tasks": [task_of(cast(dict[str, Any], r)) for r in cast(list[Any], tasks) if isinstance(r, dict)] if isinstance(tasks, list) else [],
+        "tasks": [task_of(cast(dict[str, Any], r), str(doc.get("wave")), records or [])
+                  for r in cast(list[Any], tasks) if isinstance(r, dict)] if isinstance(tasks, list) else [],
     }
 
 
@@ -199,7 +203,7 @@ def read_boards(cfg: Config, since: float | None, errors: list[dict[str, str]]) 
             item = cast(dict[str, Any], entry)
             errors.append({"source": "board", "wave": str(item.get("wave")), "why": str(item.get("why"))})
     # In the scan's name order (boardstore's header): a board's wave is its file's name.
-    return [wave_of(cast(dict[str, Any], b)) for b in cast(list[Any], boards) if isinstance(b, dict)] if isinstance(boards, list) else []
+    return [cast(dict[str, Any], b) for b in cast(list[Any], boards) if isinstance(b, dict)] if isinstance(boards, list) else []
 
 
 def read_facts(cfg: Config, errors: list[dict[str, str]]) -> tuple[list[dict[str, Any]] | None, str | None]:
@@ -242,7 +246,7 @@ def cmd_status_json(cfg: Config, args: list[str]) -> int:
     errors: list[dict[str, str]] = []
     try:
         leases, halt = read_facts(cfg, errors)
-        waves = read_boards(cfg, since, errors)
+        boards = read_boards(cfg, since, errors)
         executions = read_executions(cfg, errors)
     except Unreachable:
         err(f"STATUS UNREACHABLE {cfg.anchor}")
@@ -254,7 +258,7 @@ def cmd_status_json(cfg: Config, args: list[str]) -> int:
         "since_hours": since,
         "leases": leases,
         "halt": halt,
-        "waves": waves,
+        "waves": [wave_of(board, executions) for board in boards],
         "executions": executions,
         "errors": errors,
     }

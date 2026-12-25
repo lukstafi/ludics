@@ -190,13 +190,33 @@ class Document(Anchor):
         self.assertEqual(list(t1), [*TASK_KEYS, "interventions", "routine_answers", "relaunches"])
         self.assertEqual({k: t1[k] for k in ("state", "state_word", "phase", "exec_hosts", "agent", "pr")},
                          {"state": "implementing", "state_word": "implementing", "phase": "active",
-                          "exec_hosts": ["mac-studio", "rog"], "agent": "a1", "pr": "5"})
+                          "exec_hosts": [], "agent": "a1", "pr": "5"})  # the row's stored hosts are not read
         self.assertNotIn("standing", t1)  # a closed projection
         self.assertEqual({k: t2[k] for k in ("state", "state_word", "phase", "merge", "issue", "exec_hosts")},
                          {"state": "done-merged", "state_word": None, "phase": "unknown", "merge": "0123abc",
                           "issue": None, "exec_hosts": []})
         old = doc["waves"][1]["tasks"][0]
         self.assertEqual((old["state"], old["state_word"], old["phase"]), ("merged #12", "merged", "merged"))
+
+    def test_exec_hosts_are_the_placements_and_the_open_records_never_the_stored_text(self) -> None:
+        """ludics#1646 (takeover's THE EXECUTION HOSTS): a stored host whose leg reservation failed is not
+        listed; a held one is, once its record is open; the registry unread leaves the placements alone."""
+        def pairs(*boxes: str) -> str:
+            return json.dumps([{"box": box, "path": f"/{box}"} for box in boxes])
+
+        def record(host: str, wave: str = "w", worker: str = "w1", state: str = "running") -> dict[str, Any]:
+            return {"request_id": f"{wave}-{worker}-{host}", "state": state,
+                    "request": {"wave": wave, "worker": worker, "execution_host": host}}
+
+        self.row("w", "t1", worker="w1", exec_hosts="mac, rog, stale", placements=pairs("mac"))
+        self.row("w", "t1", unconfirmed_placements=pairs("rog", "tuf"))
+        self.row("w", "t2", exec_hosts="stale")
+        records = [record("tuf"), record("minix"), record("mac"), record("a", wave="x"), record("b", worker="w2"),
+                   record("c", state="concluded")]
+        for done, rc, want in ((Done(0, json.dumps(records)), 0, ["mac", "tuf", "minix"]), (Done(1, ""), 3, ["mac"])):
+            with self.subTest(rc=rc), mock.patch.object(status, "listing", return_value=done):
+                tasks = self.document(rc=rc)["waves"][0]["tasks"]
+                self.assertEqual([task["exec_hosts"] for task in tasks], [want, []])
 
     def test_the_comparison_fields_read_as_stored(self) -> None:
         fields = {

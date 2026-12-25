@@ -1684,7 +1684,9 @@ preparation reads a path while wave launch additionally checks result identity.
 `execution assign` calls the board store's internal `placement`
 operation under the lease lock, including for matching `ASSIGN ALREADY` records: a union keeps
 one copy of each host/checkout across partial writes and retries. It matches the base's worker
-to an existing row and creates neither rows nor boards. `exec_hosts` stays comma-separated; the
+to an existing row and creates neither rows nor boards. `exec_hosts` stays comma-separated, for
+Flotilla alone: `status --json` and `board takeover` derive the hosts instead
+(takeover.py's THE EXECUTION HOSTS), and `board show` prints the field as stored. The
 far-side worktrees are the row's structured `placements` since ludics#1558 (boardstore's THE PLACEMENTS).
 Unit cases in the wave, assign and board suites pin those paths and the recovery boundary.
 The new launch/assignment regressions fail on c0f3b07f (four selected tests, ten subtest failures)

@@ -108,7 +108,7 @@ written at prep, updated by `board spawned`, and maintained whenever one changes
 A `state` starts with one of the state words, then any text (`merged #812 at 1a2b3c4`): `pending`
 at the brief, `launched` at the spawn, a live word for each later phase, and a done word
 (`merged`, `done`, `closed`, `dropped`) once the hand-back is verified. `board set` warns on any
-other first word and on a `status` key, and writes both. The takeover keys are `worktree`, `branch`, `base`, `agent`, `transport`, `agent_host`, `exec_hosts`, `brief` and
+other first word and on a `status` key, and writes both. The takeover keys are `worktree`, `branch`, `base`, `agent`, `transport`, `agent_host`, `brief` and
 `brief_host` (the durable brief's absolute path and box), `repository` (`owner/name`), `issue`
 (`owner/name#N`), `worker` (the registry's `request.worker`), `pr` (the number, once opened),
 `runs` (the worker's bg-run parent), `standing` and `requests` (request ids, space-separated, or

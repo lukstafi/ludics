@@ -123,7 +123,7 @@ from ludics.fleetworker import execution as ex
 from ludics.fleetworker.execution import field, listing, record_of, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import mutation_failure_status
-from ludics.fleetworker.takeover import KEYS, board_document, gh_json, row_of
+from ludics.fleetworker.takeover import KEYS, board_document, gh_json, open_records, row_of
 from ludics.fleetworker.transport import substitution
 from ludics.postmergecleanup.shellquote import bash_q
 
@@ -204,12 +204,6 @@ def merged_sha(cfg: Config, wave: str, task: str, repo: str, pr: str, fields: di
     if not (isinstance(oid, str) and OID.fullmatch(oid)):
         raise refused(wave, task, f"{repo}#{pr} is MERGED, and GitHub names no merge commit for it; nothing closed")
     return oid
-
-
-def open_records(records: list[dict[str, Any]], wave: str, worker: str) -> list[dict[str, Any]]:
-    """The records of this wave and worker not concluded."""
-    return [r for r in records if field(r, "request", "wave") == wave and field(r, "request", "worker") == worker
-            and r.get("state") != "concluded"]
 
 
 def to_conclude(wave: str, task: str, records: list[dict[str, Any]], ids: list[str], repo: str,
