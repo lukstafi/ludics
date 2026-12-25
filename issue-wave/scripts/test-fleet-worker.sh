@@ -5227,6 +5227,26 @@ expect "tip-run --coverage counts the full-loop run alone" 0 "^TIP-RUN COVERAGE 
   env PATH="$TMP/coverage-bin:$PATH" FIRST_MERGE=2000-01-01T00:00:00Z "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
 expect "...and none before the wave's first merge" 0 "^TIP-RUN COVERAGE metal overdue=no newest=- .* since=cuda:0$" -- \
   env PATH="$TMP/coverage-bin:$PATH" "${FWT[@]}" execution tip-run --coverage "$TMP/coverage.json"
+# ludics#2055: a wave file's Metal and multidev_cc loops, each driven through one real run and
+# then stopped. The one that needs no GPU takes no token, and the coverage reads both.
+mkdir "$TMP/backend-loops" && jq --arg co "$tco" 'def loop($b): {box:"testbox",
+    purpose:"GPU integration loop, \($b): tip",checkout:$co,tip:"pins",poll:1,command:["env","OCANNL_BACKEND=\($b)","true"]};
+  .loops = {metal:loop("metal"), multidev:(loop("multidev_cc") + {cpu:true,overdue_after:6})}' "$TMP/coverage.json" > "$TMP/backend-loops/wave.json" &&
+  printf 'pins %s\n' "$pinned" > "$TMP/pins-heads" || ko "could not write the backend loops' wave file (setup)"
+for pair in "metal 1 of 2, GPU token 1 of 1" "multidev 2 of 2"; do
+  name=${pair%% *}
+  env SHIM_GH_HEADS="$TMP/pins-heads" "${FWT[@]}" wave loop "$TMP/backend-loops/wave.json" "$name" > "$TMP/backend-loops/$name.out" 2>&1 & driver=$!
+  for _ in $(seq 300); do grep -q "LOOP $name PASS " "$TMP/backend-loops/$name.out" && break; kill -0 "$driver" 2>/dev/null || break; sleep 0.2; done
+  : > "$TMP/backend-loops/loops.stop"; wait "$driver"; rc=$?
+  [ "$rc" = 0 ] && grep -q "LOOP $name PASS w-$name-1 at $pinned$" "$TMP/backend-loops/$name.out" && ok "wave loop drives the wave file's $name loop" ||
+    ko "the $name loop (rc=$rc): $(cat "$TMP/backend-loops/$name.out")"
+  tdir=$("$FW" execution list | jq -r --arg id "w-$name-1" '.[] | select(.request_id == $id) | .handle | sub("^bg-run:testbox:"; "")')
+  grep -q "^EXECUTION SLOT testbox: slot ${pair#* } held for: " "$tdir/log" && ok "...in slot ${pair#* }" || ko "$name's log: $(cat "$tdir/log" 2>/dev/null)"
+  rm -f "$TMP/backend-loops/loops.stop"
+done
+expect "...and --coverage reads both" 0 "^TIP-RUN COVERAGE multidev_cc overdue=no newest=w-multidev-1 verdict=pass .* since=metal:0,cuda:0 overdue_after=6$" -- \
+  env PATH="$TMP/coverage-bin:$PATH" "${FWT[@]}" execution tip-run --coverage "$TMP/backend-loops/wave.json"
+grep -q "^TIP-RUN COVERAGE metal overdue=no newest=w-metal-1 verdict=pass .* since=multidev_cc:1,cuda:0$" <<<"$out" && ok "...metal by today's rule" || ko "metal's coverage: $out"
 expect "--id-prefix beside a named request id is refused" 2 "--id-prefix allocates the request id, so the payload names no request_id" -- \
   "${FWT[@]}" execution tip-run "$(loopreq tip-l "$pinned" cuda)" --checkout "$tco" --id-prefix w-gpu-testbox -- echo never
 expect "a GPU-loop purpose that does not name its backend is refused" 2 "names its backend, as 'GPU integration loop, <backend>: ...'" -- \

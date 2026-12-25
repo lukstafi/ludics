@@ -149,10 +149,10 @@ not a regression to re-prove. Without such a merge, in order:
 
 ## The GPU integration loop
 
-A local integration run covers one backend, its box's, so a
-repository with GPU backends that GitHub CI never builds (OCANNL: CUDA on rog-nv-linux, HIP on
-minix-amd-linux and tuf-amd-linux) gets a second, opportunistic loop beside the cc one, whose
-passes say nothing about a GPU-only red. It keeps the cc loop's shape - no queue; when it can
+A local integration run covers one backend, so a
+repository with backends that GitHub CI never builds (OCANNL: CUDA on rog-nv-linux, HIP on
+minix-amd-linux and tuf-amd-linux, Metal on mac-studio, and `multidev_cc`, below) gets
+opportunistic loops beside the cc one, whose passes say nothing about a red of theirs. It keeps the cc loop's shape - no queue; when it can
 next start it runs at the tip of that moment, and its verdict covers every merge since its
 previous run *on that backend* as a span - and differs in four ways.
 - **Where, and at what priority: a worker's or lower.** Among the GPU boxes free when it can
@@ -175,7 +175,7 @@ previous run *on that backend* as a span - and differs in four ways.
   gate never reads them (SKILL.md's *Base gate*): launch verdicts stay the tip's own push run and the cc
   loop's records. A GPU red reaches the wave through the loop itself, below. Its request ids
   are `<wave>-gpu-<box>-<n>`, and its `purpose` begins `GPU integration loop, <backend>:`
-  (`cuda`, `hip`), the prefix the reads below select on.
+  (`cuda`, `hip`, `metal`, `multidev_cc`), the prefix the reads below select on.
 - **One call per run**, in a checkout on the box that is the coordinator's own (never a
   worker's): `fleet-worker.sh wave loop <wave.json> <name>` drives one of the wave file's loops
   and is restartable - it waits on its own running run before it starts another. A run by hand
@@ -183,7 +183,7 @@ previous run *on that backend* as a span - and differs in four ways.
   ([executions.md](executions.md#reserve-launch-observe-conclude) states both, and
   their `TIP-RUN` lines). The command pins its backend, or `tip-run` refuses the run: for OCANNL
   it is `env OCANNL_BACKEND=<backend> tools/test-run.sh run --test-cap 0 build @runtest @train`,
-  with `<backend>` the loop's own (`cuda` on rog, `hip` on tuf and minix), since the runner
+  with `<backend>` the loop's own, since the runner
   otherwise takes OCANNL's test config, which pins cc. The cc loop's local run takes the same
   calls, in its reserved slot (above). `wave loop` ends on a red with `LOOP RED`, the cue for
   *On a red at the tip*; it never halts launches itself, since the later-merge check comes
@@ -213,16 +213,32 @@ loop covers one backend per run and only shortens the time to detection. Neither
 workers: the loop does not start on a box a sweep lane holds, and a lane that starts while a
 loop run is on its box finds one token fewer for at most that run.
 
+### Metal, and a backend that needs no GPU
+
+Metal's loop is CUDA's on a Mac. `multidev_cc` runs on the CPU and is still a loop of this kind:
+nothing else runs it, and its passes gate nothing. Its purpose begins `GPU integration loop,
+multidev_cc:`, the prefix being the reads' key, not a claim about hardware. Its entry adds `"cpu":
+true`: a run takes an ordinary slot, only when one is free at once, and no GPU token. Give it no
+`reserve_slot`, which costs the box a slot all wave. It runs on Linux, as its expected files were made.
+Give each loop a box no other loop uses, never the cc loop's home: its runs yield to any loop run
+outstanding there.
+
+**How often each is due.** A CUDA, HIP or Metal run takes about 15 minutes, and is overdue once
+another backend has run twice since. `multidev_cc` takes up to 42, almost three of theirs, so its
+entry sets `"overdue_after": 6`. Every loop still starts whenever its box is free and the tip has
+moved; the number says when to make room.
+[The kit's example](coordinator-kit.md#the-shipped-brief-template) has both entries.
+
 ### A backend the loop has not covered
 
-Alternation needs both backends' boxes free at some start. When one backend's boxes stay down or
+Alternation needs the backends' boxes free at some start. When one backend's boxes stay down or
 busy (outstanding workers' runs, which the loop yields to), the loop runs only the others, and that
 backend's reds reach master unseen. `fleet-worker.sh execution tip-run --coverage <wave.json>`
-prints `overdue=yes` for a backend once another has run twice since its newest run that ran (or
-since the wave's first merge), and the
+prints `overdue=yes` for a backend once another has run twice (or `overdue_after` times) since its
+newest run that ran (or since the wave's first merge), and the
 coordinator makes room for its run. Down: it wakes that backend's box (`wake-lab.sh --wait <box>`:
-rog for CUDA, minix for HIP) and asks the user to wake tuf when only tuf would do. The loop itself
-still wakes nothing. Busy: when the overdue backend's box next has no outstanding record but a
+rog for CUDA, minix for HIP or `multidev_cc`) and asks the user to wake tuf when only tuf would do.
+The loop itself still wakes nothing. Busy: when the overdue backend's box next has no outstanding record but a
 standing reservation (which the loop never yields to), the coordinator starts the loop run there
 before assigning that box's next queued worker leg. That is the loop taking a worker's place in
 line, not pre-empting one. A backend still uncovered at close-out goes in the wave summary with its

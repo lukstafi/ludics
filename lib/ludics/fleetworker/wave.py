@@ -76,7 +76,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     file is ``reserve/<task>-<suffix>.json``
   loops             {<name>: {box, purpose, checkout, tip, command    default: {}
                     [, cpu][, integration][, poll][, reserve_slot][, standby {box, checkout}]
-                    [, failover_after][, backend][, red_lines][, leg][, wake]}}: an integration loop (waveloop.py;
+                    [, failover_after][, backend][, red_lines][, leg][, wake]
+                    [, overdue_after]}}: an integration loop (waveloop.py;
                     ``reserve_slot``, ``standby`` and ``failover_after`` are THE RESERVED SLOT's:
                     ``reserve_slot`` needs ``cpu``, ``standby`` needs ``reserve_slot`` and another
                     box, ``failover_after`` -- whole seconds, default 1800 -- needs ``standby``;
@@ -85,7 +86,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     ``grep -E`` pattern of the log lines that name a failing test in the project's
                     runner, waveloop.py's THE RED LINES; ``leg``, the integration leg its command is,
                     needs ``integration`` and no ``backend``, and ``wake`` wakes the box a start goes
-                    to: THE LEG and THE WAKE there)
+                    to: THE LEG and THE WAKE there; ``overdue_after``, a whole number of runs,
+                    default 2, needs a purpose naming a backend: tiprun.py, THE COVERAGE)
   split             {by, odd, even}: an A/B split of the wave's tasks  default: none
                     (waveprep.py, THE ISSUE-NUMBER SPLIT, whose NOTE it enables): ``by`` is
                     "issue-number", ``odd`` and ``even`` each name one of ``profiles``, the arm
@@ -339,7 +341,7 @@ from ludics import cli
 from ludics.fleetworker.briefparts import BUILTIN
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import LEG_NAME, WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, ref_name_ok
+from ludics.fleetworker.registry import LEG_NAME, LOOP_PURPOSE, WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, ref_name_ok
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wavebrief import NAME, cmd_render, write_atomically
 
@@ -413,9 +415,10 @@ REVIEW_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._+/-]*[A-Za-z0-9._+/-])?")
 LEG_REQUIRED, LEG_OPTIONAL = ("checkout", "suffix", "purpose"), ("vars",)
 LOOP_REQUIRED = ("box", "purpose", "checkout", "tip", "command")
 LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failover_after", "backend", "red_lines",
-                 "leg", "wake")
+                 "leg", "wake", "overdue_after")
 LOOP_BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # one ref component of the statement's name (loopstatement.py)
 FAILOVER_AFTER = 1800  # a loop's failover_after default: longer than about one cc tip run (ludics#1187)
+OVERDUE_AFTER = 2  # a loop's overdue_after default
 
 
 @dataclass(frozen=True)
@@ -445,6 +448,7 @@ class Loop:
     red_lines: str = ""  # THE RED LINES (waveloop.py): the pattern of a line naming a failing test; "" names none
     leg: str = ""  # THE LEG (waveloop.py): the declared integration leg the loop's command is
     wake: bool = False  # THE WAKE (waveloop.py): a start wakes its box first
+    overdue_after: int = OVERDUE_AFTER  # THE COVERAGE (tiprun.py): the runs of one other backend that make its own overdue
 
     def places(self) -> list[tuple[str, str]]:
         """The (box, checkout) pairs its runs may start in: home, then the standby."""
@@ -920,10 +924,16 @@ def parse_wave(path: str, data: Any) -> Wave:
             if entry.get("integration") is not True or "backend" in entry:
                 raise ValueError(f"{what}.leg needs integration: true and no backend (a leg is part of a repository's"
                                  " integration run, .github/integration-legs)")
+        overdue: Any = entry.get("overdue_after", OVERDUE_AFTER)
+        if not (isinstance(overdue, int) and not isinstance(overdue, bool) and overdue > 0):
+            raise ValueError(f"{what}.overdue_after must be a positive whole number of runs")
+        if "overdue_after" in entry and not LOOP_PURPOSE.match(str(entry.get("purpose", ""))):
+            raise ValueError(f"{what}.overdue_after needs a purpose naming a backend, 'GPU integration loop, <backend>: ...'"
+                             " (only such a loop is counted, tiprun.py's THE COVERAGE)")
         loops[name] = Loop(name, box, text(entry, "purpose", what), absolute(entry, "checkout", what),
                            text(entry, "tip", what), list(cast(list[str], command)), bool(entry.get("cpu", False)),
                            bool(entry.get("integration", False)), poll, reserve, standby, failover, str(backend),
-                           str(red_lines), str(leg), bool(entry.get("wake", False)))
+                           str(red_lines), str(leg), bool(entry.get("wake", False)), overdue)
     review, reviews_by_kind = parse_review(top["review"]) if "review" in top else (None, {})
     planning = parse_planning(top["planning"]) if "planning" in top else None
     repository = text(top, "repository", w, REPOSITORY)
