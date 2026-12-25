@@ -24,6 +24,7 @@ import threading
 import unittest
 from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from ludics import cli, proc
@@ -35,7 +36,7 @@ from ludics.prreview.core import Config, GhFailed, GhOk, GhRefusedOwn, GhSession
 from ludics.prreview.drift import Drift
 from ludics.prreview.gate import load_gate_config
 from ludics.prreview.merge import Merge, Options
-from ludics.prreview.mergebuild import BuildConfig, BuildVerdict, Listed
+from ludics.prreview.mergebuild import BuildConfig, BuildVerdict, Listed, SlotOverride
 from ludics.tests.fake import Answer, FakeTool, When
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -832,7 +833,10 @@ class Turns(unittest.TestCase):
             nonlocal elapsed
             elapsed += seconds
 
-        def refused(*_: object, **__: object) -> None:
+        waits: list[int | None] = []
+
+        def refused(*_: object, slot_wait: SlotOverride | None, **__: object) -> None:
+            waits.append(None if slot_wait is None else slot_wait.seconds)
             advance(600)
             raise merge_mod.SlotRefused(3, "could not run")
 
@@ -845,16 +849,43 @@ class Turns(unittest.TestCase):
         self.assertEqual(self.err.getvalue().count("release acknowledged"), 2)
         self.assertEqual(elapsed, 60)
         # The whole slot wait bounds the queueing: 1800 s by default, and --slot-wait's own.
-        for slot_wait, turns in ((None, 3), (5, 1)):
+        # What is left of it goes to the next try, the pauses between them not counted.
+        for slot_wait, tries in ((None, [None, 1200, 600]), (700, [700, 100]), (5, [5])):
+            waits.clear()
             with (
                 self.subTest(slot_wait=slot_wait),
-                mock.patch.object(merge_mod, "merge_build", side_effect=refused) as build,
+                mock.patch.object(merge_mod, "merge_build", side_effect=refused),
                 contextlib.redirect_stderr(io.StringIO()),
                 self.assertRaises(cli.Exit) as caught,
             ):
                 self.merge("9", clock=clock, slot_wait=slot_wait).run()
-            self.assertEqual((caught.exception.rc, build.call_count), (3, turns))
+            self.assertEqual((caught.exception.rc, waits), (3, tries))
         self.assertEqual(self.landed, ["7"])
+
+    def test_a_config_that_names_its_own_lease_during_the_wait_is_not_merged_without_it(self) -> None:
+        """A turn the anchor never answered goes on unleased, which that config does not allow."""
+        turns = BuildConfig("make", ("*.c",))
+        always = BuildConfig("make", (), trigger="always", fleet_lease=True)
+        elapsed = 0.0
+
+        def advance(seconds: float) -> None:
+            nonlocal elapsed
+            elapsed += seconds
+
+        for now, landed in ((turns, ["7"]), (always, [])):
+            with self.subTest(now=now.trigger):
+                self.landed.clear()
+                self.tip = "b0" * 20
+                merge = self.merge("7", clock=FuncClock(time=lambda: elapsed, sleep=advance))
+                run_tool = proc.run_tool
+
+                def unreachable(name: str, args: Sequence[str], **how: Any) -> proc.Completed:
+                    return proc.Completed(255, "", "") if "o/r" in args else run_tool(name, args, **how)
+
+                with (mock.patch.object(merge_mod, "read_config", side_effect=[turns, now]),
+                      mock.patch.object(proc, "run_tool", side_effect=unreachable), contextlib.suppress(cli.Exit)):
+                    self.run_alone(merge, BuildVerdict("head-sha", "main", self.tip, now))
+                self.assertEqual(self.landed, landed)
 
     def test_a_repository_without_the_file_or_with_its_own_lease_takes_no_turn(self) -> None:
         self.assertEqual(self.run_alone(self.merge("7", turns=""), None), 0)

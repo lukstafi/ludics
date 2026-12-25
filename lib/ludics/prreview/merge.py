@@ -2009,7 +2009,9 @@ class Merge:
     def read_build_config(self) -> BuildConfig | None:
         return read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
 
-    def build_and_call(self, judged_head: str, ceiling: Ceiling | None, turn: MergeLease | None = None) -> None:
+    def build_and_call(
+        self, judged_head: str, ceiling: Ceiling | None, slot_wait: SlotOverride | None, turn: MergeLease | None = None,
+    ) -> None:
         """The base's drift, the build it asks for and the merge call, under ``turn`` when the
         merge holds one, else under the config's own ``lease fleet`` from after the first build."""
         drift = self.drift()
@@ -2019,7 +2021,7 @@ class Merge:
         # BASE ALONE, #860), announced with the gate's override, just before the call.
         build = merge_build(
             self.session, self.repo, self.num, judged_head, drift, self.build_config,
-            checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=self.slot_wait(),
+            checkout=self.opts.checkout, ceiling=ceiling, override=self.opts.override, slot_wait=slot_wait,
             clock=self.clock, turn=turn is not None,
         )
         if turn is None and build is not None and build.config.fleet_lease:
@@ -2034,19 +2036,25 @@ class Merge:
         again each time the slot refuses the first build, until the slot wait or the turn's is spent."""
         now = self.clock.now()
         until = now + max(_TURN_WAIT, 0 if ceiling is None else ceiling.deadline - now)
-        slot_until: int | None = None
+        slot_wait = self.slot_wait()
         while True:
             turn = MergeLease(self.repo, self.num, wait=max(0, until - self.clock.now()), turn=True)
-            try:
-                with turn.held(self.clock):
-                    if slot_until is None:
-                        slot_until = self.clock.now() + slot_bound(ceiling, self.slot_wait())[0]
-                    # The wait for the turn can be long, and the merges it waited for can change the config.
-                    self.build_config = self.read_build_config()
-                    return self.build_and_call(judged_head, ceiling, turn)
-            except SlotRefused:
-                if self.clock.now() + _TURN_PAUSE >= min(until, slot_until or until):
-                    raise
+            with turn.held(self.clock):
+                began = self.clock.now()
+                # The slot's budget is its own: the waits for the lease between two tries spend none of it.
+                left, source = slot_bound(ceiling, slot_wait)
+                # The wait for the turn can be long, and the merges it waited for can change the config:
+                # to one naming its own lease, which no merge goes on without.
+                config = self.build_config = self.read_build_config()
+                own = turn.unleased and config is not None and config.fleet_lease
+                try:
+                    return self.build_and_call(judged_head, ceiling, slot_wait, None if own else turn)
+                except SlotRefused:
+                    now = self.clock.now()
+                    left -= now - began
+                    if left < 1 or now + _TURN_PAUSE >= until:
+                        raise
+                    slot_wait = SlotOverride(left, source)
             warn(f"{self.repo}#{self.num}: the slot refused the merge build, so its merge turn went back; queueing again in {_TURN_PAUSE}s")
             self.clock.sleep(_TURN_PAUSE)
 
@@ -2076,7 +2084,7 @@ class Merge:
             ):
                 self.in_turn(judged_head, ceiling)
             else:
-                self.build_and_call(judged_head, ceiling)
+                self.build_and_call(judged_head, ceiling, self.slot_wait())
         except _AlreadyMerged as landed:
             return self.confirm(judged_head, already_merged=True, seen=landed.state)
         return self.confirm(judged_head)

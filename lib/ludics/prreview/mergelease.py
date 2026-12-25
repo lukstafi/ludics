@@ -58,7 +58,7 @@ class MergeLease:
     def __init__(self, repo: str, pr: str, *, wait: float | None = None, turn: bool = False) -> None:
         self._wait = wait
         self.turn = turn
-        self._unleased = False
+        self.unleased = False
         self.repo = repo
         self.pr = pr
         self.subject = f"{shlex.quote(repo)}#{pr}"
@@ -113,7 +113,7 @@ class MergeLease:
                 if not (self.turn and isinstance(exc, _Unanswered)):
                     fail(exc.rc, f"NOT merging {self.subject}: {exc.message}")
                 if clock.time() - answered >= TTL:
-                    self._unleased = True
+                    self.unleased = True
                     warn(f"{self.subject}: {exc.message} No answer for {TTL}s: merging without a turn, so another merge may move the base")
                     return
                 clock.sleep(_POLL)
@@ -162,7 +162,7 @@ class MergeLease:
     @contextmanager
     def held(self, clock: Clock) -> Generator[None]:
         self._take(clock)
-        if self._unleased:
+        if self.unleased:
             yield
             return
         heartbeat = threading.Thread(target=self._heartbeat, name="merge-lease", daemon=True)
@@ -185,13 +185,13 @@ class MergeLease:
 
     def verify(self) -> None:
         """Renew before the final ref read, leaving the ref read adjacent to the merge call."""
-        if self._unleased:
+        if self.unleased:
             return
         self._renew()
         self.require_current()
 
     def require_current(self) -> None:
-        if self._unleased:
+        if self.unleased:
             return
         if self._lost or _lease_time() >= self._valid_until:
             detail = f" Last renewal: {self._renewal_failure}" if self._renewal_failure else ""
