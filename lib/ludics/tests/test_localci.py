@@ -474,7 +474,8 @@ class Run(unittest.TestCase):
 
     def test_a_job_past_its_cap_is_ended_with_its_tree_and_failed(self) -> None:
         with tempfile.TemporaryDirectory() as temp, contextlib.chdir(ROOT), \
-                mock.patch.object(localci, "CAP", 1 / 60), contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+                mock.patch.object(localci, "CAP", 1 / 60), \
+                contextlib.redirect_stdout(io.TextIOWrapper(raw := io.BytesIO())) as out:
             pid = os.path.join(temp, "pid")
             step = localci.Step("stuck", False, {}, f"sleep 300 & echo $! > {pid}; wait")
             failed = localci.run_jobs([localci.Job("one", 1, {}, [step])], 1, temp)
@@ -482,6 +483,8 @@ class Run(unittest.TestCase):
                 child = int(f.read())
         self.assertEqual(len(failed), 1)
         self.assertRegex(failed[0], r"\Aone: ")
+        out.flush()
+        self.assertRegex(raw.getvalue().decode(), r"local-ci: the job's cap of [0-9.]+s reached: ")
         self.assertFalse(running(child))  # a zombie a container's PID 1 never reaps has ended too
 
     def test_a_box_that_fails_a_check_runs_no_job(self) -> None:

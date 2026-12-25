@@ -265,7 +265,7 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
                 os.set_inheritable(stream.fileno(), True)
             command = ["bash", "-c", OWNED_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
             outcome = group.run(command, timeout, "registry read", err, grace=1,
-                                reap="a registry read leaves nothing running")
+                                reap="a registry read leaves nothing running", bound="its time limit of")
             if isinstance(outcome, group.Interrupted):
                 group.die_of(outcome.signum)
             if not isinstance(outcome, group.Exited):

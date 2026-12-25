@@ -439,7 +439,7 @@ def run_jobs(jobs: list[Job], width: int, temp: str) -> list[str]:
 def run_group(seconds: str, path: str) -> int:
     """A job's wrapper: its script in a process group of its own, under the deadline."""
     outcome = group.run(["bash", path], float(seconds), "local-ci", cli.say,
-                        reap="nothing a job starts outlives it")
+                        reap="nothing a job starts outlives it", bound="the job's cap of")
     match outcome:
         case group.Exited(code=code):
             return code

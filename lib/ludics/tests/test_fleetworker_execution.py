@@ -150,6 +150,14 @@ class Conclusions(unittest.TestCase):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
 
+    def test_an_owned_listing_past_its_bound_says_so_and_names_no_option(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        with mock.patch.object(execution, "far_argv", return_value=["sleep", "60"]), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(execution.listing(cfg, timeout=1, owned=True).rc, 124)
+        self.assertIn("registry read: its time limit of 1s reached: ending", err.getvalue())
+        self.assertNotIn("--deadline", err.getvalue())
+
     def test_an_owned_listing_that_cannot_start_is_unread(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
         with mock.patch.object(execution.group, "run", side_effect=OSError(35, "no process")), \

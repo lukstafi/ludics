@@ -243,7 +243,8 @@ def _await_exit(pid: int, timeout: float) -> None:
 
 def run(command: Sequence[str], deadline: float | None, label: str,
         say: Callable[[str], None], grace: float = GRACE,
-        started: Callable[[int], None] | None = None, output: int | None = None, reap: str = "") -> Outcome:
+        started: Callable[[int], None] | None = None, output: int | None = None, reap: str = "",
+        bound: str = "--deadline") -> Outcome:
     """Run ``command`` as a session leader, wait for it under the deadline and the forwarded
     signals, and say (through ``say``, prefixed with ``label``) whenever this wrapper ended the
     group. ``started`` is told the group's id once the command runs (a measurement's hold leaves
@@ -251,7 +252,8 @@ def run(command: Sequence[str], deadline: float | None, label: str,
     to be the command's stdout and stderr (a hold's run record, ``holdrecord.py``); else it inherits
     this wrapper's. ``reap``, when given, ends what is left of the group once its leader has exited,
     as a deadline does (a hold's run record: its published exit means no process of the command
-    remains); it is the caller's reason for that, which the line saying so gives.
+    remains); it is the caller's reason for that, which the line saying so gives. ``bound`` is what
+    those lines call the deadline: a caller whose user gave no ``--deadline`` names its own limit.
     Raises OSError when the command cannot be started (nothing is left running then)."""
     received: list[int] = []  # every forwarded signal taken, in order
     armed = [False]  # whether the handler raises (only while the leader is waited for)
@@ -300,7 +302,7 @@ def run(command: Sequence[str], deadline: float | None, label: str,
                     leader.wait()
                 elif time.monotonic() >= until:
                     armed[0] = False
-                    say(f"{label}: --deadline {deadline}s reached: ending the command's process group {pgid}"
+                    say(f"{label}: {bound} {deadline}s reached: ending the command's process group {pgid}"
                         f" (SIGTERM, then SIGKILL after {grace:g}s)")
                     outcome = Expired()
                     end_group(pgid, grace, leader)
@@ -319,7 +321,7 @@ def run(command: Sequence[str], deadline: float | None, label: str,
             outcome = Killed(-code) if code < 0 else Exited(code)
             if (deadline or reap) and group_alive(pgid):
                 say(f"{label}: the command ended, and its process group {pgid} still runs: ending it"
-                    f" ({reap or '--deadline'})")
+                    f" ({reap or bound})")
                 end_group(pgid, grace, None)
         # Every signal the handler took while armed ended the wait above, so one recorded beyond
         # that came while the group was being ended. The wrapper was signalled all the same, and
