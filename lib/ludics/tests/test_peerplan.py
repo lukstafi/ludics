@@ -8,7 +8,6 @@ save-plan (#1455).
 
 import json
 import os
-import re
 import subprocess
 import unittest
 from unittest import mock
@@ -28,7 +27,7 @@ def comment(n: int, login: str, body: str) -> dict[str, object]:
 
 
 class CutToBound(unittest.TestCase):
-    """THE CRITIC'S BOUND: which comments go, in which order, as the room shrinks."""
+    """THE GEMINI BOUND: which comments go, in which order, as the room shrinks."""
 
     COMMENTS = [
         comment(1, "Maint", "## Decision: old\n" + "a" * 1000),  # logins compare without case
@@ -46,7 +45,7 @@ class CutToBound(unittest.TestCase):
     def cut(self, room: int, trusted: str = "`maint`, `o`") -> tuple[list[int], str]:
         issue = json.dumps(ISSUE | {"comments": self.COMMENTS})
         with mock.patch.object(agy, "MESSAGE_BOUND", room):
-            text = plan.cut_to_bound(issue, trusted, lambda note, shown: f"{note}\n\0{shown}")
+            text = plan.cut_to_bound(issue, trusted, "plan", lambda note, shown: f"{note}\n\0{shown}")
         note, shown = text.split("\n\0")
         doc = json.loads(shown)
         self.assertEqual(doc["body"], ISSUE["body"])
@@ -473,7 +472,8 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertFalse(os.path.exists(wt), "clean removes the clone")
         self.assertTrue(os.path.exists(os.path.join(self.dir, "peer-plan.md")), "and keeps the record")
 
-    def test_a_long_issues_oldest_comments_are_cut_for_a_gemini_critic_only(self) -> None:
+    def long_issue(self) -> tuple[str, list[dict[str, object]]]:
+        """An issue past agy's bound, answered by gh; and its comments as a gemini brief shows them."""
         comments = [
             comment(1, "maint", "## Decision: seal it\n" + "a" * 30_000),
             comment(2, "maint", "## Reconciled plan (w, t1)\n" + "ż" * 30_000),
@@ -485,19 +485,42 @@ class PeerPlan(harness.PeerPlanCase):
         self.assertLess(len(issue) + 10_000, agy.MESSAGE_BOUND)
         self.assertGreater(agy.size(issue), agy.MESSAGE_BOUND)
         self.answer_gh(issue=Answer(stdout=issue))
-        self.assertEqual(self.wait(self.start()), "rc=0")
-        self.critique_ok("--model", "gemini-4-neon-high")
-        brief = json.loads(self.codex_calls(self.agy)[0].stdin)["message"]["content"]
-        self.assertLessEqual(agy.size(brief), agy.MESSAGE_BOUND)
-        self.assert_critique_brief(brief)
-        self.assertIn("1 of the issue's 4 comments are cut", brief)
-        shown = json.loads(re.findall(r"^`{5}json\n(.*)\n`{5}$", brief, re.M)[0])
-        self.assertEqual(shown["comments"], [comments[0], {
+        return issue, [comments[0], {
             "author": {"login": "maint"}, "createdAt": "2026-12-02T00:00:00Z", "url": "https://x/i/7#issuecomment-2",
-            "body": "## Reconciled plan (w, t1)", "cut": True}, *comments[2:]])
-        self.assertEqual(shown["body"], ISSUE["body"])
+            "body": "## Reconciled plan (w, t1)", "cut": True}, *comments[2:]]
+
+    def assert_cut_brief(self, answer: str, issue: str, shown: list[dict[str, object]]) -> str:
+        """The one brief agy was given: within the bound, its note right above the issue it cut."""
+        brief: str = json.loads(self.codex_calls(self.agy)[0].stdin)["message"]["content"]
+        self.assertLessEqual(agy.size(brief), agy.MESSAGE_BOUND)
+        note = (f"## The issue: o/r#7\n\nWith every comment whole, this message would pass your {agy.MESSAGE_BOUND}-byte"
+                " bound, so 1 of the issue's 4 comments are cut: each one marked `\"cut\": true` keeps only the start of its first line"
+                f" and its URL. Where your {answer} turns on what a cut comment said, name its URL and say you did not"
+                " read it.\n\n`````json\n")
+        self.assertIn(note, brief)
+        self.assertEqual(json.loads(brief.split(note)[1].split("\n`````\n")[0]), ISSUE | {"comments": shown})
         with open(os.path.join(self.dir, "issue.json"), encoding="utf-8") as f:
             self.assertEqual(f.read(), issue, "the record stays whole")
+        return brief
+
+    def test_a_long_issues_oldest_comments_are_cut_for_a_gemini_planner_only(self) -> None:
+        issue, shown = self.long_issue()
+        done = self.entry("start", self.dir, "--issue", "o/r#7", "--checkout", self.repo, "--base", "main",
+                          "--model", "gemini-4-neon-high")
+        self.assertEqual(self.wait(done.stdout.strip()), "rc=0", done.stderr)
+        self.assertIn("one of two planners", self.assert_cut_brief("plan", issue, shown))
+        with open(os.path.join(self.dir, "peer-plan.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "plan")
+
+        self.dir = os.path.join(self.tmp, "plans", "w-8")
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        self.assertIn(issue, self.codex_calls()[-1].stdin, "a planner with no bound reads the issue whole")
+
+    def test_a_long_issues_oldest_comments_are_cut_for_a_gemini_critic_only(self) -> None:
+        issue, shown = self.long_issue()
+        self.assertEqual(self.wait(self.start()), "rc=0")
+        self.critique_ok("--model", "gemini-4-neon-high")
+        self.assert_critique_brief(self.assert_cut_brief("critique", issue, shown))
 
         self.dir = os.path.join(self.tmp, "plans", "w-8")
         self.assertEqual(self.wait(self.start()), "rc=0")
