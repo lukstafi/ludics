@@ -307,6 +307,9 @@ class CommittedRange(unittest.TestCase):
             with self.subTest(old):
                 lines = self.select(path, old, new)
                 self.assertIn(f"{LAUNCH} {' '.join(sorted(map(shlex.quote, sections)))}", lines)
+                # Each reads its part, and the first map of these parts left it out.
+                unit = "wave_heartbeat" if path == transport else "status" if "SHORT" in old else "workers"
+                self.assertIn(f"scripts/py -m unittest ludics.tests.test_fleetworker_{unit}", lines)
                 self.assertFalse(any("test-pr-review-checks-absent" in line or line.startswith("# whole file")
                                      for line in lines))
 

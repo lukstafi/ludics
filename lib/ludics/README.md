@@ -277,8 +277,8 @@ matching keyword (optionally with a new literal default constant) and one change
 module reading the attribute. See its header for the exact forms. Other config edits
 keep the whole module line. In particular a change to validation can affect every verb.
 
-The other parts of `fleetworker/config.py` and `transport.py` name the sections that call them, by a
-trace of every section (ludics#2026). A site default is read under the default roster alone, so its
+The other parts of `fleetworker/config.py` and `transport.py` name the sections and unit modules that
+call them, by a trace of each (ludics#2026). A site default is read under the default roster alone, so its
 line is the sections that run with no `FLEET_BOXES`. What the launcher suite's shared setup calls
 (the prelude, `run_on`, the registry's program) has no part: every section reaches it.
 
@@ -606,6 +606,7 @@ fleetworker/transport.py:bg_run_source fleetworker/transport.py:carried_bg_run
     lib/ludics/tests/test_fleetworker_tiprun.py
     lib/ludics/tests/test_fleetworker_closeout.py
     lib/ludics/tests/test_fleetworker_takeover.py
+    lib/ludics/tests/test_fleetworker_wave_heartbeat.py
 
 fleetworker/__main__.py fleetworker/identity.py
     issue-wave/scripts/test-fleet-worker.sh
@@ -629,12 +630,17 @@ fleetworker/config.py:DEFAULT_SLOTS fleetworker/config.py:GPU_TOKENS_DEFAULT
 fleetworker/config.py:CPU_ON_TOKENS_DEFAULT
     issue-wave/scripts/test-fleet-worker.sh preflight "execution slot" "the real checkout"
     lib/ludics/tests/test_fleetworker_config.py
+    lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_checkprompts_cli.py
 
 fleetworker/config.py:SHORT_BOUND
     issue-wave/scripts/test-fleet-worker.sh "execution slot" "execution leg" load board "wave kit"
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_fleetworker_slot.py
+    lib/ludics/tests/test_fleetworker_leg.py
+    lib/ludics/tests/test_fleetworker_status.py
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
@@ -646,8 +652,14 @@ fleetworker/config.py:box_cpu_on_tokens
     lib/ludics/tests/test_fleetworker_config.py
     lib/ludics/tests/test_fleetworker_slot.py
     lib/ludics/tests/test_fleetworker_status.py
-    lib/ludics/tests/test_fleetworker_wave_drive.py
+    lib/ludics/tests/test_fleetworker_workers.py
+    lib/ludics/tests/test_fleetworker_leg.py
+    lib/ludics/tests/test_fleetworker_idleleg.py
+    lib/ludics/tests/test_fleetworker_loopstatement.py
     lib/ludics/tests/test_fleetworker_wave_loop.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
+    lib/ludics/tests/test_fleetworker_wave_stall.py
+    lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/farside.py
     ship-pr/scripts/test-pr-review-merge.sh
