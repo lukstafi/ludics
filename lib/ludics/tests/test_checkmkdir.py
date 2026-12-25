@@ -14,7 +14,7 @@ from unittest import mock
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
 from ludics.checkmkdir import __main__ as entry
-from ludics.checkmkdir.scanner import FileResult, has_parents_option, is_fixture, scan_python, scan_shell
+from ludics.checkmkdir.scanner import FileResult, Finding, has_parents_option, is_fixture, scan_python, scan_shell
 from ludics.trackedfiles import git_env
 
 
@@ -409,6 +409,15 @@ class Cli(unittest.TestCase):
             rc, out, _err = self.run_cli(["--root", root], actions=True)
             self.assertEqual(rc, 1)
             self.assertIn("::error file=claim.sh,line=1,col=1::claim.sh:1:1: refused mkdir without -p", out)
+
+    def test_a_path_with_control_characters_stays_on_one_line(self) -> None:
+        finding = Finding("a\nb\u202ec.sh", 1, 2, "refused")
+        detail = "'a\\u000ab\\u202ec.sh':1:2: refused\n"
+        for actions, line in ((False, f"{entry.PROG}: {detail}"),
+                              (True, f"::error file=a%0Ab\u202ec.sh,line=1,col=2::{detail}")):
+            with self.subTest(actions=actions), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                self.assertEqual(entry.report([finding], entry.Tally(), actions=actions), 1)
+                self.assertEqual(out.getvalue(), line)
 
 
 if __name__ == "__main__":

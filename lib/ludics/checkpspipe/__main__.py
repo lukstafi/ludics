@@ -8,7 +8,6 @@ instance was in a test suite.
 """
 
 import os
-import shlex
 import sys
 from dataclasses import dataclass
 
@@ -16,7 +15,7 @@ from ludics import cli, trackedfiles
 from ludics.checkbidi.__main__ import gh_escape_data, gh_escape_property
 from ludics.checkmkdir.__main__ import kind_of
 from ludics.checkpspipe.scanner import Finding, scan_shell
-from ludics.trackedfiles import Target, read_bytes
+from ludics.trackedfiles import Target, quote_path, read_bytes
 
 PROG = "check-ps-pipes.sh"
 HERE_ENV = "LUDICS_CHECK_PS_PIPES_HERE"
@@ -56,7 +55,7 @@ def judge(targets: list[Target]) -> tuple[list[Finding], Tally]:
 
 def report(findings: list[Finding], tally: Tally, *, actions: bool) -> int:
     for f in findings:
-        detail = f"{shlex.quote(f.path)}:{f.line}:{f.col}: {f.message}"
+        detail = f"{quote_path(f.path)}:{f.line}:{f.col}: {f.message}"
         if actions:
             cli.say(f"::error file={gh_escape_property(f.path)},line={f.line},col={f.col}::{gh_escape_data(detail)}")
         else:

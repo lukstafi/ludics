@@ -285,12 +285,16 @@ class BootstrapSafety(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'BSD ls, xattr and chmod +a')
     def test_private_key_mode_ok_on_a_real_macos_acl_only_file(self):
         # Explicit ACL with no xattr: + must show, so this never repeats the xattr-plus-ACL case.
-        # Skipped where macOS keeps an attribute of its own on the file that xattr -c cannot clear.
-        sh = 'ls() { /bin/ls "$@"; }; '
-        if self.run_shell(sh + "touch a; chmod 600 a; xattr -c a; ls -lnd a | grep -q '^-rw------- '",
-                          success=None).returncode:
-            self.skipTest('an extended attribute xattr -c cannot clear')
-        self.run_shell(sh + "chmod +a 'everyone allow read' a; ls -lnd a | grep -q '^-rw-------+ '; "
+        # Once a process has executed a file that carries com.apple.provenance, macOS puts that attribute
+        # on every file it and its children write or chmod, and neither xattr -c nor -d clears it. A
+        # worktree checked out by such a process carries it on scripts/py and on this file. Any other
+        # attribute left over fails the case below.
+        left = self.run_shell('touch a; chmod 600 a; xattr -c a; xattr a').stdout.split()
+        if left == ['com.apple.provenance']:
+            self.skipTest('com.apple.provenance stays on every file this process writes, so ls shows @, never +. '
+                          'The fake ls is enough here: the function reads only the listing, and + is refused in it. '
+                          'The weekly macOS job runs this case, as does python3 on this file from a plain shell')
+        self.run_shell('ls() { /bin/ls "$@"; }; ' "ls -lnd a | grep -q '^-rw------- '; chmod +a 'everyone allow read' a; ls -lnd a | grep -q '^-rw-------+ '; "
                        "refused private_key_mode_ok a; chmod -N a; admitted private_key_mode_ok a")
 
     @unittest.skipUnless(shutil.which('setfacl'), 'POSIX ACL tools')

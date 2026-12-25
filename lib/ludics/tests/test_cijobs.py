@@ -39,6 +39,7 @@ class Live(unittest.TestCase):
         for path, want in (
             # The issue's own case (#879), and #1131's.
             ("lib/ludics/postmergecleanup/transaction.py", {"cleanup"} | UNITS),
+            ("lib/ludics/postmergecleanup/cleanup.py", {"cleanup"} | UNITS),
             ("ship-pr/scripts/test-post-merge-cleanup.sh", {"cleanup"} | UNITS),
             ("lib/ludics/prreview/gate.py", PR_REVIEW | UNITS),
             ("lib/ludics/prreview/mergedry.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
@@ -73,7 +74,7 @@ class Live(unittest.TestCase):
             ("fleetworker/wave.py", {"fleet-helpers"}),
             ("fleetworker/workers.py", {"fleet-helpers"}),  # cache-misses runs the stream verb
             ("fs.py", {"pr-review-crlf"}),
-            ("postmergecleanup/cleanup.py", {"fleet-worker"}),  # its guards, in farsideclose's script
+            ("postmergecleanup/operations.py", {"cleanup", "fleet-worker"}),  # its list, in farsideclose's script
             ("postmergecleanup/shellquote.py", {"fleet-worker"}),
             ("prreview/advisoryreds.py", {"fleet-worker"}),  # the review kit's TRUSTED
             ("prreview/buildhistory.py", {"pr-review"}),
