@@ -14,7 +14,7 @@
 
 974 after-merge/SKILL.md
 
-3163 issue-planning/SKILL.md
+3209 issue-planning/SKILL.md
 
 13369 issue-wave/SKILL.md
 
