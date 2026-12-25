@@ -164,6 +164,8 @@ class BoxGit(unittest.TestCase):
                 self.assertEqual(self.child(True, {**self.base, **env}), CLEAN)
 
     def test_a_checkout_around_the_temp_directory_is_not_found(self) -> None:
+        if os.pathsep in self.tmp:
+            self.skipTest("a ceiling cannot name a directory under this temp directory")
         env = {**self.base, "HOME": self.write_dir("nohome"), "GIT_CEILING_DIRECTORIES": ""}
         outer = self.write_dir("outer")
         _git(env, "init", "-q", outer)

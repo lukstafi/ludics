@@ -211,7 +211,8 @@ test_non_checkout_dir_is_error() {
 # stop only at a later step the ignored commit broke. The hook's own line in the output shows the
 # refusal came from the plant, which the inner suite takes as its global file only because
 # WAIT_FOR_TEST_GITCONFIG names it. The same file as the user's (HOME's, and GIT_CONFIG_GLOBAL)
-# must not reach the suite, which then passes (#502). The inner run skips this case, so a
+# must not reach the suite, which then passes (#502). Git >= 2.32, the first to read
+# GIT_CONFIG_GLOBAL: under an older one this case is red. The inner run skips this case, so a
 # regression ends in a summary line instead of recursing.
 test_planted_hook_stops_the_suite() {
   [ -z "${WAIT_FOR_TEST_INNER:-}" ] || return 0

@@ -5981,7 +5981,8 @@ test_runner_isolates_ambient_git_config() {
     system) leg_env+=(GIT_CONFIG_SYSTEM="$planted") ;;
     count) leg_env+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$hooks") ;;
     parameters) leg_env+=(GIT_CONFIG_PARAMETERS="'core.hookspath'='$hooks'") ;;
-    xdg) leg_env+=(XDG_CONFIG_HOME="$TEST_ROOT/xdg") ;;
+    # Nothing else of the user's here: a core.excludesFile of theirs would replace the planted file.
+    xdg) leg_env=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$TEST_ROOT/xdg") ;;
     esac
     case "$leg" in
     xdg) git init -q "$TEST_ROOT/probe" && "${leg_env[@]}" git -C "$TEST_ROOT/probe" check-ignore -q any-path ;;
