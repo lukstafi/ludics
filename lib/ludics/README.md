@@ -601,7 +601,7 @@ fleetworker/transport.py
 
 fleetworker/transport.py:BG_RUN_TAG fleetworker/transport.py:bg_run_path
 fleetworker/transport.py:bg_run_source fleetworker/transport.py:carried_bg_run
-    issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" "execution tip-run" "execution revisions resolve" "execution leg (under bg-run" board "wave kit"
+    issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" "execution tip-run" "execution revisions resolve" "execution leg" board "wave kit"
     lib/ludics/tests/test_fleetworker_transport.py
     lib/ludics/tests/test_fleetworker_execution.py
     lib/ludics/tests/test_fleetworker_tiprun.py

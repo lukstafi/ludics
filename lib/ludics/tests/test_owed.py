@@ -301,7 +301,7 @@ class CommittedRange(unittest.TestCase):
             (config, "SHORT_BOUND = 1800", "SHORT_BOUND = 1700",
              {"execution slot", "execution leg", "load", "board", "wave kit"}),
             (transport, 'BG_RUN_TAG = "', 'BG_RUN_TAG = "X',
-             {"conclude --from-bg-run", "execution tip-run", "execution revisions resolve", "execution leg (under bg-run",
+             {"conclude --from-bg-run", "execution tip-run", "execution revisions resolve", "execution leg",
               "board", "wave kit"}),
         ):
             with self.subTest(old):
