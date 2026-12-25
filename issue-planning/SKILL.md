@@ -34,7 +34,7 @@ With no argument, one that matches no row, or more than one project, plan nothin
 - **Under two hours old**: that run is at work, and a run takes well under an hour. Stop here, edit nothing, and report its line. The caller reads that run's plan when it lands, and calls again only for something that run cannot have seen.
 - **Older**: that run died. Take its claim over by the same push with `--force-with-lease=refs/planning/<core>:<its commit>`; if that is rejected, another run took it first, so stop as above.
 
-Any other failure of a push here (authentication, network) means you hold no claim: plan nothing and report the error.
+After any other failure of a push here (authentication, network), you hold the claim only if `git -C ~/self-improve ls-remote origin refs/planning/<core>` shows `<claim>`; otherwise plan nothing and report the error.
 
 Work in a tree of your own, since `~/self-improve` is read live and other sessions edit it. Make it only now, so that it holds whatever an earlier run landed:
 
@@ -84,6 +84,7 @@ When it is rejected, fetch both refs and see which one moved:
     git -C <tree> fetch origin main
     git -C <tree> ls-remote origin refs/planning/<core>
 
+- **`origin/main` holds your commit** (`git -C <tree> merge-base --is-ancestor HEAD origin/main`): the push went through and only its answer was lost. Go on as after a push.
 - **The claim is not yours any more** (another commit, or no ref): another run took this one for dead. Its plan stands; do not push yours. Remove the tree without touching the claim, and report it.
 - **`main` moved, and `git -C <tree> diff --stat HEAD~1 origin/main -- plans/<core>.md` prints nothing**: `git -C <tree> rebase origin/main` and push again.
 - **`main` moved, and that command names your plan**: somebody edited it by hand while you worked. Read their change (`git -C <tree> diff HEAD~1 origin/main -- plans/<core>.md`), carry it into your plan, and push again after a rebase whose result holds both. A hand edit is the maintainer's word: where it and your text disagree, it wins.
