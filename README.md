@@ -1776,7 +1776,7 @@ conclusion string leaves every fixture green and the gate reading a head wrong (
 one jq read per belief, and reports each on its own line (`ok`, `MOVED` with the filter and the
 read, or `skip` with the reason it cannot be checked here), so a failure localizes to the field
 that moved; its exit code separates a moved belief (1), an addressed endpoint answering 4xx (4) and
-a read the token was refused (5) from the API not answering or throttling (3), and the reporter
+a read the token was refused (7) from the API not answering or throttling (3), and the reporter
 files everything but the last, naming which: the fields `run_signal`, `build_checks`, `run_jobs` (both advisory job reads), `pr_head_read`,
 `warn_base_drift` and `status_state` index; the workflow file `Base.push_trigger` reads under
 the raw media type (the base64 envelope arriving instead would cost every paths-ignore recognition

@@ -43,7 +43,7 @@ jobs:
       pull-requests: read
     outputs:
       # The script's exit code, for the reporter: 1 is a moved belief, 4 an addressed endpoint
-      # or anchor answering 4xx, 5 the read refused (the token or these permissions), 3 the API
+      # or anchor answering 4xx, 7 the read refused (the token or these permissions), 3 the API
       # not answering or throttling, anything else the contract stopping early — everything but
       # 0 and 3 is reported, each named as what it is.
       rc: ${{ steps.contract.outputs.rc }}
@@ -76,7 +76,7 @@ jobs:
     # finds the first's issue and adds a comment instead. No checkout: this job's token can
     # write, so it runs nothing a pull request could have changed. Every exit but 3 is
     # reported — a moved belief (1), a 4xx from an endpoint the contract addresses (4), a read
-    # the token was refused (5), or the contract stopping early on a shape it did not expect —
+    # the token was refused (7), or the contract stopping early on a shape it did not expect —
     # because each of those is the silent class this workflow exists to catch, and the issue
     # says which it was rather than calling every one a moved belief; the API not answering or
     # throttling (3) is an outage, not drift, and is left to the next day's run.
@@ -104,7 +104,7 @@ jobs:
           case "$RC" in
           1) what="found a belief the pr-review.sh fixtures encode that no longer holds on this repository's API; the run names the field" ;;
           4) what="got a 4xx from an endpoint it addresses with a validated input — a retired or renamed endpoint, or a wrong anchor; the run names the call" ;;
-          5) what="was refused a read (401/403, not a rate limit) — the token or the workflow's permissions, not a moved belief; the run names the call" ;;
+          7) what="was refused a read (401/403, not a rate limit) — the token or the workflow's permissions, not a moved belief; the run names the call" ;;
           *) what="did not run to a verdict (exit ${RC:-none}) — it stopped early on a shape it did not expect, or the job died before it could report an exit code at all; the run's last lines say where" ;;
           esac
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')

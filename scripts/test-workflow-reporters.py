@@ -20,7 +20,7 @@ GUARDS = {
     "base-watch-reusable": "${{ !cancelled() && needs.read.result != 'skipped' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && ((needs.read.outputs.rc != '0' && needs.read.outputs.rc != '3') || (github.event_name == 'schedule' && needs.read.outputs.sightings != 'none')) }}",
 }
 VOCABULARY = {
-    "api-contract": {"1": "found a belief", "4": "got a 4xx", "5": "was refused a read"},
+    "api-contract": {"1": "found a belief", "4": "got a 4xx", "7": "was refused a read"},
     "base-watch-reusable": {"1": "found main RED", "4": "reached no verdict for main"},
 }
 SCHEDULED_GUARDS = {
@@ -106,7 +106,7 @@ class Reporters(unittest.TestCase):
             text = (ROOT / f".github/workflows/{name}.yml").read_text()
             shell = reporter(text, name)
             # 0 and 3 never reach the base issue step: the exact guard pin above owns that.
-            for rc in ("1", "2", "4", "5", "99", ""):
+            for rc in ("1", "2", "4", "5", "7", "99", ""):
                 for existing in ("", "123"):
                     with self.subTest(name=name, rc=rc, existing=existing):
                         assert_report(self, name, shell, rc, existing)
