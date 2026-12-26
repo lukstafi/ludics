@@ -673,6 +673,21 @@ class Review(WaveDirCase):
             self.assertEqual((rc, self.claude.calls()), (0, []), "the resolved thread buys no review: " + out)
             self.assertIn("decision=cleared", out)
 
+    def test_a_stale_unposted_record_does_not_refuse_the_request_after_an_open_thread(self) -> None:
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review()[0], 0)
+            self.assertEqual(self.review("--dry-run", kind="confirm")[0], 0)
+            self.comment_url = COMMENT + "0"
+            self.assertEqual(self.review("--again")[0], 0, "a newer at-open: the unposted confirm no longer stands")
+        self.threads = self.connection((31, "a.ml", False))
+        with self.world():
+            self.assertIn("decision=threads", self.review(kind="confirm")[1])
+        self.threads = self.connection()
+        with self.world():
+            rc, out, _ = self.review("--again", kind="confirm")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("decision=cleared", out)
+
     def test_an_unread_thread_list_is_noted_and_holds_no_confirm(self) -> None:
         with self.world():
             self.assertEqual(self.review()[0], 0)

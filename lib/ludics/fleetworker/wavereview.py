@@ -202,8 +202,9 @@ the request before it was answered with its OPEN THREADS, which its caller canno
 ``--dry-run`` renders, runs the reviewer and writes the files; it takes no lease, checks the PR's
 head only as a NOTE (so a merged PR can be reviewed for a trial), posts nothing and sets no row.
 
-Exit: 0 reviewed (whatever the verdict), or answered with OPEN THREADS; 1 refused; 2 usage; 4 the anchor, GitHub or the reviewer
-did not answer, the reviewer's timeout included: no verdict, and nothing posted.
+Exit: 0 reviewed (whatever the verdict), or a confirm answered with OPEN THREADS; 1 refused; 2 usage;
+4 the anchor, GitHub or the reviewer did not answer, the reviewer's timeout included: no verdict, and
+nothing posted.
 """
 
 import contextlib
@@ -1454,6 +1455,8 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
         if call.kind == "confirm" and (threads := open_threads(cfg, call)):
             ids = ", ".join(thread.split(" ", 1)[0] for thread in threads)
             if not call.dry_run:
+                if os.path.exists(call.stem + ".json"):
+                    set_aside(call)  # an unposted record of an earlier at-open: left here, it would refuse the next --again
                 write_atomically(call.stem + ".message.md", threads_message(call, threads))
                 cli.say(f"WAVE REVIEW {call.task}: {call.where}: verdict=none open threads {ids} decision=threads comment=-"
                         f" message={call.stem}.message.md")
