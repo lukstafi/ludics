@@ -27,7 +27,8 @@ Boundary (closed):
   green in one workflow run, which has one tree and so one cut list, they ran the whole suite. The row
   names them all. A red or unfinished shard at the head counts first here too, whichever run it is of,
   and shards that are green in different runs are no record. A cut that moves and leaves the run in its
-  shard is no such move.
+  shard is no such move. A run owed whole (the launcher's suite, every unit module) is moved when any of
+  its parts is, though its jobs keep their names: of two runs on different cuts, each may lack a part.
 - Every run ``owed`` selects is compared so and has its own row. Of a run owed whole (the launcher's
   suite, pyright, every unit module) the record is that the whole ran, whatever parts the merge holds.
 - The suites are the commit's. One that stands in the checkout alone, untracked or ignored, is refused.
@@ -146,6 +147,14 @@ def owed_sections(args: set[str], sections: Collection[str]) -> list[str]:
     return [section for section in sections if any(arg in section for arg in args)]
 
 
+def unit_module(suite: str) -> str:
+    return suite.removeprefix("lib/").removesuffix(".py").replace("/", ".")
+
+
+def unit_shard(module: str, plan: Plan) -> int:
+    return sum(at <= module for at in plan.cuts[UNIT_RUNNER])
+
+
 def place(suite: str, args: set[str], plan: Plan, sections: Collection[str], cut: bool = True) -> list[Row]:
     """The run as the table's rows, each with the jobs that are its record. The sections are the
     head's, whichever plan places them: one that only the base branch has is not the PR's to owe.
@@ -153,9 +162,8 @@ def place(suite: str, args: set[str], plan: Plan, sections: Collection[str], cut
     if suite == ALL_UNITS:
         return [(suite, plan.jobs(UNIT_RUNNER))]
     if suite.startswith(owed.UNITS):
-        module = suite.removeprefix("lib/").removesuffix(".py").replace("/", ".")
-        shard = sum(at <= module for at in plan.cuts[UNIT_RUNNER]) if cut else None
-        return [(span(module), plan.jobs(UNIT_RUNNER, shard))]
+        module = unit_module(suite)
+        return [(span(module), plan.jobs(UNIT_RUNNER, unit_shard(module, plan) if cut else None))]
     if suite == owed.PYRIGHT:
         return [(span(u(suite)), plan.jobs(suite.split()[-1]))]
     if suite == owed.HOSTILE_RUNNER and cut:
@@ -188,6 +196,15 @@ def standing(found: Collection[Check]) -> tuple[str, str]:
 
 def judge(job: Job, checks: Mapping[str, list[Check]]) -> tuple[str, str]:
     return standing([check for name in {job.name, job.template} for check in checks.get(name, [])])
+
+
+def parted(suite: str, args: set[str], plan: Plan, head: Plan) -> list[int | None]:
+    """The shard of each of the head's parts of a run owed whole, which the names of its jobs do not say."""
+    if suite == ALL_UNITS:
+        return [unit_shard(unit_module(path), plan) for path in sorted(head.paths) if path.startswith(owed.UNITS + "test_")]
+    if suite == owed.FLEET and not args:
+        return [plan.sections.get(section) for section in head.sections]
+    return []
 
 
 def held(suite: str, args: set[str], plan: Plan, sections: Collection[str]) -> tuple[bool, list[str], set[str]]:
@@ -229,7 +246,8 @@ def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str,
     rows: list[str] = []
     gaps: list[str] = []
     for suite, args in sorted(runs.items()):
-        then, now = ((suite in plan.paths, place(suite, args, plan, sections)) for plan in (start, base))
+        then, now = ((suite in plan.paths, place(suite, args, plan, sections), parted(suite, args, plan, head))
+                     for plan in (start, base))
         recut = then != now
         if recut and held(suite, args, start, sections) != held(suite, args, base, sections):
             gaps.append(f"{u(suite)}: since the merge base the base branch has moved it to another job, or renamed or"
@@ -248,7 +266,7 @@ def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str,
                 links.append(f"[{name.replace('|', chr(92) + '|')}]({url})")
                 if why:
                     gaps.append(f"{what}: {name} {why}")
-            note = " (in one of these shards, all green in one run)" if recut else ""
+            note = " (covered by these shards, all green in one run)" if recut else ""
             rows.append(f"| {what}{note} | {'<br>'.join(links)} |")
     return rows, gaps
 

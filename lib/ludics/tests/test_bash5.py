@@ -216,7 +216,7 @@ class Command(unittest.TestCase):
         self.assertIn(self.moved_row(what, LAUNCHER, owed.FLEET), done.stdout)
 
     def moved_row(self, what: str, template: str, runner: str) -> str:
-        return f"| {what} (in one of these shards, all green in one run) | {'<br>'.join(map(link, matrix(template, runner)))} |\n"
+        return f"| {what} (covered by these shards, all green in one run) | {'<br>'.join(map(link, matrix(template, runner)))} |\n"
 
     def recut(self) -> tuple[str, list[str]]:
         """A head that owes launcher sections, which the base then moves over a cut, and the shards."""
@@ -262,6 +262,38 @@ class Command(unittest.TestCase):
         with self.subTest("a whole run, and a later one that was stopped"):
             done = self.ask(head, *others, *green, (shards[2], "cancelled"), second=len(others) + len(green))
             self.assertEqual(done.rc, 0, done.stderr)
+
+    def complementary(self, head: str, row: str, template: str, runner: str) -> None:
+        """Two runs at the head, on cuts of one count, each without another shard: a part that the cut
+        moved between those two may have run in neither."""
+        shards = matrix(template, runner)
+        others = [check for check in GREEN if check[0] not in shards]
+        first, second = ([(name, "cancelled" if name == gone else "success") for name in shards] for gone in shards[:2])
+        self.refused(self.ask(head, *others, *first, *second, second=len(others) + len(shards)),
+                     f"- {row}: {shards[1]} was stopped: {url(len(others) + len(shards) + 2)}")
+        done = self.ask(head, *GREEN)
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn(self.moved_row(row, template, runner), done.stdout)
+
+    def test_a_whole_launcher_run_cut_again_at_one_count(self) -> None:
+        head = self.edit(owed.FLEET)
+        cut = PLAN.cuts[owed.FLEET][0]
+        later = [*PLAN.sections][[*PLAN.sections].index(cut) + 1]
+        with self.subTest("the cut moved"):
+            self.base_moves(SKILL_SCRIPTS, f"FLEET_WORKER_TEST_CUTS: {cut}|", f"FLEET_WORKER_TEST_CUTS: {later}|")
+            self.complementary(head, f"`{owed.FLEET}`", LAUNCHER, owed.FLEET)
+        with self.subTest("a section moved over a cut that stands"):
+            self.base = self.git("rev-parse", "main")
+            self.base_moves(owed.FLEET, f'  "{cut}"\n  "{later}"\n', f'  "{later}"\n  "{cut}"\n')
+            self.complementary(head, f"`{owed.FLEET}`", LAUNCHER, owed.FLEET)
+
+    def test_every_unit_module_cut_again_at_one_count(self) -> None:
+        """The cut goes one module on, so only that one is in another shard."""
+        head = self.edit("lib/ludics/bash5.py")
+        cut = PLAN.cuts[bash5.UNIT_RUNNER][0]
+        modules = sorted(f"ludics.tests.{path.stem}" for path in (ROOT / owed.UNITS).glob("test_*.py"))
+        self.base_moves(bash5.UNIT_CUTS, f"\n{cut}\n", f"\n{next(module for module in modules if module > cut)}\n")
+        self.complementary(head, bash5.ALL_UNITS, UNITS, bash5.UNIT_RUNNER)
 
     def test_the_base_renamed_a_section(self) -> None:
         """Its shards are all green, and ran it under another name if at all."""
