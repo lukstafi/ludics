@@ -1031,7 +1031,7 @@ class ListOk:
 
 @dataclass(frozen=True)
 class ListUnparsed:
-    """api_list's 4: the call answered with something that is not a stream of JSON documents."""
+    """api_list's 4: the call answered with something that is not a stream of JSON arrays."""
 
 
 type ListResult = ListOk | GhFailed | GhUnanswered | ListUnparsed
@@ -1140,8 +1140,9 @@ def json_stream(text: str) -> list[Json] | None:
 
 def api_list(session: GhSession, path: str, repo: str) -> ListResult:
     """``api_list``: a paginated GET of ``repos/<repo>/<path>`` as ONE flat list, every page's
-    array spliced in and anything else (an API error object) dropped. A failed read is never an
-    empty feed: it is the call's failure, or ``ListUnparsed``."""
+    array spliced in. A failed read is never an empty feed, nor a short one: it is the call's
+    failure, or ``ListUnparsed`` where any page is no array (an API error object), since the items
+    of that page would read as absent (ludics#2104). An answer of no page at all is an empty list."""
     result = session.retry("read", ["api", "--paginate", f"repos/{repo}/{path}"])
     match result:
         case GhFailed() | GhUnanswered():
@@ -1152,8 +1153,9 @@ def api_list(session: GhSession, path: str, repo: str) -> ListResult:
                 return ListUnparsed()
             items: list[Json] = []
             for doc in docs:
-                if isinstance(doc, list):
-                    items.extend(doc)
+                if not isinstance(doc, list):
+                    return ListUnparsed()
+                items.extend(doc)
             return ListOk(items)
 
 

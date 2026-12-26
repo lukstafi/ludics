@@ -165,16 +165,23 @@ def run(args: list[str]) -> int:
     quoted_base = shell_quote(base_ref)
     base_sha = _fetch_base(root, base)
     done = run_git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], root)
+    # Status 1 is git's own "no"; any other failure says nothing of the checkout (ludics#2104).
+    if done.rc == 1:
+        _refuse(f"HEAD is not a commit in {shell_quote(root)}.")
     head = done.stdout.strip()
     if done.rc != 0 or not head:
-        _refuse(f"HEAD is not a commit in {shell_quote(root)}.")
+        _refuse(f"git could not read HEAD in {shell_quote(root)} ({first_line(done)}).")
     found = run_git(["merge-base", head, base_sha], root)
+    if found.rc == 1:
+        _refuse(
+            f"HEAD {head[:8]} and {quoted_base} {base_sha[:8]} have no merge base in {shell_quote(root)};",
+            "a review against none would read the working tree alone.",
+        )
     merge_base = found.stdout.strip()
     if found.rc != 0 or not merge_base:
         _refuse(
-            f"HEAD {head[:8]} and {quoted_base} {base_sha[:8]} have no merge base in {shell_quote(root)}",
-            f"({first_line(found)});",
-            "a review against none would read the working tree alone.",
+            f"git could not find the merge base of HEAD {head[:8]} and {quoted_base} {base_sha[:8]}",
+            f"in {shell_quote(root)} ({first_line(found)}).",
         )
     if merge_base != base_sha:
         _refuse(

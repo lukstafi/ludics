@@ -1642,6 +1642,28 @@ class OwedReceipt(unittest.TestCase):
                 self.assertIn("is missing or unsearchable", done.stderr)
                 self.assertNotIn("hook invoked", done.stderr)
 
+    @unittest.skipIf(os.geteuid() == 0, "root opens every directory")
+    def test_a_worktree_git_reads_only_in_part_skips_publication_and_the_control(self) -> None:
+        """#2104: git exits 0 and lists no path of a directory it cannot open."""
+        for patch in ("", "a patch"):
+            with self.subTest(patch=patch), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                wt, fw, _py, head = self._setup_repo(root)
+                results = root / "results"
+                results.write_text("")
+                done = subprocess.run(
+                    [*runs_command(wt), patch and str(root / patch), str(results), "testbox", str(fw), head, "", "",
+                     "hook", "req", str(root / "record"), str(root / "pointer"), "2", "--deadline", "30",
+                     RUNS_BASH, "-ec", "mkdir shut; : >shut/new; chmod 000 shut"],
+                    capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
+                )
+                (wt / "shut").chmod(0o700)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertRegex(done.stderr, "warning: .*shut")
+                self.assertIn("WARNING: owed-record hook skipped: git could not read the whole worktree (above)\n", done.stderr)
+                self.assertNotIn("hook invoked", done.stderr)
+                self.assertEqual("dirty=unreadable" in results.read_text().splitlines(), bool(patch), results.read_text())
+
     def test_helper_failure_skips_publication(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

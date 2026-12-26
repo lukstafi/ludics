@@ -853,13 +853,20 @@ class RepoFromCwd(unittest.TestCase):
 
 
 class Feeds(unittest.TestCase):
-    def test_api_list_splices_every_pages_array_and_drops_the_rest(self) -> None:
+    def test_api_list_splices_every_pages_array(self) -> None:
         with FakeTool("gh") as gh:
-            gh.script(Answer(0, '[{"id":1},{"id":2}]\n[{"id":3}]{"message":"x"}\n[]\n'))
+            gh.script(Answer(0, '[{"id":1},{"id":2}]\n[{"id":3}][]\n'))
             s = Session()
             got = core.api_list(s.session, "issues/7/comments?per_page=100", "o/r")
             self.assertEqual(got, ListOk([{"id": 1}, {"id": 2}, {"id": 3}]))
             self.assertEqual(gh.calls(), [["api", "--paginate", "repos/o/r/issues/7/comments?per_page=100"]])
+
+    def test_a_page_that_is_no_array_is_never_a_short_feed(self) -> None:
+        """#2104: the items of that page would read as absent."""
+        for raw in ('[{"id":1}]\n{"message":"x"}\n[{"id":3}]\n', '{"message":"x"}', "null", '[{"id":1}] "x"'):
+            with self.subTest(raw=raw), FakeTool("gh") as gh:
+                gh.script(Answer(0, raw))
+                self.assertEqual(core.api_list(Session().session, "x", "o/r"), ListUnparsed())
 
     def test_a_failed_read_is_never_an_empty_feed(self) -> None:
         with FakeTool("gh") as gh:

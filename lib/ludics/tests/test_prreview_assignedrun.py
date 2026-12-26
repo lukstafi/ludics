@@ -13,6 +13,7 @@ from typing import Any
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.prreview import assignedrun as a
 from ludics.prreview.core import GhOk, GhResult, GhUnanswered
+from ludics.tests.fake import failing_git
 
 TEXT = "".join(f"line {n}\n" for n in range(1, 30))
 
@@ -105,6 +106,12 @@ class Gate(unittest.TestCase):
         out = self.check(*records, **how)
         self.assertEqual(out.notes, ())
         return [hold.record["request_id"] for hold in out.holds]
+
+    def test_remotes_git_does_not_list_are_a_note_that_says_so(self) -> None:
+        with failing_git(r"^remote\..*\.url$"):
+            out = self.check(record(sha=self.run_at))
+        self.assertEqual((out.holds, out.notes), ((), (
+            f"git could not list the remotes of {self.repo.clone} (timed out); not checked against r1",)))
 
     def test_no_run_reads_nothing(self) -> None:
         self.assertEqual(self.check(record(state="concluded")), a.Checked())

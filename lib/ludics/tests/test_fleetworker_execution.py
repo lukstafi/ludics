@@ -2124,6 +2124,30 @@ class LeftoverWarning(unittest.TestCase):
         self.assertEqual(got, SHA)
         self.assertIn("is not clean: its status could not be read", err)
 
+    @unittest.skipIf(os.geteuid() == 0, "root opens every directory")
+    def test_the_far_side_never_passes_a_warned_status_for_a_clean_one(self) -> None:
+        """#2104: git exits 0 and lists no path of a directory it cannot open."""
+        with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@localhost", "-c",
+                            "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+
+            def facts() -> list[str]:
+                return subprocess.run(["bash", "-c", execution.OBSERVED_FROM, "_", repo], check=True,
+                                      capture_output=True, text=True).stdout.splitlines()[1:]
+
+            self.assertEqual(facts(), [])
+            shut = os.path.join(repo, "shut")
+            os.mkdir(shut)
+            open(os.path.join(shut, "new"), "w", encoding="utf-8").close()
+            os.chmod(shut, 0)
+            try:
+                self.assertEqual(facts(), ["dirty=unreadable"])
+                open(os.path.join(repo, "seen"), "w", encoding="utf-8").close()
+                self.assertEqual(facts(), ["dirty=1"])
+            finally:
+                os.chmod(shut, 0o700)
+
 
 class ThePaths(unittest.TestCase):
     """THE PATHS (ludics#756): a path a refusal names is one shell word, quoted where it needs it;

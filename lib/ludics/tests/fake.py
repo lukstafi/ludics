@@ -17,12 +17,14 @@ A fake that must do more than answer (record its stdin or cwd, hang until killed
 own program written over the generated one, keeping this class for the directory and PATH.
 """
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Generator
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
@@ -204,3 +206,14 @@ class SlotHolder:
         self.process.wait(10)
         if self.process.stdout is not None:
             self.process.stdout.close()
+
+
+@contextlib.contextmanager
+def failing_git(*text: str, status: int = 124) -> Generator[FakeTool]:
+    """The real git first on PATH, but for the calls whose words hold every ``text``: those fail with
+    ``status``, saying ``timed out``."""
+    real = shutil.which("git")
+    assert real is not None
+    with FakeTool("git") as git:
+        git.route((When(text=text), Answer(status, "", "timed out\n")), through=os.path.abspath(real))
+        yield git
