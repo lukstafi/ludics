@@ -64,8 +64,13 @@ AREA MATCHING (project-neutral, before reading any diff):
     parent directories (``"."`` for root files).
   - Pairs form 1-to-1 within the same ``(repository, group)`` across the two selected arms (auto-
     selected when exactly two complete arms are eligible; ``--arms <armA> <armB>`` required when
-    more than two complete arms are eligible). Two PRs may pair only when they share at least one
-    parent directory (or exact file). Candidate edges are taken greedily in descending order of
+    more than two complete arms are eligible). An arm is ``wave ab``'s: a declared one
+    (``tasks[].declared_arm``) is one arm over every transport its candidates' tier groups ran it
+    under, and any other row, one of a document without that field included, keeps its own tuple.
+    ``--arms`` takes that label or the one ``wave ab`` prints for the arm in a single tier group; a
+    label that is one arm in one group and another elsewhere is refused, given or selected, and ``--group`` settles it.
+    Each side's own transport is in the key file (``task_row.arm``). Two PRs may pair only when they
+    share at least one parent directory (or exact file). Candidate edges are taken greedily in descending order of
     ``(file_score, dir_score, same_tier, same_host, same_wave)`` with deterministic ``(wave, task)``
     tie-break.
 
@@ -143,7 +148,7 @@ import re
 import secrets
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any, assert_never, cast
 
@@ -211,7 +216,7 @@ class Candidate:
     task: str
     tier: str | None
     group: str
-    arm_label: str
+    arm_label: str  # the arm it is selected by (AREA MATCHING, the header)
     arm_kind: str
     arm_model: str
     agent_host: str | None
@@ -223,6 +228,8 @@ class Candidate:
     issue_number: int
     launched_at: str | None
     task_dict: dict[str, Any]
+    table_label: str = ""  # the arm ``wave ab`` prints for it in its tier group, when a split declares it
+    declared_transports: tuple[str, ...] = ()  # that arm's
 
 
 @dataclass(frozen=True)
@@ -579,6 +586,10 @@ def select_candidates(
         if arm_d.get("complete") is not True or not arm_label:
             skipped.append({"wave": wave_name, "task": task_name, "why": f"incomplete arm {arm_label or '-'}"})
             continue
+        declared_raw: Any = td.get("declared_arm")
+        declared_d = cast(dict[str, Any], declared_raw) if isinstance(declared_raw, dict) else {}
+        declared_label = waveab.text_or_none(declared_d.get("label"))
+        declared_transport = waveab.text_or_none(declared_d.get("transport"))
 
         repo = waveab.text_or_none(td.get("repository"))
         pr_raw = td.get("pr")
@@ -625,31 +636,56 @@ def select_candidates(
             issue_number=inum,
             launched_at=waveab.text_or_none(td.get("launched_at")),
             task_dict=td,
+            table_label=declared_label or "",
+            declared_transports=tuple(declared_transport.split("+")) if declared_transport else (),
         ))
 
-    return eligible, skipped
+    return fold_declared(eligible), skipped
+
+
+def fold_declared(candidates: list[Candidate]) -> list[Candidate]:
+    """Each declared arm under one label across the candidates' tier groups (AREA MATCHING, the header)."""
+    ran: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    for c in candidates:
+        ran[(c.arm_kind, c.arm_model)].update(c.declared_transports)
+    return [
+        replace(c, arm_label=waveab.Arm("+".join(sorted(ran[(c.arm_kind, c.arm_model)])), c.arm_kind, c.arm_model).label)
+        if c.declared_transports else c
+        for c in candidates
+    ]
 
 
 def resolve_arms(candidates: list[Candidate], requested: tuple[str, str] | None) -> tuple[str, str] | int:
     present = sorted({c.arm_label for c in candidates})
-    if requested is not None:
-        a1, a2 = requested
-        missing = [a for a in (a1, a2) if a not in present]
-        if missing:
-            avail = ", ".join(present) if present else "(none)"
-            err(f"WAVE AB-PAIRS REFUSED: --arms names arm(s) with no eligible tasks: {', '.join(missing)} (available: {avail})")
+    if requested is None:
+        if len(present) < 2:
+            avail = ", ".join(present) if present else "none"
+            err(f"WAVE AB-PAIRS REFUSED: need two eligible complete arms to pair (found {len(present)}: {avail})")
             return 1
-        return a1, a2
-    if len(present) < 2:
-        avail = ", ".join(present) if present else "none"
-        err(f"WAVE AB-PAIRS REFUSED: need two eligible complete arms to pair (found {len(present)}: {avail})")
+        if len(present) > 2:
+            die(
+                f"wave ab-pairs: found {len(present)} complete arms ({', '.join(present)});"
+                " pass --arms <armA> <armB> to select two"
+            )
+        requested = (present[0], present[1])
+    named = {a: sorted({c.arm_label for c in candidates if a in (c.arm_label, c.table_label)}) for a in requested}
+    missing = [a for a, arms in named.items() if not arms]
+    if missing:
+        avail = ", ".join(present) if present else "(none)"
+        err(f"WAVE AB-PAIRS REFUSED: --arms names arm(s) with no eligible tasks: {', '.join(missing)} (available: {avail})")
         return 1
-    if len(present) > 2:
-        die(
-            f"wave ab-pairs: found {len(present)} complete arms ({', '.join(present)});"
-            " pass --arms <armA> <armB> to select two"
-        )
-    return present[0], present[1]
+    # An unsplit wave's rows may share a declared arm's cell in one group and not in another: pairing
+    # the two labels over both groups would set one worker configuration against itself.
+    for a, arms in named.items():
+        if len(arms) > 1:
+            err(f"WAVE AB-PAIRS REFUSED: {a!r} is a different arm in different tier groups"
+                f" ({', '.join(arms)}); pass --group to pair within one")
+            return 1
+    a1, a2 = (named[a][0] for a in requested)
+    if a1 == a2:
+        err(f"WAVE AB-PAIRS REFUSED: --arms names one arm twice: {a1}")
+        return 1
+    return a1, a2
 
 
 # --- GitHub readers (PR files before pairing; issue + diff only for selected pairs) ---------------

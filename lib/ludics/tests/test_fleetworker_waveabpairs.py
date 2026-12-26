@@ -158,6 +158,7 @@ class BaseWaveAbPairs(unittest.TestCase):
         repository: str = "fork/proj",
         issue_repository: str = "upstream/proj",
         profiles: dict[str, dict[str, str]] | None = None,
+        split: str | dict[str, str] = "issue-number",
     ) -> str:
         wdir = os.path.join(self.root, name)
         os.makedirs(wdir, exist_ok=True)
@@ -171,7 +172,7 @@ class BaseWaveAbPairs(unittest.TestCase):
             "transport": "cli",
             "kind": "codex",
             "standing_purpose": "standing for @@T@@",
-            "split": "issue-number",
+            "split": split,
             "vars": {"MAIN": "main"},
         }
         if profiles:
@@ -737,6 +738,97 @@ class TestFixtureWaveExport(BaseWaveAbPairs):
         self.assertIn("need two eligible complete arms", stderr)
         self.assertFalse(os.path.exists(out2))
         self.assertFalse(os.path.exists(key2))
+
+
+class TestDeclaredArms(BaseWaveAbPairs):
+    """``--arms`` takes the declared arm ``wave ab`` prints, whole over its transports (ludics#2106)."""
+
+    SOL = "cli/codex gpt-6.2-sol/high"
+    NEON = "cli+subagent/gemini gemini-4-neon-high"
+    NATIVE = ("subagent", "gemini", "gemini-4-neon-high")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.profiles = {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                         "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}}
+        # The D2 neon arm ran under two transports, the D1 one under the CLI alone.
+        self.wave_file = self.make_wave("w-decl", profiles=self.profiles, split={"by": "issue-number", "odd": "sol", "even": "neon"})
+        self.write_board("w-decl", [
+            self.merged_row("s1", 1, 1, SOL_ARM), self.merged_row("n2", 2, 2, NEON_ARM),
+            self.merged_row("s3", 3, 3, SOL_ARM), self.merged_row("n4", 4, 4, self.NATIVE),
+            self.merged_row("s5", 5, 5, SOL_ARM, tier="D1"), self.merged_row("n6", 6, 6, NEON_ARM, tier="D1"),
+        ])
+        # An unsplit wave's rows are of no declared arm.
+        self.other = self.make_wave("w-load", profiles=self.profiles, split="issue-number")
+        self.write_board("w-load", [self.merged_row("c8", 8, 8, NEON_ARM)])
+        self.fixture: dict[str, Any] = {
+            "prs": {f"fork/proj#{n}": _pr_files_node(n, [(f"d{(n - 1) // 2}/x.py", 10, 0)]) for n in range(1, 9)},
+            "issues": {f"upstream/proj#{n}": {"title": f"Issue {n}", "body": "Body", "comments": []} for n in range(1, 9)},
+            "diffs": {f"fork/proj#{n}": f"diff --git a/f b/f\n+{n}\n" for n in range(1, 9)},
+        }
+
+    def export(self, name: str, *args: str) -> tuple[int, str, dict[str, Any]]:
+        key_path = os.path.join(self.root, f"{name}.json")
+        with FakeTool("gh") as gh:
+            _install_gh_fake(gh, self.fixture)
+            rc, _, stderr = self.run_cmd(
+                ["ab-pairs", *args, "--out", os.path.join(self.root, name), "--key", key_path, "--seed", "1"], gh_dir=gh.dir)
+        if rc != 0:
+            return rc, stderr, {}
+        with open(key_path, encoding="utf-8") as f:
+            return rc, stderr, json.load(f)
+
+    def neon_sides(self, key: dict[str, Any]) -> dict[str, str]:
+        sides = [p[side] for p in key["pairs"] for side in "AB" if p[side]["arm"] != self.SOL]
+        self.assertEqual({s["arm"] for s in sides}, {self.NEON})
+        return {s["task"]: s["task_row"]["arm"]["transport"] for s in sides}
+
+    def test_the_label_wave_ab_prints_selects_the_whole_arm(self) -> None:
+        rc, table, _ = self.run_cmd(["ab", self.wave_file, "--no-github"])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"| D2 | {self.NEON} |", table)
+        self.assertIn("| D1+D1/D2 | cli/gemini gemini-4-neon-high |", table)
+        rc, err, key = self.export("d2", self.wave_file, "--arms", self.SOL, self.NEON, "--group", "D2")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.neon_sides(key), {"n2": "cli", "n4": "subagent"}, "the key keeps each side's transport")
+        # Over every tier group the arm is still one: by its whole label, by the one its D1 cell
+        # prints, and as one of exactly two arms.
+        for name, arms in (("whole", ("--arms", self.SOL, self.NEON)),
+                           ("d1-label", ("--arms", "cli/gemini gemini-4-neon-high", self.SOL)), ("auto", ())):
+            with self.subTest(name=name):
+                rc, err, key = self.export(name, self.wave_file, *arms)
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(self.neon_sides(key), {"n2": "cli", "n4": "subagent", "n6": "cli"})
+
+    def test_a_label_of_two_arms_and_one_arm_twice_are_refused(self) -> None:
+        cli_neon = "cli/gemini gemini-4-neon-high"
+        rc, err, _ = self.export("two", self.wave_file, self.other, "--arms", self.SOL, cli_neon)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"{cli_neon!r} is a different arm in different tier groups ({self.NEON}, {cli_neon}); pass --group", err)
+        # The two labels alone: their D1 rows share one cell of the table, so they are no two arms there.
+        self.write_board("w-load", [self.merged_row("c7", 7, 7, NEON_ARM, tier="D1")])
+        neon_only = self.make_wave("w-neon", split={"by": "issue-number", "odd": "sol", "even": "neon"}, profiles=self.profiles)
+        self.write_board("w-neon", [self.merged_row("n2", 2, 2, NEON_ARM), self.merged_row("n4", 4, 4, self.NATIVE),
+                                    self.merged_row("n6", 6, 6, NEON_ARM, tier="D1")])
+        rc, err, _ = self.export("auto-two", neon_only, self.other)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"{cli_neon!r} is a different arm in different tier groups", err)
+        rc, err, _ = self.export("twice", self.wave_file, "--arms", cli_neon, self.NEON)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"--arms names one arm twice: {self.NEON}", err)
+
+    def test_a_saved_document_without_the_field_pairs_by_transport(self) -> None:
+        rc, text, _ = self.run_cmd(["ab", self.wave_file, "--no-github", "--json"])
+        self.assertEqual(rc, 0)
+        doc = json.loads(text)
+        for t in doc["tasks"]:
+            del t["declared_arm"]
+        older = os.path.join(self.root, "older.json")
+        with open(older, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        rc, err, _ = self.export("older-out", "--from-json", older)
+        self.assertEqual(rc, 2)
+        self.assertIn(f"found 3 complete arms ({self.SOL}, cli/gemini gemini-4-neon-high, subagent/gemini", err)
 
 
 class TestRefusalsAndEdgeCases(BaseWaveAbPairs):

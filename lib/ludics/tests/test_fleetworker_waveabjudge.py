@@ -144,9 +144,10 @@ class JudgeBase(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             return [json.loads(line) for line in f]
 
-    def run_judge(self, family: str, *extra: str, out: str = "") -> tuple[int, str, str]:
+    def run_judge(self, family: str, *extra: str, out: str = "",
+                  asked: tuple[str, ...] = ("--model", "m-1")) -> tuple[int, str, str]:
         args = ["ab", "judge", family, "--pairs", self.pairs, "--out", out or self.out, "--checkout", self.co,
-                "--model", "m-1", *extra]
+                *asked, *extra]
         cfg = load_config(SCRIPT, self.env, host="testbox")
         out_buf, err_buf = io.StringIO(), io.StringIO()
         with (mock.patch.dict(os.environ, self.env, clear=False), mock.patch.object(tempfile, "tempdir", self.scratch),
@@ -273,7 +274,8 @@ class TestJudges(JudgeBase):
 
 
 class TestStaleOutput(JudgeBase):
-    def plant_earlier_run(self, family: str, pid: str, *, digest: str | None = None, saved: str | None = None) -> None:
+    def plant_earlier_run(self, family: str, pid: str, *, digest: str | None = None, saved: str | None = None,
+                          judge: str | None = '{"family": "codex", "model": "m-1", "effort": "high"}') -> None:
         where = os.path.join(self.out, family, pid)
         os.makedirs(where)
         pair = waveabjudge.Pair(pid, "o/p", os.path.join(self.pairs, pid))
@@ -281,6 +283,9 @@ class TestStaleOutput(JudgeBase):
                            ("run.out", "earlier\n"), ("inputs.sha256", waveabjudge.inputs_digest(pair) if digest is None else digest)):
             with open(os.path.join(where, name), "w", encoding="utf-8") as f:
                 f.write(text)
+        if judge is not None:
+            with open(os.path.join(where, "judge.json"), "w", encoding="utf-8") as f:
+                f.write(judge)
 
     def assert_left_whole(self, where: str, before: dict[str, str], out: str, why: str) -> None:
         self.assertIn(why, out)
@@ -323,24 +328,88 @@ class TestStaleOutput(JudgeBase):
         rc, out, err = self.run_judge("codex")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("P01: already judged", out)
-        self.assertIn("verdict.json) by unknown, ran unknown; a fresh --out", out, "a run before judge.json was written")
+        self.assertIn("verdict.json) by m-1, ran unknown; a fresh --out", out)
         self.assertEqual(len(self.calls("codex")), 1, "only P02 is judged")
         self.assertIn("1 judged, 1 already judged, 0 without a verdict", out)
+
+    def test_another_judges_verdict_is_left_whole_and_not_counted(self) -> None:
+        self.answer("codex", o=json.dumps(verdict("P01")))
+        rc, out, err = self.run_judge("codex", "--pair", "P01")
+        self.assertEqual(rc, 0, out + err)
+        where = os.path.join(self.out, "codex", "P01")
+        before = self.contents(where)
+        for asked in (("--model", "m-2"), ("--model", "m-1", "--effort", "xhigh")):
+            with self.subTest(asked=asked):
+                rc, out, _ = self.run_judge("codex", "--pair", "P01", asked=asked)
+                self.assertEqual(rc, 3, out)
+                self.assert_left_whole(where, before, out, "NO VERDICT: " + where + " holds another judge's verdict"
+                                       ' ({"family": "codex", "model": "m-1", "effort": "high"}, not {"family": "codex", "model": "m-')
+                self.assertIn("0 judged, 0 already judged, 1 without a verdict (P01)", out)
+        self.assertEqual(len(self.calls("codex")), 1, "no second judge runs")
+        rc, out, _ = self.run_judge("codex", "--pair", "P01")
+        self.assertEqual((rc, "P01: already judged" in out), (0, True), "the same judge's rerun still skips it")
+
+    def test_no_new_pair_is_judged_beside_another_judges_verdict(self) -> None:
+        self.answer("codex", by_pair={pid: {"o": json.dumps(verdict(pid))} for pid in ("P01", "P02")})
+        self.assertEqual(self.run_judge("codex", "--pair", "P01")[0], 0)
+        rc, out, _ = self.run_judge("codex", "--pair", "P02", asked=("--model", "m-2"))
+        self.assertEqual(rc, 3, out)
+        self.assertIn(f"P02: NO VERDICT: {os.path.join(self.out, 'codex', 'P01')} holds another judge's verdict", out)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "codex", "P02")), "nothing is made")
+        self.assertEqual(self.run_judge("codex", "--pair", "P02")[0], 0, "the same judge goes on")
+
+    def test_an_earlier_judge_under_another_case_or_in_an_unsearchable_directory_is_not_missed(self) -> None:
+        self.answer("codex", by_pair={pid: {"o": json.dumps(verdict(pid))} for pid in ("P01", "P02")})
+        family = os.path.join(self.out, "codex")
+        where = os.path.join(family, "P01")
+        with self.subTest("a lower-case directory"):
+            os.makedirs(os.path.join(family, "p01"))
+            self.assertEqual(self.run_judge("codex", "--pair", "P01")[0], 0)
+            rc, out, _ = self.run_judge("codex", "--pair", "P02", asked=("--model", "m-2"))
+            # On a case-sensitive volume P01 is a directory of its own, beside the empty p01.
+            self.assertEqual(rc, 3, out)
+            self.assertIn(f"P02: NO VERDICT: {where} holds another judge's verdict", out)
+        with self.subTest("an unsearchable directory"):
+            if os.geteuid() == 0:
+                self.skipTest("root searches every directory")
+            os.chmod(where, 0)
+            try:
+                rc, out, _ = self.run_judge("codex", "--pair", "P02", asked=("--model", "m-2"))
+            finally:
+                os.chmod(where, 0o755)
+            self.assertEqual(rc, 3, out)
+            self.assertIn(f"P02: NO VERDICT: {where} could not be read (PermissionError", out)
+        self.assertFalse(os.path.exists(os.path.join(family, "P02")), "nothing is made")
+
+    def test_a_verdict_whose_judge_is_unknown_is_left_whole(self) -> None:
+        for judge in (None, "", "[]", "{"):
+            with self.subTest(judge=judge):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.plant_earlier_run("codex", "P01", judge=judge)
+                where = os.path.join(self.out, "codex", "P01")
+                before = self.contents(where)
+                rc, out, _ = self.run_judge("codex", "--pair", "P01")
+                self.assertEqual(rc, 3, out)
+                self.assert_left_whole(where, before, out, "holds a verdict whose judge is unknown (no judge.json that reads)")
+        self.assertEqual(self.calls("codex"), [])
 
     def test_a_key_put_in_a_pair_directory_survives_the_first_run(self) -> None:
         # wave ab-pairs takes any --key path outside its --out, a judge's pair directory included,
         # under a name this verb also writes or one it might take for its own leftovers.
-        for name in ("answer.txt", ".wave-key.json"):
+        for name in ("answer.txt", ".wave-key.json", "verdict.json"):
             with self.subTest(name=name):
                 shutil.rmtree(self.out, ignore_errors=True)
                 where = os.path.join(self.out, "codex", "P01")
                 os.makedirs(where)
                 with open(os.path.join(where, name), "wb") as f:
                     f.write(b'{"seed": 1, "pairs": []}\n')
-                self.answer("codex", o=json.dumps(verdict("P01")))
-                rc, out, _ = self.run_judge("codex", "--pair", "P01")
+                self.answer("codex", o=json.dumps(verdict("P02")))
+                calls = len(self.calls("codex"))
+                rc, out, _ = self.run_judge("codex")
                 self.assertEqual(rc, 3, out)
-                self.assertEqual(self.calls("codex"), [])
+                self.assertIn("P01: NO VERDICT", out)
+                self.assertIn("P02: judged", out, "the key stops its own pair alone")
+                self.assertEqual(len(self.calls("codex")), calls + 1)
                 self.assertEqual(os.listdir(where), [name])
                 with open(os.path.join(where, name), "rb") as f:
                     self.assertEqual(f.read(), b'{"seed": 1, "pairs": []}\n')

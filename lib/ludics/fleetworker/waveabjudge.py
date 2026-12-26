@@ -60,10 +60,10 @@ judge's streams), ``answer.txt``, ``judge.json`` (who gave that answer: ``family
 and ``effort`` asked for, and ``model_ran``, the id the answer reports, "" when unknown,
 ``wavereview.judge_model_ran``: ``model`` may be an alias, ludics#2041) and, last, ``verdict.json``
 (the verdict object, JSON-escaped), written only for a verdict. The run's lines name both models
-from ``judge.json``; one that is absent (a run before it was written) or does not read names both
-``unknown``, and the verdict stands. A judge runs only into a pair directory that is absent or empty. A pair
-directory whose ``verdict.json`` reads as a verdict for it (the check above) and whose
-``inputs.sha256`` matches its files is skipped as judged. Any other pair path that is not an empty
+from ``judge.json``. A judge runs only into a pair directory that is absent or empty. A pair
+directory whose ``verdict.json`` reads as a verdict for it (the check above), whose
+``inputs.sha256`` matches its files and whose ``judge.json`` names this run's judge (THE SAME JUDGE)
+is skipped as judged. Any other pair path that is not an empty
 directory (a failed run's outputs, a verdict of another export's P01, an unblinding key put there,
 a link, one this user cannot read) is left whole and counted without a verdict, named; judging that
 pair again is the operator's call: a fresh ``--out``, or the directory removed by hand. Codex's
@@ -73,6 +73,17 @@ pair again is the operator's call: a fresh ``--out``, or the directory removed b
 volume). One run per family directory at a time (a ``flock`` on ``<out>/<family>/.lock``, taken
 without waiting).
 
+THE SAME JUDGE (ludics#2106). One family directory holds one judge's verdicts. An earlier verdict
+stands for this run only when its ``judge.json`` has the ``family``, ``model`` and ``effort`` this
+run asks for, compared as spelled (an effort left out is ""; codex's is ``high``). One that differs,
+or that is absent (a run before it was written) or does not read, so that nothing says who judged,
+is that pair's NO VERDICT, left whole. While any pair directory beside it holds such a verdict,
+selected by this run or not, or cannot be searched for one, no new pair is judged there: each is NO
+VERDICT, with nothing made. A ``verdict.json`` that reads as no verdict of its pair (an unblinding key
+put there) stops only its own pair. An operator who knows who gave such a verdict may write its
+``judge.json`` by hand. ``model_ran`` is not compared: an alias that moved to a newer model between
+two runs shows in the run's lines alone.
+
 THE OUTPUT BOUNDARY, a closed list. The verb guarantees exactly these three:
   1. NO-REPLACE PUBLICATION. Every file is published by ``publish``: written whole to a fresh
      temporary file beside it, then ``os.link``-ed to its name, which fails when the name exists.
@@ -80,7 +91,8 @@ THE OUTPUT BOUNDARY, a closed list. The verb guarantees exactly these three:
      a judge runs included; such a collision is that pair's NO VERDICT.
   2. PER-PAIR CONTAINMENT. A filesystem error (``OSError``, ``UnicodeError``) while inspecting or
      judging a pair, and any provider failure (an exit, a timeout, no answer, an answer that is no
-     verdict, a ``RecursionError``), is that pair's NO VERDICT; the next pair still runs.
+     verdict, a ``RecursionError``), is that pair's NO VERDICT; the next pair still runs, unless the
+     error leaves the family directory's judge unknown (THE SAME JUDGE).
   3. NO DELETION. The verb removes nothing under ``--out`` but its own temporary files.
 It does not guard against: other writers beyond no-replace publication (one that edits or removes a
 file already published, or races ``inputs.sha256`` against a later run's skip); operator-hostile
@@ -103,6 +115,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 from collections.abc import Generator, Mapping
@@ -350,8 +363,7 @@ def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
                 return f"{tool} gave no answer: {why}"
             publish(os.path.join(where, "answer.txt"), text)
             ran, _ = judge_model_ran(opts.family, done.stdout)
-            publish(os.path.join(where, JUDGE), json.dumps(
-                {"family": opts.family, "model": opts.model, "effort": opts.effort, "model_ran": ran}, indent=2) + "\n")
+            publish(os.path.join(where, JUDGE), json.dumps({**requested(opts), "model_ran": ran}, indent=2) + "\n")
             verdict, why = read_verdict(text, pair.id)
             if verdict is None:
                 return why
@@ -361,14 +373,24 @@ def judge(opts: Options, part: Part, pair: Pair, where: str, head: str) -> str:
         return f"{type(exc).__name__}: {str(exc)[:300]}"
 
 
-def judged_by(where: str) -> str:
-    """The judge ``where``'s ``judge.json`` names, asked for and ran (WHAT IT WRITES)."""
+def requested(opts: Options) -> dict[str, str]:
+    """The judge this run asks for, as ``judge.json`` records it (THE SAME JUDGE)."""
+    return {"family": opts.family, "model": opts.model, "effort": opts.effort}
+
+
+def judge_record(where: str) -> dict[str, Any]:
+    """``where``'s ``judge.json``, {} when it is absent or does not read."""
     try:
         with open(os.path.join(where, JUDGE), encoding="utf-8") as f:
             found: Any = json.load(f)
     except (OSError, ValueError, RecursionError):
-        found = None
-    record = cast(dict[str, Any], found) if isinstance(found, dict) else {}
+        return {}
+    return cast(dict[str, Any], found) if isinstance(found, dict) else {}
+
+
+def judged_by(where: str) -> str:
+    """The judge ``where``'s ``judge.json`` names, asked for and ran (WHAT IT WRITES)."""
+    record = judge_record(where)
     return f"by {record.get('model') or 'unknown'}, ran {record.get('model_ran') or 'unknown'}"
 
 
@@ -383,16 +405,16 @@ def inputs_digest(pair: Pair) -> str:
     return digest.hexdigest()
 
 
-def standing(where: str, pair: Pair) -> str:
+def standing(where: str, pair: Pair, judge: dict[str, str]) -> str:
     """What ``where`` holds for ``pair`` (WHAT IT WRITES): "" (nothing, or an empty directory: judge
-    it), ``judged`` (a verdict that reads, of these inputs), or why it is left whole."""
+    it), ``judged`` (a verdict that reads, of these inputs, by ``judge``), or why it is left whole."""
     try:
-        return _standing(where, pair)
+        return _standing(where, pair, judge)
     except (OSError, UnicodeError) as exc:
         return f"{where} could not be read ({type(exc).__name__}: {str(exc)[:200]})"
 
 
-def _standing(where: str, pair: Pair) -> str:
+def _standing(where: str, pair: Pair, judge: dict[str, str]) -> str:
     if not os.path.lexists(where):
         return ""
     if os.path.islink(where) or not os.path.isdir(where):
@@ -409,7 +431,42 @@ def _standing(where: str, pair: Pair) -> str:
         return f"{where} holds a verdict.json that does not read as {pair.id}'s"
     if recorded != inputs_digest(pair):
         return f"{where} holds a verdict of other inputs (another export's {pair.id}?)"
-    return "judged"
+    return not_by(where, judge) or "judged"
+
+
+def not_by(where: str, judge: dict[str, str]) -> str:
+    """Why the verdict ``where`` holds is not known to be ``judge``'s, "" when it is (THE SAME JUDGE)."""
+    record = judge_record(where)
+    if not record:
+        return f"{where} holds a verdict whose judge is unknown (no {JUDGE} that reads)"
+    if any(record.get(key) != value for key, value in judge.items()):
+        earlier = json.dumps({key: record.get(key) for key in judge})
+        return f"{where} holds another judge's verdict ({earlier}, not {json.dumps(judge)})"
+    return ""
+
+
+def other_judge(family_dir: str, judge: dict[str, str]) -> str:
+    """Why ``family_dir`` is not known to hold ``judge``'s verdicts alone, "" when it is (THE SAME JUDGE)."""
+    try:
+        # Asked for by the pair's own name, so the volume says whether an entry ``p01`` is P01.
+        pids = sorted({name.upper() for name in os.listdir(family_dir) if PAIR_ID.fullmatch(name.upper())})
+    except OSError as exc:
+        return f"{family_dir} could not be listed ({type(exc).__name__}: {str(exc)[:200]}), so its judge is unknown"
+    for pid in pids:
+        where = os.path.join(family_dir, pid)
+        path = os.path.join(where, VERDICT)
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                continue
+            with open(path, encoding="utf-8") as f:
+                saved = f.read()
+        except (FileNotFoundError, NotADirectoryError, UnicodeError):
+            continue
+        except OSError as exc:
+            return f"{where} could not be read ({type(exc).__name__}: {str(exc)[:200]}), so its judge is unknown"
+        if read_verdict(saved, pid)[0] is not None and (why := not_by(where, judge)):
+            return why
+    return ""
 
 
 @contextlib.contextmanager
@@ -483,9 +540,10 @@ def cmd_ab_judge(_cfg: Config, args: list[str]) -> int:
         if not held:
             err(f"WAVE AB JUDGE REFUSED: another run holds {family_dir}/.lock")
             return 1
+        mixed = other_judge(family_dir, requested(opts))
         for pair in pairs:
             where = os.path.join(family_dir, pair.id)
-            state = standing(where, pair)
+            state = standing(where, pair, requested(opts)) or mixed
             if state == "judged":
                 print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}) {judged_by(where)}; a fresh --out judges it anew")
                 kept += 1
