@@ -248,6 +248,7 @@ class LeftOut(Checkout):
         self.assertEqual(self.judge()[1][0], f"LEFT OUT a.py:stop: {TWO} 'gamma' (reached by stop)")
 
     def test_the_share_is_the_one_line_of_the_map(self) -> None:
+        self.assertLess(suitetrace.shared_setup(Tree(str(ROOT))), 1)
         text = suite_map(f"a.py\nb.py\n    {ONE}\n    {TWO} gamma\n")
         write(self.tree, {suitemap.README: text.replace("2/3", "3/3")})
         self.assertIn(f"LEFT OUT a.py: {TWO} 'alpha', {TWO} 'beta' (reached by go)", self.judge()[1])

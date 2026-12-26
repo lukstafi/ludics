@@ -45,9 +45,9 @@ class Live(unittest.TestCase):
             ("lib/ludics/prreview/images.py", PR_REVIEW | {"fleet-worker"} | UNITS),
             ("lib/ludics/prreview/checkruns.py", PR_REVIEW | FLEET | UNITS),  # every fleet verb, at start-up
             ("lib/ludics/prreview/mergedry.py", {"pr-review-2", "pr-review-hostile"} | UNITS),
-            ("lib/ludics/fleetworker/board.py", {"fleet-worker"} | UNITS),
+            ("lib/ludics/fleetworker/board.py", FLEET | UNITS),
             ("lib/ludics/proc.py", EVERY - {"wake-lab", "windows-driver"}),
-            ("lib/ludics/fs.py", PR_REVIEW | UNITS),
+            ("lib/ludics/fs.py", PR_REVIEW | FLEET | UNITS),  # as checkruns.py
             ("lib/ludics/owed.py", UNITS),
             ("lib/ludics/tests/wave_harness.py", UNITS),
             ("issue-wave/scripts/test-windows-driver.ps1", {"windows-driver"} | UNITS),
@@ -72,7 +72,7 @@ class Live(unittest.TestCase):
                 self.assertEqual(self.runs(path), want)
         self.assertEqual(self.runs("lib/ludics/fleetworker/board.py", "ship-pr/SKILL.md",
                                    "ship-pr/scripts/test-post-merge-cleanup.sh"),
-                         {"fleet-worker", "cleanup"} | UNITS)
+                         FLEET | {"cleanup"} | UNITS)
 
     def test_the_jobs_a_module_reaches_across_the_package(self) -> None:
         """Modules a job runs though it is not their own command's: a trace of every suite job
@@ -110,17 +110,13 @@ class Live(unittest.TestCase):
         jobs = cijobs.read_jobs(tree)
         config = "lib/ludics/fleetworker/config.py"
         text = (ROOT / config).read_text(encoding="utf-8")
-        for name, want in (
-            ("DEFAULT_SLOTS", FLEET),  # test-fleet-execution.py reserves under it
-            ("GPU_TOKENS_DEFAULT", {"fleet-worker"}),
-            ("CPU_ON_TOKENS_DEFAULT", {"fleet-worker"}),
-            ("SHORT_BOUND", {"fleet-worker"}),
-        ):
+        # Not the pr-review jobs, which the module's own line reaches.
+        for name in ("DEFAULT_SLOTS", "GPU_TOKENS_DEFAULT", "CPU_ON_TOKENS_DEFAULT", "SHORT_BOUND"):
             edited = re.sub(rf"(?m)^{name} = .*$", f"{name} = None", text)
             with self.subTest(name), patch.object(owed.Change, "sources", return_value=(text, edited)):
                 self.assertNotEqual(edited, text)
                 skipped = cijobs.skippable([owed.Change(config, ("a", "b"))], tree, mapping, jobs)
-                self.assertEqual(EVERY - {*skipped}, want | UNITS)
+                self.assertEqual(EVERY - {*skipped}, FLEET | UNITS)
 
     def test_a_suite_others_source_runs_their_jobs(self) -> None:
         # Its own line in the workflow is in part 1 alone; every pr-review suite sources it.

@@ -458,6 +458,7 @@ README.md
 lib/ludics/README.md
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
+    lib/ludics/tests/test_suitetrace.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
 .github/wave-brief.md
