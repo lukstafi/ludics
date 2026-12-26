@@ -29,10 +29,13 @@ from ludics.prreview.shtext import tab_fields
 REV = "chatgpt-codex-connector"
 BOT = REV + "[bot]"
 HEAD = "a" * 40
+# The file's one read of the clock: a second that ticks between two reads would part times a case
+# means as equal (#2162). ``iso`` and ``ctx`` both keep to it.
+NOW = int(time.time())
 
 
 def iso(seconds_ago: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - seconds_ago))
 
 
 def tsv(fields: Sequence[str]) -> str:
@@ -96,9 +99,9 @@ def session(gh: FakeGh, **env: str) -> GhSession:
 
 
 def ctx(gh: FakeGh, nudge_after: int | None = None, **env: str) -> Ctx:
-    """The reads' context outside a watch, on the wall clock, STALL 2400."""
+    """The reads' context outside a watch, its clock stopped at ``NOW``, STALL 2400."""
     s = session(gh, **env)
-    return Ctx(s, "o/r", s.config.reviewer, FuncClock(), 2400, nudge_after=nudge_after)
+    return Ctx(s, "o/r", s.config.reviewer, FuncClock(lambda: NOW), 2400, nudge_after=nudge_after)
 
 
 def feeds(
@@ -673,7 +676,7 @@ class NudgeRead(unittest.TestCase):
         gh = feeds(comments=[asked], head_at=iso(10), created=iso(9000))
         self.assertEqual(run_nudge(gh), state.NudgeClear(HEAD), "uncapped: the push is the floor")
         c = ctx(gh)
-        c.earliest_seen[HEAD] = int(time.time()) - 60
+        c.earliest_seen[HEAD] = NOW - 60
         with contextlib.redirect_stderr(io.StringIO()):
             read = state.nudge_read(c, "7")
         self.assertIsInstance(read, state.NudgeBarred, "the head was seen before the request")
