@@ -384,8 +384,8 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         key = sm.TEMPLATES if path.startswith(sm.TEMPLATES) else path
         if path == FLEET and path in known:
             selected, why = fleet_sections(change, tree)
-            names = shlex.join([u(name) for name in selected]) if selected else "all sections, " + why
-            notes.append(f"# {FLEET} changed: {names}")
+            names = shlex.join([u(name) for name in selected])
+            notes.append(f"# {FLEET} changed: {names}" if selected else f"# {FLEET} changed: all sections, {why}")
             add(path, *selected)
         elif path in known:
             add(path)
