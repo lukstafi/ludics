@@ -227,12 +227,14 @@ class Far(Fixture):
         self.git(wt, "add", "-f", name)
         return wt / name
 
-    def only(self, at: Path) -> str:
-        """A commit that the repository at ``at`` alone holds."""
+    def only(self, at: Path) -> tuple[str, str]:
+        """A commit that the repository at ``at`` alone holds, and the ref that names it: a linked worktree's
+        own HEAD, since it shares every branch with the outer repository."""
+        ref = "HEAD" if self.git(at, "rev-parse", "--git-dir") != self.git(at, "rev-parse", "--git-common-dir") else "refs/heads/only"
         tree = self.git(at, "hash-object", "-t", "tree", "-w", "/dev/null").strip()
         only = self.git(at, "commit-tree", tree, "-m", "only here").strip()
-        self.git(at, "update-ref", "refs/heads/only", only)
-        return only
+        self.git(at, "update-ref", "--no-deref", ref, only)
+        return only, ref
 
     def shapes(self) -> list[Callable[[Path], Path]]:
         """The ways a repository stands inside a worktree, each given the worktree and returning the repository."""
@@ -266,11 +268,12 @@ class Far(Fixture):
         return [clone, staged, over_tracked_files, bare, ignored, ignored_bare, separate, linked]
 
     def kept_for_its_repository(self, wt: Path, at: Path, *regenerable: str, observed: str = "", aside: bool = False) -> None:
-        only = self.only(at)
+        only, ref = self.only(at)
+        self.assertEqual(self.git(self.co, "for-each-ref", "--format=%(objectname)").split().count(only), 0)
         verdict, why = self.close(wt, *regenerable, observed=observed, aside=aside)
         self.assertEqual(verdict, "KEPT", why)
         self.assertIn("a git repository of its own is in it: ", why)
-        self.assertEqual(self.git(at, "rev-parse", "refs/heads/only").strip(), only)
+        self.assertEqual(self.git(at, "rev-parse", ref).strip(), only)
 
     def test_a_repository_inside_a_worktree_set_aside_keeps_it_with_its_only_commits(self) -> None:
         for n, shape in enumerate(self.shapes()):
