@@ -1912,7 +1912,8 @@ class Queue(DriveCase):
                 self.assertIn('(the saved one has unknown key(s) "until")', out)
 
     def test_a_stale_launch_record_with_a_key_the_driver_does_not_know_is_still_un_prepared(self) -> None:
-        """ludics#2114: a driver that read no record would not see the old base, and would launch the task there."""
+        """ludics#2114: a driver that read no record would not see the old base. It asked for the launch, which
+        ``wave launch`` or the base gate then refused, where it had to un-prepare the task."""
         self.queue({"task": "t50", "profile": "sol", "host": "far"})
         self.rows = [row("t50", state="pending")]
         self.manifest("t50", "far", A)

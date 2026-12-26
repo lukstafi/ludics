@@ -569,8 +569,9 @@ def reassignment_of(wave: str, reason: str, issue_ref: str, source_ref: str, pro
 
 PROFILE_KEYS = ("transport", "kind", "model", "effort")
 # ``reassignment_of``'s keys. An approval with any other is refused, by its name: it may be a condition
-# its writer set, and a reader that ignored it would act against that.
-REASSIGNMENT_KEYS = ("wave", "reason", "issue", "source", "host", *PROFILE_KEYS)
+# its writer set, and a reader that ignored it would act against that. Spelled out apart from
+# PROFILE_KEYS: a config key added there is no approval field.
+REASSIGNMENT_KEYS = ("wave", "reason", "issue", "source", "host", "transport", "kind", "model", "effort")
 
 
 def launch_config(wave: Wave, profile: str) -> dict[str, str | None]:
