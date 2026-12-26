@@ -8,6 +8,24 @@ whatever its checkout holds (ludics-lite#3). The checks themselves are the far s
 disagree about what "current" means); this module composes them, reads the knobs that bound them,
 and reports the correctness slots this configuration gives each roster box.
 
+THE COORDINATOR'S CHECKOUT (ludics#2113). The preflight's text is this checkout's, while the box brings
+its own to main before the text runs: a coordinator one merge behind a new top-level skill sent a
+check that refused the box for the link that skill's own preflight exempts. So ``launch`` and
+``preflight <box>`` first bring the checkout they run from to main (``own_checkout``: ``refresh``'s
+far side, run here), then start themselves again from it, so every module and far-side text of the
+launch is read from the refreshed tree. They start again even where the refresh found nothing to do:
+another launch may have moved the checkout after this process read its modules. Both do it before
+they read their arguments, so the refreshed tree's roster and options judge them, and a batch file
+or a payload on a pipe is read once. BOUNDARY:
+  - only the served checkout (FLEET_SKILLS_REPO) is refreshed. A command run from any other tree (a
+    worktree, a suite's copy) sends that tree's text, as whoever ran it there means it to.
+  - a checkout FRESHNESS does not find at main (local changes, another branch, commits of its own, a
+    failed fetch) refuses with that reason, exit 1, before anything is asked of the anchor or the box.
+    It is never reset.
+  - a merge landing between this refresh and the box's own is not covered: that preflight can still
+    refuse, and the next launch reads the new text.
+  - ``--planner`` sends no preflight text and refreshes nothing.
+
 COORDINATOR CHECK. ``preflight <box> --planner <wave.json> [--mode none|paired|paired+critique]
 [--model <m>] [--effort <e>] [--critic-model <m>] [--critic-effort <e>]`` runs in the coordinator's own session on the wave's agent host.
 It probes the wave's reviewers and, for paired modes, requires a planner for each worker kind.
@@ -45,8 +63,11 @@ where a coordinator is waiting on it).
 """
 
 import json
+import os
 import re
 import shlex
+import signal
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,6 +77,7 @@ from ludics import agy, claude, cli, proc
 from ludics.fleetworker import farside
 from ludics.fleetworker.config import (
     GPU_TOKENS_DEFAULT,
+    OWN_REFRESHED_ARG,
     Config,
     SpecError,
     box_correctness_slots_text,
@@ -67,7 +89,7 @@ from ludics.fleetworker.config import (
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import one_line
 from ludics.fleetworker.sshlog import not_reached
-from ludics.fleetworker.transport import BoxRefused, Done, aside, err, is_local, prelude, run_on
+from ludics.fleetworker.transport import BoxRefused, Done, aside, err, is_local, prelude, run_on, substitution
 from ludics.fleetworker.wave import Planning, PlanningModel, load_wave
 from ludics.peerplan import plan
 
@@ -128,6 +150,41 @@ def run_preflight(
     """The far-side preflight on the box: exit 0 with a PREFLIGHT OK line, 1 with the refusal."""
     words = preflight_args(cfg, box, codex, probe, cross, cli_args or [])
     return run_on(cfg, box, preflight_script(cfg, box), words, capture=capture)
+
+
+def runs_served(cfg: Config) -> bool:
+    """Whether this command runs from the served checkout: the same directory, not the same spelling,
+    since realpath keeps the caller's capitals on a case-insensitive volume."""
+    try:
+        return os.path.samefile(cfg.checkout, os.path.expanduser(cfg.path(cfg.skills_repo)))
+    except OSError:
+        return False
+
+
+def own_checkout(cfg: Config, words: list[str]) -> str:
+    """THE COORDINATOR'S CHECKOUT, for the verb and arguments ``words``: does not return where it
+    refreshed the served checkout, since the command then runs again from it. Otherwise "" to go on
+    (already started again, or not run from the served checkout), or why the verb refuses."""
+    if cfg.own_refreshed or not runs_served(cfg):
+        return ""
+    box = cfg.local_box or "local"
+    # A launch onto this box holds the same lock through its live probes: wait as long as a preflight does.
+    bounds = [fetch_timeout_s(cfg), knob(cfg, "FLEET_PROBE_TIMEOUT", "120"), knob(cfg, "FLEET_GH_TIMEOUT", "30"),
+              knob(cfg, "FLEET_CROSS_TIMEOUT", "20"), siblings_of(cfg, box)]
+    done = run_on(cfg, box, prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH, bounds, capture=True)
+    said = one_line(substitution(done.out).replace("\n", "; "))
+    if done.rc != 0:
+        return f"the coordinator's own checkout {shlex.quote(cfg.checkout)} is not at main, and the box was not asked: {said or f'exit {done.rc}'}"
+    aside(said)
+    argv = cfg.shim_command(OWN_REFRESHED_ARG, *words)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # Python's SIG_IGN would survive the exec
+    try:
+        os.execv(argv[0], argv)
+    except OSError as exc:
+        return f"cannot start again from the refreshed checkout: {shlex.quote(argv[0])} ({exc.strerror})"
 
 
 def claude_probe_result(done: proc.Completed) -> str:
@@ -286,6 +343,10 @@ def cmd_preflight(cfg: Config, args: list[str]) -> int:
         die("preflight: which box?")
     if args[1:2] == ["--planner"]:
         return coordinator_preflight(cfg, box, args[2:])
+    stale = own_checkout(cfg, ["preflight", *args])
+    if stale:
+        cli.say(f"PREFLIGHT REFUSED {shlex.quote(box)}: {stale}")
+        return 1
     # The box word must name a fleet box (ludics#1490). A zsh caller's unquoted `$a` does not split,
     # so `a="mac-studio --codex"; preflight $a` handed ssh the one word as a host name; ssh refused it
     # ("hostname contains invalid characters", exit 255), and that status read as UNREACHABLE.

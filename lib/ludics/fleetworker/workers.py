@@ -100,7 +100,7 @@ from ludics.fleetworker.gate import Read, base_check, branch_or_die, read_until,
 from ludics.fleetworker.identity import die, gen_uuid
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status, pinned_red_reason
 from ludics.fleetworker.outputs import resolve_outputs
-from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
+from ludics.fleetworker.preflight import knob, own_checkout, run_preflight, siblings_of
 from ludics.fleetworker.revision import REPOSITORY
 from ludics.fleetworker.sshlog import no_answer, not_reached, refusal_note
 from ludics.fleetworker.transport import Done, check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
@@ -509,9 +509,13 @@ def gate_deferred(spec: Spec, label: str) -> None:
 
 
 def cmd_launch(cfg: Config, args: list[str]) -> int:
+    stale = own_checkout(cfg, ["launch", *args])  # preflight.py, THE COORDINATOR'S CHECKOUT
     if args[:1] == ["--batch"]:
-        return cmd_launch_batch(cfg, args[1:])
+        return cmd_launch_batch(cfg, args[1:], stale)
     spec = parse_spec(cfg, args)
+    if stale:
+        cli.say(f"LAUNCH REFUSED {spec.label}: {stale}")
+        return spec.finish(1, "pre-start")
     rc = repo_is_a_path(cfg, spec)
     if rc is not None:
         return spec.finish(rc, "pre-start")
@@ -683,8 +687,9 @@ def batch_exit(rcs: list[int], outcomes: list[str]) -> int:
     return 4 if "uncertain" in outcomes else next((rc for rc in rcs if rc != 0), 0)
 
 
-def cmd_launch_batch(cfg: Config, args: list[str]) -> int:
-    """``launch --batch <file> [--wait <seconds>]``: THE BATCH (the module's header)."""
+def cmd_launch_batch(cfg: Config, args: list[str], stale: str = "") -> int:
+    """``launch --batch <file> [--wait <seconds>]``: THE BATCH (the module's header). ``stale``: why
+    ``own_checkout`` refuses it, said once its launches are read, so each ``--status`` records it."""
     if not args or args[0].startswith("-"):
         die(f"launch: --batch <file> required; usage: {BATCH_USAGE}")
     path, rest, wait = args[0], args[1:], 0
@@ -726,6 +731,9 @@ def cmd_launch_batch(cfg: Config, args: list[str]) -> int:
             spec.finish(rc, "pre-start")
         return rc
 
+    if stale:
+        cli.say(f"LAUNCH REFUSED {label}: {stale}")
+        return refuse(1)
     for spec in specs:
         rc = repo_is_a_path(cfg, spec)
         if rc is not None:

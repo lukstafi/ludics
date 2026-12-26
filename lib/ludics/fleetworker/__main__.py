@@ -24,7 +24,7 @@ from dataclasses import replace
 
 from ludics import cli
 from ludics.fleetworker import board, execution, farsideclose, gate, lease, preflight, siblingscan, status, supervision, wave, workers
-from ludics.fleetworker.config import LEASE_STATUS_ARG, Config, load_config, pin_refusal
+from ludics.fleetworker.config import LEASE_STATUS_ARG, OWN_REFRESHED_ARG, Config, load_config, pin_refusal
 from ludics.fleetworker.identity import PROG, die
 
 VERBS = (
@@ -97,6 +97,9 @@ def dispatch(argv: list[str]) -> int:
     args = argv[1:]
     if args[:1] == [LEASE_STATUS_ARG]:
         cfg = replace(cfg, lease_loss_status=lease.LEASE_LOST_STATUS)
+        args = args[1:]
+    if args[:1] == [OWN_REFRESHED_ARG]:
+        cfg = replace(cfg, own_refreshed=True)
         args = args[1:]
     return run_verb(cfg, args[0] if args else "", args[1:])
 

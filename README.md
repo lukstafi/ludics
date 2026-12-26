@@ -142,8 +142,8 @@ watch reports that no review is coming and the merge gate has only the build sig
 Before the push that opens a PR it also runs one local `codex exec review` of the branch
 (`pr-review.sh local-review`), skipped where the Codex CLI is missing or not logged in.
 
-Before every launch the preflight fast-forwards the target box's checkout of this repository to
-upstream main and refuses on a dirty or diverged checkout. That pull-side step is what
+Before every launch the coordinator's checkout of this repository, whose preflight is sent, and then
+the target box's are fast-forwarded to upstream main; a dirty or diverged one refuses, never reset. That pull-side step is what
 propagates merged skill edits to boxes that slept through the merge. A headless worker also
 needs the box's CLI logged in: `claude auth login` for Claude workers (an expired OAuth session
 cannot refresh headless, and `claude auth status` does not notice) and `codex login` for Codex

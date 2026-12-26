@@ -97,6 +97,9 @@ def local_path(value: str, env: Mapping[str, str]) -> str:
 
 # Private shim argument for the driver's lease-gated calls and their nested fleet mutations.
 LEASE_STATUS_ARG = "--lease-status"
+# Private shim argument of a launch or preflight started again from the checkout it refreshed
+# (preflight.py, THE COORDINATOR'S CHECKOUT). For that one process: ``shim_command`` never adds it.
+OWN_REFRESHED_ARG = "--own-refreshed"
 
 
 @dataclass(frozen=True)
@@ -125,6 +128,7 @@ class Config:
     lock_wait: str
     env: Mapping[str, str]
     lease_loss_status: int = 1
+    own_refreshed: bool = False
 
     def shim_command(self, *args: str) -> list[str]:
         """Carry the lease-status request only to another fleet verb, including a nested mutation."""

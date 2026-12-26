@@ -93,7 +93,9 @@
 #                          [--critic-model <m>] [--critic-effort <e>]
 #                          # launch runs this itself, too; --codex (--gemini) probes a headless turn
 #                          # in a throwaway session of the box's tmux server with the worker's own
-#                          # args and names the codex (agy) binary and version that session resolved
+#                          # args and names the codex (agy) binary and version that session resolved;
+#                          # both first bring the served checkout they run from to main and start
+#                          # again from it, or refuse (preflight.py, THE COORDINATOR'S CHECKOUT)
 #   fleet-worker.sh refresh <box> [<box> ...]   # fast-forward each box's skills checkout alone, or
 #                          # report why not (never resets); `execution run`/`dispatch` run it
 #                          # on the execution host
