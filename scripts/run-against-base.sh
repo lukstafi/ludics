@@ -1220,13 +1220,26 @@ fi
 # is empty, as another `add` leaves its own between creating that file and writing it (#2131). That
 # failure alone is tried again, a few times: the other `add` may be anyone's, so a lock taken here
 # would not keep it out, and one that was killed there leaves the file empty for good, which is
-# refused. BOUNDARY: known by the file's name in git's message, since the words around it are
-# translated, and only while there is no $WT: a post-checkout hook can fail an `add` that made it.
+# refused.
+# half_written MESSAGE: whether that is how the add failed. BOUNDARY: git's whole message is its one
+# line on the `commondir` of a worktree, and that file can be read now, or is gone again. The reason
+# git gives there is not read: an empty file sets no errno.
+half_written() {
+  local f re=$'^fatal: failed to read ([^\n]*/worktrees/[^/\n]+/commondir): [^\n]*$'
+  [[ $1 =~ $re ]] || return 1
+  f=${BASH_REMATCH[1]}
+  case "$f" in /*) ;; *) f=$TOP/$f ;; esac
+  if [ -f "$f" ]; then cat -- "$f" >/dev/null 2>&1; else [ ! -e "$f" ]; fi
+}
 tries=5
-until wt_err=$(git -C "$TOP" worktree add --quiet --detach "$WT" "$sha" 2>&1 >/dev/null); do
+# LANGUAGE=C: git's messages untranslated, for half_written, with the locale left to hooks and filters.
+# Once there is a $WT it was not that failure: a post-checkout hook can fail an `add` that made it.
+until wt_err=$(LANGUAGE=C git -C "$TOP" worktree add --quiet --detach "$WT" "$sha" 2>&1 >/dev/null); do
   tries=$((tries - 1))
-  case "$wt_err" in */worktrees/*/commondir*) [ -e "$WT" ] || [ "$tries" -eq 0 ] || { sleep 0.5; continue; } ;; esac
-  die "git worktree add failed for $base ($sha) in $(printf '%q' "$TMP_ROOT"): $wt_err"
+  if [ "$tries" -eq 0 ] || [ -e "$WT" ] || ! half_written "$wt_err"; then
+    die "git worktree add failed for $base ($sha) in $(printf '%q' "$TMP_ROOT"): $wt_err"
+  fi
+  sleep 0.5
 done
 ADMIN=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null) || ADMIN=
 case "$ADMIN" in "$(git -C "$TOP" rev-parse --path-format=absolute --git-common-dir)"/worktrees/?*) ;; *) ADMIN= ;; esac
