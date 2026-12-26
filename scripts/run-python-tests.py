@@ -37,9 +37,10 @@ given, without reading lib/ again.
 
 Every run (--shard without --list, --all, --modules) keeps its tests off the box (#2117):
   SHIP_PR_STATE_DIR and XDG_STATE_HOME name a fresh directory under the caller's temp directory,
-    removed with the run, so a test that names no state directory, or drops every SHIP_PR_* name,
-    never reads or extends this box's quota hold and observer locks. Boundary: a child started with
-    neither name (`env -i`), and a module run without this script, still resolve the box's own.
+    removed with the run (one killed, by the watchdog say, leaves it). So a test that names no state
+    directory, or drops every SHIP_PR_* name, never reads or extends this box's quota hold and
+    observer locks. Boundary: a child started with neither name (`env -i`), and a module run without
+    this script, still resolve the box's own.
   A temp directory inside a checkout (a .git entry in it or above it, links resolved) is refused,
     exit 2 with one line and nothing loaded: `pr-review.sh base --advisory-red` looks for .git above
     its file by itself, so its fixtures fail there whatever GIT_CEILING_DIRECTORIES says.
@@ -52,8 +53,7 @@ changes beside the above, for this process and its children:
     inherits one is refused here as it is on a leg. Read from there, so a later name is covered;
     one that takes no bare box name needs its form in FOREIGN_FORMS to be well-formed too.
   TMPDIR: a link to a fresh directory beside it, both in the run's own directory (the one that holds
-    the state above) and removed with it, so an unresolved temp path differs from its resolved one as on
-    macOS. A run the watchdog ends leaves them behind.
+    the state above), so an unresolved temp path differs from its resolved one as on macOS.
 A tree whose lib/ has no such list fails at the import, before any test.
 
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded

@@ -2554,7 +2554,8 @@ class BaseAlone(Repo):
             os.makedirs(scripts, exist_ok=True)
             done = subprocess.run(
                 [sys.executable, "-B", shutil.copy(self.RUNNER, scripts), *argv], stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, check=False, env={**os.environ, "PYTHON_TEST_CUTS": cuts},
+                # The killed child's own directory stays behind: in this fixture's, which goes.
+                stderr=subprocess.STDOUT, check=False, env={**os.environ, "PYTHON_TEST_CUTS": cuts, "TMPDIR": self.dir},
             )
             lines = done.stdout.decode().splitlines()
             unread: list[str] = []
