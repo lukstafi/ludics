@@ -503,7 +503,8 @@ jobs:
     # Each row is the sum of its sections' p90s over 30 green runs of 2026-12-26 (51948230064 to
     # 51971778939), 677/697/652/692/732/679/595s, plus 14s of setup and teardown (p90, max 16s).
     # The longest needs ceil(1.5 x 746 / 60) = 19. The cap is 22 so that the section watchdog
-    # below names a hang wherever it falls; it also meets THE CAPS up to a p90 of 880s.
+    # below has time to report a hang, after a row's last section too; it also meets THE CAPS up
+    # to a p90 of 880s.
     # A section nearing its 510s watchdog is split (ludics#1662, #1649), not given a longer one.
     # Re-measure with each row's own runs.
     # job-index/job-total refuses a missing matrix row; new sections enter one range.
@@ -531,7 +532,9 @@ jobs:
         # has a p90 of 289 s (max 298) over the runs measured above, x1.5 = 434. A hang after a
         # row's last section, in the setup or the suite's exit cleanup, restarts the watchdog at
         # that section's end: in the longest row, by 772 s with every section at its slowest, plus
-        # 16 s of setup, so it is named by 1298 s of the 1320.
+        # 16 s of setup, so the timeout expires by 1298 s of the 1320. The report comes after
+        # that: the supervisor polls once a second, and first stops the run's process group, with
+        # 5 s of grace (WATCH_GRACE) for what ignores TERM. The 22 s left are for those.
         env:
           FLEET_WORKER_TEST_SECTION_TIMEOUT: 510
         run: issue-wave/scripts/test-fleet-worker.sh --shard "${{ strategy.job-index }}/${{ strategy.job-total }}"
