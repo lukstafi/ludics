@@ -17,6 +17,9 @@
 # the first suite (an empty part would pass green running nothing), I outside 0..N-1, and an
 # unknown option. Boundary: it reads the cut list and the suite file names, nothing else.
 set -euo pipefail
+# A BASH_ENV file may have assigned these, and every glob below means all its matches, in name order.
+# Bash heeds neither from the environment; GLOBSORT is 5.3's.
+unset GLOBSORT GLOBIGNORE
 
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 refuse() {
@@ -40,13 +43,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 # Every suite, in C-locale order whatever the caller's locale: the parts must be the same lists on
-# every row of a matrix. The glob gives that order itself, once a GLOBSORT (Bash 5.3) or
-# GLOBIGNORE that a BASH_ENV file assigned is gone; bash heeds neither from the environment.
-# NUL-delimited, so a newline in a file name makes no second name to select.
+# every row of a matrix. NUL-delimited, so a newline in a file name makes no second name to select.
 all=()
 while IFS= read -r -d '' name; do
   all+=("$name")
-done < <(cd "$script_dir" && unset GLOBSORT GLOBIGNORE && export LC_ALL=C && for f in test-pr-review-*.sh; do [ ! -e "$f" ] || printf '%s\0' "$f"; done)
+done < <(cd "$script_dir" && export LC_ALL=C && for f in test-pr-review-*.sh; do [ ! -e "$f" ] || printf '%s\0' "$f"; done)
 [ "${#all[@]}" -gt 0 ] || refuse "no test-pr-review-*.sh beside it in $(printf '%q' "$script_dir")"
 selected=("${all[@]}")
 if [ "${#named[@]}" -gt 0 ]; then
