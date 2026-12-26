@@ -760,6 +760,8 @@ class _Round:
     inconsistent: list[str] = field(default_factory=lambda: [])
     # A run in flight at the tip that is not its workflow's newest and that the report names (#1929, #2107).
     under_newer: bool = False
+    # Where the absence grace holds the round: the second (``Clock.now``) at which it is over, which ends its pause.
+    grace_ends: int | None = None
 
     @property
     def activity(self) -> "Activity":
@@ -1980,14 +1982,14 @@ def run(session: GhSession, args: list[str], *, clock: Clock | FuncClock | None 
     grace, interval = knobs.absent_grace, knobs.checks_interval
     wait_for = parsed.wait_for
     # A --wait sized to outlive the grace but not by a whole round gets ONE chance at the settle,
-    # and a warning says so (ludics-lite#175). Not a refusal: the last round is scheduled at the
-    # ceiling and does reach the settle, when the tip has not moved.
+    # and a warning says so (ludics-lite#175). Not a refusal: the pause ends with the grace, so a
+    # round is read there and does reach the settle, when the tip has not moved.
     if grace > 0 and grace < wait_for < grace + interval:
         warn(f"base: --wait={wait_for} is inside the {grace}s absence grace's own round",
              f"(SHIP_PR_BASE_ABSENT_GRACE={grace}, SHIP_PR_CHECKS_INTERVAL={interval}).",
-             "It reaches the settle only on the single round scheduled at the ceiling, and only if the",
-             "tip has not moved — a tip that moves restamps the grace and no ceiling this close can then",
-             "reach it. Size it from the two knobs instead:",
+             "It reaches the settle only on the single round at the grace's end, and only if the tip has",
+             "not moved — a tip that moves restamps the grace, whose new end can then lie past a ceiling",
+             "this close. Size it from the two knobs instead:",
              f"--wait={grace + interval} or more (ludics-lite#175).")
     # A standing quota hold is exit 3 from the resolution itself (repo_from_cwd), never a guess.
     repo = parsed.repo or repo_from_cwd(budget=session.budget) or ""
@@ -2072,8 +2074,6 @@ class Wait:
         while True:
             rnd = _Round()
             refusal = ""
-            # Where the absence grace alone holds this round: the second at which it is over.
-            grace_ends: int | None = None
             # A round that waits a quota hold out between its reads is two moments, not one: what it
             # read before the hold may have moved by its end. No verdict is taken from such a round;
             # it is read again whole (``held_over``), as the checks gate does.
@@ -2153,7 +2153,7 @@ class Wait:
                     age = age_of(seen, b.clock.time())
                     if age is not None and age < grace:
                         hold = True
-                        grace_ends = now + grace - age
+                        rnd.grace_ends = now + grace - age
                 if not hold and self.tip_read() == tip:
                     if self.held_over():
                         continue
@@ -2179,7 +2179,7 @@ class Wait:
                     settle_why = (f"(waited {(now - started) // 60} min: no run for the tip appeared and"
                                   " none is in flight for it — the verdicts above may trail it)")
                 else:
-                    grace_ends = grace_from + grace
+                    rnd.grace_ends = grace_from + grace
                 # The settle accepts verdicts about an OLDER commit: confirm the tip first.
                 if settle_why and self.tip_read() == tip:
                     if self.held_over():
@@ -2197,7 +2197,7 @@ class Wait:
                                    " workflow; a cancelled run's note names the command)")
                     no_tip_verdict = True
                     break
-                grace_ends = grace_from + grace
+                rnd.grace_ends = grace_from + grace
             if not now - started < wait_for:
                 if self.args.snapshot:
                     detail = f"; {refusal}" if refusal else ""
@@ -2216,7 +2216,7 @@ class Wait:
                 beat = now
             # The budget's pause: the interval after a round that saw the branch move (its tip, its
             # runs, what the round made of them), doubling toward the build cap while it sits still,
-            # and capped at what is left of the ceiling, and of the grace that alone holds the round.
+            # and capped at what is left of the ceiling, and of the grace that holds the round.
             sig = "|".join((
                 tip, str(rnd.red), str(rnd.pend), str(rnd.inflight), str(rnd.uncovered),
                 str(rnd.red_at_tip), str(rnd.nogo_at_tip), str(rnd.norun), str(rnd.tip_unjudged),
@@ -2226,8 +2226,8 @@ class Wait:
             last_sig = sig
             last_pause = sleep_for
             remaining = started + wait_for - now
-            if grace_ends is not None:
-                remaining = min(remaining, max(0, grace_ends - b.clock.now()))
+            if rnd.grace_ends is not None:
+                remaining = min(remaining, max(0, rnd.grace_ends - b.clock.now()))
             sleep_for_poll(
                 b.clock, min(sleep_for, remaining), backed_off=sleep_for > knobs.checks_interval,
                 subject=f"base {shlex.quote(repo)} {shlex.quote(branch)}",
@@ -2609,7 +2609,7 @@ class Wait:
             self.pushless_name = src.name
         if rnd.legs:
             names = rnd.legs_names
-            why, rnd.moved = self.recheck(tip, snap_at, rnd.norun_ids, rnd.legsfly)
+            why, rnd.moved = self.recheck(rnd, tip, snap_at, rnd.norun_ids, rnd.legsfly)
             if why:
                 rnd.pend += 1
                 rnd.src_pending = True
@@ -2658,8 +2658,8 @@ class Wait:
         rnd.advisory_red.extend((f.name, f.vsha, f.vrun, job, concl) for job, concl in jobs)
         return bool(jobs)
 
-    def recheck(self, tip: str, snap_at: int, norun: Sequence[Want], flying: Sequence[tuple[str, str]],
-                excused: Sequence[RunRow] = ()) -> tuple[str, bool]:
+    def recheck(self, rnd: _Round, tip: str, snap_at: int, norun: Sequence[Want],
+                flying: Sequence[tuple[str, str]], excused: Sequence[RunRow] = ()) -> tuple[str, bool]:
         """The last reads before a green that a source gives over what the tip's push runs have not
         said: no push workflow new to the branch may still get its first run, each of the tip's runs
         ``flying`` and each run the interim's chain ``excused`` is read again by id, and the tip has
@@ -2687,6 +2687,7 @@ class Wait:
                         f" not be read{clears}"), False
             age = max(0, math.floor(snap_at - at))
             if age < grace:
+                rnd.grace_ends = math.ceil(at) + grace
                 return (f"{wname} may run on push and has no run on {branch} yet, and the tip is"
                         f" {age}s old, inside the {grace}s window its first run may still appear in"), False
         # The tip's runs read again, by id: one that finished meanwhile is the tip's verdict.
@@ -2808,7 +2809,7 @@ class Wait:
             self.interim_links = links
         self.interim_name, self.interim_why = src.name, src.why
         flying = [(wname, next((r.run_id for r in self.allruns if r.wid == wid), "")) for wid, wname in rnd.tipfly]
-        hold_why, moved = self.recheck(tip, snap_at, rnd.norun_ids, [*flying, *rnd.legsfly], excused)
+        hold_why, moved = self.recheck(rnd, tip, snap_at, rnd.norun_ids, [*flying, *rnd.legsfly], excused)
         if not hold_why:
             return "green"
         if moved and self.rerounds < 2:

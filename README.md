@@ -1614,8 +1614,8 @@ from "not yet" runs from the first READ of the tip rather than from the end of t
 it — re-stamping it there spent a round of API latency out of the grace, which is how a
 `--wait=301` over a 300s grace reached its ceiling seconds before the clock it was sized against,
 every time. The ceiling's own arithmetic is pinned here too (ludics-lite#175): the grace is tested
-once per round and rounds are one poll interval apart, so a `--wait` in the band between the grace
-and one interval past it draws a loud line — the ceiling cap does schedule it one settling round,
+once per round and a pause ends with it, so a `--wait` in the band between the grace
+and one interval past it draws a loud line — it gets one settling round, at the grace's end,
 which a tip that moves takes away — while one at or below the grace is a bounded peek that reports
 no verdict, and a zero grace is outside the question entirely. The absence is then read per workflow: a run that EXISTS for the tip and has not
 judged it — queued, running, or stopped — keeps the refusal because only that run can answer, and
