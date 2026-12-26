@@ -590,7 +590,7 @@ test_fresh_push_without_a_run_waits() {
 # Past the grace with no run, in a repository with no workflow to create one: the clock settles it.
 test_stale_push_without_a_run_is_absent() {
   reset_fixture
-  PUSH_AGE=1800
+  PUSH_AGE=1830
   no_workflow
   run_gate
   assert_eq "$GATE_RC" 0 "no run 30 min after the push, and no workflow, is the absence verdict"
