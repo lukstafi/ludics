@@ -274,6 +274,11 @@ jobs:
         # a push meets it before the launcher's shards do (#1799). Its cases are the preflight
         # fixtures'.
         run: scripts/check-silent-setup.sh
+      - name: hardware address guard
+        # Refuses a MAC address in a tracked file, which a push publishes. It was a case of
+        # test-wake-lab.sh, whose job most pull requests skip (ludics#2110). In the lint job it
+        # judges every head; its cases are the preflight fixtures'.
+        run: scripts/check-mac-addresses.sh
       - name: preflight fixtures
         # The controls for the five steps above, and the pin that keeps this job and the script
         # the same set of checks: a step added here and not to the script's table fails it.

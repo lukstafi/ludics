@@ -88,10 +88,10 @@ CARRY_NOTE = ("# this list selects runs and does not show that an earlier green 
 CARRIED_NOTE = "# a green that still counts is one of a clean tree at that commit"
 # The suites with a case that judges the checkout's own files, each by its guard's scope. The note is
 # the same for every diff: a copy of those scopes here would drift from the guards'. None is a command,
-# as preflight.sh runs each when due, but test-wake-lab.sh, whose case looks for a hardware address.
+# as preflight.sh runs each when due.
 SWEEPS = tuple(f"scripts/test-{name}.sh" for name in (
     "check-bidi-controls", "check-jq-shapes", "check-mkdir-claims", "check-parse-guards", "check-ps-pipes",
-    "check-scratch-dirs", "suite-foot", "wake-lab"))
+    "check-scratch-dirs", "suite-foot"))
 SWEEP_NOTE = ("# these suites also judge files across the checkout, so check the scope of each guard before carrying"
               " its green: " + " ".join(SWEEPS))
 PREFLIGHT = "scripts/preflight.sh"

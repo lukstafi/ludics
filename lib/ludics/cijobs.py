@@ -17,12 +17,16 @@ UNDECIDED, which skips nothing at all, whatever else the diff holds:
 - a module of the suite map, or a path below its ``issue-wave/templates/``: the jobs that run a suite
   of the lines ``ludics.owed`` selects for the change, parts included, and the package jobs;
 - a file the suite map names outside its modules (``FILES`` in checkprompts/suitemap.py): the jobs
-  that run a suite of its line, and the package jobs, whose unit modules may read any of them;
+  that run a suite of its line, and the package jobs, whose unit modules may read any of them. A
+  Markdown file that a unit module reads is one (#2110);
 - any other Markdown file: none (the ``prompts`` job, never skipped, reads those).
 An empty diff is undecided too. A deleted or renamed-away module or suite is on no list, so it is
 undecided. The map is its author's reading of the call paths, and a job skipped on a line that is
 too short goes red only on main, where every job runs. test_cijobs.py holds one floor under it: a
 module whose line reaches no suite job is imported by no module, dispatch aside, whose line does.
+Another holds the Markdown the unit modules open: a tracked file that a ``join`` or ``joinpath`` call
+there spells in literal arguments from the checkout's root runs the package jobs. A path built any
+other way is not seen.
 
 What a job runs is read from the workflow's own text, not from a table here: the suite paths on the
 job's lines that are not comments, and for owed.HOSTILE_RUNNER every suite it repeats. PACKAGE_JOBS

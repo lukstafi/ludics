@@ -1817,6 +1817,40 @@ expect "...and reports silent-setup: FAIL" \
 expect "silent-setup is registered in preflight steps" \
   0 'silent-setup	scripts/check-silent-setup.sh' -- "$PF" steps
 
+# --- mac-addresses step end to end -----------------------------------------------------------
+#
+# Runs the real scripts/check-mac-addresses.sh through preflight.sh against a scratch git tree: a
+# tracked file with placeholders passes, and the same file with a hardware address fails the step
+# naming its place, not the address (ludics#2110). The address is of RFC 7042's documentation range
+# and assembled here, so this file holds none. The file's name is one git quotes: a sweep that read
+# the quoted form would find no such file.
+
+tree mac_step
+cp "$ROOT/scripts/check-mac-addresses.sh" "$T/scripts/check-mac-addresses.sh"
+cp "$ROOT/scripts/py" "$T/scripts/py"
+ln -s "$ROOT/lib" "$T/lib"
+mac_file="$T/$(printf 'conf\nig-con\303\251.sh')"
+mac_leak=$(printf '00%s00%s5E%s00%s53%s01' : : : : :)
+printf 'eth=00:00:00:00:00:01\nwifi=aa-bb-cc-00-00-01\n' >"$mac_file"
+if git -C "$T" init -q >/dev/null 2>&1 && git -C "$T" add -- "$mac_file" >/dev/null 2>&1; then
+  ok "the mac-addresses scratch repository could be built"
+  expect "placeholders in a tracked file pass preflight mac-addresses" \
+    0 'mac-addresses: PASS' -- "$PF" --root "$T" mac-addresses
+  printf 'eth=%s\n' "$mac_leak" >>"$mac_file"
+  expect "a hardware address in a tracked file fails preflight mac-addresses naming its place" \
+    1 ':3:5: refused hardware address' -- "$PF" --root "$T" mac-addresses
+  expect "...and reports mac-addresses: FAIL" \
+    1 'mac-addresses: FAIL' -- "$PF" --root "$T" mac-addresses
+  case "$("$PF" --root "$T" mac-addresses 2>&1)" in
+  *"$mac_leak"*) ko "...but its output repeats the address" ;;
+  *) ok "...without repeating the address" ;;
+  esac
+else
+  ko "could not build the mac-addresses scratch repository: these cases would prove nothing"
+fi
+expect "mac-addresses is registered in preflight steps" \
+  0 'mac-addresses	scripts/check-mac-addresses.sh' -- "$PF" steps
+
 # --- the recursion guard on this very suite ---------------------------------------------------
 #
 # preflight runs this file as its `preflight-fixtures` step, and this file runs preflight. The
