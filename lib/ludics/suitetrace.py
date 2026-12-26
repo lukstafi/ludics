@@ -5,9 +5,10 @@
 
 cijobs.py skips a job of skill-scripts.yml on a pull request when no line of the suite map
 (lib/ludics/README.md) sends the changed module there, so a line that is too short hides a broken
-change until main's push run. ``run`` runs each suite of the skippable jobs on a traced clone of HEAD
+change until main's push run. owed.py picks from the same lines the suites and launcher sections a
+worker runs before a push (#2103). ``run`` runs each suite of the skippable jobs on a traced clone of HEAD
 and writes one JSON file per run into OUT; ``judge`` holds this checkout's map against them and names
-each line that misses a job. .github/workflows/suite-map-weekly.yml runs both.
+each line that misses a job, and each run a line leaves out. .github/workflows/suite-map-weekly.yml runs both.
 
 THE TRACE. HOOK is appended to the clone's ``lib/ludics/__init__.py``, so each interpreter that
 imports the package records from its start, in whatever copy of it a suite makes and under whatever
@@ -36,6 +37,15 @@ Not seen, and so never reported:
 - a line that names more than runs, and a job that has the suite's job but not its section;
 - the jobs that run for every change below lib/ (PACKAGE_JOBS), and .ps1 suites, which run no Python.
 
+THE LEFT OUT. ``judge`` also prints a LEFT OUT line for each line of the map whose module or part a run
+reaches, by the same two rules, and which does not select that run: a suite, or one section of it. What nearly
+every section reaches is the suite's shared setup and names no section: counting it would make every edit owe
+the whole suite. The share that counts as nearly every is the one line of the map's section that SHARE
+reads (lib/ludics/README.md); without exactly one the map is invalid, exit 2. A suite without sections has no
+shared setup. The share is of all the suite's sections, so when one was not traced to a pass, what is shared is
+unknown: a NOT REPORTED line names the suite, and none of its sections is. These lines change no exit status,
+as each such suite's job is judged above.
+
 THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, and no line misses a
 job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
 whose files outside Markdown are not this checkout's, since what a suite would have run is unknown. ``run`` exits 1 when a suite failed. Before each suite it runs PROBE in the
@@ -59,10 +69,11 @@ import re
 import subprocess
 import tempfile
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from typing import cast
@@ -74,6 +85,7 @@ from ludics.checkprompts.tree import Report, Tree
 USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N] [--jobs K] | judge OUT)"
 KNOB = re.compile(r"(?:.*_)?TEST_.*")  # as SHIP_PR_TEST_CASES, TEST_FLEET_WORKER_WATCH
 CUTS = "FLEET_WORKER_TEST_CUTS"  # the launcher's own cut list, which selects a section by its exact name
+SHARE = re.compile(r"Shared setup is what at least ([1-9][0-9]*)/([1-9][0-9]*) of a suite's sections reach\.")
 TEXT = "(text)"  # the name recorded for a module file opened as text
 PROBE = ("-m", "ludics.cijobs", "--paths", "README.md")
 PROBED = "cijobs.py"
@@ -379,7 +391,7 @@ def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
 
 @dataclass
 class Gap:
-    """What one job runs of a line that misses it."""
+    """What a job, or a run, reaches of a line that leaves it out."""
 
     names: set[str] = field(default_factory=set[str])
     titles: set[str] = field(default_factory=set[str])
@@ -390,42 +402,84 @@ def some(names: set[str]) -> str:
     return ", ".join(listed[:4]) + (f" and {len(listed) - 4} more" if len(listed) > 4 else "")
 
 
-def gaps(traces: list[Trace], sources: Sources, mapping: sm.SuiteMap, jobs: cijobs.Jobs) -> list[str]:
-    found: dict[tuple[str, str], Gap] = defaultdict(Gap)
-    for one in traces:
-        reached: dict[str, set[str]] = defaultdict(set)
-        for module, functions in one.called.items():
-            reached[module] |= functions
-        for module, name in sources.constants(one.called):
-            reached[module].add(name)
-        needed = jobs.running({one.item.suite})
-        for key, runs in mapping.items():
-            module, _, part = key.partition(":")
-            names = reached.get(module, set())
-            if key in owed.CONFIG_PARTS:
+type Reach = dict[str, set[str]]  # each module a run reached, and by which of its names
+
+
+def reach(one: Trace, sources: Sources) -> Reach:
+    reached: Reach = defaultdict(set)
+    for module, functions in one.called.items():
+        reached[module] |= functions
+    for module, name in sources.constants(one.called):
+        reached[module].add(name)
+    return reached
+
+
+def lines_reached(reached: Reach, sources: Sources, mapping: sm.SuiteMap) -> Iterator[tuple[str, set[str]]]:
+    """Each line of the map that is judged and reached, by its key, and the names of it that were."""
+    for key in mapping:
+        module, _, part = key.partition(":")
+        names = reached.get(module, set())
+        if key in owed.CONFIG_PARTS:
+            continue
+        if part:
+            bound = sources.of[module].statements[part] if module in sources.of else None
+            if isinstance(bound, (ast.Assign, ast.AnnAssign)):
                 continue
-            if part:
-                bound = sources.of[module].statements[part] if module in sources.of else None
-                if isinstance(bound, (ast.Assign, ast.AnnAssign)):
-                    continue
-                names = {name for name in names if name == part or name.startswith(part + ".")}
-            if names:
-                for job in needed - jobs.running({run[0] for run in runs}):
-                    found[key, job].names |= names
-                    found[key, job].titles.add(one.item.title)
+            names = {name for name in names if name == part or name.startswith(part + ".")}
+        if names:
+            yield key, names
+
+
+def gaps(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap, jobs: cijobs.Jobs) -> list[str]:
+    found: dict[tuple[str, str], Gap] = defaultdict(Gap)
+    for item, reached in runs:
+        needed = jobs.running({item.suite})
+        for key, names in lines_reached(reached, sources, mapping):
+            for job in needed - jobs.running({run[0] for run in mapping[key]}):
+                found[key, job].names |= names
+                found[key, job].titles.add(item.title)
     return [f"{key}: its line misses {job}, which runs {some(gap.names)} (in {some(gap.titles)})"
             for (key, job), gap in sorted(found.items())]
+
+
+def left_out(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap, share: Fraction) -> dict[str, Gap]:
+    """THE LEFT OUT: each line of the map that leaves out a run, with those runs. All of a suite's sections, or none."""
+    sections = Counter((item.suite, module, name) for item, reached in runs if item.section
+                       for module, names in reached.items() for name in names)
+    found: dict[str, Gap] = defaultdict(Gap)
+    for item, reached in runs:
+        own = {module: {name for name in names
+                        if not item.section or sections[item.suite, module, name] < share * len(item.names)}
+               for module, names in reached.items()}
+        for key, names in lines_reached(own, sources, mapping):
+            if not any(suite == item.suite and (not args or any(arg in item.section for arg in args))
+                       for suite, *args in mapping[key]):
+                found[key].names |= names
+                found[key].titles.add(item.title)
+    return found
+
+
+def shared_setup(tree: Tree) -> Fraction:
+    text = ("\n" + (tree.read(sm.README) or "")).partition("\n" + sm.HEADING + "\n")[2].partition("\n## ")[0]
+    found = [match for line in text.split("\n") if (match := SHARE.fullmatch(line))]
+    if len(found) != 1:
+        cli.exit_with(2, f"want one line in {sm.README} that says what is shared setup, found {len(found)} (suitetrace.py, SHARE)")
+    return Fraction(int(found[0][1]), int(found[0][2]))
 
 
 def judge(out: Path, tree: Tree) -> int:
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, nothing judged")
+    share = shared_setup(tree)
     jobs = cijobs.read_jobs(tree)
     sources = Sources(tree)
     read = [(item, read_trace(item, out, set(sources.of))) for item in items(tree, jobs)]
     traces = [one for _, one in read if isinstance(one, Trace)]
-    missed = gaps(traces, sources, mapping, jobs)
+    runs = [(one.item, reach(one, sources)) for one in traces]
+    missed = gaps(runs, sources, mapping, jobs)
+    short = Counter(item.suite for item, one in read if item.section and (isinstance(one, str) or one.rc))
+    left = left_out([run for run in runs if run[0].suite not in short], sources, mapping, share)
     unknown = [f"{item.title}: {one}" for item, one in read if isinstance(one, str)]
     unknown += [f"{one.item.title}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
     for commit in sorted({one.commit for one in traces}):
@@ -435,6 +489,11 @@ def judge(out: Path, tree: Tree) -> int:
             unknown.append(f"the traces of {commit}: its files outside Markdown are not this checkout's, or it is not here")
     for line in missed + ["NOT JUDGED " + line for line in unknown]:
         cli.say(line)
+    for suite, count in sorted(short.items()):
+        cli.say(f"NOT REPORTED {suite}: {count} of its sections not traced to a pass, so which runs its lines leave out is unknown")
+    for key, gap in sorted(left.items()):
+        cli.say(f"LEFT OUT {key}: {', '.join(sorted(gap.titles))} (reached by {some(gap.names)})")
+    cli.say(f"{sum(len(gap.titles) for gap in left.values())} runs left out by {len(left)} lines of the suite map")
     cli.say(f"{len(missed)} missing jobs in the suite map, {len(traces)} of {len(read)} runs traced")
     return 1 if missed else 2 if unknown else 0
 

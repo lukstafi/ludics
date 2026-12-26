@@ -132,11 +132,12 @@ class Selections(unittest.TestCase):
         mapping = suitemap.read_suite_map(Report(actions=False), Tree(str(ROOT)))
         assert mapping is not None
         loaded = [name.replace(".", "/").removeprefix("ludics/") + ".py" for name in done.stdout.split()
-                  if name.startswith("ludics.prreview.")]
+                  if name.startswith("ludics.")]
         self.assertIn("prreview/threads.py", loaded)
+        self.assertIn("fleetworker/registry.py", loaded)
         keys = [key for key in mapping if key.split(":")[0] in loaded]
         self.assertIn("prreview/knobs.py:PICKUP", keys)
-        self.assertEqual({key for key in keys if ":" not in key}, {*loaded})
+        self.assertEqual({key for key in keys if ":" not in key}, {*loaded} & {*suitemap.modules(Tree(str(ROOT)))})
         for key in keys:
             with self.subTest(key):
                 self.assertLessEqual({FLEET, "issue-wave/scripts/test-cache-misses.py"}, {run[0] for run in mapping[key]})
