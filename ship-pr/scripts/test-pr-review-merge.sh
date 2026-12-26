@@ -4431,7 +4431,8 @@ MERGE_BUILD_SH=$'# The fixture\'s merge build.\ncommand sh ./api.sh\ninput *.sh\
 # launcher there, the same uname arms -- and a merge that needs a build is refused by design
 # (exit 2, mergebuild.py's HOSTS AND CLONES boundary) before anything is built or merged. So each
 # case that would build asserts that refusal there, and the build's own verdicts on POSIX hosts
-# only; a case whose merge needs no build runs the same everywhere (ludics-lite#515).
+# only; a case whose merge needs no build runs the same everywhere (ludics-lite#515). A merge turn
+# under a local anchor is the exception to both: it is refused first (assert_local_anchor_refused).
 case "$(uname -s 2>/dev/null)" in
 MINGW* | MSYS* | CYGWIN*) MERGE_BUILD_RUNS=0 ;;
 *) MERGE_BUILD_RUNS=1 ;;
