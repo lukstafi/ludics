@@ -2018,7 +2018,18 @@ class ShortLane(Repo):
                 if k not in ("FLEET_SLOT_HELD", "FLEET_MEASUREMENT_HELD", "FLEET_REGISTRY_PIN")}
         done = subprocess.run([sys.executable, "-B", "-c", code], cwd=self.clone, capture_output=True, text=True,
                               env={**base, "PYTHONPATH": lib, **env}, timeout=120)
+        self.await_release()
         return done.returncode, done.stdout + done.stderr
+
+    def await_release(self) -> None:
+        """The real slot leaves a detached child behind that tells the registry its waiter is done
+        (slot.release_waiter), and that call makes the registry's directories: after tearDown it
+        would make this fixture's again. Removing the waiter's file is the last thing it writes."""
+        deadline = time.monotonic() + 30
+        while left := list(Path(self.dir, "anchor", "waiters").glob("*.json")):
+            if time.monotonic() > deadline:
+                self.fail(f"the slot's waiter is still registered: {left}")
+            time.sleep(0.02)
 
     def test_the_declaration_follows_the_timeout(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -2056,6 +2067,7 @@ class ShortLane(Repo):
         runner = str(fleetpath.fleet_worker_path())
         rc, out = self.run_build(head, 1200, runner, env, "mergebuild.SlotOverride(2, '--slot-wait')")
         self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isdir(os.path.join(self.dir, "anchor", "waiters")), "where await_release looks")
         self.assertIn("slot 2 of 3, the short-batch lane, held for:", out)
         self.assertIn("PASSED", out)
         # The negative control: the same build, ordinary (its timeout past the bound), is refused.
