@@ -136,6 +136,8 @@ fleetworker/batchlog.py    THE BATCH LOG: one JSON line per `execution slot` bat
                            its reader (execution.py's THE BATCH EVIDENCE lists a worker's; ludics#181)
 fleetworker/wavetimes.py   `board times`: a wave's slot waiting, idle slot time per box and launch-to-merge
                            times, from the batch logs, the board, the registry and GitHub (ludics#2055)
+fleetworker/runtimes.py    THE EXPECTED FINISH: when a run would end on a box, from its batch log and its
+                           slots (assign.py's THE RANKING orders a need's boxes by it; ludics#2055)
 ```
 
 A script other than `pr-review.sh` gets a sibling package, `lib/ludics/<script>/`, run as
@@ -1020,7 +1022,7 @@ fleetworker/inputs.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_fleetworker_wave_review.py
 
-fleetworker/assign.py fleetworker/placement.py
+fleetworker/assign.py fleetworker/placement.py fleetworker/runtimes.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"
     issue-wave/scripts/test-fleet-execution.py
     lib/ludics/tests/test_fleetworker_assign.py

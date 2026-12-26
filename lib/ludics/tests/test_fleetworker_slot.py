@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
-from ludics.fleetworker import holders, leg, slot, slotrecord
+from ludics.fleetworker import batchlog, holders, leg, slot, slotrecord
 from ludics.fleetworker.config import box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens, load_config
 from ludics.fleetworker.slot import (
     Covered,
@@ -204,6 +204,25 @@ class HolderRecord(Locks):
         record_holder(descriptor, ["true"], None)  # shorter than the record it replaces: nothing of that is left
         again = read_holder(self.path())
         self.assertEqual((again.command, again.deadline) if again else None, (("true",), None))
+
+    def test_the_batch_is_recorded_only_where_the_reader_has_room_for_it(self) -> None:
+        """ludics#2055: at HOLDER_READ bytes the record has it; one longer, the record is the one from before the field."""
+        self.touch("slot.1")
+        descriptor = os.open(self.path(), os.O_RDWR)
+        self.held.append(descriptor)
+        batch = {"request": "r", "command": "x" * 1000}
+
+        def recorded(length: int) -> Holder:
+            record_holder(descriptor, ["x" * length], 60, started=1.5, own_checkout="/w", batch=batch)
+            holder = read_holder(self.path())
+            assert holder is not None
+            self.assertEqual((holder.command, holder.deadline, holder.own_checkout), (("x" * length,), 60, "/w"))
+            return holder
+
+        self.assertEqual(recorded(1).batch, batch)
+        room = slot.HOLDER_READ - os.path.getsize(self.path())
+        self.assertEqual((recorded(1 + room).batch, os.path.getsize(self.path())), (batch, slot.HOLDER_READ))
+        self.assertIsNone(recorded(2 + room).batch)
 
     def test_the_reader_takes_the_allowlisted_shape_or_nothing(self) -> None:
         good: dict[str, object] = {"pid": 7, "command": ["x"], "started": 1.5, "deadline": 60, "other": [1]}
@@ -614,6 +633,36 @@ class Waiting(unittest.TestCase):
         self.addCleanup(waiting.done)
         with open(os.path.join(self.dir, f"waiting.{os.getpid()}"), encoding="ascii") as f:
             self.assertEqual(json.load(f)["command"], f"echo {argument}")
+
+    def test_the_batch_never_costs_a_waiter_its_place(self) -> None:
+        """ludics#2055: a record THE QUEUE's reader took without the field is still taken with it, whichever write is too long."""
+        path = os.path.join(self.dir, f"waiting.{os.getpid()}")
+
+        sizes: list[int] = []
+
+        def waits(length: int) -> tuple[bool, bool]:
+            logged = batchlog.BatchLine(self.dir, "b", ["y" * 1000], "cpu", "", "")
+            waiting = slot.WaitingRecord(self.dir, ["x" * length], "slot", "cpu", logged=logged)
+            try:
+                said: list[bool] = []
+                for _ in range(2):
+                    record = slotrecord.read_object(path)
+                    assert record is not None
+                    said.append("batch" in record)
+                    waiting.queue([2, 1])
+                record = slotrecord.read_object(path)
+                assert record is not None
+                self.assertEqual((record["order"], record["argv"]), ([2, 1], ["x" * length]))
+                sizes.append(os.path.getsize(path))
+                return said[0], said[1]
+            finally:
+                waiting.done()
+
+        self.assertEqual(waits(1000), (True, True))
+        room = slot.HOLDER_READ - sizes[0]
+        self.assertEqual(waits(1000 + room - 40), (True, True))
+        self.assertEqual(waits(1000 + room + 40), (True, False), "its first write still had room")
+        self.assertEqual(waits(1000 + room + 600), (False, False))
 
     def test_the_heartbeat_is_released_once_the_slot_is_held_or_the_wait_refused(self) -> None:
         released: list[str] = []

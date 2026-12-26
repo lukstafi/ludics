@@ -390,7 +390,6 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 
 import contextlib
 import fcntl
-import json
 import math
 import os
 import re
@@ -1360,15 +1359,16 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             release()   # held: the anchor's heartbeat has done its work (THE WAITERS)
             # THE HOLDER RECORD, for a drain waiting on it; its deadline's end once that counts.
             in_lane = index == lane
+            batch = None if logged is None else logged.identity()
             taken = record_holder(descriptor, command, bound, own_checkout=own_checkout or None, short=short,
-                                  lane=in_lane)
+                                  lane=in_lane, batch=batch)
             if logged is not None:
                 logged.took(index, taken)
 
             def counting() -> None:
                 if bound is not None:
                     record_holder(descriptor, command, bound, time.monotonic() + bound, taken,
-                                  own_checkout=own_checkout or None, short=short, lane=in_lane)
+                                  own_checkout=own_checkout or None, short=short, lane=in_lane, batch=batch)
 
             held = f"slot {index} of {cap}"
             if tokens and index <= tokens:
@@ -1405,7 +1405,7 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
             errline(f"{SLOT_PREFIX} {box}: {IDLE_LEG_POINTER}")
             announced = True
         if waiting is None:
-            waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu", short)
+            waiting = WaitingRecord(directory, command, "slot", "cpu" if cpu else "gpu", short, logged)
         else:
             waiting.phase("slot")
         mine = waiting.queue(order)
@@ -1962,7 +1962,7 @@ class WaitingRecord:
     """THE WAITING RECORD (ludics-lite#719): ``<slot directory>/waiting.<pid>``, one JSON object
     (``pid``, ``command``, ``argv``, ``since``, ``phase`` -- ``window`` while it waits out a
     measurement, ``slot`` while it waits for a free slot -- and ``kind``, the slot it asks for, and ``short``, whether it declared ``--short`` (THE SHORT
-    LANE); in phase ``slot``, THE QUEUE's ``queued``, ``order`` and ``polled`` too), flocked by this process for as long as it waits. ``command`` is text for a person, the words
+    LANE), and ``batch``, which batch it is (batchlog.py's THE IDENTITY), left out where a reader's limit has no room for it; in phase ``slot``, THE QUEUE's ``queued``, ``order`` and ``polled`` too), flocked by this process for as long as it waits. ``command`` is text for a person, the words
     joined with no quoting and cut to 300 characters; ``argv`` is those words whole, for a reader
     that has to tell them apart (``holders.waiting_records``: a merge build's PR is its last word).
     ``slot --holders`` lists a record only while its flock is held,
@@ -1972,12 +1972,15 @@ class WaitingRecord:
     and releases it before the batch runs or is refused: the descriptor is not inherited, but this
     process outlives its command as its parent, and would otherwise hold it for the whole batch."""
 
-    def __init__(self, directory: str, command: Sequence[str], phase: str, kind: str, short: bool = False) -> None:
+    def __init__(self, directory: str, command: Sequence[str], phase: str, kind: str, short: bool = False,
+                 logged: batchlog.BatchLine | None = None) -> None:
         self.path = os.path.join(directory, f"waiting.{os.getpid()}")
         self.fields: dict[str, Any] = {"pid": os.getpid(), "command": " ".join(command)[:300],
                                        "argv": list(command),
                                        "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": kind,
                                        "short": short}
+        if logged is not None:
+            self.fields["batch"] = logged.identity()
         self.descriptor: int | None = None
         self.written = 0  # bytes of the record's text in the file (``write``)
         try:
@@ -2026,7 +2029,7 @@ class WaitingRecord:
         # surrogates, which a UTF-8 encode would refuse.
         # One pwrite over the old text, never a truncate first: a reader of THE QUEUE then never finds
         # the record empty between the two, and blanks pad a shorter text (JSON ignores them).
-        text = json.dumps(self.fields, separators=(",", ":")).encode("ascii")
+        text = slotrecord.record_text(self.fields, (",", ":"))[:-1]
         text = text.ljust(self.written - 1) + b"\n"
         with contextlib.suppress(OSError):
             os.pwrite(self.descriptor, text, 0)
@@ -2403,6 +2406,10 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
         # per held slot; like the probe, it takes nothing and reads no registry.
         # The waiters are read first: the holders' confirmations may each take lsof's bound.
         waiters = holders.waiters(box, directory)
+        # THE QUEUE's place of each live waiter, and the slots it takes, in its order; null for one that holds none.
+        places = {pid: (place, order) for place, (_, pid, order) in enumerate(queued_ahead(directory, None), 1)}
+        for line in waiters:
+            line["place"], line["order"] = places.get(line["pid"], (None, None))
         sys.stdout.write(holders.render(holders.holders(box, directory, cap, tokens) + waiters))
         return 0
     if parsed.idle_leg:
@@ -2512,7 +2519,7 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
     # marker that the judgement above did not admit): there it would wait for its own measurement.
     waiting: WaitingRecord | None = None
     if measuring and window_wait is not None:
-        waiting = WaitingRecord(directory, command, "window", "cpu" if cpu else "gpu", parsed.short)
+        waiting = WaitingRecord(directory, command, "window", "cpu" if cpu else "gpu", parsed.short, logged)
 
         def owed_or_holding(read: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # THE OWN MEASUREMENT, on every read of the wait: a window of the worker's own that opens

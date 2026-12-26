@@ -40,7 +40,10 @@ One line per held slot file, its fields:
   spelling a launch records as a worker's worktree -- ``null`` for a batch that named none or a
   record from before the field), and THE SHORT LANE's ``short`` (the batch declared ``--short``) and
   ``lane`` (the slot it took is the box's short-batch lane; slot.py, ludics#1749), each ``false`` for
-  a record from before them; each of those seven is ``null`` otherwise. ``own_checkout`` is a STABLE
+  a record from before them, and ``batch`` (batchlog.py's THE IDENTITY: ``request``, ``command``,
+  ``checkout``, ``cwd`` and ``kind`` as the batch's log line will have them, so a leg shows its runner
+  and not its gate; ``null`` for a record from before it, for a hold's, and where the command left it no room); each of those eight is
+  ``null`` otherwise. ``own_checkout`` is a STABLE
   name, read by ``wave drive``'s A STALL (wavedrive.py: a confirmed hold of the worker's own checkout
   explains its quiet) and by the interrupt guard of ludics#1756: renaming it breaks both. It is the
   taker's declaration, which THE CONFIRMATION ties to the held slot; it does not verify the batch
@@ -50,8 +53,12 @@ Then one line per batch WAITING here (ludics-lite#719), from its ``waiting.<pid>
 (slot.py's ``WaitingRecord``): ``box``, ``at``, ``event`` ``waiting``, ``phase`` (``window`` while
 it waits out a measurement, ``slot`` while it waits for a free slot), ``kind`` (the slot it asks
 for), ``short`` (whether it declared ``--short``, THE SHORT LANE; ``null``, and named in
-``unknown``, for a record older than that), ``pid``, ``command``, ``since`` (when it began to wait), ``source`` ``waiting-record``, and
+``unknown``, for a record older than that), ``pid``, ``command``, ``since`` (when it began to wait), ``batch`` (as above,
+``null`` for a record without it), ``source`` ``waiting-record``, and
 ``unknown`` as above for a record whose text does not parse. Its order is the records' ``since``.
+The verb adds two of THE QUEUE's (slot.py): ``place``, 1 for the waiter served next (``since`` may differ, as it
+counts a wait for a measurement too), and ``order``, the slots it takes, in its order; both ``null`` for a
+waiter that holds no place there (it waits out a measurement, or stopped polling).
 ``waiting_records`` is the other reader of those records, for a command's words (``prs``, #982).
 
 WHAT IT READS, AND WHAT IT DOES NOT (the boundary). It reads the slot directory's ``slot.<n>``
@@ -344,7 +351,7 @@ def record_field(holder: slotrecord.Holder, confirmation: Confirmation, clock: f
     field: dict[str, Any] = {"verdict": confirmation.verdict, "by": confirmation.by, "pid": holder.pid,
                              "pids": None if confirmation.pids is None else list(confirmation.pids),
                              "why": confirmation.why, "command": None, "taken": None, "deadline": None, "left": None,
-                             "own_checkout": None, "short": None, "lane": None}
+                             "own_checkout": None, "short": None, "lane": None, "batch": None}
     if confirmation.verdict == "confirmed":
         left = None
         if holder.deadline is not None:
@@ -355,7 +362,8 @@ def record_field(holder: slotrecord.Holder, confirmation: Confirmation, clock: f
         except (OverflowError, ValueError, OSError):  # a finite epoch second past a datetime's range
             taken = None
         field |= {"command": shlex.join(holder.command), "deadline": holder.deadline, "left": left, "taken": taken,
-                  "own_checkout": holder.own_checkout, "short": holder.short, "lane": holder.lane}
+                  "own_checkout": holder.own_checkout, "short": holder.short, "lane": holder.lane,
+                  "batch": None if holder.batch is None else dict(holder.batch)}
     return field
 
 
@@ -520,7 +528,7 @@ def waiters(box: str, directory: str) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
     for pid, path in waiting_files(directory):
         line: dict[str, Any] = {"box": box, "at": at, "event": "waiting", "phase": None, "kind": None,
-                                "pid": pid, "command": None, "since": None, "short": None,
+                                "pid": pid, "command": None, "since": None, "short": None, "batch": None,
                                 "source": "waiting-record", "unknown": {}}
         try:
             with open(path, encoding="utf-8") as record:
@@ -531,6 +539,8 @@ def waiters(box: str, directory: str) -> list[dict[str, Any]]:
             lines.append(line)
             continue
         fields = cast(dict[str, Any], data) if isinstance(data, dict) else {}
+        if isinstance(fields.get("batch"), dict):
+            line["batch"] = fields["batch"]
         # THE SHORT LANE's declaration, a boolean (the string fields' loop below would drop it).
         short: Any = fields.get("short")
         if isinstance(short, bool):

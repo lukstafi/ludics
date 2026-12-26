@@ -5995,6 +5995,37 @@ as_run "$(as_base subagent)" "$(as_msg behind "$(as_block as-behind other correc
     and (.facts | startswith("measurement window as-long of wave w, task ")))' "$TMP/as-status.json" >/dev/null &&
   ok "a run refused behind an open window has its deadline in the status (ludics#1962)" || ko "behind a window (rc=$rc): $(cat "$TMP/as-status.json") -- $said"
 for id in as-long as-peer; do fixture_done "$id"; done
+# ludics#2055, THE RANKING: the project's order names testbox first; the recorded times name `other`.
+printf 'need cc testbox other\n' > "$as_repo/.github/fleet-placement"
+rm -f "$as_repo/.github/fleet-leg"
+git -C "$as_repo" add -A .github && git -C "$as_repo" commit -qm "placement order" &&
+  git -C "$as_repo" update-ref refs/remotes/origin/main HEAD || ko "could not stage the placement order (setup)"
+jq '.places = {testbox:{needs:["cc"]},other:{needs:["cc"],checkout:"/srv/ot/proj"}}' "$TMP/as-wave.json" > "$TMP/as-wave2.json"
+as_ran() { # <box> <clone> <minutes>: one pass of `tools/gate.sh all` in that box's batch log, an hour ago
+  mkdir -p "$TMP/as-slots/$1" &&
+    jq -nc --arg wt "$2-placed/x-1" --argjson s "$(($3 * 60))" 'def at: strftime("%Y-%m-%dT%H:%M:%S+00:00"); (now | floor - 3600) as $end
+      | {started: ($end - $s | at), ended: ($end | at), exit: 0, command: "tools/gate.sh all", checkout: $wt, cwd: $wt, kind: "cpu"}' \
+      > "$TMP/as-slots/$1/batches.jsonl"
+}
+as_place() { # <request id> [assign word...]: a run that names a need and no box
+  local id="$1"; shift
+  SHIM_SSH_LOCAL=other FLEET_SLOT_STATE="$TMP/as-slots" FLEET_LEG_MIN_FREE_GIB=1 FLEET_SKILLS_REPO="$TMP/dispatcher" \
+    as_run "$(as_base subagent)" "$(as_msg "$id" "$(as_block "$id" testbox correctness "$asha" \
+      '{"runner":"tools/gate.sh all","needs":"cc"}' | jq -c 'del(.execution_host)')")" --wave "$TMP/as-wave2.json" "$@"
+}
+setup_step "could not log testbox's pass (setup)" as_ran testbox "$as_repo" 40
+setup_step "could not log other's pass (setup)" as_ran other /srv/ot/proj 20
+as_place as-timed
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-timed.on-other' <<<"$msg" && [ "$(state_as as-timed.on-other)" = launching ] &&
+  grep -qx 'placed: other (request as-timed; expected to finish first of the 2 boxes with an estimate, in about 20 min (median of 1 run 20 min, wait 0 min))' <<<"$msg" &&
+  ok "a run with recorded times goes to the box expected to finish first" || ko "placement by recorded time (rc=$rc): $msg -- $said"
+fixture_done as-timed.on-other
+rm -f "$TMP/as-slots/testbox/batches.jsonl" "$TMP/as-slots/other/batches.jsonl"
+as_place as-untimed
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-untimed.on-testbox' <<<"$msg" &&
+  grep -qx "placed: testbox (request as-untimed; the first box of need cc's order; no recorded time of this command there)" <<<"$msg" &&
+  ok "...and one without goes by the project's order, saying so" || ko "placement without a time (rc=$rc): $msg -- $said"
+fixture_done as-untimed.on-testbox
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.
 "$FW" halt "cc red at abc, owner w869t" >/dev/null || ko "could not halt (setup)"
@@ -7167,6 +7198,7 @@ git -C "$lsrc" checkout -q -b planned pinned && printf 'slot-plan tools/plan.sh\
 #!/usr/bin/env bash
 printf 'plan argv:'; printf ' [%s]' "$@"; printf '\n'
 printf 'plan slot: %s\n' "${FLEET_SLOT_HELD:-none}"
+read -r box n _ <<<"${FLEET_SLOT_HELD:-none}" && printf 'plan batch: %s\n' "$(jq -c '.batch | [.request, .checkout, .cwd, .kind]' "$HOME/.local/state/fleet-execution-slots/$box/slot.$n")"
 for a in "$@"; do last=$a; done
 case $last in dirty) : > plan-left ;; shut) mkdir shut; : > shut/new; chmod 000 shut; last=cpu ;; fail) printf 'cpu\n'; exit 3 ;; slow) printf 'cpu\n'; sleep 40; last=cpu ;; esac
 printf '%s\n\n' "$last"
@@ -7178,6 +7210,7 @@ expect "a slot plan that says cpu makes the runs --cpu" 0 "^runner slot: testbox
   leg --request leg-p --rev planned --checkout "$lco" --worktree "$lwt" -- env LEG_BACKEND=cc tools/check.sh cpu
 [ "$(batches)" = "$((n + 1))" ] && tail -n 1 "$LEG_BATCHES" | grep -Fq '"command":"env LEG_BACKEND=cc tools/check.sh cpu"' &&
   ok "...with one line in the batch log, the runner's, and none for the plan" || ko "batch log from line $n: $(tail -n 2 "$LEG_BATCHES")"
+grep -qxF 'plan batch: [null,null,null,"cpu"]' <<<"$out" && ok "...the plan's slot not claiming to be the run (ludics#2055)" || ko "the plan's holder record: $out"
 grep -q "^plan argv: \[env\] \[LEG_BACKEND=cc\] \[tools/check.sh\] \[cpu\]$" <<<"$out" && grep -q "^plan slot: testbox [2-4] 4 cpu$" <<<"$out" &&
   grep -q "^EXECUTION LEG testbox: slot plan tools/plan.sh (.github/fleet-leg at $lplan): cpu, so the runs take their slot --cpu$" <<<"$out" &&
   ok "...asked in the worktree with the runner's argv, under a --cpu slot of its own, and said" || ko "the plan was not asked as stated: $out"

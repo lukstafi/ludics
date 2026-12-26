@@ -14,7 +14,7 @@ any other line, or a file that cannot be read is a problem said whole (``Order.p
 taken for an absent file. An absent file, or one that names no line for a need, orders that need's
 boxes by the roster (FLEET_BOXES, as written). A project file ranks eligible boxes; it authorizes
 none: a box it names that the wave does not place for the need, or that is off the roster, is no
-candidate.
+candidate. The order is where assign starts: recorded run times rearrange it (assign.py, THE RANKING).
 
 The same regular-blob rules at the same commit apply to ``.github/fleet-leg`` (ludics#1856).
 Only its disk settings are used, read with leg.PIN's grammar. Absence means no placement
@@ -135,6 +135,12 @@ def placed_worktree(clone: str, worker: str, index: int) -> str:
     """A placed run's far-side worktree: beside the clone's ``-worktrees`` directory, never in it, so it is
     no worktree wave prep makes (a worker's, a leg's, a staged worker's)."""
     return f"{clone.rstrip('/')}-placed/{worker_word(worker)}-{index}"
+
+
+def worktree_clone(path: str) -> str:
+    """THE SHARED CLONE (assign.py): the ``checkout_key`` of the clone a worktree at ``path`` is beside, '' for any other path."""
+    parent = os.path.dirname(checkout_key(path))
+    return next((parent.removesuffix(mark) for mark in ("-worktrees", "-placed") if parent.endswith(mark)), "")
 
 
 def worktree_index(records: Iterable[Mapping[str, Any]], box: str, clone: str, worker: str, taken: Iterable[str]) -> int:

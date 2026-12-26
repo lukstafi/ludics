@@ -1548,9 +1548,15 @@ def slot_record(cfg: Config, host: str, name: str, what: str) -> SlotRecord | st
         return f"{what} unread on {host}: {' '.join(refused.message.split())}"
     if done.unreachable:
         return f"{what} unread: {host} did not answer"
-    first, _, rest = done.out.partition("\n")
-    if done.rc != 0 or not first.startswith(("path=", "none=")):
-        return f"{what} unread on {host}: exit {done.rc}, {first[:200]!r}"
+    record = slot_record_of(done.out) if done.rc == 0 else None
+    return f"{what} unread on {host}: exit {done.rc}, {done.out.partition('\n')[0][:200]!r}" if record is None else record
+
+
+def slot_record_of(said: str) -> SlotRecord | None:
+    """What SLOT_RECORD printed, or None for anything else."""
+    first, _, rest = said.partition("\n")
+    if not first.startswith(("path=", "none=")):
+        return None
     path = first.split("=", 1)[1]
     if first.startswith("none="):
         return SlotRecord(path, None)

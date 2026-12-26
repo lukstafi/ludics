@@ -118,8 +118,8 @@ deadline, append `"--deadline","<seconds>"` to the array. Wait for assignment be
 Where the project part names a need (a run class such as `cc-full`) for a long correctness run,
 ask for the need rather than a box: give `"needs":"<need>"` with a `runner`, leave out
 `execution_host`, `clone` and `checkout`, and name the request `@@WAVE@@-@@T@@-<need>-<k>`.
-Assignment places it on the first box the wave allows for that need, in the project's order, that
-has a free slot. Giving `execution_host`, `clone` and `checkout` as well asks your box first; the
+Assignment places it on a box the wave allows for that need that has a free slot: the one expected
+to finish first by recorded times of that exact command, else the project's order decides. Giving `execution_host`, `clone` and `checkout` as well asks your box first; the
 run moves only when that box has no free slot. A measurement always names its box. A placed run is
 assigned under its own id, `<your id>.on-<box>`, with a `placed:` line naming the box: use that
 assigned id in `EXECUTION_RESULT` and `EXECUTION_REBIND`.

@@ -230,7 +230,8 @@ assign reads THE PLACEMENT's facts (placement.py: the wave's ``places``, each el
 clone, and the project's ``.github/fleet-placement`` order at ``origin/<MAIN>``) and asks ``run`` box
 by box, in order: the block's own ``execution_host`` first when it names one (today's meaning: its
 probe, hold and wake as above), then every other box the wave places the need on (within the
-base's ``triage_boxes`` when it has them), ranked by the project's order and then the roster. It
+base's ``triage_boxes`` when it has them), in the project's order and then the roster's, as THE
+RANKING rearranges it. It
 moves on for lack of disk (below) or when ``run`` exits ASSIGN_CAPACITY (7, registry.py's THE CAPACITY REFUSAL: no free
 correctness slot there now, or a measurement holds the box), which a refused ``run`` writes
 nothing for; any other outcome is the block's, as for any block. Every box full is ``ASSIGN
@@ -277,9 +278,30 @@ a diagnostic only. A reserved home record already owns the id, so a disk refusal
 on that host alone. An unreadable disk gives a NOTE and run is asked. An invalid project policy
 is action required before dispatch. The leg rechecks at its tested commit under its caller's knob.
 The boundary: placement reads the wave file, the two project blobs, the listing, the disk check,
-each box's probe word and each step's exit status, never a refusal's text; that the leg can fetch the commit
+each box's probe word, each step's exit status and what THE RANKING reads, never a refusal's text; that the leg can fetch the commit
 and prepare the worktree on the box is the leg's own check, and a probe says only that the box
 answers this one.
+
+THE RANKING (ludics#2055). The project's order cannot say which box is fastest now: the boxes' order by
+speed differs from project to project, and a queue changes it by the hour. So when a placed block is
+about to be asked on its alternates, those with a recorded time of its command are asked in the order
+the run is expected to finish there: runtimes.py's THE EXPECTED FINISH, the wait for a slot and then the
+median of that project's passes of that command on that box. They are sorted among the places they hold
+in THE PLACEMENT's order, a tie as there; a box with no recorded time keeps its place, so with none
+at all the order is THE PLACEMENT's. The assignment's ``placed:`` line says which of the two rules
+placed the run, with the numbers, or why its box has none (``rule_said``). The time ranks and does nothing else: every check above and ``run``
+itself decide as before, and a block's own box is still asked first.
+  What is read, once a call for each box, all at once, each under THE PROBE's bound (``read_box``): the
+box's clock, ``execution slot --holders`` of its served fleet-worker.sh, and the last MiB of its batch log;
+and, here, the fleet's slot settings and the listing (a slot reservation, and the runs assigned to the box
+that have not started, with those this call dispatched before it). Its ssh is also THE PROBE of the
+alternates that answer it or are asleep. Nothing is read for fewer than two alternates that are not skipped or known not
+to answer, nor for a command with no kind (runtimes.py), nor where nothing is placed. A box
+that could not be read keeps its place, with an ``ASSIGN NOTE``; nothing is refused for it.
+  The boundary: an assigned run is known to have started by its request id, or by its checkout, in
+the box's slots or log (batchlog.py's ``is_workers``), and a loop's by its record (``waiting_to_start``), so a batch of the worker's own in that checkout
+reads as it; and where a batch there does not say which it is (an older fleet-worker's), only the runs
+of this call are counted.
 
 THE SHARED CLONE (ludics#1752). A ``checkout`` naming the box's shared clone, not the worker's worktree
 there, used to be reserved and refused only at the leg's start (leg.py's THE RECORD'S CHECKOUT), its
@@ -479,15 +501,17 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, TextIO, assert_never, cast
 
 from ludics import cli, proc
-from ludics.fleetworker import execution, inputs, leg, placement, revision as revisions
+from ludics.fleetworker import batchlog, cotenants, execution, inputs, leg, placement, revision as revisions, runtimes, slot
 from ludics.fleetworker.board import record_placement
-from ludics.fleetworker.config import Config, in_roster
+from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, box_cpu_on_tokens, box_gpu_tokens, in_roster
 from ludics.fleetworker.handoff import REQUEST_CLOSE as CLOSE, REQUEST_OPEN as OPEN  # THE HANDOFF GRAMMAR's request block
 from ludics.fleetworker.identity import check_identity, die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
@@ -1168,12 +1192,17 @@ def probe(cfg: Config, box: str) -> tuple[str, str]:
         return "unprobed", f"ssh could not be started here: {exc.strerror or exc}"
     if done.returncode == 0:
         return "up", ""
-    said = done.stderr.decode("utf-8", "replace").strip().splitlines()
-    last = said[-1].strip() if said else f"ssh exit {done.returncode}"
+    return ssh_word(done.returncode, done.stderr.decode("utf-8", "replace"))
+
+
+def ssh_word(rc: int, stderr: str) -> tuple[str, str]:
+    """THE PROBE's reading of an ssh that ended with a status other than 0."""
+    said = stderr.strip().splitlines()
+    last = said[-1].strip() if said else f"ssh exit {rc}"
     # The whole terminal line is classified (never an earlier warning, never a cut), then cut for display.
     if any(form.fullmatch(last) for form in CREDENTIAL_REFUSALS):
         return "unprobed", f"no non-interactive ssh to it from here: {last[:200]}"
-    if done.returncode == 255:
+    if rc == 255:
         return "asleep", last[:200]
     return "up", ""
 
@@ -1195,6 +1224,39 @@ def disk_room(cfg: Config, box: str, floor: str, writes: int, claims: str, clone
     except (BoxRefused, OSError) as exc:
         return Done(1, str(exc))
     return Done(read.rc, one_line(read.stdout.strip() or read.stderr.strip()))
+
+
+# THE RANKING's one read of a box: its clock and slots, then its batch log as SLOT_RECORD prints it.
+# Args: box, log file name.
+BOX_TIMES = (r"""slots=$(fleet_worker "$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh" execution slot --holders </dev/null) || exit 9
+printf 'now=%s\n%s\n' "$(date +%s)" "$slots"
+""" + execution.SLOT_RECORD)
+
+
+def read_box(cfg: Config, box: str) -> tuple[tuple[str, str] | None, runtimes.Box | str]:
+    """One box for THE RANKING: THE PROBE's word where the read's own ssh gives it, and what was read, or why nothing was.
+    No word for this box, when the bound ran out, or when ssh refused a credential or the box's host key: THE
+    PROBE then asks for itself, as only it accepts the key of a box this one never met."""
+    try:
+        argv = far_argv(cfg, box, [box, batchlog.NAME])
+        read = proc.run_tool(argv[0], argv[1:], stdin=(prelude(cfg, box) + BOX_TIMES).encode("utf-8", "surrogateescape"),
+                             timeout=cross_timeout(cfg))
+    except (BoxRefused, OSError) as exc:
+        return None, one_line(str(exc))
+    # 124 and 127: the bound ran out, or no ssh was found. Neither says how the box is.
+    word = None if is_local(cfg, box) or read.rc in (124, 127) else ("up", "") if read.rc == 0 else ssh_word(read.rc, read.stderr)
+    if word is not None and word[0] == "unprobed":
+        word = None
+    clock, _, rest = read.stdout.partition("\n")
+    lines = rest.split("\n")
+    end = next((n for n, line in enumerate(lines) if line.startswith(("path=", "none="))), len(lines))
+    log = execution.slot_record_of("\n".join(lines[end:]))
+    slots = cotenants.read_lines("\n".join(lines[:end]))
+    if (read.rc != 0 or log is None or not re.fullmatch(r"now=[0-9]{1,12}", clock)
+            or len(slots) != sum(bool(line) for line in lines[:end])):
+        return word, f"exit {read.rc}" + (f", {one_line(read.stderr.strip()[-200:])}" if read.stderr.strip() else "")
+    batches = [batch for line in cotenants.read_lines(log.text or "") if (batch := batchlog.batch_of(line)) is not None]
+    return word, runtimes.Box(runtimes.Log(batches, float(clock[len("now="):])), slots)
 
 
 # THE WAKE ROUTINE (the header; wave drive's and --wake's). Its far side, on the lab host after its prelude (which sets SKILLS_REPO, the served checkout as
@@ -1465,12 +1527,6 @@ def prs_held(base: dict[str, Any], block: dict[str, Any], pulls: dict[int, list[
             f" inputs{f' ({numbers})' if numbers else ''}; a PR that does waits {until}{unread}")
 
 
-def worktree_clone(path: str) -> str:
-    """THE SHARED CLONE: the ``checkout_key`` of the clone a worktree at ``path`` is beside, '' for any other path."""
-    parent = os.path.dirname(checkout_key(path))
-    return next((parent.removesuffix(mark) for mark in ("-worktrees", "-placed") if parent.endswith(mark)), "")
-
-
 def shared_clone(block: dict[str, Any], base: dict[str, Any], records: list[dict[str, Any]], named: Sequence[str]) -> str:
     """THE SHARED CLONE (the header): why the block's checkout is refused, naming the worktree to use, or ''.
     ``named`` is what the wave file calls a checkout on the block's box."""
@@ -1489,14 +1545,14 @@ def shared_clone(block: dict[str, Any], base: dict[str, Any], records: list[dict
             f"its clone {execution.shown(block['clone'])} is its checkout, this worker's own on {execution.shown(box)}: give as clone"
             " the box's shared clone, which a leg never runs in")
     clones = {own_clone, *(checkout_key(path) for path in named)} - {""}
-    clones |= {worktree_clone(path) for record, path in placed if execution.field(record, "request", "execution_host") == box}
+    clones |= {placement.worktree_clone(path) for record, path in placed if execution.field(record, "request", "execution_host") == box}
     if asked not in clones:
         return ""
     if here:
         use = f"the worktree recorded for this worker there, {execution.shown(here[0])}"
     else:
         # The agent host's worktree carries the plain name; a leg's on another box has that leg's suffix.
-        name = next((os.path.basename(path.rstrip("/")) for record, path in standing if worktree_clone(path)
+        name = next((os.path.basename(path.rstrip("/")) for record, path in standing if placement.worktree_clone(path)
                      and execution.field(record, "request", "execution_host") == base["agent_host"]),
                     placement.worker_word(base["worker"]))
         clone = os.path.normpath("/" + block["checkout"].lstrip("/")) if block["checkout"].startswith("/") else block["checkout"].rstrip("/")
@@ -1586,6 +1642,8 @@ class Turn:
     taken: dict[str, list[str]] = field(default_factory=lambda: dict[str, list[str]]())  # THE PLACEMENT: the worktrees this call placed a run in, per box
     probed: dict[str, tuple[str, str]] = field(default_factory=lambda: dict[str, tuple[str, str]]())  # ... and its alternates' probes, never a hold
     dispatched: dict[str, int] = field(default_factory=lambda: dict[str, int]())  # dispatches absent from the listing, including named home runs
+    ahead: dict[str, list[bool | None]] = field(default_factory=lambda: dict[str, list[bool | None]]())  # THE RANKING: whether each of those is a cpu run
+    read: dict[str, runtimes.Box | str] = field(default_factory=lambda: dict[str, runtimes.Box | str]())  # ... and each box as read, or why not
 
 
 @dataclass(frozen=True)
@@ -1613,6 +1671,7 @@ class Asked:
     cramped: list[str] = field(default_factory=lambda: list[str]())
     skipped: list[str] = field(default_factory=lambda: list[str]())
     dozing: list[str] = field(default_factory=lambda: list[str]())  # the skipped ones that are asleep, reported only when no box takes the block
+    ranked: dict[str, runtimes.Estimate | str] | None = None  # THE RANKING's estimates, or why a box has none; none when it was not made
 
 
 def placement_write(cfg: Config, base: dict[str, Any], status: Status, block: dict[str, Any],
@@ -1645,6 +1704,92 @@ def placement_write(cfg: Config, base: dict[str, Any], status: Status, block: di
     return rc == 0
 
 
+def cpu_of(block: dict[str, Any]) -> bool | None:
+    """Whether the request declares a cpu run (True) or a gpu one (False); None when it says neither."""
+    options = block.get("leg_options", [])
+    return True if "--cpu" in options else False if "--gpu" in options else None
+
+
+def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box) -> int:
+    """THE RANKING: the correctness runs the registry has assigned to ``box`` that have still to take an
+    ordinary slot: no batch running, waiting or since ended there names their request or their checkout. None
+    are counted where a batch does not say which it is, as it may be one of them. A loop's run
+    (``execution tip-run``) names neither to its slot: one in the reserved slot (``reserved_by``) takes no
+    other, and any other has its slot once its record is ``running``, which tip-run writes when it sees that."""
+    live = seen.live()
+    if live is None:
+        return 0
+    count = 0
+    for record in records:
+        if (record.get("state") in ("concluded", "suspended") or execution.field(record, "request", "execution_host") != box
+                or execution.field(record, "request", "kind") != "correctness" or execution.field(record, "request", "standing")
+                or record.get("slot_reservation") or record.get("reserved_by")
+                or record.get("tip_run") and record.get("state") == "running"):
+            continue
+        request, checkout, created = str(record.get("request_id")), execution.recorded_checkout(record), str(record.get("created_at", ""))
+        try:
+            since = datetime.fromisoformat(created).timestamp()
+        except ValueError:
+            continue
+        ended = [batch for batch in seen.log.batches if batch.ended.timestamp() >= since]
+        count += not any(batchlog.is_workers(batch, request, checkout) for batch in [*live, *ended])
+    return count
+
+
+def ranking(cfg: Config, call: Admitted, turn: Turn, question: Question, asked: Asked, boxes: list[str]) -> list[str]:
+    """THE RANKING (the header): the alternates in the order to ask them; ``asked.ranked`` says by what."""
+    known = {**call.reached, **turn.probed}
+    asking = [box for box in boxes if box not in call.parsed.skip and known.get(box, ("up", ""))[0] == "up"]
+    command = runtimes.command_of(question.block)
+    if len(asking) < 2 or not command or call.facts is None:
+        return boxes
+    if unread := [box for box in asking if box not in turn.read]:
+        with ThreadPoolExecutor(max_workers=len(unread)) as pool:
+            for box, (word, read) in zip(unread, pool.map(functools.partial(read_box, cfg), unread)):
+                turn.read[box] = read
+                if word is not None:
+                    turn.probed.setdefault(box, word)
+    asked.ranked = {}
+    for box in asking:
+        read = turn.read[box]
+        if isinstance(read, str):
+            asked.ranked[box] = "its batch log and slots were not read"
+            err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} keeps its place, unranked: {asked.ranked[box]} ({read})")
+            continue
+        try:
+            cap, tokens = box_correctness_slots(cfg, box), box_gpu_tokens(cfg, box)
+            shared = box_cpu_on_tokens(cfg, box)
+        except SpecError as exc:
+            asked.ranked[box] = "its slot settings were not read"
+            err(f"ASSIGN NOTE {question.shown_id}: {execution.shown(box)} keeps its place, unranked: {exc}")
+            continue
+        tokens = 0 if tokens >= cap else tokens
+        held = slot.slot_reservations(call.records, box) if cap > 1 else []
+        reservation = slot.Reservation(cap, str(held[0].get("request_id")), False) if held else None
+        lane = slot.lane_slot(cap, tokens, reservation, shared)
+        slots_of = functools.partial(slot.slot_order, cap, tokens, reservation=reservation, lane=lane, short=False, cpu_on_tokens=shared)
+        pending = [*([None] * waiting_to_start(call.records, box, read)), *turn.ahead.get(box, [])]
+        asked.ranked[box] = runtimes.estimate(read, call.facts.clones.get(box, ""), command, cap, slots_of, cpu_of(question.block), pending)
+    return runtimes.ranked(boxes, {box: found.finish for box, found in asked.ranked.items() if isinstance(found, runtimes.Estimate)})
+
+
+def rule_said(asked: Asked, box: str, tried: str, need: str) -> str:
+    """Why ``box`` was asked when it was, for the ``placed:`` line: what was tried before it, then THE RANKING's
+    rule. The times placed the run only where they were compared, with another box's not tried yet; else the order
+    did, and what is known of this box's time is added."""
+    ordered = tried or f"the first box of need {need}'s order"
+    if asked.ranked is None or box not in asked.ranked:
+        return ordered
+    found = asked.ranked[box]
+    if isinstance(found, str):
+        return f"{ordered}; {found}"
+    gone = {*asked.full, *asked.cramped, *asked.skipped}
+    left = sum(isinstance(other, runtimes.Estimate) for name, other in asked.ranked.items() if name not in gone)
+    if left < 2:
+        return f"{ordered}; no other box{' left' * bool(tried)} has an estimate to compare; expected to finish {found.said()}"
+    return f"{tried}; of those left, " * bool(tried) + f"expected to finish first of the {left} boxes with an estimate, {found.said()}"
+
+
 def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, take: Step, ask: Probe) -> Asked:
     """THE PLACEMENT of one block: its step asked on each box in turn until one gives an outcome other than a
     full box or no room."""
@@ -1653,7 +1798,15 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
     clones: dict[str, str] = call.facts.clones if call.facts is not None else {}
     disk = call.facts.order.disk if call.facts is not None else leg.DiskPolicy()
     asked = Asked(block)
-    for box in question.boxes:
+
+    def in_turn() -> Iterator[str]:
+        # The alternates are ranked only once one is wanted: a home that takes the run costs no read.
+        alternates = [box for box in question.boxes if box != home]
+        if home is not None:
+            yield home
+        yield from ranking(cfg, call, turn, question, asked, alternates)
+
+    for box in in_turn():
         if box == home:
             asked.block = block
         elif box in call.parsed.skip:
@@ -1695,6 +1848,7 @@ def ask_boxes(cfg: Config, call: Admitted, turn: Turn, question: Question, *, ta
         answer = take(cfg, question.verb, payload)
         if kind == "correctness" and record is None and (answer.rc in (0, 4) or answer.unreachable):
             turn.dispatched[box] = turn.dispatched.get(box, 0) + 1
+            turn.ahead.setdefault(box, []).append(cpu_of(block))
         asked.refusal = window_refusal(request_id, answer, question.deadline)
         if asked.refusal is not None:
             asked.holders.append(asked.refusal)
@@ -1858,7 +2012,7 @@ def ask_blocks(cfg: Config, call: Admitted, status: Status, turn: Turn, *, take:
         command = asked["command"] if "command" in asked else leg_command(call.fw, asked, revision)
         where = ""
         if "placed_for" in asked:
-            reason = tried or f"the first box of need {block['needs']}'s order"
+            reason = rule_said(got, box, tried, block["needs"])
             where = f"{box} (request {request_id}; {reason})"
             err(f"ASSIGN PLACED {asked['request_id']} {box}: for request {request_id}; {reason}")
         turn.texts.append(assignment_text(asked, command, revision, where, deadline, call.warnings.get(request_id, ""),
