@@ -419,7 +419,10 @@ ship-pr/scripts/pr-review.sh
     lib/ludics/tests/test_prreview_body.py
     lib/ludics/tests/test_prreview_localreview.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_pathargs.py
     lib/ludics/tests/test_prreview_scan.py
@@ -480,7 +483,7 @@ issue-wave/references/coordinator-kit.md
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
 ship-pr/SKILL.md
-    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
@@ -580,6 +583,9 @@ cli.py proc.py
     lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-cache-misses.py
     scripts/test-check-bidi-controls.sh
     scripts/test-check-mkdir-claims.sh
@@ -597,10 +603,13 @@ fs.py
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_prreview_budget.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_agecheck.py
     lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 shellquote.py
     ship-pr/scripts/test-pr-review-*.sh
@@ -615,6 +624,7 @@ shellquote.py
     lib/ludics/tests/test_cijobs.py
     lib/ludics/tests/test_agecheck.py
     lib/ludics/tests/test_planclaim.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 agecheck.py
     lib/ludics/tests/test_agecheck.py
@@ -660,6 +670,9 @@ grammar.py
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_fleetworker_leg.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 bgrun.py
     issue-wave/scripts/test-fleet-worker.sh "conclude --from-bg-run" tip-run board "execution revisions resolve" "execution leg (under bg-run" "wave kit"
@@ -717,12 +730,14 @@ checkprompts/roster.py checkprompts/sectionrefs.py checkprompts/slots.py checkpr
 checkprompts/verdicts.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_prreview_mergedry.py
 
 checkprompts/bytes_view.py checkprompts/links.py checkprompts/tree.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_checkprompts_cli.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
+    lib/ludics/tests/test_prreview_mergedry.py
 
 checkprompts/ceilings.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
@@ -731,6 +746,7 @@ checkprompts/ceilings.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
     lib/ludics/tests/test_fleetworker_wave_review.py
+    lib/ludics/tests/test_prreview_mergedry.py
 
 fleetworker/config.py
     ship-pr/scripts/test-pr-review-merge.sh
@@ -744,6 +760,9 @@ fleetworker/config.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 fleetworker/transport.py fleetworker/sshlog.py
     ship-pr/scripts/test-pr-review-merge.sh
@@ -757,6 +776,8 @@ fleetworker/transport.py fleetworker/sshlog.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 fleetworker/transport.py:BG_RUN_TAG fleetworker/transport.py:bg_run_path
 fleetworker/transport.py:bg_run_source fleetworker/transport.py:carried_bg_run
@@ -858,6 +879,7 @@ fleetworker/farside.py
     lib/ludics/tests/test_fleetworker_wave_unprep.py
     scripts/test-py.sh
     lib/ludics/tests/test_peerplan.py
+    lib/ludics/tests/test_prreview_mergeholds.py
 
 fleetworker/farside.py:REFRESH
     issue-wave/scripts/test-fleet-execution.py
@@ -951,7 +973,7 @@ fleetworker/registry.py
     ship-pr/scripts/test-pr-review-merge.sh
     issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_prreview_measurement.py
-    lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
 fleetworker/registry.py:check_capacity fleetworker/registry.py:owner_list fleetworker/registry.py:slot_holders
@@ -1348,7 +1370,10 @@ prreview/__main__.py
     lib/ludics/tests/test_prreview_body.py
     lib/ludics/tests/test_prreview_localreview.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_scan.py
     lib/ludics/tests/test_prreview_watch.py
     lib/ludics/tests/test_prreview_writers.py
@@ -1358,6 +1383,9 @@ prreview/core.py
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "wave kit" "section watchdog" "section leftover check"
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_agecheck.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-cache-misses.py
 
 prreview/jqsem.py
@@ -1365,16 +1393,24 @@ prreview/jqsem.py
     ship-pr/scripts/test-pr-review-*.sh
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan "wave kit" "section watchdog" "section leftover check"
     lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/knobs.py
     ship-pr/scripts/test-pr-review-*.sh
     lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-fleet-worker.sh usage "wave kit"
     issue-wave/scripts/test-cache-misses.py
 
 prreview/clock.py
     ship-pr/scripts/test-pr-review-*.sh
     lib/ludics/tests/test_prreview_parity.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-fleet-worker.sh usage
     issue-wave/scripts/test-cache-misses.py
 
@@ -1382,6 +1418,8 @@ prreview/shtext.py
     ship-pr/scripts/test-pr-review-*.sh
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_agecheck.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     issue-wave/scripts/test-fleet-worker.sh usage
     issue-wave/scripts/test-cache-misses.py
 
@@ -1397,7 +1435,10 @@ prreview/knobs.py:build_advisory prreview/knobs.py:checks_timing prreview/knobs.
     lib/ludics/tests/test_prreview_gate.py
     lib/ludics/tests/test_prreview_runners.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-fleet-worker.sh usage
     issue-wave/scripts/test-cache-misses.py
 
@@ -1412,7 +1453,10 @@ prreview/knobs.py:stale_base
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_gate.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_prreview_watch.py
+    lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-fleet-worker.sh usage
     issue-wave/scripts/test-cache-misses.py
 
@@ -1426,6 +1470,7 @@ prreview/knobs.py:pickup prreview/knobs.py:PICKUP prreview/knobs.py:review_clock
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_readers.py
     lib/ludics/tests/test_prreview_watch.py
+    lib/ludics/tests/test_prreview_mergeline.py
     issue-wave/scripts/test-fleet-worker.sh usage
     issue-wave/scripts/test-cache-misses.py
 
@@ -1442,6 +1487,9 @@ prreview/knobs.py:threads_page_cap
     lib/ludics/tests/test_prreview_gate.py
     lib/ludics/tests/test_prreview_readers.py
     lib/ludics/tests/test_prreview_writers.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_prreview_mergedry.py
     issue-wave/scripts/test-fleet-worker.sh usage "wave kit"
     issue-wave/scripts/test-cache-misses.py
 
@@ -1464,10 +1512,14 @@ prreview/budget.py
     ship-pr/scripts/test-pr-review-reply.sh
     ship-pr/scripts/test-pr-review-rounds.sh
     ship-pr/scripts/test-pr-review-status.sh
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_prreview_mergedry.py
 
 prreview/body.py
     ship-pr/scripts/test-pr-review-reply.sh
     ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/space.py
     ship-pr/scripts/test-pr-review-reply.sh
@@ -1476,6 +1528,7 @@ prreview/space.py
     issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-lib.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/scan.py
     ship-pr/scripts/test-pr-review-reply.sh
@@ -1493,6 +1546,8 @@ prreview/comment.py
     issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-rounds.sh
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/reply.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1504,6 +1559,8 @@ prreview/reply.py
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-status.sh
     lib/ludics/tests/test_prreview_body.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     issue-wave/scripts/test-fleet-worker.sh usage
     issue-wave/scripts/test-cache-misses.py
 
@@ -1512,12 +1569,14 @@ prreview/resolve.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-status.sh
     ship-pr/scripts/test-pr-review-merge.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/retry.py prreview/runwatch.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-lib.sh
     lib/ludics/tests/test_prreview_watch.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/rounds.py
     ship-pr/scripts/test-pr-review-watch.sh
@@ -1525,6 +1584,7 @@ prreview/rounds.py
     ship-pr/scripts/test-pr-review-rounds.sh
     ship-pr/scripts/test-pr-review-lib.sh
     ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/poll.py
     ship-pr/scripts/test-pr-review-watch.sh
@@ -1534,6 +1594,7 @@ prreview/poll.py
     issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-pr-review-lib.sh
     ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/threads.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1547,6 +1608,8 @@ prreview/threads.py
     issue-wave/scripts/test-cache-misses.py
     ship-pr/scripts/test-pr-review-base-drift.sh
     ship-pr/scripts/test-pr-review-budget.sh
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/feeds.py prreview/state.py
     ship-pr/scripts/test-pr-review-watch.sh
@@ -1580,6 +1643,8 @@ prreview/branchtip.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-base-drift.sh
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     issue-wave/scripts/test-fleet-worker.sh usage
     issue-wave/scripts/test-cache-misses.py
 
@@ -1588,6 +1653,7 @@ prreview/status.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-rounds.sh
     ship-pr/scripts/test-pr-review-watch.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/watch.py
     ship-pr/scripts/test-pr-review-watch.sh
@@ -1595,6 +1661,7 @@ prreview/watch.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-base-drift.sh
     ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/drift.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1603,6 +1670,8 @@ prreview/drift.py
     ship-pr/scripts/test-pr-review-status.sh
     ship-pr/scripts/test-pr-review-watch.sh
     ship-pr/scripts/test-pr-review-budget.sh
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/checks.py prreview/jobsteps.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1610,6 +1679,7 @@ prreview/checks.py prreview/jobsteps.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-lib.sh
     ship-pr/scripts/test-pr-review-retry.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/runners.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1621,6 +1691,7 @@ prreview/runners.py
     ship-pr/scripts/test-pr-review-base-pushless.sh
     ship-pr/scripts/test-pr-review-base-red.sh
     ship-pr/scripts/test-pr-review-base-settle.sh
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/checkpoint.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1629,6 +1700,8 @@ prreview/checkpoint.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-rounds.sh
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_fleetworker_wave_*.py
@@ -1642,7 +1715,10 @@ prreview/evidence.py
     ship-pr/scripts/test-pr-review-budget.sh
     lib/ludics/tests/test_prreview_evidence.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_fleetworker_wave_review.py
@@ -1652,6 +1728,8 @@ prreview/merge.py
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-retry.sh
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     ship-pr/scripts/test-pr-review-base-drift.sh
     ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-budget.sh
@@ -1664,6 +1742,8 @@ prreview/closekw.py
     lib/ludics/tests/test_prreview_scan.py
     lib/ludics/tests/test_prreview_body.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     ship-pr/scripts/test-pr-review-base-drift.sh
     ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-budget.sh
@@ -1685,6 +1765,9 @@ prreview/gate.py prreview/ere.py
     ship-pr/scripts/test-pr-review-watch.sh
     issue-wave/scripts/test-fleet-worker.sh "prs ("
     scripts/test-python-shards.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_prreview_mergedry.py
 
 prreview/checkruns.py
     ship-pr/scripts/test-pr-review-api-contract.sh
@@ -1699,6 +1782,8 @@ prreview/checkruns.py
     issue-wave/scripts/test-fleet-worker.sh usage "prs ("
     issue-wave/scripts/test-cache-misses.py
     scripts/test-python-shards.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/images.py
     ship-pr/scripts/test-pr-review-api-contract.sh
@@ -1712,6 +1797,7 @@ prreview/images.py
     ship-pr/scripts/test-pr-review-watch.sh
     issue-wave/scripts/test-fleet-worker.sh "prs ("
     scripts/test-python-shards.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/workflows.py prreview/workflow_yaml.py
     ship-pr/scripts/test-pr-review-base-*.sh
@@ -1732,9 +1818,12 @@ prreview/mergebuild.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-status.sh
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_buildhistory.py
     lib/ludics/tests/test_prreview_commentonly.py
     lib/ludics/tests/test_prreview_watch.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     scripts/test-python-shards.py
 
 prreview/buildhistory.py
@@ -1745,14 +1834,17 @@ prreview/buildhistory.py
     ship-pr/scripts/test-pr-review-retry.sh
     ship-pr/scripts/test-pr-review-status.sh
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_buildhistory.py
     lib/ludics/tests/test_prreview_commentonly.py
     lib/ludics/tests/test_prreview_watch.py
+    lib/ludics/tests/test_prreview_mergeline.py
 
 prreview/commentonly.py prreview/mergedry.py prreview/mergeref.py
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-watch.sh
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_buildhistory.py
     lib/ludics/tests/test_prreview_commentonly.py
     lib/ludics/tests/test_prreview_watch.py
@@ -1760,6 +1852,7 @@ prreview/commentonly.py prreview/mergedry.py prreview/mergeref.py
 prreview/scratchspace.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_scratchspace.py
 
 prreview/mergelease.py fleetworker/mergelease.py
@@ -1771,6 +1864,7 @@ prreview/assignedrun.py
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_assignedrun.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
 
 prreview/measurement.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1780,6 +1874,8 @@ prreview/measurement.py
     ship-pr/scripts/test-pr-review-budget.sh
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
     lib/ludics/tests/test_fleetworker_wave_review.py
     issue-wave/scripts/test-cache-misses.py
@@ -1794,7 +1890,9 @@ prreview/fleetpath.py
     ship-pr/scripts/test-pr-review-watch.sh
     lib/ludics/tests/test_prreview_measurement.py
     lib/ludics/tests/test_prreview_merge.py
+    lib/ludics/tests/test_prreview_mergeholds.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_prreview_mergedry.py
     lib/ludics/tests/test_prreview_mergelease.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
     lib/ludics/tests/test_fleetworker_wave_review.py
@@ -1807,6 +1905,8 @@ prreview/rerun.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
     ship-pr/scripts/test-pr-review-base-drift.sh
     lib/ludics/tests/test_prreview_rerun.py
+    lib/ludics/tests/test_prreview_mergeholds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     ship-pr/scripts/test-pr-review-budget.sh
     ship-pr/scripts/test-pr-review-merge.sh
     issue-wave/scripts/test-fleet-worker.sh usage
@@ -1816,6 +1916,7 @@ prreview/advisoryreds.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_advisoryreds.py
+    lib/ludics/tests/test_prreview_mergeline.py
     issue-wave/scripts/test-cache-misses.py
 ```
 

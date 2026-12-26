@@ -29,16 +29,19 @@
 requires-grammar 4
 command scripts/py scripts/run-python-tests.py --all
 input lib/*.py
-merge-ref-job skill-scripts.yml python unit tests, shard 0 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 1 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 2 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 3 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 4 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 5 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 6 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 7 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 8 of 10 (ubuntu)
-merge-ref-job skill-scripts.yml python unit tests, shard 9 of 10 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 0 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 1 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 2 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 3 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 4 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 5 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 6 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 7 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 8 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 9 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 10 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 11 of 13 (ubuntu)
+merge-ref-job skill-scripts.yml python unit tests, shard 12 of 13 (ubuntu)
 merge-ref-rest nothing
 
 # The guard uses any-input independently of the Python trigger (#1826). Each side must touch

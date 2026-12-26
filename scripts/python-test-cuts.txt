@@ -5,11 +5,14 @@
 # Changes here must match python-unit's matrix part list in
 # .github/workflows/skill-scripts.yml (pinned by scripts/test-python-shards.py).
 ludics.tests.test_checkprompts_cli_checks
-ludics.tests.test_fleetworker_closeout
-ludics.tests.test_fleetworker_loopstatement
-ludics.tests.test_fleetworker_wave_launch
+ludics.tests.test_fleetworker_assign
+ludics.tests.test_fleetworker_lastpushed
+ludics.tests.test_fleetworker_slot
+ludics.tests.test_fleetworker_wave_decide
+ludics.tests.test_fleetworker_wave_stall
 ludics.tests.test_peerplan
 ludics.tests.test_peerplan_runs
-ludics.tests.test_postmergecleanup
-ludics.tests.test_prreview_merge
+ludics.tests.test_planclaim
 ludics.tests.test_prreview_mergebuild
+ludics.tests.test_prreview_mergedry
+ludics.tests.test_prreview_mergeline

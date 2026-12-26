@@ -2,7 +2,7 @@
 pattern matches, whose PR is a measurement's own, and the outcomes of the gate over a stubbed
 GitHub -- the PR read before and after its files, so a move during the read is UNKNOWN, never clear.
 The end-to-end refusal and release through ``pr-review.sh merge`` and a real local registry are
-test_prreview_merge.py's ``Production``."""
+test_prreview_mergeholds.py's ``Holds``."""
 
 import json
 import os

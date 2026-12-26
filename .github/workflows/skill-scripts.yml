@@ -26,7 +26,7 @@ name: skill scripts
 # A path the map and lib/ludics/cijobs.py cannot place, this file included, runs every job, and so
 # does a classification that fails. Pushes to main and v2 and dispatches run every job, which is
 # where a map line that is too short shows. A shard matrix runs whole or not at all: its rows check
-# their count, and `merge` reads the ten unit shards by name (.github/ship-pr-merge-build).
+# their count, and `merge` reads the unit shards by name (.github/ship-pr-merge-build).
 #
 # THE MACOS QUEUE. macOS coverage is required (the fleet's bash is 3.2), but the hosted macOS
 # runners are scarce, and remote CI does not repeat what local runs already cover (the maintainer's
@@ -603,18 +603,18 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' python-unit ') }}
     runs-on: ubuntu-latest
-    # Ten contiguous module ranges, with the matrix size checked against the cut count in
+    # Contiguous module ranges, with the matrix size checked against the cut count in
     # scripts/python-test-cuts.txt: deleting a row refuses, and new test modules land in a range
     # without editing this job.
-    # #1846 spreads the former wave module over shards 3 and 4, keeping #1823's ten shards.
-    # The cut before wave_launch balances their planned baselines at 81.6 and 86.9 seconds.
+    # Thirteen, up from #1823's ten (#2160): the modules' medians come to 1163 s, and a job must stay
+    # under 150 s on a runner up to 1.3 times slower than the median one.
     # scripts/test-python-shards.py pins coverage, absence of a workflow-only PYTHON_TEST_CUTS
     # override, and >= 30s headroom at 1.4x under LUDICS_TEST_WATCHDOG, with room for one new module.
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

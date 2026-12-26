@@ -1,6 +1,6 @@
 """assignedrun.py, merge's ASSIGNED RUNS (ludics#1964): which records are candidates, whose PR it is,
 and the outcome over real git histories -- a bare remote, a clone and a stubbed GitHub. The refusal
-through ``pr-review.sh merge`` and a real local registry is test_prreview_merge.py's ``Production``."""
+through ``pr-review.sh merge`` and a real local registry is test_prreview_mergeholds.py's ``Holds``."""
 
 import os
 import shutil
