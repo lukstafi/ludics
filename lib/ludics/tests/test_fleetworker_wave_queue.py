@@ -11,7 +11,7 @@ from typing import Any
 from unittest import mock
 
 from ludics.fleetworker import (
-    assign, batchlog, boardstore, execution, placement, registry, runtimes, wave, wavedrive, wavelaunch, waveprep, waveunprep,
+    assign, batchlog, boardstore, execution, placement, registry, runtimes, sshlog, wave, wavedrive, wavelaunch, waveprep, waveunprep,
 )
 from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.transport import Done
@@ -1070,6 +1070,23 @@ class Queue(DriveCase):
                 self.clock += wavedrive.RETRY
                 self.once()
                 self.assertEqual(self.launch_wakes(), [], "a restart and a fresh failed probe spend no second wake")
+
+    def test_a_name_ssh_refuses_is_never_woken_and_is_told_to_be_checked(self) -> None:
+        """ludics#2137: ``refresh`` exits 4 for both; its line alone tells a refused name from a box that does not answer."""
+        self.queue({"task": "t50", "profile": "sol", "hosts": ["far"]})
+        self.rc["refresh"] = 4
+        unknown = "far: the state of its skills checkout is unknown"
+        with self.world(), mock.patch.object(execution, "endpoint_map", return_value="far\nmac"):
+            for line, woken, advice in (
+                (f"REFRESH UNRESOLVED {unknown} (ssh: Could not resolve hostname far: Name or service not known; {sshlog.ADVICE})", 0,
+                 "no wake mends a name: check it, or drain it"),
+                (f"REFRESH UNREACHABLE {unknown}", 1, "wake or repair the box, or drain it"),
+            ):
+                with self.subTest(line=line):
+                    self.out["refresh"] = line + "\n"
+                    out = self.once()[1]
+                    self.assertEqual((len(self.launch_wakes()), self.launched()), (woken, []))
+                    self.assertIn(f"no task is placed on far (asked again every 300 s): {line}; {advice}", out)
 
     def test_launch_wake_requires_a_lease_and_an_unambiguous_box(self) -> None:
         self.queue({"task": "t50", "profile": "sol", "hosts": ["far"]})

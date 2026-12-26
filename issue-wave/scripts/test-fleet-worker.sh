@@ -2168,6 +2168,9 @@ expect "a stalling skills fetch is bounded and refused" 1 "git fetch in .* timed
 # Cross-box reach (ludics-lite#57): a missing credential refuses, a box that is down is noted.
 expect "a sibling refusing the key refuses the preflight" 1 "no non-interactive ssh to otherbox from testbox: .*Permission denied" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_DENY=otherbox "$FW" preflight testbox --no-probe
 expect "a sibling that does not answer is noted on the OK line" 0 "PREFLIGHT OK.*cross-box unreachable, asleep or off the network: otherbox" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_DOWN=otherbox "$FW" preflight testbox --no-probe
+# ludics#2137: a name ssh refuses is noted apart from a box that does not answer, which a wake may mend.
+expect "a sibling whose name ssh refuses is noted as a name to check, not as asleep" 0 "PREFLIGHT OK testbox skills=[0-9a-f]* (cross-box unresolved, check the name, its ssh config entry and the name resolution on testbox: otherbox(ssh: Could not resolve hostname otherbox: nodename nor servname provided, or not known))$" -- \
+  env FLEET_BOXES="testbox otherbox" SHIM_SSH_UNRESOLVED=otherbox SHIM_SSH_UNRESOLVED_FOR=exit "$FW" preflight testbox --no-probe
 expect "a reachable sibling adds nothing to the OK line" 0 "PREFLIGHT OK testbox skills=[0-9a-f]*$" -- env FLEET_BOXES="testbox otherbox" "$FW" preflight testbox --no-probe
 expect "--no-cross skips the reach probe" 0 "PREFLIGHT OK" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_DENY=otherbox "$FW" preflight testbox --no-probe --no-cross
 expect "a sibling whose login never returns is bounded and noted, not hung" 0 "PREFLIGHT OK.*otherbox(no answer in 2s)" -- env FLEET_BOXES="testbox otherbox" SHIM_SSH_HANG=otherbox FLEET_CROSS_TIMEOUT=2 "$FW" preflight testbox --no-probe
@@ -2899,6 +2902,9 @@ expect "an existing relative --repo shaped like owner/name is still a path" 1 "f
 expect "launch says on stderr which sibling did not answer, and still launches" 0 "preflight note for testbox/w-cross: (cross-box unreachable, asleep or off the network: otherbox)" -- \
   env FLEET_BOXES="testbox otherbox" SHIM_SSH_DOWN=otherbox "$FW" launch testbox w-cross --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 settle w-cross
+expect "...and which sibling's name ssh refused" 0 "preflight note for testbox/w-unnamed: (cross-box unresolved, check the name, .*: otherbox(ssh: Could not resolve hostname otherbox: " -- \
+  env FLEET_BOXES="testbox otherbox" SHIM_SSH_UNRESOLVED=otherbox SHIM_SSH_UNRESOLVED_FOR=exit "$FW" launch testbox w-unnamed --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+settle w-unnamed
 echo x >> "$repo/ship-pr/SKILL.md"
 expect "launch runs the preflight on the box and refuses a dirty served tree" 1 "LAUNCH REFUSED testbox/w1: PREFLIGHT REFUSED testbox: 1 local change(s) in the served tree" -- \
   "$FW" launch testbox w1 --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w1

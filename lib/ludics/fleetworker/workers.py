@@ -466,9 +466,10 @@ def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
         cli.say(f"LAUNCH REFUSED {label}: {pf}")
         return 1
     # A passing preflight can still carry a note the coordinator must see before briefing a
-    # cross-box leg: a sibling that did not answer. Said on stderr, so the LAUNCHED line stays the
+    # cross-box leg: a sibling that did not answer, or whose name ssh refused. Said on stderr, so
+    # the LAUNCHED line stays the
     # one thing on stdout.
-    if "cross-box unreachable" in pf or "GitHub unreachable" in pf:
+    if "cross-box unreachable" in pf or "cross-box unresolved" in pf or "GitHub unreachable" in pf:
         err(f"preflight note for {label}: {preflight_note(pf)}")
     return None
 

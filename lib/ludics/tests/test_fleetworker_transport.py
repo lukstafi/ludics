@@ -21,7 +21,7 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics.fleetworker import board, boardstore, execution, leg, registry, tiprun
+from ludics.fleetworker import board, boardstore, execution, farside, leg, registry, tiprun
 from ludics.fleetworker.config import REGISTRY_PIN, Config, load_config, pin_refusal, registry_pin
 from ludics.fleetworker import sshlog, transport
 from ludics.fleetworker.transport import (
@@ -488,6 +488,20 @@ esac
         ):
             with self.subTest(rc=rc, log=log):
                 self.assertEqual(sshlog.said_of(rc, log), {"unresolved": "", "past_name": False})
+
+    def test_the_preflights_far_side_reads_a_refusal_as_said_of_does(self) -> None:
+        said = "ssh: Could not resolve hostname a.b: "
+        known = said + sshlog.PERMANENT[0]
+        for rc, log in (
+            *((255, f"{before}{said}{why}{end}") for why in sshlog.PERMANENT for before in ("", "warning\n") for end in ("", "\r\n", "\n\n")),
+            (1, known), (0, known), (255, ""), (255, f"{known}\nConnection closed by UNKNOWN port 65535"), (255, f"x {known}"), (255, f"{known}."),
+            (255, f"{said}Temporary failure in name resolution"), (255, "ssh: connect to host a.b port 22: Operation timed out"),
+        ):
+            with self.subTest(rc=rc, log=log):
+                ran = subprocess.run(["bash", "-c", f'set -uo pipefail\n{farside.SSH_REFUSED}ssh_refused "$@"', "_", str(rc), log],
+                                     capture_output=True, text=True, check=False)
+                refused = sshlog.said_of(rc, log)["unresolved"]
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0 if refused else 1, refused, ""))
 
     def test_a_large_log_is_read_at_its_end(self) -> None:
         log = sshlog.SshLog(["ssh", "h"])

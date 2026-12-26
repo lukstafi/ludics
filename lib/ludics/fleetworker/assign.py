@@ -120,6 +120,9 @@ block, in file order (those WHAT THE HALT REFUSES first), then has one outcome, 
   answering, so its step was not asked: nothing reserved (a ``reserved`` record stays so), nothing
   printed. A retryable refusal (exit 1); the box joins THE STATUS's ``asleep``. Wake it and the same
   call is its retry.
+- ``ASSIGN UNRESOLVED <id> <box>: ...`` (ludics#2137): ssh refused the name of the block's execution
+  host. The whole call is action required, nothing asked and nothing woken, ``--wake`` included: neither a
+  wake nor a retry mends a name. The box is not in THE STATUS's ``asleep``, which an older driver would wake.
 - ``ASSIGN NOT READY <id> <box>: ...``: with ``--wake`` only (THE WAKE ON THE HAND PATH): its host,
   asleep at the first probe, answers now though its wake failed, or the probe after the wakes did not
   ask it; held as ASLEEP is (exit 1).
@@ -168,16 +171,19 @@ message for an earlier call's assignment is not recomposed: keep it with ``--mes
 THE PROBE (ludics#1475). A leg assigned to a box that is asleep strands its worker: its ssh fails at
 once, and its record stays ``launching``. So before a block's step is asked, its ``execution_host``
 is asked to answer, once per host per call: ``ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o
-StrictHostKeyChecking=accept-new -- <host> exit 0``, the preflight's cross-box probe (farside.py), its
+StrictHostKeyChecking=accept-new -o LogLevel=INFO -- <host> exit 0``, the preflight's cross-box probe
+(farside.py), its
 whole run bounded by FLEET_CROSS_TIMEOUT (20 s). Its boundary, what it reads: the host as the block
 names it (an exact ssh alias, so another OS of the same machine answering does not count), ssh's
-exit status, and of its stderr only its last line, ssh's terminal diagnostic, matched whole against
+exit status, and of its stderr only its last line, ssh's terminal diagnostic (its log level set, so a user's
+adds nothing after it), matched whole against sshlog.py's closed form of a refused name (``said_of``) and
 the two credential refusals (``CREDENTIAL_REFUSALS``: a line ending ``: Permission denied (<methods>).``,
 the identity and methods opaque, and
 ``Host key verification failed.``); an earlier line, a local identity-file warning, is not read, and
 ``connect to host ...: Permission denied`` is a connection failure, not a credential refusal.
   - exit 0 (or any status the far shell returned): the host answers; the step is asked;
-  - no answer within the bound, or ssh's own failure (255) that is no credential refusal: ``ASSIGN
+  - a refused name: ``ASSIGN UNRESOLVED``, the step not asked;
+  - no answer within the bound, or ssh's own failure (255) that is neither refusal: ``ASSIGN
     ASLEEP``, the step not asked;
   - ``Permission denied`` or ``Host key verification failed``, or no ssh client here: an ``ASSIGN
     NOTE``, and the step is asked as before -- a credential of this box says nothing about the box
@@ -240,7 +246,8 @@ and asked only when it answers (or is this box): one that does not is skipped wi
 NOTE``, never a hold and never woken by this call, ``--wake`` included; so is, unprobed, one that
 ``--skip <box>`` names (the caller's word that it is not known ready; a block's own box is asked all
 the same). When no box took the block, its alternates the probe found asleep join THE STATUS's
-``asleep``, marked ``alternates`` (ludics#1743; an unprobed one does not): the box most likely to be
+``asleep``, marked ``alternates`` (ludics#1743; an unprobed one, or one whose name ssh refuses,
+does not): the box most likely to be
 free is the one the idle policy put to sleep, so the caller may wake one and ask again, as wave drive
 does (wavedrive.py, AN ALTERNATE'S WAKE). On another box than its own
 the block is asked as ``<id>.on-<box>`` with ``placed_for: <id>`` beside the request (registry.py,
@@ -517,6 +524,7 @@ from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate
 from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY, check_one_entry_per_box, checkout_key,
                                          WINDOW_DEADLINE_MAX, WINDOW_START_WAIT, deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
+from ludics.fleetworker.sshlog import ADVICE, LEVEL, is_ssh, said_of
 from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.wave import WINDOW_ATTENTION, load_wave
 from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, aside, err, far_argv, fleet_box_of, is_local, prelude,
@@ -1178,10 +1186,10 @@ def cross_timeout(cfg: Config) -> int:
 
 
 def probe(cfg: Config, box: str) -> tuple[str, str]:
-    """THE PROBE (the header): ``("up", "")``, ``("asleep", why)`` or ``("unprobed", why)``."""
+    """THE PROBE (the header): ``("up", "")``, or ``asleep``, ``unprobed`` or ``unresolved`` with why."""
     bound = cross_timeout(cfg)
     argv = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new",
-            "--", box, "exit", "0"]
+            "-o", LEVEL, "--", box, "exit", "0"]
     try:
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                               timeout=bound, check=False)
@@ -1201,6 +1209,8 @@ def ssh_word(rc: int, stderr: str) -> tuple[str, str]:
     # The whole terminal line is classified (never an earlier warning, never a cut), then cut for display.
     if any(form.fullmatch(last) for form in CREDENTIAL_REFUSALS):
         return "unprobed", f"no non-interactive ssh to it from here: {last[:200]}"
+    if refused := said_of(rc, stderr)["unresolved"]:
+        return "unresolved", f"ssh: {refused}; {ADVICE}"
     if rc == 255:
         return "asleep", last[:200]
     return "up", ""
@@ -1234,17 +1244,20 @@ printf 'now=%s\n%s\n' "$(date +%s)" "$slots"
 
 def read_box(cfg: Config, box: str) -> tuple[tuple[str, str] | None, runtimes.Box | str]:
     """One box for THE RANKING: THE PROBE's word where the read's own ssh gives it, and what was read, or why nothing was.
-    No word for this box, when the bound ran out, or when ssh refused a credential or the box's host key: THE
-    PROBE then asks for itself, as only it accepts the key of a box this one never met."""
+    No word for this box, when the bound ran out, or when ssh refused a credential, the box's host key or its name: THE
+    PROBE then asks for itself, as only it accepts the key of a box this one never met, and its far side alone
+    writes nothing that could read as ssh's refusal."""
     try:
         argv = far_argv(cfg, box, [box, batchlog.NAME])
+        if is_ssh(argv):
+            argv[1:1] = ["-o", LEVEL]  # a user's QUIET would leave a refused name reading as asleep
         read = proc.run_tool(argv[0], argv[1:], stdin=(prelude(cfg, box) + BOX_TIMES).encode("utf-8", "surrogateescape"),
                              timeout=cross_timeout(cfg))
     except (BoxRefused, OSError) as exc:
         return None, one_line(str(exc))
     # 124 and 127: the bound ran out, or no ssh was found. Neither says how the box is.
     word = None if is_local(cfg, box) or read.rc in (124, 127) else ("up", "") if read.rc == 0 else ssh_word(read.rc, read.stderr)
-    if word is not None and word[0] == "unprobed":
+    if word is not None and word[0] in ("unprobed", "unresolved"):
         word = None
     clock, _, rest = read.stdout.partition("\n")
     lines = rest.split("\n")
@@ -2243,6 +2256,19 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
                 refused.append(f"{shown_id}: {why}")
         return refused
 
+    def misnamed(listed: list[dict[str, Any]]) -> list[str]:
+        """The blocks whose execution host is a name ssh refused THE PROBE, each said."""
+        refused: list[str] = []
+        for block in asking:
+            box: str = block.get("execution_host", "")
+            word, said = reached.get(box, ("", ""))
+            if word == "unresolved" and would_ask(listed, block, base_fields):
+                shown_id, named = one_line(execution.shown(block["request_id"])), one_line(execution.shown(box))
+                err(f"ASSIGN UNRESOLVED {shown_id} {named}: ssh refuses the name, so no wake can help ({said}); nothing asked:"
+                    " correct it, then assign again")
+                refused.append(f"{shown_id}: ssh refuses the name {named} ({said})")
+        return refused
+
     def too_long(listed: list[dict[str, Any]], pending: list[dict[str, Any]]) -> list[str]:
         """THE LONG WINDOW over the measurements this call would ask: each refused one, said."""
         refused: list[str] = []
@@ -2260,7 +2286,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     def held_call(listed: list[dict[str, Any]]) -> list[str]:
         """What holds the whole call for the coordinator, judged before anything is asked or woken."""
         pending = measurements(listed)
-        return unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
+        return misnamed(listed) + unplaceable(listed) + in_clone(listed) + too_long(listed, pending) + check_inputs(pending)
 
     held_back = held_call(records)
     if held_back:
