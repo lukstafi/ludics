@@ -9307,18 +9307,21 @@ if held "$bgd/log" "inside slot 1 of 1, held by an enclosing batch"; then
 else ko "the nested --bg batch did not run inside the enclosing slot: $(cat "$bgd/log" 2>/dev/null)"; fi
 bgkill "$bgd"
 # bgkill itself: it ends a live run, and leaves alone a process that merely holds a recorded pid now,
-# told by its start time (a ps-style token, which is read alike on Linux and macOS). The KILL a
-# signal-by-pid would send shows in the bystander's own wait status, 137 for the TERM's 143.
+# told by its start time (a ps-style token, which is read alike on Linux and macOS). The bystander
+# exits 0 only once released after bgkill, so its wait status shows any signal that reached it.
 bgd=$("$BGR" spawn "$TMP/slot-bg-kill" -- sleep 45)
 bgkill "$bgd"
 expect "bgkill ends a live run" 7 STOPPED -- "$BGR" wait "$bgd" --within 0
-sleep 45 &
+# shellcheck disable=SC2016 # the bystander's own sh expands these
+sh -c 'n=0; until [ -e "$0" ]; do n=$((n + 1)); [ "$n" -lt 450 ] || exit 1; sleep 0.1; done' "$TMP/slot-bg-release" &
 bystander=$!
-mkdir "$TMP/slot-bg-reused"
-printf '%s\n' "$bystander" ThuJan100:00:001970 | tee "$TMP/slot-bg-reused/pid" > "$TMP/slot-bg-reused/cpid"
+mkdir "$TMP/slot-bg-reused" &&
+  printf '%s\n' "$bystander" ThuJan100:00:001970 > "$TMP/slot-bg-reused/pid" &&
+  cp "$TMP/slot-bg-reused/pid" "$TMP/slot-bg-reused/cpid" || ko "could not record the bystander's pid (setup)"
 bgkill "$TMP/slot-bg-reused"
-kill -TERM "$bystander" 2>/dev/null; wait "$bystander" 2>/dev/null; src=$?
-[ "$src" -eq 143 ] && ok "...and spares a process that only holds a recorded pid" ||
+: > "$TMP/slot-bg-release"
+wait "$bystander" 2>/dev/null; src=$?
+[ "$src" -eq 0 ] && ok "...and spares a process that only holds a recorded pid" ||
   ko "bgkill signalled a process that only holds a recorded pid (its status: $src)"
 # THE LOST RESULT (ludics#1926): a batch that exits 0 having filled the volume of its run directory
 # leaves no exit status there, and the caller's wait says why.

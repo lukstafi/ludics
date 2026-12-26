@@ -1415,6 +1415,21 @@ for case_ in 'source SCRIPT_DIR/test-x-lib.sh' "source '\$SCRIPT_DIR/test-x-lib.
   expect "\`$case_\` credits no helper" 1 "$GIT_REFUSAL" -- "$CS" "$d/test-uses-lib.sh"
 done
 
+# The clearing line unsets names as a plain `unset` does, those it spells and those git lists, so
+# a directory variable set above it names no helper below it; one set again below it does.
+for v in SCRIPT_DIR GIT_INDEX_FILE; do
+  d="$TMP/git/sh_helper_cleared_$v"
+  mkdir -p "$d"
+  cp "$TMP/git/sh_helper/test-x-lib.sh" "$d/test-x-lib.sh"
+  own="$v=\$(cd \"\$(dirname \"\$0\")\" && pwd -P)"
+  line='unset SCRIPT_DIR $(git rev-parse --local-env-vars)'
+  [ "$v" = SCRIPT_DIR ] || line='unset $(git rev-parse --local-env-vars)'
+  printf '%s\n' "$own" "$line" "source \"\$$v/test-x-lib.sh\"" 'git init -q "$TMPDIR/repo"' >"$d/test-above.sh"
+  printf '%s\n' "$own" "$line" "$own" "source \"\$$v/test-x-lib.sh\"" 'git init -q "$TMPDIR/repo"' >"$d/test-below.sh"
+  expect "a helper named through a $v that the clearing line unset is not credited" 1 "test-above.sh:4: this test runs git" -- "$CS" "$d/test-above.sh"
+  expect "...and through one set again below it, is" 0 "$GIT_CLEAN" -- "$CS" "$d/test-below.sh"
+done
+
 # A sourced helper that credits nothing ran unjudged code, which may move the directory variable
 # a later source names: it ends the opening statements (Codex review). Here setup.sh moves D,
 # and bash sources /elsewhere's clear.sh, not the clearing one beside the file.

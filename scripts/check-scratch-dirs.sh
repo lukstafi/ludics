@@ -93,7 +93,7 @@
 #     names, `V=$(cd "$(dirname "$0")" && pwd -P)` (or `${BASH_SOURCE[0]}`, or `CDPATH= cd`), or
 #     `source "$V/NAME.sh"` (`.` and `${V}` too) for such a V, which credits the clearing when
 #     NAME.sh beside this file carries both lines among ITS opening statements (one level: how the
-#     pr-review suites share theirs; a plain `unset V` withdraws V, and a source that credits
+#     pr-review suites share theirs; a plain `unset V` withdraws V, the clearing line every V above it, and a source that credits
 #     nothing ends the opening statements). Among the opening statements,
 #     nothing -- no function, no subshell, no branch, no heredoc -- can stand between the clearing
 #     and the outer shell; and where a lone `{` is among them, no line below may close a group
@@ -1072,7 +1072,9 @@ SH_RULE='
   comment($0) { next }
   opened {
     if ($0 == "{") braced = 1
-    if (clearing($0)) { unsets = 1; next }
+    # The clearing unsets names too, its own and those git lists, so no directory variable set above
+    # it is trusted to still name this directory.
+    if (clearing($0)) { unsets = 1; split("", selfdir); next }
     if (unsets && isolating($0)) { if (!braced) exit; credited = 1; next }
     if (opening($0)) next
     if (source_line($0)) {
