@@ -244,7 +244,12 @@ case "$LIB_GH_GUARD" in *[:\;]*)
 esac
 lib_guards=(gh ssh)
 case "$(uname -s 2>/dev/null)" in
-MINGW* | MSYS* | CYGWIN*) lib_guards+=(ssh.cmd) ;;
+MINGW* | MSYS* | CYGWIN*)
+  lib_guards+=(ssh.cmd)
+  # `shutil.which` tries PATHEXT's suffixes alone: a caller's list without .CMD would pass over the
+  # guard to the real ssh.exe behind it.
+  export PATHEXT='.COM;.EXE;.BAT;.CMD'
+  ;;
 esac
 for lib_guard in "${lib_guards[@]}"; do
   case "$lib_guard" in
@@ -2099,6 +2104,10 @@ test_a_child_s_ssh_call_is_refused_and_fails_its_case() {
   case "$(uname -s 2>/dev/null)" in
   MINGW* | MSYS* | CYGWIN*)
     rm -f "$standin/reached"
+    { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")"; cat "$suite.body"; } >"$root/pathext.sh"
+    PATHEXT='.COM;.EXE' PATH="$standin:$PATH" control_run "$root/pathext.sh"
+    assert_contains "$(tr -d '"' <<<"$CONTROL_ERR")" "  ssh guard-control.invalid from-python" \
+      "a caller's PATHEXT without .CMD does not hide the guard"
     mutation_copy "$lib" 'lib_guards+=(ssh.cmd)' ':'
     PATH="$standin:$PATH" control_run "$suite"
     assert_contains "$(cat "$standin/reached" 2>/dev/null)" "from-python" \
