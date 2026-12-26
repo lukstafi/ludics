@@ -423,22 +423,25 @@ def tsv_field(text: str) -> str:
 
 
 def head_age(date: str, created: str, now: float) -> str:
-    """The head's age from the newer of the commit's committer date and the PR's creation (the
-    push time is not an API field): ``?`` when neither reads as a date."""
+    """The head's age by the newer of the commit's committer date and the PR's creation, and which of
+    the two it is: ``3h2m(commit)``, ``9m(opened)``; ``?`` when neither reads as a date. It is no push
+    time: a head pushed long after its commit shows the commit's age. The push time costs one more
+    read per PR on every heartbeat, and the merge gate, which decides by it, reads it (ludics#2120)."""
     try:
-        stamps = [fromdateiso8601(s) for s in (date, created) if _YEAR.match(s)]
+        stamps = [(fromdateiso8601(s), of) for s, of in ((date, "commit"), (created, "opened")) if _YEAR.match(s)]
     except JqError:
         return "?"
     if not stamps:
         return "?"
-    age = math.floor(now - max(stamps))
+    stamp, of = max(stamps, key=lambda s: s[0])
+    age = math.floor(now - stamp)
     if age < 0:
         return "?"
     if age < 3600:
-        return f"{age // 60}m"
+        return f"{age // 60}m({of})"
     if age < 172800:
-        return f"{age // 3600}h{age % 3600 // 60}m"
-    return f"{age // 86400}d{age % 86400 // 3600}h"
+        return f"{age // 3600}h{age % 3600 // 60}m({of})"
+    return f"{age // 86400}d{age % 86400 // 3600}h({of})"
 
 
 def converge_note(rounds: str, first: str, flag: str) -> str:
@@ -649,9 +652,10 @@ def unfinished_line(repo: str, numbers: list[str]) -> str:
     return f"PRS UNFINISHED {repo}: a cross-reference read did not answer, so this is not the whole list; listed above: {shown}"
 
 
-# The fields of a PR line that move with the clock alone (cmd_prs writes them: ``head=<age>``, a merge
+# The fields of a PR line that move with the clock alone (cmd_prs writes them: ``head=<age>(commit|opened)``, a merge
 # build's elapsed seconds and a queued one's wait), which the wave heartbeat's no-change compare
-# drops (wave.py, THE NO-CHANGE LINE). Kept beside the writer, so the two change together.
+# drops (wave.py, THE NO-CHANGE LINE). Kept beside the writer, so the two change together; a running
+# heartbeat keeps the patterns it started with, so ``head=`` stays one word with no space in it.
 _HEAD_AGE = re.compile(r" head=\S+")
 _BUILD_ELAPSED = re.compile(r"merge-build=[0-9]+s/")
 _BUILD_WAIT = re.compile(r"merge-build=waiting\(([a-z]+)(?:,[0-9]+s)?\)")
@@ -675,7 +679,7 @@ def cmd_prs(cfg: Config, args: list[str]) -> int:
     confirm line the peer-confirm round, ``confirms=<n>``, ludics#1543), ``pr-review.sh
     checks`` (the build signal on the head, never waited for; ``pending(<kinds>)`` when a build job
     never got a runner, ludics#753), branch agreement (branch=current|behind|unread), and the head's
-    age, ``merge-build=<elapsed>s/<bound>s`` while
+    age by its commit's date or the PR's opening, which it names (``head_age``), ``merge-build=<elapsed>s/<bound>s`` while
     its merge build runs or ``merge-build=waiting(<phase>)`` while it queues (``merge_builds``), --
     and a CONVERGE
     note on a PR at --flag-at rounds or more, or at EARLY_ROUND or more when round 1 had LARGE_FIRST

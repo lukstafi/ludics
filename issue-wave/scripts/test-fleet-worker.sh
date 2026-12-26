@@ -6619,7 +6619,7 @@ creq() { # <id> <checkout> [standing: true|false]: a reservation of worker w-clo
   setup_step "could not reserve $1 (setup)" "${FWC[@]}" execution run "$TMP/$1.json"
 }
 cpr() { # <state> <merge oid or -> <head branch>: what gh pr view answers
-  jq -n --arg s "$1" --arg m "$2" --arg b "$3" '{number:7, state:$s, headRefName:$b, mergeCommit:(if $m == "-" then null else {oid:$m} end)}' > "$TMP/pr-view.json"
+  jq -n --arg s "$1" --arg m "$2" --arg b "$3" '{number:7, state:$s, headRefName:$b, mergeCommit:(if $m == "-" then null else {oid:$m} end), mergedAt:(if $m == "-" then null else "2026-11-24T12:00:00Z" end)}' > "$TMP/pr-view.json"
 }
 export SHIM_GH_PR_VIEW="$TMP/pr-view.json"
 cfield() { "$FW" board show cw --json | jq -r --arg t "$1" --arg k "$2" '.tasks[] | select(.task == $t) | .fields[$k] // ""'; }
@@ -6666,6 +6666,8 @@ expect "the re-run finishes it, in one line, the merge SHA GitHub's" 0 "^BOARD C
 "$FW" execution list | jq -e --arg m "$MERGE" '[.[] | select(.request_id == "c-1" or .request_id == "c-2") | .verdict == "pass" and (.history[-1].data.evidence | contains("o/r#7 merged at " + $m + ", read from GitHub; hand-back of agent-2; the hand-back'"'"'s words"))] == [true, true]' >/dev/null \
   && ok "...each a pass, its evidence naming the merge and the hand-back" || ko "evidence: $("$FW" execution list | jq -c '[.[] | select(.request_id == "c-1" or .request_id == "c-2") | keys]')"
 [ "$(cfield t1 state)" = "merged #7 at ${MERGE:0:12}" ] && [ "$(cfield t1 merge)" = "$MERGE" ] && [ "$(cfield t1 agent)" = agent-2 ] && ok "...the row set" || ko "row: $(cfield t1 state)"
+expect "...its merge time on the row, so board times asks GitHub nothing for it (ludics#2120)" 3 "^INCOMPLETE: task t1 has no launch time on the board$" -- env SHIM_GH=down "$FW" board times cw
+[ "$(cfield t1 merged_at)" = 2026-11-24T12:00:00Z ] && ! grep -q "no merge time" <<<"$out" && ok "...as GitHub spells it" || ko "merged_at $(cfield t1 merged_at): $out"
 [ "$(clog)" = 1 ] && ok "...one log line" || ko "log lines: $(clog)"
 expect "a close run again writes nothing and says so" 0 '^BOARD CLOSE cw: "t1" merged o/r#7 at aaaaaaaaaaaa; already closed; NOTE still open: c-plain$' -- "$FW" board close cw t1 --pr 7 --agent agent-2
 [ "$(clog)" = 1 ] && ok "...no second log line" || ko "log lines: $(clog)"
@@ -6675,6 +6677,8 @@ expect "a close that lost its last write is finished by a re-run" 0 '; 0 standin
 [ "$(clog)" = 1 ] && [ "$(cfield t1 state)" = "merged #7 at ${MERGE:0:12}" ] && ok "...with no second log line" || ko "log $(clog) state $(cfield t1 state)"
 "$FW" board set --new-row cw t4 repository=o/r pr=7 standing=none 'placements=[]' >/dev/null
 expect "standing=none closes a task with no reservation" 0 '"t4" merged o/r#7 at aaaaaaaaaaaa; 0 standing concluded, 0 already; row set$' -- "$FW" board close cw t4
+expect "...and closes it again for another PR, merged in the same second" 0 '"t4" merged o/r#8 at aaaaaaaaaaaa; .*; row set$' -- "$FW" board close cw t4 --pr 8
+expect "...whose merge time stays on the row, so board times still asks GitHub nothing for it" 3 "^INCOMPLETE: task t4 has no launch time on the board$" -- env SHIM_GH=down "$FW" board times cw
 "$FW" board set --new-row cw t5 repository=o/r pr=7 standing=none transport=subagent "$(placed other /wt/a other /wt/b)" >/dev/null
 expect "...and a far-side worktree that cannot be removed becomes a NOTE, never a failed close" 0 '; row set; NOTE farside-close cw --task t5 (2 kept):' -- "$FW" board close cw t5
 # #1310: merged board close removes farside worktrees under farside-close's own checks (reading
@@ -8488,14 +8492,14 @@ printf '0\ngreen — 3 build checks passed\nchecks: verdict=green\n' > "$P/check
 printf '4\nNO VERDICT YET — still running\nchecks: verdict=pending\n' > "$P/checks-7"
 printf '0\nABSENT — no build check ran on this commit: x\nchecks: verdict=absent\n' > "$P/checks-9"
 echo "2026-09-02T00:00:00Z" > "$P/date-c12"; echo "$now" > "$P/date-c7"
-expect "prs flags a PR at five or more rounds, exit 1" 1 "o/r#12 rounds=6 confirms=0 ci=green branch=unread head=[0-9]*d[0-9]*h draft claude/issue-12: second.tPR -- CONVERGE: 6 review rounds with findings (flag at 5)" -- "$FW" prs o/r
-grep -q "^o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m claude/issue-7: first PR$" <<<"$out" && ok "...a PR under the flag gets its line, no note, age from the newer of commit and creation" || ko "PR 7's line: $out"
+expect "prs flags a PR at five or more rounds, exit 1" 1 "o/r#12 rounds=6 confirms=0 ci=green branch=unread head=[0-9]*d[0-9]*h(commit) draft claude/issue-12: second.tPR -- CONVERGE: 6 review rounds with findings (flag at 5)" -- "$FW" prs o/r
+grep -q "^o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m(commit) claude/issue-7: first PR$" <<<"$out" && ok "...a PR under the flag gets its line, no note, age from the newer of commit and creation" || ko "PR 7's line: $out"
 # ludics#1050: a heartbeat read through `tail` lost its first PR line; the last line names them all.
 [ "$(tail -n 1 <<<"$out")" = "PRS o/r: 3 open PRs listed above: #7 #9 #12" ] &&
   ok "...and the read's last line names every PR it printed, in order" || ko "the closing tally: $out"
 [ "$(tail -n 2 <<<"$out" | head -n 1)" = "PRS o/r: CONVERGE due: #12" ] &&
   ok "...and the line above it names the PR due, for the heartbeat's converge wake" || ko "the due line: $out"
-grep -q "^o/r#9 rounds=? confirms=? ci=absent branch=unread head=[01]m claude/issue-9: -$" <<<"$out" && ok "...an unread count reads as ?, never as 0, and an unread commit date leaves the age to the creation time" || ko "PR 9's line: $out"
+grep -q "^o/r#9 rounds=? confirms=? ci=absent branch=unread head=[01]m(opened) claude/issue-9: -$" <<<"$out" && ok "...an unread count reads as ?, never as 0, and an unread commit date leaves the age to the creation time" || ko "PR 9's line: $out"
 [ "$(grep -o '^o/r#[0-9]*' <<<"$out" | tr '\n' ' ')" = "o/r#7 o/r#9 o/r#12 " ] && ok "...in PR order" || ko "order: $out"
 grep -q "rounds o/r#12 threshold=${SHIP_PR_ROUND_THRESHOLD:-unset}\$" "$P/calls" && grep -q "^retry --read --budgeted pr list --repo o/r --state open .*isCrossRepository" "$P/calls" && ok "...through pr-review.sh, the repo spelled out in every read, ship-pr's round threshold passed through (ludics#1653)" || ko "calls: $(cat "$P/calls")"
 expect "--flag-at raises the flag; an unread count alone exits 4" 4 "o/r#9 rounds=?" -- "$FW" prs o/r --flag-at 7
@@ -8505,9 +8509,9 @@ grep -q CONVERGE <<<"$out" && ko "a PR under --flag-at was flagged: $out" || ok 
 # readable count here, so the exit is this case's own; PR 12 (confirms=0) is the negative control.
 echo 1 > "$P/rounds-9"
 echo "confirms: n=2" > "$P/confirms-7"
-expect "prs shows a PR's peer-confirm round off the rounds confirm line; under the flag, exit 0" 0 "^o/r#7 rounds=2 confirms=2 ci=pending branch=unread head=[01]m claude/issue-7: first PR$" -- "$FW" prs o/r --flag-at 7
+expect "prs shows a PR's peer-confirm round off the rounds confirm line; under the flag, exit 0" 0 "^o/r#7 rounds=2 confirms=2 ci=pending branch=unread head=[01]m(commit) claude/issue-7: first PR$" -- "$FW" prs o/r --flag-at 7
 echo "confirms: n=3" > "$P/confirms-7"
-expect "...and flags it at the third, exit 1" 1 "^o/r#7 rounds=2 confirms=3 ci=pending branch=unread head=[01]m claude/issue-7: first PR -- CONVERGE: 3 peer-confirm rounds (flag at 3): read the confirm thread before the next round$" -- "$FW" prs o/r --flag-at 7
+expect "...and flags it at the third, exit 1" 1 "^o/r#7 rounds=2 confirms=3 ci=pending branch=unread head=[01]m(commit) claude/issue-7: first PR -- CONVERGE: 3 peer-confirm rounds (flag at 3): read the confirm thread before the next round$" -- "$FW" prs o/r --flag-at 7
 [ "$(tail -n 2 <<<"$out" | head -n 1)" = "PRS o/r: CONVERGE confirms due: #7" ] && grep -q "^o/r#12 rounds=6 confirms=0 ci=green .*second.tPR$" <<<"$out" &&
   ok "...named on its own due line, and a PR with no confirm reads confirms=0, unflagged" || ko "confirms due line: $out"
 expect "...beside a review-rounds due line, which keeps its PR-numbers-only shape" 1 "^PRS o/r: CONVERGE due: #12$" -- "$FW" prs o/r
@@ -8532,13 +8536,13 @@ prs_slot() { # <log> <words after the status path...>
   ko "the merge-build fixture took no slot: $(cat "$log")"
 }
 prs_slot "$TMP/prs-slot.log" o/r#7
-expect "prs shows a merge build running in this box's slot" 1 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m merge-build=[0-9]*s/300s claude/issue-7: first PR" -- "$FW" prs o/r
+expect "prs shows a merge build running in this box's slot" 1 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m(commit) merge-build=[0-9]*s/300s claude/issue-7: first PR" -- "$FW" prs o/r
 [ "$(grep -c merge-build= <<<"$out")" = 1 ] && ok "...on its own PR's line alone" || ko "merge-build on other lines: $out"
 kill "$prs_pid" 2>/dev/null; wait "$prs_pid" 2>/dev/null
-expect "...and not once it ended, though the slot's file keeps the record" 1 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m claude/issue-7: first PR" -- "$FW" prs o/r
+expect "...and not once it ended, though the slot's file keeps the record" 1 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m(commit) claude/issue-7: first PR" -- "$FW" prs o/r
 grep -q merge-build= <<<"$out" && ko "a finished build was shown: $out" || ok "...nowhere"
 prs_slot "$TMP/prs-slot.log"
-expect "...and a dry run's build names no PR" 1 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m claude/issue-7: first PR" -- "$FW" prs o/r
+expect "...and a dry run's build names no PR" 1 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m(commit) claude/issue-7: first PR" -- "$FW" prs o/r
 kill "$prs_pid" 2>/dev/null; wait "$prs_pid" 2>/dev/null
 # A merge build queued for this box's one slot shows on its own line, from its waiting record's
 # argv (#982). The config's command is past the record's 300-character text, so its PR would be
@@ -8551,10 +8555,10 @@ for i in $(seq 40); do
   env FLEET_BOXES="testbox other" "$FW" execution slot --holders 2>/dev/null | grep -q '"event":"waiting"' && break
   sleep 0.25
 done
-expect "prs shows a merge build waiting for a slot, on its own PR's line" 4 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m merge-build=waiting(slot,[0-9]*s) claude/issue-7: first PR" -- env FLEET_BOX_CORRECTNESS_SLOTS="testbox=1" "$FW" prs o/r --flag-at 7
+expect "prs shows a merge build waiting for a slot, on its own PR's line" 4 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m(commit) merge-build=waiting(slot,[0-9]*s) claude/issue-7: first PR" -- env FLEET_BOX_CORRECTNESS_SLOTS="testbox=1" "$FW" prs o/r --flag-at 7
 grep -q "^o/r#9 .*merge-build=[0-9]*s/300s" <<<"$out" && ok "...beside the build that holds the slot" || ko "the holder's line: $out"
 kill "$prs_wait" 2>/dev/null; wait "$prs_wait" 2>/dev/null
-expect "...and not once it stopped waiting" 4 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m claude/issue-7: first PR" -- "$FW" prs o/r --flag-at 7
+expect "...and not once it stopped waiting" 4 "o/r#7 rounds=2 confirms=0 ci=pending branch=unread head=[01]m(commit) claude/issue-7: first PR" -- "$FW" prs o/r --flag-at 7
 kill "$prs_pid" 2>/dev/null; wait "$prs_pid" 2>/dev/null
 expect "a list that reaches its cap says PRs past it are not shown, exit 4" 4 "PRS INCOMPLETE o/r: the list reached its cap of 3 open PRs" -- env FLEET_PRS_LIMIT=3 "$FW" prs o/r --flag-at 7
 grep -q "^o/r#12 rounds=6" <<<"$out" && ok "...and still lists what it read" || ko "a capped list dropped its rows: $out"

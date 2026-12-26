@@ -120,7 +120,7 @@ class PrsTally(unittest.TestCase):
     def test_the_steady_line_cuts_only_the_fields_that_move_with_the_clock(self) -> None:
         self.answer([pr(7, "claude/issue-7")])
         line = self.prs()[1][0]
-        self.assertRegex(line, r" head=[0-9]", "the writer prints the head's age (the line steady_prs_line reads)")
+        self.assertRegex(line, r" head=[0-9]+\S*\(commit\) ", "the writer prints the head's age (the line steady_prs_line reads)")
         self.assertEqual(supervision.steady_prs_line(line), "o/r#7 rounds=1 confirms=0 ci=green branch=current claude/issue-7: PR 7")
         for written, steady in (
                 ("o/r#7 rounds=2 ci=red branch=behind head=3h2m merge-build=412s/1800s draft claude/x: T head=1m",

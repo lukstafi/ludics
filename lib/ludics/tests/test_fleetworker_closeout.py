@@ -426,18 +426,26 @@ class NoPR(Refusing):
 
 
 class TheMerge(Refusing):
-    def read(self, answer: Any, fields: dict[str, str] | None = None) -> str:
-        with mock.patch.object(closeout, "gh_json", return_value=answer):
-            return closeout.merged_sha(CFG, "w", "t", "o/r", "7", fields or {})
+    def read(self, answer: Any, fields: dict[str, str] | None = None) -> tuple[str, str]:
+        with mock.patch.object(closeout, "gh_json", return_value=answer) as asked:
+            try:
+                return closeout.merge_of(CFG, "w", "t", "o/r", "7", fields or {})
+            finally:
+                args = asked.call_args.args[1]
+                self.assertEqual(args[:-1], ["pr", "view", "7", "--repo", "o/r", "--json"])
+                self.assertLessEqual({"state", "mergeCommit", "mergedAt", "headRefName"}, set(args[-1].split(",")),
+                                     "gh gives only the fields it is asked for")
 
-    def test_the_sha_is_githubs(self) -> None:
-        self.assertEqual(self.read({"state": "MERGED", "mergeCommit": {"oid": OID}, "headRefName": "b"}, {"branch": "b"}), OID)
+    def test_the_sha_and_the_time_are_githubs(self) -> None:
+        merged = {"state": "MERGED", "mergeCommit": {"oid": OID}, "headRefName": "b"}
+        self.assertEqual(self.read({**merged, "mergedAt": MERGED_AT}, {"branch": "b"}), (OID, MERGED_AT))
+        self.assertEqual(self.read({**merged, "mergedAt": None}), (OID, ""), "a time GitHub does not give refuses no close")
 
     def test_split_task_remedy_quotes_the_exact_command(self) -> None:
         self.refuses(1, "fleet-worker.sh board set w t 'branch=split;$x'", self.read,
                      {"state": "MERGED", "mergeCommit": {"oid": OID}, "headRefName": "split;$x"}, {"branch": "b"})
         self.assertEqual(self.read({"state": "MERGED", "mergeCommit": {"oid": OID}, "headRefName": "split;$x"},
-                                  {"branch": "split;$x"}), OID)
+                                  {"branch": "split;$x"}), (OID, ""))
 
     def test_each_refusal(self) -> None:
         self.refuses(4, "could not be read", self.read, "gh exit 1")
@@ -491,6 +499,7 @@ class NeverRan(unittest.TestCase):
 
 
 WT = [("box", "/wt")]
+MERGED_AT = "2026-11-24T12:00:00Z"
 
 
 class WorktreeClose(unittest.TestCase):
@@ -506,6 +515,8 @@ class WorktreeClose(unittest.TestCase):
         extra_fields: dict[str, str] | None = None,
         status_results: list[tuple[int, str, str]] | None = None,
         close_result: tuple[int, str, str] = (0, "DONE box/w1", ""),
+        merged_at: str = MERGED_AT,
+        args: tuple[str, ...] = (),
     ) -> tuple[int, str, list[list[str]]]:
         fields: dict[str, str] = {"repository": "o/r", "pr": "7", "standing": "none", "transport": "subagent"}
         if extra_fields is not None:
@@ -533,12 +544,28 @@ class WorktreeClose(unittest.TestCase):
 
         out = io.StringIO()
         with (mock.patch.object(closeout, "board_document", return_value=doc),
-              mock.patch.object(closeout, "merged_sha", return_value=OID),
+              mock.patch.object(closeout, "merge_of", return_value=(OID, merged_at)),
               mock.patch.object(closeout, "listing", return_value=Done(0, "[]")),
               mock.patch.object(closeout, "stepped_both", side_effect=fake_both),
               contextlib.redirect_stdout(out)):
-            rc = closeout.cmd_close(CFG, ["w", "t"])
+            rc = closeout.cmd_close(CFG, ["w", "t", *args])
         return rc, out.getvalue(), calls
+
+    def test_the_row_gets_the_merge_time_and_a_close_run_again_writes_nothing(self) -> None:
+        """ludics#2120: in the one set that closes the row, so no reader sees a merged row without it."""
+        def sets(calls: list[list[str]]) -> list[list[str]]:
+            return [call[4:] for call in calls if call[:2] == ["board", "set"]]
+
+        closed = {"state": f"merged #7 at {OID[:12]}", "merge": OID}
+        self.assertEqual(sets(self.run_merged(None)[2]),
+                         [[f"state={closed['state']}", f"merge={OID}", f"merged_at={MERGED_AT}"]])
+        self.assertEqual(sets(self.run_merged(None, extra_fields={**closed, "merged_at": MERGED_AT})[2]), [])
+        self.assertEqual(sets(self.run_merged(None, extra_fields=closed)[2]), [[f"merged_at={MERGED_AT}"]],
+                         "a row closed before the field gets it from a close run again")
+        self.assertEqual(sets(self.run_merged(None, extra_fields=closed, merged_at="")[2]), [], "no time, no empty field")
+        self.assertEqual(sets(self.run_merged(None, extra_fields={**closed, "merged_at": MERGED_AT}, args=("--pr", "9"))[2]),
+                         [[f"state=merged #9 at {OID[:12]}", "pr=9", f"merged_at={MERGED_AT}"]],
+                         "another PR merged in the same second: the store keeps the time only when the set names it")
 
     def test_merged_close_with_farside_runs_farside_close_and_reports_cleared(self) -> None:
         rc, said, calls = self.run_merged(WT)

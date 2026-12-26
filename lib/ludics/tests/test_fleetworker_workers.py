@@ -1771,9 +1771,10 @@ class Prs(unittest.TestCase):
 
     def test_head_age_reads_the_newer_date_and_formats_it_as_the_shell_did(self) -> None:
         epoch = calendar.timegm((2027, 1, 15, 8, 0, 0, 0, 0, 0)) + 0.5  # jq's `now`, a float
-        self.assertEqual(head_age("2027-01-15T07:59:00Z", "", epoch), "1m")
-        self.assertEqual(head_age("2027-01-15T06:58:00Z", "2027-01-15T05:00:00Z", epoch), "1h2m")
-        self.assertEqual(head_age("not a date", "2027-01-12T05:00:00Z", epoch), "3d3h")
+        self.assertEqual(head_age("2027-01-15T07:59:00Z", "", epoch), "1m(commit)")
+        self.assertEqual(head_age("2027-01-15T06:58:00Z", "2027-01-15T05:00:00Z", epoch), "1h2m(commit)")
+        self.assertEqual(head_age("2027-01-15T05:00:00Z", "2027-01-15T06:58:00Z", epoch), "1h2m(opened)")
+        self.assertEqual(head_age("not a date", "2027-01-12T05:00:00Z", epoch), "3d3h(opened)")
         self.assertEqual(head_age("", "", epoch), "?")
         # A date jq cannot read fails the whole program, and one in the future is no age.
         self.assertEqual(head_age("2027-13-01T00:00:00Z", "2027-01-15T07:59:00Z", epoch), "?")
