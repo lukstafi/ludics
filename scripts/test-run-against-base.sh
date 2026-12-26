@@ -95,7 +95,8 @@
 #     this suite itself refuses to start, in one line (#2108);
 #   - a mutant whose processes hold more than the memory limit is stopped, those in sessions of their
 #     own too, and named: exit 123, 8192 MiB by default, RUN_AGAINST_BASE_MEMORY otherwise, 0 none;
-#     a batch whose unmutated run does not fit is refused, and a suite's own 123 exits 1 (#2108);
+#     a batch whose unmutated run does not fit is refused, a suite's own 123 exits 1, and a run whose
+#     processes cannot be read is stopped with 125 (#2108);
 #   - a mutant's suite gets a TMPDIR of its own, which goes with it, on a signal too (#2108);
 #   - a table's heading calls a tree git only warned about unreadable, not clean (#2108).
 #
@@ -2679,6 +2680,18 @@ if [ -n "$gpid" ] && case $(ps -o stat= -p "$gpid" 2>/dev/null) in '' | Z*) true
 else
   ko "the memory's holder (${gpid:-never started}) outlived its mutant"
   [ -z "$gpid" ] || kill -KILL "$gpid" 2>/dev/null
+fi
+# A process table that cannot be read ends the run as no result; it does not lift the limits. The suite
+# outlasts the wait for that, and ends by itself where a helper takes the failed read for its end.
+mkdir "$TMP/no-ps"
+printf '#!/bin/sh\n[ "$1" != -A ] || exit 1\nexec %q "$@"\n' "$(type -P ps)" >"$TMP/no-ps/ps"
+chmod +x "$TMP/no-ps/ps"
+out=$(cd "$R/scripts" && PATH="$TMP/no-ps:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=200 "$RAB" --command -- sleep 30 2>&1)
+rc=$?
+if [ "$rc" -eq 125 ] && grep -qF 'cannot read the process table (ps)' <<<"$out"; then
+  ok "a run whose processes cannot be read is stopped, and is no result"
+else
+  ko "a run with no process table: rc=$rc -- $out"
 fi
 memory_run() { # LIMIT ARGS...: run_rab under that limit
   out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY="$1" "$RAB" "${@:2}" 2>&1)

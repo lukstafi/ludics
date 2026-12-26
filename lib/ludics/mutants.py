@@ -18,7 +18,7 @@ THE SPEC: a ``*.toml`` file of ``[[mutant]]`` tables. Single-quoted TOML strings
     name = "both readers drop the mark"
     red = ["test_one", "test_two"]
     edits = [
-      { file = "a.py", old = "mark", new = "None" },
+      { file = "a.py", old = "mark = read()", new = "mark = None" },
       { file = "a.py", old = "if marked:", new = "if True:" },
       { file = "b.py", old = "mark", new = "None" },
     ]
@@ -83,6 +83,7 @@ CELL = 160  # the characters of a red line quoted in the table
 OWN = b"run-against-base: "  # the helper's own lines, a nested run's included: never red
 # The statuses of a run the helper stopped: what the verdict calls it, and what it is not a kill for.
 STOPPED = {124: ("timed out", "a hang"), 123: ("over the memory limit", "running out of memory")}
+UNCHANGED = "it leaves the run's tree as it was: that is not a mutant"
 IMPORTS = re.compile(r"note: [0-9]+ of [0-9]+ red tests stopped at an import")  # one of them, by its start
 
 
@@ -271,7 +272,10 @@ def differing(tree: str, rev: str, path: str) -> list[Path]:
 
 def check(mutant: Mutant, tree: str) -> list[Path]:
     """The files the mutant changes, or why it cannot be applied."""
-    files = [path for path, _ in mutated(mutant, tree)]
+    edited = mutated(mutant, tree)
+    if edited and all(content == path.read_bytes() for path, content in edited):
+        raise Refused(UNCHANGED)
+    files = [path for path, _ in edited]
     files += [file for path in mutant.paths for file in differing(tree, mutant.rev, path)]
     seen: set[object] = set()
     for file in files:
@@ -300,7 +304,7 @@ def apply(mutant: Mutant, tree: str) -> None:
         if restore.returncode != 0:
             raise Refused(f"git restore refused {' '.join(mutant.paths)}: {restore.stderr.strip()}")
     if all(state(path) == was for path, was in before.items()):
-        raise Refused("it leaves the run's tree as it was: that is not a mutant")
+        raise Refused(UNCHANGED)
 
 
 def check_all(mutants: list[Mutant], tree: str) -> None:

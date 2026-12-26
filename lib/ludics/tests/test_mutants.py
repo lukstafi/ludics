@@ -137,6 +137,12 @@ class Tree(Case):
                 mutants.apply(Mutant("m", ["t"], edits), str(self.repo))
                 self.assertEqual(self.code.read_text(), "old code\ngone\n")
 
+    def test_edits_that_undo_each_other_are_refused_before_any_run(self) -> None:
+        edits = [Edit("lib/code", "new", "new code"), Edit("lib/code", " code", "")]
+        with self.refused(r"^\[1\] m: it leaves the run's tree as it was"):
+            mutants.check_all([Mutant("m", ["t"], edits)], str(self.repo))
+        mutants.check_all([Mutant("m", ["t"], [*edits, Edit("lib/added", "added", "x")])], str(self.repo))
+
     def test_edits_that_share_text_are_refused(self) -> None:
         for second in ("new code", "code\nk", "w", "new"):
             with self.subTest(second), self.refused("^old text overlaps another edit's in lib/code: '"):

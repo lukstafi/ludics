@@ -778,17 +778,20 @@ fi
 # affair, and an ignored file carried with --also is not in git's listing.
 if [ -n "$MUTANTS_FILE" ]; then
   tree="HEAD $(git -C "$TOP" rev-parse HEAD)"
-  status=(git -C "$TOP" status --porcelain --untracked-files=all --ignore-submodules=none)
-  # Git only warns, and exits 0, when it cannot list a directory: anything it says is a status not read.
-  said=$("${status[@]}" 2>&1 >/dev/null) || said="${said:-git status failed}"
-  if [ -n "$said" ] || ! dirt=$("${status[@]}"); then
-    [ -z "$said" ] || printf '%s\n' "$said" >&2
+  # Git only warns, and exits 0, when it cannot list a directory, so anything it says on stderr, caught
+  # here beside this shell's own one word, is a status not read.
+  state=$({
+    dirt=$(git -C "$TOP" status --porcelain --untracked-files=all --ignore-submodules=none) || echo "git status failed"
+    [ -z "$dirt" ] || echo dirty
+  } 2>&1)
+  case "$state" in
+  '') tree="$tree, clean" ;;
+  dirty) tree="$tree with uncommitted changes" ;;
+  *)
+    printf '%s\n' "$state" >&2
     tree="$tree, its status unreadable"
-  elif [ -n "$dirt" ]; then
-    tree="$tree with uncommitted changes"
-  else
-    tree="$tree, clean"
-  fi
+    ;;
+  esac
   tree="$tree as the batch started"
 fi
 SNAPSHOT=
@@ -979,14 +982,17 @@ live() {
   esac
 }
 # held: whether the suite is still running, as `live "$child"`, and what its processes hold (MEMORY,
-# in the header): HELD, in KiB, and HELD_PIDS.
+# in the header): HELD, in KiB, and HELD_PIDS. A table that could not be read is no sign that the suite
+# ended: UNREAD counts those in a row, and the caller goes on polling.
+UNREAD=0
 held() {
   local seen
   # ps-pipe-ok: awk reads to its END; only its -v operand expands
   seen=$(ps -A -o pid=,ppid=,pgid=,stat=,rss= 2>/dev/null | awk -v c="$child" '
     { parent[$1] = $2; group[$1] = $3; stat[$1] = $4; rss[$1] = $5 }
     END {
-      if (!(c in stat) || stat[c] ~ /^Z/) exit 1
+      if (NR == 0) exit 1
+      if (!(c in stat) || stat[c] ~ /^Z/) { print "gone"; exit }
       for (p in group) if (p == c || group[p] == c) ours[p] = 1
       do {
         more = 0
@@ -994,7 +1000,16 @@ held() {
       } while (more)
       for (p in ours) { kb += rss[p]; pids = pids " " p }
       printf "%.0f%s\n", kb, pids
-    }') || return 1
+    }') || seen=
+  case "$seen" in
+  gone) return 1 ;;
+  '')
+    UNREAD=$((UNREAD + 1))
+    HELD=0
+    return 0
+    ;;
+  esac
+  UNREAD=0
   HELD=${seen%% *}
   HELD_PIDS=${seen#* }
 }
@@ -1589,6 +1604,11 @@ stopped=
 if [ "$TIMEOUT" -gt 0 ] || [ "$MEMORY" -gt 0 ]; then
   polls=0
   while held; do
+    if [ "$UNREAD" -ge 25 ]; then
+      # KILL here: the cleanup asks the same `ps` whether the group is gone.
+      kill -KILL -- "-$child" 2>/dev/null
+      die "cannot read the process table (ps), so neither the timeout nor the memory limit can be kept: $rel was stopped, and its run is no result"
+    fi
     if [ "$MEMORY" -gt 0 ] && [ "$HELD" -gt $((MEMORY * 1024)) ]; then
       stopped=123
       # No TERM first: what is still growing would have the whole grace to fill the box.
