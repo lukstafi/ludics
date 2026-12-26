@@ -203,7 +203,25 @@ class OwnCheckout(unittest.TestCase):
     def test_the_refresh_waits_out_a_preflight_holding_the_lock_here(self) -> None:
         cfg = self.config(FLEET_BOXES="box a b", FLEET_PROBE_TIMEOUT="11", FLEET_FETCH_TIMEOUT="13")
         _, _, far, _ = self.call(cfg, "preflight", ["box"], Done(0, ""))
-        self.assertEqual(far.call_args.args[3], ["13", "13 + 11 + 7 * 30 + 90 + 20 * 2"])
+        self.assertEqual(far.call_args.args[3], ["13", "11", "30", "20", "a b"])
+        # Both far sides, their lock taken by a stub that says how long it would wait and stops there.
+        stub = "checkout_lock() { echo \"wait $1\"; exit 0; }\n"
+        for script, words, want in ((farside.REFRESH, ["13", "11", "30", "20", "a b"], 364),
+                                    (farside.PREFLIGHT, ["0", "1", "11", "13", "a b", "20", "30"], 364),
+                                    (farside.REFRESH, ["13"], 13)):
+            done = subprocess.run(["bash", "-s", "--", *words], input="BOX=box\n" + farside.FRESHNESS + stub + script,
+                                  capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (0, f"wait {want}\n"), done.stderr)
+
+    def test_the_served_checkout_under_another_spelling_is_refreshed(self) -> None:
+        # Any second name of the directory stands in for the other capitals a case-insensitive volume
+        # accepts and realpath keeps; the launch section takes the real one where the volume has it.
+        other = self.dir + "-Other-Spelling"
+        os.symlink(self.dir, other)
+        self.addCleanup(os.unlink, other)
+        rc, _, _, execv = self.call(replace(self.config(), checkout=other), "launch", self.spec("w"), Done(0, ""))
+        self.assertEqual(rc, -1)
+        execv.assert_called_once()
 
 
 class StandingLaunch(unittest.TestCase):

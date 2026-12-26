@@ -152,18 +152,26 @@ def run_preflight(
     return run_on(cfg, box, preflight_script(cfg, box), words, capture=capture)
 
 
+def runs_served(cfg: Config) -> bool:
+    """Whether this command runs from the served checkout: the same directory, not the same spelling,
+    since realpath keeps the caller's capitals on a case-insensitive volume."""
+    try:
+        return os.path.samefile(cfg.checkout, os.path.expanduser(cfg.path(cfg.skills_repo)))
+    except OSError:
+        return False
+
+
 def own_checkout(cfg: Config, words: list[str]) -> str:
     """THE COORDINATOR'S CHECKOUT, for the verb and arguments ``words``: does not return where it
     refreshed the served checkout, since the command then runs again from it. Otherwise "" to go on
     (already started again, or not run from the served checkout), or why the verb refuses."""
-    if cfg.own_refreshed or cfg.checkout != os.path.realpath(os.path.expanduser(cfg.path(cfg.skills_repo))):
+    if cfg.own_refreshed or not runs_served(cfg):
         return ""
     box = cfg.local_box or "local"
-    fetch = fetch_timeout_s(cfg)
     # A launch onto this box holds the same lock through its live probes: wait as long as a preflight does.
-    wait = (f"{fetch} + {knob(cfg, 'FLEET_PROBE_TIMEOUT', '120')} + 7 * {knob(cfg, 'FLEET_GH_TIMEOUT', '30')} + 90"
-            f" + {knob(cfg, 'FLEET_CROSS_TIMEOUT', '20')} * {len(siblings_of(cfg, box).split())}")
-    done = run_on(cfg, box, prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH, [fetch, wait], capture=True)
+    bounds = [fetch_timeout_s(cfg), knob(cfg, "FLEET_PROBE_TIMEOUT", "120"), knob(cfg, "FLEET_GH_TIMEOUT", "30"),
+              knob(cfg, "FLEET_CROSS_TIMEOUT", "20"), siblings_of(cfg, box)]
+    done = run_on(cfg, box, prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH, bounds, capture=True)
     said = one_line(substitution(done.out).replace("\n", "; "))
     if done.rc != 0:
         return f"the coordinator's own checkout {shlex.quote(cfg.checkout)} is not at main, and the box was not asked: {said or f'exit {done.rc}'}"

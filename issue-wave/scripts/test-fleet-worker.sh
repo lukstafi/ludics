@@ -2935,6 +2935,11 @@ own_current && grep -q "^REFRESH OK testbox .*(fast-forwarded from " <<<"$out" &
 settle w-own
 own_lands fresher-skill; own_behind
 expect "...and so does a preflight run alone" 0 "^PREFLIGHT OK testbox " -- "${OWN[@]}" preflight testbox --no-probe
+if [ -e "$TMP/OWN SKILLS" ]; then   # a case-insensitive volume (macOS): the served checkout by other capitals
+  own_lands freshly-skill; own_behind
+  expect "...and so does one run from the served checkout under other capitals" 0 "^PREFLIGHT OK testbox " -- \
+    env FLEET_SKILLS_REPO="$own" "$TMP/OWN SKILLS/issue-wave/scripts/fleet-worker.sh" preflight testbox --no-probe
+else echo "SKIP: this volume tells capitals apart, so the served checkout has one spelling"; fi
 own_lands freshest-skill; git -C "$own" commit -q --allow-empty -m "a commit of its own"; ownhead=$(git -C "$own" rev-parse HEAD)
 expect "a checkout that cannot fast-forward refuses the launch, saying why" 1 \
   "^LAUNCH REFUSED testbox/w-own2: the coordinator's own checkout .* is not at main, and the box was not asked: REFRESH FAILED testbox: main does not fast-forward to origin/main" -- \

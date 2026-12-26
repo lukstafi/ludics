@@ -730,7 +730,16 @@ tmux_restart_advice() {
 # box meets the same lock whatever its ISSUE_WAVE_STATE (per coordinator; OCANNL's sweep may run
 # under another), which a lock under that state directory did not give (PR #379 review). Sets repo
 # and plock and arms the release; prints the refusal and returns 1 on timeout, 2 with no checkout.
-FRESHNESS = r"""checkout_lock() {
+FRESHNESS = r"""# preflight_lock_wait <fetch> <probe> <gh> <cross-box> <siblings>: the seconds to wait for the lock where
+# its holder may be a preflight. It covers everything one may legitimately spend: the fetch, the live probe, one
+# cross-box timeout per sibling, since the reach probes run serially under this lock, and every
+# bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
+preflight_lock_wait() {
+  local n=0 _s
+  for _s in $5; do n=$((n + 1)); done
+  echo $(($1 + $2 + 7 * $3 + 90 + $4 * n))
+}
+checkout_lock() {
   local gitdir
   repo=$(expand_tilde "$SKILLS_REPO")
   gitdir=$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null) || return 2
@@ -1081,11 +1090,7 @@ note() { refuse="$refuse; $*"; }
 # One preflight per box at a time: a parallel group launched together would otherwise race
 # `git fetch`/`merge` in the same checkout and refuse on git's own lock files. Idempotent, so
 # waiting for the other preflight is the right thing; the bound covers a hung live probe.
-# The wait covers everything a holder may legitimately spend: the fetch, the live probe, and one
-# cross-box timeout per sibling, since the reach probes run serially under this lock, and every
-# bounded gh call: gh's stored token, the probe (3) and the tmux server's probe (3).
-nsib=0; for _s in $cross; do nsib=$((nsib + 1)); done
-checkout_lock $((fetch_timeout + probe_timeout + 7 * gh_timeout + 90 + cross_timeout * nsib)) "PREFLIGHT REFUSED $BOX"; lrc=$?
+checkout_lock "$(preflight_lock_wait "$fetch_timeout" "$probe_timeout" "$gh_timeout" "$cross_timeout" "$cross")" "PREFLIGHT REFUSED $BOX"; lrc=$?
 if [ "$lrc" -eq 2 ]; then echo "PREFLIGHT REFUSED $BOX: no skills checkout at $repo"; exit 1; fi
 [ "$lrc" -eq 0 ] || exit 1
 skills_freshness "$fetch_timeout"
@@ -1413,8 +1418,8 @@ printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (ch
 # freshness half of the preflight, for a box the fleet reaches for work without launching a worker
 # there. Only `launch` and `preflight` ever fast-forwarded a checkout, so a box that only EXECUTES
 # kept a stale one indefinitely (tuf-amd-linux sat at 0f7de3d, without `execution hold`, until a
-# hand-run preflight). Args: the fetch bound, then the bound on the wait for the checkout's lock (an
-# arithmetic expression; the fetch bound when absent): a
+# hand-run preflight). Args: the fetch bound, alone or with the rest of preflight_lock_wait's. Alone
+# it also bounds the wait for the checkout's lock; with them the wait is a preflight's: a
 # holder (a preflight, another refresh) may still fail, so a busy lock is waited out and the
 # checkout then checked here, never read as refreshed by someone else (PR #379 review).
 # Exit 0 current or fast-forwarded, 1 not refreshed (divergent, fetch failed, lock never free): the
@@ -1422,7 +1427,8 @@ printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (ch
 REFRESH = r"""fetch_timeout="$1"
 refuse=""
 note() { refuse="$refuse; $*"; }
-checkout_lock $((${2:-$1})) "REFRESH FAILED $BOX"; lrc=$?
+lock_wait=$fetch_timeout; [ "$#" -eq 1 ] || lock_wait=$(preflight_lock_wait "$@")
+checkout_lock "$lock_wait" "REFRESH FAILED $BOX"; lrc=$?
 if [ "$lrc" -eq 2 ]; then echo "REFRESH FAILED $BOX: no skills checkout at $repo"; exit 1; fi
 [ "$lrc" -eq 0 ] || exit 1
 skills_freshness "$fetch_timeout"
