@@ -28,7 +28,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.tests import test_fleetworker_registry as ledger, test_prreview_measurement as gh
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics import cli
-from ludics.fleetworker import assign, batchlog, boardstore, execution, leg as legverb, placement, revision, runtimes
+from ludics.fleetworker import assign, batchlog, boardstore, execution, leg as legverb, placement, revision, runtimes, sshlog
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
                                        halt_refusals as real_halt_refusals, leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks, step as real_step, write_status as real_write_status)
@@ -568,7 +568,8 @@ class AssignHarness(unittest.TestCase):
             words = asleep.get(box, [])
             word = words.pop(0) if words else "up"
             said = {"asleep": "ssh: connect to host port 22: Operation timed out",
-                    "unprobed": "ssh could not be started here: No such file or directory"}
+                    "unprobed": "ssh could not be started here: No such file or directory",
+                    "unresolved": "ssh: Could not resolve hostname host: Name or service not known; check the name"}
             return word, said.get(word, "")
 
         def rouse(_cfg: Config, box: str) -> tuple[int | None, str]:
@@ -1025,6 +1026,31 @@ sys.exit(rc)
         self.assertEqual(rc, 0, err)
         self.assertEqual([c[-1] for c in self.calls], ["a", "m", "n"])
 
+    def test_a_name_ssh_refuses_is_action_required_and_never_woken(self) -> None:
+        """ludics#2137: neither a wake nor a retry mends a name, so the call ends at once and wakes nothing, not even
+        the box that does sleep. The control, a box that does not answer, is woken."""
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": "mac rog tuf", "FLEET_LOCAL_BOX": "mac"})
+        requests = self.write("r.txt", message(block("a"), block("x", host="tuf")))
+        status = os.path.join(self.dir, "status.json")
+        why = "ssh: Could not resolve hostname host: Name or service not known; check the name"
+        for rog, tuf, wakes, asleep in (([], ["unresolved"], [], []), (["asleep"], ["unresolved"], [], ["rog"]),
+                                        ([], ["asleep", "unresolved"], ["wake tuf"], []), ([], ["asleep"], ["wake tuf"], [])):
+            with self.subTest(rog=rog, tuf=tuf):
+                self.events.clear()
+                self.calls.clear()
+                refused = "unresolved" in tuf
+                reach, rouse = self.sleepers({"rog": list(rog), "tuf": list(tuf)}, {"rog": (0, ""), "tuf": (0, "")})
+                with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=rouse):
+                    rc, out, err = self.assign([self.base, requests, "--wake", "--status", status],
+                                               {"a": StepResult(0, "{}"), "x": StepResult(0, "{}")})
+                self.assertEqual([e for e in self.events if e.startswith("wake ")], wakes)
+                self.assertEqual((rc, self.status(status)["asleep"], len(self.calls)),
+                                 (ASSIGN_ACTION_REQUIRED, asleep, 0) if refused else (0, [], 2), err)
+                if refused:
+                    self.assertEqual(out, "")
+                    self.assertIn(f"ASSIGN UNRESOLVED x tuf: ssh refuses the name, so no wake can help ({why}); nothing asked", err)
+                    self.assertEqual(err.rstrip("\n").rpartition("\n")[2], f"ASSIGN ACTION REQUIRED x: ssh refuses the name tuf ({why})")
+
     def test_a_credential_refusal_or_this_box_is_no_asleep_host(self) -> None:
         requests = self.write("r.txt", message(block("a"), block("b", host="tuf"), block("c", host="-oProxyCommand=x")))
         asked: list[str] = []
@@ -1295,6 +1321,8 @@ sys.exit(rc)
         def ran(rc: int, said: str) -> subprocess.CompletedProcess[bytes]:
             return subprocess.CompletedProcess([], rc, b"", said.encode())
 
+        refusal = "ssh: Could not resolve hostname tuf: Name or service not known"
+        transient = "ssh: Could not resolve hostname tuf: Temporary failure in name resolution"
         cases: list[tuple[Any, tuple[str, str]]] = [
             (ran(0, ""), ("up", "")),
             (ran(255, "ssh: connect to host tuf port 22: Network is unreachable\n"),
@@ -1314,6 +1342,10 @@ sys.exit(rc)
             (ran(255, "user@workstation: Permission denied ().\n"),
              ("unprobed", "no non-interactive ssh to it from here: user@workstation: Permission denied ().")),
             (ran(1, ""), ("up", "")),
+            (ran(255, f"Warning: a line\n{refusal}\r\n"), ("unresolved", f"{refusal}; {sshlog.ADVICE}")),
+            (ran(255, f"{refusal}\nConnection closed by UNKNOWN port 65535\n"), ("asleep", "Connection closed by UNKNOWN port 65535")),
+            (ran(255, transient), ("asleep", transient)),
+            (ran(1, refusal), ("up", "")),
             (subprocess.TimeoutExpired(["ssh"], 3), ("asleep", "no answer in 3 s")),
             (FileNotFoundError(errno.ENOENT, "No such file or directory"), ("unprobed", "ssh could not be started here: No such file or directory")),
         ]
@@ -1325,6 +1357,7 @@ sys.exit(rc)
                 argv = run.call_args.args[0]
                 self.assertEqual(argv[-4:], ["--", "tuf", "exit", "0"], "ssh's options end before the host")
                 self.assertIn("BatchMode=yes", argv)
+                self.assertIn(sshlog.LEVEL, argv, "a user's level writes nothing after ssh's reason")
                 self.assertEqual(run.call_args.kwargs["timeout"], 3)
 
     def test_an_unwritable_status_is_a_note_above_the_action_required_summary(self) -> None:
@@ -1440,7 +1473,7 @@ class ReadBox(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="ludics-readbox."))
         self.addCleanup(shutil.rmtree, self.dir)
-        self.tool("ssh", 'cat > "$0.stdin"\n[ -z "$FAKE_RC" ] || { echo "$FAKE_SAID" >&2; exit "$FAKE_RC"; }\nexec bash -c "${@: -1}" < "$0.stdin"\n')
+        self.tool("ssh", 'printf "%s\\n" "$@" > "$0.argv"\ncat > "$0.stdin"\n[ -z "$FAKE_RC" ] || { echo "$FAKE_SAID" >&2; exit "$FAKE_RC"; }\nexec bash -c "${@: -1}" < "$0.stdin"\n')
         self.holders = self.tool("skills/issue-wave/scripts/fleet-worker.sh", 'printf "%s\\n" "$*" >> "$0.asked"\ncat "$0.lines"\n')
         self.lines("")
         self.log = os.path.join(self.dir, "slots", "rog", batchlog.NAME)
@@ -1500,10 +1533,13 @@ class ReadBox(unittest.TestCase):
         for rc, said, word in (("255", "ssh: connect to host rog port 22: Connection timed out",
                                 ("asleep", "ssh: connect to host rog port 22: Connection timed out")),
                                ("255", denied, None), ("255", "Host key verification failed.", None),
+                               ("255", "ssh: Could not resolve hostname rog: Name or service not known", None),
                                ("1", "x", ("up", "")), ("124", "", None), ("127", "no ssh", None)):
             with self.subTest(rc=rc, said=said), mock.patch.dict(os.environ, {"FAKE_RC": rc, "FAKE_SAID": said}):
                 got, box = assign.read_box(self.cfg, "rog")
                 self.assertEqual((got, str(box).split(",")[0]), (word, f"exit {rc}"))
+                with open(os.path.join(self.dir, "ssh.argv"), encoding="utf-8") as f:
+                    self.assertEqual(f.read().split("\n")[:2], ["-o", sshlog.LEVEL], "a user's QUIET hides no refusal")
 
     def test_a_box_outside_the_roster_is_unread(self) -> None:
         word, box = assign.read_box(self.cfg, "gone")
@@ -1973,6 +2009,14 @@ class Placement(AssignHarness):
                 rc, _, _ = self.place(owed("d"), owed("e", host=None), answers={}, extra=["--status", status])
             self.assertEqual((rc, self.status(status)["asleep"]), (1, ["tuf"]))
             self.assertNotIn("alternates", self.status(status))
+            # An alternate whose name ssh refuses is said and never named asleep: a caller wakes those (ludics#2137).
+            def misnamed(_cfg: Config, box: str) -> tuple[str, str]:
+                return ("up", "") if box == "tuf" else ("unresolved", "ssh: x; check")
+
+            with mock.patch.object(assign, "probe", side_effect=misnamed):
+                rc, _, err = self.place(owed("a"), answers={"a": full}, extra=["--status", status])
+            self.assertEqual((rc, self.status(status)["asleep"], "alternates" in self.status(status)), (1, [], False))
+            self.assertIn("ASSIGN NOTE a: rog is skipped: it is no answering box here (unresolved: ssh: x; check)", err)
 
     def test_a_block_a_measurement_holds_back_is_a_window_refusal(self) -> None:
         """THE WINDOW REFUSAL (ludics#1962): each block's holder and time left, and nothing when any other cause refused."""

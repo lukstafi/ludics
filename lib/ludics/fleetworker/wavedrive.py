@@ -691,10 +691,13 @@ by hand past the capacities put 8 workers on a box of 4.
               there, the next choice is taken in the same tick, and the coordinator is told once
               per box and answer (non-final). A launch on a sleeping box would end ``WAVE LAUNCH
               UNKNOWN``, final and the coordinator's, and the emptiest box is the likeliest to
-              have gone to sleep. A launch whose own gates refuse (``LAUNCH REFUSED``, a preflight)
+              have gone to sleep. An exit 4 whose line reads ``REFRESH UNRESOLVED`` (ludics#2137) is a
+              name ssh refuses, not a sleeping box: shut alike, never woken, and told to be checked.
+              A launch whose own gates refuse (``LAUNCH REFUSED``, a preflight)
               shuts its box the same way, untold beside the retry's own line.
 A WAKE FOR A LAUNCH (ludics#1862). Only after every awake place fails, try one box with
-room whose probe exited 4, in THE CHOICE's order. Use THE WAKE's endpoint, roster, lease,
+room whose probe exited 4 for want of an answer, in THE CHOICE's order.
+Use THE WAKE's endpoint, roster, lease,
 intent-before-spawn and completion checks. The ``wake`` turn is keyed by ``wake:<box_key>``
 outside the task namespace, with ``queued`` naming the task. Each task gets one attempt per
 physical box across restarts, including a lost spawn acknowledgement. Launches share an
@@ -2971,17 +2974,20 @@ class Driver:
             if host == self.wave.agent_host:
                 return host
             done = self.call("refresh", host)
+            why = (substitution(done.out).splitlines() or [f"refresh exit {done.rc}"])[-1]
+            refused = done.rc == 4 and why.startswith(f"REFRESH UNRESOLVED {host}:")
             self.asleep.discard(host)
-            if done.rc == 4:
+            if done.rc == 4 and not refused:
                 self.asleep.add(host)
             if done.rc == 0:
                 self.shut_told.pop(host, None)
                 return host
-            why = (substitution(done.out).splitlines() or [f"refresh exit {done.rc}"])[-1][:300]
+            why = why[:300]
             self.shut[host] = now() + RETRY
             if self.shut_told.get(host) != why:
                 self.tell(Worker(queued.task, "", host, {}), LAUNCH,
-                          f"no task is placed on {host} (asked again every {RETRY} s): {why}; wake or repair the box, or drain it"
+                          f"no task is placed on {host} (asked again every {RETRY} s): {why};"
+                          f" {'no wake mends a name: check it' if refused else 'wake or repair the box'}, or drain it"
                           " (capacity 0 in queue.json)")
                 self.shut_told[host] = why
         return ""

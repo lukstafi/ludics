@@ -10,9 +10,10 @@ gemini ``unstick --interrupt`` (UNSTICK's OWN_HOLDS), which start the box's flee
 leg's far side does, and say so when they cannot.
 
 Every text is the shell's heredoc byte for byte, so a box runs exactly what it ran before the port,
-and the comments inside them are the design notes they always were. One part is generated:
+and the comments inside them are the design notes they always were. Two parts are generated:
 LOG_LAST_RESULT's gemini handoff guard spells its regexes from THE HANDOFF GRAMMAR (handoff.py, a
-leaf module, ludics#1760), the grammar wavedrive.classify reads. What each one is, and the
+leaf module, ludics#1760), the grammar wavedrive.classify reads; and SSH_REFUSED, at PREFLIGHT's head,
+its refusals from sshlog.PERMANENT (a leaf module too, ludics#2137). What each one is, and the
 composition the near side does around it:
 
   HELPERS      the prelude every far side starts with (``transport.prelude`` prefixes the paths,
@@ -49,6 +50,7 @@ import re
 import shlex
 
 from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
+from ludics.fleetworker.sshlog import LEVEL, PERMANENT
 
 
 # Every far-side script starts with this, after the paths and BOX (``transport.prelude``): the same
@@ -1079,11 +1081,29 @@ FLEET_PYTHON_CANDIDATES
 )
 
 
+# sshlog.said_of's reading (THE RECOGNISED FORM there) on the box, whose served checkout may be older
+# than sshlog.py. Args: ssh's exit, all it said. Prints ssh's refusal of the name, or returns 1.
+SSH_REFUSED = (
+    r"""ssh_refused() {
+  local last
+  [ "$1" -eq 255 ] || return 1
+  last=$(printf '%s\n' "$2" | tr -d '\r' | grep '[^[:space:]]' | tail -n 1)
+  case "$last" in
+"""
+    + "".join(f"    'ssh: Could not resolve hostname '*{shlex.quote(f': {why}')}) ;;\n" for why in PERMANENT)
+    + r"""    *) return 1 ;;
+  esac
+  printf '%s' "${last#ssh: }"
+}
+"""
+)
+
+
 # Far-side skill-freshness preflight (ludics-lite#3), after FRESHNESS, ghprobe and FLEET_PYTHON.
 # Args: codex probe probe_timeout fetch_timeout cross cross_timeout gh_timeout [cli args...]. Exit 0 with a
 # PREFLIGHT OK line, 1 with the refusal. `launch` runs it on the box before every worker, so the
 # per-launch refusal the skill promises is enforced here rather than remembered.
-PREFLIGHT = r"""codex="$1" probe="$2" probe_timeout="$3" fetch_timeout="$4" cross="$5" cross_timeout="$6" gh_timeout="$7"; shift 7
+PREFLIGHT = SSH_REFUSED + r"""codex="$1" probe="$2" probe_timeout="$3" fetch_timeout="$4" cross="$5" cross_timeout="$6" gh_timeout="$7"; shift 7
 # "$@" is now the CLI args the worker will run with (launch's `-- <args>`; ludics#539).
 refuse=""
 note() { refuse="$refuse; $*"; }
@@ -1239,8 +1259,9 @@ fi
 # one-off leg, and on 2026-09-04 the first such leg found no credential mid-task. A refused
 # credential (permission denied, an unverifiable host key) refuses here; a sibling that does not
 # answer at all is asleep or off the network, which the wake path owns, so it is noted on the OK
-# line rather than refused - a worker whose task has no leg there must still launch.
-cross_down=""
+# line rather than refused - a worker whose task has no leg there must still launch. A sibling whose
+# name ssh refuses is noted apart (ludics#2137): no wake mends a name.
+cross_down=""; cross_unnamed=""
 if [ -n "$cross" ] && ! command -v ssh >/dev/null 2>&1; then
   note "no ssh client on $BOX for the cross-box legs (ludics-lite#57)"; cross=""
 fi
@@ -1250,9 +1271,10 @@ for sibling in $cross; do
   # its own input, ending it early with status 0 - Codex P1 on #67; `-n` says the same thing to
   # ssh itself) and a whole-process deadline: ConnectTimeout bounds the handshake only, not a
   # login shell that never returns, and this loop holds the preflight lock.
-  err=$(bounded "$cross_timeout" ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "$sibling" exit 0); crc=$?
+  err=$(bounded "$cross_timeout" ssh -n -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o """ + LEVEL + r""" "$sibling" exit 0); crc=$?
   [ "$crc" -eq 0 ] && continue
   if [ "$crc" -eq 124 ]; then cross_down="$cross_down $sibling(no answer in ${cross_timeout}s)"; continue; fi
+  if said=$(ssh_refused "$crc" "$err"); then cross_unnamed="$cross_unnamed $sibling(ssh: $said)"; continue; fi
   case "$err" in
     *"Permission denied"*|*"Host key verification failed"*)
       note "no non-interactive ssh to $sibling from $BOX: $(printf '%s' "$err" | tail -n1 | cut -c1-100) (provision the key, ludics-lite#57)" ;;
@@ -1410,7 +1432,7 @@ if [ -n "$refuse" ]; then
   printf '%s\n' "PREFLIGHT REFUSED $BOX: ${refuse#; }${other:+ (changes outside the served tree, ignored: $other)}"
   exit 1
 fi
-printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${tokenv:+ (this session exports the fleet PAT as $tokenv, so every process it starts sees it: store it in gh and drop the export, ludics-lite#567)}${tmux_tok:+ ($tmux_tok)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}"
+printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (changes outside the served tree, ignored: $other)}${cross_down:+ (cross-box unreachable, asleep or off the network:$cross_down)}${cross_unnamed:+ (cross-box unresolved, check the name, its ssh config entry and the name resolution on $BOX:$cross_unnamed)}${gh_down:+ (GitHub unreachable from $BOX: $gh_down)}${tokenv:+ (this session exports the fleet PAT as $tokenv, so every process it starts sees it: store it in gh and drop the export, ludics-lite#567)}${tmux_tok:+ ($tmux_tok)}${sleep_guard:+ ($sleep_guard)}${codex_seen:+ ($codex_seen)}"
 """
 
 
