@@ -258,9 +258,12 @@ class RepeatInputs(unittest.TestCase):
 
     TEXT = (ROOT / ".github/workflows/windows-git-bash.yml").read_text()
 
+    def job(self, name):
+        [text] = re.findall(rf"^  {name}:\n(.*?)(?=^  [a-z-]+:\n)", self.TEXT, re.M | re.S)
+        return text
+
     def run_block(self, suite, case="", repeat="", kernel="MINGW64_NT-10.0", build="2.56.1.windows.2"):
-        [job] = re.findall(r"^  repeat:\n(.*?)(?=^  [a-z-]+:\n)", self.TEXT, re.M | re.S)
-        [block] = re.findall(r"^        run: \|\n((?:          .*\n)+)", job, re.M)
+        [block] = re.findall(r"^        run: \|\n((?:          .*\n)+)", self.job("repeat"), re.M)
         with tempfile.TemporaryDirectory(prefix="repeat-inputs-") as tmp:
             root = Path(tmp)
             stubs = {
@@ -308,8 +311,8 @@ class RepeatInputs(unittest.TestCase):
                 self.assertIn(want, out[0])
 
     def test_the_inputs_choose_one_of_the_two_jobs(self):
-        self.assertEqual(self.TEXT.count("\n    if: ${{ !inputs.case && !inputs.repeat }}\n"), 1)
-        self.assertEqual(self.TEXT.count("\n    if: ${{ inputs.case || inputs.repeat }}\n"), 1)
+        for job, guard in (("git-bash", "!inputs.case && !inputs.repeat"), ("repeat", "inputs.case || inputs.repeat")):
+            self.assertEqual(re.findall(r"^    if: (.*)$", self.job(job), re.M), [f"${{{{ {guard} }}}}"])
 
 
 def read_step(text):

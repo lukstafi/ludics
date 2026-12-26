@@ -105,11 +105,13 @@
 # before Homebrew's. Under --require-tools, which is where CI pins the binary, it is red.
 #
 # --jobs N runs the steps and guards N at once (default 1, one after another), through the
-# run-suites.sh beside this script, which gives each a TMPDIR of its own and ends it whole when a
-# signal ends the run. What is judged, the verdicts, their order, the summary and the exit status
-# are the serial run's, but nothing is printed until all have ended, each one's stderr then comes
-# on stdout, and a step whose scope describes nothing (exit 2) stops none of the others. A signal
-# prints what there is, fails the steps it cut off and exits 130. The run lasts as long as its
+# run-suites.sh beside this script, which gives each a TMPDIR and a process group of its own. What
+# is judged, the verdicts, their order, the summary and the exit status are the serial run's, but
+# nothing is printed until all have ended, each one's stderr then comes on stdout, and a step whose
+# scope describes nothing (exit 2) stops none of the others. INT, TERM or HUP ends the process group
+# of each running step, prints what there is, fails the steps it cut off and exits 130. A process a
+# step moved out of its group (setsid, a `set -m` job) is that step's own to end, here as when a
+# signal to the group ends the serial run. The run lasts as long as its
 # longest step at least, and shellcheck takes every CPU whatever N is (PREFLIGHT_SHELLCHECK_JOBS
 # bounds it). --one-step, one STEP alone with run_step's own status, is how --jobs starts each.
 #
@@ -926,6 +928,9 @@ run_side_by_side() {
     rc=$?
     kill -0 "$pid" 2>/dev/null || break
   done
+  # The runner is gone, so there is nothing to pass a signal on to. This one stays to the exit, where
+  # this function's locals are gone too.
+  trap 'STOPPED=1' INT TERM HUP
   [ "$rc" -ne 2 ] || die "--jobs: run-suites.sh refused the run"
   [ "$rc" -ne 130 ] || STOPPED=1
   i=0

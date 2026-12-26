@@ -40,11 +40,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 # Every suite, in C-locale order whatever the caller's locale: the parts must be the same lists on
-# every row of a matrix.
+# every row of a matrix. NUL-delimited, so a newline in a file name makes no second name to select.
 all=()
-while IFS= read -r name; do
-  [ -n "$name" ] && all+=("$name")
-done < <(cd "$script_dir" && for f in test-pr-review-*.sh; do [ -e "$f" ] && printf '%s\n' "$f"; done | LC_ALL=C sort)
+while IFS= read -r -d '' name; do
+  all+=("$name")
+done < <(cd "$script_dir" && export LC_ALL=C && for f in test-pr-review-*.sh; do [ ! -e "$f" ] || printf '%s\0' "$f"; done)
 [ "${#all[@]}" -gt 0 ] || refuse "no test-pr-review-*.sh beside it in $(printf '%q' "$script_dir")"
 selected=("${all[@]}")
 if [ "${#named[@]}" -gt 0 ]; then
@@ -53,9 +53,9 @@ if [ "${#named[@]}" -gt 0 ]; then
   for name in "${named[@]}"; do
     found=""
     for other in "${all[@]}"; do [ "$other" != "$name" ] || found=1; done
-    [ -n "$found" ] || refuse "no such suite: $(printf '%q' "$name") (want file names out of: ${all[*]})"
+    [ -n "$found" ] || refuse "no such suite: $(printf '%q' "$name") (want file names out of: $(printf '%q ' "${all[@]}"))"
     for other in ${selected[@]+"${selected[@]}"}; do
-      [ "$other" != "$name" ] || refuse "suite named twice: $name"
+      [ "$other" != "$name" ] || refuse "suite named twice: $(printf '%q' "$name")"
     done
     selected+=("$name")
   done

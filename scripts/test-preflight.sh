@@ -637,6 +637,20 @@ signal_rc=$?
   || ko "a TERM under --jobs: exit $signal_rc -- $(cat "$TMP/signal.out")"
 [ -z "$(ls -A "$TMP/jobs_tmp")" ] && ok "...leaving no scratch behind" \
   || ko "--jobs left scratch behind: $(ls -A "$TMP/jobs_tmp")"
+# A signal once every step has ended: an exported printf sends it as the summary is printed.
+tree jobs_late_signal
+out=$(
+  printf() {
+    case "${2:-}" in *' passed, '*) kill -TERM $$ ;; esac
+    builtin printf "$@"
+  }
+  export -f printf
+  "$PF" --root "$T" --jobs 2 syntax modes 2>&1
+)
+rc=$?
+[ "$rc" -eq 130 ] && has_line 'preflight: 2 passed, 0 failed, 0 skipped' "$out" \
+  && ok "a signal as the summary prints is exit 130 as well" \
+  || ko "a TERM at the summary: exit $rc -- $out"
 for bad in 0 2x 08 '' 1000; do
   expect "--jobs $(printf '%q' "$bad") is refused" 2 '--jobs takes a whole number from 1 to 999' -- "$PF" --root "$T" --jobs "$bad" syntax
 done

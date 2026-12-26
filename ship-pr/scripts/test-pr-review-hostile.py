@@ -65,15 +65,15 @@ class SelectionControls(unittest.TestCase):
 
     NAMES = ["test-pr-review-a.sh", "test-pr-review-b.sh", "test-pr-review-c.sh"]
 
-    def run_runner(self, args, cuts=None):
+    def run_runner(self, args, cuts=None, extra=()):
         with tempfile.TemporaryDirectory(prefix="hostile shards ") as directory:
             root = Path(directory)
             runner = root / RUNNER.name
             shutil.copy2(RUNNER, runner)
             # Written in reverse, so the order the parts come out in is the runner's sort.
-            for name in reversed(self.NAMES):
+            for name in [*reversed(self.NAMES), *extra]:
                 suite = root / name
-                suite.write_text(f"#!/usr/bin/env bash\necho PROBE-RAN {name}\n")
+                suite.write_text(f"#!/usr/bin/env bash\necho PROBE-RAN {name!r}\n")
                 suite.chmod(0o755)
             tmp = root / "outer tmp with spaces"
             tmp.mkdir()
@@ -110,6 +110,15 @@ class SelectionControls(unittest.TestCase):
             with self.subTest(names=names):
                 result, ran = self.run_runner(names)
                 self.assertEqual((result.returncode, ran), (0, names), result.stdout + result.stderr)
+
+    def test_a_newline_in_a_file_name_makes_no_second_name(self):
+        """The list holds that file once, so neither half of its name is selectable."""
+        odd, other = "test-pr-review-local\ntest-other.sh", "test-other.sh"
+        result, ran = self.run_runner([other], extra=(odd, other))
+        self.assertEqual((result.returncode, ran), (2, []), result.stdout + result.stderr)
+        self.assertIn(f"no such suite: {other}", result.stderr)
+        result, ran = self.run_runner([odd], extra=(odd, other))
+        self.assertEqual((result.returncode, len(ran)), (0, 1), result.stdout + result.stderr)
 
     def test_refusals_run_nothing(self):
         cases = [
