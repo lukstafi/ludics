@@ -58,6 +58,7 @@ from ludics.checkprompts.tree import Report, Tree
 PACKAGE = "lib/ludics"
 TEMPLATES = "issue-wave/templates/"
 # A file is listed only once its readers have been looked up: cijobs.py skips the jobs its line leaves out.
+# A Markdown file that a unit module reads is listed, as cijobs.py skips the shards for any other.
 FILES = (
     "scripts/wake-lab.sh",
     "scripts/wake-lab-wsl.sh",
@@ -71,6 +72,9 @@ FILES = (
     "README.md",
     "lib/ludics/README.md",
     ".github/wave-brief.md",
+    "issue-planning/SKILL.md",
+    "issue-wave/references/coordinator-kit.md",
+    "ship-pr/SKILL.md",
     "scripts/prompt-word-ceilings.txt",
     "scripts/python-test-cuts.txt",
     "scripts/python-timings.py",
@@ -78,6 +82,7 @@ FILES = (
     "scripts/run-against-base.sh",
     "scripts/check-bidi-controls.sh",
     "scripts/check-jq-shapes.sh",
+    "scripts/check-mac-addresses.sh",
     "scripts/check-mkdir-claims.sh",
     "scripts/check-parse-guards.sh",
     "scripts/check-prompts.sh",

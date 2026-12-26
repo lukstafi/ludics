@@ -1,5 +1,5 @@
 """The command line and the file selection of the text guards (ludics#1626): check-bidi-controls.sh,
-check-mkdir-claims.sh and check-ps-pipes.sh are each ``run`` with their own usage text and judge.
+check-mac-addresses.sh, check-mkdir-claims.sh and check-ps-pipes.sh are each ``run`` with their own usage text and judge.
 
 THE COMMAND LINE (closed): ``[--root DIR]``, ``[--] FILE...`` or ``-h | --help`` alone. ``--root``
 is given once, not empty, and never beside a file; every word after ``--`` is a file; any other

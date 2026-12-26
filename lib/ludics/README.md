@@ -46,6 +46,7 @@ lib/ludics/winargs.py            that quoting, loadable under any python3 (cache
 lib/ludics/bgrun.py              bg-run.sh wait's verdict line: parse, its one reader
 lib/ludics/trackedfiles.py       the text guards' command line and file selection: --root, named
                                  files and --, and which tracked files a sweep reads (#1626)
+lib/ludics/checkmac.py           check-mac-addresses.sh: no hardware address in a tracked file (#2110)
 lib/ludics/grammar.py            THE GRAMMAR FLOOR (#936): the config grammar version this checkout
                                  reads (.github/fleet-leg, .github/ship-pr-merge-build), and when
                                  each later directive was added
@@ -356,8 +357,8 @@ need fails there as missing: the launcher suite, whose "fixture copy" section pi
 copies, `test-pr-review-lib.sh`, `test-post-merge-cleanup.sh` and `scripts/test-py.sh`. A new file
 that such a suite reads needs its entry.
 
-The suites of the lint guards also judge files across the checkout, each by its guard's scope, and
-`test-wake-lab.sh` looks for a hardware address in tracked files. `owed` names them in one fixed note,
+The suites of the lint guards also judge files across the checkout, each by its guard's scope.
+`owed` names them in one fixed note,
 the same for every diff: check the guard's own scope before carrying a green of one.
 
 ```
@@ -454,6 +455,22 @@ lib/ludics/README.md
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
+issue-planning/SKILL.md
+    lib/ludics/tests/test_agecheck.py
+    lib/ludics/tests/test_planclaim.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+issue-wave/references/coordinator-kit.md
+    lib/ludics/tests/test_fleetworker_wave_loop.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+ship-pr/SKILL.md
+    lib/ludics/tests/test_prreview_mergebuild.py
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
 scripts/prompt-word-ceilings.txt
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
@@ -474,6 +491,9 @@ scripts/check-bidi-controls.sh
 
 scripts/check-jq-shapes.sh
     scripts/test-check-jq-shapes.sh
+
+scripts/check-mac-addresses.sh
+    scripts/test-preflight.sh
 
 scripts/check-mkdir-claims.sh
     scripts/test-check-mkdir-claims.sh
@@ -625,14 +645,21 @@ trackedfiles.py
     lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_checkbidi.py
+    lib/ludics/tests/test_checkmac.py
     lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_checkpspipe.py
+
+checkmac.py
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_trackedfiles.py
+    lib/ludics/tests/test_checkmac.py
 
 checkbidi/__main__.py checkbidi/scanner.py
     scripts/test-check-bidi-controls.sh
     scripts/test-preflight.sh
     lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_checkbidi.py
+    lib/ludics/tests/test_checkmac.py
     scripts/test-check-mkdir-claims.sh
     lib/ludics/tests/test_checkmkdir.py
     scripts/test-check-ps-pipes.sh

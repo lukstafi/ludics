@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Exercises wake-lab.sh with shim `curl`/`python3`/`ssh` on PATH -- no router, no network, no
 # ssh. What it pins is what ludics-lite#31 split the script into: the tracked half (the lore, the
-# router endpoints, the aliases, the dispatch) must carry no hardware addresses, and the untracked
+# router endpoints, the aliases, the dispatch) must carry no hardware addresses (which
+# check-mac-addresses.sh holds every tracked file to), and the untracked
 # half (~/.config/wake-lab/hosts.sh) must be what every MAC actually comes from. It also pins the
 # `--help` range, which used to be the hard-coded `2,20p` that silently truncated a grown header.
 #
@@ -3249,84 +3250,11 @@ for b in minix:minix-amd-linux rog:rog-nv-linux; do
   fi
 done
 
-# --- no hardware addresses in the repository ----------------------------------------------------
-# The point of the split. Anything MAC-shaped in a tracked file is a leak, except the example
-# file's 00:00:00 placeholders (and this script's own aa:bb:cc fixtures, which name no hardware).
-# Both separators, because magic_packet() strips `:` and `-` alike: a MAC pasted in with hyphens,
-# the spelling Windows prints, is every bit as much a leak as the colon-separated one, and a guard
-# that reads only half of what the script accepts promises more than it checks. Each hit is printed as `file:line:<address>`,
-# so the placeholder filter can anchor on the address itself: a line carrying both a placeholder
-# and a real MAC still reports the real one.
-mac_hits() { # mac_hits <file...> -- the MAC-shaped literals in those files, placeholders aside
-  grep -oHInEi -- '([0-9a-f]{2}[:-]){5}[0-9a-f]{2}' "$@" 2>/dev/null \
-    | grep -vEi '(00[:-]00[:-]00|aa[:-]bb[:-]cc)([:-][0-9a-f]{2}){3}$'
-}
-# The negative control: a scan that cannot fail proves nothing, and this one is two greps deep.
-# Assembled at runtime, because a real-shaped address written out here would be a hit itself.
-for sep in : -; do
-  leak_mac=$(printf 'de%sad%sbe%sef%s12%s34' "$sep" "$sep" "$sep" "$sep" "$sep")
-  printf 'eth_mac_of() { echo %s; }\n' "$leak_mac" > "$TMP/leaky.sh"
-  [ -n "$(mac_hits "$TMP/leaky.sh")" ] && ok "the MAC scan catches a real-shaped address ($sep)" \
-    || ko "the MAC scan does not catch $leak_mac, so its verdict below means nothing"
-done
-[ -z "$(mac_hits "$EXAMPLE")" ] && ok "...and passes the example file's placeholders" \
-  || ko "the example file carries a non-placeholder MAC: $(mac_hits "$EXAMPLE")"
 # The template's IPs are site data too if they are the author's leases. RFC 5737's 192.0.2.0/24 is
 # the documentation range; anything in a private range here is a real address someone copied in.
 ex_ips=$(grep -oE '\b(10|127|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+\b' "$EXAMPLE")
-[ -z "$ex_ips" ] && ok "...and the example's IPs are documentation addresses, not a real LAN" \
+[ -z "$ex_ips" ] && ok "the example's IPs are documentation addresses, not a real LAN" \
   || ko "the example file carries private-range addresses: $ex_ips"
-
-# tracked_paths <checkout> -- its tracked files, absolute, NUL-delimited.
-# NUL-delimited because every line-based Git rendering C-quotes a pathname carrying a newline, a
-# quote, a backslash or -- under the default core.quotePath -- any non-ASCII byte, and the quoted
-# rendering names no file on disk. A line-based read would hand `[ -f ]` a miss and leave that
-# file unscanned, while the verdict below still said the repository carries no address.
-tracked_paths() {
-  local root="$1" f
-  (cd "$root" && git ls-files -z 2>/dev/null) | while IFS= read -r -d '' f; do
-    printf '%s\0' "$root/$f"
-  done
-}
-# macs_under <checkout> -- the leaks in what that checkout tracks.
-macs_under() {
-  local f
-  while IFS= read -r -d '' f; do
-    [ -f "$f" ] && mac_hits "$f"
-  done < <(tracked_paths "$1")
-}
-# The C-quoting control, for the same reason as the address control above: a scan that cannot
-# reach a quoted name proves nothing about the names this repository might grow. The fixture
-# carries both a newline and a non-ASCII byte, so it is quoted whatever core.quotePath says.
-quoted_repo="$TMP/quoted-name-repo"
-mkdir -p "$quoted_repo" &&
-  git -C "$quoted_repo" init -q 2>/dev/null &&
-  git -C "$quoted_repo" config user.email wake@lab.test &&
-  git -C "$quoted_repo" config user.name wake-lab-test || exit 1
-quoted_name=$(printf 'conf\nig-con\303\251.sh')
-printf 'eth_mac_of() { echo %s; }\n' \
-  "$(printf 'de%sad%sbe%sef%s12%s34' : : : : :)" >"$quoted_repo/$quoted_name"
-git -C "$quoted_repo" add -A >/dev/null 2>&1
-git -C "$quoted_repo" commit -qm 'a tracked name git quotes' >/dev/null 2>&1
-case "$(git -C "$quoted_repo" ls-files)" in
-'"'*) ok "the C-quoting fixture is a name git renders quoted" ;;
-*) ko "the fixture is not quoted, so the scan below proves nothing about quoted names" ;;
-esac
-[ -n "$(macs_under "$quoted_repo")" ] \
-  && ok "...and the MAC scan reaches a tracked file whose name git quotes" \
-  || ko "the MAC scan skips a tracked file whose name git quotes -- it would miss a leak there"
-
-# Tracked files, so a leak is judged by what the repository would publish. Before the first
-# commit of a new script `git ls-files` does not list it yet; scan scripts/ as well, always.
-ROOT_DIR=$(cd "$HERE/.." && pwd)
-tracked_count=0
-while IFS= read -r -d '' f; do tracked_count=$((tracked_count + 1)); done < <(tracked_paths "$ROOT_DIR")
-[ "$tracked_count" -gt 0 ] && ok "the repository's tracked files are readable to scan" \
-  || ko "git ls-files came back empty -- the scan below covers only scripts/"
-leaks=$( { macs_under "$ROOT_DIR"; for f in "$HERE"/*.sh; do [ -f "$f" ] && mac_hits "$f"; done; } \
-  | sort -u)
-if [ -z "$leaks" ]; then ok "no MAC address is tracked in the repository"
-else ko "MAC-shaped literals in tracked files:"; printf '%s\n' "$leaks"; fi
 
 lab_untouched "the suite as a whole"
 
