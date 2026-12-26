@@ -117,10 +117,20 @@ class PrsTally(unittest.TestCase):
         rc, lines = self.prs()
         self.assertEqual((rc, lines), (0, ["PRS o/r: no open PRs"]))
 
+    def test_the_heads_age_names_the_date_it_is_by(self) -> None:
+        """ludics#2120: a head pushed today from an old commit reads as the commit's age, so the line says so."""
+        def clock(seconds: int) -> str:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1_800_000_000 - seconds))
+
+        for date, created, said in ((clock(10_920), clock(200_000), "3h2m(commit)"), (clock(200_000), clock(540), "9m(opened)"),
+                                    ("", clock(180_000), "2d2h(opened)"), (clock(60), "", "1m(commit)"),
+                                    (clock(60), clock(60), "1m(commit)"), ("", "", "?"), (clock(-60), "", "?")):
+            self.assertEqual(supervision.head_age(date, created, 1_800_000_000), said)
+
     def test_the_steady_line_cuts_only_the_fields_that_move_with_the_clock(self) -> None:
         self.answer([pr(7, "claude/issue-7")])
         line = self.prs()[1][0]
-        self.assertRegex(line, r" head=[0-9]", "the writer prints the head's age (the line steady_prs_line reads)")
+        self.assertRegex(line, r" head=[0-9]+\S*\(commit\) ", "the writer prints the head's age (the line steady_prs_line reads)")
         self.assertEqual(supervision.steady_prs_line(line), "o/r#7 rounds=1 confirms=0 ci=green branch=current claude/issue-7: PR 7")
         for written, steady in (
                 ("o/r#7 rounds=2 ci=red branch=behind head=3h2m merge-build=412s/1800s draft claude/x: T head=1m",

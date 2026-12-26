@@ -49,6 +49,7 @@ class Times(Anchor):
                         FLEET_BOXES="here other", FLEET_LOCAL_BOX="here", FLEET_BOX_CORRECTNESS_SLOTS="here=2 other=1",
                         FLEET_SLOT_STATE=os.path.join(self.root, "slots"))
         self.merges: dict[str, Any] = {}
+        self.asked: list[str] = []
         self.registry: list[dict[str, Any]] = []
         self.now = at("20:00")
         self.whole_wave()
@@ -80,6 +81,7 @@ class Times(Anchor):
 
     def github(self, _cfg: object, args: list[str]) -> Any:
         self.assertEqual([args[:2], args[3:]], [["pr", "view"], ["--repo", "o/r", "--json", "state,mergedAt"]])
+        self.asked.append(args[2])
         return self.merges[args[2]]
 
     def times(self, listing: Done | None = None, real: bool = False) -> tuple[int, list[str]]:
@@ -123,6 +125,23 @@ class Times(Anchor):
                 f.write(json.dumps(line) + "\n")
         rc, lines = self.times()
         self.assertEqual((rc, lines), (0, [before[0], before[1] + "; 2 more refused a slot after waiting 90 min in all", *before[2:]]))
+
+    def test_github_is_asked_only_for_a_row_without_a_merge_time(self) -> None:
+        """ludics#2120: ``board close`` writes ``merged_at``; a row it closed before that, or one whose value
+        is no time, is asked."""
+        report = self.times()
+        self.assertEqual(self.asked, ["1", "2", "3"])
+        times = {f"t{n}": self.merges[str(n)]["mergedAt"] for n in (1, 2, 3)}
+        self.asked.clear()
+        self.row("w", "t1", merged_at=times["t1"])
+        self.row("w", "t3", merged_at="")
+        self.assertEqual(self.times(), report)
+        self.assertEqual(self.asked, ["2", "3"])
+        self.asked.clear()
+        for task, when in times.items():
+            self.row("w", task, merged_at=when)
+        self.assertEqual(self.times(), report)
+        self.assertEqual(self.asked, [])
 
     def test_a_box_that_does_not_answer_or_has_no_log_is_named(self) -> None:
         self.env["FLEET_BOXES"] = "here other asleep bare"

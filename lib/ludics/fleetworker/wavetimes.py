@@ -22,9 +22,10 @@ WHAT EACH FIGURE COUNTS
   the box (its registry record, reserved to concluded, matched by the box's exact name as the slot
   matches it) is taken out first and named beside the figure, since its slots are closed then. A slot reserved for a loop counts like any other, and so does the
   time a box was asleep or halted: idle is a slot nobody used, whatever the reason.
-- ``launch to merge``: for each merged task, GitHub's ``mergedAt`` of its row's PR less the row's
-  ``launched_at``, its first launch (boardstore.py's THE LAUNCH STAMP), so a relaunch is inside it. The
-  board has no merge time: its row and log are stamped when ``board close`` ran.
+- ``launch to merge``: for each merged task, when its row's PR merged less the row's ``launched_at``, its
+  first launch (boardstore.py's THE LAUNCH STAMP), so a relaunch is inside it. The merge time is the row's
+  ``merged_at``, which ``board close`` wrote from GitHub for the PR it closed (ludics#2120). GitHub is
+  asked, once per row, only for one that has none it can read: a row closed before that, or by hand.
 
 WHAT A MISSING LOG LINE DOES. batchlog.py has the closed list of batches that leave none. Such a batch
 adds nothing to ``slot waiting``, which is then too low if it waited, and its time reads as idle, so
@@ -123,7 +124,7 @@ class Tasks:
 
 
 def merge_time(cfg: Config, keys: dict[str, str]) -> datetime | str | None:
-    """When the row's PR merged; None for a PR GitHub says is not merged; else why it is not known."""
+    """When the row's PR merged, asked of GitHub; None for a PR GitHub says is not merged; else why it is not known."""
     if "pr" not in keys or "repository" not in keys:
         return "its row names no PR"
     named = f"{keys['repository']}#{keys['pr']}"
@@ -151,7 +152,7 @@ def tasks_of(cfg: Config, rows: Sequence[dict[str, Any]]) -> Tasks:
         if phase != "merged" and "pr" not in keys:
             out.unmerged.append(f"{task} ({phase})")
             continue
-        merge = merge_time(cfg, keys)
+        merge = when_of(fields.get("merged_at")) or merge_time(cfg, keys)
         if merge is None:
             out.unmerged.append(f"{task} (its PR is not merged)")
         elif isinstance(merge, str):

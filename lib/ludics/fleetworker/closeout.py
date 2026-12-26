@@ -12,8 +12,8 @@ WHAT IT DOES, in this order, each read before any write:
    omitted with ``--no-pr``) and ``standing`` are required, each within its takeover grammar; a missing or invalid one refuses,
    never guessed. ``standing`` is ``none`` for a task with no standing reservation.
 2. With a PR, GitHub, ``gh pr view``: the PR must be MERGED with a merge commit, and its head branch the row's
-   ``branch`` when the row has one (a wrong number typed is the slip this catches). The merge SHA is
-   read here and nowhere else; no flag names it. A split task still refuses a different branch:
+   ``branch`` when the row has one (a wrong number typed is the slip this catches). The merge SHA and
+   the merge time are read here and nowhere else; no flag names them. A split task still refuses a different branch:
    the refusal gives an exact shell-quoted board set, to run only after verifying the split's PR.
    No branch is inferred or changed by this verb.
 3. The registry: every id ``standing`` names must be this task's own record, with ``"standing": true``,
@@ -27,8 +27,10 @@ WHAT IT DOES, in this order, each read before any write:
    pass``, off the record's own ``checkout``. A GPU-home-box leg no batch ran under concludes
    ``not-launched`` there (execution.py's THE UNUSED LEG, #1109), and the line counts it.
 5. ``board log``, one line, unless the board already holds that exact line.
-6. With a PR, ``board set``: ``state`` ``merged #<n> at <sha>``, ``merge`` the full SHA, ``pr``, and ``agent`` when
-   given. It comes last, so a row reads done only once every step before it landed. A row already
+6. With a PR, ``board set``: ``state`` ``merged #<n> at <sha>``, ``merge`` the full SHA, ``merged_at``
+   GitHub's merge time as it spells it (ludics#2120; ``board times`` reads it), ``pr``, and ``agent`` when
+   given. A merge time GitHub does not give refuses nothing: the row gets none, and one it held for
+   another PR is emptied. The set comes last, so a row reads done only once every step before it landed. A row already
    holding those values is not written.
 7. With a verified merged PR and placements on the row (boardstore's THE PLACEMENTS, ludics#1310,
    ludics#1558), ``farside-close <wave> --task <task>`` runs after ``board set``, applying every gate of
@@ -131,7 +133,7 @@ from ludics.postmergecleanup.shellquote import bash_q
 USAGE = ("board close <wave> <task> [--pr <n> | --no-pr [--run <absolute-dir>]... [--cancelled]] [--agent <id>]"
          " [--evidence <text>]")
 OID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
-PR_FIELDS = "number,state,mergeCommit,headRefName"
+PR_FIELDS = "number,state,mergeCommit,mergedAt,headRefName"
 
 
 def refused(wave: str, task: str, why: str, rc: int = 1) -> cli.Exit:
@@ -183,8 +185,8 @@ def needed(wave: str, task: str, fields: dict[str, str], key: str, given: str = 
     return value
 
 
-def merged_sha(cfg: Config, wave: str, task: str, repo: str, pr: str, fields: dict[str, str]) -> str:
-    """The PR's merge SHA, from GitHub (the module's step 2)."""
+def merge_of(cfg: Config, wave: str, task: str, repo: str, pr: str, fields: dict[str, str]) -> tuple[str, str]:
+    """The PR's merge SHA and merge time ("" when GitHub gives none), from GitHub (the module's step 2)."""
     got = gh_json(cfg, ["pr", "view", pr, "--repo", repo, "--json", PR_FIELDS])
     if isinstance(got, str):
         raise refused(wave, task, f"{repo}#{pr} could not be read ({got}); nothing closed", 4)
@@ -204,7 +206,8 @@ def merged_sha(cfg: Config, wave: str, task: str, repo: str, pr: str, fields: di
     oid = cast(dict[str, Any], merge).get("oid") if isinstance(merge, dict) else None
     if not (isinstance(oid, str) and OID.fullmatch(oid)):
         raise refused(wave, task, f"{repo}#{pr} is MERGED, and GitHub names no merge commit for it; nothing closed")
-    return oid
+    when = data.get("mergedAt")
+    return oid, when if isinstance(when, str) else ""
 
 
 def to_conclude(wave: str, task: str, records: list[dict[str, Any]], ids: list[str], repo: str,
@@ -512,7 +515,7 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     pr = "" if no_pr else needed(wave, task, fields, "pr", flags.get("pr", ""))
     standing = needed(wave, task, fields, "standing")
     ids = [word for word in standing.split() if word != "none"]
-    sha = "" if no_pr else merged_sha(cfg, wave, task, repo, pr, fields)
+    sha, merged_at = ("", "") if no_pr else merge_of(cfg, wave, task, repo, pr, fields)
     done = listing(cfg)
     if done.unreachable:
         raise refused(wave, task, no_answer(done, f"the registry on {cfg.anchor}", "; nothing closed"), 4)
@@ -555,10 +558,11 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
         rc, said = step(cfg, ["board", "log", wave, line])
         if rc != 0:
             raise stopped("board log", rc, said)
-    wanted = {"state": f"merged #{pr} at {sha[:12]}", "merge": sha, "pr": pr, **({"agent": agent} if agent else {})}
+    wanted = {"state": f"merged #{pr} at {sha[:12]}", "merge": sha, "merged_at": merged_at, "pr": pr,
+              **({"agent": agent} if agent else {})}
     if no_pr:
         wanted = {"state": "done, no PR", **({"agent": agent} if agent else {})}
-    changed = [f"{key}={value}" for key, value in wanted.items() if fields.get(key) != value]
+    changed = [f"{key}={value}" for key, value in wanted.items() if fields.get(key, "") != value]
     if changed:
         rc, said = step(cfg, ["board", "set", wave, task, *changed])
         if rc != 0:
