@@ -562,6 +562,26 @@ printf 'said=%s\n' "$said"
 """
 
 
+# A whole reading of `git status`, for each far-side script that reports a tree's paths or their count
+# (OBSERVED_FROM, and both of leg.py's scripts). whole_status <git's arguments, its flags first>: git's
+# paths on stdout and exit 0, or, after whatever paths it listed, one line `git exit <N>: <its first
+# line>` on stderr and exit 1 when git failed, 2 when it exited 0 but warned (of a directory it could
+# not open, say, whose paths it does not list). One git call, its two streams kept apart: a second
+# call could differ from the first. One call is one moment's reading: a tree that changes after it, or
+# as git walks it without a warning, is outside the claim (ludics#2104).
+# Descriptor 3 is the caller's stdout for that call only. One the shell inherited there (a slot's lock
+# can be) is put back after it, and git is not given it, so nothing git leaves running holds the pipe.
+WHOLE_STATUS = r"""whole_status() {
+  local warned rc=0 nl=$'\n'
+  { warned=$(git "$@" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
+  [ "$rc" != 0 ] || [ -n "$warned" ] || return 0
+  printf 'git exit %s: %s\n' "$rc" "$(printf '%s' "${warned%%"$nl"*}" | LC_ALL=C tr -d '\000-\037\177')" >&2
+  [ "$rc" = 0 ] || return 1
+  return 2
+}
+"""
+
+
 # Far side of `--observed-from <checkout>`, on the execution host: the checkout's HEAD, the commit a
 # conclusion records instead of a SHA copied by hand (ludics-lite#561). Arg: the checkout. Prints one
 # `head=` line, or, exiting 1, one `checkout=` line (`missing`: no such directory; `headless`: no
@@ -569,13 +589,11 @@ printf 'said=%s\n' "$said"
 # is not clean, one `dirty=` line (``observed_head``'s warning, ludics-lite#732): the count of
 # `git status --porcelain` entries, or `unreadable`: git failed or warned (a directory it could
 # not open, whose paths it then does not list, so no count of the others is whole; ludics#2104).
-# A warning is what the read with stderr has and the one without it lacks.
-OBSERVED_FROM = r"""co="$1"
+OBSERVED_FROM = WHOLE_STATUS + r"""co="$1"
 [ -d "$co" ] || { printf 'checkout=missing\n'; exit 1; }
 head=$(git -C "$co" rev-parse --verify -q 'HEAD^{commit}') || { printf 'checkout=headless\n'; exit 1; }
 printf 'head=%s\n' "$head"
-if said=$(git --no-optional-locks -C "$co" status --porcelain 2>&1) &&
-  left=$(git --no-optional-locks -C "$co" status --porcelain 2>/dev/null) && [ "$said" = "$left" ]; then
+if left=$(whole_status --no-optional-locks -C "$co" status --porcelain 2>/dev/null); then
   [ -z "$left" ] || printf 'dirty=%s\n' "$(printf '%s\n' "$left" | grep -c '')"
 else
   printf 'dirty=unreadable\n'

@@ -20,12 +20,14 @@ own program written over the generated one, keeping this class for the directory
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -217,3 +219,28 @@ def failing_git(*text: str, status: int = 124) -> Generator[FakeTool]:
     with FakeTool("git") as git:
         git.route((When(text=text), Answer(status, "", "timed out\n")), through=os.path.abspath(real))
         yield git
+
+
+_WARNS_ONCE = """\
+#!/bin/sh
+for a; do
+  [ "$a" = status ] || continue
+  echo status >>"$0.reads"
+  [ -e "$0.warned" ] || { : >"$0.warned"; echo "warning: could not open directory 'shut/'" >&2; }
+  break
+done
+exec %s "$@"
+"""
+
+
+@contextlib.contextmanager
+def git_warning_once() -> Generator[Callable[[], int]]:
+    """The real git first on PATH, its first ``status`` alone warning on stderr, as over a directory it
+    cannot open that is gone by the next call. Yields the count of ``status`` calls so far (#2104)."""
+    real = shutil.which("git")
+    assert real is not None
+    with FakeTool("git") as git:
+        path = Path(git.dir, "git")
+        path.write_text(_WARNS_ONCE % shlex.quote(os.path.abspath(real)), encoding="utf-8")
+        reads = Path(f"{path}.reads")
+        yield lambda: len(reads.read_text(encoding="utf-8").splitlines()) if reads.exists() else 0

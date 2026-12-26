@@ -285,7 +285,7 @@ After the run, beside the warning that the runner moved HEAD, a worktree the run
 changed or untracked paths is said (``WARNING: <wt> has N uncommitted path(s) after the run``,
 ludics-lite#749): the next leg sets that worktree aside (THE DIRTY WORKTREE), and the runner that
 auto-promoted goldens into it should be caught by the leg that ran it. Where git warned as it read
-the tree (``tree_state``), the warning says that instead of a count, which would not be whole, and the
+the tree (``whole_status``), the warning says that instead of a count, which would not be whole, and the
 tree is not clean for THE OWED RECORD or the control either (ludics#2104). It is a warning, never a status. It is not printed when
 the control patch was applied (the after-control check judges that state) or when the main run
 already recorded the dirt as NO CONTROL.
@@ -1534,7 +1534,7 @@ while True:
 # name; the --worktree as the caller gave it), the queue poll, retry eligibility, the wrapper's word count and words
 # (fleet-worker.sh's own verb and flags, ending before its `--`), each run's nested-slot flags'
 # count and words, then the runner's argv.
-LEG = NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
+LEG = execution.WHOLE_STATUS + NOT_HOME + PIN + SWEEP + WORKTREE + FLOOR + BASE + GATE + f"short_bound={SHORT_BOUND}\n" + r"""co=$(expand_tilde "$1") wt=$(expand_tilde "$2") remote="$3" rev="$4" want="$5" pname="$6" request="$7" fetch_timeout="$8" token="$9" fname="${10}" no_config="${11}" min_free="${12}" base="${13}" lock_wait="${14}" rkind="${15}" host="${16}" wgiven="${17}" poll="${18}" can_yield="${19}" nwrap="${20}"
 # THE STOP's pid line came first, in the stub (``ack_stub``): this body is sent only once it was read.
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}; wt=${wt:-/}
@@ -1552,13 +1552,23 @@ ref="refs/fleet-leg/$$"; results=""; planned=""; run_state=""; run_record=""; re
 say() { printf 'EXECUTION LEG %s: %s\n' "$BOX" "$*" >&2; }
 # What the leg's line says of a worktree that dirt let pass: `clean`, or `UNREAD (<why>)` where git's
 # read is not silent. Git exits 0 with a warning, which dirt drops, when it cannot open a directory,
-# whose paths it then does not list (ludics#2028). It refuses nothing. After a run, tree_state <path>
-# <dirt's output>: `clean` then means that those paths are all git had to say.
+# whose paths it then does not list (ludics#2028). It refuses nothing.
 tree_state() {
   local said rc=0
   said=$(git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) || rc=$?
-  if [ "$rc" = 0 ] && [ "$said" = "${2-}" ]; then printf 'clean'; return; fi
+  if [ "$rc" = 0 ] && [ -z "$said" ]; then printf 'clean'; return; fi
   printf 'UNREAD (git exit %s: %s)' "$rc" "$(printf '%s\n' "$said" | head -n 1 | LC_ALL=C tr -d '\000-\037\177')"
+}
+# What a run left in $wt, by one whole_status: $left the paths git lists, $unread empty or `UNREAD
+# (<why>)`, the paths then not all; its exit status is whole_status's.
+left_after() {
+  local rc=0 nl=$'\n'
+  unread=""
+  left=$(whole_status -C "$wt" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) || rc=$?
+  [ "$rc" != 0 ] || return 0
+  unread="UNREAD (${left##*"$nl"})"  # whole_status's own line comes last
+  case "$left" in *"$nl"*) left=${left%"$nl"*} ;; *) left="" ;; esac
+  return "$rc"
 }
 # THE DIRTY WORKTREE (see the header). unfit <the words for changed paths>: 0 when no leg may run in $wt as
 # it stands, $wrong saying what is wrong with it; tree_state's reading, so a warning of git's counts.
@@ -1887,14 +1897,8 @@ said() {
   printf "EXECUTION LEG %s: end of the run report (%s run)\n" "$box" "$tag" >&2
   rm -f "$out"
 }
-# The paths the main run left in the worktree; 1, git's words on stderr, when git failed or warned
-# (tree_state's reading).
-run_left() {
-  local left said
-  left=$(git status --porcelain --untracked-files=all --ignore-submodules=none) || return 1
-  said=$(git status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) && [ "$said" = "$left" ] || return 1
-  printf "%s" "$left"
-}
+""" + execution.WHOLE_STATUS + r"""# The paths the main run left in the worktree, a whole_status.
+run_left() { whole_status status --porcelain --untracked-files=all --ignore-submodules=none; }
 # THE OWED RECORD (see the header): judge the main runner's tree before another hook can change it.
 publish_owed() {
   local now dirty orc receipt rrc py FLEET_LEG_RECEIPT_DIR
@@ -2035,9 +2039,8 @@ now=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)
 [ "$now" = "$head" ] || say "WARNING: HEAD of $wt is ${now:-unreadable} after the run, not $head (the runner moved it)"
 # A worktree the run left dirty (ludics-lite#749), unless the control's checks below judge it.
 if ! grep -qx applied "$results" && [ -z "$(fact dirty)" ]; then
-  if left=$(dirt "$wt"); then
-    state=$(tree_state "$wt" "$left")
-    if [ "$state" != clean ]; then say "WARNING: $wt cannot be read whole after the run: $state${left:+; git lists $(listed "$left")}"
+  if left_after || [ "$?" = 2 ]; then
+    if [ -n "$unread" ]; then say "WARNING: $wt cannot be read whole after the run: $unread${left:+; git lists $(listed "$left")}"
     elif [ -n "$left" ]; then say "WARNING: $wt has $(printf '%s\n' "$left" | grep -c '') uncommitted path(s) after the run ($(printf '%s\n' "$left" | head -n 3 | tr '\n' ';')): the runner left them, and the next leg sets this worktree aside, or refuses it where it cannot"
     fi
   else
@@ -2095,8 +2098,8 @@ if [ "$(fact revert)" != ok ] && grep -qx applied "$results"; then
 fi
 # Reverted is not clean: the control run may have left files of its own, or moved HEAD.
 if grep -qx applied "$results"; then
-  left=$(dirt "$wt") || left="(git status failed)"
-  state=$(tree_state "$wt" "$left"); [ "$state" = clean ] || left=$(printf '%s\n' "$state" "$left")
+  left_after || [ "$?" = 2 ] || left="(git status failed)"
+  [ -z "$unread" ] || left=$(printf '%s\n' "$unread" "$left")
   now=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)
   if [ -n "$left" ] || [ "$now" != "$head" ]; then
     say "NO CONTROL: after the control run $wt is not clean at $head ($(printf '%s\n' "$left" | head -n 3 | tr '\n' ';') HEAD ${now:-unreadable}), which a later leg sets aside, or refuses where it cannot; no control verdict"

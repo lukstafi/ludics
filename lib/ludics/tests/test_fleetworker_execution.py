@@ -33,7 +33,7 @@ from ludics.fleetworker.execution import (
 )
 from ludics.fleetworker.gate import integration_rows
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, UNREACHABLE, Done, carried_bg_run
-from ludics.tests.fake import Answer, FakeTool
+from ludics.tests.fake import Answer, FakeTool, git_warning_once
 
 SHA = "a" * 40
 
@@ -2148,6 +2148,24 @@ class LeftoverWarning(unittest.TestCase):
             finally:
                 os.chmod(shut, 0o700)
             self.assertEqual(facts(), ["dirty=2"])
+            with git_warning_once() as reads:
+                self.assertEqual((facts(), reads()), (["dirty=unreadable"], 1), "one call is the whole reading")
+                self.assertEqual((facts(), reads()), (["dirty=2"], 2))
+
+    def test_a_whole_status_keeps_the_callers_descriptor_3(self) -> None:
+        """#2104: a slot's lock can be inherited there. Git is not given it, and the shell has it after."""
+        with FakeTool("git") as git, tempfile.TemporaryDirectory() as d:
+            Path(git.dir, "git").write_text(
+                "#!/bin/sh\nif (: >&3) 2>/dev/null; then echo open; else echo closed; fi\n", encoding="utf-8")
+            bash = "/bin/bash" if os.path.exists("/bin/bash") else "bash"  # 3.2 on macOS
+            tail = 'whole_status status; echo "$?"; if { : >&3; } 2>/dev/null; then echo kept >&3; else echo none; fi'
+            for given, want, held in (('exec 3>"$1"; ', "closed\n0\n", "kept\n"), ("exec 3>&-; ", "closed\n0\nnone\n", "")):
+                with self.subTest(given=given):
+                    file = Path(d, "held")
+                    file.write_text("", encoding="utf-8")
+                    done = subprocess.run([bash, "-c", execution.WHOLE_STATUS + given + tail, "_", str(file)],
+                                          check=True, capture_output=True, text=True)
+                    self.assertEqual((done.stdout, file.read_text(encoding="utf-8")), (want, held), done.stderr)
 
 
 class ThePaths(unittest.TestCase):

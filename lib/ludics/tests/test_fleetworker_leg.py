@@ -28,6 +28,7 @@ from ludics import cli, grammar
 from ludics.fleetworker import execution, farside, farsideclose, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
+from ludics.tests.fake import git_warning_once
 
 
 REFUSED = "Could not resolve hostname box: Name or service not known"
@@ -1661,6 +1662,27 @@ class OwedReceipt(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertRegex(done.stderr, "warning: .*shut")
                 self.assertIn("WARNING: owed-record hook skipped: git could not read the whole worktree (above)\n", done.stderr)
+                self.assertNotIn("hook invoked", done.stderr)
+                self.assertEqual("dirty=unreadable" in results.read_text().splitlines(), bool(patch), results.read_text())
+
+    def test_a_warning_in_the_one_read_of_the_worktree_counts(self) -> None:
+        """#2104: git warned in the first read alone, which is the only one each check makes."""
+        for owed, patch in (("hook", ""), ("", "a patch")):
+            with self.subTest(owed=owed), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                wt, fw, _py, head = self._setup_repo(root)
+                results = root / "results"
+                results.write_text("")
+                with git_warning_once() as reads:
+                    done = subprocess.run(
+                        [*runs_command(wt), patch and str(root / patch), str(results), "testbox", str(fw), head, "", "",
+                         owed, "req", str(root / "record"), str(root / "pointer"), "2", "--deadline", "30",
+                         RUNS_BASH, "-ec", "true"],
+                        capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
+                    )
+                    self.assertEqual((done.returncode, reads()), (0, 1), done.stderr)
+                self.assertIn("git exit 0: warning: could not open directory 'shut/'\n", done.stderr)
+                self.assertEqual("owed-record hook skipped: git could not read" in done.stderr, bool(owed), done.stderr)
                 self.assertNotIn("hook invoked", done.stderr)
                 self.assertEqual("dirty=unreadable" in results.read_text().splitlines(), bool(patch), results.read_text())
 
