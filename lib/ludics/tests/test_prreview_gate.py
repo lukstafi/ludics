@@ -1640,6 +1640,13 @@ class RunningPause(unittest.TestCase):
             run_row = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tqueued\tpending\t1"
             _, _, clk = wait("", runs_at=lambda _at: run_row, wait_for=600)
             self.assertEqual(clk.sleeps, [60, 120, 240, 180])
+        cancelled = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tcompleted\tcancelled\t1"
+        with self.subTest("the stopped runs' grace, of a wait with no recovery"):
+            rc, gate, clk = wait("", runs_at=lambda _at: cancelled)
+            self.assertEqual((rc, gate.verdict, clk.sleeps), (4, "unjudged", [60, 120, 120]))
+        with self.subTest("control: a recovery's wait does not end with that grace"):
+            _, _, clk = wait("", runs_at=lambda _at: cancelled, recover=lambda _orphans, _runs: Idle(), wait_for=600)
+            self.assertEqual(clk.sleeps, [60, 120, 240, 180])
         with self.subTest("control: a recovery's own wait keeps its pauses"):
             _, _, clk = wait("", recover=lambda _orphans, _runs: Wait(), wait_for=400)
             self.assertEqual(clk.sleeps, [60, 120, 220])

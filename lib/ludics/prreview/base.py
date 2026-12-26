@@ -2072,6 +2072,8 @@ class Wait:
         while True:
             rnd = _Round()
             refusal = ""
+            # Where the absence grace alone holds this round: the second at which it is over.
+            grace_ends: int | None = None
             # A round that waits a quota hold out between its reads is two moments, not one: what it
             # read before the hold may have moved by its end. No verdict is taken from such a round;
             # it is read again whole (``held_over``), as the checks gate does.
@@ -2151,6 +2153,7 @@ class Wait:
                     age = age_of(seen, b.clock.time())
                     if age is not None and age < grace:
                         hold = True
+                        grace_ends = now + grace - age
                 if not hold and self.tip_read() == tip:
                     if self.held_over():
                         continue
@@ -2175,6 +2178,8 @@ class Wait:
                 elif now - grace_from >= grace:
                     settle_why = (f"(waited {(now - started) // 60} min: no run for the tip appeared and"
                                   " none is in flight for it — the verdicts above may trail it)")
+                else:
+                    grace_ends = grace_from + grace
                 # The settle accepts verdicts about an OLDER commit: confirm the tip first.
                 if settle_why and self.tip_read() == tip:
                     if self.held_over():
@@ -2185,12 +2190,14 @@ class Wait:
                     waited_note = settle_why
                     self.keep_pages(rnd, tip, settle_why)
                     break
-            elif rnd.inflight == 0 and rnd.nogo_at_tip > 0 and now - grace_from >= grace:
-                waited_note = ("(the tip's newest run completed stopped-not-judged and no replacement"
-                               " appeared within the grace — NOT absence and NOT a verdict: re-run the"
-                               " workflow; a cancelled run's note names the command)")
-                no_tip_verdict = True
-                break
+            elif rnd.inflight == 0 and rnd.nogo_at_tip > 0:
+                if now - grace_from >= grace:
+                    waited_note = ("(the tip's newest run completed stopped-not-judged and no replacement"
+                                   " appeared within the grace — NOT absence and NOT a verdict: re-run the"
+                                   " workflow; a cancelled run's note names the command)")
+                    no_tip_verdict = True
+                    break
+                grace_ends = grace_from + grace
             if not now - started < wait_for:
                 if self.args.snapshot:
                     detail = f"; {refusal}" if refusal else ""
@@ -2209,7 +2216,7 @@ class Wait:
                 beat = now
             # The budget's pause: the interval after a round that saw the branch move (its tip, its
             # runs, what the round made of them), doubling toward the build cap while it sits still,
-            # and capped at what is left of the ceiling.
+            # and capped at what is left of the ceiling, and of the grace that alone holds the round.
             sig = "|".join((
                 tip, str(rnd.red), str(rnd.pend), str(rnd.inflight), str(rnd.uncovered),
                 str(rnd.red_at_tip), str(rnd.nogo_at_tip), str(rnd.norun), str(rnd.tip_unjudged),
@@ -2219,6 +2226,8 @@ class Wait:
             last_sig = sig
             last_pause = sleep_for
             remaining = started + wait_for - now
+            if grace_ends is not None:
+                remaining = min(remaining, max(0, grace_ends - b.clock.now()))
             sleep_for_poll(
                 b.clock, min(sleep_for, remaining), backed_off=sleep_for > knobs.checks_interval,
                 subject=f"base {shlex.quote(repo)} {shlex.quote(branch)}",
@@ -2622,7 +2631,11 @@ class Wait:
             return False
         jobs = self.b.advisory_red(own.run_id, own.attempt)[0] if self.args.advisory_red else []
         rnd.advisory_red.extend((f.name, tip, own.run_id, job, concl) for job, concl in jobs)
-        if not jobs:
+        if jobs:
+            named = ", ".join(f"{tsv(job)} ({tsv(concl)})" for job, concl in jobs)
+            out.append(f"  advisory-red  {f.name} — {own.conclusion} at {tip[:8]} ({own.created_at}), under another"
+                       f" commit's newer run, only in advisory job(s): {named}  {own.url}\n")
+        else:
             rnd.red += 1
             rnd.red_at_tip += 1
             out.append(f"  RED      {f.name} — {own.conclusion} at {tip[:8]} ({own.created_at}), under another"

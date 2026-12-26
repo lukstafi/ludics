@@ -581,6 +581,38 @@ class WaitLoop(unittest.TestCase):
         self.assertIn("(waited 2 min: no run for the tip appeared", out)
         self.assertEqual(clock.slept, [30, 30, 30, 30], "four rounds of thirty seconds spend the grace")
 
+    def test_a_pause_ends_with_the_absence_grace(self) -> None:
+        """A round the absence grace alone holds is read again at its end, not a backoff step past it
+        (its third pause was 240 s)."""
+        green: dict[str, object] = {"conclusion": "success", "id": 1}
+        stopped: dict[str, object] = {"conclusion": "cancelled", "head_sha": C, "id": 9}
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None, "head_sha": C, "id": 9}
+        unproven: dict[str, Answer] = {f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
+            {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
+            f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "src/main.ml"}]})}
+        newcomer: dict[str, Answer] = {
+            "repos/o/r/actions/workflows?per_page=100": json.dumps(
+                {"workflows": [{"id": 1, "name": "ci"}, {"id": 2, "name": "lint"}]}),
+            "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs()}
+        # The clock starts at 08:00:00Z: this run of the tip dates it 20 s old.
+        dated = runs({**green, "head_sha": C, "created_at": "2027-01-15T07:59:40Z"})
+        for name, answers, wait, code, slept, says in (
+            ("no run for the tip", world(C, runs({**green, "head_sha": A}), **unproven), 900, 0, [60, 120, 120],
+             "(waited 5 min: no run for the tip appeared"),
+            ("the tip's own run stopped", world(C, runs(stopped, {**green, "head_sha": A})), 900, 4, [60, 120, 120],
+             "no replacement appeared within the grace"),
+            ("a workflow with no run yet", world(C, dated, **newcomer), 900, 0, [60, 120, 100], "green (tip"),
+            ("the wait's own end is sooner", world(C, runs({**green, "head_sha": A}), **unproven), 200, 4, [60, 120, 20],
+             "ceiling of 3 min reached"),
+            ("control: a run in flight is not held by the grace", world(C, runs(going)), 600, 4, [60, 120, 240, 180],
+             "ceiling of 10 min reached"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as state:
+                clock = FakeClock()
+                rc, out, err, _ = base_run(answers, ["main", f"--wait={wait}"], clock=clock, state=state)
+                self.assertEqual((rc, clock.slept), (code, slept), out + err)
+                self.assertIn(says, out)
+
     def test_a_docs_only_tip_settles_without_the_clock(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": A}),
                         **{f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
@@ -1779,6 +1811,9 @@ class AdvisoryStopped(unittest.TestCase):
                     "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}))
                 self.assertEqual(rc, code, out)
                 self.assertEqual(line in out, code == 1, out)
+                self.assertEqual(
+                    f"  advisory-red  ci — failure at {C[:8]} (2026-09-10T00:58:00Z), under another commit's newer run,"
+                    f" only in advisory job(s): {MAC} (failure)  https://x/1001\n" in out, code == 0, out)
                 if code == 0:
                     self.assertEqual(rows, [{"workflow": "ci", "sha": C, "run": "5", "job": MAC, "conclusion": "failure"}])
 
