@@ -299,7 +299,7 @@ alternates that answer it or are asleep. Nothing is read for fewer than two alte
 to answer, nor for a command with no kind (runtimes.py), nor where nothing is placed. A box
 that could not be read keeps its place, with an ``ASSIGN NOTE``; nothing is refused for it.
   The boundary: an assigned run is known to have started by its request id, or by its checkout, in
-the box's slots or log (batchlog.py's ``is_workers``), and a loop's by its record (``waiting_to_start``), so a batch of the worker's own in that checkout
+the box's slots or log (batchlog.py's ``is_workers``), a loop's so too or, once running, by its record (``waiting_to_start``), so a batch of the worker's own in that checkout
 reads as it; and where a batch there does not say which it is (an older fleet-worker's), only the runs
 of this call are counted.
 
@@ -1697,9 +1697,10 @@ def cpu_of(block: dict[str, Any]) -> bool | None:
 def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box) -> int:
     """THE RANKING: the correctness runs the registry has assigned to ``box`` that have still to take an
     ordinary slot: no batch running, waiting or since ended there names their request or their checkout. None
-    are counted where a batch does not say which it is, as it may be one of them. A loop's run
-    (``execution tip-run``) names neither to its slot: one in the reserved slot (``reserved_by``) takes no
-    other, and any other has its slot once its record is ``running``, which tip-run writes when it sees that."""
+    are counted where a batch does not say which it is, as it may be one of them. A run in the reserved
+    slot (``reserved_by``) takes no other. A loop's run names its request to its slot, but not one started
+    before ludics#2121: once such a run's record is ``running``, which tip-run writes when it has seen the slot
+    taken, it is no longer to start, however its batch and its record spell its checkout."""
     live = seen.live()
     if live is None:
         return 0

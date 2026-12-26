@@ -1796,17 +1796,24 @@ class Placement(AssignHarness):
                 rc, _, err = self.place(owed("a", host=None), answers=self.first(f"a.on-{box}"), records=[record], extra=["--skip", "tuf"])
                 self.assertEqual((rc, self.calls), (0, [["execution", "run", f"a.on-{box}"]]), err)
 
-    def test_a_loops_running_run_is_not_counted_beside_its_own_slot(self) -> None:
-        """The slot of ``execution tip-run`` names no request, and its record's checkout is only ``remote_checkout``."""
+    def test_a_loops_run_is_counted_once_from_its_dispatch_to_its_end(self) -> None:
+        """Its slot names the request (ludics#2121). One started before that names none, and its checkout as the
+        shell found it: behind a link, no words of the record's."""
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": "rog=3 minix=3"})
-        loop = {"request_id": "loop-1", "state": "running", "tip_run": True, "created_at": "2026-12-25T11:00:00+00:00",
-                "remote_checkout": "/srv/rog/loop", "handle": "bg-run:rog:/srv/runs/run-1",
-                "request": {"execution_host": "rog", "kind": "correctness", "worker": "coordinator", "transport": "coordinator"}}
-        batch = self.busy(1, 20)  # long enough that a second copy of it, on the free slot, would lose to minix
-        batch["record"]["batch"] |= {"checkout": None, "cwd": "/srv/rog/loop"}
-        self.boxes = {"rog": self.timed(30, batch, box="rog"), "minix": self.timed(45, box="minix")}
-        rc, _, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"), records=[loop], extra=["--skip", "tuf"])
-        self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-rog"]]), err)
+        launching = {"request_id": "loop-1", "state": "launching", "tip_run": True, "created_at": "2026-12-25T11:00:00+00:00",
+                     "request": {"execution_host": "rog", "kind": "correctness", "worker": "coordinator", "transport": "coordinator"}}
+        running = {**launching, "state": "running", "remote_checkout": "/srv/rog/loop", "handle": "bg-run:rog:/srv/runs/run-1"}
+        named = self.busy(1, 20, "loop-1", "/srv/rog/loop")  # so long that a second copy, on the free slot, would lose to minix
+        nameless = self.busy(1, 20)
+        nameless["record"]["batch"] |= {"checkout": None, "cwd": "/srv/rog/loop-7"}
+        for name, record, batch in (("its slot taken, not recorded running yet", launching, named),
+                                    ("recorded running", running, named),
+                                    ("recorded running, its slot older than the name", running, nameless)):
+            with self.subTest(name):
+                self.calls.clear()
+                self.boxes = {"rog": self.timed(30, batch, box="rog"), "minix": self.timed(45, box="minix")}
+                rc, _, err = self.place(owed("a", host=None), answers=self.first("a.on-rog"), records=[record], extra=["--skip", "tuf"])
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", "a.on-rog"]]), err)
 
     def test_the_line_says_why_a_box_has_no_estimate_and_what_was_compared(self) -> None:
         self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER, "FLEET_BOX_CORRECTNESS_SLOTS": "rog=1 minix=1"})

@@ -5267,6 +5267,10 @@ expect "--wait on a run still going says RUNNING (exit 3), concluding nothing" 3
 expect "--wait blocks on it and concludes it, from the request id alone" 0 "^TIP-RUN CONCLUDED tip-i pass testbox $tip /" -- \
   "${FWT[@]}" execution tip-run --wait tip-i --within 60
 grep -Fxq "TIP-RUN CONCLUDED tip-i pass testbox $tip $tdir" <<<"$out" && ok "...naming the directory the start printed" || ko "the conclusion line: $out"
+jq -se --arg co "$tco" 'map(select(.request == "tip-i")) | length == 1 and .[0].checkout == $co and (.[0].command | startswith("sh -c "))' \
+  "$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl" >/dev/null &&
+  ok "...its slot's line naming the request, its checkout and the command alone (ludics#2121)" ||
+  ko "the batch log: $(tail -n 3 "$HOME/.local/state/fleet-execution-slots/testbox/batches.jsonl")"
 # The anchor is lost once the conclusion has landed (ludics#1528): the read-back's verdict is unknown, and
 # ssh's own reason is on stderr.
 lose_after() { # <word>: SHIM_SSH_DROPS for the far sides after the first one given the word

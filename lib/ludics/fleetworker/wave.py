@@ -88,7 +88,7 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
                     runner, waveloop.py's THE RED LINES; ``leg``, the integration leg its command is,
                     needs ``integration`` and no ``backend``, and ``wake`` wakes the box a start goes
                     to: THE LEG and THE WAKE there; ``overdue_after``, a whole number of runs,
-                    default 2, needs a purpose naming a backend: tiprun.py, THE COVERAGE)
+                    default 2, needs a purpose naming a backend: tiprun.py, THE COVERAGE and THE TURN)
   split             {by, odd, even}: an A/B split of the wave's tasks  default: none
                     (waveprep.py, THE ISSUE-NUMBER SPLIT, whose NOTE it enables): ``by`` is
                     "issue-number", ``odd`` and ``even`` each name one of ``profiles``, the arm
@@ -420,6 +420,7 @@ LOOP_OPTIONAL = ("cpu", "integration", "poll", "reserve_slot", "standby", "failo
 LOOP_BACKEND = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # one ref component of the statement's name (loopstatement.py)
 FAILOVER_AFTER = 1800  # a loop's failover_after default: longer than about one cc tip run (ludics#1187)
 OVERDUE_AFTER = 2  # a loop's overdue_after default
+POLL = 300  # a loop's poll default, in seconds
 
 
 @dataclass(frozen=True)
@@ -449,7 +450,7 @@ class Loop:
     red_lines: str = ""  # THE RED LINES (waveloop.py): the pattern of a line naming a failing test; "" names none
     leg: str = ""  # THE LEG (waveloop.py): the declared integration leg the loop's command is
     wake: bool = False  # THE WAKE (waveloop.py): a start wakes its box first
-    overdue_after: int = OVERDUE_AFTER  # THE COVERAGE (tiprun.py): the runs of one other backend that make its own overdue
+    overdue_after: int = OVERDUE_AFTER  # THE COVERAGE (tiprun.py): the runs of one other backend that make its own overdue; and THE TURN there
 
     def places(self) -> list[tuple[str, str]]:
         """The (box, checkout) pairs its runs may start in: home, then the standby."""
@@ -888,7 +889,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         for flag in ("cpu", "integration", "wake"):
             if flag in entry and not isinstance(entry[flag], bool):
                 raise ValueError(f"{what}.{flag} must be true or false")
-        poll: Any = entry.get("poll", 300)
+        poll: Any = entry.get("poll", POLL)
         if not (isinstance(poll, int) and not isinstance(poll, bool) and poll > 0):
             raise ValueError(f"{what}.poll must be a positive whole number of seconds")
         if "reserve_slot" in entry and not isinstance(entry["reserve_slot"], bool):

@@ -33,7 +33,8 @@ In order, each step yielding rather than waiting:
     box, an unreadable mark, or a failed read refuses the run fail-closed, reserving nothing, while
     a lapsed mark or one on another box does not stop it; a mark written between that read and the
     reservation holds back at most this one run (the same boundary as THE RESERVED RUN). A run with
-    ``--reserved <id>`` yields far less (THE RESERVED RUN, below).
+    ``--reserved <id>`` yields far less (THE RESERVED RUN, below). A loop's start on a box free by all
+    of this may still be another loop's turn (THE TURN, below).
  3. ``execution run`` reserves and dispatches it, with every check the registry makes (lease,
     halt and the two records it admits: its triage, and a run marked as this verb's -- the payload
     is sent with ``"tip_run": true`` beside the request, registry.py's THE LOOP RUN UNDER A HALT,
@@ -50,6 +51,8 @@ In order, each step yielding rather than waiting:
     <runs> --wait 0``: one GPU token unless ``--cpu``, taken only if one is free at once, never
     queued behind or among the workers' batches, and with no ``--wait-window``. An enclosing
     slot's or measurement's marker is dropped first: a loop run is never part of another batch.
+    The slot is told the run's request id and checkout as a leg tells its own (batchlog.py,
+    ``LEG_ENV``), so its records say whose batch it is.
     That ``fleet-worker.sh`` is the box's own, run under the coordinator's fleet configuration
     (the prelude's ``fleet_worker``, ludics-lite#632: the roster, the anchor and its registry, the
     slot and token specs), never the box's own ``~/.config/fleet/env.sh``.
@@ -89,6 +92,35 @@ run without ``--reserved`` -- a GPU loop's -- yields as step 2 says (non-standin
 pending-window marks). A yield to a measurement or a pending window ends with that window's wave,
 task and deadline (registry.py, THE HOLDER'S FACTS, ludics#1698), so the loop's ``NOT STARTED`` line
 carries them.
+
+THE TURN (ludics#2121). A loop starts again at once after a pass, while one that was turned away tries
+again only a poll later, so under steady merges the busier of two loops on a box shut the other out.
+So a loop's start, once nothing above holds it, is turned away (``TIP-RUN NOT STARTED``, exit 1, nothing
+reserved) while another loop of its wave is overdue on the box and waits for it:
+  - A LOOP'S START is a run with ``--tip`` and ``--id-prefix`` and without ``--reserved``; the prefix is the
+    loop's name. Any other run (a targeted rerun, a hand-made id, a payload that is itself the file
+    at the mark's path) neither waits so nor is turned away so. Nor does a reserved run, which yields only
+    to measurement: a loop beside one that owns a slot of the box still yields to its every run, so no
+    backend's loop is homed there.
+  - WAITS: a start this verb turned away before its command (step 2, or this rule) leaves the mark
+    ``<prefix>.waiting`` beside its payload, which for ``wave loop`` is the wave's ``logs/``, shared by its
+    loops: ``{"wave", "loop", "box", "at", "poll", "overdue_after"}``, ``at`` in seconds since the epoch.
+    It holds from ``at`` for ``poll`` seconds and ``TURN_SLACK`` more, until the loop has tried
+    again; so a loop that has ended holds the others back for that long, once. Its next start removes
+    it, once reserved: a loop turned away by its own checkout, pin or slot holds nobody back.
+  - OVERDUE: this loop has started ``overdue_after`` runs on the box since the waiting one's newest there
+    (or at all, where it has none). Of loops that wait for each other's turn the one whose newest run is
+    oldest is held back by none, so they never all wait.
+  The two numbers are the loop's own, read as it is turned away from the wave file in the directory above
+its payload's, where ``wave loop`` has it: of the ``*.json`` files there that ``wave.load_wave`` takes, the
+entry of this loop on this box (of several, the longest ``poll`` and the least ``overdue_after``); with
+none, wave.py's defaults. A loop's entry is edited with its loop stopped, so it is what the driver waits by.
+The rule is here and not in the driver, which keeps the code it started with: to a driver, however old, a
+start turned away is the busy box it knows.
+  The mark is a convenience, never a reason to refuse: one that cannot be written is a ``TIP-RUN NOTE``,
+and one that is no regular file, does not read as above or is another wave's is passed over. Writing
+renames a new file over the path, so an absent path, a regular file, a symlink (itself, never its target), a FIFO or a device
+there is replaced, and a directory is the failed write.
 
 Started, the record is moved to ``running`` with the revision, checkout, handle and log; not
 started, anything reserved is concluded ``not-launched`` with the reason as evidence, so a box the
@@ -320,13 +352,17 @@ counted, though its commit lacks the merge. Exit 0; 2 usage, the wave file's inc
 registry or GitHub unread.
 """
 
+import contextlib
 import json
+import math
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -340,7 +376,8 @@ from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_
 from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import bound_commit, credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
-from ludics.fleetworker.wave import KINDS, OVERDUE_AFTER, Wave, load_wave
+from ludics.fleetworker.wave import KINDS, OVERDUE_AFTER, POLL, Loop, Wave, load_wave
+from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.sshlog import no_answer, refusal_note
 from ludics.fleetworker.transport import (
     bg_run_path,
@@ -368,6 +405,9 @@ SETTLE = 60  # seconds the far side waits for the slot's answer; `--wait 0` answ
 WITHIN = 480  # --wait's default bound on the box: under the 600 s tool cap with the calls around it
 HANDLE = re.compile(r"bg-run:([^:]+):(/.*)", re.DOTALL)
 RED = ("fail", "timeout")  # THE HALT NOTE's verdicts
+WAITING = ".waiting"  # THE TURN's mark: its name after the loop's prefix
+TURN_SLACK = 120  # seconds past its poll a waiting loop has to read the tip and the registry again
+wall: Callable[[], float] = time.time  # the mark's clock, the tests' seam
 HALT_COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 
@@ -377,10 +417,10 @@ HALT_TEST = re.compile(r"(?<![^\s(,;])test=([A-Za-z0-9_@./+-]+)")
 # backend a GPU-loop purpose or --pin-backend names (empty: none, nothing checked), the free-space floor in GiB
 # (FLEET_LEG_MIN_FREE_GIB, 0 for none), the base branch (empty: origin/HEAD's) and the flag it came
 # from, the fetch bound in seconds (FLEET_FETCH_TIMEOUT), the slot reservation (empty: none),
-# credit branch, tested sha and request (empty when inapplicable), then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
+# credit branch, tested sha and request (empty when inapplicable), this run's request id, then the command. Prints `base=` (THE BASE's words), `dir=` and `slot=held|ended|unsettled`
 # (and `said=`: for ended the log's first line, for unsettled bg-run.sh wait's), or one
 # TIP-RUN REFUSED line, exit 1, when nothing was started.
-FAR = PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}" credit_branch="${13}" tested="${14}" tested_run="${15}"; shift 15
+FAR = PIN + WORKTREE + FLOOR + BASE + r"""co="$1" sha="$2" runs="$3" fw="$4" kind="$5" settle="$6" backend="$7" min_free="$8" base="$9" base_how="${10}" fetch_timeout="${11}" reserved="${12}" credit_branch="${13}" tested="${14}" tested_run="${15}" request="${16}"; shift 16
 refuse() { printf '%s\n' "TIP-RUN REFUSED: $*"; exit 1; }
 [ -n "$runs" ] || runs="$(expand_tilde "$STATE")/tip-runs"
 [ -n "$fw" ] || fw="$(expand_tilde "$SKILLS_REPO")/issue-wave/scripts/fleet-worker.sh"
@@ -449,6 +489,8 @@ if [ -n "$credit_branch" ] && [ -x .github/fleet-loop-credit ]; then
   dirty=$(git status --porcelain </dev/null) && [ -z "$dirty" ] || refuse "unclean checkout after the credit query"
   if [ -n "$answer" ]; then printf 'credit=%s\n' "$answer"; exit 0; fi
 fi
+# Whose slot this is (batchlog.py, LEG_ENV): the command is the run itself, so no file marks its start.
+export FLEET_SLOT_LEG="$request"$'\n'"$#"$'\n\n'"$co"
 if [ "$kind" = cpu ]; then set -- --cpu -- "$@"; else set -- -- "$@"; fi
 [ -z "$reserved" ] || set -- --reserved "$reserved" "$@"
 dir=$(fleet_worker "$fw" execution slot --bg "$runs" --wait 0 "$@" </dev/null) || refuse "execution slot --bg did not start the run (above)"
@@ -880,6 +922,94 @@ def pending_on(cfg: Config, box: str) -> str | None:
     return None
 
 
+def turn_mark(parsed: TipRunArgs) -> str:
+    """The path of this loop's THE TURN mark, or '' for a run that is no LOOP'S START, or whose payload is
+    the file there, by whatever name or link: the mark would replace it."""
+    if not (parsed.tip and parsed.id_prefix) or parsed.reserved:
+        return ""
+    path = os.path.join(os.path.dirname(os.path.abspath(parsed.payload)), parsed.id_prefix + WAITING)
+    with contextlib.suppress(OSError):  # nothing there, or a link to nothing
+        if os.path.samefile(path, parsed.payload):
+            return ""
+    return path
+
+
+def own_terms(mark: str, loop: str, box: str) -> tuple[int, int]:
+    """(``poll``, ``overdue_after``) of the loop whose mark this is, off its wave file (THE TURN)."""
+    found: list[Loop] = []
+    try:
+        with os.scandir(os.path.dirname(os.path.dirname(mark))) as entries:
+            paths = [e.path for e in entries if e.name.endswith(".json") and e.is_file()]
+    except OSError:
+        paths = []
+    for path in paths:
+        with contextlib.suppress(cli.Exit):  # no wave file
+            wave = load_wave(path, "file (tip-run)")
+            found += [entry for entry in wave.loops.values() if f"{wave.wave}-{entry.name}" == loop and entry.box == box]
+    return (max((entry.poll for entry in found), default=POLL),
+            min((entry.overdue_after for entry in found), default=OVERDUE_AFTER))
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """THE TURN's mark, as read."""
+
+    wave: str
+    loop: str
+    box: str
+    at: float
+    poll: int
+    overdue_after: int
+
+
+def waiting_of(text: str) -> Waiting | None:
+    """A mark's text, or None for another shape; a field it does not know is a later writer's."""
+    try:
+        read: Any = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    fields = cast(dict[str, Any], read) if isinstance(read, dict) else {}
+    wave, loop, box, at = (fields.get(key) for key in ("wave", "loop", "box", "at"))
+    poll, after = fields.get("poll"), fields.get("overdue_after")
+    if not (isinstance(wave, str) and isinstance(loop, str) and loop and isinstance(box, str) and isinstance(at, float)
+            and type(poll) is int and 0 < poll < 10**9 and type(after) is int and after > 0):
+        return None
+    return Waiting(wave, loop, box, at, poll, after)
+
+
+def waiting_loops(mark: str, wave: str, box: str) -> list[Waiting]:
+    """The other loops of ``wave`` whose marks beside ``mark`` say they wait for ``box`` now (THE TURN)."""
+    found: list[Waiting] = []
+    try:
+        with os.scandir(os.path.dirname(mark)) as entries:
+            paths = sorted(e.path for e in entries if e.name.endswith(WAITING) and e.path != mark and e.is_file(follow_symlinks=False))
+    except OSError:
+        return []
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                other = waiting_of(f.read())
+        except OSError:
+            continue  # its loop started meanwhile, or it is unreadable: no reason to refuse
+        if other and (other.wave, other.box) == (wave, box) and 0 <= wall() - other.at <= other.poll + TURN_SLACK:
+            found.append(other)
+    return found
+
+
+def turn_of(waiting: list[Waiting], records: list[dict[str, Any]], loop: str) -> str | None:
+    """THE TURN: why ``loop``'s start is another's, off one registry read, or None."""
+    for other in waiting:
+        there = [r for r in records if field(r, "request", "wave") == other.wave and field(r, "request", "execution_host") == other.box
+                 and running_at(r)[0] is not None]
+        newest = max(map(reserved_at, numbered(other.loop, there)), default=None)
+        since = sum(newest is None or reserved_at(r) > newest for r in numbered(loop, there))
+        if since >= other.overdue_after:
+            left = max(0, math.ceil(other.at + other.poll + TURN_SLACK - wall()))
+            return (f"it is {other.loop}'s turn on {other.box}: {since} run(s) of {loop} started there since its newest, it is"
+                    f" overdue after {other.overdue_after}, and the box is kept for its next try for at most {left}s (tiprun.py, THE TURN)")
+    return None
+
+
 def far_facts(text: str) -> dict[str, str]:
     """The far side's ``key=value`` lines (the first of each key)."""
     facts: dict[str, str] = {}
@@ -997,6 +1127,20 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
         cli.say(f"TIP-RUN NOT STARTED {label}: {why}; nothing reserved")
         return 1
 
+    # THE TURN's marks are read before the registry: a loop removes its own only once its record is there.
+    mark = turn_mark(parsed)
+    waiting = waiting_loops(mark, str(fields.get("wave")), box) if mark else []
+
+    def wait_turn() -> None:
+        if mark:
+            poll, overdue_after = own_terms(mark, parsed.id_prefix, box)
+            try:
+                write_atomically(mark, json.dumps({"wave": fields.get("wave"), "loop": parsed.id_prefix, "box": box, "at": wall(),
+                                                   "poll": poll, "overdue_after": overdue_after}) + "\n")
+            except OSError as exc:
+                err(f"TIP-RUN NOTE {label}: {shlex.quote(mark)} was not written ({exc.strerror}), so no other loop gives way to"
+                    " this one (THE TURN)")
+
     listed = listing(cfg)
     records = records_of(listed.out) if listed.rc == 0 else None
     if records is None:
@@ -1016,8 +1160,9 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     else:
         busy = yielding_to(records, box, request_id)
         why = (f"{box} has {', '.join(busy)} outstanding; a loop run yields to it{measurement_facts(records, box)}" if busy
-               else pending_on(cfg, box))
+               else pending_on(cfg, box) or turn_of(waiting, records, parsed.id_prefix))
     if why:
+        wait_turn()
         cli.say(f"TIP-RUN NOT STARTED {request_id}: {why}; nothing reserved")
         return 1
 
@@ -1029,6 +1174,9 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
                                                    **({"reserved_by": parsed.reserved} if parsed.reserved else {}),
                                                    **({"integration_leg": parsed.leg} if parsed.leg else {})},
                       refusal=refused)
+    if mark:
+        with contextlib.suppress(OSError):
+            os.unlink(mark)
     if rc != 0:
         if rc == 4:
             cli.say(f"TIP-RUN UNKNOWN {request_id}: the reservation's outcome is unknown (above); reconcile it")
@@ -1054,6 +1202,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     else:
         busy = yielding_to(records, box, request_id)
         if busy:
+            wait_turn()
             return not_started(cfg, request_id, f"{box} has {', '.join(busy)} outstanding, reserved beside this run; a loop run"
                                                 f" yields to it{measurement_facts(records, box)}", nothing)
 
@@ -1071,7 +1220,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
            parsed.reserved]
     offer = candidates(parsed, fields, records)
     script = prelude(cfg, box) + disk_claims(records, box, request_id) + FAR
-    done = run_on(cfg, box, script, [*far, *offer, *parsed.command], capture=True)
+    done = run_on(cfg, box, script, [*far, *offer, request_id, *parsed.command], capture=True)
     answer = far_facts(done.out).get("credit")
     if offer[0] and done.rc == 0 and answer:
         tested, _, citation = answer.partition(" ")
@@ -1094,7 +1243,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
             cli.say(f"TIP-RUN UNKNOWN {request_id}: could not confirm the credit; reconcile it")
             return 4
         aside(f"TIP-RUN NOTE {request_id}: credit refused, starting the suite")
-        done = run_on(cfg, box, script, [*far, "", "", "", *parsed.command], capture=True)
+        done = run_on(cfg, box, script, [*far, "", "", "", request_id, *parsed.command], capture=True)
     text = done.out.rstrip("\n")
     if done.unreachable:
         uncertain = {"request_id": request_id, "state": "uncertain",

@@ -1,11 +1,14 @@
 """Integration loops and their standing reservations."""
 
 import contextlib
+import io
 import json
 import os
 import tempfile
+import threading
 import unittest
-from collections.abc import Generator
+from collections.abc import Callable, Generator
+from datetime import datetime, timezone
 from typing import Any
 from unittest import mock
 
@@ -270,6 +273,145 @@ class Loop(unittest.TestCase):
             rc, out = self.drive([])
         self.assertEqual(rc, 1)
         self.assertIn("another driver holds", out)
+
+
+class OneBox:
+    """Loops of one wave on one box, under a simulated clock: real drivers (waveloop.py) and real tip-runs
+    (tiprun.py) over a registry kept here. Each driver is a thread and exactly one runs at a time, until it
+    sleeps or waits on its run, so nothing races and the patches and the output are the running one's."""
+
+    class Over(BaseException):
+        pass
+
+    def __init__(self, directory: str, horizon: int, lasts: dict[str, int]) -> None:
+        self.cfg = load_config(SCRIPT, {"HOME": directory}, host="mac")
+        self.path = os.path.join(directory, "wave.json")
+        self.horizon, self.lasts = horizon, lasts
+        self.now = 0.0
+        self.records: list[dict[str, Any]] = []
+        self.baton = threading.Condition()
+        self.wakes: dict[str, float] = {}
+        self.turn = ""
+        self.failures: list[BaseException] = []
+
+    def stamp(self) -> str:
+        return datetime.fromtimestamp(1_700_000_000 + self.now, timezone.utc).isoformat()
+
+    def sleep(self, seconds: float) -> None:
+        name = threading.current_thread().name
+        with self.baton:
+            self.wakes[name] = self.now + seconds
+            self.pass_on()
+            self.baton.wait_for(lambda: self.turn == name)
+            if self.now >= self.horizon:
+                raise OneBox.Over
+
+    def pass_on(self) -> None:
+        self.turn = min(self.wakes, key=lambda name: (self.wakes[name], name), default="")
+        if self.turn:
+            self.now = max(self.now, self.wakes[self.turn])
+        self.baton.notify_all()
+
+    def driver(self) -> None:
+        name = threading.current_thread().name
+        try:
+            with self.baton:
+                self.baton.wait_for(lambda: self.turn == name)
+            waveloop.cmd_loop(self.cfg, [self.path, name])
+            raise AssertionError(f"driver {name} ended before the horizon")
+        except OneBox.Over:
+            pass
+        except BaseException as exc:
+            self.failures.append(exc)
+        with self.baton:
+            del self.wakes[name]
+            self.pass_on()
+
+    def tip(self, *_: object) -> str:
+        return f"{int(self.now // 60) + 1:040x}"  # a merge a minute
+
+    def listing(self, *_: object, **__: object) -> Done:
+        return Done(0, json.dumps(self.records))
+
+    def registry(self, _cfg: object, args: list[str], body: dict[str, Any] | None = None, **_: Any) -> int:
+        assert body is not None
+        if args[1] == "run":
+            request = {k: v for k, v in body.items() if k != "tip_run"}
+            self.records.append({"request_id": body["request_id"], "tip_run": True, "state": "launching", "request": request,
+                                 "created_at": self.stamp(), "history": []})
+        else:
+            record = next(r for r in self.records if r["request_id"] == body["request_id"])
+            record |= body
+            record["history"].append({"at": self.stamp(), "data": body})
+        return 0
+
+    def shim(self, argv: list[str], **_: Any) -> Done:
+        args = argv[1:]
+        if args[2] == "--wait":
+            self.sleep(self.lasts[threading.current_thread().name])
+            record = next(r for r in self.records if r["request_id"] == args[3])
+            record |= {"state": "concluded", "verdict": "pass"}
+            return Done(0, f"TIP-RUN CONCLUDED {args[3]} pass rog {record['observed_sha']} /r\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = tiprun.cmd_tip_run(self.cfg, args[2:])
+        return Done(rc, out.getvalue())
+
+    def started(self, *_: object, **__: object) -> Done:
+        return Done(0, "dir=/r\nslot=held\n")
+
+    def run(self) -> str:
+        """The loops' started runs, in order, by their names' first letters."""
+        threads = [threading.Thread(target=self.driver, name=name, daemon=True) for name in self.lasts]
+        with contextlib.ExitStack() as patched:
+            stand_ins: list[tuple[Any, str, Callable[..., Any]]] = [
+                (waveloop, "listing", self.listing), (tiprun, "listing", self.listing), (waveloop, "run", self.shim),
+                (waveloop, "sleep", self.sleep), (revision, "branch_head", self.tip), (tiprun, "fleet_worker", self.registry),
+                (tiprun, "wall", lambda: self.now), (tiprun, "run_on", self.started)]
+            for module, name, stand_in in stand_ins:
+                patched.enter_context(mock.patch.object(module, name, side_effect=stand_in))
+            patched.enter_context(mock.patch.object(tiprun, "pending_windows", return_value=Done(0, "[]")))
+            patched.enter_context(mock.patch.object(tiprun, "refresh_box", return_value=0))
+            patched.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            patched.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            for thread in threads:
+                thread.start()
+            with self.baton:
+                self.wakes = dict.fromkeys(self.lasts, 0.0)
+                self.pass_on()
+            for thread in threads:
+                thread.join(60)
+        if self.failures or any(thread.is_alive() for thread in threads):
+            raise AssertionError(f"the drivers did not reach the horizon: {self.failures}")
+        return "".join(str(r["request_id"]).split("-")[1][0] for r in self.records if "handle" in r)
+
+
+class TwoLoopsOneBox(unittest.TestCase):
+    """ludics#2121: two backends' loops on one box, a merge a minute, so each has always a tip to run. HIP's
+    run takes 15 minutes and multidev_cc's 42, as OCANNL's do on the box they share. The turn is tip-run's
+    alone, so the drivers here are as those already running."""
+
+    def box(self, multidev: dict[str, Any], hours: int = 12) -> OneBox:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        entry = {"box": "rog", "tip": "master", "command": ["true"]}
+        loops = {"hip": {**entry, "purpose": "GPU integration loop, hip: tests", "checkout": "/srv/hip"},
+                 "multidev": {**entry, "purpose": "GPU integration loop, multidev_cc: tests", "checkout": "/srv/multidev",
+                              "cpu": True, **multidev}}
+        box = OneBox(tmp.name, hours * 3600, {"hip": 900, "multidev": 2520})
+        with open(box.path, "w", encoding="utf-8") as f:
+            json.dump(wave_data(tmp.name, loops=loops), f)
+        return box
+
+    def test_both_run_and_the_overdue_one_is_next(self) -> None:
+        for multidev, longest in (({}, 2), ({"overdue_after": 6}, 6),
+                                  # HIP's run and this poll end together, and HIP is asked first each time.
+                                  ({"poll": 900}, 2), ({"poll": 1000, "overdue_after": 3}, 3)):
+            with self.subTest(**multidev):
+                ran = self.box(multidev).run()
+                self.assertEqual({len(turn) for turn in ran.split("m")[1:-1] if turn}, {longest}, ran)
+                self.assertEqual({len(turn) for turn in ran.split("h")[1:-1] if turn}, {2}, ran)
+                self.assertGreater(ran.count("m"), 4, ran)
 
 
 def slot_rec(box: str = "rog", n: int = 1, state: str = "launching") -> dict[str, Any]:

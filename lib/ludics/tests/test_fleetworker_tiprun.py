@@ -20,7 +20,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
-from ludics.fleetworker import farside, gate, lease, leg, tiprun
+from ludics.fleetworker import batchlog, farside, gate, lease, leg, tiprun
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.tiprun import (concluded_line, far_facts, loop_backend, next_id, parse, parse_wait, request_problem,
                                        started_run, yielding_to)
@@ -477,7 +477,7 @@ class ReservedRun(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn(f"TIP-RUN STARTED {self.RID} {self.BOX}", out)
         self.assertEqual([c[:2] for c in calls], [["execution", "run"], ["execution", "record"]])
-        self.assertEqual(far[11:], ["w-cc-slot-macbook-pro-1", "", "", "", "true"], "the far side's slot takes the reserved slot")
+        self.assertEqual(far[11:], ["w-cc-slot-macbook-pro-1", "", "", "", self.RID, "true"], "the far side's slot takes the reserved slot")
         self.assertEqual(bodies[0].get("reserved_by"), "w-cc-slot-macbook-pro-1", "the registry counts it in its slot")
 
     def test_without_the_reservation_the_same_box_is_yielded_as_ever(self) -> None:
@@ -652,6 +652,165 @@ class GpuPendingWindow(unittest.TestCase):
         self.assertEqual((rc, calls), (1, []))
         read_pending.assert_not_called()
         self.assertIn("rog-nv-linux has leg-1 (launching) outstanding; a loop run yields to it; nothing reserved", out)
+
+
+class Turn(unittest.TestCase):
+    """THE TURN (ludics#2121): one start of the loop ``w-hip`` on rog, beside other loops' marks."""
+
+    NOW = 1_800_000_000.0
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "logs"
+        self.dir.mkdir()
+        self.own = self.dir / "w-hip.waiting"
+
+    def ran(self, *loops: str, box: str = "rog", wave: str = "w") -> list[dict[str, Any]]:
+        """Concluded runs, a minute apart in this order, each numbered in its loop."""
+        return [{"request_id": f"w-{loop}-{n}", "state": "concluded", "created_at": f"2026-12-26T10:{n:02}:00+00:00",
+                 "request": {"wave": wave, "execution_host": box},
+                 "history": [{"at": "2026-12-26T10:00:00+00:00", "data": {"state": "running"}}]} for n, loop in enumerate(loops)]
+
+    def waits(self, loop: str = "multidev", **fields: Any) -> Path:
+        path = self.dir / f"w-{loop}.waiting"
+        path.write_text(json.dumps({"wave": "w", "loop": f"w-{loop}", "box": "rog", "at": self.NOW - 60, "poll": 300,
+                                    "overdue_after": 2, **fields}), encoding="utf-8")
+        return path
+
+    def start(self, records: list[dict[str, Any]], *extra: str, allocate: bool = True, beside: list[dict[str, Any]] | None = None,
+              far: str = "dir=/r\nslot=held\n", name: str = "loop-hip.json") -> tuple[int, str, str]:
+        """``beside``: what the registry also holds once this run is reserved."""
+        asked: list[str] = []
+
+        def worker(_cfg: object, args: list[str], *_: object, **__: object) -> int:
+            asked.append(args[1])
+            return 0
+
+        def listing(_cfg: object) -> Done:
+            return Done(0, json.dumps([*records, *(beside or [] if asked else [])]))
+
+        body = request(wave="w", execution_host="rog", purpose="GPU integration loop, hip: tip")
+        for key in ("requested_revision", *(["request_id"] if allocate else [])):
+            del body[key]
+        payload = self.dir / name
+        payload.write_text(json.dumps(body), encoding="utf-8")
+        with mock.patch.object(tiprun, "listing", side_effect=listing), \
+                mock.patch.object(tiprun, "pending_windows", return_value=Done(0, "[]")), \
+                mock.patch.object(tiprun, "fleet_worker", side_effect=worker), \
+                mock.patch.object(tiprun, "refresh_box", return_value=0), \
+                mock.patch.object(tiprun, "run_on", return_value=Done(0, far)), \
+                mock.patch.object(tiprun.revision, "branch_head", return_value=SHA), \
+                mock.patch.object(tiprun, "wall", return_value=self.NOW):
+            return captured(tiprun.cmd_tip_run, load_config(SCRIPT, {}, host="h"),
+                            [str(payload), "--tip", "main", *(["--id-prefix", "w-hip"] if allocate else []),
+                             "--checkout", "/co", *extra, "--", "true"])
+
+    def test_a_start_gives_way_to_an_overdue_loop_that_waits_and_then_waits_itself(self) -> None:
+        self.waits()
+        rc, out, _ = self.start(self.ran("multidev", "hip", "hip"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("TIP-RUN NOT STARTED w-hip-3: it is w-multidev's turn on rog: 2 run(s) of w-hip started there since its newest,"
+                      " it is overdue after 2, and the box is kept for its next try for at most 360s (tiprun.py, THE TURN);"
+                      " nothing reserved\n", out)
+        self.assertEqual(json.loads(self.own.read_text(encoding="utf-8")),
+                         {"wave": "w", "loop": "w-hip", "box": "rog", "at": self.NOW, "poll": 300, "overdue_after": 2})
+        rc, out, _ = self.start(self.ran("hip", "hip"))
+        self.assertEqual(rc, 1, "a loop with no run there yet is overdue too: " + out)
+
+    def test_its_mark_says_the_wave_files_own_poll_and_bound(self) -> None:
+        def entry(**fields: Any) -> dict[str, Any]:
+            return {"box": "rog", "purpose": "GPU integration loop, hip: tests", "checkout": "/co", "tip": "main",
+                    "command": ["true"], **fields}
+
+        def wave_file(name: str, *more: str, **fields: Any) -> None:
+            data = wave_data(str(self.dir.parent), wave="w", loops={"hip": entry(**fields), "multidev": entry(poll=7)})
+            (self.dir.parent / name).write_text("".join(more) or json.dumps(data), encoding="utf-8")
+
+        leg = outstanding("leg-1", host="rog")
+        for name, texts, fields, said in (("other.json", ["{}"], {}, (300, 2)), ("w.json", [], {"poll": 900, "overdue_after": 6}, (900, 6)),
+                                          ("moved.json", [], {"box": "minix", "poll": 5000}, (900, 6)),
+                                          ("copy.json", [], {"poll": 60, "overdue_after": 3}, (900, 3))):
+            with self.subTest(name):
+                wave_file(name, *texts, **fields)
+                rc, out, err = self.start([leg])
+                self.assertEqual((rc, "wave file" in out + err), (1, False), err)
+                mark = json.loads(self.own.read_text(encoding="utf-8"))
+                self.assertEqual((mark["poll"], mark["overdue_after"]), said)
+
+    def test_a_start_goes_on_where_no_other_loop_is_both_overdue_and_waiting(self) -> None:
+        overdue = self.ran("multidev", "hip", "hip")
+        cases: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = [
+            ("not overdue yet", {}, self.ran("hip", "multidev", "hip")),
+            ("by its own overdue_after", {"overdue_after": 3}, overdue),
+            ("its next try is past", {"at": self.NOW - 421}, overdue),
+            ("a mark from the future", {"at": self.NOW + 1}, overdue),
+            ("it waits for another box", {"box": "minix"}, overdue),
+            ("another wave's", {"wave": "v"}, overdue),
+            ("no mark's shape", {"poll": "300"}, overdue),
+            ("a time past any float", {"at": 10**400}, overdue),
+            ("runs on another box", {}, self.ran("hip", "hip", box="minix")),
+            ("runs that never started", {}, [{**r, "history": []} for r in self.ran("hip", "hip")]),
+        ]
+        for name, fields, records in cases:
+            with self.subTest(name):
+                self.waits(**fields)
+                self.own.write_text("a mark of an earlier try", encoding="utf-8")
+                rc, out, _ = self.start(records)
+                self.assertEqual(rc, 0, out)
+                self.assertFalse(self.own.exists(), "a start that is reserved waits no longer")
+
+    def test_only_a_loops_start_waits_or_gives_way(self) -> None:
+        self.waits()
+        overdue, busy = self.ran("multidev", "hip", "hip"), outstanding("leg-1", host="rog")
+        self.assertEqual(self.start(overdue, allocate=False)[0], 0)
+        slot = {**outstanding("w-slot", host="rog", standing=True), "slot_reservation": True}
+        self.assertEqual(self.start([*overdue, slot], "--cpu", "--reserved", "w-slot")[0], 0)
+        self.assertEqual(self.start([*overdue, busy], allocate=False)[0], 1)
+        self.assertFalse(self.own.exists())
+        for name in ("w-hip.waiting", "linked.json"):
+            for records, rc in (([busy], 1), ([], 0)):
+                with self.subTest(name, rc=rc):
+                    self.assertEqual(self.start(records, name=name)[0], rc)
+                    self.assertIn("purpose", json.loads(self.own.read_text(encoding="utf-8")), "the payload is kept")
+            if name != "linked.json":
+                (self.dir / "linked.json").symlink_to(self.own)  # the next round's payload is written, and read, through it
+
+    def test_a_loop_waits_wherever_the_box_was_taken_and_not_where_its_own_run_failed(self) -> None:
+        leg = outstanding("leg-1", host="rog")
+        self.assertEqual(self.start([leg])[0], 1)
+        self.assertTrue(self.own.exists(), "taken before the reservation")
+        self.own.unlink()
+        self.assertEqual(self.start([], beside=[leg])[0], 1)
+        self.assertTrue(self.own.exists(), "taken beside it")
+        rc, out, _ = self.start([], far="dir=/r\nslot=ended\nsaid=no slot\n")
+        self.assertEqual((rc, self.own.exists()), (1, False), out)
+
+    def test_no_kind_of_file_at_a_marks_path_refuses_or_is_written_through(self) -> None:
+        overdue, leg = self.ran("multidev", "hip", "hip"), outstanding("leg-1", host="rog")
+        target = self.waits("elsewhere")
+        target.rename(self.dir / "target")
+        theirs = self.dir / "w-multidev.waiting"
+
+        def link(path: Path) -> None:
+            path.symlink_to(self.dir / "target")
+
+        for name, make in (("a symlink", link), ("a FIFO", os.mkfifo)):
+            with self.subTest(name):
+                make(theirs)
+                self.assertEqual(self.start(overdue)[0], 0, "another loop's is passed over")
+                theirs.unlink()
+                make(self.own)
+                before = (self.dir / "target").read_text(encoding="utf-8")
+                self.assertEqual(self.start([leg])[0], 1)
+                self.assertTrue(self.own.is_file() and not self.own.is_symlink(), "its own is replaced")
+                self.assertEqual((self.dir / "target").read_text(encoding="utf-8"), before)
+                self.own.unlink()
+        self.own.mkdir()
+        rc, out, err = self.start([leg])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("TIP-RUN NOTE w-hip-?: ", err)
+        self.assertEqual(self.start([])[0], 0)
 
 
 class Tip(unittest.TestCase):
@@ -868,7 +1027,7 @@ class Credits(Starting):
         tested = "b" * 40
         rc, calls, far = self.start(req, f"credit={tested} worker:/runs/one\n", flags=self.flags, command=["cc"])
         self.assertEqual(rc, 0, self.start_stderr)
-        self.assertEqual(far[12:], ["main", "", "", "cc"])
+        self.assertEqual(far[12:], ["main", "", "", "w-cc-1", "cc"])
         self.assertEqual([c[0][-1] for c in calls], ["run", "conclude"])
         self.assertEqual((calls[1][1] or {})["credit"], {"sha": tested, "record": "worker:/runs/one"})
 
@@ -921,7 +1080,7 @@ class Mark(Starting):
                 rc, calls, far = self.start(request(purpose="GPU integration loop, hip: tip"), "dir=/s/run-1\nslot=held\n", flags=flags)
                 self.assertEqual(rc, 0)
                 self.assertEqual(far[6], "hip", "a targeted run's pin is checked all the same")
-                self.assertEqual(far[15:], ["env", "OCANNL_BACKEND=hip", "true"], "the flag is not the command's")
+                self.assertEqual(far[16:], ["env", "OCANNL_BACKEND=hip", "true"], "the flag is not the command's")
                 marks = {k: (calls[1][1] or {}).get(k) for k in ("pinned_backend", "full_loop")}
                 self.assertEqual(marks, {"pinned_backend": "hip", "full_loop": full})
 
@@ -1017,8 +1176,8 @@ class Floor(Starting):
             with self.subTest(env=env):
                 rc, _, far = self.start(request(), "dir=/s/run-1\nslot=held\n", env)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[7:], [floor, "", "", "300", "", "", "", "", "env", "OCANNL_BACKEND=hip", "true"],
-                                 "the floor, the base, the fetch bound, then the command")
+                self.assertEqual(far[7:], [floor, "", "", "300", "", "", "", "", "w-gpu-rog-1", "env", "OCANNL_BACKEND=hip", "true"],
+                                 "the floor, the base, the fetch bound, the run's id, then the command")
 
     def test_the_far_side_carries_the_one_floor_program(self) -> None:
         self.assertIn(leg.FLOOR, tiprun.FAR)
@@ -1065,7 +1224,8 @@ class FetchBound(Starting):
             with self.subTest(env=env):
                 rc, _, far = self.start(request(), "dir=/s/run-1\nslot=held\n", env)
                 self.assertEqual(rc, 0)
-                self.assertEqual(far[10:], [bound, "", "", "", "", "env", "OCANNL_BACKEND=hip", "true"], "the fetch bound, no reservation, then the command")
+                self.assertEqual(far[10:], [bound, "", "", "", "", "w-gpu-rog-1", "env", "OCANNL_BACKEND=hip", "true"],
+                                 "the fetch bound, no reservation, the run's id, then the command")
 
     def test_a_bound_that_is_no_whole_number_of_seconds_is_a_usage_error_before_anything_is_asked(self) -> None:
         tip = {k: v for k, v in request().items() if k != "requested_revision"}
@@ -1155,7 +1315,8 @@ class FarBase(unittest.TestCase):
     def far(self, base: str = "", how: str = "", bound: str = "300", stub: str = "") -> subprocess.CompletedProcess[str]:
         script = (f"STATE={shlex.quote(str(self.tmp / 'state'))}\nBOX=box\n" + farside.HELPERS + stub
                   + 'fleet_worker() { "$@"; }\n' + tiprun.FAR)
-        args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "", "", "", "", "true"]
+        args = [str(self.co), self.sha, str(self.tmp / "runs"), str(self.fw), "cpu", "5", "", "0", base, how, bound, "", "", "", "",
+                "w-hip-1", "true"]
         return subprocess.run([self.bash, "-c", script, "x", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def test_nested_project_cannot_supply_the_root_hook(self) -> None:
@@ -1231,6 +1392,19 @@ class FarBase(unittest.TestCase):
         self.assertIn(f"TIP-RUN BASE box: {said}", done.stderr)
         self.assertEqual(far_facts(done.stdout).get("slot"), "held")
         self.assertEqual(self.git("-C", str(self.co), "rev-parse", "HEAD"), self.sha)
+
+    def test_the_slot_is_told_whose_it_is(self) -> None:
+        # ludics#2121: as batchlog.py reads it, with the slot's own flags before the command.
+        told = self.tmp / "told"
+        self.fw.write_text(self.fw.read_text(encoding="utf-8").replace("#!/bin/sh\n", "#!/bin/sh\n"
+                           f"printf '%s' \"$FLEET_SLOT_LEG\" > {shlex.quote(str(told))}\n"), encoding="utf-8")
+        done = self.far("main", "--tip")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        with mock.patch.dict(os.environ, {batchlog.LEG_ENV: told.read_text(encoding="utf-8")}):
+            line = batchlog.BatchLine("/x", "box", ["true"], "cpu", "", "")
+        self.assertEqual(line.identity(), {"request": "w-hip-1", "command": "true", "checkout": str(self.co), "cwd": str(self.co),
+                                           "kind": "cpu"})
+        self.assertTrue(line.ran(), "the command is the run: no mark says whether it started")
 
     def test_with_no_base_named_origin_head_s_branch_is_fetched(self) -> None:
         done = self.far()

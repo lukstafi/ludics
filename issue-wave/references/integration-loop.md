@@ -230,7 +230,7 @@ true`: a run takes an ordinary slot, only when one is free at once, and needs no
 were made, and a box whose `--cpu` batches never take a GPU token (rog's and tuf's may).
 Never home a backend's loop on the cc loop's box: it yields to every loop run outstanding on its
 box, so a busier loop there shuts it out. Two that share a box (HIP and `multidev_cc` on minix) take
-a checkout each, and `--coverage` shows when one waits too long.
+a checkout each and take turns (`tiprun.py`'s header, *THE TURN*).
 
 **How often each is due.** A CUDA, HIP or Metal run takes about 15 minutes and keeps the default
 below. `multidev_cc` takes up to 42, almost three of theirs, so its entry sets `"overdue_after": 6`.

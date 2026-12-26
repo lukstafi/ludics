@@ -212,7 +212,7 @@ def wave_of(cfg: Config, wave: str, rows: Sequence[dict[str, Any]], records: Seq
         if field(record, "request", "kind") != "measurement":
             out.requests.add(str(record.get("request_id")))
             placed(host, recorded_checkout(record))
-            # A tip-run's slot names no request and no checkout: only where it ran tells it (tiprun.py).
+            # A tip-run's slot logged before ludics#2121 names no request and no checkout: only where it ran tells it.
             if record.get("tip_run") is True and isinstance(ran := record.get("remote_checkout"), str):
                 placed(host, ran)
     return out

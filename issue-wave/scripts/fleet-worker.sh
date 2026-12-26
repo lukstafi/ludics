@@ -277,7 +277,8 @@
 #                          # not-launched one lists none)
 #   fleet-worker.sh execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop] [--pin-backend <backend>] [--leg <leg>] [--credit] -- <command...>
 #                          # one integration-loop run (ludics-lite#615): yield to anything outstanding
-#                          # on the box but standing reservations, `execution run` the request (its
+#                          # on the box but standing reservations, and a loop's start to another
+#                          # loop's turn there (tiprun.py, THE TURN), `execution run` the request (its
 #                          # requested_revision one full SHA, or with --tip the branch's head on
 #                          # GitHub now; with --id-prefix its id <prefix>-<n>, the next <n> the
 #                          # registry holds none past), check that SHA out detached in the

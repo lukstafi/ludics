@@ -22,8 +22,8 @@ either order, so a reader takes no order from the file:
 - ``command``: shell-quoted, cut to ``COMMAND_WIDTH`` characters (a cut one ends in ``...``);
 - ``box``, ``slot`` (its index), ``pid`` (the slot's process);
 - ``kind``: ``cpu`` or ``gpu``, as the batch declared (a GPU batch is the default);
-- ``request``: the reservation the batch named (``--request``, or a leg's), else null;
-- ``checkout``: the checkout it named (``--own-checkout``, or a leg's ``--worktree``), as it was
+- ``request``: the reservation the batch named (``--request``, a leg's or a loop run's), else null;
+- ``checkout``: the checkout it named (``--own-checkout``, a leg's ``--worktree`` or a loop run's), as it was
   spelled, which is how a reservation's is compared, else null;
 - ``cwd``: the directory it ran in, links resolved (a leg's: its worktree, as spelled).
 
@@ -76,7 +76,8 @@ from ludics.fleetworker.registry import one_line
 NAME = "batches.jsonl"
 COMMAND_WIDTH = 1000  # characters of a command kept: a `sh -c` script can be any length
 # What a leg says of the slot it starts (leg.py), four lines: its request id; n, the runner being the
-# last n words of the slot's command; the file its runs are marked in; its worktree. An environment
+# last n words of the slot's command; the file its runs are marked in; its worktree. A loop run says the
+# same of its slot (tiprun.py), with no file: the command is its runner. An environment
 # variable and not a flag, which the slot of a box whose checkout is older would refuse; that one
 # ignores this.
 LEG_ENV = "FLEET_SLOT_LEG"
