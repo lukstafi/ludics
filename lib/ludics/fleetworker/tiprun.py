@@ -98,9 +98,10 @@ again only a poll later, so under steady merges the busier of two loops on a box
 So a loop's start, once nothing above holds it, is turned away (``TIP-RUN NOT STARTED``, exit 1, nothing
 reserved) while another loop of its wave is overdue on the box and waits for it:
   - A LOOP'S START is a run with ``--tip`` and ``--id-prefix`` and without ``--reserved``; the prefix is the
-    loop's name. Any other run (a targeted rerun, a hand-made id) neither waits so nor is turned away
-    so. Nor does a reserved run, which yields only to measurement: a loop beside one that owns a slot
-    of the box still yields to its every run, so no backend's loop is homed there.
+    loop's name. Any other run (a targeted rerun, a hand-made id, a payload of the mark's own name)
+    neither waits so nor is turned away so. Nor does a reserved run, which yields only to measurement: a
+    loop beside one that owns a slot of the box still yields to its every run, so no backend's loop is
+    homed there.
   - WAITS: a start this verb turned away before its command (step 2, or this rule) leaves the mark
     ``<prefix>.waiting`` beside its payload, which for ``wave loop`` is the wave's ``logs/``, shared by its
     loops: ``{"wave", "loop", "box", "at", "poll", "overdue_after"}``, ``at`` in seconds since the epoch.
@@ -929,10 +930,13 @@ def pending_on(cfg: Config, box: str) -> str | None:
 
 
 def turn_mark(parsed: TipRunArgs) -> str:
-    """The path of this loop's THE TURN mark, or '' for a run that is no LOOP'S START."""
-    if not (parsed.tip and parsed.id_prefix) or parsed.reserved:
+    """The path of this loop's THE TURN mark, or '' for a run that is no LOOP'S START or a payload of the
+    mark's own name (a case-blind filesystem's too), which the mark would replace."""
+    directory, payload = os.path.split(os.path.abspath(parsed.payload))
+    name = parsed.id_prefix + WAITING
+    if not (parsed.tip and parsed.id_prefix) or parsed.reserved or payload.lower() == name.lower():
         return ""
-    return os.path.join(os.path.dirname(os.path.abspath(parsed.payload)), parsed.id_prefix + WAITING)
+    return os.path.join(directory, name)
 
 
 @dataclass(frozen=True)

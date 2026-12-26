@@ -678,7 +678,7 @@ class Turn(unittest.TestCase):
         return path
 
     def start(self, records: list[dict[str, Any]], *extra: str, allocate: bool = True, beside: list[dict[str, Any]] | None = None,
-              far: str = "dir=/r\nslot=held\n") -> tuple[int, str, str]:
+              far: str = "dir=/r\nslot=held\n", name: str = "loop-hip.json") -> tuple[int, str, str]:
         """``beside``: what the registry also holds once this run is reserved."""
         asked: list[str] = []
 
@@ -692,7 +692,7 @@ class Turn(unittest.TestCase):
         body = request(wave="w", execution_host="rog", purpose="GPU integration loop, hip: tip")
         for key in ("requested_revision", *(["request_id"] if allocate else [])):
             del body[key]
-        payload = self.dir / "loop-hip.json"
+        payload = self.dir / name
         payload.write_text(json.dumps(body), encoding="utf-8")
         with mock.patch.object(tiprun, "listing", side_effect=listing), \
                 mock.patch.object(tiprun, "pending_windows", return_value=Done(0, "[]")), \
@@ -749,6 +749,11 @@ class Turn(unittest.TestCase):
         self.assertEqual(self.start([*overdue, slot], "--cpu", "--reserved", "w-slot")[0], 0)
         self.assertEqual(self.start([*overdue, busy], allocate=False)[0], 1)
         self.assertFalse(self.own.exists())
+        for name in ("w-hip.waiting", "W-hip.waiting"):
+            for records, rc in (([busy], 1), ([], 0)):
+                with self.subTest(name, rc=rc):
+                    self.assertEqual(self.start(records, name=name)[0], rc)
+                    self.assertIn("purpose", json.loads((self.dir / name).read_text(encoding="utf-8")), "the payload is kept")
 
     def test_a_loop_waits_wherever_the_box_was_taken_and_not_where_its_own_run_failed(self) -> None:
         leg = outstanding("leg-1", host="rog")
