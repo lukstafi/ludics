@@ -123,15 +123,12 @@ Then refresh the skills checkout on each GPU box (ludics-lite#362), at the endpo
 selects: this wake is where a box the fleet only executes on is kept current.
 
     . ~/.config/wake-lab/hosts.sh
-    for box in rog minix tuf; do
-      case "$box" in rog) stem=rog-nv ;; minix) stem=minix-amd ;; tuf) stem=tuf-amd ;; esac
-      ~/ludics/issue-wave/scripts/fleet-worker.sh refresh "$stem-$(kind_of "$box")"
-    done
+    ~/ludics/issue-wave/scripts/fleet-worker.sh refresh \
+      "rog-nv-$(kind_of rog)" "minix-amd-$(kind_of minix)" "tuf-amd-$(kind_of tuf)"
 
-One call and one line per box, since `refresh` checks every name it is given before it refreshes any,
-and no exit status changes anything below. `REFRESH OK` (already current,
+It prints one line per box, and no exit status changes anything below. `REFRESH OK` (already current,
 or fast-forwarded) needs nothing. `REFRESH UNREACHABLE` is a box `status` already shows down or
-booted into Windows. `<name> is no box of this fleet` (a WSL alias outside `FLEET_BOXES`) means that
+booted into Windows. `REFRESH REFUSED` (a WSL alias outside `FLEET_BOXES`) means that
 box was not refreshed: quote it in step 5. `REFRESH FAILED` is a finding for step 5, quoted: the checkout is divergent or
 could not fetch, and it is left exactly as it is. Never reset it from here: a divergent local edit
 may be a fix worth keeping.
