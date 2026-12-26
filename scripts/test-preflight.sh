@@ -559,6 +559,80 @@ chmod -x "$T/scripts/ok.sh"
 expect "...and a failing step does not stop the ones after it, as CI's if:!cancelled() does not" \
   1 '0 passed, 2 failed' -- "$PF" --root "$T" syntax modes
 
+# --- --jobs: the same run, side by side (ludics#2124) -------------------------------------------
+#
+# jtree: a tree whose steps cover each verdict: `modes` red, `powershell` skipped where pwsh is
+# absent, `jq-version` a warning (the shim), and two script steps that pass only while the other runs.
+has_line() { grep -Fqx -- "$1" <<<"$2"; }
+jtree() {
+  tree "$1"
+  chmod -x "$T/scripts/ok.sh"
+  local pair
+  for pair in "check-jq-shapes b" "check-scratch-dirs a"; do
+    printf '#!/usr/bin/env bash\necho "ran-%s in $TMPDIR"; echo "err-%s" >&2\n: >met.%s\nfor i in {1..100}; do [ ! -e met.%s ] || exit 0; sleep 0.1; done\nexit 1\n' \
+      "${pair% *}" "${pair% *}" "$(tr ab ba <<<"${pair#* }")" "${pair#* }" >"$T/scripts/${pair% *}.sh"
+    chmod +x "$T/scripts/${pair% *}.sh"
+  done
+}
+jtree jobs_pair
+jq_shim jq-1.7.1
+jobs_steps=(modes syntax jq-shapes scratch-dirs jq-version)
+side=$(PATH="$TMP/jqshim:$PATH" "$PF" --root "$T" --jobs 5 "${jobs_steps[@]}" 2>/dev/null)
+side_rc=$?
+[ "$side_rc" -eq 1 ] && has_line 'preflight: 4 passed, 1 failed, 0 skipped; warned: jq-version' "$side" \
+  && ok "--jobs runs steps side by side: two that wait for each other pass, and the red and the warning are counted" \
+  || ko "--jobs 5: exit $side_rc -- $side"
+has_line 'err-check-jq-shapes' "$side" && [ "$(sed -n 's/^ran-.* in //p' <<<"$side" | sort -u | grep -c .)" = 2 ] \
+  && ok "...with the stderr of each kept in its place, and a TMPDIR each" \
+  || ko "--jobs 5 lost a step's stderr or shared a TMPDIR -- $side"
+# The flags are left in place, so the serial run's pair passes too; its TMPDIR is this suite's.
+serial=$(PATH="$TMP/jqshim:$PATH" "$PF" --root "$T" "${jobs_steps[@]}" 2>&1)
+serial_rc=$?
+[ "$serial_rc" -eq "$side_rc" ] && [ "$(sed 's/ in .*//' <<<"$serial")" = "$(sed 's/ in .*//' <<<"$side")" ] \
+  && ok "...and its output is the serial run's, in the serial order" \
+  || ko "--jobs 5 and the serial run differ: exit $side_rc and $serial_rc -- $side -- $serial"
+# PATH without the tool: the two verdicts --one-step hands back beside a pass and a failure.
+if [ -x /usr/bin/env ] && ! PATH=/usr/bin:/bin command -v pwsh >/dev/null; then
+  expect "a skipped step under --jobs is a skip, named in the summary" 0 '1 passed, 0 failed, 1 skipped (powershell)' \
+    -- env PATH=/usr/bin:/bin "$PF" --root "$T" --jobs 2 syntax powershell
+  expect "...and --require-tools reaches it" 1 'powershell: FAIL (pwsh not found, and --require-tools was given)' \
+    -- env PATH=/usr/bin:/bin "$PF" --root "$T" --require-tools --jobs 2 syntax powershell
+else
+  ok "SKIP: pwsh is on the system PATH, so the skip under --jobs is not exercised here"
+fi
+expect "...and --as-ci does too" 1 '::error file=scripts/ok.sh::' -- "$PF" --root "$T" --as-ci --jobs 2 syntax modes
+tree jobs_scope
+rm "$T"/askill/scripts/*.sh
+printf '#!/usr/bin/env bash\necho ran-jq-shapes\n' >"$T/scripts/check-jq-shapes.sh"
+chmod +x "$T/scripts/check-jq-shapes.sh"
+expect "a scope that describes nothing is exit 2 under --jobs as well" 2 'syntax: FAIL (exit 2)' \
+  -- "$PF" --root "$T" --jobs 2 syntax jq-shapes
+expect "...and the other steps still run" 2 'ran-jq-shapes' -- "$PF" --root "$T" --jobs 2 syntax jq-shapes
+# A signal to this command alone, while one step runs and one waits its turn: with N at 2, `modes`
+# is third.
+tree jobs_signal
+printf '#!/usr/bin/env bash\necho $$ >"%s"\nsleep 300\n' "$TMP/hung.pid" >"$T/scripts/check-jq-shapes.sh"
+printf '#!/usr/bin/env bash\nsleep 300\n' >"$T/scripts/check-scratch-dirs.sh"
+chmod +x "$T"/scripts/check-*.sh
+mkdir "$TMP/jobs_tmp"
+TMPDIR="$TMP/jobs_tmp" "$PF" --root "$T" --jobs 2 jq-shapes scratch-dirs modes >"$TMP/signal.out" 2>&1 &
+signalled=$!
+for ((i = 0; i < 200; i++)); do [ ! -s "$TMP/hung.pid" ] || break; sleep 0.1; done
+kill -TERM "$signalled"
+wait "$signalled"
+signal_rc=$?
+[ "$signal_rc" -eq 130 ] && ! kill -0 "$(cat "$TMP/hung.pid")" 2>/dev/null &&
+  has_line 'preflight: modes: FAIL (it never ran)' "$(cat "$TMP/signal.out")" &&
+  has_line 'preflight: 0 passed, 3 failed, 0 skipped' "$(cat "$TMP/signal.out")" \
+  && ok "a signal ends the steps that run, fails those that never did and exits 130" \
+  || ko "a TERM under --jobs: exit $signal_rc -- $(cat "$TMP/signal.out")"
+[ -z "$(ls -A "$TMP/jobs_tmp")" ] && ok "...leaving no scratch behind" \
+  || ko "--jobs left scratch behind: $(ls -A "$TMP/jobs_tmp")"
+for bad in 0 2x 08 '' 1000; do
+  expect "--jobs $(printf '%q' "$bad") is refused" 2 '--jobs takes a whole number from 1 to 999' -- "$PF" --root "$T" --jobs "$bad" syntax
+done
+expect "--one-step takes one step" 2 '--one-step needs exactly one' -- "$PF" --root "$T" --one-step syntax modes
+
 # --- the refusal's two spellings ---------------------------------------------------------------
 
 tree annotation

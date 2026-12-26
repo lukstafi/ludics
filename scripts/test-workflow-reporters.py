@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Pin the unattended reporters without merging their distinct vocabulary.
+"""Pin the unattended reporters without merging their distinct vocabulary, and the inputs of
+windows-git-bash.yml's `repeat` job.
 
 This deliberately accepts only their current, simple YAML layout. A layout change
 must update this probe; it is not a general YAML or GitHub expression evaluator.
@@ -247,6 +248,63 @@ class SuiteMapReport(unittest.TestCase):
         self.assertIn("\n    needs: judge\n", text)
         self.assertIn("\n    needs: trace\n", text)
         self.assertEqual(text.count("\n    if: ${{ !cancelled() }}\n"), 1)
+
+
+class RepeatInputs(unittest.TestCase):
+    """windows-git-bash.yml's `repeat` job (ludics#2124): its own run block over a stub runner."""
+
+    TEXT = (ROOT / ".github/workflows/windows-git-bash.yml").read_text()
+
+    def run_block(self, suite, case="", repeat="", kernel="MINGW64_NT-10.0"):
+        [job] = re.findall(r"^  repeat:\n(.*?)(?=^  [a-z-]+:\n)", self.TEXT, re.M | re.S)
+        [block] = re.findall(r"^        run: \|\n((?:          .*\n)+)", job, re.M)
+        with tempfile.TemporaryDirectory(prefix="repeat-inputs-") as tmp:
+            root = Path(tmp)
+            stubs = {
+                "bin/uname": f"echo {kernel}",
+                "bin/git": "echo git version 2.56.1.windows.2",
+                "scripts/run-suites.sh": "printf '%s\\n' \"$@\"",
+                "ship-pr/scripts/test-one.sh": "true",
+            }
+            for name, line in stubs.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"#!/usr/bin/env bash\n{line}\n")
+                path.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", LOGS="kept",
+                       SUITE=suite, CASES=case, REPEAT=repeat or "1")
+            done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", "".join(
+                line[10:] + "\n" for line in block.splitlines())], cwd=root, env=env,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            return done.returncode, done.stdout.splitlines()
+
+    def test_each_repetition_is_one_command(self):
+        line = "env GITHUB_ACTIONS= ship-pr/scripts/test-one.sh "
+        for case, repeat, count in (("test_a test_b", "", 1), ("test_a", "12", 12), ("", "3", 3)):
+            with self.subTest(case=case, repeat=repeat):
+                self.assertEqual(self.run_block("test-one.sh", case, repeat),
+                                 (0, ["--jobs", "4", "--logs", "kept"] + [line + case] * count))
+
+    def test_refusals_run_nothing(self):
+        for want, inputs in {
+            "need suite": ("", "test_a"),
+            "need suite, a": ("test-cache-misses.py", "test_a"),
+            "does not exist": ("test-two.sh", "test_a"),
+            "suite is no file name": ("test-one.sh;x.sh", "", "2"),
+            "case takes exact": ("test-one.sh", "test_a; true"),
+            "repeat takes": ("test-one.sh", "", "0"),
+            "from 1 to 999": ("test-one.sh", "", "1000"),
+            "whole number": ("test-one.sh", "", "2x"),
+            "not Git for Windows": ("test-one.sh", "test_a", "2", "Linux"),
+        }.items():
+            with self.subTest(want=want):
+                rc, out = self.run_block(*inputs)
+                self.assertEqual((rc, len(out)), (1, 1), out)
+                self.assertIn(want, out[0])
+
+    def test_the_inputs_choose_one_of_the_two_jobs(self):
+        self.assertEqual(self.TEXT.count("\n    if: ${{ !inputs.case && !inputs.repeat }}\n"), 1)
+        self.assertEqual(self.TEXT.count("\n    if: ${{ inputs.case || inputs.repeat }}\n"), 1)
 
 
 def read_step(text):

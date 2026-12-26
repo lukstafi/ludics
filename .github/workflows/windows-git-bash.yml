@@ -7,7 +7,8 @@ name: windows git bash
 #
 # Windows evidence for a branch whose change needs it, not for every scripts PR: `gh workflow run
 # windows-git-bash.yml --ref <branch>`, or `-f suite=test-pr-review-watch.sh` for one suite; cite
-# the run. A scheduled red opens (or comments on) one issue.
+# the run. With `-f case='<case> <case>'`, `-f repeat=25` or both beside `suite`, the `repeat` job
+# below runs in place of the rows (ludics#2124). A scheduled red opens (or comments on) one issue.
 #
 # The first step proves the shell from inside it (`uname -s` MINGW*/MSYS*, `git --version`
 # `.windows.`, the criterion ludics-lite#288 states for a Windows leg) and every suite is gated on
@@ -270,9 +271,10 @@ jobs:
     name: Git Bash suite, chosen cases or repeated (windows)
     # A flake that shows only under load is looped here: every repetition is one command of
     # scripts/run-suites.sh, so each gets a verdict, and the repetitions beside it are the load.
+    # That runner's process groups, timeout and signals hold under Git Bash, native children
+    # included (run 51974057568).
     # Boundary: ship-pr/scripts/test-*.sh only, whose runners take exact case names and refuse one
-    # they do not have; `suite` alone still runs through the rows above. A red here is a red check
-    # run on the head it ran at, like any dispatch's.
+    # they do not have. A red here is a red check run on the head it ran at, like any dispatch's.
     if: ${{ inputs.case || inputs.repeat }}
     runs-on: windows-latest
     # The ceiling of THE CAPS (skill-scripts.yml's header): how long it takes is the dispatcher's.
@@ -322,35 +324,6 @@ jobs:
           name: repeat-logs-git-bash
           path: ${{ runner.temp }}/repeat-logs
           if-no-files-found: ignore
-
-  probe:
-    if: ${{ inputs.case == 'probe' }}
-    runs-on: windows-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: facts
-        run: |
-          set +e
-          echo "TMPDIR=$TMPDIR TEMP=$TEMP RUNNER_TEMP=$RUNNER_TEMP"; ps | head; ps -o stat= -p $$; echo "ps rc=$?"
-          scripts/run-suites.sh --jobs 4 --timeout 3 'echo a; exit 0' 'echo "FAIL: x"; exit 1' 'kill -KILL $$' \
-            'sleep 300 & echo $! >../left.pid; cp ../left.pid /tmp/left.pid; echo leaving' \
-            'bash -c "sleep 300 & echo \$! >/tmp/deep.pid; wait"' \
-            'trap "" TERM; echo $$ >/tmp/stub.pid; while :; do sleep 0.2; done' \
-            'python -c "import time,os; print(os.getpid(), flush=True); open(\"py.pid\",\"w\").write(str(os.getpid())); time.sleep(300)"' \
-            'python -c "import subprocess,sys,time; subprocess.Popen([sys.executable,\"-c\",\"import time; time.sleep(271)\"]); time.sleep(300)"'
-          echo "rc=$?"
-          for f in left deep stub; do p=$(cat /tmp/$f.pid); kill -0 "$p" 2>/dev/null && echo "$f $p STILL RUNS" || echo "$f $p gone"; done
-          tasklist | grep -i -E 'python|sleep' || echo "no python or sleep left"
-      - name: its suite
-        if: ${{ !cancelled() }}
-        run: scripts/test-run-suites.sh
 
   report:
     name: report a red nightly run
