@@ -565,14 +565,20 @@ else
   ko "a commondir that stays empty: rc=$rc after $adds adds -- $out"
 fi
 worktrees_clean "after a commondir that stays empty"
-# Any other failure is refused at the first add. First, a commondir git may not read.
-run_half 99 sealed test-toy.sh
-if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF '/worktrees/half/commondir: Permission denied' <<<"$out"; then
-  ok "an add that may not read a commondir is not made again"
+# Any other failure is refused at the first add. First, a commondir git may not read; root may read it
+# whatever its mode, so there is no such file to try there.
+: >"$TMP/sealed" && chmod 000 "$TMP/sealed"
+if [ -r "$TMP/sealed" ]; then
+  ok "SKIP: this user (root?) reads a file of mode 000, so no commondir is unreadable here"
 else
-  ko "an add that may not read a commondir: rc=$rc after $adds adds -- $out"
+  run_half 99 sealed test-toy.sh
+  if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF '/worktrees/half/commondir: Permission denied' <<<"$out"; then
+    ok "an add that may not read a commondir is not made again"
+  else
+    ko "an add that may not read a commondir: rc=$rc after $adds adds -- $out"
+  fi
+  worktrees_clean "after a commondir git may not read"
 fi
-worktrees_clean "after a commondir git may not read"
 # A checkout that fails, so that git removes the worktree again, on a tracked file of such a name.
 blob=$(printf 'x\n' | g -C "$R" hash-object -w --stdin)
 smudged=$(
