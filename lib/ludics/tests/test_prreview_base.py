@@ -1139,18 +1139,36 @@ class RepositoryAdvisoryInterim(unittest.TestCase):
         return rc, out + err, record
 
     def test_a_run_active_under_another_workflows_stop_holds_the_interim(self) -> None:
-        """Review of PR #2147, at the interim: ``lint``'s older success is not its last word at the tip."""
-        for under, expected in (({"status": "in_progress", "conclusion": None}, 4), ({"conclusion": "success"}, 0)):
-            with self.subTest(under=under):
-                answers = self._world()
-                answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps(
-                    {"workflows": [{"id": 1, "name": "ci"}, {"id": 2, "name": "lint"}]})
-                lint: dict[str, object] = {"workflow_id": 2, "name": "lint", "head_sha": C}
-                answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
-                    {**lint, "conclusion": "cancelled", "id": 29}, {**lint, "id": 28, **under}, {**lint, "conclusion": "success", "id": 27})
-                rc, out, _ = self._base(answers, snapshot=True)
-                self.assertEqual(rc, expected, out)
-                self.assertEqual("green, interim" in out, expected == 0, out)
+        """Review of PR #2147, at the interim, whose named source (PR #7's head) is green throughout:
+        ``lint``'s older success is not its last word at the tip while a run over it is active there."""
+        lint: dict[str, object] = {"workflow_id": 2, "name": "lint", "head_sha": C}
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None}
+        passed: dict[str, object] = {**lint, "conclusion": "success", "id": 27}
+        for stop_at in (C, B):
+            stop = {**lint, "head_sha": stop_at, "conclusion": "cancelled", "id": 29}
+            for name, rows, expected in (
+                ("active over the success", (stop, {**lint, **going, "id": 28}, passed), 4),
+                ("it has ended green", (stop, {**passed, "id": 28}, passed), 0),
+                ("the success is over it", (stop, passed, {**lint, **going, "id": 26}), 0),
+            ):
+                with self.subTest(name, stop_at=stop_at):
+                    answers = self._world()
+                    answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps(
+                        {"workflows": [{"id": 1, "name": "ci"}, {"id": 2, "name": "lint"}]})
+                    answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(*rows)
+                    for snapshot in (True, False):
+                        rc, out, _ = self._base(answers, snapshot=snapshot)
+                        self.assertEqual(rc, expected, out)
+                        self.assertEqual("green, interim" in out and "judged meanwhile by PR #7's head" in out, expected == 0, out)
+        with self.subTest("two of the tip's runs of one workflow are that workflow's one count"):
+            answers = self._world()
+            for per_page in (10, 100):
+                key = f"repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page={per_page}"
+                rows_read = json.loads(str(answers[key]))["workflow_runs"]
+                answers[key] = json.dumps({"workflow_runs": [rows_read[0], {**rows_read[0], "id": 9}, *rows_read[1:]]})
+            rc, out, _ = self._base(answers, snapshot=True)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("green, interim", out)
 
     def test_snapshot_keeps_waiting_interim_admission_with_an_older_green(self) -> None:
         for shape, answers, advisory, expected in (
@@ -1676,6 +1694,56 @@ class AdvisoryStopped(unittest.TestCase):
                 rc, out, err, _ = base_run(world(C, runs(*rows)), ["main", "--wait=900"], clock=clock)
                 self.assertEqual((rc, sum(clock.slept)), (4, slept), out + err)
 
+    def test_nothing_settles_over_a_run_that_can_replace_the_tips_verdict(self) -> None:
+        """Review of PR #2147: the settle beside a workflow the tip never ran, by its filter or at the grace, was
+        green over such a run, and so was every settle where the stop over it was another commit's."""
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None, "head_sha": C, "id": 8}
+        passed: dict[str, object] = {"conclusion": "success", "head_sha": C, "id": 7}
+        page = "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"
+        lint_page = page.replace("/1/", "/2/")
+
+        def beside(lint: str, *ci: str) -> dict[str, Answer]:
+            answers = world(C, "", **{page: list(ci)})
+            if lint == "none":
+                return answers
+            answers.update({
+                "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [{"id": 1, "name": "ci"}, {"id": 2, "name": "lint"}]}),
+                "repos/o/r/actions/workflows/2": json.dumps({"path": ".github/workflows/lint.yml"}),
+                lint_page: runs({"workflow_id": 2, "name": "lint", "conclusion": "success", "head_sha": A}),
+                f"repos/o/r/contents/.github/workflows/lint.yml?ref={C}":
+                    "on:\n  push:\n    paths: [docs/*.md]\n" if lint == "filtered" else "on: push\n",
+                f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
+                    {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
+                f"repos/o/r/commits/{C}?per_page=100": json.dumps({"parents": [{"sha": A}], "files": [{"filename": "src/a.ml"}]})})
+            return answers
+
+        for stop_at in (C, B):
+            stop: dict[str, object] = {"conclusion": "cancelled", "head_sha": stop_at, "id": 9}
+            over = "the cancelled run 9" if stop_at == C else f"a newer run at {B[:8]}"
+            held = runs(stop, going, passed)
+            for lint in ("none", "filtered", "unfiltered"):
+                with self.subTest(stop_at=stop_at, lint=lint, ends="failure at 360 s"):
+                    clock = FakeClock()
+                    failed = runs(stop, {**going, "status": "completed", "conclusion": "failure"}, passed)
+                    rc, out, err, _ = base_run(beside(lint, *[held] * 6, failed), ["main", "--wait=900"], clock=clock)
+                    self.assertEqual((rc, sum(clock.slept)), (1, 360), out + err)
+                with self.subTest(stop_at=stop_at, lint=lint, ends="never"):
+                    clock = FakeClock()
+                    rc, out, err, _ = base_run(beside(lint, held), ["main", "--wait=900"], clock=clock)
+                    self.assertEqual((rc, sum(clock.slept)), (4, 900), out + err)
+                    self.assertIn("still waiting on o/r main: 1 run(s) in flight", err)
+                with self.subTest(stop_at=stop_at, lint=lint, ends="a snapshot"):
+                    rc, out, err, _ = base_run(beside(lint, held), ["main", "--snapshot"])
+                    self.assertEqual(rc, 4, out + err)
+                    self.assertIn(f"  activity tip {C}\n", out)
+                    self.assertIn(f"           (older run 8 of ci, under {over}, is running now at {C[:8]})\n", out)
+                # What holds nothing: a run the tip's success is newer than, and THE BOUNDARY, another commit's.
+                for name, rows in (("superseded", (stop, passed, {**going, "id": 6})), ("another commit's", (stop, {**going, "head_sha": A}, passed))):
+                    with self.subTest(stop_at=stop_at, lint=lint, control=name):
+                        clock = FakeClock()
+                        rc, out, err, _ = base_run(beside(lint, runs(*rows)), ["main", "--wait=900"], clock=clock)
+                        self.assertEqual((rc, sum(clock.slept)), (0, 300 if lint == "unfiltered" else 0), out + err)
+
     def test_the_tips_own_red_is_reported_under_another_commits_newer_green(self) -> None:
         """ludics#2107: a branch reset to a commit whose own run failed read green (plain), or as no verdict
         (--snapshot), with no word of that failure."""
@@ -1725,7 +1793,11 @@ class ActivityLine(unittest.TestCase):
         cases: list[tuple[str, dict[str, Answer], str]] = [
             ("the tip's own run", tip, "tip"),
             ("an older run under the tip's stopped one", world(C, runs(stop, {**going, "head_sha": C})), "tip"),
+            ("one under another commit's stopped run", world(C, runs({**stop, "head_sha": B}, {**going, "head_sha": C})), "tip"),
+            ("one under another commit's judged run", world(C, runs({"conclusion": "success", "head_sha": B}, {**going, "head_sha": C})), "tip"),
+            ("one under another commit's active run", world(C, runs({**going, "head_sha": B}, {**going, "head_sha": C})), "tip"),
             ("a run at another commit alone", world(C, runs({**going, "head_sha": A})), "older"),
+            ("another commit's run under the tip's stopped one", world(C, runs(stop, {**going, "head_sha": A})), "none"),
             ("a named source", pushless_world(), "source"),
             ("nothing", world(C, runs(stop)), "none"),
         ]
@@ -1736,6 +1808,7 @@ class ActivityLine(unittest.TestCase):
                 self.assertEqual(rc, 4, out + err)
                 self.assertEqual([line for line in out.splitlines() if "activity" in line], [f"  activity {word} {C}"])
                 self.assertEqual(base.read_activity(out, C), base.Activity(word))
+                self.assertEqual("(older run " in out, name.startswith(("one under", "an older run")), out)
                 _, out, _, _ = base_run(answers, ["main", "--interim"], gate=gate)
                 self.assertNotIn("activity", out, "the line is the snapshot's alone")
         for conclusion, code in (("success", 0), ("failure", 1)):

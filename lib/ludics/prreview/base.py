@@ -44,10 +44,13 @@ gets a note naming the budgeted whole-run re-run of that run, ``rerun tip`` (rer
 no later run will judge the tip. An older run of that workflow still active at the tip, which a newer
 stopped run (``cancelled``, released or not, ``stale``, ``action_required``) would hide, is named on a
 line of its own (#1929), which moves no verdict. Any such run may still judge the tip, so the re-run note
-says to wait for them all first (#2037), and names the same command. A ``--wait`` goes on for such a run
-to its ceiling, and neither ``--snapshot`` nor the interim is green over it, as over a newest run in
-flight (#2107): unless the stopped run was released, or the tip's newest judged run is newer than it,
-since it then supersedes nothing.
+says to wait for them all first (#2037), and names the same command.
+WHAT IS IN FLIGHT (#2107) is one count, which every settle and the interim read: a workflow is in flight
+when its newest run is active, or when a run at the tip newer than the tip's own judged run is, since that
+one can still replace the verdict; under another commit's newer run it is named on the same kind of line.
+A red at the tip ends a wait all the same. BOUNDARY: a stopped run ``--advisory-red`` released, an active
+run older than the tip's judged run, and an active run at ANOTHER commit under a newer run hold nothing:
+the last cannot judge the tip, so it does not hold the tip's own green.
 A tip whose own newest judged run of a workflow FAILED is red though a newer run at another commit is
 that workflow's verdict (a branch reset to an older commit): ``Wait.hidden_tip_red``, over the rows read.
 
@@ -62,8 +65,8 @@ of ``Activity``'s: ``tip`` a run in flight at the tip, ``older`` one at another 
 source still pending, ``none`` none of these. The first that holds is said, in that order. Legs that all
 passed and whose last read did not hold (``recheck``) are no pending source: nothing need be running. It is computed
 from the round's counts, so it covers what the report covers: the newest run per workflow, and an older one
-only at the tip under a newer stopped run. Its reader is ``read_activity``, which takes the last such line (one
-gate call can print two reports) and reads no other. BOUNDARY: a red, a green and an UNKNOWN carry none,
+at the tip where a line of the report names it, which makes the word ``tip``. Its reader is ``read_activity``,
+which takes the last such line (one gate call can print two reports) and reads no other. BOUNDARY: a red, a green and an UNKNOWN carry none,
 nor does a read without ``--snapshot``. A ``wave drive`` started before the line reads the report's own words
 instead (its RUN STATUS then), so those stay as they are.
 
@@ -755,15 +758,13 @@ class _Round:
     names: dict[str, str] = field(default_factory=lambda: {})
     pages: list[tuple[str, str]] = field(default_factory=lambda: [])
     inconsistent: list[str] = field(default_factory=lambda: [])
-    # An older run in flight at the tip under its workflow's newer stopped run (#1929).
-    under_stop: bool = False
-    # How many such runs are newer than any judged run of their workflow at the tip: no wait settles over them (#2107).
-    stop_waits: int = 0
+    # A run in flight at the tip that is not its workflow's newest and that the report names (#1929, #2107).
+    under_newer: bool = False
 
     @property
     def activity(self) -> "Activity":
         """THE ACTIVITY LINE's word. ``inflight`` counts ``tipfly``, so with that empty it is runs elsewhere."""
-        if self.tipfly or self.legsfly or self.under_stop:
+        if self.tipfly or self.legsfly or self.under_newer:
             return Activity.TIP
         return Activity.OLDER if self.inflight else Activity.SOURCE if self.src_waits else Activity.NONE
 
@@ -2138,7 +2139,7 @@ class Wait:
                 # page contradicts an earlier one: a stale page can hide the tip's run, and every
                 # settle here reads what the page does NOT hold as an answer (ludics-lite#550).
                 pass
-            elif rnd.inflight == 0 and rnd.uncovered == 0 and not rnd.src_pending and not rnd.stop_waits:
+            elif rnd.inflight == 0 and rnd.uncovered == 0 and not rnd.src_pending:
                 # A listed workflow with no push run on the branch: dispatch-only, or one the tip
                 # just added -- held until the tip has had that newcomer's creation window.
                 hold = False
@@ -2184,8 +2185,7 @@ class Wait:
                     waited_note = settle_why
                     self.keep_pages(rnd, tip, settle_why)
                     break
-            elif (rnd.inflight == 0 and rnd.nogo_at_tip > 0 and not rnd.stop_waits
-                  and now - grace_from >= grace):
+            elif rnd.inflight == 0 and rnd.nogo_at_tip > 0 and now - grace_from >= grace:
                 waited_note = ("(the tip's newest run completed stopped-not-judged and no replacement"
                                " appeared within the grace — NOT absence and NOT a verdict: re-run the"
                                " workflow; a cancelled run's note names the command)")
@@ -2203,7 +2203,7 @@ class Wait:
                 no_tip_verdict = True
                 break
             if now - beat >= knobs.checks_heartbeat:
-                warn(f"still waiting on {repo} {branch}: {rnd.inflight + rnd.stop_waits} run(s) in flight,"
+                warn(f"still waiting on {repo} {branch}: {rnd.inflight} run(s) in flight,"
                      f" {rnd.uncovered} workflow(s)",
                      f"not yet judged at the tip, after {(now - started) // 60} min")
                 beat = now
@@ -2222,8 +2222,7 @@ class Wait:
             sleep_for_poll(
                 b.clock, min(sleep_for, remaining), backed_off=sleep_for > knobs.checks_interval,
                 subject=f"base {shlex.quote(repo)} {shlex.quote(branch)}",
-                reason=("push CI is in flight" if rnd.inflight or rnd.stop_waits
-                        else "waiting for a verdict at the tip"),
+                reason="push CI is in flight" if rnd.inflight else "waiting for a verdict at the tip",
             )
         return self.report(rnd, tip, waited_note, no_tip_verdict, interim_green)
 
@@ -2439,7 +2438,13 @@ class Wait:
                 rnd.legsfly += [(name, r.run_id) for r in raw
                                 if r.wid == f.wfid and r.head_sha == tip and r.status != "completed"]
                 continue
-            if status != "completed":
+            # ONE COUNT (#2107), which every settle reads: the newest run in flight, or a run at the tip
+            # that can still replace its verdict, whatever newer run the fold reads over it.
+            at_tip = [r for r in raw if r.wid == f.wfid and r.head_sha == tip] if tip else []
+            own = judged_run(at_tip, f.wfid, tip)
+            unsuperseded = at_tip if own is None else at_tip[:at_tip.index(own)]
+            can_replace = [] if released else [r for r in unsuperseded if r.status != "completed"]
+            if status != "completed" or can_replace:
                 rnd.inflight += 1
             # The tip's OWN run in flight: what a merge burst leaves on every tip (#308).
             fly = status != "completed" and bool(tip) and sha == tip
@@ -2463,16 +2468,14 @@ class Wait:
             # still active there, a stop --advisory-red released included: the release is that run's
             # verdict and says nothing of the older one. An older driver reads this line's ending, as it
             # does the newest run's below (THE ACTIVITY LINE).
-            older_active = ""
             if status == "completed" and conclusion_class(concl) == "nogo" and tip and csha == tip:
-                active = [r for r in raw if r.wid == f.wfid and r.head_sha == tip and r.status != "completed"]
-                older_active = "".join(
-                    f"           (older run {r.run_id} of {shell_quote(name)}, under the {concl} run {f.crun},"
-                    f" is running now at {tip[:8]})\n" for r in active)
-                rnd.under_stop = rnd.under_stop or bool(active)
-                if not released:
-                    own = judged_run(raw, f.wfid, tip)
-                    rnd.stop_waits += len(active) if own is None else sum(raw.index(r) < raw.index(own) for r in active)
+                hidden, over = [r for r in at_tip if r.status != "completed"], f"the {concl} run {f.crun}"
+            else:
+                # Under another commit's newer run it is named only where it holds the wait, as its reason.
+                hidden, over = [] if fly else can_replace, f"a newer run at {sha[:8]}"
+            older_active = "".join(f"           (older run {r.run_id} of {shell_quote(name)}, under {over},"
+                                   f" is running now at {tip[:8]})\n" for r in hidden)
+            rnd.under_newer = rnd.under_newer or bool(hidden)
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip
             # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
@@ -2765,7 +2768,7 @@ class Wait:
                                 f" at an older commit is {newest} — the burst's verdict, not the PR"
                                 " head's)\n")
         if not (rnd.red == 0 and not rnd.src_pending and not rnd.src_none
-                and rnd.inflight == len(rnd.tipfly) and rnd.uncov_nofly == 0 and older_fly == 0 and not rnd.stop_waits
+                and rnd.inflight == len(rnd.tipfly) and rnd.uncov_nofly == 0 and older_fly == 0
                 and (self.args.wait_for > 0 or self.args.snapshot or rnd.pend > 0)):
             return "no"
         src = b.named_source(branch, tip, rnd.tipfly, proofs=rnd.tip_proofs)
