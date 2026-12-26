@@ -1,5 +1,6 @@
-"""THE BATCH LOG (ludics#181): one line per batch that ran in an ``execution slot`` of this box, in
-``<slot dir>/<box>/batches.jsonl`` (``FLEET_SLOT_STATE``, beside the slots' lock files).
+"""THE BATCH LOG (ludics#181): one line per batch that ran in an ``execution slot`` of this box, or was
+refused one after a wait, in ``<slot dir>/<box>/batches.jsonl`` (``FLEET_SLOT_STATE``, beside the slots'
+lock files).
 
 A convenience record, not an audit: nothing is refused for want of a line, and no batch run outside
 a slot is looked for. ``execution conclude`` of a standing reservation lists its worker's batches
@@ -27,6 +28,14 @@ either order, so a reader takes no order from the file:
   spelled, which is how a reservation's is compared, else null;
 - ``cwd``: the directory it ran in, links resolved (a leg's: its worktree, as spelled).
 
+A REFUSED BATCH (ludics#2105) took no slot after a wait of a second or more. Its line has no ``ended``, nor
+``started``, ``slot`` or ``outcome``. It has ``refused``, when that was (as ``ended`` is), its ``waited``,
+``exit``, the slot's own status (slot.py's THE STATUSES), and the other fields above. A batch refused sooner
+leaves none: it waited for nothing, and a loop that asks again and again with ``--wait 0`` would push the
+batches that ran out of the part of the file its readers take. A leg that yields its place in the queue to a
+measurement (exit 3) is one such line, and its next try waits, and is logged, on its own; one refused in
+its slot plan's slot is one too, since that refuses the leg.
+
 HOW IT GROWS. A later version may add a field, and never drops, renames or re-means one; what is not
 a batch that ran gets no ``ended``. A reader (``batch_of``) needs ``started``, ``ended``, ``exit`` and
 ``command``, takes any other field it knows when it has its type and else as absent, ignores the rest,
@@ -36,9 +45,11 @@ LINES ARE MISSING, normally, and a reader says so rather than concluding from it
 
 - a batch of a fleet-worker older than this log, or one still running;
 - a batch whose slot process was killed outright, or whose box went down;
-- a batch refused a slot, or whose command could not be started: it did not run. Nor did a leg whose
+- a batch refused before its wait began (its first read of the registry, a usage error) or in its first
+  second, one stopped while it waited, and one of a fleet-worker older than ludics#2105 refused at all;
+- a batch whose command could not be started: it did not run. Nor did a leg whose
   slot ended before its runner started (its gate refused it, or the runner is no executable), as the
-  leg's own ``main-started`` mark says; a leg's slot plan has no line either;
+  leg's own ``main-started`` mark says; a leg's slot plan that took its slot has no line either;
 - a command nested in a slot or a hold: it runs in its enclosing wrapper's place (slot.py,
   ``run_command``), and the enclosing slot's line is the batch's;
 - an ``execution hold``: a measurement, which the registry records;
@@ -116,6 +127,7 @@ class BatchLine:
     def __init__(self, directory: str, box: str, command: Sequence[str], kind: str, request: str, checkout: str) -> None:
         self.path = os.path.join(directory, NAME)
         self.asked = time.monotonic()
+        self.waited: float | None = None  # seconds, once the wait is given up
         try:
             cwd: str | None = os.getcwd()
         except OSError:
@@ -142,6 +154,18 @@ class BatchLine:
     def took(self, index: int, when: float) -> None:
         """The slot is held, since ``when`` (its holder record's ``started``)."""
         self.fields |= {"slot": index, "waited": round(time.monotonic() - self.asked), "started": stamp(when)}
+
+    def gave_up(self) -> None:
+        """The wait is over with no slot: what the refusal still reads to word itself is no wait."""
+        if self.waited is None:
+            self.waited = time.monotonic() - self.asked
+
+    def refused(self, code: int) -> None:
+        """The slot ends with ``code``: A REFUSED BATCH's line, unless it took a slot or waited for nothing."""
+        self.gave_up()
+        if "slot" not in self.fields and self.waited is not None and self.waited >= 1:
+            with contextlib.suppress(OSError):
+                append(self.path, {**self.fields, "waited": round(self.waited), "refused": stamp(time.time()), "exit": code})
 
     def ran(self) -> bool:
         if not self.marks:
@@ -218,6 +242,23 @@ def batch_of(line: Mapping[str, Any]) -> Batch | None:
     return Batch(started, ended, code, command, _text(line.get("outcome")), _count(line.get("waited")),
                  _text(line.get("box")), _count(line.get("slot")), _count(line.get("pid")), _text(line.get("kind")),
                  _text(line.get("request")), _text(line.get("checkout")), _text(line.get("cwd")))
+
+
+@dataclass(frozen=True)
+class Refused:
+    """A REFUSED BATCH's line as read."""
+
+    refused: datetime
+    waited: int
+    batch: Identity
+
+
+def refused_of(line: Mapping[str, Any]) -> Refused | None:
+    """One decoded line, or None when it is no refused batch's."""
+    refused, waited, batch = _time(line.get("refused")), _count(line.get("waited")), identity_of(line)
+    if refused is None or waited is None or batch is None or "ended" in line:
+        return None
+    return Refused(refused, waited, batch)
 
 
 def is_workers(batch: Batch | Identity, request: str, checkout: str) -> bool:

@@ -111,6 +111,19 @@ class Times(Anchor):
             "launch to merge: median 2.0 h, middle half 90 min to 2.8 h, all 60 min to 3.5 h (3 of 4 tasks)",
             "closed without a merge: t4 (dropped)"]))
 
+    def test_a_batch_refused_a_slot_is_counted_beside_and_changes_no_other_figure(self) -> None:
+        _, before = self.times()
+
+        def refused(clock: str, waited: int, **named: str) -> dict[str, Any]:
+            return {"refused": at(clock), "exit": 1, "command": "make", "waited": waited, **named}
+
+        with open(os.path.join(self.root, "slots/here/batches.jsonl"), "a", encoding="utf-8") as f:
+            for line in (refused("11:00", 1800, request="w-t1-here"), refused("12:00", 3600, cwd="/w/t2"),
+                         refused("12:00", 9000, request="z-1"), refused("15:00", 9000, request="w-t1-here")):
+                f.write(json.dumps(line) + "\n")
+        rc, lines = self.times()
+        self.assertEqual((rc, lines), (0, [before[0], before[1] + "; 2 more refused a slot after waiting 90 min in all", *before[2:]]))
+
     def test_a_box_that_does_not_answer_or_has_no_log_is_named(self) -> None:
         self.env["FLEET_BOXES"] = "here other asleep bare"
         self.log("other", {"note": "no batch"})

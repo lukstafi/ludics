@@ -190,7 +190,9 @@
 #                          # reservation is <dir> (slot.py's THE OWN MEASUREMENT), and writes <dir>'s commit
 #                          # and whether it is clean to the log, at the start and the end (treestate.py);
 #                          # a batch that ran leaves one JSON line (command, start, end, exit, seconds
-#                          # waited) in this box's batches.jsonl (lib/ludics/fleetworker/batchlog.py)
+#                          # waited) in this box's batches.jsonl (lib/ludics/fleetworker/batchlog.py), and so does
+#                          # one refused a slot after a wait. Exit when it never ran: 1 refused, 4 the
+#                          # anchor's registry unread (slot.py's THE STATUSES has the rest)
 #   fleet-worker.sh execution slot --bg <parent> [--request <id>] [--wait <seconds>] [--wait-window[=<seconds>]] [--cpu|--gpu] -- <command...>
 #                          # the same batch detached, for one that can outlast a 600 s tool
 #                          # call: prints a bg-run.sh run directory under <parent> at once;

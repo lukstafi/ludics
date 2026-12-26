@@ -1,7 +1,9 @@
 """``fleetworker/batchlog.py``: THE BATCH LOG of a box's ``execution slot`` batches (ludics#181), and
 THE BATCH EVIDENCE that ``execution.py`` reads from it."""
 
+import contextlib
 import fcntl
+import io
 import json
 import os
 import signal
@@ -14,8 +16,10 @@ from typing import Any
 from unittest import mock
 
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics.fleetworker import batchlog, execution
+from ludics import cli
+from ludics.fleetworker import batchlog, execution, slot
 from ludics.fleetworker.config import load_config
+from ludics.fleetworker.transport import Done
 from ludics.tests import test_fleetworker_treestate as treestate_cases
 
 
@@ -56,10 +60,12 @@ class Slots(treestate_cases.Fixture):
                 (("sh", "-c", "exit 124"), (), 124, 124, "exited"),
                 (("sleep", "30"), ("--deadline", "1"), 124, 124, "deadline"),
                 (("sh", "-c", "kill -TERM $$"), (), -signal.SIGTERM, 143, "signal TERM"),
+                (("sh", "-c", "kill -KILL $$"), (), -signal.SIGKILL, 137, "signal KILL"),
                 (("sh", "-c", 'kill -TERM "$PPID"; sleep 30'), (), -signal.SIGTERM, 143, "interrupted TERM")):
             with self.subTest(outcome=outcome, command=command):
                 rc, log = self.batch(*command, flags=flags)
                 self.assertEqual(rc, status, log)
+                self.assertNotIn("Traceback", log)
                 self.assertEqual((self.lines()[-1]["exit"], self.lines()[-1]["outcome"]), (exit_, outcome))
 
     def test_the_wait_for_a_slot_is_counted_apart_from_the_run(self) -> None:
@@ -93,6 +99,72 @@ class Slots(treestate_cases.Fixture):
         rc, log = self.batch("true", flags=("--wait", "0"))
         self.assertEqual(rc, 1, log)
         self.assertEqual(self.lines(), [])
+
+    def taken(self) -> None:
+        os.makedirs(self.slots, exist_ok=True)
+        held = os.open(os.path.join(self.slots, "slot.1"), os.O_CREAT | os.O_RDWR, 0o644)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+
+    def test_a_batch_refused_after_a_wait_leaves_a_line_with_no_end(self) -> None:
+        self.taken()
+        rc, log = self.batch("make", "a b", own=self.wt, flags=("--cpu", "--wait", "2"))
+        self.assertEqual(rc, 1, log)
+        [line] = self.lines()
+        self.assertIsNone(batchlog.batch_of(line), "to a reader of the batches that ran it is none")
+        read = batchlog.refused_of(line)
+        assert read is not None
+        self.assertEqual((read.waited, read.batch.command), (line["waited"], "make 'a b'"))
+        self.assertGreater(line.pop("pid"), 0)
+        self.assertIn(line.pop("waited"), range(2, 30))
+        self.assertLess(abs(datetime.now(timezone.utc) - datetime.fromisoformat(line.pop("refused"))), timedelta(seconds=60))
+        self.assertEqual(line, {"box": "testbox", "kind": "cpu", "command": "make 'a b'", "exit": 1, "request": None,
+                                "checkout": self.wt, "cwd": self.wt})
+
+    def test_a_leg_refused_a_slot_is_named_as_the_leg_its_slot_plans_too(self) -> None:
+        self.taken()
+        for marks in (self.marks(""), batchlog.NO_MARKS):
+            with self.subTest(marks=marks):
+                rc, log = self.batch("gate", "tools/check.sh", flags=("--wait", "1"),
+                                     env={batchlog.LEG_ENV: f"w-t1-leg\n1\n{marks}\n/far/wt"})
+                self.assertEqual(rc, 1, log)
+                line = self.lines()[-1]
+                self.assertEqual((line["request"], line["checkout"], line["command"]), ("w-t1-leg", "/far/wt", "tools/check.sh"))
+        self.assertEqual(len(self.lines()), 2)
+
+    def test_a_refused_wait_for_a_measurement_is_logged_with_its_status(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
+            "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1",
+            "FLEET_SLOT_STATE": os.path.join(self.dir, "state")}, host="testbox")
+        held = Done(0, json.dumps([{"request_id": "win", "state": "launching",
+                                    "request": {"execution_host": "testbox", "kind": "measurement"}}]))
+        for later, status in ((held, 1), (Done(1, ""), 4), (Done(0, "torn {"), 4), (Done(255, ""), 4)):
+            with self.subTest(later=later), mock.patch.object(slot, "listing", side_effect=[held, *[later] * 100]), \
+                    mock.patch.object(slot, "registry_source"), mock.patch.object(slot, "release_waiter"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(slot.cmd_slot(cfg, ["--wait-window=1", "--", "make"]), status)
+                self.assertEqual(self.lines()[-1]["exit"], status)
+                self.assertIn(self.lines()[-1]["waited"], range(1, 30))
+        self.assertEqual(len(self.lines()), 4)
+
+    def test_what_a_refusal_reads_after_the_wait_is_no_wait(self) -> None:
+        self.taken()
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
+            "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_BOX_CORRECTNESS_SLOTS": "testbox=1",
+            "FLEET_SLOT_STATE": os.path.join(self.dir, "state")}, host="testbox")
+        asked: list[bool] = []
+
+        def read(*_: object, timeout: float | None = None, **__: object) -> list[dict[str, Any]]:
+            if timeout is not None:  # the refusal's own read, of a slow anchor
+                asked.append(True)
+                time.sleep(1.2)
+            return []
+
+        with mock.patch.object(slot, "read_registry", side_effect=read), mock.patch.object(slot, "registry_source"), \
+                mock.patch.object(slot, "inhibitor_path", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(cli.Exit) as refused:
+                slot.cmd_slot(cfg, ["--wait", "0", "--", "make"])
+        self.assertEqual((refused.exception.rc, asked, self.lines()), (1, [True], []))
 
     def test_a_destination_that_is_no_regular_file_is_left_alone(self) -> None:
         os.makedirs(self.slots)
@@ -251,6 +323,14 @@ class Lines(unittest.TestCase):
         for key, value in (("ended", None), ("started", "10:00"), ("started", "2026-12-25T10:00:00"), ("exit", "0"),
                            ("exit", None), ("command", ["make"]), ("command", None)):
             self.assertIsNone(batchlog.batch_of({**self.LINE, key: value}), (key, value))
+
+    def test_only_a_refused_batchs_line_reads_as_one(self) -> None:
+        refused = {key: value for key, value in self.LINE.items() if key not in ("started", "ended", "slot", "outcome")}
+        refused["refused"] = self.LINE["ended"]
+        self.assertIsNotNone(batchlog.refused_of(refused))
+        self.assertIsNotNone(batchlog.refused_of({**refused, "later": 1}))
+        for line in (self.LINE, {**refused, "ended": self.LINE["ended"]}, {**refused, "refused": "10:00"}, {**refused, "waited": "long"}):
+            self.assertIsNone(batchlog.refused_of(line), line)
 
     def test_a_worker_is_known_by_its_request_its_checkout_or_where_it_ran(self) -> None:
         other: dict[str, Any] = {"request": None, "checkout": None, "cwd": None}

@@ -2291,7 +2291,9 @@ def place_run_file(run_dir: str, name: str, text: str) -> bool:
             pass
 
 
-LEG_VOICE = slot.Voice("EXECUTION LEG", "running the leg", "nothing ran", subject="leg",
+# ``unread``: a leg's 4 is a box or an anchor that did not answer (WHAT THE STATUS MEANS); a read that failed is
+# its refusal, 1, as at its own first read.
+LEG_VOICE = slot.Voice("EXECUTION LEG", "running the leg", "nothing ran", subject="leg", unread=1,
                        elsewhere="run the batch on another box (use an EXECUTION_REQUEST if needed)")
 
 

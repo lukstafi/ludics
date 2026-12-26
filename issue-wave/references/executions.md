@@ -446,8 +446,8 @@ unfinished run:
   from the one whose `request` file names this request, and is refused when that does not
   decide it; a box that does not answer concludes nothing. Give `--box` to read one box. `RUNNING`, `STARTING` and `DIED` are
   refused: for a `DIED` run, check that no process of it remains and conclude it by JSON
-  (`cancelled`). `STOPPED` is `cancelled`. An immediate slot refusal (`rc` 1 and the log's first line
-  `EXECUTION SLOT REFUSED ...`) concludes `not-launched`; a refusal that comes later, or under
+  (`cancelled`). `STOPPED` is `cancelled`. An immediate slot refusal (`rc` 1 or 4, and the log's first line
+  `EXECUTION SLOT REFUSED ...`) concludes `not-launched`; one that comes later, or under
   another status, needs a `not-launched` conclusion by hand.
 
 **An integration run** (the integration loop's: [integration-loop.md](integration-loop.md)) adds

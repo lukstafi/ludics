@@ -1752,6 +1752,15 @@ class WindowWait(unittest.TestCase):
             result = leg.await_window(cfg, "it", records[0], records, flags, ["tools/check.sh"])
         return result, out.getvalue(), err.getvalue(), reader.call_count
 
+    def test_a_registry_unread_at_the_bound_is_a_refusal_and_only_an_unreached_anchor_is_4(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
+                          {"FLEET_LOCAL_BOX": "agent", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="agent")
+        for answer, status in ((Done(1, ""), 1), (Done(0, "torn {"), 1), (Done(255, ""), 4)):
+            records = [standing(), window("w1")]
+            with self.subTest(answer=answer), mock.patch.object(slot, "listing", return_value=answer), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(leg.await_window(cfg, "it", records[0], records, ["--wait-window=1"], ["tools/check.sh"]), status)
+
     def test_fractional_remainder_includes_the_post_yield_listing(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
                           {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="testbox")

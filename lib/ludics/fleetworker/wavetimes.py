@@ -15,7 +15,8 @@ WHAT EACH FIGURE COUNTS
   not in it, so a leg held back there by a measurement can say 0. A batch is the wave's when it names a
   request the registry or the board gives the wave, or a checkout of the wave on that box (its rows'
   placements, its records' checkouts, the one a tip-run of its loops ran in), or ran in one. Any other
-  batch is no wave's here: a merge build in a scratch tree, say.
+  batch is no wave's here: a merge build in a scratch tree, say. The wave's batches that were refused a slot
+  in the window are counted beside it, with what they waited: most were asked again, and that wait is another.
 - ``idle slots, <box>``: the box's correctness slots, as configured today, times the window, less the
   time its logged batches ran, whichever wave's they are. The time a measurement was outstanding on
   the box (its registry record, reserved to concluded, matched by the box's exact name as the slot
@@ -26,9 +27,8 @@ WHAT EACH FIGURE COUNTS
   board has no merge time: its row and log are stamped when ``board close`` ran.
 
 WHAT A MISSING LOG LINE DOES. batchlog.py has the closed list of batches that leave none. Such a batch
-adds nothing to ``slot waiting``, which is then too low if it waited (a batch refused after its wait is
-one), and its time reads as idle, so ``idle slots`` is too high. No reader can see that a line is
-missing, so both are bounds, and only these gaps are found and said:
+adds nothing to ``slot waiting``, which is then too low if it waited, and its time reads as idle, so
+``idle slots`` is too high. No reader can see that a line is missing, so both are bounds, and only these gaps are found and said:
 
 - a box that did not answer, or has no log: its idle time is ``not known``, never all or none of it;
 - a log that begins inside the window (it is new there, or only its last MiB was read): the box's
@@ -183,7 +183,7 @@ class Wave:
     requests: set[str] = made(default_factory=set[str])
     checkouts: dict[str, set[str]] = made(default_factory=dict[str, set[str]])
 
-    def has(self, batch: batchlog.Batch, box: str) -> bool:
+    def has(self, batch: batchlog.Batch | batchlog.Identity, box: str) -> bool:
         return batch.request in self.requests or any(
             batchlog.is_workers(batch, "", checkout) for checkout in self.checkouts.get(box, ()))
 
@@ -232,15 +232,17 @@ def held_spans(cfg: Config, records: Sequence[dict[str, Any]], box: str, now: da
     return spans
 
 
-def box_batches(cfg: Config, box: str) -> tuple[list[batchlog.Batch], str]:
-    """The batches the box's log has, and why there are none to go by, or ''."""
+def box_batches(cfg: Config, box: str) -> tuple[list[batchlog.Batch], list[batchlog.Refused], str]:
+    """The batches the box's log has, those refused a slot, and why there are none to go by, or ''."""
     read = slot_record(cfg, box, batchlog.NAME, "batch log")
     if isinstance(read, str):
-        return [], read
+        return [], [], read
     if read.text is None:
-        return [], f"no batch log on {box} ({read.path})"
-    batches = [batch for line in read_lines(read.text) if (batch := batchlog.batch_of(line)) is not None]
-    return batches, "" if batches else f"the batch log on {box} ({read.path}) holds no batch"
+        return [], [], f"no batch log on {box} ({read.path})"
+    logged = read_lines(read.text)
+    batches = [batch for line in logged if (batch := batchlog.batch_of(line)) is not None]
+    refused = [batch for line in logged if (batch := batchlog.refused_of(line)) is not None]
+    return batches, refused, "" if batches else f"the batch log on {box} ({read.path}) holds no batch"
 
 
 def idle(cfg: Config, box: str, batches: Sequence[batchlog.Batch], window: Span, held: Sequence[Span]) -> tuple[str, str]:
@@ -288,9 +290,11 @@ def cmd_times(cfg: Config, wave: str) -> int:
 
     logged = 0
     waits: list[int] = []
+    vain: list[int] = []  # what the wave's refused batches waited
     lines: list[str] = []
     for box in dict.fromkeys([*(fleet_name(cfg, box) for box in cfg.boxes.split()), *sorted(ours.boxes)]):
-        batches, why = box_batches(cfg, box)
+        batches, refused, why = box_batches(cfg, box)
+        vain += [one.waited for one in refused if window[0] <= one.refused <= window[1] and ours.has(one.batch, box)]
         if why:
             lines.append(f"idle slots, {box}: not known")
             gaps.append(f"{why}, so its idle time and the wave's waits there are not known")
@@ -307,11 +311,12 @@ def cmd_times(cfg: Config, wave: str) -> int:
 
     cli.say(f"WAVE TIMES {wave}: {at(window[0])} to {at(window[1])}, {shown(seconds([window]))}"
             f" (first launch to {'last merge' if closed else 'now'})")
+    beside = f"; {len(vain)} more refused a slot after waiting {shown(sum(vain))} in all" if vain else ""
     if waits:
         cli.say(f"slot waiting: {logged} batches logged, {sum(wait > 0 for wait in waits)} of them waited,"
-                f" {shown(sum(waits))} in all; {spread(waits)}")
+                f" {shown(sum(waits))} in all; {spread(waits)}{beside}")
     else:
-        cli.say(f"slot waiting: not known, {logged or 'no'} batches of the wave logged")
+        cli.say(f"slot waiting: not known, {logged or 'no'} batches of the wave logged{beside}")
         if not logged:
             gaps.append("no batch of the wave is in any log that was read")
     for line in lines:

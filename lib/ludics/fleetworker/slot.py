@@ -154,6 +154,7 @@ brief:
   ended, so the log alone shows whether a green ran on a clean tree. They report and never refuse.
 - THE BATCH LOG (ludics#181, ``batchlog.py``): a batch that took a slot leaves one line in the box's
   ``batches.jsonl`` once its command has ended: command, start, end, status, and how long it waited.
+  One refused after a wait leaves a line too, with no end (ludics#2105).
 - THE RUN'S BINDING (ludics#1933): ``slot --request <id>`` names the reservation the batch's
   bg-run.sh directory belongs to, as leg.py's THE RUN'S REQUEST does for a leg, so a close-out can
   tie the run to it (execution.py's THE RUN'S REQUEST). ``--bg`` passes it to the run it spawns;
@@ -187,8 +188,23 @@ it leaves neither, this process's own lines included; the caller's ``bg-run.sh w
 (its header, THE LOST RESULT), with no second marker on the same full disk.
 
 A wrapper must not change a batch's verdict: the command's status is this process's, a command
-killed by a signal kills this process with the same one, and the signal dispositions Python
+killed by a signal (SIGKILL too) kills this process with the same one, and the signal dispositions Python
 changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
+
+THE STATUSES of a ``slot`` whose command never ran, each beside a line that says why (a command may exit
+with any of them itself, so the line tells, not the number):
+
+- 1: refused: no slot within ``--wait``, a measurement on the box, a reservation, a ``--request`` it cannot
+  bind, or a box configuration it cannot use;
+- 2: usage;
+- 3: a leg's slot, given up while it queued: a measurement holds the box, or the leg's record no longer
+  admits it (leg.py);
+- 4: the anchor's registry is unread (ludics#2105): the anchor did not answer, or it answered and the read
+  failed or did not parse. At admission, or at the end of a ``--wait-window`` whose last read failed. A leg
+  makes these reads itself, and only an anchor that did not answer is 4 there;
+- 5: THE OWN MEASUREMENT;
+- 126: ``--bg`` could not start bg-run.sh;
+- 127: the command cannot be run.
 """
 
 
@@ -273,11 +289,7 @@ changed (SIGPIPE, SIGXFSZ ignored) are put back for the command.
 # measurement does, for exactly as long as the batch runs. One Python program serves both
 # subcommands; `slot` is `hold` plus the flock.
 # Exit: the wrapped command's own status; 124 when --deadline ended its process group
-# (ludics-lite#566); 5 with `EXECUTION SLOT REFUSED <box>: OWN MEASUREMENT` (THE OWN MEASUREMENT,
-# --own-checkout only); 1 with a line beginning `EXECUTION SLOT REFUSED` (no
-# free slot or GPU token before the deadline, an outstanding measurement -- with --wait-window, one
-# still outstanding at its bound -- a malformed spec); 4 when the
-# anchor's registry could not be read; 127 when the command itself could not be run. The command
+# (ludics-lite#566); THE STATUSES (the module's docstring) when the command never ran. The command
 # is run and not interpreted, so a builtin goes as `sh -c '...'`. A pipeline there would make the
 # slot's exit its last stage's, so a suite is never piped (issue-wave SKILL.md, ludics#989).
 #
@@ -1299,6 +1311,8 @@ def take_slot(box: str, directory: str, cap: int, tokens: int, cpu: bool, wait: 
     ahead: list[tuple[float, int, list[int]]] = []
 
     def out_of_time(ahead: list[tuple[float, int, list[int]]]) -> NoReturn:
+        if logged is not None:
+            logged.gave_up()
         if waiting is not None:
             waiting.done()
         release()
@@ -1717,6 +1731,7 @@ class Voice:
     proceed: str  # said once nothing holds the box any more
     refused: str  # what a refusal at the bound adds: what did not happen
     subject: str = "batch"  # whose --wait a long window exceeds
+    unread: int = 4  # the status when the anchor answered and its registry was not read (THE STATUSES)
     elsewhere: str = "run the batch on another box (a standing leg, or an EXECUTION_REQUEST)"
 
 
@@ -1782,11 +1797,11 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
         return Unread(4, unreachable_lines(cfg.anchor, cfg.local_box, voice, done),
                       f"anchor {shlex.quote(cfg.anchor)} {'unresolved' if done.unresolved else 'unreachable'}")
     if done.rc != 0:
-        return Unread(1, (substitution(done.out), f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"),
+        return Unread(voice.unread, (substitution(done.out), f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"),
                       f"registry read failed (exit {done.rc})")
     records = records_of(done.out)
     if records is None:
-        return Unread(1, (f"{voice.prefix} REFUSED {box}: the anchor's registry did not parse",),
+        return Unread(voice.unread, (f"{voice.prefix} REFUSED {box}: the anchor's registry did not parse",),
                       "registry data did not parse")
     return records
 
@@ -2384,6 +2399,21 @@ def bind_run(cfg: Config, box: str, request: str) -> str | None:
 
 
 def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -> int:
+    batch: list[batchlog.BatchLine] = []
+    try:
+        code = slot_batch(cfg, args, leg_read, batch)
+    except cli.Exit as exc:
+        for line in batch:
+            line.refused(exc.rc)
+        raise
+    for line in batch:
+        line.refused(code)
+    return code
+
+
+def slot_batch(cfg: Config, args: list[str], leg_read: LegRead | None, batch: list[batchlog.BatchLine]) -> int:
+    """``cmd_slot``, but for THE BATCH LOG's line of a refusal: that is ``cmd_slot``'s, in one place for every
+    way out from here on, once ``batch`` holds this batch's line."""
     parsed = parse_slot(args)
     check_graces("slot", cfg)
     command = parsed.command
@@ -2515,6 +2545,7 @@ def cmd_slot(cfg: Config, args: list[str], *, leg_read: LegRead | None = None) -
     own = parsed.own_checkout
     # THE BATCH LOG: its wait counts from here, past this batch's own admission read.
     logged = batchlog.BatchLine(directory, box, command, "cpu" if cpu else "gpu", parsed.request, own)
+    batch.append(logged)
     if own and (line := own_measurement(records, box, own)) is not None:
         # THE OWN MEASUREMENT, at admission: refused at once, the window wait or not.
         release_waiter(cfg, waiter)

@@ -816,6 +816,10 @@ class FromBgRunFarSide(unittest.TestCase):
 
     def test_immediate_slot_refusal_and_command_output_boundary(self) -> None:
         line = "EXECUTION SLOT REFUSED testbox: a measurement holds the box exclusively"
+        # 4: the registry the slot could not read (slot.py's THE STATUSES). Any other status is a command's.
+        unread = "EXECUTION SLOT REFUSED testbox: the anchor's registry did not parse"
+        self.assertEqual(bg_payload(self.far(rc="4\n", log=unread + "\n"))["verdict"], "not-launched")
+        self.assertEqual(bg_payload(self.far(rc="3\n", log=unread + "\n"))["verdict"], "fail")
         payload = bg_payload(self.far(rc="1\n", log=line + "\n"))
         self.assertEqual(payload["verdict"], "not-launched")
         self.assertIn(line, payload["evidence"])

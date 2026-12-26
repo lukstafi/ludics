@@ -20,7 +20,7 @@ one far side for both forms that read it, ``FROM_RUN``, which prints its facts a
 each form's refusals are Python's (ludics-lite#657). A bg-run.sh directory's far side,
 ``FROM_BG_RUN_HEAD``/``_TAIL``, is the same: it prints bg-run.sh wait's exit and line and the log's
 sentinel, and ``bg_run_verdict`` refuses or maps them (ludics-lite#713). Immediate slot refusals
-are read only from the first log line's exact ``EXECUTION SLOT REFUSED `` prefix beside rc 1;
+are read only from the first log line's exact ``EXECUTION SLOT REFUSED `` prefix beside rc 1 or 4;
 no scan crosses admission, progress or warning output into the batch's own text. This boundary
 covers slot-generated logs, not arbitrary unwrapped commands impersonating the slot protocol.
 
@@ -1079,7 +1079,7 @@ def conclude_from_bg_run(
     read = bg_run_verdict(facts, run_dir, box)
     if isinstance(read, Refusal):
         return read
-    if read.word is bgrun.Word.RC and facts["refusal"] and read.status == 1:
+    if read.word is bgrun.Word.RC and facts["refusal"] and read.status in (1, 4):  # slot.py's THE STATUSES
         # No revision ran. Keep user evidence, but never let it erase why nothing launched.
         note = f"bg-run {run_dir} on {box}: {facts['refusal']}; batch not launched"
         return Payload(compact({"request_id": request, "verdict": "not-launched",
