@@ -299,11 +299,19 @@ jobs:
           LOGS: ${{ runner.temp }}/repeat-logs
         run: |
           refuse() { printf '::error title=Bad dispatch inputs::%s\n' "$1"; exit 1; }
-          case "$(uname -s)" in MINGW* | MSYS*) ;; *) refuse "this shell is not Git for Windows' bash" ;; esac
+          case "$(uname -s) $(git --version)" in
+          MINGW*.windows.* | MSYS*.windows.*) ;;
+          *) refuse "this shell and its git are not Git for Windows'" ;;
+          esac
           case "$SUITE" in
           *[!A-Za-z0-9_.-]*) refuse "suite is no file name" ;;
           test-*.sh) [ -f "ship-pr/scripts/$SUITE" ] || refuse "ship-pr/scripts/$SUITE does not exist" ;;
           *) refuse "case and repeat need suite, a ship-pr/scripts/test-*.sh file name" ;;
+          esac
+          # Blanks alone would reach the suite as no name at all, and run every case of it.
+          case "$CASES" in
+          '' | *[!\ ]*) ;;
+          *) refuse "case holds no case name" ;;
           esac
           case "$CASES" in *[!A-Za-z0-9_\ ]*) refuse "case takes exact case names, separated by spaces" ;; esac
           case "$REPEAT" in '' | *[!0-9]* | 0* | ????*) refuse "repeat takes a whole number from 1 to 999" ;; esac

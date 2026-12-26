@@ -128,6 +128,7 @@ class SelectionControls(unittest.TestCase):
              "part 2 of 2 does not exist"),
             ("a part that is not I/N", ["--shard", "1"], "test-pr-review-b.sh", "want I/N"),
             ("--shard with nothing after it", ["--shard"], None, "want I/N after it"),
+            ("an empty shard", ["--shard", "", "test-pr-review-a.sh"], None, "want I/N after it"),
             ("an unknown option", ["--shards", "0/2"], "test-pr-review-b.sh", "unknown argument"),
             ("a name that is no suite", ["test-pr-review-a.sh", "test-pr-review-x.sh"], None,
              "no such suite: test-pr-review-x.sh"),

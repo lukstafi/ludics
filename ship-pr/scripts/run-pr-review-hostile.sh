@@ -28,7 +28,7 @@ named=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --shard)
-      [ "$#" -ge 2 ] || refuse "--shard: want I/N after it"
+      [ -n "${2:-}" ] || refuse "--shard: want I/N after it"
       shard=$2
       shift 2
       ;;

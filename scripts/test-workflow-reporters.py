@@ -15,6 +15,9 @@ import sys
 import tempfile
 import unittest
 
+for _name in subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True, capture_output=True, text=True).stdout.split():
+    os.environ.pop(_name, None)
+
 ROOT = Path(__file__).resolve().parents[1]
 GUARDS = {
     "api-contract": "${{ !cancelled() && github.event_name == 'schedule' && needs.contract.outputs.rc != '0' && needs.contract.outputs.rc != '3' }}",
@@ -255,13 +258,14 @@ class RepeatInputs(unittest.TestCase):
 
     TEXT = (ROOT / ".github/workflows/windows-git-bash.yml").read_text()
 
-    def run_block(self, suite, case="", repeat="", kernel="MINGW64_NT-10.0"):
+    def run_block(self, suite, case="", repeat="", kernel="MINGW64_NT-10.0", build="2.56.1.windows.2"):
         [job] = re.findall(r"^  repeat:\n(.*?)(?=^  [a-z-]+:\n)", self.TEXT, re.M | re.S)
         [block] = re.findall(r"^        run: \|\n((?:          .*\n)+)", job, re.M)
         with tempfile.TemporaryDirectory(prefix="repeat-inputs-") as tmp:
             root = Path(tmp)
             stubs = {
                 "bin/uname": f"echo {kernel}",
+                "bin/git": f"echo git version {build}",
                 "scripts/run-suites.sh": "printf '%s\\n' \"$@\"",
                 "ship-pr/scripts/test-one.sh": "true",
             }
@@ -294,7 +298,9 @@ class RepeatInputs(unittest.TestCase):
             "repeat takes": ("test-one.sh", "", "0"),
             "from 1 to 999": ("test-one.sh", "", "1000"),
             "whole number": ("test-one.sh", "", "2x"),
-            "not Git for Windows": ("test-one.sh", "test_a", "2", "Linux"),
+            "case holds no case name": ("test-one.sh", "  ", "2"),
+            "this shell and its git": ("test-one.sh", "test_a", "2", "Linux"),
+            "are not Git for Windows": ("test-one.sh", "test_a", "2", "MINGW64_NT-10.0", "2.56.1"),
         }.items():
             with self.subTest(want=want):
                 rc, out = self.run_block(*inputs)
