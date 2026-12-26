@@ -34,8 +34,6 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar, proc
-from ludics.checkprompts import brieftemplate, ceilings, links, suitemap
-from ludics.checkprompts.tree import Tree
 from ludics.prreview import budget, buildhistory, drift, fleetpath, mergebuild, mergeref, scratchspace
 from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, load_config
@@ -251,28 +249,6 @@ class Grammar(unittest.TestCase):
             refusal, err = parsed_any(text)
             assert isinstance(refusal, AboveGrammar), err
             self.assertIn("requires ship-pr-merge-build grammar 4", mergebuild.floor_refusal(refusal, "config"))
-
-    def test_this_repositorys_guard_is_due_for_what_check_prompts_judges(self) -> None:
-        """Each file the checker names as one it judges, changed on one side, against the module that
-        pins template sentences changed on the other: each head is green alone (ludics#2110)."""
-        root = Path(__file__).resolve().parents[3]
-        config, err = parsed((root / mergebuild.CONFIG_FILE).read_text(encoding="utf-8"))
-        assert config is not None, err
-        self.assertEqual(config.guard, "scripts/check-prompts.sh")
-        tree = Tree(str(root))
-        templates = [p.relative_to(root).as_posix() for p in (root / brieftemplate.TEMPLATES).rglob("*.md")]
-        judged = [*tree.files(*links.LINK_FILE_GLOBS), *templates, ceilings.CEILINGS, suitemap.README,
-                  *(p for p in (brieftemplate.PROJECT_PART, brieftemplate.REVIEW_PROJECT_PART) if tree.is_file(p))]
-        self.assertLessEqual({"README.md", "routines/README.md", ".github/wave-brief.md",
-                              "issue-wave/templates/shared/checkpoint.md"}, {*judged})
-        pins = ["lib/ludics/checkprompts/brieftemplate.py", "lib/ludics/fleetworker/briefparts.py"]
-        def due(mine: str, theirs: str) -> bool:
-            return mergebuild.select_steps(drift.Drift(0, overlap=[], pr_paths=[mine], base_paths=[theirs]), config)[0].guard
-        for path in [*judged, *pins]:
-            with self.subTest(path):
-                self.assertTrue(due(path, pins[0]))
-                self.assertTrue(due(pins[0], path))
-        self.assertFalse(due("scripts/wake-lab.sh", pins[0]))
 
     def test_a_post_merge_command_requires_grammar_five(self) -> None:
         base = "command make\ninput *.c\n"

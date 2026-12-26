@@ -45,7 +45,7 @@ merge-ref-rest nothing
 # a prompt file the checker judges (a skill, a reference, a brief template, this repository's part
 # of the brief), a register (the ceilings, the README indexes and fixture register, the suite map)
 # or the code that says what those must hold: the checker, whose modules pin template sentences,
-# and briefparts.py, the names a template may use (#2110). test_prreview_mergebuild.py holds the
+# and briefparts.py, the names a template may use (#2110). test_checkprompts.py holds the
 # list to the files the checker names. This covers ceilings and links between skills and references,
 # including a heading renamed on one side and cited on the other. The globs cross slashes and
 # match dotfiles, covering routines and dotted references too. An edit on either side to only the

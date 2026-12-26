@@ -20,7 +20,7 @@ class Form(unittest.TestCase):
             ("colons", ":".join(DOCUMENTATION)),
             ("hyphens, as Windows prints it", "-".join(DOCUMENTATION)),
             ("lower case", ":".join(DOCUMENTATION).lower()),
-            ("mixed separators", "00:00-5E:00-53:01"),
+            ("mixed separators", ":".join(DOCUMENTATION[:2]) + "-" + ":".join(DOCUMENTATION[2:4]) + "-" + ":".join(DOCUMENTATION[4:])),
             ("after a placeholder on its line", ":".join(["00"] * 6) + " " + ":".join(DOCUMENTATION)),
             ("in a run a placeholder heads", ":".join(["00"] * 3 + ["de", "ad", "be", "ef"])),
             ("against other text", "mac=x" + ":".join(DOCUMENTATION) + "z"),
