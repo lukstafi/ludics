@@ -8,6 +8,7 @@ PR_REVIEW_HOSTILE_LOCALE override. Run with python3, outside the shell-suite glo
 
 from pathlib import Path
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -58,27 +59,31 @@ class HostileControls(unittest.TestCase):
                 self.assertEqual(list(tmp.iterdir()), [], output)
 
 
-class ShardControls(unittest.TestCase):
-    """``--shard I/N`` (ludics#974): CI's matrix rows each run one contiguous part of the suite
+class SelectionControls(unittest.TestCase):
+    """What of the suite list runs. ``--shard I/N`` (ludics#974): CI's matrix rows each run one contiguous part of the suite
     list, cut at PR_REVIEW_HOSTILE_CUTS. The parts must be every suite once, and every cut list
     that could drop a suite or run an empty part must be refused before any suite runs."""
 
     NAMES = ["test-pr-review-a.sh", "test-pr-review-b.sh", "test-pr-review-c.sh"]
 
-    def run_runner(self, args, cuts=None):
+    def run_runner(self, args, cuts=None, extra=(), startup=""):
         with tempfile.TemporaryDirectory(prefix="hostile shards ") as directory:
             root = Path(directory)
             runner = root / RUNNER.name
             shutil.copy2(RUNNER, runner)
             # Written in reverse, so the order the parts come out in is the runner's sort.
-            for name in reversed(self.NAMES):
+            # Each is larger than the one before it in that order, so by size they come reversed too.
+            for size, name in enumerate([*reversed(self.NAMES), *extra]):
                 suite = root / name
-                suite.write_text(f"#!/usr/bin/env bash\necho PROBE-RAN {name}\n")
+                suite.write_text(f"#!/usr/bin/env bash\nprintf 'PROBE-RAN %q\\n' {shlex.quote(name)}\n" + "#\n" * size)
                 suite.chmod(0o755)
             tmp = root / "outer tmp with spaces"
             tmp.mkdir()
             env = dict(os.environ, TMPDIR=str(tmp))
             env.pop("PR_REVIEW_HOSTILE_CUTS", None)
+            if startup:
+                (root / "startup").write_text(startup + "\n")
+                env["BASH_ENV"] = str(root / "startup")
             if cuts is not None:
                 env["PR_REVIEW_HOSTILE_CUTS"] = cuts
             result = subprocess.run(
@@ -104,6 +109,32 @@ class ShardControls(unittest.TestCase):
                     joined += ran
             self.assertEqual(joined, self.NAMES)
 
+    def test_the_order_and_the_list_are_not_a_startup_files(self):
+        """GLOBSORT is Bash 5.3's, so an older one passes its half with or without the clearing."""
+        cuts = "test-pr-review-b.sh|test-pr-review-c.sh"
+        for startup in ("GLOBSORT=size", "GLOBIGNORE='*-b.sh'"):
+            for i, name in enumerate(self.NAMES):
+                with self.subTest(startup=startup, part=i):
+                    result, ran = self.run_runner(["--shard", f"{i}/3"], cuts, startup=startup)
+                    self.assertEqual((result.returncode, ran), (0, [name]), result.stdout + result.stderr)
+
+    def test_named_suites_run_alone(self):
+        """Suite names (ludics#2124) run those suites only, in the order given."""
+        for names in (self.NAMES[1:2], [self.NAMES[2], self.NAMES[0]]):
+            with self.subTest(names=names):
+                result, ran = self.run_runner(names)
+                self.assertEqual((result.returncode, ran), (0, names), result.stdout + result.stderr)
+
+    def test_a_newline_in_a_file_name_makes_no_second_name(self):
+        """The list holds that file once, so neither half of its name is selectable."""
+        odd, other = "test-pr-review-local\ntest-other.sh", "test-other.sh"
+        result, ran = self.run_runner([other], extra=(odd, other))
+        self.assertEqual((result.returncode, ran), (2, []), result.stdout + result.stderr)
+        self.assertIn(f"no such suite: {other}", result.stderr)
+        result, ran = self.run_runner([odd], extra=(odd, other))
+        self.assertEqual((result.returncode, ran), (0, [r"$'test-pr-review-local\ntest-other.sh'"]),
+                         result.stdout + result.stderr)
+
     def test_refusals_run_nothing(self):
         cases = [
             ("a matrix that lost a row", ["--shard", "0/3"], "test-pr-review-b.sh",
@@ -121,7 +152,16 @@ class ShardControls(unittest.TestCase):
              "part 2 of 2 does not exist"),
             ("a part that is not I/N", ["--shard", "1"], "test-pr-review-b.sh", "want I/N"),
             ("--shard with nothing after it", ["--shard"], None, "want I/N after it"),
-            ("an unknown argument", ["test-pr-review-a.sh"], None, "unknown argument"),
+            ("an empty shard", ["--shard", "", "test-pr-review-a.sh"], None, "want I/N after it"),
+            ("an unknown option", ["--shards", "0/2"], "test-pr-review-b.sh", "unknown argument"),
+            ("a name that is no suite", ["test-pr-review-a.sh", "test-pr-review-x.sh"], None,
+             "no such suite: test-pr-review-x.sh"),
+            ("an empty name", [""], None, "no such suite: ''"),
+            ("a suite by its path", ["./test-pr-review-a.sh"], None, "no such suite: ./test-pr-review-a.sh"),
+            ("a suite named twice", ["test-pr-review-a.sh", "test-pr-review-b.sh", "test-pr-review-a.sh"],
+             None, "suite named twice: test-pr-review-a.sh"),
+            ("a name beside a shard", ["--shard", "0/2", "test-pr-review-a.sh"], "test-pr-review-b.sh",
+             "select one way"),
         ]
         for label, args, cuts, diagnostic in cases:
             with self.subTest(label=label):

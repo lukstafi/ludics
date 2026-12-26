@@ -7,7 +7,8 @@ name: windows git bash
 #
 # Windows evidence for a branch whose change needs it, not for every scripts PR: `gh workflow run
 # windows-git-bash.yml --ref <branch>`, or `-f suite=test-pr-review-watch.sh` for one suite; cite
-# the run. A scheduled red opens (or comments on) one issue.
+# the run. With `-f case='<case> <case>'`, `-f repeat=25` or both beside `suite`, the `repeat` job
+# below runs in place of the rows (ludics#2124). A scheduled red opens (or comments on) one issue.
 #
 # The first step proves the shell from inside it (`uname -s` MINGW*/MSYS*, `git --version`
 # `.windows.`, the criterion ludics-lite#288 states for a Windows leg) and every suite is gated on
@@ -28,6 +29,14 @@ on:
         description: One ship-pr suite by file name, test-cache-misses.py, test_fleetworker_winwitness_staging.py, test_checkprompts_cli.py, or test_checkprompts_cli_checks.py; empty runs all
         required: false
         default: ''
+      case:
+        description: With a ship-pr shell suite named, run only these cases of it (exact names, space-separated)
+        required: false
+        default: ''
+      repeat:
+        description: With a ship-pr shell suite named, run it, or its named cases, this many times, up to four at once
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -35,6 +44,7 @@ permissions:
 jobs:
   git-bash:
     name: Git Bash suites, ship-pr, row ${{ strategy.job-index }} of ${{ strategy.job-total }} (windows)
+    if: ${{ !inputs.case && !inputs.repeat }}
     runs-on: windows-latest
     # Rows since ludics#515. As one job the suites outgrew any cap: 90 minutes cancelled every
     # scheduled run from 2026-11-03 to 12-05 but two, and THE CAPS (skill-scripts.yml's header)
@@ -255,6 +265,69 @@ jobs:
         with:
           name: cleanup-logs-git-bash-row-${{ strategy.job-index }}
           path: ${{ runner.temp }}/cleanup-logs
+          if-no-files-found: ignore
+
+  repeat:
+    name: Git Bash suite, chosen cases or repeated (windows)
+    # A flake that shows only under load is looped here: every repetition is one command of
+    # scripts/run-suites.sh, so each gets a verdict, and the repetitions beside it are the load.
+    # That runner's process groups, timeout and signals hold under Git Bash, native children
+    # included (run 51974057568).
+    # Boundary: ship-pr/scripts/test-*.sh only, whose runners take exact case names and refuse one
+    # they do not have. A red here is a red check run on the head it ran at, like any dispatch's.
+    if: ${{ inputs.case || inputs.repeat }}
+    runs-on: windows-latest
+    # The ceiling of THE CAPS (skill-scripts.yml's header): how long it takes is the dispatcher's.
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-jq
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the chosen cases, each repetition with its own verdict
+        # Under the job's cap, so that the logs step still runs: the runner prints nothing until
+        # every repetition has ended.
+        timeout-minutes: 25
+        env:
+          SUITE: ${{ inputs.suite }}
+          CASES: ${{ inputs.case }}
+          REPEAT: ${{ inputs.repeat || '1' }}
+          LOGS: ${{ runner.temp }}/repeat-logs
+        run: |
+          refuse() { printf '::error title=Bad dispatch inputs::%s\n' "$1"; exit 1; }
+          case "$(uname -s) $(git --version)" in
+          MINGW*.windows.* | MSYS*.windows.*) ;;
+          *) refuse "this shell and its git are not Git for Windows'" ;;
+          esac
+          case "$SUITE" in
+          *[!A-Za-z0-9_.-]*) refuse "suite is no file name" ;;
+          test-*.sh) [ -f "ship-pr/scripts/$SUITE" ] || refuse "ship-pr/scripts/$SUITE does not exist" ;;
+          *) refuse "case and repeat need suite, a ship-pr/scripts/test-*.sh file name" ;;
+          esac
+          # Blanks alone would reach the suite as no name at all, and run every case of it.
+          case "$CASES" in
+          '' | *[!\ ]*) ;;
+          *) refuse "case holds no case name" ;;
+          esac
+          case "$CASES" in *[!A-Za-z0-9_\ ]*) refuse "case takes exact case names, separated by spaces" ;; esac
+          case "$REPEAT" in '' | *[!0-9]* | 0* | ????*) refuse "repeat takes a whole number from 1 to 999" ;; esac
+          # The suites refuse a subset under GITHUB_ACTIONS=true, so that CI never runs part of one
+          # by accident; here a part is what was asked for.
+          line="env GITHUB_ACTIONS= ship-pr/scripts/$SUITE $CASES"
+          lines=()
+          for ((i = 0; i < REPEAT; i++)); do lines+=("$line"); done
+          scripts/run-suites.sh --jobs 4 --logs "$LOGS" "${lines[@]}" ||
+            { printf '::error title=Git Bash suite failed::%s\n' "$SUITE"; exit 1; }
+      - name: Keep each repetition's log
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repeat-logs-git-bash
+          path: ${{ runner.temp }}/repeat-logs
           if-no-files-found: ignore
 
   report:

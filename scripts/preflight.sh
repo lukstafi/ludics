@@ -5,7 +5,7 @@
 # command, and a change to either is a change to both (ludics-lite#221, #123).
 #
 # Usage: preflight.sh [--root DIR] [--require-tools] [--as-ci] [--guards all|changed|none]
-#                     [--base REF] [STEP|GUARD...]
+#                     [--base REF] [--jobs N] [STEP|GUARD...]
 #        preflight.sh steps | globs | files | guards
 #
 # With no STEP it runs them all, each one whether or not an earlier one failed -- the workflow's
@@ -103,6 +103,17 @@
 # the reader to stop running the preflight. The warning is for the suites, which do run jq, and it
 # names the jq it found and where -- on mac-studio a clean `bash -l` puts /usr/bin (Apple's 1.7.1)
 # before Homebrew's. Under --require-tools, which is where CI pins the binary, it is red.
+#
+# --jobs N runs the steps and guards N at once (default 1, one after another), through the
+# run-suites.sh beside this script, which gives each a TMPDIR and a process group of its own. What
+# is judged, the verdicts, their order, the summary and the exit status are the serial run's, but
+# nothing is printed until all have ended, each one's stderr then comes on stdout, and a step whose
+# scope describes nothing (exit 2) stops none of the others. INT, TERM or HUP ends the process group
+# of each running step, prints what there is, fails the steps it cut off and exits 130. A process a
+# step moved out of its group (setsid, a `set -m` job) is that step's own to end, here as when a
+# signal to the group ends the serial run. The run lasts as long as its
+# longest step at least, and shellcheck takes every CPU whatever N is (PREFLIGHT_SHELLCHECK_JOBS
+# bounds it). --one-step, one STEP alone with run_step's own status, is how --jobs starts each.
 #
 # --root DIR judges DIR instead of this script's own checkout. It is how scripts/test-preflight.sh
 # puts a defective tree in front of each assertion; nothing else needs it.
@@ -645,6 +656,8 @@ REQUIRE_TOOLS=
 AS_CI=
 GUARDS_MODE=
 BASE_REF=origin/main
+JOBS=1
+ONE_STEP=
 WANTED=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -678,6 +691,18 @@ while [ "$#" -gt 0 ]; do
     BASE_REF=$2
     shift 2
     ;;
+  --jobs)
+    [ "$#" -ge 2 ] || die "--jobs needs a number"
+    case "$2" in
+    '' | *[!0-9]* | 0* | ????*) die "--jobs takes a whole number from 1 to 999, not $(printf '%q' "$2")" ;;
+    esac
+    JOBS=$2
+    shift 2
+    ;;
+  --one-step)
+    ONE_STEP=1
+    shift
+    ;;
   -*) die "unknown option: $1" ;;
   *)
     WANTED+=("$1")
@@ -686,6 +711,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Before the cd below, which a relative $0 does not survive.
+case "$0" in /*) SELF=$0 ;; *) SELF="$PWD/$0" ;; esac
 if [ -z "$ROOT" ]; then
   ROOT=$(cd "$(dirname "$0")/.." && pwd -P) || die "cannot resolve this script's checkout"
 else
@@ -737,6 +764,12 @@ for name in ${WANTED[@]+"${WANTED[@]}"}; do
   step_command "$name" >/dev/null || guard_field "$name" 2 >/dev/null ||
     die "no such step: $name (run 'preflight.sh steps' or 'preflight.sh guards')"
 done
+
+if [ -n "$ONE_STEP" ]; then
+  [ "${#WANTED[@]}" -eq 1 ] || die "--one-step needs exactly one STEP or GUARD"
+  run_step "${WANTED[0]}"
+  exit "$?"
+fi
 
 if [ "${#WANTED[@]}" -eq 0 ]; then
   for entry in "${STEPS[@]}"; do WANTED+=("${entry%%:*}"); done
@@ -845,22 +878,85 @@ if [ "${head_toplevel:-}" = "$ROOT" ] && git rev-parse --verify --quiet HEAD >/d
   fi
 fi
 
-for name in "${WANTED[@]}"; do
-  run_step "$name"
-  case $? in
+count_verdict() { # count_verdict <name> <run_step's status>
+  case "$2" in
   0) passed=$((passed + 1)) ;;
   3)
     skipped=$((skipped + 1))
-    skipped_names="$skipped_names $name"
+    skipped_names="$skipped_names $1"
     ;;
   4)
     # Passed, and counted so, but named again in the summary: the warning is the step's verdict.
     passed=$((passed + 1))
-    warned_names="$warned_names $name"
+    warned_names="$warned_names $1"
     ;;
   *) failed=$((failed + 1)) ;;
   esac
-done
+}
+
+# run_side_by_side: every WANTED step through run-suites.sh, then their output and verdicts in
+# WANTED order. Only the logs and statuses it keeps are read: its own report calls a SKIP's 3 a
+# failure. It has no --timeout here, since the serial run has none.
+STOPPED=
+NO_SCOPE=
+run_side_by_side() {
+  local runner="${SELF%/*}/run-suites.sh" name line i pid rc
+  local lines=()
+  [ -x "$runner" ] || die "--jobs needs $runner, which is not there or not executable"
+  for name in "${WANTED[@]}"; do
+    line="$(printf '%q --root %q --one-step' "$SELF" "$ROOT")"
+    [ -z "$REQUIRE_TOOLS" ] || line="$line --require-tools"
+    lines+=("$line $(printf '%q' "$name")")
+  done
+  SBS=$(mktemp -d "${TMPDIR:-/tmp}/preflight-jobs.XXXXXX") || die "no scratch directory for --jobs"
+  SBS=$(CDPATH= cd "$SBS" && pwd -P) || die "no scratch directory for --jobs"
+  trap 'rm -rf "${SBS:?}"' EXIT
+  # In the background, so that a signal to this shell can be passed on while it waits. Under job
+  # control, because a plain `&` would start every step with SIGINT ignored, which no step can undo
+  # and scripts/test-run-against-base.sh refuses.
+  pid=
+  trap 'STOPPED=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null' INT TERM HUP
+  set -m
+  "$runner" --jobs "$JOBS" --timeout 0 --logs "$SBS/logs" -- "${lines[@]}" >"$SBS/report" &
+  pid=$!
+  set +m
+  # One that came between the trap and the pid.
+  [ -z "$STOPPED" ] || kill -TERM "$pid" 2>/dev/null
+  # A trapped signal ends the wait, not the runner.
+  while :; do
+    wait "$pid"
+    rc=$?
+    kill -0 "$pid" 2>/dev/null || break
+  done
+  # The runner is gone, so there is nothing to pass a signal on to. This one stays to the exit, where
+  # this function's locals are gone too.
+  trap 'STOPPED=1' INT TERM HUP
+  [ "$rc" -ne 2 ] || die "--jobs: run-suites.sh refused the run"
+  [ "$rc" -ne 130 ] || STOPPED=1
+  i=0
+  for name in "${WANTED[@]}"; do
+    [ ! -f "$SBS/logs/$i.log" ] || cat "$SBS/logs/$i.log"
+    rc=
+    [ ! -f "$SBS/logs/$i.rc" ] || read -r rc <"$SBS/logs/$i.rc"
+    case "$rc" in
+    0 | 1 | 3 | 4) ;; # run_step's own, whose verdict line the output holds
+    '') printf 'preflight: %s: FAIL (it never ran)\n' "$name" ;;
+    *) printf 'preflight: %s: FAIL (exit %s)\n' "$name" "$rc" ;;
+    esac
+    [ "$rc" != 2 ] || NO_SCOPE=1
+    count_verdict "$name" "${rc:-1}"
+    i=$((i + 1))
+  done
+}
+
+if [ "$JOBS" -gt 1 ]; then
+  run_side_by_side
+else
+  for name in "${WANTED[@]}"; do
+    run_step "$name"
+    count_verdict "$name" "$?"
+  done
+fi
 
 if [ -n "$skipped_names" ]; then
   summary=$(printf '%d passed, %d failed, %d skipped (%s)' "$passed" "$failed" "$skipped" "${skipped_names# }")
@@ -869,5 +965,10 @@ else
 fi
 [ -z "$warned_names" ] || summary="$summary; warned: ${warned_names# }"
 printf 'preflight: %s\n' "$summary"
+if [ -n "$STOPPED" ]; then
+  printf 'preflight: a signal ended the run\n'
+  exit 130
+fi
+[ -z "$NO_SCOPE" ] || exit 2
 [ "$failed" -eq 0 ] || exit 1
 exit 0

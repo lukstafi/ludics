@@ -394,7 +394,8 @@ a skill-text edit can pass every lint step and still fail one (ludics-lite#553).
 named, the guards a Markdown edit can break — the prompt checker's two suites, on any `*.md`,
 the checker and the live scripts they read — and `test-suite-foot.sh` on any `test-*.sh`, run when a
 tracked file matching them differs from the merge base with `origin/main` (`--base <ref>` for
-another; a base that cannot be resolved runs them), adding a minute or two. `--guards all` runs every small-guards suite, `--guards none` none,
+another; a base that cannot be resolved runs them), adding a minute or two. `--jobs 4` runs steps and guards side by side, with the same verdicts, in
+about the time of the longest one (ludics#2124). `--guards all` runs every small-guards suite, `--guards none` none,
 and a guard named on the command line runs alone. `scripts/test-preflight.sh` pins the guard table
 to the small-guards job's steps, and each trigger to the `ludics` import closure of the code its
 guard runs (`scripts/guard-import-closure.py`, #1540). A file a guard's suite only reads as text goes
@@ -846,6 +847,8 @@ close to two hours of runner time (ludics-lite#339); since ludics#515 the job is
 each under 25 minutes, and the merge, cleanup and watch suites run in two `SHIP_PR_TEST_SHARD` parts each. A PR does not dispatch it by default; one whose change needs Windows
 evidence (it fixes a Windows failure, or changes behavior only Windows exercises) dispatches it,
 `gh workflow run windows-git-bash.yml --ref <branch> [-f suite=<fixture filename>]`, and cites the run.
+To loop a flake there, add `-f case='<case> <case>'`, `-f repeat=<n>` or both to a ship-pr shell suite:
+the repetitions run four at a time, each with its own verdict (ludics#2124).
 Select `test_fleetworker_winwitness_staging.py` to run the first-checkout case against Git for Windows.
 A red scheduled run opens an issue. Its first step proves the platform from
 inside the shell the suites run in (`uname -s` is `MINGW*`/`MSYS*` and `git --version` carries

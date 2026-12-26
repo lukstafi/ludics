@@ -175,7 +175,7 @@ ends the command from any depth with `pr-review.sh: <message>` on stderr), its `
 `PORTED` entry in `__main__.py`, its name in `main`'s case in `pr-review.sh` with a `cmd_<name>`
 stub, and any new knob in `PY_FORWARD_VARS`. Run its suites as *Which suites drive each
 module* says, and the hostile pass (`ship-pr/scripts/run-pr-review-hostile.sh`, which needs
-`en_US.UTF-8`).
+`en_US.UTF-8` and takes suite file names to run those alone).
 
 ### The shell bridge, and what it does not cover
 

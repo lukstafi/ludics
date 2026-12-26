@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Re-run every pr-review fixture suite under the environment axes that broke #106.
-# Local use: ship-pr/scripts/run-pr-review-hostile.sh [--shard I/N]
+# Local use: ship-pr/scripts/run-pr-review-hostile.sh [--shard I/N | SUITE...]
 # Requires an installed non-C locale (default en_US.UTF-8; override PR_REVIEW_HOSTILE_LOCALE).
 # Suite stderr must be empty: an exit-zero sed locale error is still a broken assertion.
+#
+# SUITE... (ludics#2124) runs only the suites named, in the order given: file names from the suite
+# list below, with no directory. Refused before anything runs: a name that is not in the list, a
+# name given twice, and names beside --shard.
 #
 # --shard I/N (ludics#974) runs part I (0-based, as GitHub's strategy.job-index) of N contiguous
 # parts of the suite list -- every test-pr-review-*.sh beside this script, in C-locale order -- cut
@@ -10,9 +14,12 @@
 # suite of the part after it). The parts of one cut list are every suite once, so a new suite lands
 # in some part. Refused before anything runs: N other than the cuts plus one (a matrix that lost a
 # row, passed as strategy.job-total), a cut that names no suite, cuts out of order, repeated or at
-# the first suite (an empty part would pass green running nothing), I outside 0..N-1, and any
-# other argument. Boundary: it reads the cut list and the suite file names, nothing else.
+# the first suite (an empty part would pass green running nothing), I outside 0..N-1, and an
+# unknown option. Boundary: it reads the cut list and the suite file names, nothing else.
 set -euo pipefail
+# A BASH_ENV file may have assigned these, and every glob below means all its matches, in name order.
+# Bash heeds neither from the environment; GLOBSORT is 5.3's.
+unset GLOBSORT GLOBIGNORE
 
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 refuse() {
@@ -20,24 +27,42 @@ refuse() {
   exit 2
 }
 shard=""
+named=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --shard)
-      [ "$#" -ge 2 ] || refuse "--shard: want I/N after it"
+      [ -n "${2:-}" ] || refuse "--shard: want I/N after it"
       shard=$2
       shift 2
       ;;
-    *) refuse "unknown argument: $(printf '%q' "$1") (usage: run-pr-review-hostile.sh [--shard I/N])" ;;
+    -*) refuse "unknown argument: $(printf '%q' "$1") (usage: run-pr-review-hostile.sh [--shard I/N | SUITE...])" ;;
+    *)
+      named+=("$1")
+      shift
+      ;;
   esac
 done
 # Every suite, in C-locale order whatever the caller's locale: the parts must be the same lists on
-# every row of a matrix.
+# every row of a matrix. NUL-delimited, so a newline in a file name makes no second name to select.
 all=()
-while IFS= read -r name; do
-  [ -n "$name" ] && all+=("$name")
-done < <(cd "$script_dir" && for f in test-pr-review-*.sh; do [ -e "$f" ] && printf '%s\n' "$f"; done | LC_ALL=C sort)
+while IFS= read -r -d '' name; do
+  all+=("$name")
+done < <(cd "$script_dir" && export LC_ALL=C && for f in test-pr-review-*.sh; do [ ! -e "$f" ] || printf '%s\0' "$f"; done)
 [ "${#all[@]}" -gt 0 ] || refuse "no test-pr-review-*.sh beside it in $(printf '%q' "$script_dir")"
 selected=("${all[@]}")
+if [ "${#named[@]}" -gt 0 ]; then
+  [ -z "$shard" ] || refuse "--shard beside suite names: select one way"
+  selected=()
+  for name in "${named[@]}"; do
+    found=""
+    for other in "${all[@]}"; do [ "$other" != "$name" ] || found=1; done
+    [ -n "$found" ] || refuse "no such suite: $(printf '%q' "$name") (want file names out of: $(printf '%q ' "${all[@]}"))"
+    for other in ${selected[@]+"${selected[@]}"}; do
+      [ "$other" != "$name" ] || refuse "suite named twice: $(printf '%q' "$name")"
+    done
+    selected+=("$name")
+  done
+fi
 if [ -n "$shard" ]; then
   case "$shard" in
     [0-9]*/[0-9]*) i=${shard%%/*} n=${shard#*/} ;;
