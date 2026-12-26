@@ -30,7 +30,9 @@ def matrix(template: str, runner: str) -> list[str]:
     return [template.replace(bash5.INDEX, str(i)).replace(bash5.TOTAL, str(total)) for i in range(total)]
 
 
-UNIT_SHARDS = matrix("python unit tests, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)", bash5.UNIT_RUNNER)
+UNITS = "python unit tests, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)"
+UNIT_SHARDS = matrix(UNITS, bash5.UNIT_RUNNER)
+HOSTILE = "pr-review fixtures, hostile runner, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)"
 
 
 # Every job green, so that a longer line of the suite map changes no fixture here.
@@ -100,9 +102,11 @@ class Command(unittest.TestCase):
         self.base = self.commit()
         self.git("checkout", "-q", "edit")
 
-    def ask(self, head: str, *checks: tuple[str, str | None], fail: str = "") -> proc.Completed:
-        """The command, with these check runs at the head: a name and a conclusion, numbered from 1."""
-        listed = [{"name": name, "conclusion": conclusion, "html_url": url(i), "id": i, "app": {"slug": "github-actions"}}
+    def ask(self, head: str, *checks: tuple[str, str | None], fail: str = "", second: int | None = None) -> proc.Completed:
+        """The command, with these check runs at the head: a name and a conclusion, numbered from 1.
+        Those after the first ``second`` are of a second workflow run."""
+        listed = [{"name": name, "conclusion": conclusion, "html_url": url(i), "id": i, "app": {"slug": "github-actions"},
+                   "check_suite": {"id": 2 if second is not None and i > second else 1}}
                   for i, (name, conclusion) in enumerate(checks, 1)]
         pull = {"head": {"sha": head}, "base": {"ref": "main"}}
         self.gh.route(
@@ -206,7 +210,69 @@ class Command(unittest.TestCase):
         moved = '  "section call listing"\n'
         self.base_moves(owed.FLEET, moved, "")
         self.base_moves(owed.FLEET, "SECTIONS=(\n", "SECTIONS=(\n" + moved)
-        self.refused(self.ask(head, *GREEN), f"- {owed.FLEET}: since the merge base the base branch has moved it")
+        done = self.ask(head, *GREEN)
+        self.assertEqual(done.rc, 0, done.stderr)
+        what = f"`{owed.FLEET}`: `section call listing`, `section leftover check`"
+        self.assertIn(self.moved_row(what, LAUNCHER, owed.FLEET), done.stdout)
+
+    def moved_row(self, what: str, template: str, runner: str) -> str:
+        return f"| {what} (in one of these shards, all green in one run) | {'<br>'.join(map(link, matrix(template, runner)))} |\n"
+
+    def recut(self) -> tuple[str, list[str]]:
+        """A head that owes launcher sections, which the base then moves over a cut, and the shards."""
+        head = self.edit("scripts/check-silent-setup.sh")
+        at = "|".join(PLAN.cuts[owed.FLEET])
+        self.base_moves(SKILL_SCRIPTS, f"FLEET_WORKER_TEST_CUTS: {at}", f"FLEET_WORKER_TEST_CUTS: {at}|{[*PLAN.sections][-1]}")
+        return head, matrix(LAUNCHER, owed.FLEET)
+
+    def test_shards_the_base_cut_again(self) -> None:
+        """Every shard green in one run is the suite, at the count of shards that run had."""
+        head, shards = self.recut()
+        done = self.ask(head, *GREEN)
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn("<br>".join(map(link, shards)), done.stdout)
+        others = [check for check in GREEN if check[0] not in shards]
+        after = [name.replace(f" of {len(shards)} ", f" of {len(shards) + 1} ") for name in shards]
+        after.append(after[0].replace("shard 0", f"shard {len(shards)}"))
+        done = self.ask(head, *others, *((name, "success") for name in after))
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn(f"[{after[-1]}]({url(len(others) + len(after))})", done.stdout)
+
+    def test_shards_cut_again_that_are_no_whole_run(self) -> None:
+        head, shards = self.recut()
+        others = [check for check in GREEN if check[0] not in shards]
+        first = len(others) + 1
+        for conclusion, why in (("skipped", "was skipped"), ("failure", "is red"), (None, "is still running"),
+                                ("cancelled", "was stopped")):
+            with self.subTest(conclusion):
+                self.refused(self.ask(head, *others, (shards[0], conclusion), *((name, "success") for name in shards[1:])),
+                             f"{shards[0]} {why}: {url(first)}")
+        green = [(name, "success") for name in shards]
+        self.refused(self.ask(head, *others, *green[1:]), f"{shards[0]} has no check run beside the other shards of its run")
+        self.refused(self.ask(head, *others), f"{LAUNCHER} has no check run at this head")
+        self.refused(self.ask(head, *others, (LAUNCHER, "skipped")), f"{LAUNCHER} was skipped: {url(first)}")
+        with self.subTest("every shard green, in two runs"):
+            self.refused(self.ask(head, *others, *green[:3], *green[3:], second=len(others) + 3), "has no check run beside")
+        with self.subTest("a whole run, and a red shard of another"):
+            self.refused(self.ask(head, *others, *green, (shards[2], "failure"), second=len(others) + len(green)),
+                         f"{shards[2]} is red: {url(first + len(green))}")
+        with self.subTest("a whole run, and one that failed before its matrix had shards"):
+            self.refused(self.ask(head, *others, *green, (LAUNCHER, "failure"), second=len(others) + len(green)),
+                         f"{LAUNCHER} is red: {url(first + len(green))}")
+        with self.subTest("a whole run, and a later one that was stopped"):
+            done = self.ask(head, *others, *green, (shards[2], "cancelled"), second=len(others) + len(green))
+            self.assertEqual(done.rc, 0, done.stderr)
+
+    def test_the_base_renamed_a_section(self) -> None:
+        """Its shards are all green, and ran it under another name if at all."""
+        head = self.edit("scripts/check-silent-setup.sh")
+        self.base_moves(owed.FLEET, '  "section call listing"\n', '  "section call list"\n')
+        self.refused(self.ask(head, *GREEN), f"- {owed.FLEET}: since the merge base", "a section of it")
+
+    def test_the_base_moved_a_section_run_out_of_the_matrix(self) -> None:
+        head = self.edit("scripts/check-silent-setup.sh")
+        self.base_moves(SKILL_SCRIPTS, "    name: fleet launcher, shard", "    name: launcher, shard")
+        self.refused(self.ask(head, *GREEN), f"- {owed.FLEET}: since the merge base the base branch has moved it to another job")
 
     def test_the_base_renamed_a_unit_module(self) -> None:
         """Its shard would be the same one, green, and ran it under another name if at all."""
@@ -215,7 +281,13 @@ class Command(unittest.TestCase):
         self.git("mv", self.QUEUE, self.QUEUE.replace("_queue", "_queued"))
         self.base = self.commit()
         self.git("checkout", "-q", "edit")
-        self.refused(self.ask(head, *GREEN), f"- {self.QUEUE}: since the merge base", "or removed it")
+        self.refused(self.ask(head, *GREEN), f"- {self.QUEUE}: since the merge base", "or renamed or removed it")
+        # Nor does a cut that moved as well make every shard its record (#2175).
+        module = self.QUEUE.removeprefix("lib/").removesuffix(".py").replace("/", ".")
+        at = PLAN.cuts[bash5.UNIT_RUNNER]
+        shard = sum(cut <= module for cut in at)
+        self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard - 1]}\n", "\nludics.tests.test_fleetworker_wave_review\n")
+        self.refused(self.ask(head, *GREEN), f"- {self.QUEUE}: since the merge base", "or renamed or removed it")
 
     def test_the_base_renamed_a_module_a_package_change_owes(self) -> None:
         """Every shard is owed and green there too, which says nothing of a module none of them has."""
@@ -240,7 +312,9 @@ class Command(unittest.TestCase):
         self.assertEqual(done.rc, 0, done.stderr)
         self.assertIn(f"| `{module}` | [{UNIT_SHARDS[shard]}](", done.stdout)
         self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard - 1]}\n", "\nludics.tests.test_fleetworker_wave_review\n")
-        self.refused(self.ask(head, *GREEN), f"- {self.QUEUE}: since the merge base")
+        done = self.ask(head, *GREEN)
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn(self.moved_row(f"`{module}`", UNITS, bash5.UNIT_RUNNER), done.stdout)
 
     def test_a_launcher_cut_that_leaves_the_section_in_its_shard(self) -> None:
         head = self.edit("README.md")
@@ -252,12 +326,16 @@ class Command(unittest.TestCase):
         self.assertIn(link(matrix(LAUNCHER, owed.FLEET)[0]), done.stdout)
 
     def test_a_hostile_cut_that_moves(self) -> None:
-        """What is owed there is the shard, so a moved bound is another run."""
+        """What is owed there is the shard, so a moved bound is another run, which only the whole matrix holds."""
         head = self.edit("ship-pr/scripts/test-pr-review-watch.sh")
         self.assertEqual(self.ask(head, *GREEN).rc, 0)
         self.base_moves(SKILL_SCRIPTS, "|test-pr-review-reply.sh\n", "|test-pr-review-rounds.sh\n")
         done = self.ask(head, *GREEN)
-        self.refused(done, f"- {owed.HOSTILE_RUNNER}: since the merge base")
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn(self.moved_row(f"`{owed.HOSTILE_RUNNER}`", HOSTILE, owed.HOSTILE_RUNNER), done.stdout)
+        gone = matrix(HOSTILE, owed.HOSTILE_RUNNER)[0]
+        done = self.ask(head, *(check for check in GREEN if check[0] != gone))
+        self.refused(done, f"- `{owed.HOSTILE_RUNNER}`: {gone} has no check run")
         self.assertNotIn("test-pr-review-watch.sh", done.stderr)
 
     def test_a_suite_that_is_not_the_commits(self) -> None:
