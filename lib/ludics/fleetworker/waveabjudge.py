@@ -78,7 +78,9 @@ stands for this run only when its ``judge.json`` has the ``family``, ``model`` a
 run asks for, compared as spelled (an effort left out is ""; codex's is ``high``). One that differs,
 or that is absent (a run before it was written) or does not read, so that nothing says who judged,
 is that pair's NO VERDICT, left whole. While any pair directory beside it holds such a verdict,
-selected by this run or not, no new pair is judged there: each is NO VERDICT, with nothing made. An operator who knows who gave such a verdict may write its
+selected by this run or not, or cannot be searched for one, no new pair is judged there: each is NO
+VERDICT, with nothing made. A ``verdict.json`` that reads as no verdict of its pair (an unblinding key
+put there) stops only its own pair. An operator who knows who gave such a verdict may write its
 ``judge.json`` by hand. ``model_ran`` is not compared: an alias that moved to a newer model between
 two runs shows in the run's lines alone.
 
@@ -89,7 +91,8 @@ THE OUTPUT BOUNDARY, a closed list. The verb guarantees exactly these three:
      a judge runs included; such a collision is that pair's NO VERDICT.
   2. PER-PAIR CONTAINMENT. A filesystem error (``OSError``, ``UnicodeError``) while inspecting or
      judging a pair, and any provider failure (an exit, a timeout, no answer, an answer that is no
-     verdict, a ``RecursionError``), is that pair's NO VERDICT; the next pair still runs.
+     verdict, a ``RecursionError``), is that pair's NO VERDICT; the next pair still runs, unless the
+     error leaves the family directory's judge unknown (THE SAME JUDGE).
   3. NO DELETION. The verb removes nothing under ``--out`` but its own temporary files.
 It does not guard against: other writers beyond no-replace publication (one that edits or removes a
 file already published, or races ``inputs.sha256`` against a later run's skip); operator-hostile
@@ -112,6 +115,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 from collections.abc import Generator, Mapping
@@ -442,9 +446,27 @@ def not_by(where: str, judge: dict[str, str]) -> str:
 
 
 def other_judge(family_dir: str, judge: dict[str, str]) -> str:
-    """The first verdict under ``family_dir`` that is not known to be ``judge``'s, "" for none."""
-    places = [os.path.join(family_dir, name) for name in sorted(os.listdir(family_dir)) if PAIR_ID.fullmatch(name)]
-    return next((why for where in places if os.path.lexists(os.path.join(where, VERDICT)) and (why := not_by(where, judge))), "")
+    """Why ``family_dir`` is not known to hold ``judge``'s verdicts alone, "" when it is (THE SAME JUDGE)."""
+    try:
+        # Asked for by the pair's own name, so the volume says whether an entry ``p01`` is P01.
+        pids = sorted({name.upper() for name in os.listdir(family_dir) if PAIR_ID.fullmatch(name.upper())})
+    except OSError as exc:
+        return f"{family_dir} could not be listed ({type(exc).__name__}: {str(exc)[:200]}), so its judge is unknown"
+    for pid in pids:
+        where = os.path.join(family_dir, pid)
+        path = os.path.join(where, VERDICT)
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                continue
+            with open(path, encoding="utf-8") as f:
+                saved = f.read()
+        except (FileNotFoundError, NotADirectoryError, UnicodeError):
+            continue
+        except OSError as exc:
+            return f"{where} could not be read ({type(exc).__name__}: {str(exc)[:200]}), so its judge is unknown"
+        if read_verdict(saved, pid)[0] is not None and (why := not_by(where, judge)):
+            return why
+    return ""
 
 
 @contextlib.contextmanager

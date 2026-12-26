@@ -358,6 +358,29 @@ class TestStaleOutput(JudgeBase):
         self.assertFalse(os.path.exists(os.path.join(self.out, "codex", "P02")), "nothing is made")
         self.assertEqual(self.run_judge("codex", "--pair", "P02")[0], 0, "the same judge goes on")
 
+    def test_an_earlier_judge_under_another_case_or_in_an_unsearchable_directory_is_not_missed(self) -> None:
+        self.answer("codex", by_pair={pid: {"o": json.dumps(verdict(pid))} for pid in ("P01", "P02")})
+        family = os.path.join(self.out, "codex")
+        where = os.path.join(family, "P01")
+        with self.subTest("a lower-case directory"):
+            os.makedirs(os.path.join(family, "p01"))
+            self.assertEqual(self.run_judge("codex", "--pair", "P01")[0], 0)
+            rc, out, _ = self.run_judge("codex", "--pair", "P02", asked=("--model", "m-2"))
+            # On a case-sensitive volume P01 is a directory of its own, beside the empty p01.
+            self.assertEqual(rc, 3, out)
+            self.assertIn(f"P02: NO VERDICT: {where} holds another judge's verdict", out)
+        with self.subTest("an unsearchable directory"):
+            if os.geteuid() == 0:
+                self.skipTest("root searches every directory")
+            os.chmod(where, 0)
+            try:
+                rc, out, _ = self.run_judge("codex", "--pair", "P02", asked=("--model", "m-2"))
+            finally:
+                os.chmod(where, 0o755)
+            self.assertEqual(rc, 3, out)
+            self.assertIn(f"P02: NO VERDICT: {where} could not be read (PermissionError", out)
+        self.assertFalse(os.path.exists(os.path.join(family, "P02")), "nothing is made")
+
     def test_a_verdict_whose_judge_is_unknown_is_left_whole(self) -> None:
         for judge in (None, "", "[]", "{"):
             with self.subTest(judge=judge):
@@ -373,17 +396,20 @@ class TestStaleOutput(JudgeBase):
     def test_a_key_put_in_a_pair_directory_survives_the_first_run(self) -> None:
         # wave ab-pairs takes any --key path outside its --out, a judge's pair directory included,
         # under a name this verb also writes or one it might take for its own leftovers.
-        for name in ("answer.txt", ".wave-key.json"):
+        for name in ("answer.txt", ".wave-key.json", "verdict.json"):
             with self.subTest(name=name):
                 shutil.rmtree(self.out, ignore_errors=True)
                 where = os.path.join(self.out, "codex", "P01")
                 os.makedirs(where)
                 with open(os.path.join(where, name), "wb") as f:
                     f.write(b'{"seed": 1, "pairs": []}\n')
-                self.answer("codex", o=json.dumps(verdict("P01")))
-                rc, out, _ = self.run_judge("codex", "--pair", "P01")
+                self.answer("codex", o=json.dumps(verdict("P02")))
+                calls = len(self.calls("codex"))
+                rc, out, _ = self.run_judge("codex")
                 self.assertEqual(rc, 3, out)
-                self.assertEqual(self.calls("codex"), [])
+                self.assertIn("P01: NO VERDICT", out)
+                self.assertIn("P02: judged", out, "the key stops its own pair alone")
+                self.assertEqual(len(self.calls("codex")), calls + 1)
                 self.assertEqual(os.listdir(where), [name])
                 with open(os.path.join(where, name), "rb") as f:
                     self.assertEqual(f.read(), b'{"seed": 1, "pairs": []}\n')
