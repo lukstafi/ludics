@@ -1020,7 +1020,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
     # A re-request clears a 👍, so one that may be this head's keeps the run from reading failed. One
     # from before the head arrived is an earlier head's (ludics#2101), as ``nudge_read`` has it.
     floor = _request_floor(ctx, head) if ended else ""
-    if ended and plus and not (is_stamp(plus_at) and plus_at < floor):
+    if ended and plus and not (is_stamp(plus_at) and to_second(plus_at) < floor):
         ended = ""
     if ended:
         no_thumb = "no 👍" + (

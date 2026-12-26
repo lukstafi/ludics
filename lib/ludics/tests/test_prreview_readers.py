@@ -815,6 +815,21 @@ class NudgeRead(unittest.TestCase):
                                           pushed_at=pushed, created=iso(9000)))
                     self.assertEqual(got.tok, want, got.detail)
 
+    def test_a_thumb_in_the_push_s_second_keeps_a_failed_run_from_a_request(self) -> None:
+        """ludics#2101: the two have no order there, so the 👍 is no approval, and as it may be this
+        head's, nor is the run read as the failure ``watch`` posts a request over."""
+        row = comment(5, iso(100), (
+            "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+            f'| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="{iso(100)}">x</relative-time>'
+            f" | `{HEAD[:7]}` | New commits |"))
+        pushed = iso(500)
+        for name, plus, want in (("whole", pushed, "expected"), ("fraction", pushed[:-1] + ".5Z", "expected"),
+                                 ("seconds before", iso(510)[:-1] + ".9Z", "failed")):
+            with self.subTest(name):
+                got = run_state(feeds(reactions=[reaction("+1", plus)], comments=[row], head_at=pushed,
+                                      pushed_at=pushed, created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
+
     def test_a_running_row_older_than_the_thumb_leaves_it_to_the_push(self) -> None:
         """ludics#2101: a head pushed away and back keeps its old Running row, and the 👍 over it may
         be the other head's."""
