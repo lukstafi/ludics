@@ -818,9 +818,9 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
         in the caller's default directory, so it does see a read of that."""
         with tempfile.TemporaryDirectory(prefix="python-shards-state-") as temporary:
             root = Path(temporary).resolve()
-            for name in ("tmp", "scripts", "lib", "home/.local/state/ship-pr", "named"):
+            for name in ("tmp", "scripts", "lib", "box/ship-pr", "named"):
                 (root / name).mkdir(parents=True)
-            for directory in ("home/.local/state/ship-pr", "named"):
+            for directory in ("box/ship-pr", "named"):
                 (root / directory / "planted").touch()
             shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
             (root / "lib" / "test_seen.py").write_text(
@@ -833,18 +833,18 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 "        print('SEEN ' + json.dumps([[d, os.path.exists(os.path.join(d, 'planted'))] for d in dirs]))\n",
                 encoding="utf-8")
             clean = {k: v for k, v in os.environ.items()
-                     if k not in ("SHIP_PR_STATE_DIR", "LUDICS_PR_BUDGET_DIR", "XDG_STATE_HOME")}
+                     if k not in ("SHIP_PR_STATE_DIR", "LUDICS_PR_BUDGET_DIR")}
 
             def seen(*argv: str, **env: str) -> list[list[object]]:
                 done = subprocess.run(
                     [str(ROOT / "scripts/py"), *argv], capture_output=True, text=True, check=False,
-                    env={**clean, "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp"), "HOME": str(root / "home"), **env})
+                    env={**clean, "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp"), "XDG_STATE_HOME": str(root / "box"), **env})
                 self.assertEqual(done.returncode, 0, done.stderr)
                 rows = re.findall(r"^SEEN (.*)$", done.stdout + done.stderr, re.M)
                 self.assertEqual(len(rows), 1, done.stderr)
                 return json.loads(rows[0])
 
-            default, named = [str(root / "home/.local/state/ship-pr"), True], [str(root / "named"), True]
+            default, named = [str(root / "box/ship-pr"), True], [str(root / "named"), True]
             bare = ("-m", "unittest", "discover", "-s", str(root / "lib"))
             self.assertEqual(seen(*bare), [default, default])
             self.assertEqual(seen(*bare, SHIP_PR_STATE_DIR=named[0]), [named, default])
@@ -872,8 +872,8 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                         rc, stderr, ran = _main_over(["test_a"], argv)
                         self.assertEqual(rc, 2, stderr)
                         self.assertEqual(
-                            stderr, f"run-python-tests.py: the temp directory {root / used} is inside the checkout "
-                            f"{root / checkout}: set TMPDIR to a directory outside every checkout. No test ran\n")
+                            stderr, f"run-python-tests.py: the temp directory {shlex.quote(str(root / used))} is inside the checkout "
+                            f"{shlex.quote(str(root / checkout))}: set TMPDIR to a directory outside every checkout. No test ran\n")
                         ran.assert_not_called()
             for used, argv in (("outside", ["--modules", "test_a"]), ("clone", ["--shard", "0/1", "--list"]),
                                ("clone", ["--print-jobs"])):
