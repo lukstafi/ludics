@@ -43,8 +43,12 @@ concurrency group), with no judged run of the tip in the rows read and not relea
 gets a note naming the budgeted whole-run re-run of that run, ``rerun tip`` (rerun.py, #1489):
 no later run will judge the tip. An older run of that workflow still active at the tip, which a newer
 stopped run (``cancelled``, released or not, ``stale``, ``action_required``) would hide, is named on a
-line of its own (#1929): a report only, which moves no verdict and no wait. Any such run may still judge
-the tip, so the re-run note says to wait for them all first (#2037), and names the same command.
+line of its own (#1929), which moves no verdict. Any such run may still judge the tip, so the re-run note
+says to wait for them all first (#2037), and names the same command; and where nothing has judged the
+workflow at the tip, a ``--wait`` goes on for that run, to its ceiling, rather than end at the grace
+over the stopped one (#2107).
+A tip whose own newest judged run of a workflow FAILED is red though a newer run at another commit is
+that workflow's verdict (a branch reset to an older commit): ``Wait.hidden_tip_red``, over the rows read.
 
 Stdout: the verdict line, then on a green or a red the full SHA of the tip read (``  tip      <sha>``,
 what a launch or a GO names), then one line per workflow (and its notes). Exit: 0 green (an interim
@@ -71,6 +75,11 @@ file says is never a reason, and nor is its row in GitHub's list, which lags a p
 the default branch: an edit to an advisory workflow, or to one with no ``push``, refuses too. The
 next push run of the workflow being proven clears either refusal, and so does a full manual run of it.
 A file the range left alone is not asked about.
+
+READING A PROOF AGAIN (ludics#2107). A wait keeps a proof, and a refusal that rests on what GitHub
+answered about commits, for its whole length: neither can change. A stop at the read cap, a read that
+failed, and an answer that gives no proof and no reason are asked again the next round. A commit range
+or tip listing that did not read is named where the wait or the snapshot ends without the proof.
 
 A MANUAL RUN AS THE PROOF'S START. Where the range since the judged push run proves nothing, the
 workflow's newest ``workflow_dispatch`` run on the branch that was not stopped may start it: the range from
@@ -746,6 +755,8 @@ class _Round:
     inconsistent: list[str] = field(default_factory=lambda: [])
     # An older run in flight at the tip under its workflow's newer stopped run (#1929).
     under_stop: bool = False
+    # How many such runs are of a workflow nothing has judged at the tip: the wait goes on for them (#2107).
+    stop_waits: int = 0
 
     @property
     def activity(self) -> "Activity":
@@ -769,10 +780,12 @@ class _Round:
 
 @dataclass(frozen=True)
 class FilterResult:
-    """One workflow's push path-filter outcome for ``(wfid, vsha, tip)``."""
+    """One workflow's push path-filter outcome for ``(wfid, vsha, tip)``. ``final``: reading again
+    cannot change it, so the wait keeps it (READING A PROOF AGAIN)."""
 
     reason: str | None
     refusal: str = ""
+    final: bool = True
 
 
 class Filtered(NamedTuple):
@@ -1094,7 +1107,7 @@ class Base:
     def _filter_reason(self, wfid: str, name: str, vsha: str, tip: str, judged: frozenset[str]) -> FilterResult:
         trigger = self.push_trigger(wfid, tip)
         if trigger is None or not trigger.body:
-            return FilterResult(None)
+            return FilterResult(None, final=trigger is not None)
         body = trigger.body
         try:
             patterns = push_paths(body)
@@ -1107,8 +1120,10 @@ class Base:
         unproven = f"path-filter proof for {shell_quote(name)} not attempted: "
         files = self.reads.range_files(vsha, tip, trigger.path)
         if files is None:
+            if failed := self.reads.range_failed:
+                return FilterResult(None, f"{unproven}{failed}; reading again may answer", final=False)
             why = self.reads.range_refusal
-            return FilterResult(None, unproven + why if why else "")
+            return FilterResult(None, unproven + why if why else "", final=bool(why) and not self.reads.range_capped)
         reason = None
         if patterns is not None:
             # The file reader returns @tsv fields. An escaped name cannot prove a non-match.
@@ -1116,22 +1131,28 @@ class Base:
                 reason = "outside the paths filter of"
         elif ignore_pats and paths_ignore_covers(ignore_pats, files):
             reason = "within the paths-ignore of"
-        if reason is not None and (other := self.uncovered_workflow(self.reads.range_edits, tip, judged)):
-            return FilterResult(
-                None, f"{unproven}{shell_quote(other)} changed at {self.reads.range_edits[other][:8]},"
-                      f" and its push runs are not judged here; {CLEARED_BY}")
+        if reason is not None:
+            other, unlisted = self.uncovered_workflow(self.reads.range_edits, tip, judged)
+            if other:
+                return FilterResult(
+                    None, f"{unproven}{shell_quote(other)} changed at {self.reads.range_edits[other][:8]},"
+                          f" and its push runs are not judged here; {CLEARED_BY}{unlisted}", final=not unlisted)
         return FilterResult(reason)
 
-    def uncovered_workflow(self, edited: Iterable[str], tip: str, judged: frozenset[str]) -> str:
+    def uncovered_workflow(self, edited: Iterable[str], tip: str, judged: frozenset[str]) -> tuple[str, str]:
         """The first of the ``edited`` workflow files that may owe the tip a push run no line of
         this command would report, or "": every one but those the module header's CHANGED WORKFLOW
-        FILES excuses. ``judged`` is ``_Round.judged``."""
+        FILES excuses. ``judged`` is ``_Round.judged``. Then, where the tip's workflow files did not
+        read, so that the file may be gone from the tip, a clause saying so, else ""."""
         covered = {path for wid, path, disabled in self._listed if disabled or wid in judged}
         changed = [f for f in edited if f not in covered]
         if not changed:
-            return ""
+            return "", ""
         at_tip = self.reads.workflow_files_at(tip)
-        return next((f for f in changed if at_tip is None or f in at_tip), "")
+        if at_tip is None:
+            return changed[0], ("; whether the tip still has that file could not be read"
+                                f" ({self.err_line() or 'the listing was not one this reads'})")
+        return next((f for f in changed if f in at_tip), ""), ""
 
     def manual_start(self, wfid: str, branch: str) -> tuple[RunRow | None, str]:
         """The manual run a path-filter proof may start at (the module header's A MANUAL RUN), or
@@ -1217,9 +1238,12 @@ class Base:
 
     def _filtered_from(self, wfid: str, name: str, sha: str, tip: str, judged: frozenset[str]) -> FilterResult:
         key = (wfid, sha, tip, judged)
-        if key not in self._filter_cache:
-            self._filter_cache[key] = self._filter_reason(wfid, name, sha, tip, judged)
-        return self._filter_cache[key]
+        res = self._filter_cache.get(key)
+        if res is None:
+            res = self._filter_reason(wfid, name, sha, tip, judged)
+            if res.final:
+                self._filter_cache[key] = res
+        return res
 
     def push_filtered(self, wfid: str, tip: str) -> bool:
         """Whether the workflow's file at the tip puts a path filter this reads on ``push``."""
@@ -2155,7 +2179,8 @@ class Wait:
                     waited_note = settle_why
                     self.keep_pages(rnd, tip, settle_why)
                     break
-            elif rnd.inflight == 0 and rnd.nogo_at_tip > 0 and now - grace_from >= grace:
+            elif (rnd.inflight == 0 and rnd.nogo_at_tip > 0 and not rnd.stop_waits
+                  and now - grace_from >= grace):
                 waited_note = ("(the tip's newest run completed stopped-not-judged and no replacement"
                                " appeared within the grace — NOT absence and NOT a verdict: re-run the"
                                " workflow; a cancelled run's note names the command)")
@@ -2173,7 +2198,7 @@ class Wait:
                 no_tip_verdict = True
                 break
             if now - beat >= knobs.checks_heartbeat:
-                warn(f"still waiting on {repo} {branch}: {rnd.inflight} run(s) in flight,"
+                warn(f"still waiting on {repo} {branch}: {rnd.inflight + rnd.stop_waits} run(s) in flight,"
                      f" {rnd.uncovered} workflow(s)",
                      f"not yet judged at the tip, after {(now - started) // 60} min")
                 beat = now
@@ -2192,7 +2217,8 @@ class Wait:
             sleep_for_poll(
                 b.clock, min(sleep_for, remaining), backed_off=sleep_for > knobs.checks_interval,
                 subject=f"base {shlex.quote(repo)} {shlex.quote(branch)}",
-                reason="push CI is in flight" if rnd.inflight else "waiting for a verdict at the tip",
+                reason=("push CI is in flight" if rnd.inflight or rnd.stop_waits
+                        else "waiting for a verdict at the tip"),
             )
         return self.report(rnd, tip, waited_note, no_tip_verdict, interim_green)
 
@@ -2401,9 +2427,8 @@ class Wait:
                         pass
                     case _:
                         assert_never(trigger.kind)
-            if tip and vsha != tip and legs.verdict == "green" and legs.workflow:
-                if self.hidden_tip_red(rnd, out, tip, f, raw):
-                    tip_red.add(f.wfid)
+            if tip and vsha != tip and self.hidden_tip_red(rnd, out, tip, f, raw):
+                tip_red.add(f.wfid)
             if tip and vsha != tip and self.legs_stand(rnd, legs, f):
                 rnd.legs.append((f.wfid, name))
                 rnd.legsfly += [(name, r.run_id) for r in raw
@@ -2435,11 +2460,12 @@ class Wait:
             # does the newest run's below (THE ACTIVITY LINE).
             older_active = ""
             if status == "completed" and conclusion_class(concl) == "nogo" and tip and csha == tip:
+                active = [r for r in raw if r.wid == f.wfid and r.head_sha == tip and r.status != "completed"]
                 older_active = "".join(
                     f"           (older run {r.run_id} of {shell_quote(name)}, under the {concl} run {f.crun},"
-                    f" is running now at {tip[:8]})\n"
-                    for r in raw if r.wid == f.wfid and r.head_sha == tip and r.status != "completed")
-                rnd.under_stop = rnd.under_stop or bool(older_active)
+                    f" is running now at {tip[:8]})\n" for r in active)
+                rnd.under_stop = rnd.under_stop or bool(active)
+                rnd.stop_waits += len(active) if vsha != tip else 0
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip
             # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
@@ -2491,7 +2517,8 @@ class Wait:
                 case "red" if advisory:
                     pass
                 case "red":
-                    rnd.red += 1
+                    # A workflow red at the tip and at the newer run's commit is one failed workflow.
+                    rnd.red += f.wfid not in tip_red
                     if tip and csha == tip:
                         rnd.red_at_tip += 1
                     out.append(f"  RED      {name} — {concl} at {csha[:8]} ({cwhen})  {curl}\n")
@@ -2578,8 +2605,8 @@ class Wait:
 
     def hidden_tip_red(self, rnd: _Round, out: list[str], tip: str, f: Folded, raw: Sequence[RunRow]) -> bool:
         """The tip's newest judged push run, where another commit's newer one is the fold's verdict:
-        its red is one more red of the round, never in place of the fold's. Whether such a red
-        stands, no advisory release excusing it."""
+        its red is told beside the fold's, never in place of it. Whether such a red stands, no
+        advisory release excusing it."""
         own = judged_run(raw, f.wfid, tip)
         if own is None or conclusion_class(own.conclusion) != "red":
             return False
@@ -2629,8 +2656,12 @@ class Wait:
                     seen = r.created_at
             at = iso_seconds(seen)
             if at is None:
+                # No other clock stands in for a run's: how long the tip has been there is not known, so
+                # neither is whether the first run of ``wname`` had its time (#2107).
+                clears = ("" if seen else f": no push run at {tip[:8]} dates it. A push to {branch} that starts"
+                          f" a run clears this, and so does disabling {shell_quote(wname)} if it is not meant to run there")
                 return (f"{wname} may run on push and has no run on {branch}, and the tip's age could"
-                        " not be read"), False
+                        f" not be read{clears}"), False
             age = max(0, math.floor(snap_at - at))
             if age < grace:
                 return (f"{wname} may run on push and has no run on {branch} yet, and the tip is"

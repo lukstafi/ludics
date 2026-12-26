@@ -210,7 +210,7 @@ class Folding(unittest.TestCase):
 # --- in process: the gh calls answered by endpoint, on a fake clock ----------------------------
 
 
-type Answer = str | tuple[int, str] | list[str]
+type Answer = str | tuple[int, str] | list[str] | list[str | tuple[int, str]]
 
 
 class Endpoints:
@@ -1579,7 +1579,13 @@ class AdvisoryStopped(unittest.TestCase):
                     said = [f"  activity {word} {C}\n" if flags else "" for word in ("none", "tip")]
                     self.assertIn(said[0], alone[1])
                     self.assertIn(said[1], both[1])
-                    self.assertEqual(both[1].replace(lines, "").replace(wait, "").replace(said[1], said[0]), alone[1])
+                    # The first line says why the read ended, and a stopped tip ends none under such a run (#2107).
+                    rest = both[1].replace(lines, "").replace(wait, "").replace(said[1], said[0])
+                    if flags:
+                        self.assertIn("no replacement appeared within the grace", alone[1].splitlines()[0])
+                        self.assertEqual(rest.splitlines()[0], "(snapshot: no admission proof for the tip; not polling)")
+                        rest, alone = rest.partition("\n")[2], (alone[0], alone[1].partition("\n")[2], *alone[2:])
+                    self.assertEqual(rest, alone[1])
         with self.subTest("the older run is of another commit"):
             _, out, _, _ = self._base(page("cancelled", {**active, "head_sha": B}), "--snapshot", advisory=False)
             self.assertNotIn("older run", out)
@@ -1595,6 +1601,68 @@ class AdvisoryStopped(unittest.TestCase):
         self.assertIn("           (older run 1001 of ci\\ \\(a\\)\\;\\ b, under the cancelled run 1000,"
                       f" is running now at {C[:8]})\n", out)
         self.assertNotIn("rerun tip", out)
+
+    def test_a_wait_goes_on_for_an_older_run_still_active_under_a_stopped_tip(self) -> None:
+        """ludics#2107: that run may still judge the tip, and the wait used to end at the grace over the
+        stopped one with "re-run the workflow". The grace here is 300 s."""
+        stop: dict[str, object] = {"conclusion": "cancelled", "head_sha": C, "id": 9}
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None, "head_sha": C, "id": 8}
+        page = "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"
+        for conclusion, code in (("success", 0), ("failure", 1)):
+            with self.subTest(judged=conclusion):
+                # Eight reads of it running, 420 s of waiting; then it judges the tip.
+                answers = world(C, "", **{page: [*[runs(stop, going)] * 8, runs(stop, {"conclusion": conclusion, "head_sha": C, "id": 8})]})
+                clock = FakeClock()
+                rc, out, err, _ = base_run(answers, ["main", "--wait=900"], clock=clock)
+                self.assertEqual(rc, code, out + err)
+                self.assertGreater(sum(clock.slept), 300, "past the grace that ended it")
+                self.assertNotIn("no replacement appeared", out)
+        for name, rows, ends in (("it never ends", [stop, going], 900), ("control: no older run is active", [stop], 300),
+                                 ("control: the active one is another commit's", [stop, {**going, "head_sha": A}], 300)):
+            with self.subTest(name):
+                clock = FakeClock()
+                rc, out, err, _ = base_run(world(C, runs(*rows)), ["main", "--wait=900"], clock=clock)
+                self.assertEqual(rc, 4, out + err)
+                self.assertEqual(sum(clock.slept), ends, out)
+                self.assertEqual("no replacement appeared" in out, ends == 300, out)
+                self.assertEqual("--wait ceiling of 15 min reached" in out, ends == 900, out)
+                self.assertEqual("still waiting on o/r main: 1 run(s) in flight, 1 workflow(s)" in err, ends == 900, err)
+
+    def test_the_tips_own_red_is_reported_under_another_commits_newer_green(self) -> None:
+        """ludics#2107: a branch reset to a commit whose own run failed read green (plain), or as no verdict
+        (--snapshot), with no word of that failure."""
+        green: dict[str, object] = {"conclusion": "success", "head_sha": B, "id": 9}
+        red: dict[str, object] = {"conclusion": "failure", "head_sha": C, "id": 5, "run_attempt": 1}
+        line = f"  RED      ci — failure at {C[:8]} (2026-09-10T00:58:00Z), under another commit's newer run  https://x/1001\n"
+        for flags in ((), ("--snapshot",), ("--wait=900",), ("--snapshot", "--interim")):
+            with self.subTest(flags=flags):
+                rc, out, err, _ = base_run(world(C, runs(green, red)), ["main", *flags])
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn(line, out)
+                self.assertIn("1 workflow(s) failed", out)
+        with self.subTest("the newer commit's run failed too: one workflow, two runs named"):
+            rc, out, err, _ = base_run(world(C, runs({**green, "conclusion": "failure"}, red)), ["main"])
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("— 1 workflow(s) failed", out)
+            self.assertIn(line, out)
+            self.assertIn(f"  RED      ci — failure at {B[:8]}", out)
+        for name, rows, code in (
+            ("the tip's own green under it", [green, {**red, "conclusion": "success"}], 0),
+            ("the tip's newer green over its red", [green, {**red, "conclusion": "success", "id": 6}, red], 0),
+            ("the red is a third commit's", [green, {**red, "head_sha": A}], 0),
+        ):
+            with self.subTest(control=name):
+                rc, out, err, _ = base_run(world(C, runs(*rows)), ["main"])
+                self.assertEqual(rc, code, out + err)
+                self.assertNotIn("RED", out)
+        # Under --advisory-red a run red in advisory jobs alone is no red here either, and is written down.
+        for jobs, code in (([job(UBUNTU, "success"), job(MAC, "failure")], 0), ([job(UBUNTU, "failure"), job(MAC, "failure")], 1)):
+            with self.subTest(jobs=jobs):
+                rc, out, _, rows = self._base(world(C, runs(green, red), **{
+                    "repos/o/r/actions/runs/5/attempts/1/jobs?per_page=100": json.dumps({"jobs": jobs}),
+                    "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}))
+                self.assertEqual(rc, code, out)
+                self.assertEqual(line in out, code == 1, out)
 
 
 class ActivityLine(unittest.TestCase):
@@ -1635,6 +1703,28 @@ class ActivityLine(unittest.TestCase):
                 self.assertEqual(rc, 4, out)
                 self.assertIn(why, out)
                 self.assertIs(base.read_activity(out, C), base.Activity.NONE, out)
+
+    def test_a_tip_no_run_dates_names_the_way_out(self) -> None:
+        """ludics#2107: it holds on every read, so its line says what ends it; a run at the tip whose time
+        does not read is dated by no push, and says only that."""
+        out = undated_tip_report(undated_tip_world())[1]
+        self.assertIn("other may run on push and has no run on main, and the tip's age could not be read:"
+                      f" no push run at {C[:8]} dates it. A push to main that starts a run clears this, and so does"
+                      " disabling other if it is not meant to run there", out)
+        # The first way out, taken: a run at the tip, older than the grace, dates it.
+        dated = undated_tip_world()
+        page = runs({"conclusion": "cancelled", "head_sha": C, "id": 9}, {"conclusion": "success", "head_sha": A, "id": 1})
+        for per_page in (10, 100):
+            dated[f"repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page={per_page}"] = page
+        rc, out = undated_tip_report(dated)
+        self.assertEqual(rc, 0, out)
+        # The second: the workflow disabled.
+        off = undated_tip_world()
+        off["repos/o/r/actions/workflows?per_page=100"] = json.dumps({"workflows": [
+            {"id": 1, "name": "ci", "path": CI_YML},
+            {"id": 2, "name": "other", "path": ".github/workflows/other.yml", "state": "disabled_manually"}]})
+        rc, out = undated_tip_report(off)
+        self.assertEqual(rc, 0, out)
 
     def test_the_reader_takes_the_last_line_about_the_tip_and_no_other_words(self) -> None:
         none, older = f"  activity none {C}\n", f"  activity older {C}\n"
@@ -2993,11 +3083,61 @@ class LongRangePathFilterCache(unittest.TestCase):
                                  [f"repos/o/r/commits/{at}?per_page=100"] if refused else [])
 
     def test_a_wait_that_settles_on_the_grace_names_the_cap(self) -> None:
-        answers = self._range_world(self._chain(251))
-        rc, out, err, _ = base_run(answers, ["main", "--wait=900"], clock=FakeClock())
+        # One read a round, so the walk each round takes up again (below) is still short at the grace.
+        rc, out, err, _ = base_run(self._range_world(self._chain(251)), ["main", "--wait=900"], clock=FakeClock(),
+                                   knobs={"LUDICS_PR_IGNORE_MAX_COMMITS": "1"})
         self.assertEqual(rc, 0, out + err)
         self.assertIn("no run for the tip appeared", out)
-        self.assertEqual(out.count("the cap of 250 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at"), 1, out)
+        self.assertEqual(out.count("the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped it at"), 1, out)
+
+    def test_a_wait_asks_again_only_what_may_answer_differently(self) -> None:
+        """ludics#2107: one failed read ended the proof for the rest of the wait, and no line named it. Each
+        read fails once, then answers, with a state directory and without."""
+        commits = self._chain(3)
+        compare = f"repos/o/r/compare/{A}...{commits[-1]}?per_page=250"
+        middle = f"repos/o/r/commits/{commits[1]}?per_page=100"
+        lost = (1, "gh: Not Found (HTTP 404)")
+        for name, endpoint, bad in (("a commit", middle, lost), ("the compare", compare, lost),
+                                    ("a commit answered as none", middle, "")):
+            for kept in (False, True):
+                with self.subTest(name, state=kept), tempfile.TemporaryDirectory() as state:
+                    answers = self._range_world(commits)
+                    good = answers[endpoint]
+                    assert isinstance(good, str)
+                    answers[endpoint] = [bad, good]
+                    clock = FakeClock()
+                    rc, out, err, gh = base_run(answers, ["main", "--wait=900"], clock=clock, state=state if kept else "")
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn("outside the paths filter of Lean\\ proofs", out)
+                    self.assertEqual(clock.slept, [60], "the next round proves it")
+                    self.assertEqual(gh.asked.count(endpoint), 2)
+                    self.assertEqual(len(self._commit_reads(gh.asked)), 3 + (endpoint == middle), "no commit read is asked twice")
+        # One that never answers is named, by a wait at its end and by a snapshot.
+        for flags, code in (("--wait=900", 0), ("--snapshot", 4)):
+            for endpoint, said in ((middle, f"commit {commits[1][:8]} could not be read"),
+                                   (compare, f"the commits from {A[:8]} to {commits[-1][:8]} could not be read")):
+                with self.subTest(flags, said=said):
+                    answers = {**self._range_world(commits), endpoint: lost}
+                    rc, out, err, _ = base_run(answers, ["main", flags], clock=FakeClock())
+                    self.assertEqual(rc, code, out + err)
+                    self.assertNotIn("outside the paths filter", out)
+                    self.assertEqual(out.count(f"path-filter proof for Lean\\ proofs not attempted: {said} (gh: Not Found"
+                                               " (HTTP 404)); reading again may answer"), 1, out)
+        # The cap's stop is taken up again too, as its line says.
+        rc, out, err, gh = base_run(self._range_world(commits), ["main", "--wait=900"], clock=FakeClock(),
+                                    knobs={"LUDICS_PR_IGNORE_MAX_COMMITS": "2"})
+        self.assertEqual((rc, len(self._commit_reads(gh.asked))), (0, 3), out + err)
+        self.assertIn("outside the paths filter of", out)
+        # What reading again cannot change is asked once: a commit inside the filter, or one with no file.
+        for files in ([{"filename": "lean/Proof.lean"}], []):
+            with self.subTest(files=files):
+                clock = FakeClock()
+                rc, out, err, gh = base_run(self._range_world(commits, file_overrides={commits[1]: files}),
+                                            ["main", "--wait=900"], clock=clock)
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("no run for the tip appeared", out)
+                self.assertGreater(len(clock.slept), 1)
+                self.assertEqual((gh.asked.count(compare), gh.asked.count(middle)), (1, 1))
 
     # --- which workflow file moves the filter being proven (ludics#1951) ---
 
@@ -3117,7 +3257,13 @@ class LongRangePathFilterCache(unittest.TestCase):
         commits, answers = self._edited({2: [{"filename": path}]})
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
-        self.assertIn(self._unjudged(path, commits[2]), out)
+        self.assertIn(self._unjudged(path, commits[2]) + "; whether the tip still has that file could not be read (gh:", out)
+        # A wait asks again (ludics#2107), and the listing that then answers has no such file.
+        listing = f"repos/o/r/contents/.github/workflows?ref={commits[-1]}"
+        answers[listing] = [(1, "gh: HTTP 502"), json.dumps([{"type": "file", "path": self.LEAN}])]
+        rc, out, err, gh = base_run(answers, ["main", "--wait=900"], clock=FakeClock())
+        self.assertEqual((rc, gh.asked.count(listing)), (0, 2), out + err)
+        self.assertIn("outside the paths filter of Lean\\ proofs", out)
 
     def test_no_refusal_is_carried_into_the_next_call(self) -> None:
         commits, answers = self._edited({2: [{"filename": self.LEAN}]})

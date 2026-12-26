@@ -1588,6 +1588,57 @@ class RunningPause(unittest.TestCase):
              "(polling backoff while the build verdict is pending)"],
         )
 
+    def test_a_pause_ends_with_the_run_creation_grace(self) -> None:
+        """ludics#2107: #2023's log holds a five-minute grace for nine and a half, its next poll a backoff
+        step past the end. The head is 20 s old at the first read, so its grace ends 280 s later."""
+        def wait(checks: str, *, wait_for: int = 1800, select: str = "", pushed: str = "2025-12-31T23:59:40Z",
+                 runs_at: Callable[[int], str] = lambda _at: "", recover: Recover | None = None) -> tuple[int, Gate, FakeClock]:
+            clk = FakeClock()
+            gh = FakeGh()
+            gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
+            gh.on("pulls/7", out="h1\tb1\ttopic")
+            gh.on("commits/h1/check-runs", out=checks)
+            gh.on("activity?ref=refs/heads/topic", out=f"h1\t{pushed}")
+            gh.on("actions/workflows?per_page=100", out="1")
+            gh.on("actions/runs/100/jobs", out="")
+
+            def run(name: str, args: Sequence[str]) -> proc.Completed:
+                if "actions/runs?head_sha=h1" in " ".join(args):
+                    rows = runs_at(int(clk.t) - T0)
+                    return proc.Completed(0, rows + "\n" if rows else "", "")
+                return gh(name, args)
+
+            config = Config(repo="o/r", reviewer="r", round_threshold=None, round_gap=0, api_attempts=1, api_backoff=0)
+            fclock = FuncClock(time=clk.now, sleep=clk.sleep)
+            session = GhSession(config, run=run, sleep=lambda _s: None, budget=Budget("", fclock, build_cap=600))
+            gate = Gate(session, "o/r", load_gate_config({"SHIP_PR_CHECKS_INTERVAL": "60"}), fclock)
+            gate.select = select
+            gate.orphans_on = recover is not None
+            gate.recover = recover
+            return gate.check("7", wait_for), gate, clk
+
+        other_app = "buildkite\tsuccess\tu\t1\tcompleted"
+        for name, checks, select, ended in (
+            ("no check at all", "", "", (4, "unjudged")),
+            ("another app's check", other_app, "", (0, "green")),
+        ):
+            with self.subTest(name):
+                rc, gate, clk = wait(checks, select=select, wait_for=600)
+                self.assertEqual((rc, gate.verdict), ended, self.out.getvalue())
+                self.assertEqual(clk.sleeps[:3], [60, 120, 100], "the third pause, 240 before, stops at the grace's end")
+        with self.subTest("a selection that matches nothing yet"):
+            rc, _, clk = wait(other_app, select="^build$")
+            self.assertEqual((rc, clk.sleeps), (2, [60, 120, 100]))
+        with self.subTest("the wait's own end is sooner"):
+            self.assertEqual(wait("", wait_for=200)[2].sleeps, [60, 120, 20])
+        with self.subTest("control: a run in flight is not held by the grace"):
+            run_row = "2026-01-01T00:00:00Z\t100\t1\tpush\tci\tqueued\tpending\t1"
+            _, _, clk = wait("", runs_at=lambda _at: run_row, wait_for=600)
+            self.assertEqual(clk.sleeps, [60, 120, 240, 180])
+        with self.subTest("control: a recovery's own wait keeps its pauses"):
+            _, _, clk = wait("", recover=lambda _orphans, _runs: Wait(), wait_for=400)
+            self.assertEqual(clk.sleeps, [60, 120, 220])
+
     def test_a_waived_row_keeps_its_status_and_its_key(self) -> None:
         gate = make_gate(FakeGh(), FakeClock())
         gate.waive_mode = "record"

@@ -27,8 +27,9 @@ LONG RANGES (ludics#1950). A merge-commit repository adds several commits per fi
 the range's total says little about the proof's cost. ``range_files`` asks for one compare page: a
 range it lists whole is walked on its rows, any other on each commit's own first parent.
 ``ignore_max_commits`` bounds the commit reads one walk sends to GitHub; a cached commit costs none,
-so a walk the cap stopped goes further the next time. Reaching the judged commit by first parents is
-what proves the range; the cap only stops the proof, and says so.
+nor does one this process has read, so a walk the cap or a failed read stopped goes further the next
+time. Reaching the judged commit by first parents is what proves the range; the cap only stops the
+proof, and says so.
 
 GitHub runs a workflow for a push of more than 1000 commits whatever its path filter says, and such a
 run may not be listed yet, so a range of more than 1000 is refused: a shorter one holds no such push.
@@ -177,6 +178,11 @@ class Reads:
         # reading again may get past.
         self.range_refusal = ""
         self.range_capped = False
+        # The read that failed under the most recent ``range_files`` call, with gh's line, or "". No
+        # refusal: it says nothing about the range, and reading again may answer (ludics#2107).
+        self.range_failed = ""
+        # The commits this process has read, for a second walk of a wait with no state directory.
+        self._commits: dict[str, CommitFiles] = {}
         # The workflow files the most recent ``range_files`` call saw changed, each with the
         # newest commit that changed it.
         self.range_edits: dict[str, str] = {}
@@ -193,6 +199,8 @@ class Reads:
         return cache_root, shard_dir, os.path.join(shard_dir, f"{sha}.json")
 
     def _read_commit_cache(self, sha: str) -> CommitFiles | None:
+        if sha in self._commits:
+            return self._commits[sha]
         paths = self._commit_cache_paths(sha)
         if paths is None:
             return None
@@ -414,6 +422,7 @@ class Reads:
         if len(named) >= MAX_COMMIT_FILES:
             return f"{sha[:8]} changed {MAX_COMMIT_FILES} files or more, too many for this proof to take as whole"
         commit = CommitFiles(parents[0], nonempty_lines("\n".join(named).replace("\t", "\n")))
+        self._commits[sha] = commit
         self._write_commit_cache(sha, commit)
         return commit
 
@@ -431,7 +440,7 @@ class Reads:
 
         Boundary: a workflow file that is a symlink is not followed, so an edit to its target is
         only a changed path."""
-        self.range_refusal = ""
+        self.range_refusal = self.range_failed = ""
         self.range_capped = False
         self.range_edits = {}
         # Only a push has a proven workflow to wait for: a PR's range is cleared by nothing here.
@@ -448,6 +457,8 @@ class Reads:
             ]
         )
         if cmp is None:
+            self.range_failed = (f"the commits from {vsha[:8]} to {tip[:8]} could not be read"
+                                 f" ({self.session.err_line() or 'it did not answer'})")
             return None
         count = head_line(cmp)
         cmp = after_line(cmp)
@@ -488,6 +499,8 @@ class Reads:
                     self.range_refusal = f"{answer}{cleared}{started}"
                     return None
                 if answer is None:
+                    self.range_failed = (f"commit {sha[:8]} could not be read"
+                                         f" ({self.session.err_line() or 'it answered no commit'})")
                     return None
                 commit = answer
             parent = commit.parent if parents is None else parents.get(sha, "")

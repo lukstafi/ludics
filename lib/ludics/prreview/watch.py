@@ -1273,7 +1273,8 @@ class Watch:
         return isinstance(result, GhOk), session.err_line()
 
     def window_end(self, start: int, extended: bool, extension_mark: str) -> int:
-        """The window is over: its final poll, and the quiet exit when that finds nothing.
+        """The window is over: its final poll, and the quiet exit when that finds nothing, on the state
+        read behind that poll: an approval there ends the window as one does in the loop.
         ``_REOPENED`` is ``settle``'s."""
         where = f"PR {self.repo}#{self.pr}"
         timeout = self.cfg.timeout
@@ -1306,7 +1307,14 @@ class Watch:
             )
             _say(f"watermark: {self.mark}")
             return 3
-        unread = self.unread_push_advice(self.settled)
+        # The state behind the final poll, not the last round's: an approval that lands without an item
+        # (a bare 👍) is a verdict here as it is in the loop (ludics#2107).
+        self.state = approval_gate(self.ctx, self.pr, self.settled)
+        if self.state.tok in ("approved", "unresolved"):
+            _say(self.line(self.state))
+            self.finish()
+            return 0
+        unread = self.unread_push_advice(self.state)
         if unread:
             _say(unread)
         elif self.advice_held:
