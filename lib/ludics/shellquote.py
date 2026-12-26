@@ -9,10 +9,12 @@ for a non-ASCII word, which its suite compares with, where this one asks the bas
 """
 
 import os
+import re
 
 from ludics import proc
 
 _Q_SPECIAL = frozenset(" \t\n'\"\\|&;()<>!{}*[]?^$`,")
+_TILDE = re.compile(r"(^|[=:])~")  # the places a shell expands one
 
 
 def shell_quote(word: str) -> str:
@@ -24,13 +26,17 @@ def shell_quote(word: str) -> str:
     a UTF-8 locale on macOS ``naïve`` stays as is and ``€`` turns the word into ``$'...'``), which
     no table here would track. The bash is the one the forwarding shell ran (the bridge's), else
     the one on PATH, as pr-review.sh's ``#!/usr/bin/env bash`` finds it; without one, the C
-    locale's form below."""
+    locale's form below.
+
+    A ``~`` that opens the word or follows ``=`` or ``:`` is escaped whichever bash answers, as bash 5
+    does: these commands are printed to be pasted. Here it leaves bash 3.2, whose ``printf %q`` prints
+    such a ``~`` bare."""
     if word == "":
         return "''"
     if any(ord(c) >= 128 for c in word):
         quoted = _bash_printf_q(word)
         if quoted is not None:
-            return quoted
+            return quoted if quoted.startswith("$'") else _TILDE.sub(r"\1\~", quoted)
     if any(ord(c) < 32 or ord(c) >= 127 for c in word):
         out: list[str] = []
         named = {"\n": "\\n", "\t": "\\t", "\r": "\\r", "\a": "\\a", "\b": "\\b", "\f": "\\f",
@@ -43,7 +49,7 @@ def shell_quote(word: str) -> str:
             else:
                 out.extend(f"\\{b:03o}" for b in c.encode("utf-8", "surrogateescape"))
         return "$'" + "".join(out) + "'"
-    quoted = "".join("\\" + c if c in _Q_SPECIAL else c for c in word)
+    quoted = _TILDE.sub(r"\1\~", "".join("\\" + c if c in _Q_SPECIAL else c for c in word))
     return "\\" + quoted if quoted.startswith("#") else quoted
 
 

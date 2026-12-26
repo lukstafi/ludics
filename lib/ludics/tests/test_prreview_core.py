@@ -7,7 +7,7 @@ import unittest
 from collections.abc import Sequence
 from unittest import mock
 
-from ludics import cli, proc
+from ludics import cli, proc, shellquote
 from ludics.prreview import core
 from ludics.prreview.budget import Budget
 from ludics.prreview.core import (
@@ -649,6 +649,19 @@ class ShellQuote(unittest.TestCase):
             ("$(x)'\"", "\\$\\(x\\)\\'\\\""),
         ):
             self.assertEqual(core.shell_quote(word), want, word)
+
+    def test_a_tilde_a_shell_would_expand_is_escaped_whichever_bash_answers(self) -> None:
+        for word, want in (
+            ("~", "\\~"), ("~/x", "\\~/x"), ("~~", "\\~~"), ("a=~/x", "a=\\~/x"), ("--f=~/x y", "--f=\\~/x\\ y"),
+            ("a:~/x:~/y", "a:\\~/x:\\~/y"),
+            # Nowhere else, as bash 5 has it.
+            ("a~", "a~"), ("a ~b", "a\\ ~b"), ("#~", "\\#~"), ("=\\~", "=\\\\~"), ("~/a\nb", "$'~/a\\nb'"),
+        ):
+            self.assertEqual(core.shell_quote(word), want, word)
+        # A non-ASCII word is quoted by the bash that runs: 3.2 leaves the tilde bare, 5 escapes it.
+        for said, want in (("~/é=~", "\\~/é=\\~"), ("\\~/é=\\~", "\\~/é=\\~"), ("$'~/\\303\\251=~'", "$'~/\\303\\251=~'")):
+            with mock.patch.object(shellquote, "_bash_printf_q", return_value=said):
+                self.assertEqual(core.shell_quote("~/é=~"), want, said)
 
     def test_non_ascii_is_bash_s_own_under_every_locale(self) -> None:
         # printf %q of non-ASCII depends on the locale and the C library: under a UTF-8 locale
