@@ -327,8 +327,8 @@ class LinkedTmpdir(unittest.TestCase):
         [make] = re.findall(r"^        run: (mkdir .*)$", before, re.M)
         [tmpdir] = re.findall(r"^          TMPDIR: (.*)$", suite, re.M)
         with tempfile.TemporaryDirectory(prefix="linked-tmpdir-") as tmp:
-            subprocess.run(["bash", "-e", "-c", make], env=dict(os.environ, RUNNER_TEMP=tmp), check=True, timeout=10)
-            tmpdir = tmpdir.replace("${{ runner.temp }}", tmp)
+            make, tmpdir = (text.replace("${{ runner.temp }}", tmp) for text in (make, tmpdir))
+            subprocess.run(["bash", "-e", "-c", make], check=True, timeout=10)
             used = subprocess.run([sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"],
                                   env=dict(os.environ, TMPDIR=tmpdir), check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual((used, os.path.islink(used)), (tmpdir, True))
