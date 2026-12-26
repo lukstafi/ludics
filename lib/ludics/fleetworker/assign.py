@@ -503,10 +503,9 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, TextIO, assert_never, cast
+from typing import Any, assert_never, cast
 
 from ludics import cli, proc
 from ludics.fleetworker import batchlog, cotenants, execution, inputs, leg, placement, revision as revisions, runtimes, slot
@@ -520,7 +519,7 @@ from ludics.fleetworker.registry import (ASSIGN_ACTION_REQUIRED, ASSIGN_CAPACITY
                                          WINDOW_DEADLINE_MAX, WINDOW_START_WAIT, deadline_ok, displaced_workers, inputs_problem, one_line, ref_name_ok)
 from ludics.fleetworker.tally import said_lines
 from ludics.fleetworker.wave import WINDOW_ATTENTION, load_wave
-from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, err, far_argv, fleet_box_of, is_local, prelude,
+from ludics.fleetworker.transport import (BoxRefused, Done, Unforwardable, aside, err, far_argv, fleet_box_of, is_local, prelude,
                                           run_on)
 from ludics.prreview.core import GhSession, load_config as load_pr_config
 from ludics.prreview.measurement import hits, open_rows
@@ -1383,21 +1382,6 @@ class Status:
         self.lease_lost = self.lease_lost or where
 
 
-def flush_or_discard(stream: TextIO) -> None:
-    """Keep a failed buffered write from replacing the outcome with exit 120 at shutdown."""
-    try:
-        stream.flush()
-    except OSError:
-        with suppress(OSError):
-            fd = stream.fileno()
-            null_fd = os.open(os.devnull, os.O_WRONLY)
-            if null_fd != fd:
-                try:
-                    os.dup2(null_fd, fd)
-                finally:
-                    os.close(null_fd)
-
-
 def write_status(path: str, rc: int, status: Status) -> None:
     """THE STATUS, replaced whole; a failure is a NOTE and never changes the exit."""
     text = json.dumps({"exit": rc, "unstick": status.unstick, "tally": status.tally, "lease_lost": status.lease_lost,
@@ -1415,8 +1399,8 @@ def write_status(path: str, rc: int, status: Status) -> None:
         try:
             err(f"ASSIGN STATUS NOTE: the status could not be written to {execution.shown(path)} ({exc.strerror}): {text.rstrip()}")
         except OSError:
-            flush_or_discard(sys.stdout)
-            flush_or_discard(sys.stderr)
+            cli.flush_or_discard(sys.stdout)
+            cli.flush_or_discard(sys.stderr)
         if staged:
             try:
                 os.unlink(staged)
@@ -2102,8 +2086,8 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
         if records is None:
             # stdout is the message alone: nothing on it may read as an assignment.
             if done.out:
-                err(done.out.rstrip("\n"))
-            err(f"ASSIGN UNKNOWN: the registry on {cfg.anchor} could not be read; nothing asked")
+                aside(done.out.rstrip("\n"))
+            aside(f"ASSIGN UNKNOWN: the registry on {cfg.anchor} could not be read; nothing asked")
         return records
 
     records = read_records()
@@ -2322,7 +2306,7 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
             elif rc is None:
                 woke[box] = f"it is not woken ({refused}): wake it by hand, then"
             else:
-                woke[box] = f"its wake this call did not bring it up (wake-lab exit {rc}, above): wake it by hand, then"
+                woke[box] = f"its wake this call did not confirm it is up (wake-lab exit {rc}, above): wake it by hand, then"
                 unready[box] = f"its wake this call ended wake-lab exit {rc} (above), so its readiness (the anchor leg, WSL) is unconfirmed"
         if rose:
             records = read_records()
@@ -2400,6 +2384,6 @@ def cmd_assign(cfg: Config, args: list[str], *, call: Step | None = None, resend
     except OSError:
         if not turn.reconcile:
             raise
-        flush_or_discard(sys.stdout)
-        flush_or_discard(sys.stderr)
+        cli.flush_or_discard(sys.stdout)
+        cli.flush_or_discard(sys.stderr)
         return finish(4)

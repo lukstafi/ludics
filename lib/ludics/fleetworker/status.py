@@ -71,7 +71,7 @@ Adding a key keeps the version; removing or renaming one, or changing what one m
 
 Exit: 0 printed, every source read; 3 printed, with ``errors`` (a reader takes the document as partial
 then: no source in ``errors`` reads as empty or absent); 4 the anchor did not answer, nothing on
-stdout and ``STATUS UNREACHABLE <anchor>`` on stderr; 2 usage.
+stdout and ``STATUS UNREACHABLE <anchor>`` (or ``UNRESOLVED``: sshlog.py) on stderr; 2 usage.
 
 What it reads, and nothing else (the boundary, an allowlist): on the anchor only, ``boards/<wave>.json``
 (the board store's ``scan``: no lock, as ``board show``; each write is one ``os.replace``, so each board
@@ -105,7 +105,8 @@ from ludics.fleetworker.registry import holder_facts, pending_facts
 from ludics.fleetworker.slot import Reservation, lane_slot, measurement_records, slot_reservations, slots_text
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.takeover import exec_hosts, phase_of, row_state, state_word
-from ludics.fleetworker.transport import PAYLOAD_ON_FD, err, prelude, run_on
+from ludics.fleetworker.sshlog import not_reached
+from ludics.fleetworker.transport import PAYLOAD_ON_FD, Done, err, prelude, run_on
 
 USAGE = "status --json [--since <hours>] | status <box> <name> [--tree] [--slots]"
 VERSION = 2
@@ -121,7 +122,11 @@ SECRET_KEYS = frozenset({"history", "lease_token"})
 
 
 class Unreachable(Exception):
-    """The anchor did not answer one of the three reads."""
+    """The anchor did not answer one of the three reads (``done``, the one that failed)."""
+
+    def __init__(self, done: Done) -> None:
+        super().__init__()
+        self.done = done
 
 
 def since_of(args: list[str]) -> float | None:
@@ -186,7 +191,7 @@ def read_boards(cfg: Config, since: float | None, errors: list[dict[str, str]]) 
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + store_command(raw)
     done = run_on(cfg, cfg.anchor, script, ["BOARD", "x", "x", "scan", "x", PAYLOAD_ON_FD], capture=True)
     if done.unreachable:
-        raise Unreachable
+        raise Unreachable(done)
     try:
         decoded: Any = json.loads(done.out) if done.rc == 0 else None
     except ValueError:
@@ -209,8 +214,8 @@ def read_boards(cfg: Config, since: float | None, errors: list[dict[str, str]]) 
 def read_facts(cfg: Config, errors: list[dict[str, str]]) -> tuple[list[dict[str, Any]] | None, str | None]:
     """The leases (never a token) and the fleet-wide halt's text, from ``ANCHOR_FACTS``."""
     facts = lease.anchor_facts(cfg)
-    if facts is None:
-        raise Unreachable
+    if isinstance(facts, Done):
+        raise Unreachable(facts)
 
     def text(halt: lease.Halt, of: str) -> str | None:
         if halt.state == "unread":
@@ -232,7 +237,7 @@ def read_executions(cfg: Config, errors: list[dict[str, str]]) -> list[dict[str,
     """The registry's open records, compact (``execution list --active --compact``'s read)."""
     done = listing(cfg, options={"active": True, "compact": True})
     if done.unreachable:
-        raise Unreachable
+        raise Unreachable(done)
     records = records_of(done.out) if done.rc == 0 else None
     if records is None:
         why = f"the registry listing exited {done.rc}" if done.rc != 0 else "the registry listing is not a JSON array of records"
@@ -248,8 +253,8 @@ def cmd_status_json(cfg: Config, args: list[str]) -> int:
         leases, halt = read_facts(cfg, errors)
         boards = read_boards(cfg, since, errors)
         executions = read_executions(cfg, errors)
-    except Unreachable:
-        err(f"STATUS UNREACHABLE {cfg.anchor}")
+    except Unreachable as unread:
+        err(not_reached(unread.done, "STATUS", cfg.anchor))
         return 4
     document = {
         "version": VERSION,
@@ -274,11 +279,11 @@ def cmd_status_box(cfg: Config, args: list[str]) -> int:
     # The marks first (see the header): an opening publishes its record before it removes its mark.
     marked = pending_windows(cfg)
     if marked.unreachable:
-        err(f"STATUS UNREACHABLE {cfg.anchor}")
+        err(not_reached(marked, "STATUS", cfg.anchor))
         return 4
     done = listing(cfg, options={"active": True, "compact": True})
     if done.unreachable:
-        err(f"STATUS UNREACHABLE {cfg.anchor}")
+        err(not_reached(done, "STATUS", cfg.anchor))
         return 4
     records = records_of(done.out) if done.rc == 0 else None
     try:

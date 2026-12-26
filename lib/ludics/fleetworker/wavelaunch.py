@@ -151,6 +151,7 @@ from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS
 from ludics.fleetworker.outputs import resolve_outputs
+from ludics.fleetworker.sshlog import refusal_note
 from ludics.fleetworker.transport import prelude, run, run_on, substitution
 from ludics.fleetworker.wave import TASK, USAGE, Wave, load_wave
 from ludics.fleetworker.wavebrief import write_atomically
@@ -356,7 +357,7 @@ def ready_place(cfg: Config, task: Task) -> None:
     state = STATE.fullmatch(said_state)
     if seen.unreachable or seen.rc != 0 or not (said_state == "worktree=absent" or state):
         raise Stop(4, f"WAVE LAUNCH UNKNOWN {name}: the worktree path {record.worktree} on {record.host} could not be read"
-                      f" (exit {seen.rc}); nothing launched")
+                      f" (exit {seen.rc}); nothing launched{refusal_note(seen)}")
     if state and (state.group(1) != record.base or state.group(2) != "0"):
         raise Stop(1, f"WAVE LAUNCH REFUSED {name}: {record.worktree} exists on {record.host} at {state.group(1)} with"
                       f" {state.group(2)} uncommitted path(s), not a clean worktree at prep's base {record.base}; launch would"
@@ -366,7 +367,7 @@ def ready_place(cfg: Config, task: Task) -> None:
         made = run_on(cfg, record.host, prelude(cfg, record.host) + MKDIR, [runs], capture=True)
         if made.unreachable or made.rc != 0:
             raise Stop(4 if made.unreachable else 1, f"WAVE LAUNCH {'UNKNOWN' if made.unreachable else 'REFUSED'} {name}:"
-                       f" cannot make {runs} on {record.host} (exit {made.rc}); nothing launched")
+                       f" cannot {'confirm' if made.unreachable else 'make'} {runs} on {record.host} (exit {made.rc}); nothing launched{refusal_note(made)}")
 
 
 def brief_path(wave: Wave, task: str) -> str:
@@ -463,7 +464,7 @@ def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lo
         if rc == 0:
             reserved.append(leg)
         else:
-            notes.append(f"the standing leg on {leg.box} is not reserved (execution run exit {rc})")
+            notes.append(f"the standing leg on {leg.box} is not confirmed reserved (execution run exit {rc})")
             if rc == LEASE_LOST_STATUS:
                 lost_lease = True
                 break
@@ -489,7 +490,7 @@ def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lo
                   *gate, *placed],
                  stdout_to_stderr=True).rc
         if rc != 0:
-            notes.append(f"the row is not set (board set exit {rc}): {' '.join([f'worktree={worktree} state=launched standing={standing}', *gate])}")
+            notes.append(f"the row is not confirmed set (board set exit {rc}): {' '.join([f'worktree={worktree} state=launched standing={standing}', *gate])}")
         lost_lease = rc == LEASE_LOST_STATUS
     try:
         write_atomically(prepared.manifest_path, json.dumps({**manifest, "worktree": worktree, "done": [*done, f"launched {record.host}/{record.worker}"]},

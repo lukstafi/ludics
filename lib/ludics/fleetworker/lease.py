@@ -17,7 +17,8 @@ with its lease. The repositories keep the order they were named in: the first is
 project, whose name the wave's id and paths are built from (``wave-<date>-<core>``), and it stays
 first through growth and adoption while held. Releasing it leaves the remaining repositories in
 order without changing the wave's id. Repositories are compared lower-cased, as GitHub compares them. An anchor that does
-not answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about a lease.
+not answer is ``<VERB> UNREACHABLE <anchor>``, exit 4, never a verdict about a lease (UNRESOLVED when
+ssh refused its name: sshlog.py).
 
 Named release only changes the caller's existing lease under the anchor lock. A regular lease
 file or a link to one is replaced or unlinked at the lease entry itself. An absent entry owns
@@ -56,6 +57,7 @@ is not covered.
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ludics import cli
@@ -63,7 +65,8 @@ from ludics.fleetworker import identity
 from ludics.fleetworker.config import Config, detect_local_box, short_hostname
 from ludics.fleetworker.identity import check_identity, die, my_token
 from ludics.fleetworker.revision import REPOSITORY
-from ludics.fleetworker.transport import err, prelude, run_on
+from ludics.fleetworker.sshlog import not_reached, refusal_note
+from ludics.fleetworker.transport import Done, err, prelude, run_on
 
 # Far-side reads every script below starts with. THE ONE LEASE READER (ludics#1549): a lease file is
 # opened and parsed by ``lease_parse`` alone, called by ``lease_scan`` (every lease, through
@@ -606,24 +609,35 @@ def parse_anchor_facts(out: str) -> AnchorFacts:
     return AnchorFacts(fleet, None if state == "leases=unread" else leases)
 
 
-def anchor_facts(cfg: Config) -> AnchorFacts | None:
+def anchor_facts(cfg: Config) -> AnchorFacts | Done:
     """The leases (host, since, repositories, halt) and the fleet-wide halt, read on the anchor with
-    no lease; None when the anchor did not answer."""
+    no lease; the unreachable Done when the anchor did not answer."""
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + ANCHOR_FACTS, [], capture=True)
     if done.unreachable:
-        return None
+        return done
     if done.rc != 0:
         return AnchorFacts(why=f"the anchor's read exited {done.rc}")
     return parse_anchor_facts(done.out)
 
 
-def _anchor(cfg: Config, script: str, args: list[str], unreachable_line: str, *, to_stderr: bool = False) -> int:
-    """The far script's exit on the anchor; ``to_stderr`` puts what it says on stderr (a caller whose stdout is data)."""
+def _anchor(cfg: Config, script: str, args: list[str], unreached: Callable[[Done], str], *,
+            to_stderr: bool = False) -> int:
+    """The far script's exit on the anchor; ``to_stderr`` puts what it says on stderr (a caller whose stdout is data);
+    ``unreached`` gives the line of an anchor ssh did not reach."""
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + script, args, stdout_to_stderr=to_stderr)
     if done.unreachable:
-        (err if to_stderr else cli.say)(unreachable_line)
+        (err if to_stderr else cli.say)(unreached(done))
         return 4
     return done.rc
+
+
+def _unreached(cfg: Config, verb: str) -> Callable[[Done], str]:
+    return lambda done: not_reached(done, verb, cfg.anchor)
+
+
+def _gate_unreached(cfg: Config, verb: str, label: str) -> Callable[[Done], str]:
+    return lambda done: (f"{verb} REFUSED {label}: anchor {cfg.anchor} {'unresolved' if done.unresolved else 'unreachable'}"
+                         f" (lease and halt live there){refusal_note(done)}")
 
 
 def _gate_repo(verb: str, label: str, repo: str) -> str | None:
@@ -741,9 +755,9 @@ def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | Non
         return 1
     args = [verb, label, "1" if force else "0", my_token(cfg), str(cfg.lease_loss_status if lost is None else lost),
             word, triage_halt, "1" if strict else "0"]
-    unreachable = f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)"
+    unreached = _gate_unreached(cfg, verb, label)
     if not cotenancy:
-        return _anchor(cfg, ANCHOR_GATE, args, unreachable, to_stderr=to_stderr)
+        return _anchor(cfg, ANCHOR_GATE, args, unreached, to_stderr=to_stderr)
     say = err if to_stderr else cli.say
     skills = cfg.skills_repository
     if not REPOSITORY.fullmatch(skills):
@@ -752,7 +766,7 @@ def anchor_gate(cfg: Config, verb: str, label: str, force: bool, lost: int | Non
         return 1
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + ANCHOR_GATE, [*args, "1"], capture=True)
     if done.unreachable:
-        say(unreachable)
+        say(unreached(done))
         return 4
     if done.rc != 0:
         if done.out.rstrip("\n"):
@@ -788,7 +802,7 @@ def triage_gate(cfg: Config, verb: str, label: str, repo: str = "") -> tuple[int
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + ANCHOR_GATE + TRIAGE_READ,
                   [verb, label, "1", my_token(cfg), str(cfg.lease_loss_status), word], capture=True)
     if done.unreachable:
-        cli.say(f"{verb} REFUSED {label}: anchor {cfg.anchor} unreachable (lease and halt live there)")
+        cli.say(_gate_unreached(cfg, verb, label)(done))
         return 4, ""
     lines = done.out.splitlines()
     found = [line.removeprefix("TRIAGE HALT ") for line in lines if line.startswith("TRIAGE HALT ")]
@@ -892,7 +906,7 @@ def cmd_claim(cfg: Config, args: list[str]) -> int:
         cfg,
         CLAIM,
         [host, token, "1" if take else "0", cfg.lock_wait, identity.gen_uuid(), *named],
-        f"CLAIM UNREACHABLE {cfg.anchor}",
+        _unreached(cfg, "CLAIM"),
     )
 
 
@@ -910,7 +924,7 @@ def cmd_release(cfg: Config, args: list[str]) -> int:
     words = [my_token(cfg), cfg.lock_wait]
     if args:
         words.append(args[1].lower())
-    return _anchor(cfg, RELEASE, words, f"RELEASE UNREACHABLE {cfg.anchor}")
+    return _anchor(cfg, RELEASE, words, _unreached(cfg, "RELEASE"))
 
 
 def cmd_coordinator(cfg: Config, args: list[str]) -> int:
@@ -920,7 +934,7 @@ def cmd_coordinator(cfg: Config, args: list[str]) -> int:
     if args:
         die(COORDINATOR_USAGE)
     check_identity(cfg)
-    return _anchor(cfg, COORDINATOR, [my_token(cfg)], f"COORDINATOR UNREACHABLE {cfg.anchor}")
+    return _anchor(cfg, COORDINATOR, [my_token(cfg)], _unreached(cfg, "COORDINATOR"))
 
 
 def _scope(verb: str, args: list[str]) -> tuple[str, list[str]]:
@@ -943,7 +957,7 @@ def cmd_halt(cfg: Config, args: list[str]) -> int:
         cfg,
         LEASE_MUTATION + HALT,
         ["HALT", my_token(cfg), cfg.lock_wait, scope, reason, halt_id],
-        f"HALT UNREACHABLE {cfg.anchor}",
+        _unreached(cfg, "HALT"),
     )
 
 
@@ -956,10 +970,10 @@ def cmd_resume_launches(cfg: Config, args: list[str]) -> int:
         cfg,
         LEASE_MUTATION + RESUME,
         ["RESUME-LAUNCHES", my_token(cfg), cfg.lock_wait, scope],
-        f"RESUME-LAUNCHES UNREACHABLE {cfg.anchor}",
+        _unreached(cfg, "RESUME-LAUNCHES"),
     )
 
 
 def cmd_halted(cfg: Config, args: list[str]) -> int:
     del args
-    return _anchor(cfg, HALTED, [my_token(cfg)], f"HALTED? UNREACHABLE {cfg.anchor}")
+    return _anchor(cfg, HALTED, [my_token(cfg)], _unreached(cfg, "HALTED?"))

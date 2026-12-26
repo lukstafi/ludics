@@ -29,7 +29,8 @@ each archive in name order, which is time order:
 
 Exit: 0 every stream listed was read; 1 one was not (every record still printed), or the far side
 failed (nothing printed, its own words on stderr); 3 the box has no state directory, ``STREAM UNKNOWN
-<box>: ...`` on stderr; 4 the box never answered, ``STREAM UNREACHABLE <box>`` on stderr; 2 usage.
+<box>: ...`` on stderr; 4 the box never answered, ``STREAM UNREACHABLE <box>`` (or
+``UNRESOLVED``: sshlog.py) on stderr; 2 usage.
 Nothing but records is ever on stdout.
 
 THE WIRE (the far side's stdout, parsed here and nowhere else). Line-based, each stream's bytes
@@ -56,6 +57,7 @@ from typing import Any
 
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.sshlog import not_reached
 from ludics.fleetworker.transport import err, prelude, run_on
 from ludics.fleetworker.workers import STAMP_ERE, valid_name
 
@@ -168,7 +170,7 @@ def cmd_stream(cfg: Config, args: list[str]) -> int:
             die("stream: name must be [A-Za-z0-9._-]+, not starting with a dot")
     done = run_on(cfg, box, prelude(cfg, box) + STREAM, [STAMP_ERE, "1" if archives else "0", *names], capture=True)
     if done.unreachable:
-        err(f"STREAM UNREACHABLE {box}")
+        err(not_reached(done, "STREAM", box))
         return 4
     if done.rc != 0:
         if done.rc != 3:

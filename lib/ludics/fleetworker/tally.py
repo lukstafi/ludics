@@ -111,7 +111,8 @@ from ludics.fleetworker.boardstore import TURN_ID
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.takeover import DONE_STATES
-from ludics.fleetworker.transport import err, fleet_name, is_local, prelude, run_on
+from ludics.fleetworker.sshlog import not_reached
+from ludics.fleetworker.transport import Done, aside, fleet_name, is_local, prelude, run_on
 
 USAGE = "board tally <wave> <task> --message <file> [--turn-id <id>]"
 TALLY_FLAGS = {
@@ -155,11 +156,9 @@ def read_message(path: str) -> str:
     return read_message_bytes(path).decode("utf-8", errors="replace")
 
 
-def tally(cfg: Config, payload: dict[str, object], *, stdout_to_stderr: bool) -> int:
-    """One ``tally`` on the anchor, its acknowledgement on stdout or stderr: the exit, 4 when the
-    anchor did not answer."""
-    done = mutate(cfg, "tally", json.dumps(payload, separators=(",", ":")), stdout_to_stderr=stdout_to_stderr)
-    return 4 if done.unreachable else done.rc
+def tally(cfg: Config, payload: dict[str, object], *, stdout_to_stderr: bool) -> Done:
+    """One ``tally`` on the anchor, its acknowledgement on stdout or stderr."""
+    return mutate(cfg, "tally", json.dumps(payload, separators=(",", ":")), stdout_to_stderr=stdout_to_stderr)
 
 
 def spellings(cfg: Config, box: str) -> list[str]:
@@ -178,14 +177,14 @@ def after_unstick(cfg: Config, box: str, name: str, message: str, *, kill: bool,
     try:
         text = read_message(message) if message else ""
         counter, why = classify(text, kill=kill, interrupt=interrupt)
-        rc = tally(cfg, {"worker": name, "hosts": spellings(cfg, box), "done": list(DONE_STATES), "counter": counter,
-                         "why": why}, stdout_to_stderr=True)
+        done = tally(cfg, {"worker": name, "hosts": spellings(cfg, box), "done": list(DONE_STATES), "counter": counter,
+                           "why": why}, stdout_to_stderr=True)
     except (OSError, SystemExit) as exc:
-        err(f"BOARD TALLY WARNING {host}/{name}: the unstick reached the worker, and its turn was not counted ({exc})")
+        aside(f"BOARD TALLY WARNING {host}/{name}: the unstick reached the worker, and its turn was not counted ({exc})")
         return
-    if rc != 0:
-        err(f"BOARD TALLY WARNING {host}/{name}: the unstick reached the worker, and its turn was not counted (board"
-            f" exit {rc}); reconcile with board show")
+    if done.rc != 0:
+        aside(f"BOARD TALLY WARNING {host}/{name}: the unstick reached the worker, and the count of its turn is not confirmed (board"
+              f" exit {4 if done.unreachable else done.rc}); reconcile with board show")
 
 
 # Whether the launch replaced a record: the far side's archive of it, ``$STATE/replaced/<name>-<stamp>``
@@ -205,17 +204,17 @@ def after_replace(cfg: Config, box: str, name: str, stamp: str) -> None:
         if seen.rc == NOT_REPLACED:
             return
         if seen.rc != 0:
-            err(f"BOARD TALLY WARNING {host}/{name}: the launch exited 0, and whether it replaced a record"
-                f" could not be read (exit {seen.rc}), so its relaunch was not counted; reconcile with board show")
+            aside(f"BOARD TALLY WARNING {host}/{name}: the launch exited 0, and whether it replaced a record"
+                  f" could not be read (exit {seen.rc}), so its relaunch was not counted; reconcile with board show")
             return
-        rc = tally(cfg, {"worker": name, "hosts": spellings(cfg, box), "done": list(DONE_STATES), "counter": "relaunches",
-                         "why": f"launch --replace {host}/{name}"}, stdout_to_stderr=True)
+        done = tally(cfg, {"worker": name, "hosts": spellings(cfg, box), "done": list(DONE_STATES), "counter": "relaunches",
+                           "why": f"launch --replace {host}/{name}"}, stdout_to_stderr=True)
     except (OSError, SystemExit) as exc:
-        err(f"BOARD TALLY WARNING {host}/{name}: the launch exited 0, and its relaunch was not counted ({exc})")
+        aside(f"BOARD TALLY WARNING {host}/{name}: the launch exited 0, and its relaunch was not counted ({exc})")
         return
-    if rc != 0:
-        err(f"BOARD TALLY WARNING {host}/{name}: the launch replaced a record, and its relaunch was not counted (board"
-            f" exit {rc}); reconcile with board show")
+    if done.rc != 0:
+        aside(f"BOARD TALLY WARNING {host}/{name}: the launch replaced a record, and the count of its relaunch is not confirmed (board"
+              f" exit {4 if done.unreachable else done.rc}); reconcile with board show")
 
 
 def said_lines(stderr: str) -> list[str]:
@@ -270,7 +269,8 @@ def cmd_tally(cfg: Config, args: list[str]) -> int:
     counter, why = classify(raw.decode("utf-8", errors="replace"))
     payload: dict[str, object] = {"wave": wave, "task": task, "counter": counter, "why": f"message {why}",
                                   "turn_id": turn_id, "message_sha256": hashlib.sha256(raw).hexdigest()}
-    rc = tally(cfg, payload, stdout_to_stderr=False)
-    if rc == 4:
-        cli.say(f"BOARD UNREACHABLE {cfg.anchor}")
-    return rc
+    done = tally(cfg, payload, stdout_to_stderr=False)
+    if done.unreachable:
+        cli.say(not_reached(done, "BOARD", cfg.anchor))
+        return 4
+    return done.rc

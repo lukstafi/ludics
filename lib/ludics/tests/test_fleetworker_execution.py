@@ -18,7 +18,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli, proc
-from ludics.fleetworker import execution, gate, leg, revision
+from ludics.fleetworker import execution, gate, leg, revision, transport
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.execution import (
     Payload,
@@ -131,6 +131,25 @@ class Conclusions(unittest.TestCase):
         self.assertEqual(ordinary.call_args.args[3], owned.call_args.args[2])
         self.assertEqual(owned.call_args.args[2][3], "wait")
         self.assertEqual([json.loads(c.args[1]) for c in built.call_args_list], [{"waiter": waiter}] * 2)
+
+    def test_every_route_of_a_listing_and_the_release_carry_sshs_refusal(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox", "FLEET_ANCHOR": "hub"},
+                          host="testbox")
+        why = "Could not resolve hostname hub: Name or service not known"
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh = os.path.join(tmp, "ssh")
+            with open(ssh, "w") as f:
+                f.write(f'#!/bin/sh\ncat > /dev/null\nprintf "ssh: {why}\\r\\n" >> "${{1#-E}}"\nexit 255\n')
+            os.chmod(ssh, 0o755)
+            with mock.patch.object(transport, "_ssh", return_value=ssh), contextlib.redirect_stderr(io.StringIO()):
+                for name, done in (
+                    ("plain", execution.listing(cfg)),
+                    ("bounded", execution.listing(cfg, timeout=60)),
+                    ("owned", execution.listing(cfg, owned=True)),
+                    ("release", execution.release_leg(cfg, "r", "rog", 60, spawn=subprocess.Popen)),
+                ):
+                    with self.subTest(name):
+                        self.assertEqual(done, Done(255, "", unresolved=why))
 
     def test_an_owned_listing_ends_what_its_transport_left_running(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")

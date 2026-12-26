@@ -335,6 +335,10 @@ class Document(Anchor):
         with mock.patch.object(transport, "run", return_value=Done(UNREACHABLE, "")), contextlib.redirect_stderr(err):
             rc, out = self.status()
         self.assertEqual((rc, out, err.getvalue()), (4, "", "STATUS UNREACHABLE local\n"))
+        refused = Done(UNREACHABLE, "", unresolved="Could not resolve hostname hub: why")
+        with mock.patch.object(status.lease, "run_on", return_value=refused), contextlib.redirect_stderr(err):
+            self.assertEqual(self.status(), (4, ""))
+        self.assertIn("\nSTATUS UNRESOLVED local (ssh: Could not resolve hostname hub: why; ", err.getvalue())
 
     def test_the_token_appears_nowhere_end_to_end(self) -> None:
         """Through fleet-worker.sh's own entry (scripts/py -m ludics.fleetworker), stdout and stderr."""

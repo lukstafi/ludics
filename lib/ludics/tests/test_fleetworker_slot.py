@@ -2099,6 +2099,12 @@ class RegistryUnread(unittest.TestCase):
             self.assertEqual(unreachable_lines(anchor, "testbox")[0],
                              f"EXECUTION SLOT UNREACHABLE {anchor}: registry unread, no slot taken")
 
+    def test_an_anchor_whose_name_ssh_refused_is_named_with_the_reason_and_the_retry(self) -> None:
+        refused = Done(255, "", unresolved="Could not resolve hostname hub: Name or service not known")
+        first, retry = unreachable_lines("hub", "testbox", unread=refused)
+        self.assertTrue(first.startswith("EXECUTION SLOT UNRESOLVED hub: registry unread, no slot taken (ssh: Could not"), first)
+        self.assertTrue(retry.startswith("EXECUTION SLOT UNRESOLVED hub: a box woken in the last few minutes may only"), retry)
+
     def test_the_wake_command_quotes_the_box_and_keeps_the_placeholder_without_a_fleet_name(self) -> None:
         self.assertIn("wake-lab.sh --wait 'a b' waits", unreachable_lines("hub", "a b")[1])
         self.assertIn("wake-lab.sh --wait <box> waits", unreachable_lines("hub", "")[1])

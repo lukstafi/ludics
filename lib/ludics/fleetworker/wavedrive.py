@@ -2067,7 +2067,7 @@ class Driver:
     def resume(self, worker: Worker, turn: int, kind: str, message: str, text: str, guard: Sequence[str] = (), **more: Any) -> bool:
         done = self.call(*unstick_argv(worker, message, guard), gated=True)
         if done.rc != 0:
-            self.attention(worker, turn, kind, f"{text}, and the worker was NOT resumed (unstick exit {done.rc}:"
+            self.attention(worker, turn, kind, f"{text}, and the worker is not confirmed resumed (unstick exit {done.rc}:"
                                                f" {substitution(done.out)[-200:]}); resume it with {message}", message)
             return False
         self.note(worker, turn, kind, "answered", text + said(self.err), **more)
@@ -2296,7 +2296,7 @@ class Driver:
             return 0, f"woke {box}"
         if status == WAKE_NEEDS_A_PERSON:
             return status, f"a person must wake {box} by hand: it has no waking NIC (wake-lab NEEDS A PERSON, manual wake)"
-        return status or -1, f"the wake of {box} did not bring it up ({line or 'no wait line'})"
+        return status or -1, f"the wake of {box} did not confirm it is up ({line or 'no wait line'})"
 
     def conclude(self, worker: Worker, turn: int, message: str, what: Turn) -> None:
         lines: list[str] = []

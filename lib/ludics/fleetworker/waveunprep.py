@@ -106,6 +106,7 @@ from ludics.fleetworker.execution import listing, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, mutation_failure_status
 from ludics.fleetworker.takeover import board_status, row_of
+from ludics.fleetworker.sshlog import refusal_note
 from ludics.fleetworker.transport import prelude, run, run_on, substitution
 from ludics.fleetworker.wave import USAGE, Profile, Wave, load_wave
 from ludics.fleetworker.wavebrief import write_atomically
@@ -241,12 +242,12 @@ def check_origin(wave: Wave, task: str, record: Record) -> None:
 def check_worktree(cfg: Config, task: str, record: Record, *, moving: bool, ready: bool) -> str:
     seen = run_on(cfg, record.host, prelude(cfg, record.host) + WORKTREE_STATE, [record.worktree], capture=True)
     said = substitution(seen.out).splitlines()[-1] if seen.out.strip() else ""
-    if moving and record.remote and seen.unreachable:
+    if moving and record.remote and seen.unreachable and not seen.unresolved:
         return f"{record.host} did not answer; inspect {shlex.quote(record.worktree)} there for a worktree left before reservation"
     state = STATE.fullmatch(said)
     if seen.unreachable or seen.rc != 0 or not (said == "worktree=absent" or state):
         raise Stop(HOST_UNREAD, f"WAVE UNPREP UNKNOWN {task}: the worktree path {shlex.quote(record.worktree)} on {record.host} could not be"
-                      f" read (exit {seen.rc}); nothing removed")
+                      f" read (exit {seen.rc}); nothing removed{refusal_note(seen)}")
     if said != "worktree=absent":
         if moving and ready and state and state.groups() == (record.base, "0"):
             raise Stop(KEEP_PREP, f"WAVE UNPREP REFUSED {task}: {shlex.quote(record.worktree)} exists on {record.host}"
@@ -354,7 +355,7 @@ def unprepared(cfg: Config, wave: Wave, task: str, approval: dict[str, str] | No
     if logged == LEASE_LOST_STATUS:
         return failed("log", f"board log exited {logged} (above)", logged)
     if logged != 0:
-        notes.append(f"the board log line was not written (board log exit {logged})")
+        notes.append(f"the board log line is not confirmed written (board log exit {logged})")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     tomb = os.path.join(wave.directory, "prep", f"{task}.unprepared-{stamp}.json")
     try:

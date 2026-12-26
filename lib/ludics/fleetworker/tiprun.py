@@ -341,9 +341,11 @@ from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import bound_commit, credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
 from ludics.fleetworker.wave import KINDS, OVERDUE_AFTER, Wave, load_wave
+from ludics.fleetworker.sshlog import no_answer, refusal_note
 from ludics.fleetworker.transport import (
     bg_run_path,
     bg_run_source,
+    aside,
     err,
     is_local,
     prelude,
@@ -890,7 +892,9 @@ def far_facts(text: str) -> dict[str, str]:
 
 def fleet_worker(cfg: Config, args: list[str], payload: dict[str, Any] | None = None, *, verb: str = "TIP-RUN",
                  refusal: list[str] | None = None) -> int:
-    """Run this fleet-worker.sh with ``args`` (and a payload file appended), its stdout on stderr.
+    """Run this fleet-worker.sh with ``args`` (and a payload file appended), its stdout on stderr, by way
+    of this process: a stderr nobody reads would end the command by SIGPIPE after its registry write
+    landed, and its status would then say that nothing did (ludics#1528).
     With ``refusal``, its stderr is read whole and then relayed, and each ``EXECUTION REFUSED: ``
     line's text is added to the list: the registry's own words at the instant it refused (THE
     HOLDER'S FACTS, registry.py, ludics#1698)."""
@@ -903,7 +907,9 @@ def fleet_worker(cfg: Config, args: list[str], payload: dict[str, Any] | None = 
             args = [*args, path]
         if refusal is not None:
             return relayed(cfg.shim_command(*args), refusal)
-        return run(cfg.shim_command(*args), stdout_to_stderr=True).rc
+        done = run(cfg.shim_command(*args), capture=True)
+        cli.diagnose(done.out)
+        return done.rc
     except OSError as exc:
         err(f"{verb}: cannot stage a payload: {exc.strerror}")
         return 1
@@ -930,19 +936,18 @@ def relayed(argv: list[str], refusal: list[str]) -> int:
         err(f"{argv[0]}: {exc.strerror}")
         return 127
     text = done.stderr.decode("utf-8", "replace")
-    sys.stderr.write(done.stdout.decode("utf-8", "replace") + text)
-    sys.stderr.flush()
+    cli.diagnose(done.stdout.decode("utf-8", "replace") + text)
     refusal.extend(line[len(REFUSED_PREFIX):] for line in text.splitlines() if line.startswith(REFUSED_PREFIX))
     return done.returncode
 
 
 def not_started(cfg: Config, request_id: str, why: str, log: str, *, verb: str = "TIP-RUN") -> int:
     """Conclude the dispatched reservation not-launched, then say so; exit 1, or 4 when the
-    conclusion did not land (the record stays dispatched). Preserve a driver's distinct lease refusal."""
+    conclusion is not confirmed (the record may stay dispatched). Preserve a driver's distinct lease refusal."""
     done = {"request_id": request_id, "verdict": "not-launched", "log": log, "evidence": f"{verb.lower()}: {why}"}
     rc = fleet_worker(cfg, ["execution", "conclude"], done, verb=verb)
     if rc != 0:
-        cli.say(f"{verb} UNKNOWN {request_id}: nothing started ({why}), but the not-launched conclusion did not land (above); conclude it")
+        cli.say(f"{verb} UNKNOWN {request_id}: nothing started ({why}), but the not-launched conclusion is not confirmed (above); conclude it")
         return rc if rc == lease.LEASE_LOST_STATUS else 4
     cli.say(f"{verb} NOT STARTED {request_id}: {why}")
     return 1
@@ -1056,7 +1061,7 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
     # to bring current: that refresh reports and never fails the dispatch, so it is asked again
     # here (a current checkout answers at once) and anything but REFRESH OK starts nothing.
     if not is_local(cfg, box) and refresh_box(cfg, box, to_stderr=True) != 0:
-        return not_started(cfg, request_id, f"the skills checkout on {box} was not refreshed (above), so its fleet-worker.sh may be stale", nothing)
+        return not_started(cfg, request_id, f"the skills checkout on {box} is not confirmed fresh (above), so its fleet-worker.sh may be stale", nothing)
     fw = os.path.join(cfg.here, os.path.basename(cfg.script)) if is_local(cfg, box) else ""
     kind = "cpu" if parsed.cpu else "gpu"
     backend = loop_backend(fields)  # a GPU loop's: the far side checks it and the record is marked
@@ -1088,14 +1093,16 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
                 and bound_commit(current) == sha):
             cli.say(f"TIP-RUN UNKNOWN {request_id}: could not confirm the credit; reconcile it")
             return 4
-        err(f"TIP-RUN NOTE {request_id}: credit refused, starting the suite")
+        aside(f"TIP-RUN NOTE {request_id}: credit refused, starting the suite")
         done = run_on(cfg, box, script, [*far, "", "", "", *parsed.command], capture=True)
     text = done.out.rstrip("\n")
     if done.unreachable:
         uncertain = {"request_id": request_id, "state": "uncertain",
-                     "evidence": f"tip-run: ssh to {box} failed (exit 255) while preparing or starting the run; whether it started is unknown"}
+                     "evidence": f"tip-run: ssh to {box} failed (exit 255) while preparing or starting the run; whether it started is unknown"
+                                 + refusal_note(done)}
         fleet_worker(cfg, ["execution", "record"], uncertain)
-        cli.say(f"TIP-RUN UNKNOWN {request_id}: {box} did not answer while the run was being started; recorded uncertain, reconcile it")
+        cli.say(f"TIP-RUN UNKNOWN {request_id}: "
+                + no_answer(done, box, " while the run was being started; recorded uncertain, reconcile it"))
         return 4
     refusals = [line for line in text.split("\n") if line.startswith("TIP-RUN REFUSED: ")]
     if done.rc == 1 and refusals:
@@ -1196,7 +1203,7 @@ def read_record(cfg: Config, request_id: str) -> dict[str, Any] | None | str:
     listed = listing(cfg)
     records = records_of(listed.out) if listed.rc == 0 else None
     if records is None:
-        return f"the anchor's registry could not be read (exit {listed.rc})" + ("" if listed.unreachable else full_volume(cfg))
+        return f"the anchor's registry could not be read (exit {listed.rc})" + (refusal_note(listed) if listed.unreachable else full_volume(cfg))
     return record_of(records, request_id)
 
 
@@ -1229,7 +1236,7 @@ def cmd_wait(cfg: Config, parsed: WaitArgs) -> int:
     lines = done.out.rstrip("\n").split("\n")
     said = lines[-1] if lines else ""
     if done.unreachable:
-        cli.say(f"TIP-RUN UNKNOWN {request_id}: {box} did not answer; nothing concluded, re-issue the wait")
+        cli.say(f"TIP-RUN UNKNOWN {request_id}: " + no_answer(done, box, "; nothing concluded, re-issue the wait"))
         return 4
     if done.rc == 1 and said.startswith("TIP-RUN REFUSED: "):
         cli.say(f"TIP-RUN UNKNOWN {request_id}: {said[len('TIP-RUN REFUSED: '):]}; nothing concluded, reconcile it")
@@ -1245,7 +1252,7 @@ def cmd_wait(cfg: Config, parsed: WaitArgs) -> int:
         return 4
     rc = fleet_worker(cfg, ["execution", "conclude", "--from-bg-run", run_dir, "--request", request_id, "--sha", sha, "--box", box])
     if rc != 0:
-        cli.say(f"TIP-RUN UNKNOWN {request_id}: the run in {run_dir} on {box} ended ({said}), but the conclusion did not land"
+        cli.say(f"TIP-RUN UNKNOWN {request_id}: the run in {run_dir} on {box} ended ({said}), but its conclusion is not confirmed"
                 " (above); re-issue the wait")
         return 4
     record = read_record(cfg, request_id)
@@ -1289,7 +1296,7 @@ def red_lines(cfg: Config, box: str, run_dir: str, pattern: str) -> list[str] | 
     LINES), or why they could not be read."""
     done = run_on(cfg, box, prelude(cfg, box) + LOG_LINES, [f"{run_dir}/log", pattern], capture=True)
     if done.unreachable:
-        return f"{box} did not answer"
+        return no_answer(done, box)
     lines = done.out.rstrip("\n").split("\n")  # grep's records: a progress line's carriage returns split none
     if done.rc == 0 and lines[:1] == ["log=0"]:
         return f"no log {run_dir}/log on {box}"
@@ -1313,7 +1320,7 @@ def read_halt(cfg: Config) -> str | None | tuple[str]:
     (why,) when it could not be read (a marker the registry would refuse, as empty, included)."""
     done = run_on(cfg, cfg.anchor, prelude(cfg, cfg.anchor) + HALT_READ, [my_token(cfg)], capture=True)
     if done.unreachable:
-        return (f"the anchor {cfg.anchor} did not answer",)
+        return (no_answer(done, f"the anchor {cfg.anchor}"),)
     said, _, marker = done.out.partition("\n")
     if done.rc == 0 and said == "halt=0" and not marker:
         return None
@@ -1356,7 +1363,7 @@ def log_names(cfg: Config, box: str, run_dir: str, names: list[str]) -> set[str]
     """The names the run's log holds (LOG_NAMES), or why the log could not be read."""
     done = run_on(cfg, box, prelude(cfg, box) + LOG_NAMES, [f"{run_dir}/log", *names], capture=True)
     if done.unreachable:
-        return f"{box} did not answer"
+        return no_answer(done, box)
     lines = done.out.rstrip("\n").split("\n")
     if done.rc != 0 or lines[0] != "log=1":
         return f"no log {run_dir}/log on {box}" if lines[0] == "log=0" else f"an unreadable answer from {box} (exit {done.rc})"

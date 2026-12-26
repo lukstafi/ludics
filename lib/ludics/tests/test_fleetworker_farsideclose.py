@@ -900,6 +900,13 @@ class Near(unittest.TestCase):
         self.assertEqual(rc, 4)
         self.assertIn("FARSIDE UNREACHABLE rog:/h/a (t1): rog did not answer", said)
         self.assertIn("FARSIDE CLOSE w: 1 kept, 1 unreachable", said)
+        # A name ssh refused: the same exit, and nothing to wake.
+        refused = Done(UNREACHABLE, "", unresolved="Could not resolve hostname rog: Name or service not known")
+        rc, said, _, _ = self.run_verb(["w"], doc, far=[refused, kept])
+        self.assertEqual(rc, 4)
+        self.assertIn("FARSIDE UNRESOLVED rog:/h/a (t1): rog was not reached, its name does not resolve (ssh: Could not", said)
+        self.assertIn("FARSIDE CLOSE w: 1 kept, 1 unresolved", said)
+        self.assertNotIn("wake", said)
 
     def test_what_was_set_aside_is_a_word_of_its_own_after_its_placement(self) -> None:
         doc = self.board(self.row(placed=[("rog", "/h/a/"), ("rog", "/h/b")]))

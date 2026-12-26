@@ -683,7 +683,7 @@ fleetworker/config.py
     lib/ludics/tests/test_peerplan_runs.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
-fleetworker/transport.py
+fleetworker/transport.py fleetworker/sshlog.py
     ship-pr/scripts/test-pr-review-merge.sh
     ship-pr/scripts/test-pr-review-checks-absent.sh
     issue-wave/scripts/test-fleet-worker.sh

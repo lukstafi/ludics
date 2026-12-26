@@ -309,7 +309,7 @@ class DrivePlacement(DriveCase):
         with self.world():
             self.assertIn("request waking: rog does not answer: waking it once", self.once()[1])
             self.rc["bg-run.sh wait"], self.out["bg-run.sh wait"] = 0, "rc=1\n"
-            self.assertIn("request retry: the wake of rog did not bring it up", self.once()[1])
+            self.assertIn("request retry: the wake of rog did not confirm it is up", self.once()[1])
             self.asleep = set()
             with mock.patch.object(execution, "endpoint_map", return_value=None):
                 self.assertIn("nothing is assigned or woken (try 1 of 6)", self.once()[1])
@@ -1052,7 +1052,7 @@ class Queue(DriveCase):
     def test_launch_wake_failures_and_lost_intent_spend_one_attempt_per_task(self) -> None:
         self.rc["refresh"] = 4
         with self.world(), mock.patch.object(execution, "endpoint_map", return_value="far\nmac"):
-            for i, (end, why) in enumerate(((3, "a person must wake far by hand"), (1, "did not bring it up"),
+            for i, (end, why) in enumerate(((3, "a person must wake far by hand"), (1, "did not confirm it is up"),
                                              (None, "run is unrecorded"), (0, "woke far"))):
                 self.queue({"task": f"t5{i}", "profile": "sol", "hosts": ["far"]})
                 self.once()
@@ -1165,9 +1165,9 @@ class Queue(DriveCase):
         for made in ("logs", "msgs"):
             os.makedirs(os.path.join(self.wavedir, made), exist_ok=True)
         driver = wavedrive.Driver(self.cfg, wave.load_wave(self.path, "drive"))
-        self.rc["refresh"], self.out["refresh"] = 4, "REFRESH UNREACHABLE far: its skills checkout was not checked\n"
+        self.rc["refresh"], self.out["refresh"] = 4, "REFRESH UNREACHABLE far: the state of its skills checkout is unknown\n"
         self.state = "RUNNING"
-        told = ("no task is placed on far (asked again every 300 s): REFRESH UNREACHABLE far: its skills checkout was not checked;"
+        told = ("no task is placed on far (asked again every 300 s): REFRESH UNREACHABLE far: the state of its skills checkout is unknown;"
                 " wake or repair the box, or drain it (capacity 0 in queue.json)")
         with self.world(), mock.patch.object(execution, "endpoint_map", return_value="far\nmac"):
             self.tick(driver)
@@ -2479,7 +2479,7 @@ class Queue(DriveCase):
         self.queue({"task": "t50", "profile": "sol", "host": "far"}, {"task": "t51", "profile": "sol", "host": "far"},
                    {"task": "t52", "profile": "sol", "host": "far"}, capacity={"far": 1})
         with self.world():
-            self.rc, self.out = {"wave launch": 3}, {"wave launch": "WAVE LAUNCH NOTE t50: the row is not set (board set exit 1)\n"
+            self.rc, self.out = {"wave launch": 3}, {"wave launch": "WAVE LAUNCH NOTE t50: the row is not confirmed set (board set exit 1)\n"
                                                                     "WAVE LAUNCH t50: launched far/w1-50 worktree /w standing x\n"}
             self.assertIn("DRIVE ATTENTION t50 launch: wave launch exit 3", self.once()[1])
             self.rc, self.out = {}, {}

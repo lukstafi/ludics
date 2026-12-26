@@ -134,6 +134,7 @@ THE VERDICTS, one line per word on stdout, ``FARSIDE <verdict> <box>:<path> (<ta
   KEPT          a gate failed, or the removal did; nothing was removed
   GONE          no such path on the box: an earlier run's work, so a re-run is safe
   UNREACHABLE   the box did not answer; nothing is known of it (wake it, and re-run)
+  UNRESOLVED    ssh refused the box's name (sshlog.py); nothing is known of it (mend the name, and re-run)
   WOULD-REMOVE, WOULD-TRIM  ``--dry-run``'s REMOVED and TRIMMED
 Then ``FARSIDE CLOSE <wave>: <counts>``. Exit 0 when every word is REMOVED, GONE or WOULD-REMOVE
 (no word at all included); 3 when one was kept or trimmed; 4 when a box or the anchor did not
@@ -177,6 +178,7 @@ from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import ASIDE, REMOTE, WORKTREE
 from ludics.fleetworker.registry import dotted
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of, row_state, state_word
+from ludics.fleetworker.sshlog import no_answer
 from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.operations import ACTIVE_OPERATIONS
 
@@ -637,6 +639,8 @@ def close_on_box(cfg: Config, word: Word, remote: str, fetch_timeout: str, dry: 
     args = [word.path, remote, fetch_timeout, "1" if dry else "0", secrets.token_hex(8), " ".join(word.observed),
             "1" if word.aside else "0", *regenerable]
     done = run_on(cfg, word.box, prelude(cfg, word.box) + CLOSE, args, capture=True)
+    if done.unresolved:
+        return "UNRESOLVED", no_answer(done, word.box) + "; then run this again", []
     if done.unreachable:
         return "UNREACHABLE", f"{word.box} did not answer; wake it and run this again", []
     lines = done.out.strip("\n").split("\n")
@@ -705,7 +709,7 @@ def cmd_farside_close(cfg: Config, args: list[str]) -> int:
         return doc
     done = listing(cfg)
     if done.unreachable:
-        err(f"FARSIDE CLOSE REFUSED {wave}: the registry on {cfg.anchor} did not answer; nothing removed")
+        err(f"FARSIDE CLOSE REFUSED {wave}: " + no_answer(done, f"the registry on {cfg.anchor}", "; nothing removed"))
         return 4
     records = records_of(done.out) if done.rc == 0 else None
     if records is None:
@@ -726,6 +730,6 @@ def cmd_farside_close(cfg: Config, args: list[str]) -> int:
         cli.say(f"FARSIDE {verdict} {shown(word.text)} ({shlex.quote(word.task)}): {why}")
     counts = ", ".join(f"{n} {name.lower()}" for name, n in sorted(tally.items())) or "no far-side worktrees"
     cli.say(f"FARSIDE CLOSE {wave}: {counts}")
-    if tally["UNREACHABLE"]:
+    if tally["UNREACHABLE"] or tally["UNRESOLVED"]:
         return 4
     return 0 if all(name in CLEARED for name in tally) else 3

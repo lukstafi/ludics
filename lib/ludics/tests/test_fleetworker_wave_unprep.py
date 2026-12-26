@@ -285,6 +285,11 @@ class Unprep(launch.MixedWave):
             self.assertEqual(move()[0], 5, "clean at the base: launch can reuse it")
             self.far_state = Done(0, f"worktree={self.base} dirty=1\n")
             self.assertEqual(move()[0], 1)
+            # A name ssh refused is this host's trouble, no evidence that the far one is away.
+            self.far_state = Done(UNREACHABLE, "", unresolved="Could not resolve hostname far: Name or service not known")
+            rc, out, _ = move()
+            self.assertEqual(rc, 4)
+            self.assertIn("nothing removed (ssh: Could not resolve hostname far: ", out)
             self.assertEqual(self.files(), files)
             self.far_state = Done(UNREACHABLE, "")
             self.forget_rc = [4]

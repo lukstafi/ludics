@@ -17,13 +17,13 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 from typing import Any, cast
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
-from ludics.fleetworker import farside, farsideclose, gate, lease, preflight, workers
+from ludics.fleetworker import farside, farsideclose, gate, lease, preflight, transport, workers
 from ludics.fleetworker.__main__ import usage_text
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.gate import uri
@@ -126,7 +126,7 @@ class StandingLaunch(unittest.TestCase):
             (0, 1, 0, 0, 0, 1, "cannot stage the brief", ["prepare", "stage"]),
             (0, 0, 1, 0, 0, 1, "LAUNCH NOT STARTED req", ["prepare", "stage", "run", "cleanup", "conclude"]),
             (0, 0, 6, 0, 0, 6, "reconcile reservation req", ["prepare", "stage", "run", "cleanup"]),
-            (0, 0, 1, 0, 6, 6, "not-launched conclusion did not land", ["prepare", "stage", "run", "cleanup", "conclude"]),
+            (0, 0, 1, 0, 6, 6, "not-launched conclusion is not confirmed", ["prepare", "stage", "run", "cleanup", "conclude"]),
             (0, 0, 1, 0, 1, 4, "LAUNCH UNKNOWN req", ["prepare", "stage", "run", "cleanup", "conclude"]),
             (0, 0, 0, 1, 0, 4, "reservation req remains dispatched", ["prepare", "stage", "run", "start"]),
             (0, 0, 0, 255, 0, 4, "reservation req remains dispatched", ["prepare", "stage", "run", "start"]),
@@ -852,6 +852,65 @@ class UnstickTally(unittest.TestCase):
             rc, counted = self.unstick(failed, "--message", self.msg)
             self.assertEqual(rc, failed)
             counted.assert_not_called()
+
+
+REFUSED = "Could not resolve hostname box: Name or service not known"
+
+
+class NotReached(unittest.TestCase):
+    """ludics#1528: a name ssh refused is told from a box that does not answer, each verb's exit 4 kept."""
+
+    ASLEEP, UNNAMED = Done(UNREACHABLE, "", past_name=True), Done(UNREACHABLE, "", unresolved=REFUSED)
+
+    def setUp(self) -> None:
+        self.cfg = load_config(SCRIPT, {"FLEET_BOXES": "box"}, host="h")
+
+    def verb(self, cmd: Any, args: list[str], *answers: Done) -> tuple[int, list[str], Any]:
+        out = io.StringIO()
+        with patch.object(workers, "run_on", side_effect=answers), patch.object(workers.time, "sleep") as slept, \
+                contextlib.redirect_stdout(out):
+            rc = cmd(self.cfg, args)
+        return rc, out.getvalue().splitlines(), slept
+
+    def test_status_and_log_give_sshs_reason(self) -> None:
+        for cmd, args, label in ((workers.cmd_status, ["box", "w1"], "STATUS"), (workers.cmd_log, ["box", "w1"], "LOG"),
+                                  (workers.cmd_log, ["box", "w1", "--last-result"], "LOG")):
+            with self.subTest(label=label, args=args):
+                self.assertEqual(self.verb(cmd, args, self.ASLEEP)[:2], (4, [f"{label} UNREACHABLE box/w1"]))
+                rc, said, _ = self.verb(cmd, args, self.UNNAMED)
+                self.assertEqual((rc, len(said)), (4, 1))
+                self.assertTrue(said[0].startswith(f"{label} UNRESOLVED box/w1 (ssh: {REFUSED}; check the name, "), said)
+        rc, said, _ = self.verb(workers.cmd_ls, ["box"], self.UNNAMED)
+        self.assertEqual((rc, said[0].partition(" (")[0]), (4, "box: unresolved"))
+
+    def test_attach_does_not_retry_a_refused_name_until_one_try_got_past_it(self) -> None:
+        rc, said, slept = self.verb(workers.cmd_attach, ["box", "w1"], self.UNNAMED)
+        self.assertEqual((rc, len(said), slept.call_count), (4, 1, 0))
+        self.assertTrue(said[0].startswith(f"ATTACH UNRESOLVED box/w1 (ssh: {REFUSED}; "), said)
+        # A box that does not answer is retried to the end, a minute apart.
+        rc, said, slept = self.verb(workers.cmd_attach, ["box", "w1"], *[self.ASLEEP] * 40)
+        self.assertEqual((rc, said[-1]), (4, "ATTACH UNREACHABLE box/w1: gave up after 40 attempts"))
+        self.assertEqual(slept.call_args_list, [call(60)] * 39)
+        # A name that resolved a minute ago went with this host's network: its return ends the attach.
+        rc, said, slept = self.verb(workers.cmd_attach, ["box", "w1"], self.ASLEEP, self.UNNAMED, Done(3, ""))
+        self.assertEqual((rc, slept.call_count), (3, 2))
+        self.assertEqual(said[-1], "attach: box unresolved (attempt 2), retrying in 60s")
+
+    def test_attach_retries_a_refusal_only_after_a_try_ssh_itself_shows_past_the_name(self) -> None:
+        down, no = "ssh: connect to host box port 22: Operation timed out", f"ssh: {REFUSED}"
+        temporary = "ssh: Could not resolve hostname box: Temporary failure in name resolution"
+        for lines, want in (([temporary, no], (4, 1)), ([temporary, down, no], (3, 3)), ([down, no, no], (3, 3))):
+            with self.subTest(lines=lines), tempfile.TemporaryDirectory() as tmp:
+                ssh = os.path.join(tmp, "ssh")
+                Path(ssh).write_text('#!/bin/sh\nd=${0%/*}; n=$(cat "$d/n" 2>/dev/null || echo 1); echo $((n + 1)) > "$d/n"\n'
+                                     'line=$(sed -n "${n}p" "$d/lines"); [ -n "$line" ] || exit 3\n'
+                                     'printf "%s\\r\\n" "$line" >> "${1#-E}"; exit 255\n')
+                os.chmod(ssh, 0o755)
+                Path(tmp, "lines").write_text("".join(f"{line}\n" for line in lines))
+                with patch.object(workers.time, "sleep") as slept, patch.object(transport, "_ssh", return_value=ssh), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = workers.cmd_attach(self.cfg, ["box", "w1"])
+                self.assertEqual((rc, slept.call_count), want)
 
 
 class OpenExecutions(unittest.TestCase):

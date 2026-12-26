@@ -20,6 +20,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, proc
 from ludics.fleetworker import boardstore, farsideclose, registry, takeover
 from ludics.fleetworker.config import load_config
+from ludics.fleetworker.sshlog import ADVICE
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -247,7 +248,10 @@ class Takeover(unittest.TestCase):
     def test_an_unread_registry_is_said_beside_the_placements_hosts(self) -> None:
         self.board("t7", **self.full())
         for done, why in ((Done(1, ""), "the registry could not be read"),
-                          (Done(UNREACHABLE, ""), "the registry on local did not answer")):
+                          (Done(UNREACHABLE, ""), "the registry on local did not answer"),
+                          (Done(UNREACHABLE, "", unresolved="Could not resolve hostname hub: why"),
+                           "the registry on local was not reached, its name does not resolve (ssh: Could not resolve"
+                           f" hostname hub: why; {ADVICE})")):
             with self.subTest(why=why), mock.patch("ludics.fleetworker.execution.listing", return_value=done):
                 rc, out, _ = self.takeover()
                 self.assertEqual(rc, 0)

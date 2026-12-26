@@ -829,6 +829,22 @@ expect() {
   if [ "$rc" -eq "$want_rc" ] && grep -q -- "$want" <<<"$out"; then ok "$label"
   else ko "$label (rc=$rc want $want_rc; want /$want/) -- $out"; fi
 }
+# gone_stderr <n> <command>...: run it with a stderr whose reader goes away after <n> lines (ludics#1528),
+# its own status passed on (a signal's as 128 and its number). <n> counts the lines the command writes
+# before it has done anything: one of those lost ends it, rightly, with nothing done.
+gone_stderr() {
+  python3 -c 'import os, subprocess, sys
+r, w = os.pipe()
+if sys.argv[1] == "0": os.close(r)
+proc = subprocess.Popen(sys.argv[2:], stderr=w)
+os.close(w)
+left = int(sys.argv[1])
+if left:
+    while left and (byte := os.read(r, 1)): left -= byte == b"\n"
+    os.close(r)
+rc = proc.wait()
+sys.exit(rc if rc >= 0 else 128 - rc)' "$@"
+}
 # fixture_done <id>: conclude a fixture reservation nothing ran under, so its box is free for the
 # cases after it. The one helper every section concludes its fixtures through.
 fixture_done() {
@@ -1218,8 +1234,8 @@ EOF
 cat > "$TMP/bin/ssh" <<'SHIMEOF'
 #!/usr/bin/env bash
 for word in "$@"; do [ "${#word}" -lt 131072 ] || { echo "ssh: Argument list too long" >&2; exit 127; }; done
-host=""
-while [ $# -gt 0 ]; do case "$1" in -o) shift ;; -*) ;; *) host="$1"; break ;; esac; shift; done
+host="" log=/dev/stderr
+while [ $# -gt 0 ]; do case "$1" in -o) shift ;; -E*) log="${1#-E}" ;; -*) ;; *) host="$1"; break ;; esac; shift; done
 shift
 [ -z "${SHIM_SSH_LOCAL:-}" ] || [ "$host" != "$SHIM_SSH_LOCAL" ] || [ -z "${SHIM_SSH_PY:-}" ] || export LUDICS_PY_CANDIDATES="$SHIM_SSH_PY"
 # shellcheck disable=SC1090  # the box's env.sh, named by the case
@@ -1227,7 +1243,19 @@ shift
 # SHIM_SSH_SESSION=1 runs that host's far side as sshd runs a command: in a session of its own, this
 # process its client, so a signal to the client's group (bg-run.sh stop) does not reach it, and the
 # client's death leaves it running (ludics-lite#767).
+# SHIM_SSH_DROPS=<shell test>: a far side there for which it holds does its work, and then the connection
+# is lost, as ssh's log says (the test may set another line, `lost`): exit 255 (ludics#1528).
+# SHIM_SSH_UNRESOLVED=<host>: ssh refuses that name before connecting, as it does a name no resolver
+# knows (ludics#1528), in its own log (-E); SHIM_SSH_UNRESOLVED_FOR=<word> only for a far side given that word.
+if [ "$host" = "${SHIM_SSH_UNRESOLVED:-}" ]; then
+  case " ${*//[\"\']/} " in *" ${SHIM_SSH_UNRESOLVED_FOR:-bash} "*)
+    echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >> "$log"; exit 255 ;;
+  esac
+fi
 if [ -n "${SHIM_SSH_LOCAL:-}" ] && [ "$host" = "$SHIM_SSH_LOCAL" ]; then
+  if [ -n "${SHIM_SSH_DROPS:-}" ] && eval "$SHIM_SSH_DROPS"; then
+    bash -c "$*"; echo "${lost:-Connection to $host closed by remote host.}" >> "$log"; exit 255
+  fi
   [ -z "${SHIM_SSH_SESSION:-}" ] || exec perl -MPOSIX -e 'my $p = fork; defined $p or die "fork: $!";
     if (!$p) { POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127 }
     waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' bash -c "$*"
@@ -1237,10 +1265,8 @@ if [ -n "${SHIM_SSH_MUTE:-}" ] && [ "$host" = "$SHIM_SSH_MUTE" ]; then
   { cat > "$SHIM_SSH_CAPTURE"; printf '%s\n' "$*" > "$SHIM_SSH_CAPTURE.argv"; } <&0 > /dev/null 2>&1 &
   exit 255
 fi
-# SHIM_SSH_UNRESOLVED=<host>: ssh refuses that name before connecting, as it does a name no resolver
-# knows (ludics#1528); any other host's far side here does not answer, as ssh's own timeout says.
-[ "$host" != "${SHIM_SSH_UNRESOLVED:-}" ] || { echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255; }
-[ "$*" = "exit 0" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
+# Any other host's far side here does not answer, as ssh's own timeout says.
+[ "$*" = "exit 0" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >> "$log"; exit 255; }
 [ "$host" = "${SHIM_SSH_HANG:-}" ] && sleep 30
 [ "$host" = "${SHIM_SSH_SLURP:-}" ] && cat > /dev/null
 [ "$host" = "${SHIM_SSH_DENY:-}" ] && { echo "$host: Permission denied (publickey)." >&2; exit 255; }
@@ -2761,6 +2787,13 @@ grep -q "notice: reusing existing worktree" <<<"$out" && ko "fresh preparation c
 [ -d "$proj-worktrees/w-standing" ] && ok "...keeping the prepared worktree" || ko "reservation refusal lost the worktree"
 [ ! -e "$ISSUE_WAVE_STATE/workers/w-standing" ] && ! "$REAL_TMUX" -L "$FLEET_TMUX_SOCKET" has-session -t iw-w-standing 2>/dev/null &&
   ok "...with no worker record or session" || ko "reservation refusal started a worker"
+# The brief's removal is done and its connection then lost (ludics#1528): ssh's reason, and no word of ours on the brief.
+jq '.agent_host = "other" | .execution_host = "other"' "$TMP/standing.json" > "$TMP/standing-lost.json"
+expect "...nor on a box lost at the staged brief's removal" 1 "LAUNCH REFUSED other/w-lost: standing reservation failed; worktree kept" -- \
+  env FLEET_BOXES="testbox other" SHIM_SSH_LOCAL=other SHIM_SSH_DROPS='case "$*" in "bash -s -- "*w-lost-*.md*) ;; *) false ;; esac' \
+  "$FW" launch other w-lost --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w-lost --standing "$TMP/standing-lost.json"
+grep -q "^Connection to other closed by remote host\.$" <<<"$out" && ! grep -qi "brief" <<<"$out" && ! ls "$ISSUE_WAVE_STATE/incoming"/w-lost-*.md >/dev/null 2>&1 &&
+  ok "...whose brief is gone, with ssh's reason alone said of it" || ko "a removal lost: $out"
 jq 'del(.unexpected)' "$TMP/standing.json" > "$TMP/standing-ok.json"
 expect "a standing launch reuses the prepared worktree and reserves before starting" 0 "LAUNCHED testbox/w-standing " -- \
   env FLEET_BOXES=testbox "$FW" launch testbox w-standing --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w-standing --standing "$TMP/standing-ok.json"
@@ -3204,6 +3237,21 @@ grep -q '^LAUNCHED testbox/wn ' <<<"$out" && ! grep -q 'BOARD TALLY' <<<"$out" &
   [ "$("$FW" board show tally --json | jq -r '.tasks[1].fields.relaunches')" = 0 ] &&
   ok "...and a --replace that replaced no record is a first launch, counted nowhere" || ko "first --replace: $out"
 settle wn
+# A tally that did not reach the board, the anchor's name refused for it alone (ludics#1528), is a line on
+# stderr and never the exit of the command it follows, with nobody reading that stderr either.
+FWG=(env FLEET_BOXES="testbox other" FLEET_ANCHOR=other SHIM_SSH_LOCAL=other SHIM_SSH_UNRESOLVED=other SHIM_SSH_UNRESOLVED_FOR=tally)
+expect "a launch --replace whose tally was refused says so, and exits 0" 0 '^BOARD TALLY WARNING testbox/wt: the launch replaced a record, .*(board exit 4)' -- \
+  "${FWG[@]}" "$FW" launch testbox wt --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --replace
+settle wt
+# (The line read first is the base gate's report.)
+for unbuffered in "" 1; do
+  expect "...with its stderr's reader gone too (PYTHONUNBUFFERED='$unbuffered')" 0 "^LAUNCHED testbox/wt " -- \
+    gone_stderr 1 "${FWG[@]}" PYTHONUNBUFFERED="$unbuffered" "$FW" launch testbox wt --target-repo example/project --kind claude --brief "$brief" --cwd "$proj" --replace
+  settle wt
+  expect "...and so does an unstick that reached the worker" 0 "^RESUMED testbox/wt " -- \
+    gone_stderr 0 "${FWG[@]}" PYTHONUNBUFFERED="$unbuffered" "$FW" unstick testbox wt --message "$TMP/msg2.md" --kill
+  settle wt
+done
 # A message still queued when the process is killed is fed to the resumed one, before the new one.
 "$FW" launch testbox wr --target-repo example/project --kind claude --brief "$TMP/bg4.md" --cwd "$proj" >/dev/null
 streamed wr '"background_tasks_changed","tasks":[{'
@@ -5174,6 +5222,20 @@ expect "--wait on a run still going says RUNNING (exit 3), concluding nothing" 3
 expect "--wait blocks on it and concludes it, from the request id alone" 0 "^TIP-RUN CONCLUDED tip-i pass testbox $tip /" -- \
   "${FWT[@]}" execution tip-run --wait tip-i --within 60
 grep -Fxq "TIP-RUN CONCLUDED tip-i pass testbox $tip $tdir" <<<"$out" && ok "...naming the directory the start printed" || ko "the conclusion line: $out"
+# The anchor is lost once the conclusion has landed (ludics#1528): the read-back's verdict is unknown, and
+# ssh's own reason is on stderr.
+lose_after() { # <word>: SHIM_SSH_DROPS for the far sides after the first one given the word
+  rm -f "$TMP/anchor-lost"
+  printf 'case "$*" in *%s*) : > "%s"; false ;; *) [ -e "%s" ] ;; esac' "$1" "$TMP/anchor-lost" "$TMP/anchor-lost"
+}
+lose_from() { lose_after "$1" | sed 's/ false ;;/ ;;/'; } # and that one too
+anchor_lost=(env FLEET_ANCHOR=other SHIM_SSH_LOCAL=other)
+expect "a run whose conclusion the anchor is lost after" 0 "^TIP-RUN STARTED tip-lost testbox $tip /" -- \
+  "${FWT[@]}" execution tip-run "$(tipreq tip-lost)" --checkout "$tco" --cpu -- echo ran
+"${anchor_lost[@]}" SHIM_SSH_DROPS="$(lose_after conclude)" "${FWT[@]}" execution tip-run --wait tip-lost --within 60 > "$TMP/lost-out" 2> "$TMP/ssh-reason"; rc=$?
+[ "$rc" = 4 ] && grep -q "^TIP-RUN UNKNOWN tip-lost: concluded (above), but its record could not be read back; " "$TMP/lost-out" &&
+  grep -q "^Connection to other closed by remote host\.$" "$TMP/ssh-reason" &&
+  ok "...whose read-back is lost is unknown, with ssh's reason" || ko "a lost read-back (rc=$rc): $(cat "$TMP/lost-out" "$TMP/ssh-reason")"
 expect "...and a second --wait reads the verdict again" 0 "^TIP-RUN CONCLUDED tip-i pass testbox $tip /" -- \
   "${FWT[@]}" execution tip-run --wait tip-i
 expect "--wait --tip says when the tip is still the run's" 0 "^TIP-RUN TIP main $tip current$" -- \
@@ -5311,6 +5373,16 @@ printf 'changed again\n' > "$tsrc/f" && git -C "$tsrc" commit -q -am affected ||
 credit_tip
 expect "an affected tip executes" 0 "^TIP-RUN STARTED w-credit-5 testbox $credit_sha /" -- "${credit_cmd[@]}"
 expect "the affected run concludes normally" 0 "^TIP-RUN CONCLUDED w-credit-5 pass " -- "${FWT[@]}" execution tip-run --wait w-credit-5 --within 60
+# The anchor is lost once a conclusion has landed (ludics#1528): the read after it fails, its verdict says
+# no more than that the outcome is unknown, and ssh's own reason is on stderr.
+printf 'more docs\n' > "$tsrc/docs" && git -C "$tsrc" commit -q -am docs2 || ko "could not stage docs2"
+credit_tip
+# (The conclusion's own ssh is lost first, and says so in other words.)
+"${anchor_lost[@]}" SHIM_SSH_DROPS="case \"\$*\" in *conclude*) lost='Connection to other lost at the conclusion' ;; esac; $(lose_from conclude)" "${credit_cmd[@]}" > "$TMP/lost-out" 2> "$TMP/ssh-reason"; rc=$?
+[ "$rc" = 4 ] && grep -q "^TIP-RUN UNKNOWN w-credit-6: could not confirm the credit; reconcile it$" "$TMP/lost-out" &&
+  grep -q "^Connection to other lost at the conclusion$" "$TMP/ssh-reason" &&
+  grep -q "^Connection to other closed by remote host\.$" "$TMP/ssh-reason" && [ "$(state_of w-credit-6)" = "concluded pass" ] &&
+  ok "a credit whose confirmation is lost is unknown, with ssh's reason" || ko "a lost credit (rc=$rc): $(cat "$TMP/lost-out" "$TMP/ssh-reason") -- $(state_of w-credit-6)"
 git -C "$tsrc" checkout -q main || ko "could not return the fixture to main"
 # THE YIELD: a worker's assigned leg (any non-standing record) on the box, and nothing is reserved.
 jq -n '{request_id:"tip-leg", wave:"w", worker:"w1", transport:"subagent", issue:"o/r#1", purpose:"cuda leg",
@@ -5448,6 +5520,21 @@ git init -q --bare "$tskillso" && cp -R "$TMP/dispatcher" "$tskills" && git -C "
 tipreq tip-p "$tfloor" '{"execution_host":"other"}' >/dev/null
 expect "...and over ssh, on the box the record names" 1 "^TIP-RUN NOT STARTED tip-p: only [0-9.]* GiB free on the filesystem of $tco on other, under the floor of 999999999 GiB" -- \
   env SHIM_SSH_LOCAL=other FLEET_SKILLS_REPO="$tskills" FLEET_LEG_MIN_FREE_GIB=999999999 "${FWT[@]}" execution tip-run "$TMP/tip-p.json" --checkout "$tco" -- echo never
+# The box's name refused at the refreshes (ludics#1528): the dispatch keeps its exit, and a loop run is
+# concluded, its conclusion's exit read, with nobody reading stderr.
+for unbuffered in "" 1; do
+  gone=tip-gone$unbuffered
+  FWTG=("${FWT[0]}" PYTHONUNBUFFERED="$unbuffered" SHIM_SSH_UNRESOLVED=other "${FWT[@]:1}")
+  tipreq "$gone-run" "$tfloor" '{"execution_host":"other","worker":"w1","transport":"subagent","issue":"o/r#1","purpose":"cuda leg"}' >/dev/null
+  expect "a dispatch keeps exit 0 when the refresh is refused and stderr's reader is gone (PYTHONUNBUFFERED='$unbuffered')" 0 '"state": "launching"' -- \
+    gone_stderr 1 "${FWTG[@]}" execution run "$TMP/$gone-run.json" # the line read: no endpoint map here
+  [ "$(state_of "$gone-run")" = "launching -" ] && ok "...and its reservation stands" || ko "$gone-run: $(state_of "$gone-run")"
+  fixture_done "$gone-run"
+  tipreq "$gone" "$tfloor" '{"execution_host":"other"}' >/dev/null
+  expect "...and a loop run there is said not started" 1 "^TIP-RUN NOT STARTED $gone: the skills checkout on other is not confirmed fresh" -- \
+    gone_stderr 0 "${FWTG[@]}" execution tip-run "$TMP/$gone.json" --checkout "$tco" -- echo never
+  [ "$(state_of "$gone")" = "concluded not-launched" ] && ok "...its reservation concluded not-launched" || ko "$gone: $(state_of "$gone")"
+done
 expect "a floor the disk meets lets the run start" 0 "^TIP-RUN STARTED tip-q testbox $tfloor /" -- \
   env FLEET_LEG_MIN_FREE_GIB=1 "${FWT[@]}" execution tip-run "$(tipreq tip-q "$tfloor")" --checkout "$tco" --runs "$tfruns" --cpu -- "${tfrun[@]}"
 expect "...to its end" 0 "^TIP-RUN CONCLUDED tip-q pass testbox $tfloor /" -- "${FWT[@]}" execution tip-run --wait tip-q --within 60
@@ -6096,6 +6183,16 @@ case "$1" in
 esac
 WAKEEOF
 chmod +x "$TMP/as-wake/scripts/wake-lab.sh"
+# The lab host is lost once its wake has worked (ludics#1528): the call says ssh's reason and claims no
+# failed wake.
+printf 'other\n' > "$TMP/as-down"
+msg=$(env AS_DOWN="$TMP/as-down" SHIM_SSH_DOWN_FILE="$TMP/as-down" FLEET_LAB_HOST=lab SHIM_SSH_LOCAL=lab SHIM_SSH_DROPS='case "$*" in "bash -s -- "*other*) ;; *) false ;; esac' \
+  FLEET_SKILLS_REPO="$TMP/as-wake" FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=4 other=2" \
+  "$TMP/as-wake/issue-wave/scripts/fleet-worker.sh" execution assign "$(as_base subagent)" "$cli_req" --wake 2>"$TMP/as-said"); rc=$?
+said=$(cat "$TMP/as-said")
+[ "$rc" -ne 0 ] && [ ! -e "$TMP/as-down" ] && grep -q "^Connection to lab closed by remote host\.$" <<<"$said" &&
+  grep -q 'its wake this call did not confirm it is up (wake-lab exit 255, above)' <<<"$said" && [ -z "$(state_as as-cli)" ] &&
+  ok "a wake that worked and whose connection was then lost is not called a failed one" || ko "a lost wake (rc=$rc): $msg -- $said"
 printf 'other\n' > "$TMP/as-down"
 msg=$(env AS_DOWN="$TMP/as-down" SHIM_SSH_DOWN_FILE="$TMP/as-down" FLEET_LAB_HOST=testbox FLEET_SKILLS_REPO="$TMP/as-wake" \
   FLEET_BOXES="testbox other" FLEET_BOX_CORRECTNESS_SLOTS="testbox=4 other=2" "$TMP/as-wake/issue-wave/scripts/fleet-worker.sh" \
@@ -6485,7 +6582,7 @@ expect "a standing record of the worker the row does not name is refused" 1 "sta
 [ "$(clog)" = 0 ] && [ -z "$(cfield t1 state)" ] && ok "...nothing written to the board" || ko "a refusal wrote the board: $(clog) $(cfield t1 state)"
 # A partial close: the first record concludes, the second's checkout is gone, and the row stays open.
 mv "$cwt2" "$cwt2.away"
-expect "a step that fails stops the close, saying what landed" 1 "conclude c-2 exit 1 (.*); 1 concluded here, the row is not set; a re-run resumes" -- "$FW" board close cw t1 --pr 7 --agent agent-2 --evidence "the hand-back's words"
+expect "a step that fails stops the close, saying what landed" 1 "conclude c-2 exit 1 (.*); 1 concluded here, the row is not confirmed set; a re-run resumes" -- "$FW" board close cw t1 --pr 7 --agent agent-2 --evidence "the hand-back's words"
 mv "$cwt2.away" "$cwt2"
 [ "$(hstate c-1)" = concluded ] && [ "$(hstate c-2)" != concluded ] && ok "...the first concluded, the second not" || ko "states: $(hstate c-1) $(hstate c-2)"
 [ -z "$(cfield t1 state)" ] && [ "$(clog)" = 0 ] && ok "...and the board untouched" || ko "a stopped close wrote the board: $(cfield t1 state) $(clog)"
@@ -8705,17 +8802,18 @@ hold_checkout_lock 60
 expect "a holder that outlasts the bound fails the refresh, whatever the caller's state directory" 1 "^REFRESH FAILED testbox: lock .*fleet-checkout.lock held by pid $lockholder for 2s" -- \
   env ISSUE_WAVE_STATE="$TMP/sweep-state" FLEET_REFRESH_TIMEOUT=2 "$FW" refresh testbox
 kill "$lockholder" 2>/dev/null; wait "$lockholder" 2>/dev/null; rm -rf "$repo/.git/fleet-checkout.lock"
-expect "a box that does not answer is unreachable (exit 4), not failed" 4 "^REFRESH UNREACHABLE other: its skills checkout was not checked" -- env FLEET_BOXES="testbox other" "$FW" refresh other
+expect "a box that does not answer is unreachable (exit 4), not failed" 4 "^REFRESH UNREACHABLE other: the state of its skills checkout is unknown" -- env FLEET_BOXES="testbox other" "$FW" refresh other
 # One box-word check, in the transport (ludics#1528): a word that names no box is refused by name on
-# its own line, and the boxes beside it are still refreshed. A name ssh refuses before connecting is not classified (the
-# decision on #1528): ssh's own message, and the no-answer verdict of the box above.
+# its own line, and the boxes beside it are still refreshed. A name ssh refuses before connecting keeps
+# the no-answer exit of the box above, which a running driver reads, and says UNRESOLVED with ssh's reason.
 expect "a word that names no box is refused by name, on its line (exit 1)" 1 "^REFRESH REFUSED testbox other: 'testbox other' is no box of this fleet .*a box and its options go as separate words; nothing was run" -- \
   env FLEET_BOXES="testbox other" "$FW" refresh "testbox other" other
 grep -q "^REFRESH UNREACHABLE other" <<<"$out" && ok "...and the box after it is still asked" || ko "the refresh stopped at the unknown name: $out"
-expect "a name ssh refuses before connecting keeps the no-answer verdict (exit 4)" 4 "^REFRESH UNREACHABLE unnamed: its skills checkout was not checked" -- \
+expect "a name ssh refuses before connecting is UNRESOLVED with ssh's reason (exit 4)" 4 "^REFRESH UNRESOLVED unnamed: the state of its skills checkout is unknown (ssh: Could not resolve hostname unnamed: .*; check the name, " -- \
   env FLEET_BOXES="testbox other unnamed" SHIM_SSH_UNRESOLVED=unnamed "$FW" refresh unnamed other
 grep -q "^ssh: Could not resolve hostname unnamed: " <<<"$out" && ok "...with ssh's own message passed through" || ko "no ssh message: $out"
 grep -q "^REFRESH UNREACHABLE other" <<<"$out" && ok "...and the next box is still asked" || ko "the refresh stopped at the refused box: $out"
+[ "$(grep -c "^ssh: connect to host other port 22: Operation timed out$" <<<"$out")" = 1 ] && ok "...with ssh's reason for that one, once" || ko "no reason of ssh's: $out"
 expect "several boxes: one line each, and a failure outranks an unreachable box" 1 "REFRESH UNREACHABLE other" -- env FLEET_BOXES="testbox other" SHIM_GIT_HANG_FETCH=1 FLEET_REFRESH_TIMEOUT=1 "$FW" refresh other testbox
 grep -q "^REFRESH FAILED testbox" <<<"$out" && ok "...with the failed box's own line" || ko "multi-box refresh lost a line: $out"
 expect "refresh needs a box" 2 "refresh: which box" -- "$FW" refresh
@@ -10823,6 +10921,15 @@ expect "close validates the name" 2 "close: name must be" -- "$FW" close testbox
 expect "close takes no options" 2 "close: unknown option" -- "$FW" close testbox w1 --kill
 expect "launch refuses a feeder wait that is not a positive number" 2 "launch: FLEET_FEEDER_WAIT must be a positive number" -- env FLEET_FEEDER_WAIT=0 "$FW" launch testbox fw0 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
 expect "...and so does unstick" 2 "unstick: FLEET_FEEDER_WAIT must be a positive number" -- env FLEET_FEEDER_WAIT=1s "$FW" unstick testbox w1 --message "$TMP/msg.md"
+# Refused for the lease, a command that could not read the worker's record still shows why (ludics#1528).
+for verb in close "unstick --message $TMP/msg.md"; do
+  read -r verb more <<<"$verb"
+  # shellcheck disable=SC2086  # an option and its value, or nothing
+  env FLEET_COORDINATOR=other-session FLEET_BOXES="testbox other" "$FW" "$verb" other w1 $more > "$TMP/lost-out" 2> "$TMP/ssh-reason"; rc=$?
+  [ "$rc" = 1 ] && grep -q " REFUSED other/w1: you hold no coordinator lease" "$TMP/lost-out" &&
+    [ "$(cat "$TMP/ssh-reason")" = "ssh: connect to host other port 22: Operation timed out" ] &&
+    ok "$verb of a worker on a box that does not answer, with no lease, shows ssh's reason" || ko "$verb (rc=$rc): $(cat "$TMP/lost-out" "$TMP/ssh-reason")"
+done
 expect "close is fenced by the lease" 1 "CLOSE REFUSED testbox/w1: you hold no coordinator lease" -- env FLEET_COORDINATOR=other-session "$FW" close testbox w1
 expect "without FLEET_LOCAL_BOX an unrecognized host is local only to 'local'" 0 "EXITED(0) local/w1" -- env -u FLEET_LOCAL_BOX "$FW" status local w1
 out=$(env -u FLEET_LOCAL_BOX FLEET_BOXES=testbox "$FW" status testbox w1 2>&1); rc=$?

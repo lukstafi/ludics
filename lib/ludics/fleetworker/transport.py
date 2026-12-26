@@ -16,16 +16,18 @@ both output streams for callers such as the bounded registry read.
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from ludics import cli
 from ludics.fleetworker.config import REGISTRY_PIN, Config, anchor_name, in_roster, registry_pin
 from ludics.fleetworker.farside import FLEET_PYTHON, HELPERS
+from ludics.fleetworker.sshlog import SshLog
 
 SSH_OPTS = [
     "-o", "BatchMode=yes",
@@ -35,19 +37,24 @@ SSH_OPTS = [
 ]  # fmt: skip
 
 # ssh's own transport failure; a local child cannot produce it, so it always means the box never
-# answered and the caller may retry rather than conclude anything.
+# answered, or ssh refused its name (``Done.unresolved``), and the caller concludes nothing.
 UNREACHABLE = 255
 
 
 @dataclass(frozen=True)
 class Done:
-    """A finished far-side run: its status, and its stdout when it was captured (else empty)."""
+    """A finished far-side run: its status, its stdout when it was captured (else empty), and where ssh
+    itself failed, of its own log (sshlog.py, which has said why): its sentence when it refused the box's
+    name before connecting (else empty), and whether it shows ssh got past the name (PAST THE NAME)."""
 
     rc: int
     out: str
+    unresolved: str = field(default="", kw_only=True)
+    past_name: bool = field(default=False, kw_only=True)
 
     @property
     def unreachable(self) -> bool:
+        """ssh did not reach the box: it did not answer, or its name was refused (``unresolved``)."""
         return self.rc == UNREACHABLE
 
 
@@ -76,10 +83,12 @@ def fleet_name(cfg: Config, box: str) -> str:
 # (``preflight <box>`` and farside-close: a roster box or this box only). Of the multi-box verbs,
 # ``ls`` checks every word first; ``refresh`` refuses a word on its own line and refreshes the others.
 #
-# Not here (the decision on ludics#1528): telling a name ssh refuses before connecting ("Could not
-# resolve hostname", "hostname contains invalid characters") from a box that did not answer. Both
-# exit 255 and read UNREACHABLE (exit 4), as before; ssh's own message reaches the caller's stderr
-# unchanged, since the transport passes ssh's stderr through untouched. A follow-up owns it.
+# An admitted word must also be a host ssh takes: SSH_REFUSES is the characters OpenSSH's own check
+# refuses ("hostname contains invalid characters", exit 255), read in the host, the part after the last
+# `@`, which may not start with `-` either. ssh's own list may be longer in another version; such a word ends as a box that did not answer.
+# A name that does not resolve is ssh's to find: ``run_on`` and ``put_file`` report it as
+# ``Done.unresolved`` (sshlog.py).
+SSH_REFUSES = re.compile(r"""['"`$\\;&<>|(){},\s\x00-\x1f\x7f]""")
 
 
 class BoxRefused(cli.Exit):
@@ -96,7 +105,11 @@ def box_refusal(cfg: Config, box: str) -> str:
         return ""
     # A word ssh would read as an option is never a destination, whatever the configuration says.
     if box and not box.startswith("-") and (in_roster(cfg, box) or box in (cfg.anchor, cfg.lab_host)):
-        return ""
+        host = box.rpartition("@")[2]
+        bad = SSH_REFUSES.search(host)
+        what = f"holds {bad[0]!r}, which ssh takes in no host name" if bad else (
+            "names a host that starts with '-', which ssh takes for none" if host.startswith("-") else "")
+        return f"{shlex.quote(box)} {what}; nothing was run" if what else ""
     hint = "; a box and its options go as separate words" if len(box.split()) > 1 else ""
     return (
         f"{shlex.quote(box)} is no box of this fleet (FLEET_BOXES: {' '.join(cfg.boxes.split())};"
@@ -357,7 +370,13 @@ def run_on(
     over ssh for any other box, its arguments quoted for the remote login shell (bash on every box).
     A box word the transport will not reach raises BoxRefused (exit 2) before anything starts."""
     argv = far_argv(cfg, box, args)
-    return run(argv, stdin=script.encode("utf-8", "surrogateescape"), capture=capture, stdout_to_stderr=stdout_to_stderr)
+    return _run_far(argv, script.encode("utf-8", "surrogateescape"), capture=capture, stdout_to_stderr=stdout_to_stderr)
+
+
+def _run_far(argv: Sequence[str], stdin: bytes, *, capture: bool = False, stdout_to_stderr: bool = False) -> Done:
+    with SshLog(argv) as log:
+        done = run(log.argv, stdin=stdin, capture=capture, stdout_to_stderr=stdout_to_stderr)
+        return replace(done, **log.ended(done.rc))
 
 
 def far_argv(cfg: Config, box: str, args: Sequence[str]) -> list[str]:
@@ -400,7 +419,7 @@ def put_file(cfg: Config, box: str, src: str, dst: str) -> Done:
         word = '"$HOME"/' + shlex.quote(dst[len("$HOME/") :])
     else:
         word = shlex.quote(dst)
-    return run([_ssh(), *SSH_OPTS, box, f"bash -c '{_PUT}' -- {word}"], stdin=data)
+    return _run_far([_ssh(), *SSH_OPTS, box, f"bash -c '{_PUT}' -- {word}"], data)
 
 
 def err(text: str) -> None:
@@ -408,6 +427,12 @@ def err(text: str) -> None:
     sys.stdout.flush()
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
+
+
+def aside(text: str) -> None:
+    """``err`` where the line may be lost: beside an outcome that stands whatever stderr does
+    (``cli.diagnose``). ``err`` raises when it cannot write, which ``assign`` reads as an outcome unknown."""
+    cli.diagnose(text + "\n")
 
 
 def substitution(text: str) -> str:

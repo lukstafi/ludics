@@ -8,10 +8,14 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from types import SimpleNamespace
 from collections.abc import Mapping
 from unittest import mock
 
@@ -19,7 +23,7 @@ from unittest import mock
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.fleetworker import board, boardstore, execution, leg, registry, tiprun
 from ludics.fleetworker.config import REGISTRY_PIN, Config, load_config, pin_refusal, registry_pin
-from ludics.fleetworker import transport
+from ludics.fleetworker import sshlog, transport
 from ludics.fleetworker.transport import (
     FORWARDED,
     PAYLOAD_ON_FD,
@@ -325,25 +329,35 @@ class Pin(unittest.TestCase):
 
 class BoxWord(unittest.TestCase):
     """ludics#1528: the transport's one box-word check (a fail-closed allowlist: local, this box's own
-    name, a FLEET_BOXES word, the anchor, the lab host), and ssh's own refusal before connecting left
-    unclassified: the same result as a box that does not answer, ssh's message passed through (the
-    decision on ludics#1528). Every refusal has its control beside it."""
+    name, a FLEET_BOXES word, the anchor, the lab host), and a name ssh refused before connecting told
+    from a box that does not answer (sshlog.py). Every refusal has its control beside it."""
 
-    # ssh -o K=V... HOST CMD, as ssh answers each of these hosts: `far` runs CMD here; `unnamed` and
-    # `bad` are ssh's own refusals; `tempdns` is a resolver that may yet answer; any other host never
-    # answers. `nested` runs CMD, then ends 255 after a line that is not ssh's refusal.
+    # ssh [-E<log>] -o K=V... HOST CMD, as ssh answers each of these hosts, its own messages (``say``) in
+    # its log when it was given one: `far` runs CMD here; `unnamed` is a name no resolver knows;
+    # `tempdns` is a resolver that may yet answer; `mid` meets a refusal, then ends on another line;
+    # `denied` refuses the login `debug`; `held` leaves a process holding its stderr; any other host never
+    # answers. `nested` runs CMD, then its FAR SIDE prints ssh's own sentence on stderr and ends 255.
+    # `debug` is what a user's LogLevel adds to the log, where the command sets none.
     FAKE_SSH = """#!/bin/sh
+log=/dev/stderr
+case $1 in -E*) log=${1#-E}; shift ;; esac
+say() { printf '%s\\r\\n' "$1" >> "$log"; }
+case " $* " in *" LogLevel=INFO "*) debug() { :; } ;; *) debug() { say "debug1: a line of the user's LogLevel"; } ;; esac
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
+no="ssh: Could not resolve hostname $host: nodename nor servname provided, or not known"
 case $host in
   far) exec sh -c "$*" ;;
-  unnamed) echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255 ;;
-  bad) printf 'hostname contains invalid characters\r\n' >&2; exit 255 ;;
-  tempdns) echo "ssh: Could not resolve hostname $host: Temporary failure in name resolution" >&2; exit 255 ;;
-  nested) sh -c "$*"; echo "far side: done" >&2; exit 255 ;;
-  *) echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255 ;;
+  unnamed) debug; say "$no"; debug; exit 255 ;;
+  denied) say "Warning: a line before"; say "debug@$host: Permission denied (publickey)."; debug; exit 255 ;;
+  held) sleep 60 > /dev/null & echo $! > "$0.held"; say "$no"; exit 255 ;;
+  mid) say "$no"; say "Connection closed by UNKNOWN port 65535"; exit 255 ;;
+  tempdns) say "ssh: Could not resolve hostname $host: Temporary failure in name resolution"; exit 255 ;;
+  nested) sh -c "$*"; echo "$no" >&2; exit 255 ;;
+  *) say "ssh: connect to host $host port 22: Operation timed out"; exit 255 ;;
 esac
 """
+    WHY = "Could not resolve hostname unnamed: nodename nor servname provided, or not known"
 
     def setUp(self) -> None:
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="ludics-boxword-test."))
@@ -355,7 +369,7 @@ esac
         patcher = mock.patch.object(transport, "_ssh", return_value=ssh)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.cfg = coordinator(FLEET_BOXES="hub far asleep unnamed bad tempdns nested",
+        self.cfg = coordinator(FLEET_BOXES="hub far asleep unnamed denied held mid tempdns nested",
                                FLEET_ANCHOR="anchor-alias", FLEET_LAB_HOST="lab-alias")
 
     def far(self, box: str, script: str = "echo ran\n") -> tuple[Done, str]:
@@ -369,7 +383,7 @@ esac
         finally:
             os.dup2(saved, 2)
             os.close(saved)
-        with open(caught, encoding="utf-8") as f:
+        with open(caught, encoding="utf-8", newline="") as f:
             return done, f.read()
 
     def test_a_word_off_the_allowlist_is_refused_by_name_and_nothing_starts(self) -> None:
@@ -403,17 +417,19 @@ esac
                 far_argv(cfg, word, [])
         self.assertEqual(far_argv(cfg, "far", [])[-2], "far")
 
-    def test_a_refresh_refuses_a_word_on_its_line_and_a_recognised_ssh_refusal_stays_unreachable(self) -> None:
-        # The decision on ludics#1528: a recognised refusal is information only; the verdict stays
-        # UNREACHABLE (exit 4). A word off the allowlist is the box-word refusal, on the box's line.
+    def test_a_refresh_refuses_a_word_on_its_line_and_names_an_ssh_refusal_on_its_line(self) -> None:
+        # A name ssh refused keeps the exit of a box that does not answer (4) and has its own word.
+        # A word off the allowlist is the box-word refusal, on the box's line.
         from ludics.fleetworker import preflight
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(preflight.refresh_box(self.cfg, "unnamed"), 4)
+            self.assertEqual(preflight.refresh_box(self.cfg, "asleep"), 4)
             self.assertEqual(preflight.refresh_box(self.cfg, "fra"), 1)
         self.assertEqual(out.getvalue().splitlines(), [
-            "REFRESH UNREACHABLE unnamed: its skills checkout was not checked",
+            f"REFRESH UNRESOLVED unnamed: the state of its skills checkout is unknown (ssh: {self.WHY}; {sshlog.ADVICE})",
+            "REFRESH UNREACHABLE asleep: the state of its skills checkout is unknown",
             f"REFRESH REFUSED fra: {transport.box_refusal(self.cfg, 'fra')}",
         ])
 
@@ -424,7 +440,7 @@ esac
             out = io.StringIO()
             with self.subTest(words=words), contextlib.redirect_stdout(out):
                 self.assertEqual(preflight.cmd_refresh(self.cfg, words), 1, "not refreshed outranks no answer")
-            line = {"asleep": "REFRESH UNREACHABLE asleep: its skills checkout was not checked",
+            line = {"asleep": "REFRESH UNREACHABLE asleep: the state of its skills checkout is unknown",
                     "fra": f"REFRESH REFUSED fra: {transport.box_refusal(self.cfg, 'fra')}"}
             self.assertEqual(out.getvalue().splitlines(), [line[word] for word in words])
         out = io.StringIO()
@@ -432,27 +448,212 @@ esac
             self.assertEqual(preflight.cmd_refresh(self.cfg, ["fra\nREFRESH OK far"]), 1)
         self.assertEqual(out.getvalue().count("\n"), 1, "one line per word, whatever the word holds")
 
-    def test_a_name_ssh_refuses_is_the_same_result_as_no_answer_with_sshs_own_message_passed_through(self) -> None:
-        # The decision on ludics#1528: no classification here. ssh's stderr reaches ours untouched.
-        asleep, _ = self.far("asleep")
-        for box, line in (("unnamed", "ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known"),
-                          ("bad", "hostname contains invalid characters")):
-            with self.subTest(box=box):
-                done, err = self.far(box)
-                self.assertEqual(done, asleep)
-                self.assertEqual((done.rc, done.unreachable), (255, True))
-                self.assertEqual(err.replace("\r", ""), line + "\n")
+    def test_a_name_ssh_refuses_carries_sshs_reason_beside_the_status_of_no_answer(self) -> None:
+        source = os.path.join(self.root, "source")
+        with open(source, "w") as f:
+            f.write("x")
+        done, err = self.far("unnamed")
+        self.assertEqual((done, err), (Done(255, "", unresolved=self.WHY), f"ssh: {self.WHY}\n"))
+        self.assertEqual(put_file(self.cfg, "unnamed", source, "$HOME/x").unresolved, self.WHY)
+        self.assertEqual(put_file(self.cfg, "asleep", source, "$HOME/x"), self.far("asleep")[0])
 
-    def test_a_box_that_does_not_answer_is_unreachable_and_its_stderr_still_passes(self) -> None:
-        for box, line in (("asleep", "ssh: connect to host asleep port 22: Operation timed out\n"),
-                          ("tempdns", "ssh: Could not resolve hostname tempdns: Temporary failure in name resolution\n")):
+    def test_everything_else_that_ends_255_is_a_box_that_did_not_answer_with_sshs_last_message(self) -> None:
+        for box, past, why in (("asleep", True, "ssh: connect to host asleep port 22: Operation timed out"),
+                               ("tempdns", False, "ssh: Could not resolve hostname tempdns: Temporary failure in name resolution"),
+                               ("denied", False, "debug@denied: Permission denied (publickey)."),
+                               ("mid", False, "Connection closed by UNKNOWN port 65535")):
             with self.subTest(box=box):
                 done, err = self.far(box)
-                self.assertEqual((done.rc, done.unreachable, err), (255, True, line))
+                self.assertEqual((done, err), (Done(255, "", past_name=past), f"{why}\n"))
+                self.assertEqual(sshlog.not_reached(done, "V", box, ": x"), f"V UNREACHABLE {box}: x")
+                self.assertEqual(sshlog.no_answer(done, box, "; x"), f"{box} did not answer; x")
+        # The far side's own stderr is no evidence, whatever it says: a relay could not tell it from ssh's.
         done, err = self.far("nested", "echo out; echo far-said >&2\n")
-        self.assertEqual((done.rc, done.out, err), (255, "out\n", "far-said\nfar side: done\n"))
+        self.assertEqual((done, err), (Done(255, "out\n"), f"far-said\nssh: {self.WHY}\n".replace("unnamed", "nested")))
         done, err = self.far("far", "echo out; echo far-said >&2; exit 3\n")
-        self.assertEqual((done.rc, done.out, err), (3, "out\n", "far-said\n"))
+        self.assertEqual((done, err), (Done(3, "out\n"), "far-said\n"))
+
+    def test_only_the_last_line_ssh_wrote_at_255_and_a_permanent_answer_is_a_refusal(self) -> None:
+        said = "Could not resolve hostname a.b: "
+        for why in sshlog.PERMANENT:
+            for log in (f"ssh: {said}{why}\r\n", f"ssh: {said}{why}", f"warning\nssh: {said}{why}\n\n"):
+                with self.subTest(log=log):
+                    self.assertEqual(sshlog.said_of(255, log), {"unresolved": said + why, "past_name": False})
+        known = f"ssh: {said}{sshlog.PERMANENT[0]}"
+        for rc, log in (
+            (1, known), (0, known), (-15, known), (255, ""), (255, f"{known}\ndebug: a line\n"),
+            (255, f"{known}\nssh: another line\n"), (255, f"x {known}"), (255, f"{known}."),
+            *((255, f"ssh: {said}{why}") for why in
+              ("Temporary failure in name resolution", "Non-recoverable failure in name resolution")),
+        ):
+            with self.subTest(rc=rc, log=log):
+                self.assertEqual(sshlog.said_of(rc, log), {"unresolved": "", "past_name": False})
+
+    def test_a_large_log_is_read_at_its_end(self) -> None:
+        log = sshlog.SshLog(["ssh", "h"])
+        with open(log.path, "w") as f:
+            f.write("a line that LogVerbose forces.\n" * (2 * sshlog.TAIL // 31) + f"ssh: {self.WHY}\r\n")
+        self.assertEqual(log.ended(255)["unresolved"], self.WHY)
+
+    def test_a_done_from_an_older_transport_reads_as_no_answer(self) -> None:
+        # A process that started before the field was there may load sshlog's callers after it.
+        older = SimpleNamespace(rc=255, out="", unreachable=True)
+        self.assertEqual(sshlog.not_reached(older, "V", "box", ": x"), "V UNREACHABLE box: x")
+        self.assertEqual(sshlog.no_answer(older, "box"), "box did not answer")
+
+    def test_the_log_is_removed_and_with_none_to_be_had_ssh_runs_unclassified(self) -> None:
+        logs = os.path.join(self.root, "logs")
+        os.mkdir(logs)
+        with mock.patch.object(sshlog.tempfile, "tempdir", logs):
+            for box in ("unnamed", "asleep", "far"):
+                self.far(box)
+            self.assertEqual(os.listdir(logs), [])
+        with mock.patch.object(sshlog.tempfile, "tempdir", os.path.join(self.root, "none")):
+            done, err = self.far("unnamed")
+        self.assertEqual(done, Done(255, ""))
+        self.assertIn(f"ssh: {self.WHY}\r\ndebug1: ", err, "with the user's own LogLevel")
+
+    def test_only_a_line_from_after_the_lookup_shows_ssh_got_past_the_name(self) -> None:
+        for line, past in (
+            ("ssh: connect to host h port 22: No route to host", True),
+            ("Connection closed by 10.0.0.1 port 22", True),
+            ("Connection to h closed by remote host.", True),
+            ("client_loop: send disconnect: Broken pipe", True),
+            ("Timeout, server h not responding.", True),
+            ("Connection closed by UNKNOWN port 65535", False),
+            ("ssh: Could not resolve hostname h: Temporary failure in name resolution", False),
+            ("kex_exchange_identification: Connection closed by remote host", False),
+        ):
+            with self.subTest(line=line):
+                log = sshlog.SshLog(["ssh", "h"])
+                with open(log.path, "w") as f:
+                    f.write(f"{line}\r\n")
+                self.assertEqual(log.ended(255)["past_name"], past)
+
+    def test_no_state_of_our_stderr_changes_the_verdict_or_outlives_ssh(self) -> None:
+        # The two relays that failed (PR #1586) did so here: a reader that pauses, a process left
+        # holding ssh's stderr, a reader that is gone.
+        read, write = os.pipe()
+        os.set_blocking(write, False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write, b"." * 512)
+        os.set_blocking(write, True)
+        saved = os.dup(2)
+        os.dup2(write, 2)
+        try:
+            got: list[Done] = []
+            full = threading.Thread(target=lambda: got.append(run_on(self.cfg, "unnamed", "", [], capture=True)), daemon=True)
+            began = time.monotonic()
+            full.start()
+            full.join(30)
+            took = time.monotonic() - began
+            self.assertEqual([done.unresolved for done in got], [self.WHY], "with a pipe nobody reads")
+            self.assertTrue(sshlog.SAY_WAIT <= took < sshlog.SAY_WAIT + 9, took)
+            with contextlib.suppress(OSError):
+                os.read(read, 1 << 20)  # lets the held write through, so its thread ends here
+
+            began = time.monotonic()
+            done = run_on(self.cfg, "held", "", [], capture=True)
+            took = time.monotonic() - began
+            with open(os.path.join(self.root, "ssh.held")) as f:
+                holder = int(f.read())
+            os.kill(holder, 0)  # it still holds our stderr
+            os.kill(holder, signal.SIGKILL)
+            self.assertEqual(done.unresolved, self.WHY.replace("unnamed", "held"))
+            self.assertLess(took, 30)
+
+            os.close(read)
+            self.assertEqual(run_on(self.cfg, "unnamed", "", [], capture=True).unresolved, self.WHY)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            os.close(write)
+
+    def test_a_command_ends_with_its_status_though_nobody_reads_its_stderr(self) -> None:
+        # The whole process: a write still held must keep neither the next line nor the exit.
+        code = ("import sys; from ludics.fleetworker import sshlog\n"
+                "log = sshlog.SshLog(['ssh', 'h'])\n"
+                "open(log.path, 'w').write('ssh: why\\r\\n')\n"
+                "log.ended(255); print('VERDICT', flush=True); sys.exit(4)")
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        os.set_blocking(write, False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write, b"." * 512)
+        os.set_blocking(write, True)
+        try:
+            done = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=write, timeout=20, check=False,
+                                  env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "TMPDIR": self.root})
+        finally:
+            os.close(write)
+        self.assertEqual((done.returncode, done.stdout), (4, b"VERDICT\n"))
+
+    def said(self, log: str, rc: int = 255, *, quiet: bool = False) -> str:
+        """What ``ended`` writes on descriptor 2 for an ssh that left this log."""
+        with tempfile.TemporaryFile() as caught:
+            saved = os.dup(2)
+            try:
+                os.dup2(caught.fileno(), 2)
+                started = sshlog.SshLog(["ssh", "h"], quiet=quiet)
+                with open(started.path, "w", encoding="utf-8") as f:
+                    f.write(log)
+                started.ended(rc)
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            caught.seek(0)
+            return caught.read().decode("utf-8", "replace")
+
+    def test_the_reason_is_one_bounded_line_and_only_of_a_failed_ssh(self) -> None:
+        log = f"Warning: a line before\r\nssh: {self.WHY}\r\n \r\n"
+        self.assertEqual(self.said(log), f"ssh: {self.WHY}\n")
+        self.assertEqual(self.said(log, 1), "", "the far side's status")
+        self.assertEqual(self.said("\r\n"), "")
+        self.assertEqual(self.said(log, quiet=True), "")
+        long = self.said("ssh: " + "x" * 9999)
+        self.assertEqual((len(long), long[-1], long.count("\n")), (sshlog.SAID_MAX, "\n", 1))
+        with mock.patch.object(sys, "__stderr__", None):
+            self.assertEqual(self.said(log), "", "started with no stderr: descriptor 2 is another file's")
+
+    def test_a_stderr_nobody_reads_changes_no_outcome_the_line_is_beside(self) -> None:
+        # The dispatch's refresh, and the tallies after a delivered unstick and a replacing launch.
+        from ludics.fleetworker import tally
+
+        record = json.dumps({"state": "launching", "request": {"execution_host": "unnamed"}})
+        refused = Done(255, "", unresolved=self.WHY)
+        for name, call in (
+            ("dispatch", lambda: execution.execution_refresh(self.cfg, record)),
+            ("unstick", lambda: tally.after_unstick(self.cfg, "far", "w", "", kill=False, interrupt=True)),
+            ("replace", lambda: tally.after_replace(self.cfg, "unnamed", "w", "s")),
+        ):
+            with self.subTest(name), mock.patch.object(tally, "mutate", return_value=refused):
+                read, write = os.pipe()
+                os.close(read)
+                saved = os.dup(2)
+                os.dup2(write, 2)
+                os.close(write)
+                try:
+                    with open(os.dup(2), "w", buffering=1) as gone, contextlib.redirect_stderr(gone):
+                        call()
+                finally:
+                    os.dup2(saved, 2)
+                    os.close(saved)
+
+    def test_a_word_with_a_character_no_host_has_is_refused_before_ssh(self) -> None:
+        cfg = coordinator(FLEET_BOXES="hub a;b user@c$d me@far x,y", FLEET_ANCHOR="far", FLEET_LAB_HOST="far")
+        for word, bad in (("a;b", "';'"), ("user@c$d", "'$'"), ("x,y", "','")):
+            with self.subTest(word=word), self.assertRaises(BoxRefused) as refused:
+                far_argv(cfg, word, [])
+            self.assertIn(f"holds {bad}, which ssh takes in no host name; nothing was run", refused.exception.message)
+        self.assertEqual(far_argv(cfg, "me@far", [])[-2], "me@far")
+        # A host that starts with a hyphen, behind a user: the word itself does not.
+        cfg = coordinator(FLEET_BOXES="user@-bad user@good-", FLEET_ANCHOR="far", FLEET_LAB_HOST="far")
+        with self.assertRaises(BoxRefused) as refused:
+            far_argv(cfg, "user@-bad", [])
+        self.assertIn("user@-bad names a host that starts with '-', which ssh takes for none; nothing was run", refused.exception.message)
+        self.assertEqual(far_argv(cfg, "user@good-", [])[-2], "user@good-")
 
     def test_put_file_refuses_the_box_before_it_opens_the_source(self) -> None:
         missing = os.path.join(self.root, "no-such-source")
@@ -465,9 +666,10 @@ esac
     def test_board_takeover_says_each_sections_refusal_and_reads_the_next_host(self) -> None:
         from ludics.fleetworker import takeover
 
-        # A word off the allowlist is that section's refusal; a recognised ssh refusal keeps the
-        # section's no-answer line (information only, the decision on ludics#1528); the next host is read.
-        for host, said in (("unnamed", "- unnamed did not answer"), ("fra", "- not read: fra is no box of this fleet")):
+        # A word off the allowlist is that section's refusal, a name ssh refused its own line, a box
+        # that does not answer the no-answer one; the next host is read.
+        for host, said in (("unnamed", "- unnamed was not reached, its name does not resolve (ssh: "),
+                           ("asleep", "- asleep did not answer"), ("fra", "- not read: fra is no box of this fleet")):
             with self.subTest(host=host):
                 lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": host})
                 self.assertTrue(lines[0].startswith(said), lines)
@@ -476,7 +678,7 @@ esac
                 self.assertTrue(lines[0].startswith(said), lines)
                 text, why = takeover.brief_text(self.cfg, {"brief": "/nowhere/brief.md", "brief_host": host}, {"brief_host": host})
                 self.assertIsNone(text)
-                self.assertIn("did not answer" if host == "unnamed" else "is no box of this fleet", why)
+                self.assertIn({"unnamed": "does not resolve for the brief", "asleep": "did not answer for", "fra": "is no box of this fleet"}[host], why)
         lines = takeover.worktree_lines(self.cfg, {"worktree": "/nowhere/wt", "agent_host": "far"})
         self.assertFalse(lines[0].startswith("- not read"), lines)
         self.assertNotIn("did not answer", lines[0])

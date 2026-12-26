@@ -291,9 +291,10 @@ already recorded the dirt as NO CONTROL.
 WHAT THE STATUS MEANS. The runner's, when the sentinel line was printed. Without it, nothing ran to
 an end: an ``EXECUTION LEG REFUSED`` line says why (1; 2 usage; the slot's own refusal status when
 the slot never started the runner), or ``EXECUTION LEG UNREACHABLE`` (4) that the box never answered
-or the connection dropped, with the runner perhaps started -- find out on the box before a retry --
-unless the line ends ``nothing that runs was sent to it, so nothing ran`` or ``nothing ran``: then
-the leg released no body (THE ACKNOWLEDGEMENT), and its receipt says so (THE RECEIPT).
+or the connection dropped (``UNRESOLVED``, also 4, that ssh refused a name: sshlog.py), with the
+runner perhaps started -- find out on the box before a retry -- unless the line ends ``nothing that
+runs was sent to it, so nothing ran`` or ``nothing ran``: then the leg released no body (THE
+ACKNOWLEDGEMENT), and its receipt says so (THE RECEIPT).
 
 THE RECORD'S CHECKOUT (ludics-lite#749). A record that names a ``checkout`` (registry.py's THE
 CHECKOUT: the one checkout its conclusion reads, for a leg the far-side worktree) refuses a
@@ -531,7 +532,8 @@ FAR_SHELL: 25 s at the default input), to the far shell's ``execution slot`` or 
 SIGNALLED WRAPPER). The far shell then winds down as after any ended run -- the control reverted,
 its files removed -- even with its connection gone, since it ignores SIGPIPE once the wrapper has
 returned. The leg waits up to LEG's grace (30 s at the default input) for the stop's report, then
-dies of the signal it got; a second signal ends it at once. Those graces, and the wrappers' inside
+dies of the signal it got; the stop says its own last line when its ssh ends, then or later
+(``sshlog.alone``). A second signal ends the leg at once. Those graces, and the wrappers' inside
 them, are THE GRACES (ludics#827): each strictly longer than the one inside it, from the leg's own
 ``FLEET_RUNNER_GRACE``, which ``transport.FORWARDED`` gives the far side's wrappers. The boundary: only a signal the leg receives while it streams reaches the
 far side. On the caller's own box the far shell runs in a session of its own, as over ssh, so a
@@ -605,6 +607,7 @@ from ludics.fleetworker.config import SHORT_BOUND, Config, fetch_timeout_s
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok, standing_on_host
+from ludics.fleetworker.sshlog import SshLog, alone, not_reached
 from ludics.fleetworker.transport import UNREACHABLE, Done, fleet_name, far_argv, is_local, prelude, put_file, substitution
 from ludics.shellquote import shell_quote
 
@@ -2191,6 +2194,12 @@ UNSENT_WHY = {
     "ack-wait": "the far shell did not acknowledge its start within {ack_wait:g}s",
     "release": "the anchor did not answer the release of the leg's body",
 }
+# The same for a name ssh refused before connecting (sshlog.py), the anchor's at the release.
+UNRESOLVED_WHY = {
+    "ack": "ssh refused the box's name before connecting",
+    "ack-wait": "ssh refused the box's name before connecting",
+    "release": "ssh refused the anchor's name when the leg asked it to release the leg's body",
+}
 NOTHING_SENT = "nothing that runs was sent to it, so nothing ran"
 RECEIPT_VERSION = "v1"  # THE RECEIPT's first word (execution.py's THE UNREACHED LEG reads it)
 RECEIPT_STAGES = ("ack", "release", "control-copy", "file-copy")
@@ -2545,7 +2554,7 @@ def leg_command(cfg: Config, args: list[str], *, hold: bool = False) -> int:
         try:
             done = execution.listing(cfg, waiter, timeout=None if cutoff is None else cutoff - time.monotonic(), owned=True)
             if done.unreachable:
-                cli.say(f"EXECUTION LEG UNREACHABLE {cfg.anchor}: cannot read request {request}'s record; nothing ran")
+                cli.say(not_reached(done, "EXECUTION LEG", cfg.anchor, f": cannot read request {request}'s record; nothing ran"))
                 return 4
             if cutoff is not None and time.monotonic() >= cutoff:
                 return refused(f"{request}: --wait-window expired while re-reading the reservation; nothing ran")
@@ -2682,7 +2691,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         if sent.rc != 0:
             if sent.unreachable:
                 unsent("control-copy")
-                cli.say(f"EXECUTION LEG UNREACHABLE {box}: the control patch could not be copied; nothing ran")
+                cli.say(not_reached(sent, "EXECUTION LEG", box, ": the control patch's copy is not confirmed; nothing ran"))
                 return 4
             return refused(f"the control patch could not be copied to {box} (exit {sent.rc}); nothing ran")
     fname = ""
@@ -2693,7 +2702,7 @@ def run_leg(cfg: Config, request: str, record: dict[str, Any], slot_flags: list[
         if sent.rc != 0:
             if sent.unreachable:
                 unsent("file-copy")
-                cli.say(f"EXECUTION LEG UNREACHABLE {box}: the --file could not be copied; nothing ran")
+                cli.say(not_reached(sent, "EXECUTION LEG", box, ": the --file's copy is not confirmed; nothing ran"))
                 return 4
             return refused(f"the --file could not be copied to {box} (exit {sent.rc}); nothing ran")
 
@@ -2773,8 +2782,17 @@ def end_far(box: str, far_pid: str | None, signum: int, stop: Callable[[str], tu
     sys.stdout.flush()
     sys.stderr.flush()
     remedy = f"ssh {box} pkill -TERM -P {far_pid} -f 'execution (slot|hold)'"
+
+    def verdict(rc: str, refusal: str) -> str:
+        """The line of a stop that did not end well: the stop's own to say over ssh (``sshlog.alone``),
+        and the leg's for one that ended without it."""
+        if rc == str(UNREACHABLE) and not local:
+            return not_reached(Done(UNREACHABLE, "", unresolved=refusal), "EXECUTION LEG STOP", box,
+                               f": ssh failed; the far side (pid {far_pid}) may still run and hold its worktree's lock: {remedy}")
+        return f"EXECUTION LEG STOPPING {box}: the far stop exit {rc} (above); if the far side still runs: {remedy}"
+
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, start_new_session=True)
+        proc = subprocess.Popen(alone(argv, verdict), stdin=subprocess.PIPE, start_new_session=True)
     except OSError as exc:
         cli.say(f"EXECUTION LEG STOP UNREACHABLE {box}: {argv[0]}: {exc.strerror}; the far side (pid {far_pid})"
                 f" may still run and hold its worktree's lock: {remedy}")
@@ -2796,12 +2814,9 @@ def end_far(box: str, far_pid: str | None, signum: int, stop: Callable[[str], tu
     except subprocess.TimeoutExpired:
         cli.say(f"EXECUTION LEG STOPPING {box}: the far stop goes on after {wait:g}s; its last line follows on"
                 " this output")
-        return
-    if rc == 255 and not local:
-        cli.say(f"EXECUTION LEG STOP UNREACHABLE {box}: ssh failed; the far side (pid {far_pid}) may still run and"
-                f" hold its worktree's lock: {remedy}")
-    elif rc != 0:
-        cli.say(f"EXECUTION LEG STOPPING {box}: the far stop exit {rc} (above); if the far side still runs: {remedy}")
+    else:
+        if rc != 0:
+            cli.say(verdict(str(rc), ""))
 
 
 @dataclass(frozen=True)
@@ -2969,6 +2984,8 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             pass
         return why
 
+    log = SshLog(argv)
+    unreached = Done(UNREACHABLE, "")  # which connection failed, and how, for the lines below
     try:
         if stop is not None and threading.current_thread() is threading.main_thread():
             for sig in STOP_SIGNALS:
@@ -2978,7 +2995,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             # On the caller's own box the far shell gets a session of its own, as ssh's far side has
             # (THE ESCAPED): a group signal aimed at the leg must not reach the wrapper before the far
             # stop has seen its tree. Only where the stop is armed, which then reaches it.
-            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+            child = subprocess.Popen(log.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
                                      start_new_session=local and bool(previous))
         except OSError as exc:
             sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
@@ -3034,6 +3051,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
                     feeder.start()
                     continue
                 if answer.unreachable:
+                    unreached = answer
                     unsent = hold_back(stdin, "release")
                 else:
                     refusal = substitution(answer.out)
@@ -3055,6 +3073,9 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
             except subprocess.TimeoutExpired:
                 child.kill()
                 rc = child.wait()
+        ended = Done(rc, "", **log.ended(rc))
+        if unsent != "release":
+            unreached = ended
     except LegStopped as why:
         # A second signal ends this process at once; the far stop runs in a session of its own.
         for sig in previous:
@@ -3086,6 +3107,7 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+        log.close()
     if feeder is not None:
         feeder.join()
     if sentinel is not None:
@@ -3104,8 +3126,8 @@ def stream(argv: list[str], script: str, box: str, token: str, *, local: bool,
         # `execution conclude --unreached-leg`.
         if gate is not None:
             gate.unsent("ack" if unsent == "ack-wait" else unsent)
-        cli.say(f"EXECUTION LEG UNREACHABLE {box}: {UNSENT_WHY[unsent].format(ack_wait=ack_wait)};"
-                f" {NOTHING_SENT}")
+        why = (UNRESOLVED_WHY if unreached.unresolved else UNSENT_WHY)[unsent].format(ack_wait=ack_wait)
+        cli.say(not_reached(unreached, "EXECUTION LEG", box, f": {why}; {NOTHING_SENT}"))
         return 4
     if unsent:
         # The far side ended without acknowledging, and the transport did not fail (ssh with

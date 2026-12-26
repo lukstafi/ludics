@@ -11,7 +11,9 @@ import sys
 import tempfile
 import threading
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from ludics import cli, proc
@@ -34,9 +36,19 @@ class LeasePreflight(unittest.TestCase):
         rows = lines or ("    1 Ss   /sbin/init",)
         return proc.Completed(rc, "\n".join(rows) + "\n", "")
 
+    @staticmethod
+    def answering(answers: tuple[proc.Completed | Callable[..., proc.Completed], ...]) -> Callable[..., proc.Completed]:
+        left = iter(answers)
+
+        def answer(*args: Any, **kwargs: Any) -> proc.Completed:
+            given = next(left)
+            return given if isinstance(given, proc.Completed) else given(*args, **kwargs)
+
+        return answer
+
     def report(
         self,
-        *answers: proc.Completed,
+        *answers: proc.Completed | Callable[..., proc.Completed],
         args: list[str] | None = None,
         boxes: str = "second first",
         env: dict[str, str] | None = None,
@@ -47,7 +59,7 @@ class LeasePreflight(unittest.TestCase):
             patch_env.update(env)
         with (
             mock.patch.dict(os.environ, patch_env),
-            mock.patch.object(proc, "run_tool", side_effect=answers) as calls,
+            mock.patch.object(proc, "run_tool", side_effect=self.answering(answers)) as calls,
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
@@ -92,6 +104,45 @@ class LeasePreflight(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("second: reader accepts lease fleet, anchor anchor unreachable (exit 124); in-flight merges: none", out)
         self.assertIn("could not verify all prerequisites", err)
+
+    def test_a_name_ssh_refused_is_told_from_no_answer_at_each_probe(self) -> None:
+        why = "ssh: Could not resolve hostname x: Name or service not known"
+
+        def refused(_program: str, args: list[str], **_: object) -> proc.Completed:
+            Path(args[0].removeprefix("-E")).write_text(f"{why}\r\n")
+            return proc.Completed(255, "", "")
+
+        _, out, _, _ = self.report(refused, boxes="first")
+        self.assertIn(f"first: unresolved ({why})", out)
+        _, out, _, _ = self.report(self.answer(), refused, boxes="first")
+        self.assertIn(f"process probe unresolved ({why})", out)
+        # The same words from the far side, which may have an ssh of its own, are not this ssh's.
+        far = proc.Completed(255, "", f"{why}\r\n")
+        _, out, _, _ = self.report(far, boxes="first")
+        self.assertIn("first: unreachable (exit 255)", out)
+        _, out, _, _ = self.report(self.answer(), far, boxes="first")
+        self.assertIn("process probe unreachable (exit 255)", out)
+        # The box answers and its own ssh refuses the anchor's name: its merges are still scanned.
+        inner = proc.Completed(0, json.dumps([True, "anchor", 255, why]) + "\n", "")
+        _, out, _, _ = self.report(inner, self.ps_answer(), boxes="first")
+        self.assertIn(f"first: reader accepts lease fleet, anchor anchor unresolved ({why}); in-flight merges: none", out)
+
+    def test_the_shipped_reader_reports_its_own_sshs_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            home = os.path.realpath(home)
+            os.mkdir(os.path.join(home, ".claude"))
+            os.symlink(Path(__file__).resolve().parents[3], os.path.join(home, ".claude", "skills"))
+            os.mkdir(os.path.join(home, "bin"))
+            ssh = os.path.join(home, "bin", "ssh")
+            with open(ssh, "w") as f:
+                f.write('#!/bin/sh\ncat > /dev/null\necho "the far side" >&2\necho "ssh: its own line" >> "${1#-E}"\n'
+                        'case " $* " in *" LogLevel=INFO "*) ;; *) echo "debug1: x" >> "${1#-E}" ;; esac\nexit 255\n')
+            os.chmod(ssh, 0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("FLEET_")}
+            env |= {"HOME": home, "PATH": f"{home}/bin{os.pathsep}{env['PATH']}", "FLEET_LOCAL_BOX": "here", "FLEET_ANCHOR": "hub"}
+            done = subprocess.run(["bash", "-s", "--", "", "[a-z]+", "30"], input=leasepreflight._READER,  # pyright: ignore[reportPrivateUsage]
+                                  capture_output=True, env=env, check=False)
+        self.assertEqual(json.loads(done.stdout), [True, "hub", 255, "ssh: its own line\n"], done.stderr)
 
     def test_fake_boxes_report_in_flight_merge_and_unreachable_box_without_acquiring(self) -> None:
         from ludics.fleetworker import mergelease as anchor_lease
