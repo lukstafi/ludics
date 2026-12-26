@@ -2281,15 +2281,59 @@ test_a_failed_run_needs_the_head_and_no_approval() {
   COMMENTS_JSON="[$(failed_run_summary 1 "${FAILED_RUN_ROW//1e14b13/8c090d3}")]"
   run_status
   assert_eq "$(state_tok "$STATE")" expected "a Failed row naming another head is not this head's run"
+  # A 👍 since the head's push may be this head's, and a re-request would clear it.
+  failed_run_fixture
+  REACTIONS_JSON="[$(reaction +1 2026-09-04T22:46:50Z)]"
+  run_status
+  assert_eq "$(state_tok "$STATE")" approved "the push gives the head a 👍 made since it"
+  # And one a pending request has superseded is still a 👍 on the PR.
+  local watch_nudge_after=1
+  COMMENTS_JSON="[$(failed_run_summary 1 "$FAILED_RUN_ROW"),$(request_comment 2 2026-09-04T22:47:00Z)]"
+  run_status
+  assert_not_contains "$(state_tok "$STATE")" failed "nor a 👍 older than a pending request"
+}
+
+# ludics#2101: a row naming the head gave it the 👍 whatever the row said, so a Failed row under an
+# earlier head's 👍 read `approved`, which `merge` takes. Only a round completed with no unresolved
+# findings gives the head the 👍; the push dates it under any other row.
+test_a_failed_run_under_an_earlier_head_s_thumbs_up_is_failed() {
   failed_run_fixture
   REACTIONS_JSON="[$(reaction +1 2026-09-04T22:30:00Z)]"
   run_status
-  assert_not_contains "$(state_tok "$STATE")" failed "with a 👍 on the PR the re-request could clear it"
-  # And a 👍 a pending request has superseded is still a 👍 on the PR.
+  assert_eq "$(state_tok "$STATE")" failed "a 👍 from before the push does not approve a head whose run failed"
+  assert_eq "$(state_detail "$STATE" | cut -d'|' -f2)" run "and nobody has re-requested it on this head"
+  assert_contains "$LINE" "no 👍 for it (the one at 2026-09-04T22:30:00Z is from before the head arrived at 2026-09-04T22:46:29Z)" \
+    "the line says whose the 👍 on the PR is"
+  # The app may leave it up through a request too: the run it asked for failing is handed back.
   local watch_nudge_after=1
-  COMMENTS_JSON="[$(failed_run_summary 1 "$FAILED_RUN_ROW"),$(request_comment 2 2026-09-04T22:40:00Z)]"
+  COMMENTS_JSON="[$(failed_run_summary 1 "$FAILED_RUN_ROW"),$(request_comment 2 2026-09-04T22:47:00Z)]"
   run_status
-  assert_not_contains "$(state_tok "$STATE")" failed "nor a 👍 older than a pending request"
+  assert_eq "$(state_detail "$STATE" | cut -d'|' -f2)" run-again "a second failure under the same 👍"
+  # An unread push cannot say whose the 👍 is: no approval, and no request to clear it.
+  unset watch_nudge_after
+  failed_run_fixture
+  REACTIONS_JSON="[$(reaction +1 2026-09-04T22:30:00Z)]"
+  PUSH_LOG=down
+  run_status
+  assert_eq "$(state_tok "$STATE")" expected "a 👍 the push cannot date neither approves nor is cleared"
+  assert_contains "$LINE" "is no approval, since when head 1e14b13 was pushed does not read" "by name"
+  # A Completed row that records no findings either way ended with no verdict (ludics#1387).
+  null_done_fixture
+  REACTIONS_JSON="[$(reaction +1 2026-11-25T19:50:00Z)]"
+  run_status
+  assert_eq "$(state_tok "$STATE")" failed "a round closed with no verdict gives the head no earlier 👍"
+}
+
+test_watch_re_requests_a_failed_run_under_an_earlier_head_s_thumbs_up_once() {
+  retune GRACE=2
+  failed_run_fixture
+  REACTIONS_JSON="[$(reaction +1 2026-09-04T22:30:00Z)]"
+  run_watch 0,1,0 1 3
+  assert_not_contains "$WATCH_OUT$WATCH_ERR" "approved" "the watch does not end on the earlier head's 👍"
+  assert_eq "$(grep -c -x "repos/$REPO/issues/7/comments" "$REQUEST_LOG" || true)" 1 \
+    "one re-request posted for the failed run"
+  assert_contains "$WATCH_ERR" "no 👍 of its own to clear" "and the watch says what it does not clear"
+  rm -f "$TEST_ROOT/posted"
 }
 
 test_a_failed_run_needs_a_silent_reviewer() {
@@ -2953,6 +2997,7 @@ tests=(
   test_a_same_head_rerun_after_findings_is_reviewing
   test_a_failed_run_on_the_head_is_a_failed_state
   test_a_failed_run_needs_the_head_and_no_approval
+  test_a_failed_run_under_an_earlier_head_s_thumbs_up_is_failed
   test_a_failed_run_needs_a_silent_reviewer
   test_a_failed_run_counts_the_requests_on_its_head
   test_a_failed_run_posted_with_an_initialization_failure
@@ -2968,6 +3013,7 @@ tests=(
   test_a_broken_jq_program_is_unknown_on_the_request_read
   test_watch_re_requests_a_failed_run_once
   test_watch_re_requests_a_failed_run_with_the_apps_note_once
+  test_watch_re_requests_a_failed_run_under_an_earlier_head_s_thumbs_up_once
   test_watch_re_requests_a_commitless_completed_row_once
   test_watch_re_requests_a_completed_row_with_no_findings_recorded_once
   test_watch_surfaces_a_re_request_that_did_not_post

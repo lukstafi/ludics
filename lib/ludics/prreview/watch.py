@@ -1477,7 +1477,7 @@ class Watch:
                             what = "run" if fkind == "run" else "initialization"
                             warn(
                                 f"{where}: re-requested the review with '@codex review' — the"
-                                f" {what} on head {fsha} failed with no review and no 👍 to clear;"
+                                f" {what} on head {fsha} failed with no review and no 👍 of its own to clear;"
                                 " watching for the new round"
                             )
                         else:
