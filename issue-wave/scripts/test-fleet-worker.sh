@@ -2903,6 +2903,45 @@ echo x >> "$repo/ship-pr/SKILL.md"
 expect "launch runs the preflight on the box and refuses a dirty served tree" 1 "LAUNCH REFUSED testbox/w1: PREFLIGHT REFUSED testbox: 1 local change(s) in the served tree" -- \
   "$FW" launch testbox w1 --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w1
 git -C "$repo" checkout -q -- .
+# ludics#2113: the served checkout the launcher itself runs from, one commit behind a new top-level
+# skill that this HOME does not link and only the new preflight exempts. The dispatcher copy is made
+# a served checkout of its own, with an origin; $HOME's links point at it for these cases alone.
+own="$TMP/own skills"; ownup="$TMP/own-up"
+link_skills() { # <checkout>
+  local s
+  for s in issue-wave ship-pr wait-and-proceed after-merge; do ln -sfn "$1/$s" "$HOME/.claude/skills/$s"; done
+}
+own_lands() { # <skill>: the origin gains a top-level skill, exempt in the preflight of the same commit
+  local far="$ownup/lib/ludics/fleetworker/farside.py"
+  mkdir "$ownup/$1" && echo "# $1" > "$ownup/$1/SKILL.md" &&
+    sed "s/issue-planning|ocannl-sweep/$1|&/" "$far" > "$TMP/own-far" && ! cmp -s "$TMP/own-far" "$far" && cat "$TMP/own-far" > "$far" &&
+    git -C "$ownup" add -A && git -C "$ownup" commit -q -m "$1" && git -C "$ownup" push -q origin main || ko "could not land $1 (setup)"
+}
+own_behind() { [ "$(git -C "$own" rev-parse HEAD)" = "$(git -C "$ownup" rev-parse HEAD~1)" ] || ko "the served checkout is not one commit behind (setup)"; }
+own_current() { [ "$(git -C "$own" rev-parse HEAD)" = "$(git -C "$ownup" rev-parse HEAD)" ]; }
+OWN=(env FLEET_SKILLS_REPO="$own" "$own/issue-wave/scripts/fleet-worker.sh")
+cp -R "$TMP/dispatcher" "$own" && for s in issue-wave ship-pr wait-and-proceed after-merge; do
+  mkdir -p "$own/$s" && echo "# $s" > "$own/$s/SKILL.md" || ko "could not write the served $s (setup)"
+done
+git init -q --bare -b main "$TMP/own.git" && git -C "$own" init -q -b main && git -C "$own" add -A && git -C "$own" commit -q -m served &&
+  git -C "$own" remote add origin "$TMP/own.git" && git -C "$own" push -q -u origin main && git clone --no-local -q "$TMP/own.git" "$ownup" ||
+  ko "could not stage the coordinator's served checkout (setup)"
+link_skills "$own"
+own_lands fresh-skill; own_behind
+expect "a launch from a checkout one commit behind a new top-level skill succeeds" 0 "^LAUNCHED testbox/w-own " -- \
+  "${OWN[@]}" launch testbox w-own --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+own_current && grep -q "^REFRESH OK testbox .*(fast-forwarded from " <<<"$out" &&
+  ok "...its own checkout brought to main first" || ko "the launching checkout was not refreshed: $out"
+settle w-own
+own_lands fresher-skill; own_behind
+expect "...and so does a preflight run alone" 0 "^PREFLIGHT OK testbox " -- "${OWN[@]}" preflight testbox --no-probe
+own_lands freshest-skill; git -C "$own" commit -q --allow-empty -m "a commit of its own"; ownhead=$(git -C "$own" rev-parse HEAD)
+expect "a checkout that cannot fast-forward refuses the launch, saying why" 1 \
+  "^LAUNCH REFUSED testbox/w-own2: the coordinator's own checkout .* is not at main, and the box was not asked: REFRESH FAILED testbox: main does not fast-forward to origin/main" -- \
+  "${OWN[@]}" launch testbox w-own2 --target-repo example/project --kind claude --brief "$brief" --cwd "$proj"
+[ "$(git -C "$own" rev-parse HEAD)" = "$ownhead" ] && [ ! -e "$ISSUE_WAVE_STATE/workers/w-own2" ] &&
+  ok "...never reset, and nothing started" || ko "the diverged checkout moved, or a worker was recorded"
+link_skills "$repo"
 # The launch's far side re-reads the tmux server just before new-session (ludics-lite#327): the
 # base gate between it and the preflight can take minutes. Here the server turns stale during it.
 printf 'PATH=%s\nROCM_PATH=/usr\n' "$PATH" > "$TMP/genv-late"; rm -f "$TMP/stale-now"

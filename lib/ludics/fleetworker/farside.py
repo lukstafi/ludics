@@ -1413,7 +1413,8 @@ printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (ch
 # freshness half of the preflight, for a box the fleet reaches for work without launching a worker
 # there. Only `launch` and `preflight` ever fast-forwarded a checkout, so a box that only EXECUTES
 # kept a stale one indefinitely (tuf-amd-linux sat at 0f7de3d, without `execution hold`, until a
-# hand-run preflight). Arg: the fetch bound, which also bounds the wait for the checkout's lock: a
+# hand-run preflight). Args: the fetch bound, then the bound on the wait for the checkout's lock (an
+# arithmetic expression; the fetch bound when absent): a
 # holder (a preflight, another refresh) may still fail, so a busy lock is waited out and the
 # checkout then checked here, never read as refreshed by someone else (PR #379 review).
 # Exit 0 current or fast-forwarded, 1 not refreshed (divergent, fetch failed, lock never free): the
@@ -1421,7 +1422,7 @@ printf '%s\n' "PREFLIGHT OK $BOX skills=$(echo "$head" | cut -c1-9)${other:+ (ch
 REFRESH = r"""fetch_timeout="$1"
 refuse=""
 note() { refuse="$refuse; $*"; }
-checkout_lock "$fetch_timeout" "REFRESH FAILED $BOX"; lrc=$?
+checkout_lock $((${2:-$1})) "REFRESH FAILED $BOX"; lrc=$?
 if [ "$lrc" -eq 2 ]; then echo "REFRESH FAILED $BOX: no skills checkout at $repo"; exit 1; fi
 [ "$lrc" -eq 0 ] || exit 1
 skills_freshness "$fetch_timeout"

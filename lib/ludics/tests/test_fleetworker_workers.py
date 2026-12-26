@@ -10,11 +10,13 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import call, patch
@@ -23,9 +25,10 @@ from typing import Any, cast
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli
+from ludics.fleetworker import __main__ as fleet_main
 from ludics.fleetworker import farside, farsideclose, gate, lease, preflight, transport, workers
 from ludics.fleetworker.__main__ import usage_text
-from ludics.fleetworker.config import load_config
+from ludics.fleetworker.config import Config, load_config
 from ludics.fleetworker.gate import uri
 from ludics.fleetworker.preflight import siblings_of, slots_report
 from ludics.fleetworker.supervision import (
@@ -113,6 +116,93 @@ class FetchTimeout(unittest.TestCase):
             self.assertIn("FLEET_FETCH_TIMEOUT", str(caught.exception))
             gate.assert_not_called()
             board.assert_not_called()
+
+
+class Replaced(Exception):
+    """The process image was replaced: what a successful ``os.execv`` is to its caller."""
+
+
+class OwnCheckout(unittest.TestCase):
+    """preflight.py's THE COORDINATOR'S CHECKOUT (ludics#2113)."""
+
+    def setUp(self) -> None:
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="own-checkout."))
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.brief = os.path.join(self.dir, "brief.md")
+        Path(self.brief).write_text("the brief\n", encoding="utf-8")
+        self.shim = os.path.join(self.dir, "issue-wave", "scripts", "fleet-worker.sh")
+
+    def config(self, *, served: str = "", **env: str) -> Config:
+        return load_config(self.shim, {"FLEET_LOCAL_BOX": "box", "FLEET_SKILLS_REPO": served or self.dir, **env}, host="box")
+
+    def spec(self, name: str) -> list[str]:
+        return ["local", name, "--target-repo", "o/r", "--kind", "codex", "--brief", self.brief, "--cwd", "/checkout",
+                "--status", os.path.join(self.dir, f"{name}.json")]
+
+    def call(self, cfg: Config, verb: str, args: list[str], refresh: Done) -> tuple[int, str, Any, Any]:
+        """The verb over a refresh that answered ``refresh``: its exit, stdout, and the refresh and exec mocks."""
+        run = workers.cmd_launch if verb == "launch" else preflight.cmd_preflight
+        with (patch.object(preflight, "run_on", return_value=refresh) as far, patch.object(os, "execv", side_effect=Replaced) as execv,
+              patch.object(signal, "signal"), patch.object(workers, "anchor_gate", return_value=7) as anchor,
+              patch.object(workers, "run_on") as box,
+              contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO())):
+            try:
+                rc = run(cfg, args)
+            except Replaced:
+                rc = -1
+            if refresh.rc != 0:
+                anchor.assert_not_called()
+            box.assert_not_called()
+        return rc, out.getvalue(), far, execv
+
+    def test_a_current_checkout_too_starts_again_with_the_same_words(self) -> None:
+        # Another launch may have moved the checkout after this process read its modules, so "already
+        # current" says nothing about what this process would send.
+        for verb, args in (("launch", self.spec("w")), ("launch", ["--batch", "/dev/stdin"]), ("preflight", ["box", "--no-probe"])):
+            with self.subTest(verb=verb, args=args):
+                cfg = replace(self.config(), lease_loss_status=6)
+                rc, _, far, execv = self.call(cfg, verb, args, Done(0, "REFRESH OK box skills=a (already current)\n"))
+                self.assertEqual(rc, -1)
+                self.assertTrue(far.call_args.args[2].endswith(farside.REFRESH))
+                execv.assert_called_once_with(self.shim, [self.shim, "--lease-status", "--own-refreshed", verb, *args])
+
+    def test_the_second_start_and_an_unserved_tree_go_on_unrefreshed(self) -> None:
+        for cfg in (replace(self.config(), own_refreshed=True), self.config(served="/elsewhere")):
+            rc, _, far, execv = self.call(cfg, "launch", self.spec("w"), Done(0, ""))
+            self.assertEqual(rc, 7, "the launch's first gate, reached")
+            far.assert_not_called()
+            execv.assert_not_called()
+
+    def test_the_mark_is_one_process_s_and_reaches_no_nested_command(self) -> None:
+        with (patch.object(fleet_main, "run_verb", return_value=0) as verb,
+              patch.object(fleet_main, "load_config", return_value=self.config())):
+            self.assertEqual(fleet_main.dispatch([self.shim, "--lease-status", "--own-refreshed", "launch", "box"]), 0)
+        cfg = verb.call_args.args[0]
+        self.assertEqual((cfg.own_refreshed, verb.call_args.args[1:]), (True, ("launch", ["box"])))
+        self.assertEqual(cfg.shim_command("launch"), [self.shim, "--lease-status", "launch"])
+
+    def test_a_checkout_that_cannot_be_refreshed_refuses_before_anything_is_asked(self) -> None:
+        failed = Done(1, "REFRESH FAILED box: main does not fast-forward to origin/main -- never reset\n")
+        batch = os.path.join(self.dir, "batch.json")
+        Path(batch).write_text(json.dumps([self.spec("b1"), self.spec("b2")]), encoding="utf-8")
+        for verb, args, label, statuses in (("launch", self.spec("w"), "LAUNCH REFUSED local/w", ("w",)),
+                                            ("launch", ["--batch", batch], "LAUNCH REFUSED batch[local/b1 local/b2]", ("b1", "b2")),
+                                            ("preflight", ["box"], "PREFLIGHT REFUSED box", ())):
+            with self.subTest(label=label):
+                rc, out, _, execv = self.call(self.config(), verb, args, failed)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{label}: the coordinator's own checkout {self.dir} is not at main, and the box was not asked:"
+                              " REFRESH FAILED box: main does not fast-forward to origin/main", out)
+                execv.assert_not_called()
+                for name in statuses:
+                    with open(os.path.join(self.dir, f"{name}.json"), encoding="utf-8") as f:
+                        status = json.load(f)
+                    self.assertEqual((status["exit"], status["outcome"]), (1, "pre-start"))
+
+    def test_the_refresh_waits_out_a_preflight_holding_the_lock_here(self) -> None:
+        cfg = self.config(FLEET_BOXES="box a b", FLEET_PROBE_TIMEOUT="11", FLEET_FETCH_TIMEOUT="13")
+        _, _, far, _ = self.call(cfg, "preflight", ["box"], Done(0, ""))
+        self.assertEqual(far.call_args.args[3], ["13", "13 + 11 + 7 * 30 + 90 + 20 * 2"])
 
 
 class StandingLaunch(unittest.TestCase):
