@@ -280,6 +280,7 @@ def run(session: GhSession, args: list[str]) -> int:
         die(
             "merge-build: no config to judge the pair by. Pass --config <file>, or name the repository",
             f"(--repo owner/name or REPO=) whose default branch's {CONFIG_FILE} merge would read.",
+            "--repo goes before the verb: pr-review.sh --repo owner/name merge-build ...",
         )
     where = checkout if checkout is not None else os.getcwd()
     root, remote = clone_of(repo, where)

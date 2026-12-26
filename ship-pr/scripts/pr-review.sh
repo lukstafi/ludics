@@ -540,8 +540,8 @@
 #      branch and no run for the tip exists to judge it. It settles at once, without the grace,
 #      when every commit on the first-parent path from the judged one up to the tip changes only
 #      paths within the workflow's own paths-ignore (ludics-lite#156). A `base --wait=N` in the
-#      band (grace, grace+SHIP_PR_CHECKS_INTERVAL) is WARNED about: it reaches the settle only on
-#      the single round the ceiling cap schedules, and only if the tip has not moved
+#      band (grace, grace+SHIP_PR_CHECKS_INTERVAL) is WARNED about: it leaves less than one
+#      interval of margin after the grace, which a tip that moves can use up
 #      (ludics-lite#175). `checks`/`merge` apply the
 #      grace to the head before calling a build signal ABSENT rather than not-created-yet
 #      (ludics-lite#24), and settle a run-less head at once on the same paths-ignore recognition,

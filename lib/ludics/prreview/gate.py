@@ -1648,7 +1648,7 @@ class Gate:
         told = ""
         last_sig = ""
         quiet_since: float | None = None
-        stopped_since: float | None = None
+        stopped_since: int | None = None
         named_cancellations: set[tuple[str, str]] = set()
         while True:
             if budget is not None:
@@ -1899,8 +1899,10 @@ class Gate:
                 break
             if now >= deadline:
                 break
-            if stopped_since is not None and now - stopped_since >= self.config.absent_grace and self.recover is None:
-                break
+            if stopped_since is not None and self.recover is None:
+                if now - stopped_since >= self.config.absent_grace:
+                    break
+                grace_ends = stopped_since + self.config.absent_grace
             # A recovery's Wait that names what it holds for (a settled red waiting on its run,
             # #1065) speaks for a round with no check left running, whose list would be empty.
             if self.verdict == "unjudged":
@@ -1950,8 +1952,9 @@ class Gate:
             else:
                 reason = "the build verdict is pending"
             #
-            # A round the run-creation grace alone holds is read again no later than its end: what holds
-            # it is then over, and a backoff step past it held a head for nothing (ludics#2107).
+            # A round that the run-creation grace or the stopped runs' grace alone holds is read again no
+            # later than its end: what holds it is then over, and a backoff step past it held a head for
+            # nothing (ludics#2107).
             last_pause = self._pause(pr, deadline, last_pause, sig != last_sig, reason,
                                      until=None if keep else grace_ends)
             last_sig = sig

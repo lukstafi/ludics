@@ -581,6 +581,60 @@ class WaitLoop(unittest.TestCase):
         self.assertIn("(waited 2 min: no run for the tip appeared", out)
         self.assertEqual(clock.slept, [30, 30, 30, 30], "four rounds of thirty seconds spend the grace")
 
+    def test_a_pause_ends_with_the_absence_grace(self) -> None:
+        """A round the absence grace alone holds is read again at its end, not a backoff step past it
+        (its third pause was 240 s)."""
+        green: dict[str, object] = {"conclusion": "success", "id": 1}
+        stopped: dict[str, object] = {"conclusion": "cancelled", "head_sha": C, "id": 9}
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None, "head_sha": C, "id": 9}
+        unproven: dict[str, Answer] = {f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
+            {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": A}]}]}),
+            f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "src/main.ml"}]})}
+        # The clock starts at 08:00:00Z: this run of the tip dates it 20 s old.
+        dated = runs({**green, "head_sha": C, "created_at": "2027-01-15T07:59:40Z"})
+        for name, answers, wait, code, slept, says in (
+            ("no run for the tip", world(C, runs({**green, "head_sha": A}), **unproven), 900, 0, [60, 120, 120],
+             "(waited 5 min: no run for the tip appeared"),
+            ("the tip's own run stopped", world(C, runs(stopped, {**green, "head_sha": A})), 900, 4, [60, 120, 120],
+             "no replacement appeared within the grace"),
+            ("a workflow with no run yet", world(C, dated, **newcomer()), 900, 0, [60, 120, 100], "green (tip"),
+            ("the wait's own end is sooner", world(C, runs({**green, "head_sha": A}), **unproven), 200, 4, [60, 120, 20],
+             "ceiling of 3 min reached"),
+            ("control: a run in flight is not held by the grace", world(C, runs(going)), 600, 4, [60, 120, 240, 180],
+             "ceiling of 10 min reached"),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as state:
+                clock = FakeClock()
+                rc, out, err, _ = base_run(answers, ["main", f"--wait={wait}"], clock=clock, state=state)
+                self.assertEqual((rc, clock.slept), (code, slept), out + err)
+                self.assertIn(says, out)
+
+    def test_a_ceiling_just_past_the_grace_promises_no_round(self) -> None:
+        """Which round settles depends on what else holds the wait, so the warning names the margin alone."""
+        def at(sha: str, rid: int, day: str, **more: object) -> dict[str, object]:
+            return {"conclusion": "success", "head_sha": sha, "id": rid, "created_at": f"2027-01-{day}:00:00Z", **more}
+        green = at(A, 5, "15T06")
+        going = at(B, 6, "15T07", status="in_progress", conclusion=None)
+        unproven: dict[str, Answer] = {f"repos/o/r/commits/{C}?per_page=100": json.dumps({"files": [{"filename": "src/x.ml"}]})}
+        for sha in (A, B):
+            unproven[f"repos/o/r/compare/{sha}...{C}?per_page=250"] = json.dumps(
+                {"total_commits": 1, "behind_by": 0, "commits": [{"sha": C, "parents": [{"sha": sha}]}]})
+        for name, pages, slept in (
+            ("nothing else holds it", [runs(green)], [60, 120, 120]),
+            ("an older run finishes during the last pause", [runs(going, green)] * 3 + [runs(at(B, 6, "15T07"), green)], [60, 120, 121]),
+            ("a stale page at the grace's end", [runs(green)] * 3 + [runs(at(H, 2, "10T06")), runs(green)], [60, 120, 120, 1]),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as state:
+                answers = world(C, "", **unproven)
+                answers["repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"] = pages
+                clock = FakeClock()
+                rc, out, err, _ = base_run(answers, ["main", "--wait=301"], clock=clock, state=state)
+                self.assertEqual((rc, clock.slept), (0, slept), out + err)
+                self.assertIn("base: --wait=301 is inside the 300s absence grace's own round"
+                              " (SHIP_PR_BASE_ABSENT_GRACE=300, SHIP_PR_CHECKS_INTERVAL=60). That leaves less than one"
+                              " poll interval of margin after the grace, and a tip that moves restamps the grace, which can"
+                              " use the margin up. Size it from the two knobs instead: --wait=360 or more", err)
+
     def test_a_docs_only_tip_settles_without_the_clock(self) -> None:
         answers = world(C, runs({"conclusion": "success", "head_sha": A}),
                         **{f"repos/o/r/compare/{A}...{C}?per_page=250": json.dumps(
@@ -1779,6 +1833,9 @@ class AdvisoryStopped(unittest.TestCase):
                     "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}))
                 self.assertEqual(rc, code, out)
                 self.assertEqual(line in out, code == 1, out)
+                self.assertEqual(
+                    f"  advisory-red  ci — failure at {C[:8]} (2026-09-10T00:58:00Z), under another commit's newer run,"
+                    f" only in advisory job(s): {MAC} (failure)  https://x/1001\n" in out, code == 0, out)
                 if code == 0:
                     self.assertEqual(rows, [{"workflow": "ci", "sha": C, "run": "5", "job": MAC, "conclusion": "failure"}])
 
@@ -1996,6 +2053,18 @@ class InterimChain(unittest.TestCase):
             rc, out, err, gh = base_run(answers, args, clock=FakeClock(), gate=gate_by(verdicts or {}),
                                         knobs={"SHIP_PR_BASE_ABSENT_GRACE": "0"})
         return rc, out + err, gh
+
+    def test_a_pause_ends_with_a_newcomers_window_behind_the_interims_green(self) -> None:
+        """The absence grace again (``WaitLoop``'s case), held by the last read before the interim's green."""
+        page: list[dict[str, object]] = [
+            {"status": "in_progress", "conclusion": None, "head_sha": C, "id": 10, "created_at": "2027-01-15T07:59:40Z"},
+            {"conclusion": "success", "head_sha": Z, "id": 1}]
+        clock = FakeClock()
+        with tempfile.TemporaryDirectory() as state:
+            rc, out, err, _ = base_run({**self._world(page), **newcomer()},
+                                       ["main", "--wait=900", "--interim"], clock=clock, state=state, gate=gate_by({}))
+        self.assertEqual((rc, clock.slept), (0, [60, 120, 100]), out + err)
+        self.assertIn("green, interim", out)
 
     def test_a_chain_of_green_roll_forwards_is_green_and_names_every_link(self) -> None:
         rc, out, _ = self._base(self._world())
@@ -2312,17 +2381,23 @@ def leg_row(leg: str, verdict: str = "pass", sha: str = C, hour: int = 9, rid: s
 BOTH = leg_row("linux") + leg_row("macos")
 
 
+def newcomer() -> dict[str, Answer]:
+    """``other``, a push workflow with no run on the branch, beside ``ci``."""
+    other = ".github/workflows/other.yml"
+    return {
+        "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [
+            {"id": 1, "name": "ci", "path": CI_YML}, {"id": 2, "name": "other", "path": other}]}),
+        "repos/o/r/actions/workflows/2": json.dumps({"path": other}),
+        "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(),
+        f"repos/o/r/contents/{other}?ref={C}": "on: push\n"}
+
+
 def undated_tip_world() -> dict[str, Answer]:
     """A tip whose declared legs all passed, beside a push workflow with no run on the branch and no run at the
     tip to date it by."""
-    older, other = runs({"conclusion": "success", "head_sha": A, "id": 1}), ".github/workflows/other.yml"
-    return world(C, older, **{
-        "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [
-            {"id": 1, "name": "ci", "path": CI_YML}, {"id": 2, "name": "other", "path": other}]}),
+    older = runs({"conclusion": "success", "head_sha": A, "id": 1})
+    return world(C, older, **newcomer(), **{
         "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=100": older,
-        "repos/o/r/actions/workflows/2": json.dumps({"path": other}),
-        "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(),
-        f"repos/o/r/contents/{other}?ref={C}": "on: push\n",
         f"repos/o/r/contents/.github/integration-legs?ref={C}": LEGS})
 
 
@@ -2363,15 +2438,37 @@ class IntegrationLegs(unittest.TestCase):
         answers.update(more or {})
         return answers
 
-    def _base(self, answers: dict[str, Answer], records: str, *flags: str, clock: FakeClock | None = None) -> tuple[int, str, Endpoints]:
+    def _base(self, answers: dict[str, Answer], records: str, *flags: str, clock: FakeClock | None = None,
+              state: str = "") -> tuple[int, str, Endpoints]:
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "records")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(records)
             args = ["main", "--integration-records", path, *(flags or ("--wait=0", "--snapshot", "--interim"))]
             rc, out, err, gh = base_run(answers, [a.replace("@DIR@", d) for a in args], clock=clock or FakeClock(),
-                                        gate=gate_stub("red", "o/r#7: red"))
+                                        gate=gate_stub("red", "o/r#7: red"), state=state)
         return rc, out + err, gh
+
+    def test_a_pause_ends_with_a_newcomers_window_behind_the_legs_green(self) -> None:
+        """The absence grace again (``WaitLoop``'s case), held by the last read before the legs' green."""
+        now = "2027-01-15T07:59:40Z"
+        flying: dict[str, object] = {**self.FLYING, "head_sha": C, "id": 9, "created_at": now}
+        # A third workflow, stopped over its own green at the tip, is held by the grace from the wait's start.
+        third: dict[str, object] = {"workflow_id": 3, "name": "third", "head_sha": C}
+        stopped: dict[str, Answer] = {
+            "repos/o/r/actions/workflows?per_page=100": json.dumps({"workflows": [
+                {"id": 1, "name": "ci", "path": CI_YML}, {"id": 2, "name": "other", "path": ".github/workflows/other.yml"},
+                {"id": 3, "name": "third", "path": ".github/workflows/third.yml"}]}),
+            "repos/o/r/actions/workflows/3/runs?branch=main&event=push&per_page=10": runs(
+                {**third, "conclusion": "cancelled", "id": 31, "created_at": now},
+                {**third, "conclusion": "success", "id": 30, "created_at": "2027-01-15T07:00:00Z"})}
+        for name, more in (("alone", {}), ("beside a stopped workflow, whose grace ends later", stopped)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as state:
+                clock = FakeClock()
+                rc, out, _ = self._base(self._world(flying, self.OLDER, more={**newcomer(), **more}), BOTH, "--wait=900",
+                                        clock=clock, state=state)
+                self.assertEqual((rc, clock.slept), (0, [60, 120, 100]), out)
+                self.assertIn("ci judged by integration legs", out)
 
     def test_both_legs_stand_in_for_a_push_run_that_has_not_judged_the_tip(self) -> None:
         line = (f"o/r main: green (tip {C[:8]}; ci judged by integration legs linux w-linux-9 on tuf,"

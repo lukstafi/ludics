@@ -273,7 +273,8 @@ minutes for a re-arm. ``merge --slot-wait <seconds>`` (and ``merge-build``'s), e
 ``SHIP_PR_MERGE_SLOT_WAIT``, sets it outright, shorter or longer: whole seconds, at least 1 and at
 most ``SLOT_WAIT_MAX`` (a day, which also caps the default; knobs.py). It sets
 the free-slot wait only; the window wait keeps its own bound. A slot that refuses (exit 1, its
-``EXECUTION SLOT REFUSED`` line forwarded above) leaves the build unstarted: exit 3, and the refusal
+``EXECUTION SLOT REFUSED`` line forwarded above; or exit 4, the anchor's registry unread, its lines
+forwarded too) leaves the build unstarted: exit 3, and the refusal
 names the wait it had, what set it, and the override.
 
 MERGE TURNS (#1921). ``.github/ship-pr-merge-turns`` on the default branch, holding the one line

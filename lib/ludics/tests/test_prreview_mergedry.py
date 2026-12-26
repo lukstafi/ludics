@@ -307,6 +307,7 @@ class DryRun(Repo):
         done = self.dry("--base", tip, "--head", head)
         self.assertEqual(done.returncode, 2, "no config and no repository")
         self.assertIn("Pass --config <file>", done.stderr)
+        self.assertIn("--repo goes before the verb: pr-review.sh --repo owner/name merge-build ...", done.stderr)
         cfg = self.config("command true\ninput *\n")
         done = self.dry("--base", "no-such-rev", "--head", head, "--config", cfg)
         self.assertEqual(done.returncode, 2, done.stderr)
