@@ -123,6 +123,31 @@ class WaveFile(unittest.TestCase):
                     wave.parse_wave("/tmp/x/wave.json", broken)
                 self.assertIn(word, str(caught.exception))
 
+    def test_no_checkout_holds_a_dotdot_component(self) -> None:
+        good = wave_data("/tmp/x")
+        leg, loop = good["legs"]["gpu-box"], good["loops"]["cc"]
+        spare = {"cpu": True, "reserve_slot": True}
+
+        def every(path: str) -> dict[str, dict[str, Any]]:
+            return {
+                "the wave file.checkout": {"checkout": path},
+                "hosts.rog.checkout": {"hosts": {"rog": {"checkout": path, "scratch": "/s"}}},
+                "legs.gpu-box.checkout": {"legs": {"gpu-box": {**leg, "checkout": path}}},
+                "loops.cc.checkout": {"loops": {"cc": {**loop, "checkout": path}}},
+                "loops.cc.standby.checkout": {"loops": {"cc": {**loop, **spare, "standby": {"box": "minix", "checkout": path}}}},
+                "places.minix.checkout": {"places": {"minix": {"needs": ["cc"], "checkout": path}}},
+            }
+
+        for key, broken in every("/a/../b").items():
+            with self.subTest(key), self.assertRaises(ValueError) as caught:
+                wave.parse_wave("/tmp/x/wave.json", {**good, **broken})
+            self.assertEqual(str(caught.exception), f'{key} must hold no .. component, not "/a/../b"')
+        # Two dots inside a name are no such component, and no reservation names a host's scratch.
+        for key, kept in every("/a/..b/c..").items():
+            with self.subTest(key):
+                wave.parse_wave("/tmp/x/wave.json", {**good, **kept})
+        wave.parse_wave("/tmp/x/wave.json", {**good, "hosts": {"rog": {"checkout": "/a", "scratch": "/s/../t"}}})
+
 
 class WorkerDefaults(unittest.TestCase):
     """``wave defaults``: a project's own lineup, or the default one, whoever coordinates."""

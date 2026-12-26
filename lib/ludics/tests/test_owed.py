@@ -99,6 +99,12 @@ class Selections(unittest.TestCase):
             ("scripts/wake-lab-wsl.sh", [f"{BASH} scripts/test-wake-lab{name}.sh" for name in ("", "-linux")]),
             ("scripts/wake-lab-idle.sh", [f"{BASH} scripts/test-wake-lab-idle.sh"]),
             ("scripts/run-python-tests.py", [f"{BASH} python3 scripts/test-python-shards.py"]),
+            *((f"scripts/check-{guard}.sh", [f"{BASH} scripts/test-check-{guard}.sh"]) for guard in (
+                "bidi-controls", "jq-shapes", "mkdir-claims", "parse-guards", "ps-pipes", "scratch-dirs")),
+            ("scripts/check-prompts.sh", units("checkprompts_cli", "checkprompts_cli_checks")),
+            ("scripts/check-silent-setup.sh", [f'{LAUNCH} "section call listing" "section leftover check"',
+                                               f"{BASH} scripts/test-preflight.sh"]),
+            ("scripts/guard-import-closure.py", [f"{BASH} scripts/test-preflight.sh"]),
             ("lib/ludics/README.md", ["scripts/py -m unittest ludics.tests.test_owed"]),
         ):
             with self.subTest(path):

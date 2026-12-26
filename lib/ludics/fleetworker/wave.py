@@ -51,7 +51,8 @@ missing, or a value of the wrong shape is a usage refusal (exit 2) before anythi
   wave              the wave id                                       required
   repository        <owner>/<name>: the PR repository, the worktrees' required
   checkout          the local primary checkout (absolute); worktrees  required
-                    go under ``<checkout>-worktrees/`` (``launch``'s convention, farside.py)
+                    go under ``<checkout>-worktrees/`` (``launch``'s convention, farside.py).
+                    This and every ``checkout`` below hold no ``..`` component
   worker_prefix     the worker is ``<prefix>-<N>`` (``<prefix>-<task>`` required
                     for a --source task, ``<prefix>-<N>-<stage>`` with
                     ``wave prep --stage``), its branch ``<kind>/<worker>``
@@ -341,7 +342,7 @@ from ludics import cli
 from ludics.fleetworker.briefparts import BUILTIN
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.registry import LEG_NAME, LOOP_PURPOSE, WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, ref_name_ok
+from ludics.fleetworker.registry import LEG_NAME, LOOP_PURPOSE, WINDOW_DEADLINE_MAX, WORKER_TRANSPORTS, dotted, ref_name_ok
 from ludics.fleetworker.transport import run
 from ludics.fleetworker.wavebrief import NAME, cmd_render, write_atomically
 
@@ -613,6 +614,15 @@ def absolute(obj: dict[str, Any], key: str, what: str) -> str:
     return value.rstrip("/") or "/"
 
 
+def checkout_path(obj: dict[str, Any], key: str, what: str) -> str:
+    """An ``absolute`` path the registry takes as a checkout: it refuses a ``..`` in a new record, which
+    would otherwise surface only at the first prep or loop."""
+    value = absolute(obj, key, what)
+    if dotted(value):
+        raise ValueError(f"{what}.{key} must hold no .. component, not {json.dumps(value)}")
+    return value
+
+
 def var_map(value: Any, what: str) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ValueError(f"{what} must be an object of NAME: text")
@@ -795,7 +805,7 @@ def parse_places(value: Any, hosts: dict[str, Host], legs: dict[str, Leg], agent
             (f"hosts.{box}.checkout", hosts[box].checkout if box in hosts else ""),
             (f"legs.{box}.checkout", legs[box].checkout if box in legs else ""),
             ("checkout (the agent host's)", checkout if box == agent_host else "")) if clone}
-        own = absolute(entry, "checkout", what) if "checkout" in entry else ""
+        own = checkout_path(entry, "checkout", what) if "checkout" in entry else ""
         clones: set[str] = set(known.values()) | ({own} if own else set[str]())
         if len(clones) > 1:
             said = "; ".join(f"{where} {json.dumps(clone)}" for where, clone in
@@ -851,7 +861,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         problem = keys_problem(entry, what, HOST_REQUIRED, ())
         if problem:
             raise ValueError(problem)
-        hosts[box] = Host(box, absolute(entry, "checkout", what), absolute(entry, "scratch", what))
+        hosts[box] = Host(box, checkout_path(entry, "checkout", what), absolute(entry, "scratch", what))
     legs: dict[str, Leg] = {}
     for box, entry in objects(top.get("legs", {}), "legs").items():
         what = f"legs.{box}"
@@ -864,7 +874,7 @@ def parse_wave(path: str, data: Any) -> Wave:
         if suffix == "base" or any(leg.suffix == suffix for leg in legs.values()):
             raise ValueError(f"{what}.suffix {json.dumps(suffix)} is another leg's, or the reserved name base: each leg's payload"
                              " file is named by its suffix")
-        legs[box] = Leg(box, absolute(entry, "checkout", what), suffix, text(entry, "purpose", what),
+        legs[box] = Leg(box, checkout_path(entry, "checkout", what), suffix, text(entry, "purpose", what),
                         var_map(entry.get("vars", {}), f"{what}.vars"))
     loops: dict[str, Loop] = {}
     for name, entry in objects(top.get("loops", {}), "loops").items():
@@ -895,7 +905,7 @@ def parse_wave(path: str, data: Any) -> Wave:
             problem = keys_problem(spare, f"{what}.standby", ("box", "checkout"), ())
             if problem:
                 raise ValueError(problem)
-            standby = Standby(text(spare, "box", f"{what}.standby", WORD), absolute(spare, "checkout", f"{what}.standby"))
+            standby = Standby(text(spare, "box", f"{what}.standby", WORD), checkout_path(spare, "checkout", f"{what}.standby"))
             if standby.box == box:
                 raise ValueError(f"{what}.standby.box must be another box than {what}.box")
         failover: Any = entry.get("failover_after", FAILOVER_AFTER)
@@ -930,14 +940,14 @@ def parse_wave(path: str, data: Any) -> Wave:
         if "overdue_after" in entry and not LOOP_PURPOSE.match(str(entry.get("purpose", ""))):
             raise ValueError(f"{what}.overdue_after needs a purpose naming a backend, 'GPU integration loop, <backend>: ...'"
                              " (only such a loop is counted, tiprun.py's THE COVERAGE)")
-        loops[name] = Loop(name, box, text(entry, "purpose", what), absolute(entry, "checkout", what),
+        loops[name] = Loop(name, box, text(entry, "purpose", what), checkout_path(entry, "checkout", what),
                            text(entry, "tip", what), list(cast(list[str], command)), bool(entry.get("cpu", False)),
                            bool(entry.get("integration", False)), poll, reserve, standby, failover, str(backend),
                            str(red_lines), str(leg), bool(entry.get("wake", False)), overdue)
     review, reviews_by_kind = parse_review(top["review"]) if "review" in top else (None, {})
     planning = parse_planning(top["planning"]) if "planning" in top else None
     repository = text(top, "repository", w, REPOSITORY)
-    agent_host, checkout = text(top, "agent_host", w, WORD), absolute(top, "checkout", w)
+    agent_host, checkout = text(top, "agent_host", w, WORD), checkout_path(top, "checkout", w)
     places = parse_places(top.get("places", {}), hosts, legs, agent_host, checkout)
     return Wave(
         path=path,

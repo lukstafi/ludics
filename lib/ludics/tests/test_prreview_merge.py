@@ -869,7 +869,7 @@ class Turns(unittest.TestCase):
               self.assertRaises(cli.Exit) as caught):
             merge.run()
         self.assertEqual((caught.exception.rc, self.landed), (3, []))
-        self.assertEqual(asked, ["pr-review.sh merge -C '/a clone' 'o/r#7' --wait --slot-wait 9 -- --subject '~/s' --body $'one\\ntwo'"],
+        self.assertEqual(asked, ["pr-review.sh merge -C /a\\ clone o/r#7 --wait --slot-wait 9 -- --subject \\~/s --body $'one\\ntwo'"],
                          "one line, whatever the words hold")
         self.assertEqual(self.err.getvalue().count("release acknowledged"), 1)
         waits = mock.Mock(side_effect=AssertionError("the lease was not free"))

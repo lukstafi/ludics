@@ -75,6 +75,15 @@ FILES = (
     "scripts/python-test-cuts.txt",
     "scripts/python-timings.py",
     "scripts/run-python-tests.py",
+    "scripts/check-bidi-controls.sh",
+    "scripts/check-jq-shapes.sh",
+    "scripts/check-mkdir-claims.sh",
+    "scripts/check-parse-guards.sh",
+    "scripts/check-prompts.sh",
+    "scripts/check-ps-pipes.sh",
+    "scripts/check-scratch-dirs.sh",
+    "scripts/check-silent-setup.sh",
+    "scripts/guard-import-closure.py",
 )
 type SuiteMap = dict[str, list[tuple[str, ...]]]
 README = "lib/ludics/README.md"
