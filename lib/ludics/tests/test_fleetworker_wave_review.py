@@ -1,6 +1,7 @@
 """Wave review checkpoints, verdicts and reviewer dispatch."""
 
 import contextlib
+import errno
 import fcntl
 import glob
 import io
@@ -703,6 +704,22 @@ class Review(WaveDirCase):
                     self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
                 self.assertRegex(out, r"(?m)^WAVE REVIEW NOTE t42: .*its open review threads are not known \(.*" + re.escape(why))
                 self.assertIn("decision=cleared", out)
+
+    def test_a_thread_read_that_cannot_be_started_holds_no_confirm(self) -> None:
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        started = proc.run_tool
+
+        def run_tool(name: str, args: Any, **more: Any) -> proc.Completed:
+            if "graphql" in args:
+                raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+            return started(name, args, **more)
+
+        with self.world(verdict="VERDICT: clean"), mock.patch.object(proc, "run_tool", side_effect=run_tool):
+            rc, out, _ = self.review(kind="confirm")
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+        self.assertIn(f"its open review threads are not known (gh could not be started: {os.strerror(errno.EAGAIN)})", out)
+        self.assertIn("decision=cleared", out)
 
     def test_a_confirm_names_its_round_and_steers_a_stuck_parser_from_round_three(self) -> None:
         """ludics#1447: the round is 1 + the PR's earlier confirms, --again rounds and ambiguous posts included;

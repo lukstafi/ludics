@@ -1038,25 +1038,28 @@ def read_findings(cfg: Config, call: Call) -> None:
                                       for url in dict.fromkeys(e.url for e in call.findings))
 
 
-def open_threads(cfg: Config, call: Call) -> list[str]:
-    """OPEN THREADS: a line for each, or none, a read that fails included (a NOTE says so)."""
+def open_threads(cfg: Config, call: Call) -> list[tuple[str, str]]:
+    """OPEN THREADS: each one's id and the line that names it to the worker, or none, a read that fails
+    included (a NOTE says so)."""
     from ludics.fleetworker.assign import github
 
     try:
         read = unresolved_threads(github(cfg), call.wave.repository, call.pr, threads_page_cap(cfg.env))
     except cli.Exit as stopped:  # gh refused an argument, or a SHIP_PR_* setting does not parse
         read = WalkUnread(stopped.message)
+    except OSError as exc:  # gh could not be started: a fork refused for want of processes or memory
+        read = WalkUnread(f"gh could not be started: {exc.strerror}")
     match read:
         case WalkRejected(line=why) | WalkUnread(line=why):
             cli.say(f"WAVE REVIEW NOTE {call.task}: {call.where}: its open review threads are not known ({why}); the confirm"
                     " goes on, and pr-review.sh merge reads them again")
             return []
         case OpenThreads(rows=rows):
-            named: list[str] = []
+            named: list[tuple[str, str]] = []
             for row in rows:
                 ident, author, path, _original, _current = tab_fields(row, 5)
                 url = thread_url(call.wave.repository, call.pr, ident)
-                named.append(f"{ident} by {author} on {shell_quote(path)}: {url}")
+                named.append((ident, f"{ident} by {author} on {shell_quote(path)}: {url}"))
             return named
 
 
@@ -1308,9 +1311,9 @@ def message_of(call: Call, verdict: Verdict, comment: str) -> str:
             " this message is a new head: ask again before merging it.\n")
 
 
-def threads_message(call: Call, threads: list[str]) -> str:
+def threads_message(call: Call, threads: list[tuple[str, str]]) -> str:
     """The answer to a confirm asked for over OPEN THREADS."""
-    listed = "\n".join(f"- {thread}" for thread in threads)
+    listed = "\n".join(f"- {line}" for _, line in threads)
     return (f"MERGE NOT CLEARED {call.pr} {call.sha}\nNo review ran: {len(threads)} review thread(s) of"
             f" {call.wave.repository}#{call.pr} are still open, and the merge would refuse on them.\n\n{listed}\n\n"
             f"{threads_advice(call.wave.repository, call.pr)}. Then end your turn with"
@@ -1453,7 +1456,7 @@ def reviewed_locked(cfg: Config, call: Call) -> int:
             raise call.refused(f"no at-open review of #{call.pr} is recorded{note} under {call.path('reviews')}; nothing to confirm")
         reviewed_ref = at_open_ref(earlier)
         if call.kind == "confirm" and (threads := open_threads(cfg, call)):
-            ids = ", ".join(thread.split(" ", 1)[0] for thread in threads)
+            ids = ", ".join(ident for ident, _ in threads)
             if not call.dry_run:
                 if os.path.exists(call.stem + ".json"):
                     set_aside(call)  # an unposted record of an earlier at-open: left here, it would refuse the next --again
