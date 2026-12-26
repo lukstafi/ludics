@@ -775,6 +775,59 @@ class NudgeRead(unittest.TestCase):
                 self.assertEqual(gh.calls.count(PUSH_LOG), 1)
                 self.assertNotIn(f"repos/o/r/commits/{HEAD}", gh.calls)
 
+    def test_only_a_completed_row_gives_the_head_a_thumb_without_the_push(self) -> None:
+        """ludics#2101: a row naming the head gave it the 👍 whatever the row said. What each row
+        answers over a 👍 from before the head's push, from after it, and under an unread push."""
+        def record(status: str, unresolved: bool | None) -> str:
+            return "<!-- codex-review-state:v1 " + json.dumps({"code_review": {
+                "commit_sha": HEAD, "has_any_findings": unresolved, "has_unresolved_findings": unresolved,
+                "status": status}}) + " -->\n"
+
+        done, failed = "✅ **Completed**", "⚠️ **Failed**"
+        for name, status, rec, commit, before, after, unread in (
+            ("Completed, no record", done, "", HEAD[:7], "approved", "approved", "approved"),
+            ("Completed clean", done, record("completed", False), HEAD[:7], "approved", "approved", "approved"),
+            ("Completed, no findings recorded", done, record("completed", None), HEAD[:7],
+             "failed", "approved", "expected"),
+            ("Completed, findings unresolved", done, record("completed", True), HEAD[:7],
+             "expected", "approved", "expected"),
+            ("Completed in another shape", "✅ Completed", "", HEAD[:7], "expected", "approved", "expected"),
+            ("Completed naming no commit", done, record("completed", None).replace(f'"{HEAD}"', "null"), "",
+             "expected", "approved", "expected"),
+            ("Failed", failed, "", HEAD[:7], "failed", "approved", "expected"),
+            ("Skipped", "⏭️ **Skipped**", "", HEAD[:7], "expected", "approved", "expected"),
+            ("a word not known", "🌀 **Queued**", "", HEAD[:7], "expected", "approved", "expected"),
+            # Newer than the 👍, it is the round in flight whoever's the 👍 is.
+            ("Running", "🔄 **Running**", "", HEAD[:7], "reviewing", "reviewing", "reviewing"),
+            # The app has not taken the head up, so the 👍 is not the head's, whatever the word.
+            ("Completed on another head", done, "", "b" * 7, "expected", "expected", "expected"),
+            ("Failed on another head", failed, "", "b" * 7, "expected", "expected", "expected"),
+            ("Running on another head", "🔄 **Running**", "", "b" * 7, "expected", "expected", "expected"),
+        ):
+            row = comment(5, iso(100), (
+                f"<!-- codex-pull-request-review-summary -->\n{rec}| Review | Status | Commit | Trigger |\n"
+                f'| 📝 **Code Review** | {status} <relative-time datetime="{iso(100)}">x</relative-time>'
+                f" | {f'`{commit}`' if commit else '—'} | New commits |"))
+            for when, plus, pushed, want in (("before", 600, iso(500), before), ("after", 200, iso(500), after),
+                                             ("unread", 600, "yesterday", unread)):
+                with self.subTest(name, when=when):
+                    got = run_state(feeds(reactions=[reaction("+1", iso(plus))], comments=[row], head_at=iso(500),
+                                          pushed_at=pushed, created=iso(9000)))
+                    self.assertEqual(got.tok, want, got.detail)
+
+    def test_a_running_row_older_than_the_thumb_leaves_it_to_the_push(self) -> None:
+        """ludics#2101: a head pushed away and back keeps its old Running row, and the 👍 over it may
+        be the other head's."""
+        row = comment(5, iso(800), (
+            "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+            f'| 📝 **Code Review** | 🔄 **Running** since <relative-time datetime="{iso(800)}">x</relative-time>'
+            f" | `{HEAD[:7]}` | New commits |"))
+        for pushed, want in ((900, "approved"), (500, "expected")):
+            with self.subTest(pushed):
+                got = run_state(feeds(reactions=[reaction("+1", iso(600))], comments=[row], head_at=iso(950),
+                                      pushed_at=iso(pushed), created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
+
     def test_a_receipt_binds_to_a_push_read_as_it_approves(self) -> None:
         """Review of #1998: a head pushed away and back between two polls keeps its first push in
         the watch, which must not approve it by a receipt whose request was the other head's."""

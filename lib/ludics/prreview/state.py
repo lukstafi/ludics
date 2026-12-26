@@ -19,9 +19,11 @@ each state's meaning in brief and what to do on it):
   posts no review, only the reaction. A 👍 carries no commit, and the app takes it down only when
   it raises the 👀 for the next head, so it is matched to the head through the summary comment,
   whose newest Code Review row names the commit the app last took up: a 👍 under a row naming
-  another commit is a previous head's, and the head reads ``expected`` (ludics-lite#418). Only
-  where no row is read does a clock stand in, and only as a clock can prove: the 👍 approves when
-  it is later than the head's push (``_push``, ludics#2034). One from before the push, or from its
+  another commit is a previous head's, whatever that row's status, and the head reads ``expected``
+  (ludics-lite#418). A row naming the head gives it the 👍 only when it says the round completed
+  (``_row_gives_thumb``, ludics#2101): a run that failed or is still going on this head can leave
+  an earlier head's 👍 up. Under any other row, and where no row is read, a clock stands in, and
+  only as a clock can prove: the 👍 approves when it is later than the head's push (``_push``, ludics#2034). One from before the push, or from its
   own second, is no approval, and neither is any 👍 while the push does not read: the state goes on
   without it, and the ``expected`` line names the unread push. Residual, stated: an earlier head's
   👍 that lands after the push reads as this head's.
@@ -72,8 +74,9 @@ each state's meaning in brief and what to do on it):
   push (``_pushed_at``) and the PR's creation, both read, else ``expected``. The status line gives the nudge and then the new head in order, since no feed records a
   reaction-only success reliably enough to say which is due. A failed attempt is not a round.
 - A run the app started and could not finish (ludics-lite#453): the newest row "⚠️ **Failed**" on
-  the head, with no review and no 👍, read fail-closed (only that row shape, only on the head, no
-  👍 on the PR, nothing from the reviewer inside the run, no request since the row). Once a
+  the head, with no review and no 👍 for it, read fail-closed (only that row shape, only on the
+  head, no 👍 on the PR but one from before the head arrived, nothing from the reviewer inside the
+  run, no request since the row). Once a
   request stands on the head, a second Failed row reads ``reviewer's run FAILED AGAIN``. A
   ``✅ **Completed**`` row whose Commit cell is "—" (state record ``commit_sha`` null,
   ocannl-staging#1347, ludics-lite#787) is the same run: it counts only when newer than the head's
@@ -780,6 +783,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
         mstate = head.mstate
         try:
             kind, ev_at, running_unread, row_sha = _evidence(comments, reviews, rev, head.sha)
+            given = _row_gives_thumb(comments, rev, head.sha)
         except JqError:
             return unknown(mstate, "the current-head review evidence did not parse")
         if running_unread != 0:
@@ -801,10 +805,9 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     f"{rev} posted findings for head {_short(head.sha)} at {ev_at}",
                 )
         if head.sha:
-            if row_sha:
-                if not head.sha.startswith(row_sha):
-                    stale_note = f"the 👍 at {plus_at} is for {_short(row_sha)}, per {rev}'s summary"
-            else:
+            if row_sha and not head.sha.startswith(row_sha):
+                stale_note = f"the 👍 at {plus_at} is for {_short(row_sha)}, per {rev}'s summary"
+            elif not given:
                 stale_note = _not_an_approval(ctx, head, plus_at)
         else:
             stale_note = f"the 👍 at {plus_at} is no approval of a head that does not read"
@@ -993,7 +996,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
         " has_unresolved_findings are null)"
     ) if unjudged else ""
     if (
-        ended and done_sha and head_sha and not plus
+        ended and done_sha and head_sha
         and age_of(done_at, ctx.clock.time()) is not None
         and _after_nudge(done_at, nudge_at) and (not eyes_at or eyes_at < done_at)
     ):
@@ -1014,8 +1017,15 @@ def status_state(ctx: Ctx, pr: str) -> State:
             ended = ""
     else:
         ended = ""
+    # A re-request clears a 👍, so one that may be this head's keeps the run from reading failed. One
+    # from before the head arrived is an earlier head's (ludics#2101), as ``nudge_read`` has it.
+    floor = _request_floor(ctx, head) if ended else ""
+    if ended and plus and not (is_stamp(plus_at) and plus_at < floor):
+        ended = ""
     if ended:
-        floor = _request_floor(ctx, head)
+        no_thumb = "no 👍" + (
+            f" for it (the one at {plus_at} is from before the head arrived at {floor})" if plus else ""
+        )
         try:
             asked = _requests(comments, rev)
             req_after = any(ge(a, done_at) for a in asked)
@@ -1029,13 +1039,13 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     "failed", age, mstate,
                     f"{_short(head_sha)}|run-again|{rev}'s summary marks head {_short(head_sha)}'s"
                     f" Code Review {ended} at {done_at}, after the '@codex review' request at"
-                    f" {req_before} on this head, with no review of it and no 👍",
+                    f" {req_before} on this head, with no review of it and {no_thumb}",
                     head_sha,
                 )
             return State(
                 "failed", age, mstate,
                 f"{_short(head_sha)}|run|{rev}'s summary marks head {_short(head_sha)}'s Code Review"
-                f" {ended} at {done_at}, with no review of it, no 👍, and no '@codex review' on it"
+                f" {ended} at {done_at}, with no review of it, {no_thumb}, and no '@codex review' on it"
                 " since it arrived",
                 head_sha,
             )
@@ -1505,6 +1515,24 @@ def _evidence(
     return best_ev[1], best_ev[0], unread, row_sha
 
 
+def _row_gives_thumb(comments: list[Json], rev: str, head_sha: str) -> bool:
+    """Does the newest summary's newest Code Review row give this head the 👍 on the PR, with no push
+    time read (ludics#2101)? The 👍 carries no commit, so only a round that ended clean on the head
+    may.
+
+    Boundary, as a fail-closed allowlist: the row is ``_done_row``'s Completed shape naming the head,
+    and the state record, where ``head_summary_state`` reads one for the head, says no unresolved
+    findings. A Completed row whose record has null there is a round with no verdict (ludics#1387),
+    and one with true is no clean round. Any other row (Failed, Running, Skipped, a word not known
+    here, a Completed one in another shape or naming no commit) gives nothing: the 👍 is dated by
+    the head's push, as with no row. A summary with no record that reads is decided by its row."""
+    kind, _at, sha = _done_row(comments, rev)
+    if kind != "completed" or not sha or not head_sha.startswith(sha):
+        return False
+    record = head_summary_state(comments, rev, head_sha)
+    return record is None or record.unresolved is False
+
+
 def _done_row(comments: list[Json], rev: str) -> tuple[str, str, str]:
     """The newest summary's newest Code Review row (``_newest_row``'s choice), when it is the
     allowlisted Completed or Failed shape: (kind, at with its fraction cut, sha), or empty fields."""
@@ -1708,14 +1736,14 @@ def status_line(state: State, repo: str, pr: str, gated: bool = False) -> str:
             match fkind:
                 case "run" if gated:
                     return (
-                        f"reviewer's run FAILED on head {fsha} — no review and no 👍. This is not a"
-                        f" round — {frest}, standing for {age}{c}"
+                        f"reviewer's run FAILED on head {fsha} — no review and no 👍 for it. This is not"
+                        f" a round — {frest}, standing for {age}{c}"
                     )
                 case "run":
                     return (
-                        f"reviewer's run FAILED on head {fsha} — no review and no 👍, so a"
-                        " '@codex review' re-request clears nothing: `watch` posts it itself, once"
-                        " per head, and keeps watching; outside a watch, post it (pr-review.sh"
+                        f"reviewer's run FAILED on head {fsha} — no review and no 👍 for it, so a"
+                        " '@codex review' re-request clears nothing of this head's: `watch` posts it"
+                        " itself, once per head, and keeps watching; outside a watch, post it (pr-review.sh"
                         f" comment {repo}#{p} '@codex review'). This is not a round — {frest},"
                         f" standing for {age}{c}"
                     )
