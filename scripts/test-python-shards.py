@@ -862,7 +862,11 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
     def test_a_temp_directory_inside_a_checkout_is_refused(self):
         """#2117: one line naming both directories, exit 2, nothing loaded; a linked worktree's .git
         file and a link into the checkout count, and what runs no test is not asked."""
-        with tempfile.TemporaryDirectory(prefix="python-shards-checkout-") as temporary:
+        def named(path: Path) -> str:
+            return shards._one_line(shlex.quote(str(path)))
+
+        # What the runner escapes, here in every path as a caller's TMPDIR may have it.
+        with tempfile.TemporaryDirectory(prefix="python-shards-checkout-\\ \n") as temporary:
             root = Path(temporary).resolve()
             for name in ("clone/.git", "clone/a/b", "linked/tmp", "outside"):
                 (root / name).mkdir(parents=True)
@@ -874,14 +878,11 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                         rc, stderr, ran = _main_over(["test_a"], argv)
                         self.assertEqual(rc, 2, stderr)
                         self.assertEqual(
-                            stderr, f"run-python-tests.py: the temp directory {shlex.quote(str(root / used))} is inside the checkout "
-                            f"{shlex.quote(str(root / checkout))}: set TMPDIR to a directory outside every checkout. No test ran\n")
+                            stderr, f"run-python-tests.py: the temp directory {named(root / used)} is inside the checkout "
+                            f"{named(root / checkout)}: set TMPDIR to a directory outside every checkout. No test ran\n")
+                        # Counted apart from the escape the expected message shares with the runner.
+                        self.assertEqual((stderr.count("\n"), stderr[-1]), (1, "\n"), stderr)
                         ran.assert_not_called()
-            broken = root / "clone" / "a\nb"
-            broken.mkdir()
-            with mock.patch.object(tempfile, "tempdir", str(broken)):
-                rc, stderr, _ = _main_over(["test_a"], ["--all"])
-            self.assertEqual((rc, stderr.count("\n"), stderr[-1]), (2, 1, "\n"), stderr)
             for used, argv in (("outside", ["--modules", "test_a"]), ("clone", ["--shard", "0/1", "--list"]),
                                ("clone", ["--print-jobs"])):
                 with self.subTest(used=used, argv=argv), mock.patch.object(tempfile, "tempdir", str(root / used)):
