@@ -40,7 +40,9 @@ to `@@MAIN@@`.
   commits added without one, when `git diff --name-only --no-renames <the SHA it ran at> HEAD`
   lists none of that run's inputs and, where the base moved, neither does `git diff --name-only
   --no-renames <old base> <new base>`. Only a run on a clean tree at that SHA carries; one with
-  uncommitted edits carries nothing. A run's inputs are the files it reads: a unit-test run's
+  uncommitted edits carries nothing. An `execution leg` can only run a commit that is on origin, so
+  its run comes after the push, still owed at that head before its `CONFIRM_REQUEST` or the merge.
+  A run's inputs are the files it reads: a unit-test run's
   package and runner, a suite's own file and the scripts and modules it drives; a path you are
   unsure of is an input. Inputs are whole files: an edit to any part of one reruns the run, also
   where a project's suite map sends that part to other suites. The map selects runs; it carries

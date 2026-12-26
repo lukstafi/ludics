@@ -40,7 +40,9 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    Before every `CONFIRM_REQUEST`, here and in the items below, fetch @@MAIN@@ and run the
    `merge-build --recheck-only` of *Requests* on the head you will name, and send the request only on
    its exit 0. It runs the project's merge guard on the merged tree, where `merge` could otherwise
-   refuse a head already cleared: two changes can each fit a limit and exceed it together.
+   refuse a head already cleared: two changes can each fit a limit and exceed it together. The
+   reviewer does not see your turn: before the request, put the check's head, fetched base SHA, exit
+   status and run directory on the PR.
 
    `pr-review.sh merge` reads the checkpoint's posts on the PR and refuses a head no confirm has
    cleared, naming this step.

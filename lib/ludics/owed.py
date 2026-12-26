@@ -61,7 +61,7 @@ BASH32 = "scripts/run-bash32.sh"
 JOBS = '--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
 # Two lines: an interactive zsh reads a trailing comment as arguments.
 # The map names shell suites first: a module's own unit module is the author's to add.
-# No quote, bracket or operator: an interactive zsh may read the line as a command.
+# No quote, bracket or operator in any note's fixed text: an interactive zsh may read the line as a command.
 UNIT_NOTE = "# also the unit modules the change reaches, by run-python-tests.py --modules, and CI runs the full set"
 CARRY_NOTE = ("# this list selects runs and does not show that an earlier green carries: that is judged"
               " by whole file, as Which green counts in the brief says")
@@ -71,7 +71,7 @@ CARRY_NOTE = ("# this list selects runs and does not show that an earlier green 
 SWEEPS = tuple(f"scripts/test-{name}.sh" for name in (
     "check-bidi-controls", "check-jq-shapes", "check-mkdir-claims", "check-parse-guards", "check-ps-pipes",
     "check-scratch-dirs", "suite-foot", "wake-lab"))
-SWEEP_NOTE = ("# these suites also judge files across the checkout, so check a guard's own scope before carrying"
+SWEEP_NOTE = ("# these suites also judge files across the checkout, so check the scope of each guard before carrying"
               " its green: " + " ".join(SWEEPS))
 PREFLIGHT = "scripts/preflight.sh"
 UNCOMPARED = "no two versions were compared, as with --paths, a new file or a mode change"
@@ -384,8 +384,8 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         key = sm.TEMPLATES if path.startswith(sm.TEMPLATES) else path
         if path == FLEET and path in known:
             selected, why = fleet_sections(change, tree)
-            names = shlex.join([u(name) for name in selected]) if selected else "all sections, " + why
-            notes.append(f"# {FLEET} changed: {names}")
+            names = shlex.join([u(name) for name in selected])
+            notes.append(f"# {FLEET} changed: {names}" if selected else f"# {FLEET} changed: all sections, {why}")
             add(path, *selected)
         elif path in known:
             add(path)
@@ -402,7 +402,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
             notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
         elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
-            notes.append(f"# no suite mapping: {shell_quote(u(path))}; these preflight.sh guards list it: {' '.join(due)}")
+            notes.append(f"# no suite mapping: {shell_quote(u(path))}, these preflight.sh guards list it: {' '.join(due)}")
         else:
             notes.append("# no suite mapping: " + shell_quote(u(path)))
 
@@ -419,7 +419,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
             continue
         platforms = platforms_of(path)
         if "macos" not in platforms:
-            result.append(f"# CI ({', '.join(platforms)}): " + shell_quote(u(path)))
+            result.append(f"# CI on {', '.join(platforms)}: " + shell_quote(u(path)))
             continue
         words = [quoted(u(path)), *([JOBS] if path == FLEET else []), *sorted(quoted(u(arg)) for arg in args)]
         if path.endswith(".py"):
