@@ -430,7 +430,8 @@ copies the working tree's version of that suite (and of any file named with `--a
 base's, runs it from the base worktree, and reports its exit status and
 pass/fail line (its own refusals exit 125, never the suite's status); the worktree is removed and
 pruned on every exit path, INT and TERM included, and whatever the suite left running is stopped
-with it (its process group: TERM, then KILL after a grace). It is a suite run, so wrap it in
+with it (its process group: TERM, then KILL after a grace). Started with SIGINT ignored, as a
+script's `&` starts a program, it refuses (125; #2108): the suite would inherit that and fail for it. It is a suite run, so wrap it in
 `~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot` like any other, in your
 transport's form (`executions.md`, *Which form a caller uses*).
 `scripts/test-run-against-base.sh` pins it against a scratch repo. Its options come right after
@@ -445,7 +446,9 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   discriminate: a tests-only PR, or new "still holds" cases beside the one that changed. It applies
   the expression inside the throwaway worktree, which without `--base` is a snapshot of the working
   tree (tracked files only: name a new file with `--also` too), so the live tree is never edited
-  and an interrupted run leaves nothing to restore. A
+  and an interrupted run leaves nothing to restore. A mutant, here and in either batch below, gets a
+  `TMPDIR` of its own, removed after it, and is stopped, exit 123, when its processes hold more than
+  8192 MiB between them (`RUN_AGAINST_BASE_MEMORY=<MiB>`, 0 for no limit; #2108). A
   PR whose change is entirely in tests uses mutants of the code under test, not the base, as its
   negative control.
 - `--revert <commit> <path>` (repeatable; ludics-lite#765) is the A/B or necessity control: in
@@ -473,11 +476,11 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   everything was committed as the batch started, and the run directory; it exits 125 on any
   refusal, else 1 on any survivor, else 0. The header's BOUNDARY states the report's lines.
 - `--mutants <spec>.toml` (#1622) is the same batch from a spec, so no task writes a mutation script
-  of its own: exact `old` and `new` text, which must stand once in the file, instead of sed; one
-  such edit in each of several files; or plain paths as an earlier commit had them (old code, this
+  of its own: exact `old` and `new` text, which must stand once in the file, instead of sed; several
+  such edits, in one file or more; or plain paths as an earlier commit had them (old code, this
   head's tests). Each mutant names the test it must turn `red`. The tree with no mutant runs first,
   must pass, and is where every mutant is checked to apply, before any of them runs. A run that
-  fails without the named red line (a build error, a filter matching no test), or that timed out, is
+  fails without the named red line (a build error, a filter matching no test), or that the timeout or the memory limit stopped, is
   `MISSED`, and exits 1 as a survivor does. With no timeout given, a mutant is stopped after 5 times
   what the run with no mutant took, 60 s at least (`--timeout 0` lifts that; #2027). The closed list
   of forms, with an example of each kind, is the head of `lib/ludics/mutants.py`.

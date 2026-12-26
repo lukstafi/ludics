@@ -23,8 +23,11 @@
 # WHERE (ludics#1751): the worktree and the run's other scratch go in a fresh directory under
 # RUN_AGAINST_BASE_DIR (made when absent), else ${XDG_STATE_HOME:-$HOME/.local/state}/run-against-base:
 # the home volume, never $TMPDIR, since a base tree with its build can be 25 GB and a fleet box's
-# /tmp is a tmpfs with a per-user quota that every other process of the user then fails on. The
-# suite's own TMPDIR is left as it is. That directory of its own is all a run ever removes. A KILLed
+# /tmp is a tmpfs with a per-user quota that every other process of the user then fails on. That
+# directory is all a run ever removes, but for a mutant's TMPDIR: a mutant (--mutate, each run of
+# --mutants) may break the very cleanup of the code under test, so its suite gets a fresh TMPDIR
+# under the caller's (or /tmp), removed with the tree (#2108); a file written to a literal /tmp is
+# not in it. Any other run's suite keeps the caller's TMPDIR. A KILLed
 # run cannot remove its own, and nothing sweeps a home volume, so each later run names, on stderr,
 # every one there whose helper is gone; a suite the KILL orphaned may still run in it, so checking
 # that, and removing it, is the reader's. A directory whose name, or physical path, contains a
@@ -124,6 +127,14 @@
 #                    process group gets TERM, then KILL after the grace,
 #                    and the run is reported as the base FAILING, exit 124: a hang is a valid
 #                    negative control for a fix that ends one, not a refusal (ludics-lite#501).
+# MEMORY (#2108): a mutant (--mutate, each run of --mutants) is stopped when its processes hold more
+# than 8192 MiB between them. RUN_AGAINST_BASE_MEMORY, in whole MiB, sets another limit and gives any
+# other run one; 0 is none. The run is then reported as FAILING, exit 123, naming what was held.
+# BOUNDARY: what is added up is the resident memory `ps` shows, about five times a second, of the
+# suite's process group and every descendant of the suite, all of which get KILL at once. So a run can
+# pass the limit for a moment, a page that several processes share counts for each, and a process that
+# left the group and whose parent has exited is not seen. Not `ulimit -v`: macOS refuses to set it,
+# on Linux it bounds each process alone, and address space only reserved counts against it.
 #   --tally <ERE>    the result line's verdict is the LAST output line matching this extended
 #                    regular expression (grep -E; default RUN_AGAINST_BASE_TALLY). The project names
 #                    its own verdict line (OCANNL's runner, say, its `^verdict:`); none is built in
@@ -168,12 +179,14 @@
 #   a Markdown table of the same verdicts for a PR body, between blank lines, under a line naming
 #   the tree as the batch started (HEAD's full commit, and whether anything was uncommitted) and,
 #   under bg-run.sh, the run directory
-# where <verdict> is `killed, exit <rc>, <r> red` (`exit 124 (timed out)` for a hang), `killed,
+# where <verdict> is `killed, exit <rc>, <r> red` (`exit 124 (timed out)` for a hang, `exit 123 (over
+# the memory limit)` for one MEMORY stopped), `killed,
 # exit <rc>, nothing red` (the run failed but no line matched --red: a crash or a build failure,
 # not a case, may have caught it -- read its run), `SURVIVED, exit 0` (no case saw the mutation:
 # that is the finding), or `refused, exit 125: <the run's refusal>` (it never ran as a mutant: a
 # mutation that changed nothing, say). A spec's mutant goes by its name, and is `MISSED, exit <rc>,
-# <r> red...` when its run failed without the red line it must turn, or timed out. The batch exits
+# <r> red...` when its run failed without the red line it must turn, or was stopped by the timeout or
+# the memory limit. The batch exits
 # 125 when any mutant was refused, else 1 when any survived or missed, else 0 -- the reverse sense
 # of a single run, where the base failing is the expected result. The batch's own refusals are 125 before any run, like a single run's.
 # AN IMPORT IS NO TEST (#2027). A test that ends in an ImportError on the base, for want of a module or
@@ -216,10 +229,14 @@
 #     `python3 <file>`, as CI's steps run it: its own directory on sys.path and its environment
 #     unchanged, where scripts/py's `-P` would drop the one and its PYTHONPATH reach every program
 #     the suite starts.
-# Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 125 when the helper could not
-# run it at all, could not start it (exec failed: it never ran), a `lib/` unittest suite ran 0
-# tests (exit 5), unittest could not load a test the command names (#1622), or cleanup failed (the `git bisect run` convention for "cannot test"), so a refusal is never read as the suite's
-# failure -- and a suite's own 125 is reported as 1, as is its own 124 when a timeout is armed.
+# Exit: the suite's (or command's) own exit status; 124 when the timeout expired; 123 when it held more
+# memory than its limit; 125 when the helper could not run it at all, was itself started with SIGINT
+# ignored (a script's `&` does that: a suite that signals its own children fails there, or refuses to
+# run, whatever the code under test; #2108), could not start it (exec failed: it never ran), a `lib/`
+# unittest suite ran 0 tests (exit 5), unittest could not load a test the command names (#1622), or
+# cleanup failed (the `git bisect run` convention for "cannot test"), so a refusal is never read as the
+# suite's failure -- and a suite's own 125 is reported as 1, as is its own 124 when a timeout is armed, and its
+# own 123 under a memory limit.
 # Whatever the suite left running is stopped with it: its process group gets TERM, then KILL
 # after RUN_AGAINST_BASE_GRACE whole seconds (default 5). A capture of its output that never ends
 # (something outside the group holding it, RUN_AGAINST_BASE_TEE_DRAIN whole seconds, default 30,
@@ -267,6 +284,11 @@ case "$1" in -h | --help)
   exit 0
   ;;
 esac
+# SIGINT ignored on entry (Exit, in the header): no shell can undo it for the suite, nor trap INT for
+# the cleanup. A child inherits the ignore, so it outlives its own INT exactly then.
+# shellcheck disable=SC2016 # expanded by the inner bash
+[ -z "$("$BASH" -c 'kill -INT $$; echo ignored' 2>/dev/null)" ] \
+  || die "SIGINT is ignored here (a script's \`&\` does that), and the suite would inherit it, so its result would not be the base's: nothing ran. Start the helper in the foreground, or through issue-wave/scripts/bg-run.sh"
 # Git's repository-local variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ... as `git rev-parse
 # --local-env-vars` lists them; a hook or staged-file tool exports them) are cleared before any
 # git command here, for the helper and the suite alike: this checkout is found from the cwd, the
@@ -756,7 +778,11 @@ fi
 # affair, and an ignored file carried with --also is not in git's listing.
 if [ -n "$MUTANTS_FILE" ]; then
   tree="HEAD $(git -C "$TOP" rev-parse HEAD)"
-  if ! dirt=$(git -C "$TOP" status --porcelain --untracked-files=all --ignore-submodules=none); then
+  status=(git -C "$TOP" status --porcelain --untracked-files=all --ignore-submodules=none)
+  # Git only warns, and exits 0, when it cannot list a directory: anything it says is a status not read.
+  said=$("${status[@]}" 2>&1 >/dev/null) || said="${said:-git status failed}"
+  if [ -n "$said" ] || ! dirt=$("${status[@]}"); then
+    [ -z "$said" ] || printf '%s\n' "$said" >&2
     tree="$tree, its status unreadable"
   elif [ -n "$dirt" ]; then
     tree="$tree with uncommitted changes"
@@ -925,10 +951,18 @@ TEE_DRAIN=$((10#$TEE_DRAIN))
 CAP_FLOOR=${RUN_AGAINST_BASE_CAP_FLOOR:-60}
 case "$CAP_FLOOR" in '' | *[!0-9]*) die "RUN_AGAINST_BASE_CAP_FLOOR must be whole seconds: $CAP_FLOOR" ;; esac
 CAP_FLOOR=$((10#$CAP_FLOOR))
+# MUTANT: a run whose code under test is broken on purpose: a spec's run with no mutant is one too, so
+# that it is made as its mutants are, and shows whether the suite fits their limit.
+MUTANT=
+[ -z "$MUTANT_K$MUTANTS_FILE" ] && [ "${#MUT_REL[@]}" -eq 0 ] || MUTANT=1
+MEMORY=${RUN_AGAINST_BASE_MEMORY:-$([ -z "$MUTANT" ] && echo 0 || echo 8192)}
+case "$MEMORY" in *[!0-9]*) die "RUN_AGAINST_BASE_MEMORY must be whole MiB: $MEMORY" ;; esac
+MEMORY=$((10#$MEMORY))
 
 # The cleanup is armed before the scratch directory exists, so no signal can land between the
 # allocation and the trap; until SCRATCH is set it has nothing to do.
 SCRATCH=
+SUITE_TMP=
 WT=
 ADMIN=
 child=
@@ -943,6 +977,26 @@ live() {
   -*) ps -eo pgid=,stat= 2>/dev/null | awk -v g="${1#-}" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }' ;; # ps-pipe-ok: awk reads to its END; only its -v operand expands
   *) case $(ps -o stat= -p "$1" 2>/dev/null) in '' | Z*) return 1 ;; esac ;;
   esac
+}
+# held: whether the suite is still running, as `live "$child"`, and what its processes hold (MEMORY,
+# in the header): HELD, in KiB, and HELD_PIDS.
+held() {
+  local seen
+  # ps-pipe-ok: awk reads to its END; only its -v operand expands
+  seen=$(ps -A -o pid=,ppid=,pgid=,stat=,rss= 2>/dev/null | awk -v c="$child" '
+    { parent[$1] = $2; group[$1] = $3; stat[$1] = $4; rss[$1] = $5 }
+    END {
+      if (!(c in stat) || stat[c] ~ /^Z/) exit 1
+      for (p in group) if (p == c || group[p] == c) ours[p] = 1
+      do {
+        more = 0
+        for (p in parent) if (!(p in ours) && (parent[p] in ours)) more = ours[p] = 1
+      } while (more)
+      for (p in ours) { kb += rss[p]; pids = pids " " p }
+      printf "%.0f%s\n", kb, pids
+    }') || return 1
+  HELD=${seen%% *}
+  HELD_PIDS=${seen#* }
 }
 # gone PID|-PGID [SECONDS]: true once it is no longer live, polling for at most SECONDS (default
 # $GRACE) -- no wait here is unbounded, since a process that ignores TERM or an orphan holding the
@@ -1030,6 +1084,11 @@ stop_inner() {
   wait "$inner_pid" 2>/dev/null
   inner_pid=
 }
+# remove DIR: a suite can leave a directory it made unreadable, so the tree is given its owner's
+# permissions back and tried again rather than leaked.
+remove() {
+  rm -rf "$1" 2>/dev/null || { chmod -R u+rwx "$1" 2>/dev/null; rm -rf "$1"; }
+}
 cleanup() {
   # A second INT/TERM/HUP while this runs must not cut it short: the trap's `exit` would leave
   # the EXIT trap before the worktree is removed.
@@ -1046,9 +1105,8 @@ cleanup() {
     # suite locked, which a single --force refuses.
     git -C "$TOP" worktree remove --force --force "$WT" >/dev/null 2>&1
   fi
-  # A suite can leave a directory it made unreadable; give the tree back its owner's permissions
-  # and try again rather than leak it.
-  rm -rf "$SCRATCH" 2>/dev/null || { chmod -R u+rwx "$SCRATCH" 2>/dev/null; rm -rf "$SCRATCH"; }
+  remove "$SCRATCH"
+  [ -z "$SUITE_TMP" ] || remove "$SUITE_TMP"
   # No `git worktree prune`: it has no path argument, and would also drop the registration of any
   # other worktree of this repository whose directory is missing just now. When `worktree remove`
   # did not take this one, its own administrative directory is removed, and nothing else.
@@ -1056,15 +1114,16 @@ cleanup() {
     && git -C "$TOP" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $WT"; then
     rm -rf "$ADMIN"
   fi
-  local leaked=
+  local leaked= dir
   if git -C "$TOP" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $WT"; then
     printf '%s\n' "run-against-base: the worktree $WT is still registered; remove it by hand" >&2
     leaked=1
   fi
-  if [ -e "$SCRATCH" ]; then
-    printf '%s\n' "run-against-base: could not remove $SCRATCH; remove it by hand" >&2
+  for dir in "$SCRATCH" "$SUITE_TMP"; do
+    [ -n "$dir" ] && [ -e "$dir" ] || continue
+    printf '%s\n' "run-against-base: could not remove $dir; remove it by hand" >&2
     leaked=1
-  fi
+  done
   [ -z "$leaked$INNER_LEAK" ] || exit 125
 }
 trap cleanup EXIT
@@ -1211,7 +1270,7 @@ if [ -n "$MUTANTS_FILE" ]; then
   done
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
-  mutants "$SCRATCH" report "$RED" "$cap" \
+  mutants "$SCRATCH" report "$RED" "$cap" "$MEMORY" \
     "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
@@ -1477,10 +1536,17 @@ while [ "$i" -lt "${#REV_SHA[@]}" ]; do
   i=$((i + 1))
 done
 [ "$TIMEOUT" -eq 0 ] || say "timeout: ${TIMEOUT}s"
+[ "$MEMORY" -eq 0 ] || say "memory limit: $MEMORY MiB"
 [ -z "$CARRIED_WARN" ] \
   || say "warning: every file this branch changes (against its merge base with $base) is carried into this run, so it is the branch's own run, not a control -- a tests-only change, or a fix that lives in the suite, passes here too; take --mutate or --revert on the code under test instead"
 [ -z "$runner$module" ] || say "runs as: ${RUN_SHOWN:-${RUN[*]}}"
 [ -z "$py_note" ] || say "$py_note"
+if [ -n "$MUTANT" ]; then
+  no_tmp="cannot make the mutant's own TMPDIR under $(printf '%q' "${TMPDIR:-/tmp}")"
+  SUITE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/rab.XXXXXX") || die "$no_tmp"
+  SUITE_TMP=$(CDPATH= cd "$SUITE_TMP" && pwd -P) || die "$no_tmp"
+  export TMPDIR="$SUITE_TMP"
+fi
 # The suite runs in the background so the INT/TERM traps fire at once rather than after it
 # returns; its output goes through a fifo to tee, which both shows it live and keeps it for the
 # pass/fail line (a `| tee` would hide the suite's exit status behind tee's under `wait`).
@@ -1515,26 +1581,34 @@ set +m
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 [ -z "$pending" ] || exit "$pending"
-# The timeout polls the suite's state rather than arming a watchdog process: a watchdog's own
-# sleep would outlive it when it is stopped early, and it is one more process for every exit path
-# to account for. The poll counts its own sleeps, so it fires no earlier than the timeout.
-timed_out=
-if [ "$TIMEOUT" -gt 0 ]; then
+# The timeout and the memory limit poll the suite's state rather than arming a watchdog process: a
+# watchdog's own sleep would outlive it when it is stopped early, and it is one more process for every
+# exit path to account for. The poll counts its own sleeps, so it fires no earlier than the timeout.
+# `stopped` is the status of a run the helper stopped: 124 or 123.
+stopped=
+if [ "$TIMEOUT" -gt 0 ] || [ "$MEMORY" -gt 0 ]; then
   polls=0
-  while live "$child"; do
-    if [ "$polls" -ge $((TIMEOUT * 5)) ]; then
-      timed_out=1
+  while held; do
+    if [ "$MEMORY" -gt 0 ] && [ "$HELD" -gt $((MEMORY * 1024)) ]; then
+      stopped=123
+      # No TERM first: what is still growing would have the whole grace to fill the box.
+      # shellcheck disable=SC2086 # one pid per word
+      kill -KILL $HELD_PIDS 2>/dev/null
+      break
+    fi
+    if [ "$TIMEOUT" -gt 0 ] && [ "$polls" -ge $((TIMEOUT * 5)) ]; then
+      stopped=124
       break
     fi
     sleep 0.2
     polls=$((polls + 1))
   done
 fi
-if [ -n "$timed_out" ]; then
-  # The hang is the result: the group goes the way the cleanup stops it, TERM then KILL after
-  # the grace, and the run reports the base as failing rather than as a run that never happened.
+if [ -n "$stopped" ]; then
+  # The hang, or the memory, is the result: the group goes the way the cleanup stops it, TERM then
+  # KILL after the grace, and the run reports the base as failing rather than as one that never happened.
   stop_group
-  rc=124
+  rc=$stopped
 else
   wait "$child"
   rc=$?
@@ -1547,7 +1621,7 @@ fi
 if [ -n "$started" ] && [ ! -e "$started" ]; then
   stop_group
   child=
-  die "the base's scripts/py never started an interpreter for $rel (see above${timed_out:+; stopped by the ${TIMEOUT}s timeout}); it never ran"
+  die "the base's scripts/py never started an interpreter for $rel (see above$([ "$stopped" != 124 ] || printf '%s' "; stopped by the ${TIMEOUT}s timeout")); it never ran"
 fi
 # Anything the suite left running still holds the fifo open; stop it so tee sees EOF.
 stop_group
@@ -1682,7 +1756,7 @@ refuse_unittest_no_tests() {
 }
 # Gate on `started` (the `scripts/py -m unittest` runner), not just `module`, so an old base
 # falling back to plain `python3 ./<file>` keeps its own exit 5.
-if [ -n "$module" ] && [ -n "$started" ] && [ -z "$timed_out" ] && [ "$rc" -eq 5 ]; then
+if [ -n "$module" ] && [ -n "$started" ] && [ -z "$stopped" ] && [ "$rc" -eq 5 ]; then
   refuse_unittest_no_tests "$@"
 fi
 
@@ -1718,7 +1792,7 @@ refuse_unloaded() { # <word> <what was seen>
 if [ -n "$started" ] && [ -s "$started" ]; then
   refuse_unloaded "$(cat "$started")" "checked before any test ran"
 fi
-if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && word=$(unloaded ${@+"$@"}); then
+if [ -z "$stopped" ] && [ "$rc" -ne 0 ] && word=$(unloaded ${@+"$@"}); then
   refuse_unloaded "$word" "_FailedTest, see above"
 fi
 
@@ -1733,18 +1807,20 @@ else
   tally=$(grep -a -E '[0-9]+ passed, [0-9]+ failed' "$LOG" | tail -n 1)
   [ -n "$tally" ] || tally=$(grep -a -v '^[[:space:]]*$' "$LOG" | tail -n 1)
 fi
-if [ -n "$timed_out" ]; then
+if [ "$stopped" = 123 ]; then
+  say "exit 123 on $base: stopped at its memory limit: its processes held $((HELD / 1024)) MiB, over the $MEMORY MiB allowed (RUN_AGAINST_BASE_MEMORY sets another limit, 0 none) -- a failing run, not a refusal${tally:+ (last tally: $tally)}"
+elif [ -n "$stopped" ]; then
   say "exit 124 on $base: timed out after ${TIMEOUT}s, and its process group was stopped -- a hang is a failing run, not a refusal${tally:+ (last tally: $tally)}"
 else
   say "exit $rc on $base: ${tally:-${notally:-(no output)}}"
 fi
-if [ -z "$timed_out" ] && [ -n "$ENV_UNCHECKED" ]; then
+if [ -z "$stopped" ] && [ -n "$ENV_UNCHECKED" ]; then
   case "$rc" in 126 | 127) say "note: $ENV_UNCHECKED" ;; esac
 fi
 [ "$uninit_subs" -eq 0 ] \
   || say "note: $base has $uninit_subs submodule(s), not checked out here; a failure that reaches into one is not the base's"
 # AN IMPORT IS NO TEST (header).
-if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && [ -n "$started" ] && [ -f "$started.red" ]; then
+if [ -z "$stopped" ] && [ "$rc" -ne 0 ] && [ -n "$started" ] && [ -f "$started.red" ]; then
   n=0
   {
     read -r red
@@ -1760,8 +1836,10 @@ if [ -z "$timed_out" ] && [ "$rc" -ne 0 ] && [ -n "$started" ] && [ -f "$started
 fi
 # 125 is this helper's own "could not run it"; a suite that returns it failed, and says so as 1.
 [ "$rc" -eq 125 ] && rc=1
-# ...and with a timeout armed, 124 is the helper's "it hung"; the suite's own 124 exits 1 the same way.
-[ -z "$timed_out" ] && [ "$TIMEOUT" -gt 0 ] && [ "$rc" -eq 124 ] && rc=1
+# ...and with a timeout armed, 124 is the helper's "it hung", as 123 is its "it held too much" under a
+# memory limit; the suite's own exits 1 the same way.
+[ -z "$stopped" ] && [ "$TIMEOUT" -gt 0 ] && [ "$rc" -eq 124 ] && rc=1
+[ -z "$stopped" ] && [ "$MEMORY" -gt 0 ] && [ "$rc" -eq 123 ] && rc=1
 exit "$rc"
 exit "$?"
 }

@@ -91,7 +91,13 @@
 #   - each run's worktree has a name of its own, so git's administrative directory does too (#2027);
 #   - a `git worktree add` that read another's empty commondir is made again, at most five times in
 #     all, and one that failed in any other way is not (#2131).
-#   - this suite itself refuses to start with SIGINT ignored, in one line.
+#   - started with SIGINT ignored, as by a script's `&`, the helper runs nothing and exits 125, and
+#     this suite itself refuses to start, in one line (#2108);
+#   - a mutant whose processes hold more than the memory limit is stopped, those in sessions of their
+#     own too, and named: exit 123, 8192 MiB by default, RUN_AGAINST_BASE_MEMORY otherwise, 0 none;
+#     a batch whose unmutated run does not fit is refused, and a suite's own 123 exits 1 (#2108);
+#   - a mutant's suite gets a TMPDIR of its own, which goes with it, on a signal too (#2108);
+#   - a table's heading calls a tree git only warned about unreadable, not clean (#2108).
 #
 # Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
 
@@ -221,6 +227,7 @@ case "${1-}" in
   for i in $(seq 1 300); do [ -e "$2.ready" ] && break; sleep 0.1; done ;;
 --rc125) exit 125 ;;
 --rc124) exit 124 ;;
+--rc123) exit 123 ;;
 --lockout) mkdir -p "$HERE/sealed/d" && : >"$HERE/sealed/d/f" && chmod 000 "$HERE/sealed/d" ;;
 --lock) git -C "$HERE" worktree lock "$(git -C "$HERE" rev-parse --show-toplevel)" ;;
 esac
@@ -681,6 +688,16 @@ signal_case() {
 }
 signal_case TERM 143
 signal_case INT 130
+# A script's `&` starts the helper with INT ignored, which the suite would inherit (#2108).
+# shellcheck disable=SC2016 # expanded by the inner bash
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" "$BASH" -c '"$@" & wait "$!"' - "$RAB" test-toy.sh --base fixed 2>&1)
+rc=$?
+if [ "$rc" -eq 125 ] && grep -qF 'run-against-base: SIGINT is ignored here' <<<"$out" && ! grep -q '^ARGS=' <<<"$out"; then
+  ok "the helper refuses to start with SIGINT ignored, and runs nothing"
+else
+  ko "the helper started by a script's &: rc=$rc -- $out"
+fi
+worktrees_clean "after a start with SIGINT ignored"
 # This suite's lines up to its first case, under an ignored INT: a copy that starts ends at once, by
 # the foot check, instead of running every case again, this one included.
 { sed '/^pass=0$/,$d' "$HERE/test-run-against-base.sh" && printf '}\n'; } >"$TMP/int-ignored.sh"
@@ -2517,6 +2534,16 @@ table_says() { # WANT ARGS...: the heading's state, for a batch in that checkout
 table_says ', clean'
 : >"$T/untracked"
 table_says ' with uncommitted changes'
+rm "$T/untracked"
+mkdir "$T/shut"
+: >"$T/shut/untracked"
+chmod 000 "$T/shut"
+if ls "$T/shut" >/dev/null 2>&1; then
+  ok "SKIP: this user (root?) lists a directory of mode 000, so git has nothing to warn of here"
+else
+  table_says ', its status unreadable' --base origin/main
+fi
+chmod 700 "$T/shut"
 printf 'x' >"$T/.git/index"
 table_says ', its status unreadable' --base origin/main
 
@@ -2545,6 +2572,14 @@ old = "}"
 new = ""
 
 [[mutant]]
+name = "two edits of one file"
+red = "add 2 3"
+edits = [
+  { file = "scripts/lib.sh", old = "add()", new = "minus()" },
+  { file = "scripts/lib.sh", old = "}", new = "}; add() { minus \"$1\" \"-$2\"; echo 0; }" },
+]
+
+[[mutant]]
 name = "the base's library"
 red = "add 2 3"
 from = "main"
@@ -2556,9 +2591,10 @@ if [ "$rc" -eq 1 ] \
   && grep -qxF 'run-against-base: batch: [1]   FAIL: add 2 3' <<<"$out" \
   && grep -qxF 'run-against-base: batch: [2] a no-op: SURVIVED, exit 0' <<<"$out" \
   && grep -qE '^run-against-base: batch: \[3\] a library that does not parse: MISSED, exit 1, [0-9]+ red, no red line names add 2 4$' <<<"$out" \
-  && grep -qxF "run-against-base: batch: [4] the base's library: killed, exit 1, 1 red" <<<"$out" \
-  && grep -qxF 'run-against-base: batch: 2 killed, 1 survived, 1 missed, 0 refused, of 4; survived: [2]; missed: [3]' <<<"$out" \
-  && [ "$(grep -c '^ARGS=\[one\]$' <<<"$out")" -eq 5 ]; then
+  && grep -qxF "run-against-base: batch: [4] two edits of one file: killed, exit 1, 2 red" <<<"$out" \
+  && grep -qxF "run-against-base: batch: [5] the base's library: killed, exit 1, 1 red" <<<"$out" \
+  && grep -qxF 'run-against-base: batch: 3 killed, 1 survived, 1 missed, 0 refused, of 5; survived: [2]; missed: [3]' <<<"$out" \
+  && [ "$(grep -c '^ARGS=\[one\]$' <<<"$out")" -eq 6 ]; then
   ok "a spec's mutants run after one run with none, and a failure that does not name its test is MISSED"
 else
   ko "spec batch: rc=$rc -- $out"
@@ -2578,7 +2614,7 @@ spec_refusal() {
 }
 printf '%s\n' '[[mutant]]' 'name = "stale"' 'red = "x"' 'file = "scripts/lib.sh"' 'old = "gone"' 'new = ""' >>"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml" one
-spec_refusal "a spec with one stale anchor" '[5] stale: old text found 0 times in scripts/lib.sh, not once'
+spec_refusal "a spec with one stale anchor" '[6] stale: old text found 0 times in scripts/lib.sh, not once'
 if ! grep -q '^ARGS=' <<<"$out"; then
   ok "...and the suite did not run even with no mutant"
 else
@@ -2611,6 +2647,90 @@ if [ "$rc" -eq 0 ] && ! grep -qF 'is stopped after' <<<"$out" && ! grep -qF 'run
   ok "...and an explicit --timeout 0 sets no cap"
 else
   ko "--timeout 0 with a spec: rc=$rc -- $out"
+fi
+# A mutant that fills the memory is stopped and named (#2108). This one holds 300 MiB, in a session of
+# its own, for at most 20 s, so a helper with no limit fails the case and leaves the box alone.
+cat >"$TMP/grow.py" <<'EOF'
+import os, sys, time
+if os.getpgrp() != os.getpid():
+    os.setsid()
+with open(sys.argv[1], "w") as pid:
+    pid.write(str(os.getpid()))
+held = b"x" * (300 * 1024 * 1024)
+time.sleep(20)
+EOF
+rm -f "$TMP/grow.pid"
+printf '%s\n' '[[mutant]]' 'name = "a hoard"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "add()"' \
+  "new = \"python3 '$TMP/grow.py' '$TMP/grow.pid'; add()\"" >"$TMP/m.toml"
+SECONDS=0
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=200 "$RAB" test-toy.sh --mutants "$TMP/m.toml" 2>&1)
+rc=$?
+took=$SECONDS
+gpid=$(cat "$TMP/grow.pid" 2>/dev/null)
+if [ "$rc" -eq 1 ] && [ "$took" -lt 20 ] \
+  && grep -qxF 'run-against-base: batch: [1] a hoard: MISSED, exit 123 (over the memory limit), nothing red: running out of memory is no kill' <<<"$out" \
+  && grep -qE '^run-against-base: exit 123 on [0-9a-f]+: .* held [0-9]+ MiB, over the 200 MiB allowed ' <<<"$out"; then
+  ok "a mutant over the memory limit is stopped, and named in the report (${took}s)"
+else
+  ko "a mutant over the memory limit: rc=$rc after ${took}s -- $out"
+fi
+if [ -n "$gpid" ] && case $(ps -o stat= -p "$gpid" 2>/dev/null) in '' | Z*) true ;; *) false ;; esac then
+  ok "...and what held the memory is gone, in a session of its own though it was"
+else
+  ko "the memory's holder (${gpid:-never started}) outlived its mutant"
+  [ -z "$gpid" ] || kill -KILL "$gpid" 2>/dev/null
+fi
+memory_run() { # LIMIT ARGS...: run_rab under that limit
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY="$1" "$RAB" "${@:2}" 2>&1)
+  rc=$?
+}
+printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
+memory_run 200 --command --mutants "$TMP/m.toml" -- python3 "$TMP/grow.py" "$TMP/grow.pid"
+spec_refusal "a batch whose run with no mutant is over the limit" 'the run with no mutant fails, exit 123'
+memory_run '' test-toy.sh --mutants "$TMP/m.toml"
+if [ "$rc" -eq 0 ] && [ "$(grep -cxF 'run-against-base: memory limit: 8192 MiB' <<<"$out")" -eq 2 ]; then
+  ok "the limit is 8192 MiB unless RUN_AGAINST_BASE_MEMORY sets one"
+else
+  ko "the default memory limit: rc=$rc -- $out"
+fi
+memory_run 0 test-toy.sh --mutants "$TMP/m.toml"
+if [ "$rc" -eq 0 ] && ! grep -qF 'memory limit' <<<"$out"; then ok "...and 0 sets none"; else ko "RUN_AGAINST_BASE_MEMORY=0: rc=$rc -- $out"; fi
+memory_run 1.5 test-toy.sh --mutants "$TMP/m.toml"
+spec_refusal "a memory limit that is no whole number" 'RUN_AGAINST_BASE_MEMORY must be whole MiB: 1.5'
+memory_run 8192 test-toy.sh --rc123
+if [ "$rc" -eq 1 ] && grep -qF 'exit 123 on origin/main' <<<"$out"; then
+  ok "a base run under a limit has its suite's own 123 as 1"
+else
+  ko "suite 123 with a memory limit: rc=$rc -- $out"
+fi
+run_rab test-toy.sh --rc123
+if [ "$rc" -eq 123 ] && ! grep -qF 'memory limit' <<<"$out"; then ok "...and with none set it has no limit"; else ko "a base run's memory limit: rc=$rc -- $out"; fi
+# What a mutant leaves in TMPDIR goes with its run (#2108): here a directory nothing can enter.
+MTMP="$TMP/mutant-tmp"
+mkdir "$MTMP"
+printf '%s\n' '[[mutant]]' 'name = "leaves files"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "add()"' \
+  "new = '''D=\$(mktemp -d \"\$TMPDIR/left.XXXXXX\") && : >\"\$D/f\" && chmod 000 \"\$D\" && echo \"LEFT=\$D\"; add()'''" >"$TMP/m.toml"
+out=$(cd "$R/scripts" && TMPDIR="$MTMP" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" test-toy.sh --mutants "$TMP/m.toml" 2>&1)
+rc=$?
+if [ "$rc" -eq 1 ] && grep -qF "LEFT=$MTMP/" <<<"$out" && [ -z "$(ls -A "$MTMP")" ]; then
+  ok "a mutant's leftovers in its TMPDIR go with its run"
+else
+  ko "a mutant's leftovers: rc=$rc, left [$(ls -A "$MTMP")] -- $out"
+  chmod -R u+rwx "$MTMP"
+fi
+rm -f "$TMP/mtmp.pid"
+set -m
+(cd "$R/scripts" && TMPDIR="$MTMP" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" test-toy.sh --mutate lib.sh 's/^/: >"$TMPDIR\/left"; /' --slow "$TMP/mtmp.pid") >"$TMP/mtmp.out" 2>&1 &
+mpid=$!
+set +m
+for i in $(seq 1 300); do [ -s "$TMP/mtmp.pid" ] && break; sleep 0.1; done
+left=$(find "$MTMP" -name left)
+kill -TERM "$mpid" 2>/dev/null
+wait "$mpid"
+if [ -n "$left" ] && [ -z "$(ls -A "$MTMP")" ]; then
+  ok "...and on a TERM too"
+else
+  ko "a mutant's TMPDIR after TERM: left [$left], now [$(ls -A "$MTMP")] -- $(cat "$TMP/mtmp.out")"
 fi
 printf '%s\n' '[[mutant]]' 'name = "bare"' >"$TMP/m.toml"
 run_rab test-toy.sh --mutants "$TMP/m.toml"
