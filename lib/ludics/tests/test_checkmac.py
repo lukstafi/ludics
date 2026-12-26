@@ -9,6 +9,8 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
+# Run by path, the module still clears the caller's GIT_* through the package first (#1437).
+import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import checkmac
 
 DOCUMENTATION = ("00", "00", "5E", "00", "53", "01")  # RFC 7042's range for documentation
