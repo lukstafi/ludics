@@ -562,7 +562,10 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
               **({"merged_at": merged_at} if merged_at else {}), **({"agent": agent} if agent else {})}
     if no_pr:
         wanted = {"state": "done, no PR", **({"agent": agent} if agent else {})}
-    changed = [f"{key}={value}" for key, value in wanted.items() if fields.get(key) != value]
+    # boardstore's THE MERGE TIME: a set of another PR that does not name the time removes it, and two
+    # PRs can merge in one second.
+    changed = [f"{key}={value}" for key, value in wanted.items()
+               if fields.get(key) != value or (key == "merged_at" and fields.get("pr") != pr)]
     if changed:
         rc, said = step(cfg, ["board", "set", wave, task, *changed])
         if rc != 0:

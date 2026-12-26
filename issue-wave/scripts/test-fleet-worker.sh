@@ -6677,6 +6677,8 @@ expect "a close that lost its last write is finished by a re-run" 0 '; 0 standin
 [ "$(clog)" = 1 ] && [ "$(cfield t1 state)" = "merged #7 at ${MERGE:0:12}" ] && ok "...with no second log line" || ko "log $(clog) state $(cfield t1 state)"
 "$FW" board set --new-row cw t4 repository=o/r pr=7 standing=none 'placements=[]' >/dev/null
 expect "standing=none closes a task with no reservation" 0 '"t4" merged o/r#7 at aaaaaaaaaaaa; 0 standing concluded, 0 already; row set$' -- "$FW" board close cw t4
+expect "...and closes it again for another PR, merged in the same second" 0 '"t4" merged o/r#8 at aaaaaaaaaaaa; .*; row set$' -- "$FW" board close cw t4 --pr 8
+expect "...whose merge time stays on the row, so board times still asks GitHub nothing for it" 3 "^INCOMPLETE: task t4 has no launch time on the board$" -- env SHIM_GH=down "$FW" board times cw
 "$FW" board set --new-row cw t5 repository=o/r pr=7 standing=none transport=subagent "$(placed other /wt/a other /wt/b)" >/dev/null
 expect "...and a far-side worktree that cannot be removed becomes a NOTE, never a failed close" 0 '; row set; NOTE farside-close cw --task t5 (2 kept):' -- "$FW" board close cw t5
 # #1310: merged board close removes farside worktrees under farside-close's own checks (reading

@@ -1773,6 +1773,7 @@ class Prs(unittest.TestCase):
         epoch = calendar.timegm((2027, 1, 15, 8, 0, 0, 0, 0, 0)) + 0.5  # jq's `now`, a float
         self.assertEqual(head_age("2027-01-15T07:59:00Z", "", epoch), "1m(commit)")
         self.assertEqual(head_age("2027-01-15T06:58:00Z", "2027-01-15T05:00:00Z", epoch), "1h2m(commit)")
+        self.assertEqual(head_age("2027-01-15T05:00:00Z", "2027-01-15T06:58:00Z", epoch), "1h2m(opened)")
         self.assertEqual(head_age("not a date", "2027-01-12T05:00:00Z", epoch), "3d3h(opened)")
         self.assertEqual(head_age("", "", epoch), "?")
         # A date jq cannot read fails the whole program, and one in the future is no age.
