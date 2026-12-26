@@ -16,7 +16,7 @@ from ludics.checkprompts.tree import Tree
 from ludics.tests.fake import Answer, FakeTool, When
 
 ROOT = Path(__file__).resolve().parents[3]
-GUARDS, LINT, HELPERS = "small guards (ubuntu)", "syntax, shellcheck, mode bits, parse guard", "fleet helpers (ubuntu)"
+GUARDS, HELPERS = "small guards (ubuntu)", "fleet helpers (ubuntu)"
 WAKE = "wake-lab (ubuntu)"
 PYRIGHT = "python package, pyright (ubuntu)"
 LAUNCHER = "fleet launcher, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)"
@@ -30,19 +30,27 @@ def matrix(template: str, runner: str) -> list[str]:
     return [template.replace(bash5.INDEX, str(i)).replace(bash5.TOTAL, str(total)) for i in range(total)]
 
 
-HOSTILE = "pr-review fixtures, hostile runner, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)"
 UNIT_SHARDS = matrix("python unit tests, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)", bash5.UNIT_RUNNER)
+
+
+# Every job green, so that a longer line of the suite map changes no fixture here.
+EVERY = sorted({job.name for words in PLAN.words.values() for word in words for job in PLAN.jobs(word)})
+GREEN = tuple((name, "success") for name in EVERY)
 
 
 def url(rid: int) -> str:
     return f"https://github.com/o/r/actions/runs/1/job/{rid}"
 
 
+def link(name: str) -> str:
+    """The job's cell, of a head where ``GREEN`` stands."""
+    return f"[{name}]({url(EVERY.index(name) + 1)})"
+
+
 class Command(unittest.TestCase):
     tmp: str
-    # What an edit of scripts/wake-lab.sh owes, a unit module of a shard's middle among it.
+    # A unit module an edit of scripts/wake-lab.sh owes, in the middle of its shard.
     QUEUE = "lib/ludics/tests/test_fleetworker_wave_queue.py"
-    WAKE_LAB = tuple((name, "success") for name in (WAKE, HELPERS, *UNIT_SHARDS))
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -111,13 +119,13 @@ class Command(unittest.TestCase):
 
     def test_the_whole_table(self) -> None:
         head = self.edit("scripts/wake-lab.sh")
-        done = self.ask(head, *self.WAKE_LAB)
+        done = self.ask(head, *GREEN)
         self.assertEqual(done.rc, 0, done.stderr)
         lines = done.stdout.splitlines()
         self.assertEqual(lines[0], f"CI's record at `{head}`, as `scripts/py -m ludics.bash5` prints it. Each job concluded `success`.")
         self.assertEqual(lines[1:4], ["", "| Owed run | Job of `skill-scripts.yml` |", "|---|---|"])
-        self.assertIn(f"| `scripts/test-wake-lab.sh` | [{WAKE}]({url(1)}) |", lines)
-        self.assertIn(f"| `issue-wave/scripts/test-fleet-execution.py` | [{HELPERS}]({url(2)}) |", lines)
+        self.assertIn(f"| `scripts/test-wake-lab.sh` | {link(WAKE)} |", lines)
+        self.assertIn(f"| `issue-wave/scripts/test-fleet-execution.py` | {link(HELPERS)} |", lines)
         self.assertEqual(len([line for line in lines if line.startswith("| `ludics.tests.test_")]),
                          len(re.findall("test_", self.owed_units())))
 
@@ -127,12 +135,17 @@ class Command(unittest.TestCase):
 
     def test_a_package_change_owes_every_shard(self) -> None:
         head = self.edit("lib/ludics/owed.py")
-        done = self.ask(head, (PYRIGHT, "success"), *((name, "success") for name in UNIT_SHARDS))
+        done = self.ask(head, *GREEN)
         self.assertEqual(done.rc, 0, done.stderr)
-        self.assertEqual(done.stdout.splitlines()[4:], [
-            "| every unit module | " + "<br>".join(f"[{name}]({url(i)})" for i, name in enumerate(UNIT_SHARDS, 2)) + " |",
-            f"| `{owed.PYRIGHT}` | [{PYRIGHT}]({url(1)}) |"])
-        self.refused(self.ask(head, (PYRIGHT, "success"), *((name, "success") for name in UNIT_SHARDS[:-1])),
+        rows = done.stdout.splitlines()[4:]
+        self.assertIn("| every unit module | " + "<br>".join(map(link, UNIT_SHARDS)) + " |", rows)
+        self.assertIn(f"| `{owed.PYRIGHT}` | {link(PYRIGHT)} |", rows)
+        # The modules owed by name keep their rows, each with its shard's link alone.
+        for name in re.findall(r"\btest_\w+", self.owed_units()):
+            module = f"ludics.tests.{name}"
+            shard = sum(cut <= module for cut in PLAN.cuts[bash5.UNIT_RUNNER])
+            self.assertIn(f"| `{module}` | {link(UNIT_SHARDS[shard])} |", rows)
+        self.refused(self.ask(head, *(check for check in GREEN if check[0] != UNIT_SHARDS[-1])),
                      f"- every unit module: {UNIT_SHARDS[-1]} has no check run at this head")
 
     def test_a_job_that_is_no_record_is_named_and_no_table_is_printed(self) -> None:
@@ -187,14 +200,13 @@ class Command(unittest.TestCase):
     def test_the_base_moved_a_section_over_a_cut(self) -> None:
         """The cut list is the same; the section's place in the suite is not."""
         head = self.edit("scripts/check-silent-setup.sh")
-        checks = [(name, "success") for name in [LINT, *UNIT_SHARDS, *matrix(LAUNCHER, owed.FLEET)]]
-        done = self.ask(head, *checks)
+        done = self.ask(head, *GREEN)
         self.assertEqual(done.rc, 0, done.stderr)
         self.assertIn(f"| `{owed.FLEET}`: `section call listing`", done.stdout)
         moved = '  "section call listing"\n'
         self.base_moves(owed.FLEET, moved, "")
         self.base_moves(owed.FLEET, "SECTIONS=(\n", "SECTIONS=(\n" + moved)
-        self.refused(self.ask(head, *checks), f"- {owed.FLEET}: since the merge base the base branch has moved it")
+        self.refused(self.ask(head, *GREEN), f"- {owed.FLEET}: since the merge base the base branch has moved it")
 
     def test_the_base_renamed_a_unit_module(self) -> None:
         """Its shard would be the same one, green, and ran it under another name if at all."""
@@ -203,36 +215,48 @@ class Command(unittest.TestCase):
         self.git("mv", self.QUEUE, self.QUEUE.replace("_queue", "_queued"))
         self.base = self.commit()
         self.git("checkout", "-q", "edit")
-        self.refused(self.ask(head, *self.WAKE_LAB), f"- {self.QUEUE}: since the merge base", "or removed it")
+        self.refused(self.ask(head, *GREEN), f"- {self.QUEUE}: since the merge base", "or removed it")
+
+    def test_the_base_renamed_a_module_a_package_change_owes(self) -> None:
+        """Every shard is owed and green there too, which says nothing of a module none of them has."""
+        head = self.edit("lib/ludics/fleetworker/inputs.py")
+        self.assertEqual(self.ask(head, *GREEN).rc, 0)
+        module = "lib/ludics/tests/test_fleetworker_wave_drive.py"
+        self.git("checkout", "-q", "--detach", self.base)
+        self.git("mv", module, module.replace("_drive", "_driven"))
+        self.base = self.commit()
+        self.git("checkout", "-q", "edit")
+        done = self.ask(head, *GREEN)
+        self.refused(done, f"- {module}: since the merge base")
+        self.assertEqual(done.stderr.count("\n- "), 1, done.stderr)
 
     def test_a_unit_cut_that_moves(self) -> None:
         head = self.edit("scripts/wake-lab.sh")
         module = self.QUEUE.removeprefix("lib/").removesuffix(".py").replace("/", ".")
         at = PLAN.cuts[bash5.UNIT_RUNNER]
         shard = sum(cut <= module for cut in at)
-        self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard]}\n", f"\n{at[shard]}_later\n")
-        done = self.ask(head, *self.WAKE_LAB)
+        self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard]}\n", "\nludics.tests.test_owed\n")
+        done = self.ask(head, *GREEN)
         self.assertEqual(done.rc, 0, done.stderr)
         self.assertIn(f"| `{module}` | [{UNIT_SHARDS[shard]}](", done.stdout)
-        self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard - 1]}\n", f"\n{module}_later\n")
-        self.refused(self.ask(head, *self.WAKE_LAB), f"- {self.QUEUE}: since the merge base")
+        self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard - 1]}\n", "\nludics.tests.test_fleetworker_wave_review\n")
+        self.refused(self.ask(head, *GREEN), f"- {self.QUEUE}: since the merge base")
 
     def test_a_launcher_cut_that_leaves_the_section_in_its_shard(self) -> None:
         head = self.edit("README.md")
         cut = PLAN.cuts[owed.FLEET][0]
         later = [*PLAN.sections][[*PLAN.sections].index(cut) + 1]
         self.base_moves(SKILL_SCRIPTS, f"FLEET_WORKER_TEST_CUTS: {cut}|", f"FLEET_WORKER_TEST_CUTS: {later}|")
-        done = self.ask(head, *((name, "success") for name in matrix(LAUNCHER, owed.FLEET)))
+        done = self.ask(head, *GREEN)
         self.assertEqual(done.rc, 0, done.stderr)
-        self.assertIn(f"[{matrix(LAUNCHER, owed.FLEET)[0]}]({url(1)})", done.stdout)
+        self.assertIn(link(matrix(LAUNCHER, owed.FLEET)[0]), done.stdout)
 
     def test_a_hostile_cut_that_moves(self) -> None:
         """What is owed there is the shard, so a moved bound is another run."""
         head = self.edit("ship-pr/scripts/test-pr-review-watch.sh")
-        checks = [(name, "success") for name in ("pr-review fixtures, part 2 of 2 (ubuntu)", *matrix(HOSTILE, owed.HOSTILE_RUNNER))]
-        self.assertEqual(self.ask(head, *checks).rc, 0)
+        self.assertEqual(self.ask(head, *GREEN).rc, 0)
         self.base_moves(SKILL_SCRIPTS, "|test-pr-review-reply.sh\n", "|test-pr-review-rounds.sh\n")
-        done = self.ask(head, *checks)
+        done = self.ask(head, *GREEN)
         self.refused(done, f"- {owed.HOSTILE_RUNNER}: since the merge base")
         self.assertNotIn("test-pr-review-watch.sh", done.stderr)
 
@@ -241,7 +265,7 @@ class Command(unittest.TestCase):
         stray = Path(self.tmp) / "lib/ludics/tests/test_fleetworker_wave_extra.py"
         stray.write_text("", encoding="utf-8")
         self.addCleanup(stray.unlink)
-        self.refused(self.ask(head, *self.WAKE_LAB), f"lib/ludics/tests/{stray.name} is in this checkout and not in {head}", rc=2)
+        self.refused(self.ask(head, *GREEN), f"lib/ludics/tests/{stray.name} is in this checkout and not in {head}", rc=2)
 
     def test_a_base_that_gives_no_diff(self) -> None:
         head = self.edit("scripts/test-wake-lab.sh")

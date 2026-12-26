@@ -19,11 +19,13 @@ Boundary (closed):
   runner are found by their own word in the same way.
 - A matrix job is placed by its cut list: the launcher by section and the unit modules by name, as
   their runners cut them; ``owed`` places the hostile runner's shard itself. A diff under lib/ owes
-  every unit module, so every shard.
+  every unit module too, so every shard, in a row beside those of the modules ``owed`` names.
 - A pull request's jobs run on its merge with the base branch. Where the base moved an owed run to
   another job or shard after the merge base, or removed or renamed its suite, whether and where it ran
   is not known, so the run is named as unrecorded. A cut that moves and leaves it in its shard is no
   such move.
+- Every run ``owed`` selects is compared so and has its own row. Of a run owed whole (the launcher's
+  suite, pyright, every unit module) the record is that the whole ran, whatever parts the merge holds.
 - The suites are the commit's. One that stands in the checkout alone, untracked or ignored, is refused.
 - What ``owed`` does not select is not here, and the changed paths it maps to no suite are listed
   under the table. The Git Bash and macOS runs are no jobs of skill-scripts.yml, and not here either.
@@ -178,7 +180,8 @@ def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str,
     head, start, base = plans
     sections = head.sections
     if owed.PYRIGHT in runs:
-        runs = {suite: args for suite, args in runs.items() if not suite.startswith(owed.UNITS)} | {ALL_UNITS: set()}
+        # Beside the modules owed by name, never for them: each run must stand in both trees itself.
+        runs = {**runs, ALL_UNITS: set()}
     rows: list[str] = []
     gaps: list[str] = []
     for suite, args in sorted(runs.items()):
