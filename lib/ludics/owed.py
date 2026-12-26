@@ -477,7 +477,11 @@ def read_as_text(path: str, line: list[tuple[str, ...]], tree: Tree, mapping: sm
 
 
 def cuts(tree: Tree, workflow: str, name: str) -> list[str]:
-    found = re.findall(rf"(?m)^ +{name}: (\S.*)$", tree.read(workflow) or "")
+    return cut_list(tree.read(workflow) or "", workflow, name)
+
+
+def cut_list(text: str, workflow: str, name: str) -> list[str]:
+    found = re.findall(rf"(?m)^ +{name}: (\S.*)$", text)
     if len(found) != 1:
         cli.exit_with(2, f"want one {name} line in {workflow}, found {len(found)}")
     return found[0].split("|")
@@ -612,19 +616,28 @@ def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.Suit
     return void, notes
 
 
-def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
-             since: tuple[str, list[str]] | None = None) -> list[str]:
-    """The notes and commands for the diff; ``since`` is --carry's commit and the paths changed after it."""
+def owe(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, list[str], list[str]]:
+    """What the whole diff owes, pyright included, the notes, and the paths that select no suite."""
     runs: Runs = {}
     result: list[str] = []
+    bare: list[str] = []
     for change in diff:
         selected, notes = select(change, diff, tree, mapping)
         result += notes
         for path, args in selected.items():
             add(runs, path, *args)
-    package = any(change.path.startswith("lib/") for change in diff)
-    if package:
+        if not selected:
+            bare.append(change.path)
+    if any(change.path.startswith("lib/") for change in diff):
         add(runs, PYRIGHT)
+    return runs, result, bare
+
+
+def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
+             since: tuple[str, list[str]] | None = None) -> list[str]:
+    """The notes and commands for the diff; ``since`` is --carry's commit and the paths changed after it."""
+    runs, result, _ = owe(diff, tree, mapping)
+    package = PYRIGHT in runs
     if since:
         runs, notes = carry(runs, *since, tree, mapping)
         result += notes
