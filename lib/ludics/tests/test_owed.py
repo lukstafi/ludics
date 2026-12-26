@@ -8,11 +8,13 @@ import shutil
 import tempfile
 import unittest
 from collections.abc import Mapping
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
 
-from ludics import owed, proc
+from ludics import cli, owed, proc
 from ludics.checkprompts import suitemap
+from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Report, Tree
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -24,11 +26,21 @@ WHOLE = ('"""', '"""Edited. ')  # a module's docstring is no part, so the module
 
 
 def runs(printed: str) -> list[str]:
-    """The printed lines, with each suite of the one side-by-side command as the line that runs it alone."""
+    """The printed lines, with each suite of a command of several as the line that runs it alone: a
+    unit module, a suite of the side-by-side command, and the launcher once for all its shards."""
     lines: list[str] = []
+    shards: list[str] = []
     for line in printed.replace(" \\\n", " ").splitlines():
-        words = shlex.split(line) if line.startswith(BASH + " --jobs ") else []
-        lines += [f"{BASH} {suite}" for suite in words[3:]] or [line]
+        words = shlex.split(line) if line.startswith((BASH + " --jobs ", owed.UNIT_RUN)) else []
+        if line.startswith(owed.UNIT_RUN):
+            lines += [f"scripts/py -m unittest ludics.tests.{name}" for name in words[len(owed.UNIT_RUN.split()):]]
+        elif words and " --shard " in words[3]:
+            shards += [suite.rsplit(" ", 1)[1] for suite in words[3:]]
+            lines += [LAUNCH] if len(shards) == int(shards[-1].split("/")[1]) else []
+        else:
+            lines += [f"{BASH} {suite}" for suite in words[3:]] or [line]
+    if shards != [f"{i}/{len(shards)}" for i in range(len(shards))]:
+        raise AssertionError(shards)
     return lines
 
 
@@ -99,6 +111,7 @@ class Selections(unittest.TestCase):
             ("scripts/wake-lab-wsl.sh", [f"{BASH} scripts/test-wake-lab{name}.sh" for name in ("", "-linux")]),
             ("scripts/wake-lab-idle.sh", [f"{BASH} scripts/test-wake-lab-idle.sh"]),
             ("scripts/run-python-tests.py", [f"{BASH} python3 scripts/test-python-shards.py"]),
+            ("scripts/run-against-base.sh", [f"{BASH} scripts/test-run-against-base.sh"]),
             *((f"scripts/check-{guard}.sh", [f"{BASH} scripts/test-check-{guard}.sh"]) for guard in (
                 "bidi-controls", "jq-shapes", "mkdir-claims", "parse-guards", "ps-pipes", "scratch-dirs")),
             ("scripts/check-prompts.sh", units("checkprompts_cli", "checkprompts_cli_checks")),
@@ -112,6 +125,64 @@ class Selections(unittest.TestCase):
                 for command in want:
                     self.assertTrue(any(line == command or line.startswith(command + " ") for line in lines), command)
                 self.assertNotIn("# no suite mapping", "\n".join(lines))
+
+    def test_a_module_every_fleet_verb_imports_selects_the_launcher(self) -> None:
+        """A break at import stops every verb, and cijobs.py skips the launcher's job for a line without it."""
+        done = proc.run_tool("scripts/py", ["-c", "import sys, ludics.fleetworker.__main__\nprint(*sys.modules)"], cwd=str(ROOT))
+        mapping = suitemap.read_suite_map(Report(actions=False), Tree(str(ROOT)))
+        assert mapping is not None
+        loaded = [name.replace(".", "/").removeprefix("ludics/") + ".py" for name in done.stdout.split()
+                  if name.startswith("ludics.prreview.")]
+        self.assertIn("prreview/threads.py", loaded)
+        for module in loaded:
+            with self.subTest(module):
+                self.assertIn(FLEET, [run[0] for run in mapping[module]])
+
+    def test_a_changed_review_suite_names_its_hostile_shard(self) -> None:
+        cut = ["test-pr-review-checks-absent.sh", "test-pr-review-merge.sh"]
+        tree = Tree(str(ROOT))
+        with patch.object(owed, "cuts", return_value=cut):
+            for name, shard in (("api-contract", 0), ("budget", 0), ("checks-absent", 1), ("lib", 1), ("merge", 2), ("watch", 2)):
+                with self.subTest(name):
+                    path = f"ship-pr/scripts/test-pr-review-{name}.sh"
+                    self.assertIn(f"env PR_REVIEW_HOSTILE_CUTS='{'|'.join(cut)}' {owed.HOSTILE_RUNNER} --shard {shard}/3",
+                                  owed.commands([owed.Change(path)], tree, {}))
+        # The live list, as the runner would read it.
+        suites = [path.rsplit("/", 1)[1] for path in tree.files(owed.PR_REVIEW)]
+        live = owed.cuts(tree, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS")
+        self.assertEqual((live, set(live) - {*suites}), (sorted(live), set()))
+        self.assertFalse([line for line in self.select("scripts/test-py.sh") if owed.HOSTILE_RUNNER in line])
+
+    def test_the_unit_modules_are_one_command(self) -> None:
+        done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", "scripts/check-prompts.sh", "lib/ludics/owed.py"],
+                             cwd=str(ROOT))
+        self.assertEqual([line for line in done.stdout.splitlines() if "run-python-tests.py --modules test_" in line],
+                         [f"{owed.UNIT_RUN} test_checkprompts_cli test_checkprompts_cli_checks test_cijobs test_owed"])
+
+    def test_a_whole_launcher_run_is_its_shards(self) -> None:
+        """The printed commands, run with a stand-in for run-bash32.sh that lists each shard's sections."""
+        tree = Tree(str(ROOT))
+        printed = owed.launcher(tree)
+        shards = len(owed.cuts(tree, owed.MACOS_WEEKLY, "FLEET_WORKER_TEST_CUTS")) + 1
+        self.assertEqual(len(printed), (shards + 1) // 2)
+        listed: list[str] = []
+        for command in printed:
+            words = shlex.split(command.replace("\\\n", ""))
+            self.assertEqual(words[:2], [BASH, "--jobs"])
+            for shard in words[3:]:
+                done = proc.run_tool("bash", ["-c", shard + " --list"], cwd=str(ROOT))
+                self.assertEqual(done.rc, 0, done.stderr)
+                listed += done.stdout.splitlines()
+        self.assertEqual(listed, suitemap.sections(tree, FLEET))
+        jobs = proc.run_tool("scripts/py", ["scripts/run-python-tests.py", "--print-jobs"], cwd=str(ROOT))
+        self.assertEqual(int(jobs.stdout), owed.SIDE)
+
+    def test_a_cut_list_that_is_not_one_line_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for text in ("", "  X: a|b\n  X: c\n"):
+                (Path(tmp) / "w.yml").write_text(text, encoding="utf-8")
+                with self.subTest(text), self.assertRaises(cli.Exit):
+                    owed.cuts(Tree(tmp), "w.yml", "X")
 
     def test_what_no_suite_covers_says_so(self) -> None:
         for path, want in (
@@ -296,6 +367,53 @@ class ReaderParts(unittest.TestCase):
                 self.assertIn("scripts/py -m unittest ludics.tests.test_prreview_parity", lines)
 
 
+class CommentsOnly(unittest.TestCase):
+    """What an edit that leaves the parsed code alone still owes."""
+
+    tree = Tree(str(ROOT))
+
+    def select(self, path: str, old: str, new: str) -> owed.Runs:
+        mapping = suitemap.read_suite_map(Report(actions=False), self.tree)
+        assert mapping is not None
+        with patch.object(owed.Change, "sources", return_value=(old, new)):
+            return owed.select(owed.Change(path, ("a", "b")), [], self.tree, mapping)[0]
+
+    def test_the_runs_of_the_edited_file_are_left_out(self) -> None:
+        for path in ("lib/ludics/fleetworker/farside.py", "lib/ludics/prreview/base.py", "lib/ludics/tests/test_owed.py",
+                     "issue-wave/scripts/test-fleet-execution.py"):
+            with self.subTest(path):
+                self.assertEqual(self.select(path, "x = 1  # one\n", "# two\n\nx = 1\n"), {})
+                self.assertNotEqual(self.select(path, "x = 1  # one\n", "x = 2  # one\n"), {})
+
+    def test_a_file_that_is_read_as_text_keeps_those_runs(self) -> None:
+        # The text of these two goes to a box, so each launcher section that reaches it stays.
+        for name in ("registry", "boardstore"):
+            self.assertIn(FLEET, self.select(f"lib/ludics/fleetworker/{name}.py", "x = 1\n", "x = 1  # one\n"))
+        self.assertIn("scripts/test-python-shards.py", self.select("scripts/run-python-tests.py", "x = 1\n", "x = 1  # one\n"))
+
+    def test_only_the_same_code_is_a_comment_edit(self) -> None:
+        path = "lib/ludics/fleetworker/farside.py"
+        for old, new in (
+            ('"""One."""\n', '"""Two."""\n'),  # a docstring counts as code
+            ("S = '''\n# shell\n'''\n", "S = '''\n# other\n'''\n"),
+            ("#!/usr/bin/env python3\nx = 1\n", "x = 1\n"),
+            ("x = (\n", "x = (  # one\n"),  # neither version parses
+        ):
+            with self.subTest(old=old):
+                self.assertIn(FLEET, self.select(path, old, new))
+
+    def test_who_names_a_file(self) -> None:
+        for text, named in (
+            ('open("registry.py")', True), ('open(f"{lib}/fleetworker/registry.py")', True), ('open("other/registry.py")', False),
+            ("open(registry.__file__)", True), ("open(__file__)", False), ('open("my_registry.py")', False), ('"""Says registry.py."""\nx = 1  # registry.py', False),
+        ):
+            with self.subTest(text), patch.object(Tree, "read", return_value=text):
+                self.assertEqual(owed.names(self.tree, "lib/ludics/m.py", "lib/ludics/fleetworker/registry.py"), named)
+        for text, named in (("sed 1d lib/ludics/grammar.py", True), ("  # as grammar.py says", False)):
+            with self.subTest(text), patch.object(Tree, "read", return_value=text):
+                self.assertEqual(owed.names(self.tree, "scripts/m.sh", "lib/ludics/grammar.py"), named)
+
+
 class CommittedRange(unittest.TestCase):
     """The command itself over commits on a copy of the live package, map and suites."""
 
@@ -307,7 +425,7 @@ class CommittedRange(unittest.TestCase):
         tree = Tree(str(ROOT))
         shutil.copytree(ROOT / suitemap.PACKAGE, Path(cls.tmp) / suitemap.PACKAGE,
                         ignore=shutil.ignore_patterns("__pycache__"))
-        for name in {*suitemap.suites(tree), *suitemap.FILES}:
+        for name in {*suitemap.suites(tree), *suitemap.FILES, SKILL_SCRIPTS}:
             target = Path(cls.tmp) / name
             target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists():
@@ -368,10 +486,11 @@ class CommittedRange(unittest.TestCase):
         for path, before, after, was, now in (
             (transport, old, new, at + 1, at + 1),
             (transport, '"""Reaching', '"""Reaching:', 1, 1),
-            (transport, comment + tag, tag, gone, gone),  # a deletion
-            (transport, comment + tag, comment + comment + tag, gone + 1, gone + 1),  # an insertion
-            # Two deletions around an unchanged statement, which the note must not name.
-            (transport, above + old + "\n" + below, old + "\n", at, at),
+            # Each also edits the part, since a comment alone forces no whole file.
+            (transport, comment + tag, tag + "None or ", gone, gone),  # a deletion
+            (transport, comment + tag, comment + comment + tag + "None or ", gone + 1, gone + 1),  # an insertion
+            # Two deletions around that statement, which the note must not name.
+            (transport, above + old + "\n" + below, new + "\n", at, at),
         ):
             with self.subTest(before=before, after=after):
                 lines = self.select(path, before, after)
@@ -415,6 +534,94 @@ class CommittedRange(unittest.TestCase):
                 for unit in units:
                     self.assertIn(f"scripts/py -m unittest ludics.tests.test_fleetworker_{unit}", lines)
                 self.assertFalse(any("ship-pr/scripts/" in line or line.startswith("# whole file") for line in lines))
+
+    def carried(self, first: list[str], then: list[str]) -> tuple[list[str], list[str]]:
+        """The --carry notes and commands at a head that edits ``then`` past the green's commit, which edits ``first``."""
+        git(self.tmp, "checkout", "-q", "-B", "edit", "main")
+        for number, paths in enumerate((first, then)):
+            for path in paths:
+                target = Path(self.tmp) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("a", encoding="utf-8") as f:
+                    f.write(f"\nX{number} = 1\n")
+            commit(self.tmp)
+            git(self.tmp, "branch", "-f", f"at{number}")
+        git(self.tmp, "checkout", "-q", "main")
+        return self.carry("at0", "at1")
+
+    def carry(self, green: str, head: str, base: str = "main") -> tuple[list[str], list[str]]:
+        done = proc.run_tool(str(ROOT / "scripts/py"),
+                             ["-m", "ludics.owed", "--base", base, "--head", head, "--carry", green], cwd=self.tmp)
+        self.assertEqual(done.rc, 0, done.stderr + done.stdout)
+        lines = runs(done.stdout)
+        sha = proc.run_tool("git", ["rev-parse", green], cwd=self.tmp).stdout[:12]
+        notes = [line.replace(f" at {sha}: ", " ") for line in lines if line.startswith(("# void", "# still"))]
+        return notes, [line for line in lines if not line.startswith("#")]
+
+    def test_carry_after_an_edited_module(self) -> None:
+        """#2093: six Bash 3.2 greens were carried over an edit to wavetimes.py, which their suites copy."""
+        module = "lib/ludics/fleetworker/wavetimes.py"
+        notes, lines = self.carried(["issue-wave/scripts/fleet-worker.sh", "ship-pr/scripts/test-post-merge-cleanup.sh"],
+                                    [module])
+        for suite in ("test-fleet-execution.py", "test-cache-misses.py"):
+            self.assertIn(f"# void issue-wave/scripts/{suite}, which reads {module}", notes)
+            self.assertIn(f"{BASH} python3 issue-wave/scripts/{suite}", lines)
+        [fleet] = [note for note in notes if FLEET in note]
+        self.assertRegex(fleet, rf"^# void .* 'execution slot' .* usage, which reads {module}$")
+        self.assertIn("# still counts ship-pr/scripts/test-post-merge-cleanup.sh", notes)
+        self.assertFalse([line for line in lines if "post-merge-cleanup" in line])
+
+    def test_carry_after_an_edited_unit_module(self) -> None:
+        """#2098: wave_harness.py imports the edited module and test_owed copies it; the Mac suites leave it out."""
+        edited = "lib/ludics/tests/test_fleetworker_assign.py"
+        notes, lines = self.carried(["lib/ludics/fleetworker/assign.py", "issue-wave/templates/shared/requests.md"],
+                                    [edited])
+        self.assertIn(f"# void every unit module, as each may read {edited}", notes)
+        for name in ("fleetworker_wave_drive", "fleetworker_assign"):
+            self.assertIn(f"scripts/py -m unittest ludics.tests.test_{name}", lines)
+        self.assertIn("# still counts issue-wave/scripts/test-fleet-execution.py", notes)
+        self.assertFalse([line for line in lines if line.startswith(BASH)])
+
+    def test_carry_after_an_edited_suite(self) -> None:
+        """#2088: test_owed, test_fake, test_cijobs and test_suitetrace read these two."""
+        unit, suite = "lib/ludics/tests/test_tests_package.py", "ship-pr/scripts/test-post-merge-cleanup.sh"
+        notes, lines = self.carried(["ship-pr/scripts/test-pr-review-lib.sh", "scripts/test-py.sh"], [unit, suite])
+        self.assertIn(f"# void every unit module, as each may read {unit}", notes)
+        self.assertIn(f"# void {suite}, which reads {suite}", notes)
+        for still in ("ship-pr/scripts/test-pr-review-lib.sh", "scripts/test-py.sh"):
+            self.assertIn("# still counts " + still, notes)
+        self.assertEqual([line for line in lines if line.startswith(BASH)], [f"{BASH} env SHIP_PR_TEST_JOBS=4 {suite}"])
+
+    def test_carry_over_a_moved_base(self) -> None:
+        """What the base brought counts, also where the branch had it already, and an unmoved head voids nothing."""
+        module = "lib/ludics/prreview/status.py"
+        self.carried(["scripts/test-py.sh"], [module])
+        git(self.tmp, "branch", "-f", "moved", "at1")
+        # The same tree on two bases: `git diff` of the two heads is empty.
+        self.assertIn(f"# void scripts/test-py.sh, which reads {module}", self.rebased())
+        self.assertEqual(self.carry("at0", "at0"), (
+            ["# still counts scripts/test-py.sh"], []))
+
+    def rebased(self) -> list[str]:
+        """The notes at a tip on the moved base for the green of the same tree committed on main."""
+        git(self.tmp, "checkout", "-q", "-B", "tip", "at1")
+        target = Path(self.tmp) / "scripts/test-py.sh"
+        target.write_text(target.read_text(encoding="utf-8") + "# tip\n", encoding="utf-8")
+        commit(self.tmp)
+        git(self.tmp, "checkout", "-q", "main")
+        git(self.tmp, "checkout", "-q", "-B", "old", "main")
+        git(self.tmp, "checkout", "-q", "tip", "--", ".")
+        commit(self.tmp)
+        git(self.tmp, "checkout", "-q", "main")
+        self.assertEqual(proc.run_tool("git", ["diff", "--name-only", "old", "tip"], cwd=self.tmp).stdout, "")
+        return self.carry("old", "tip", base="moved")[0]
+
+    def test_a_carry_needs_a_range(self) -> None:
+        for args in (["--paths", "x", "--carry", "main"], ["--carry", "main"], ["--base", "main", "--carry"]):
+            with self.subTest(args):
+                done = proc.run_tool(str(ROOT / "scripts/py"), ["-m", "ludics.owed", *args], cwd=self.tmp)
+                self.assertEqual("void" in done.stdout or "still counts" in done.stdout, False)
+                self.assertEqual(done.rc, 0 if args[0] == "--paths" else 2)
 
     def test_uncommitted_edits_are_named(self) -> None:
         def select(*args: str) -> proc.Completed:
@@ -463,6 +670,42 @@ class CommittedRange(unittest.TestCase):
     def test_one_part(self) -> None:
         lines = self.select("lib/ludics/fleetworker/execution.py", 'BATCH_SLOT_WAIT = "1800"', 'BATCH_SLOT_WAIT = "2400"')
         self.assertIn(f'{LAUNCH} "execution assign" "execution slot" "wave kit"', lines)
+
+
+class Inputs(unittest.TestCase):
+    """The table names files, suites and sections that are there. That it is whole is a reading of each suite."""
+
+    def test_every_entry_names_something(self) -> None:
+        tree = Tree(str(ROOT))
+        suites, sections = suitemap.suites(tree), suitemap.sections(tree, FLEET)
+        assert isinstance(sections, list)
+        files = proc.run_tool("git", ["ls-files", "-z"], cwd=str(ROOT)).stdout.split("\0")
+        for key, patterns in owed.INPUTS.items():
+            if key not in (owed.PYRIGHT, owed.HOSTILE_RUNNER):
+                self.assertTrue([suite for suite in suites if fnmatchcase(suite, key)], key)
+            for pattern in patterns:
+                self.assertTrue([path for path in files if fnmatchcase(path, pattern.removeprefix("!"))], pattern)
+        for part in owed.SECTION_READS:
+            self.assertTrue([name for name in sections if part in name], part)
+
+    def test_what_a_run_reads(self) -> None:
+        template, build = "issue-wave/templates/shared/landing.md", "lib/ludics/prreview/mergebuild.py"
+        review = "ship-pr/scripts/test-pr-review-"
+        for suite, section, path, want in (
+            (FLEET, "board", "lib/ludics/fleetworker/board.py", True), (FLEET, "board", "lib/ludics/README.md", False),
+            (FLEET, "board", template, False), (FLEET, "wave kit (queue waits)", template, True),
+            (FLEET, "board", build, False), (FLEET, "prs (the supervision read)", build, True),
+            (FLEET, "the real checkout under the README's install loops", "after-merge/SKILL.md", True),
+            (FLEET, "gemini workers", "after-merge/SKILL.md", True), (FLEET, "board", "after-merge/SKILL.md", False),
+            (FLEET, "board", BASH, True),
+            (review + "lib.sh", "", "lib/ludics/proc.py", True), (review + "lib.sh", "", "lib/ludics/fleetworker/board.py", False),
+            (review + "merge.sh", "", "lib/ludics/fleetworker/board.py", True),
+            (review + "merge.sh", "", review + "lib.sh", True), (review + "merge.sh", "", review + "watch.sh", False),
+            ("scripts/test-preflight.sh", "", "after-merge/SKILL.md", True),
+            (owed.HOSTILE_RUNNER, "1/4", SKILL_SCRIPTS, True), (owed.HOSTILE_RUNNER, "1/4", "after-merge/SKILL.md", False),
+        ):
+            with self.subTest(suite=suite, section=section, path=path):
+                self.assertEqual(owed.reads(suite, section, path), want)
 
 
 class Narrowing(unittest.TestCase):

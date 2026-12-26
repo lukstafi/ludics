@@ -75,6 +75,7 @@ FILES = (
     "scripts/python-test-cuts.txt",
     "scripts/python-timings.py",
     "scripts/run-python-tests.py",
+    "scripts/run-against-base.sh",
     "scripts/check-bidi-controls.sh",
     "scripts/check-jq-shapes.sh",
     "scripts/check-mkdir-claims.sh",
