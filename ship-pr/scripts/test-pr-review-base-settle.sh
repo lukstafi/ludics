@@ -343,17 +343,14 @@ test_the_grace_runs_from_the_first_read_of_the_tip() {
 }
 
 # --- the ceiling's own arithmetic (ludics-lite#175) --------------------------------------------
-# The grace is tested ONCE PER ROUND, after that round's own API calls, and a pause ends no later
-# than the grace does. A ceiling between the grace and one interval past it therefore gets exactly one
-# chance at the settle — the round at the grace's end — and that
-# round has to find the tip where it left it, because a tip that MOVED restamps the grace from its
-# own clock, and its new end can lie past a ceiling this close. `--wait=301` over a 300s grace is that
-# number, and it is what the wave gate spelled until #175.
+# The grace is tested ONCE PER ROUND, after that round's own API calls. A ceiling between the grace and
+# one poll interval past it leaves less than one interval of margin, and a tip that MOVED restamps the
+# grace from its own clock, which can use that up. `--wait=301` over a 300s grace is that number, and it
+# is what the wave gate spelled until #175.
 #
-# It is a WARNING and not a refusal, which review round 8 is the reason for: a round is read at the
-# grace's end, so the wait works, and refusing it would turn a caller that has always worked
-# into a usage error. The line names both knobs and the ceiling that does not depend on one good
-# round.
+# It is a WARNING and not a refusal, which review round 8 is the reason for: such a wait can still
+# settle, and refusing it would turn a caller that has always worked into a usage error. The line names
+# both knobs and the ceiling with a whole interval of margin.
 test_a_wait_inside_the_graces_own_round_is_warned_about() {
   reset_fixture
   retune ABSENT_GRACE=3 CHECKS_INTERVAL=2
@@ -364,7 +361,7 @@ test_a_wait_inside_the_graces_own_round_is_warned_about() {
   assert_contains "$BASE_OUTPUT" "--wait=4 is inside the 3s absence grace's own round" \
     "the line should name the ceiling and the grace it sits inside"
   assert_contains "$BASE_OUTPUT" "SHIP_PR_CHECKS_INTERVAL=2" "and the interval that makes the round"
-  assert_contains "$BASE_OUTPUT" "--wait=5 or more" "and the ceiling that needs no good round"
+  assert_contains "$BASE_OUTPUT" "--wait=5 or more" "and the ceiling with a whole interval of margin"
   assert_contains "$BASE_OUTPUT" "$REPO $BRANCH: green (tip ${SHA_C:0:8})" "and it still answers"
 }
 

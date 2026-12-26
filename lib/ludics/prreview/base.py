@@ -760,8 +760,14 @@ class _Round:
     inconsistent: list[str] = field(default_factory=lambda: [])
     # A run in flight at the tip that is not its workflow's newest and that the report names (#1929, #2107).
     under_newer: bool = False
-    # Where the absence grace holds the round: the second (``Clock.now``) at which it is over, which ends its pause.
+    # The earliest end of the graces that hold the round (``held_until``), a second of ``Clock.now``.
     grace_ends: int | None = None
+
+    def held_until(self, end: int) -> None:
+        """A grace still running holds this round until ``end``; the earliest such end ends the round's pause.
+        BOUNDARY: it decides only when the wait reads again, never what the wait concludes, and a round that
+        something else holds (a run in flight, a stale page) keeps its ordinary pause."""
+        self.grace_ends = end if self.grace_ends is None else min(self.grace_ends, end)
 
     @property
     def activity(self) -> "Activity":
@@ -1981,15 +1987,13 @@ def run(session: GhSession, args: list[str], *, clock: Clock | FuncClock | None 
     records = load_records(parsed.records) if parsed.records else []
     grace, interval = knobs.absent_grace, knobs.checks_interval
     wait_for = parsed.wait_for
-    # A --wait sized to outlive the grace but not by a whole round gets ONE chance at the settle,
-    # and a warning says so (ludics-lite#175). Not a refusal: the pause ends with the grace, so a
-    # round is read there and does reach the settle, when the tip has not moved.
+    # A --wait sized to outlive the grace but not by a whole poll interval is warned about
+    # (ludics-lite#175). Not a refusal: such a wait can still settle.
     if grace > 0 and grace < wait_for < grace + interval:
         warn(f"base: --wait={wait_for} is inside the {grace}s absence grace's own round",
              f"(SHIP_PR_BASE_ABSENT_GRACE={grace}, SHIP_PR_CHECKS_INTERVAL={interval}).",
-             "It reaches the settle only on the single round at the grace's end, and only if the tip has",
-             "not moved — a tip that moves restamps the grace, whose new end can then lie past a ceiling",
-             "this close. Size it from the two knobs instead:",
+             "That leaves less than one poll interval of margin after the grace, and a tip that moves",
+             "restamps the grace, which can use the margin up. Size it from the two knobs instead:",
              f"--wait={grace + interval} or more (ludics-lite#175).")
     # A standing quota hold is exit 3 from the resolution itself (repo_from_cwd), never a guess.
     repo = parsed.repo or repo_from_cwd(budget=session.budget) or ""
@@ -2153,7 +2157,7 @@ class Wait:
                     age = age_of(seen, b.clock.time())
                     if age is not None and age < grace:
                         hold = True
-                        rnd.grace_ends = now + grace - age
+                        rnd.held_until(now + grace - age)
                 if not hold and self.tip_read() == tip:
                     if self.held_over():
                         continue
@@ -2179,7 +2183,7 @@ class Wait:
                     settle_why = (f"(waited {(now - started) // 60} min: no run for the tip appeared and"
                                   " none is in flight for it — the verdicts above may trail it)")
                 else:
-                    rnd.grace_ends = grace_from + grace
+                    rnd.held_until(grace_from + grace)
                 # The settle accepts verdicts about an OLDER commit: confirm the tip first.
                 if settle_why and self.tip_read() == tip:
                     if self.held_over():
@@ -2197,7 +2201,7 @@ class Wait:
                                    " workflow; a cancelled run's note names the command)")
                     no_tip_verdict = True
                     break
-                rnd.grace_ends = grace_from + grace
+                rnd.held_until(grace_from + grace)
             if not now - started < wait_for:
                 if self.args.snapshot:
                     detail = f"; {refusal}" if refusal else ""
@@ -2216,7 +2220,7 @@ class Wait:
                 beat = now
             # The budget's pause: the interval after a round that saw the branch move (its tip, its
             # runs, what the round made of them), doubling toward the build cap while it sits still,
-            # and capped at what is left of the ceiling, and of the grace that holds the round.
+            # and capped at what is left of the ceiling, and of the first grace to end (``held_until``).
             sig = "|".join((
                 tip, str(rnd.red), str(rnd.pend), str(rnd.inflight), str(rnd.uncovered),
                 str(rnd.red_at_tip), str(rnd.nogo_at_tip), str(rnd.norun), str(rnd.tip_unjudged),
@@ -2687,7 +2691,7 @@ class Wait:
                         f" not be read{clears}"), False
             age = max(0, math.floor(snap_at - at))
             if age < grace:
-                rnd.grace_ends = math.ceil(at) + grace
+                rnd.held_until(math.ceil(at) + grace)
                 return (f"{wname} may run on push and has no run on {branch} yet, and the tip is"
                         f" {age}s old, inside the {grace}s window its first run may still appear in"), False
         # The tip's runs read again, by id: one that finished meanwhile is the tip's verdict.
