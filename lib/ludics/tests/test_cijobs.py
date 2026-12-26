@@ -58,6 +58,8 @@ class Live(unittest.TestCase):
             (".github/workflows/macos-weekly.yml", {"pr-review-2", "pr-review-hostile", "fleet-worker"} | UNITS),
             ("scripts/py", EVERY - {"wake-lab", "windows-driver"}),
             ("scripts/run-python-tests.py", UNITS),
+            ("scripts/check-scratch-dirs.sh", UNITS),  # its suite runs in the lint job, which none skips
+            ("scripts/check-silent-setup.sh", {"fleet-worker"} | UNITS),
             ("scripts/wake-lab.sh", {"wake-lab", "fleet-helpers"} | UNITS),
             ("scripts/wake-lab-wsl.sh", {"wake-lab"} | UNITS),
             ("scripts/wake-lab-idle.sh", {"wake-lab"} | UNITS),

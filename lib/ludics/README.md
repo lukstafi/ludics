@@ -476,6 +476,39 @@ scripts/run-python-tests.py
     scripts/test-python-shards.py
     lib/ludics/tests/test_prreview_mergebuild.py
 
+scripts/check-bidi-controls.sh
+    scripts/test-check-bidi-controls.sh
+    scripts/test-preflight.sh
+
+scripts/check-jq-shapes.sh
+    scripts/test-check-jq-shapes.sh
+
+scripts/check-mkdir-claims.sh
+    scripts/test-check-mkdir-claims.sh
+    scripts/test-preflight.sh
+
+scripts/check-parse-guards.sh
+    scripts/test-check-parse-guards.sh
+
+scripts/check-prompts.sh
+    scripts/test-preflight.sh
+    lib/ludics/tests/test_checkprompts_cli.py
+    lib/ludics/tests/test_checkprompts_cli_checks.py
+
+scripts/check-ps-pipes.sh
+    scripts/test-check-ps-pipes.sh
+    scripts/test-preflight.sh
+
+scripts/check-scratch-dirs.sh
+    scripts/test-check-scratch-dirs.sh
+
+scripts/check-silent-setup.sh
+    issue-wave/scripts/test-fleet-worker.sh "section call listing" "section leftover check"
+    scripts/test-preflight.sh
+
+scripts/guard-import-closure.py
+    scripts/test-preflight.sh
+
 owed.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
