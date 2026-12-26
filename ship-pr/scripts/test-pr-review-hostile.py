@@ -66,7 +66,7 @@ class SelectionControls(unittest.TestCase):
 
     NAMES = ["test-pr-review-a.sh", "test-pr-review-b.sh", "test-pr-review-c.sh"]
 
-    def run_runner(self, args, cuts=None, extra=(), inherited=None):
+    def run_runner(self, args, cuts=None, extra=(), startup=""):
         with tempfile.TemporaryDirectory(prefix="hostile shards ") as directory:
             root = Path(directory)
             runner = root / RUNNER.name
@@ -81,7 +81,9 @@ class SelectionControls(unittest.TestCase):
             tmp.mkdir()
             env = dict(os.environ, TMPDIR=str(tmp))
             env.pop("PR_REVIEW_HOSTILE_CUTS", None)
-            env.update(inherited or {})
+            if startup:
+                (root / "startup").write_text(startup + "\n")
+                env["BASH_ENV"] = str(root / "startup")
             if cuts is not None:
                 env["PR_REVIEW_HOSTILE_CUTS"] = cuts
             result = subprocess.run(
@@ -107,13 +109,13 @@ class SelectionControls(unittest.TestCase):
                     joined += ran
             self.assertEqual(joined, self.NAMES)
 
-    def test_the_order_and_the_list_are_not_the_callers(self):
+    def test_the_order_and_the_list_are_not_a_startup_files(self):
         """GLOBSORT is Bash 5.3's, so an older one passes its half with or without the clearing."""
         cuts = "test-pr-review-b.sh|test-pr-review-c.sh"
-        for inherited in ({"GLOBSORT": "size"}, {"GLOBIGNORE": "*-b.sh"}):
+        for startup in ("GLOBSORT=size", "GLOBIGNORE='*-b.sh'"):
             for i, name in enumerate(self.NAMES):
-                with self.subTest(inherited=inherited, part=i):
-                    result, ran = self.run_runner(["--shard", f"{i}/3"], cuts, inherited=inherited)
+                with self.subTest(startup=startup, part=i):
+                    result, ran = self.run_runner(["--shard", f"{i}/3"], cuts, startup=startup)
                     self.assertEqual((result.returncode, ran), (0, [name]), result.stdout + result.stderr)
 
     def test_named_suites_run_alone(self):

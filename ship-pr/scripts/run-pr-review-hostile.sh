@@ -40,8 +40,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 # Every suite, in C-locale order whatever the caller's locale: the parts must be the same lists on
-# every row of a matrix. The glob itself gives that order once an inherited GLOBSORT (Bash 5.3) or
-# GLOBIGNORE is gone. NUL-delimited, so a newline in a file name makes no second name to select.
+# every row of a matrix. The glob gives that order itself, once a GLOBSORT (Bash 5.3) or
+# GLOBIGNORE that a BASH_ENV file assigned is gone; bash heeds neither from the environment.
+# NUL-delimited, so a newline in a file name makes no second name to select.
 all=()
 while IFS= read -r -d '' name; do
   all+=("$name")
