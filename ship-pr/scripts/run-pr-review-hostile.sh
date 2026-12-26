@@ -40,11 +40,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 # Every suite, in C-locale order whatever the caller's locale: the parts must be the same lists on
-# every row of a matrix. NUL-delimited, so a newline in a file name makes no second name to select.
+# every row of a matrix. The glob itself gives that order once an inherited GLOBSORT (Bash 5.3) or
+# GLOBIGNORE is gone. NUL-delimited, so a newline in a file name makes no second name to select.
 all=()
 while IFS= read -r -d '' name; do
   all+=("$name")
-done < <(cd "$script_dir" && export LC_ALL=C && for f in test-pr-review-*.sh; do [ ! -e "$f" ] || printf '%s\0' "$f"; done)
+done < <(cd "$script_dir" && unset GLOBSORT GLOBIGNORE && export LC_ALL=C && for f in test-pr-review-*.sh; do [ ! -e "$f" ] || printf '%s\0' "$f"; done)
 [ "${#all[@]}" -gt 0 ] || refuse "no test-pr-review-*.sh beside it in $(printf '%q' "$script_dir")"
 selected=("${all[@]}")
 if [ "${#named[@]}" -gt 0 ]; then

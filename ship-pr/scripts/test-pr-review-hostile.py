@@ -8,6 +8,7 @@ PR_REVIEW_HOSTILE_LOCALE override. Run with python3, outside the shell-suite glo
 
 from pathlib import Path
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -65,20 +66,22 @@ class SelectionControls(unittest.TestCase):
 
     NAMES = ["test-pr-review-a.sh", "test-pr-review-b.sh", "test-pr-review-c.sh"]
 
-    def run_runner(self, args, cuts=None, extra=()):
+    def run_runner(self, args, cuts=None, extra=(), inherited=None):
         with tempfile.TemporaryDirectory(prefix="hostile shards ") as directory:
             root = Path(directory)
             runner = root / RUNNER.name
             shutil.copy2(RUNNER, runner)
             # Written in reverse, so the order the parts come out in is the runner's sort.
-            for name in [*reversed(self.NAMES), *extra]:
+            # Each is larger than the one before it in that order, so by size they come reversed too.
+            for size, name in enumerate([*reversed(self.NAMES), *extra]):
                 suite = root / name
-                suite.write_text(f"#!/usr/bin/env bash\necho PROBE-RAN {name!r}\n")
+                suite.write_text(f"#!/usr/bin/env bash\nprintf 'PROBE-RAN %q\\n' {shlex.quote(name)}\n" + "#\n" * size)
                 suite.chmod(0o755)
             tmp = root / "outer tmp with spaces"
             tmp.mkdir()
             env = dict(os.environ, TMPDIR=str(tmp))
             env.pop("PR_REVIEW_HOSTILE_CUTS", None)
+            env.update(inherited or {})
             if cuts is not None:
                 env["PR_REVIEW_HOSTILE_CUTS"] = cuts
             result = subprocess.run(
@@ -104,6 +107,15 @@ class SelectionControls(unittest.TestCase):
                     joined += ran
             self.assertEqual(joined, self.NAMES)
 
+    def test_the_order_and_the_list_are_not_the_callers(self):
+        """GLOBSORT is Bash 5.3's, so an older one passes its half with or without the clearing."""
+        cuts = "test-pr-review-b.sh|test-pr-review-c.sh"
+        for inherited in ({"GLOBSORT": "size"}, {"GLOBIGNORE": "*-b.sh"}):
+            for i, name in enumerate(self.NAMES):
+                with self.subTest(inherited=inherited, part=i):
+                    result, ran = self.run_runner(["--shard", f"{i}/3"], cuts, inherited=inherited)
+                    self.assertEqual((result.returncode, ran), (0, [name]), result.stdout + result.stderr)
+
     def test_named_suites_run_alone(self):
         """Suite names (ludics#2124) run those suites only, in the order given."""
         for names in (self.NAMES[1:2], [self.NAMES[2], self.NAMES[0]]):
@@ -118,7 +130,8 @@ class SelectionControls(unittest.TestCase):
         self.assertEqual((result.returncode, ran), (2, []), result.stdout + result.stderr)
         self.assertIn(f"no such suite: {other}", result.stderr)
         result, ran = self.run_runner([odd], extra=(odd, other))
-        self.assertEqual((result.returncode, len(ran)), (0, 1), result.stdout + result.stderr)
+        self.assertEqual((result.returncode, ran), (0, [r"$'test-pr-review-local\ntest-other.sh'"]),
+                         result.stdout + result.stderr)
 
     def test_refusals_run_nothing(self):
         cases = [
