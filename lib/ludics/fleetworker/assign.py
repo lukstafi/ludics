@@ -299,7 +299,7 @@ alternates that answer it or are asleep. Nothing is read for fewer than two alte
 to answer, nor for a command with no kind (runtimes.py), nor where nothing is placed. A box
 that could not be read keeps its place, with an ``ASSIGN NOTE``; nothing is refused for it.
   The boundary: an assigned run is known to have started by its request id, or by its checkout, in
-the box's slots or log (batchlog.py's ``is_workers``), and a loop's by its record (``waiting_to_start``), so a batch of the worker's own in that checkout
+the box's slots or log (batchlog.py's ``is_workers``), a loop's as a leg's, so a batch of the worker's own in that checkout
 reads as it; and where a batch there does not say which it is (an older fleet-worker's), only the runs
 of this call are counted.
 
@@ -1697,9 +1697,9 @@ def cpu_of(block: dict[str, Any]) -> bool | None:
 def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box) -> int:
     """THE RANKING: the correctness runs the registry has assigned to ``box`` that have still to take an
     ordinary slot: no batch running, waiting or since ended there names their request or their checkout. None
-    are counted where a batch does not say which it is, as it may be one of them. A loop's run
-    (``execution tip-run``) names neither to its slot: one in the reserved slot (``reserved_by``) takes no
-    other, and any other has its slot once its record is ``running``, which tip-run writes when it sees that."""
+    are counted where a batch does not say which it is, as it may be one of them. A run in the reserved
+    slot (``reserved_by``) takes no other. The checkout is the record's own or, where it has none, as a loop's
+    run, the ``remote_checkout`` it is running in: the slot of one started before ludics#2121 names no request."""
     live = seen.live()
     if live is None:
         return 0
@@ -1707,10 +1707,10 @@ def waiting_to_start(records: list[dict[str, Any]], box: str, seen: runtimes.Box
     for record in records:
         if (record.get("state") in ("concluded", "suspended") or execution.field(record, "request", "execution_host") != box
                 or execution.field(record, "request", "kind") != "correctness" or execution.field(record, "request", "standing")
-                or record.get("slot_reservation") or record.get("reserved_by")
-                or record.get("tip_run") and record.get("state") == "running"):
+                or record.get("slot_reservation") or record.get("reserved_by")):
             continue
-        request, checkout, created = str(record.get("request_id")), execution.recorded_checkout(record), str(record.get("created_at", ""))
+        request, created = str(record.get("request_id")), str(record.get("created_at", ""))
+        checkout = execution.recorded_checkout(record) or str(record.get("remote_checkout") or "")
         try:
             since = datetime.fromisoformat(created).timestamp()
         except ValueError:

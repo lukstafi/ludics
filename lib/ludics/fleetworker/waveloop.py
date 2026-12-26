@@ -70,6 +70,8 @@ bound; a stopped driver leaves its run running, and the next driver resumes it:
      ``TIP-RUN STARTED`` (exit 0): wait. ``NOT STARTED`` (exit 1, the box busy or the tip unread
      there): a note and a ``poll``; the note is tip-run's line whole, so a yield to a measurement or
      a pending window names its wave, task and deadline (registry.py, THE HOLDER'S FACTS, ludics#1698).
+     A loop without ``reserve_slot`` whose ``poll`` or ``overdue_after`` is not the default says it (``--poll``,
+     ``--overdue-after``): tip-run turns a start away while another loop is overdue there (tiprun.py, THE TURN).
      Anything else: ``LOOP UNKNOWN``, exit 4 (2 on its usage).
   3. The wait: ``execution tip-run --wait <id>``, re-issued while it exits 3 (RUNNING). Exit 0's
      ``TIP-RUN CONCLUDED <id> <verdict> <box> <sha> <dir>``: ``pass`` makes the sha the last judged
@@ -196,7 +198,7 @@ from ludics.fleetworker.registry import one_line
 from ludics.fleetworker.slot import Reservation, lane_slot, slot_order
 from ludics.fleetworker.tiprun import LOOP as GPU_LOOP, WITHIN, next_id, running_at, started_run
 from ludics.fleetworker.transport import Done, is_local, run
-from ludics.fleetworker.wave import USAGE, Loop, Wave, acquire_startup_lock, load_wave, loop_lock, loop_log, shim
+from ludics.fleetworker.wave import OVERDUE_AFTER, POLL, USAGE, Loop, Wave, acquire_startup_lock, load_wave, loop_lock, loop_log, shim
 from ludics.fleetworker.wavebrief import write_atomically
 
 JUDGED = ("pass", "fail", "timeout")
@@ -676,7 +678,10 @@ class Driver:
                 *(["--reserved", reserved] if reserved else []), *(["--leg", self.loop.leg] if self.loop.leg else []),
                 *(["--full-loop"] if self.loop.purpose.startswith(GPU_LOOP) else []),
                 *(["--pin-backend", self.loop.backend, "--credit"] if self.loop.backend and not self.loop.purpose.startswith(GPU_LOOP)
-                  else ["--pin-backend", self.loop.backend] if self.loop.backend else []), "--", *self.loop.command]
+                  else ["--pin-backend", self.loop.backend] if self.loop.backend else []),
+                *(["--poll", str(self.loop.poll)] if self.loop.poll != POLL and not reserved else []),
+                *(["--overdue-after", str(self.loop.overdue_after)] if self.loop.overdue_after != OVERDUE_AFTER and not reserved
+                  else []), "--", *self.loop.command]
         done = self.fleet(*args)
         lines = done.out.split("\n")
         if done.rc == 0:
