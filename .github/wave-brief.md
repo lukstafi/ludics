@@ -67,7 +67,8 @@ switch there breaks every wave launch.
   change reaches. `owed` prints them as one `--jobs` command, which one slot or leg runs. Report
   those runs. A change only macOS exercises dispatches
   `gh workflow run macos-weekly.yml --ref @@BR@@` and cites the run.
-- **The Bash 5 record is CI's Ubuntu jobs, not a local run** (#754). In the PR body, name the job of
-  `skill-scripts.yml` that runs each suite your change reaches, and add the run's link once it is
-  green at the head. Do not add a local run under plain `bash`: on a box whose only bash is
-  `/bin/bash` it repeats the 3.2 run. README's Tests section says how to find the job.
+- **The Bash 5 record is CI's Ubuntu jobs, not a local run** (#754). Once CI is green at the head,
+  `scripts/py -m ludics.bash5 lukstafi/ludics#<pr>` prints the table of owed suites, jobs and links
+  for the PR body, or names each suite whose job is no record. Do not add a local run under plain
+  `bash`: on a box whose only bash is `/bin/bash` it repeats the 3.2 run. README's Tests section says
+  how to find the job.

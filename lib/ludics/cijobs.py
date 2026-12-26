@@ -84,6 +84,11 @@ def job_blocks(text: str) -> dict[str, list[str]]:
     return blocks
 
 
+def words(lines: list[str]) -> set[str]:
+    """What a job's lines can name a suite or a runner by."""
+    return {word.removeprefix("./") for line in lines for word in line.split()}
+
+
 def read_jobs(tree: Tree) -> Jobs:
     text = tree.read(SKILL_SCRIPTS)
     if text is None:
@@ -100,9 +105,9 @@ def read_jobs(tree: Tree) -> Jobs:
         if sorted(reads) != [CONDITION.format(job=job), "needs: changes"]:
             cli.exit_with(2, f"job {job} must read the classification as exactly 'needs: changes' and",
                           CONDITION.format(job=job))
-        words = {word.removeprefix("./") for line in lines for word in line.split()}
-        own = {suite for suite in known if suite in words}
-        if owed.HOSTILE_RUNNER in words:
+        named = words(lines)
+        own = {suite for suite in known if suite in named}
+        if owed.HOSTILE_RUNNER in named:
             own |= {suite for suite in known if fnmatchcase(suite, owed.PR_REVIEW)}
         if not own and job not in PACKAGE_JOBS:
             cli.exit_with(2, f"job {job} can be skipped but names no suite, so nothing says when it must run")
