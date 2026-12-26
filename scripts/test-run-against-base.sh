@@ -1610,7 +1610,7 @@ else
   ko "import errors beside real failures: rc=$rc -- $out"
 fi
 run_py lib/toy/tests/test_imports.py -k test_value
-if [ "$rc" -eq 1 ] && ! grep -qF 'import error' <<<"$out"; then
+if [ "$rc" -eq 1 ] && grep -qF 'exit 1 on origin/main: FAILED (failures=1)' <<<"$out" && ! grep -qF 'stopped at an import' <<<"$out"; then
   ok "...and a run red on its own assertion gets no such line"
 else
   ko "a real base failure: rc=$rc -- $out"
