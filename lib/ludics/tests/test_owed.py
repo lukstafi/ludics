@@ -110,10 +110,10 @@ class Selections(unittest.TestCase):
     def test_what_no_suite_covers_says_so(self) -> None:
         for path, want in (
             ("lib/ludics/tests/fake.py", "# only unit modules import helper lib/ludics/tests/fake.py, and CI runs them all"),
-            ("scripts/run-bash32.sh", "# no suite mapping: scripts/run-bash32.sh; these preflight.sh guards list it: bash32-wrapper"),
-            ("scripts/run-suites.sh", "# no suite mapping: scripts/run-suites.sh; these preflight.sh guards list it:"
+            ("scripts/run-bash32.sh", "# no suite mapping: scripts/run-bash32.sh, these preflight.sh guards list it: bash32-wrapper"),
+            ("scripts/run-suites.sh", "# no suite mapping: scripts/run-suites.sh, these preflight.sh guards list it:"
                                       " bash32-wrapper suite-runner"),
-            ("ship-pr/SKILL.md", "# no suite mapping: ship-pr/SKILL.md; these preflight.sh guards list it:"
+            ("ship-pr/SKILL.md", "# no suite mapping: ship-pr/SKILL.md, these preflight.sh guards list it:"
                                  " prompt-fixtures prompt-checks-fixtures"),
             ("lib/ludics/prreview/__init__.py", "# no suite mapping: lib/ludics/prreview/__init__.py"),
         ):
@@ -139,6 +139,23 @@ class Selections(unittest.TestCase):
             with self.subTest(path):
                 self.assertEqual(self.select(path)[-2:], [owed.SWEEP_NOTE, owed.CARRY_NOTE])
 
+    def test_no_note_has_fixed_text_an_interactive_zsh_reads(self) -> None:
+        """Every literal that opens with `#`, and the reasons the whole-file notes interpolate."""
+        def opens(node: ast.AST) -> bool:
+            while isinstance(node, (ast.BinOp, ast.JoinedStr)):
+                node = node.left if isinstance(node, ast.BinOp) else node.values[0]
+            return isinstance(node, ast.Constant) and str(node.value).startswith("#")
+
+        tree = ast.parse(Path(owed.__file__).read_text(encoding="utf-8"))
+        reasons = [node for function in tree.body if isinstance(function, ast.FunctionDef)
+                   and function.name in ("outside", "why_whole", "fleet_sections")
+                   for node in ast.walk(function) if isinstance(node, ast.Return)]
+        texts = {part.value for node in [*filter(opens, ast.walk(tree)), *reasons] for part in ast.walk(node)
+                 if isinstance(part, ast.Constant) and isinstance(part.value, str)} | {owed.UNCOMPARED}
+        self.assertLessEqual({owed.UNIT_NOTE, owed.CARRY_NOTE, "# whole file ", "its sections are not the ones SECTIONS names"},
+                             texts)
+        self.assertEqual([text for text in sorted(texts) if re.search(r"""['"`()\[\]{}<>;&|]""", text)], [])
+
     def test_every_suite_that_judges_the_checkout_is_a_sweep(self) -> None:
         judge = re.compile(r'^expect "(this checkout|the current repository tree) passes|^(leaks|tracked)=.*\(', re.M)
         judges = [suite for suite in suitemap.suites(Tree(str(ROOT))) if re.fullmatch(r"scripts/test-[^/]+\.sh", suite)
@@ -162,9 +179,9 @@ class Selections(unittest.TestCase):
     def test_special_hosts(self) -> None:
         lines = self.select("issue-wave/scripts/test-windows-driver.ps1", "scripts/test-workflow-reporters.py",
                             "ship-pr/scripts/test-pr-review-hostile.py")
-        self.assertIn("# CI (windows): issue-wave/scripts/test-windows-driver.ps1", lines)
-        self.assertIn("# CI (ubuntu): scripts/test-workflow-reporters.py", lines)
-        self.assertIn("# CI (ubuntu): ship-pr/scripts/test-pr-review-hostile.py", lines)
+        self.assertIn("# CI on windows: issue-wave/scripts/test-windows-driver.ps1", lines)
+        self.assertIn("# CI on ubuntu: scripts/test-workflow-reporters.py", lines)
+        self.assertIn("# CI on ubuntu: ship-pr/scripts/test-pr-review-hostile.py", lines)
         self.assertFalse(any(line.startswith(BASH) for line in lines))
 
 
@@ -326,7 +343,7 @@ class CommittedRange(unittest.TestCase):
             (".github/workflows/macos-weekly.yml", [
                 "scripts/py -m unittest ludics.tests.test_localci",
                 "scripts/py -m unittest ludics.tests.test_prreview_base",
-                "# CI (ubuntu): scripts/test-workflow-reporters.py",
+                "# CI on ubuntu: scripts/test-workflow-reporters.py",
                 f'{LAUNCH} "shard selection"',
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
             ("ship-pr/scripts/pr-review-api-contract.sh", [
