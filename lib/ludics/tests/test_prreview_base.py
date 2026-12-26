@@ -1138,6 +1138,20 @@ class RepositoryAdvisoryInterim(unittest.TestCase):
                     record = json.load(f)
         return rc, out + err, record
 
+    def test_a_run_active_under_another_workflows_stop_holds_the_interim(self) -> None:
+        """Review of PR #2147, at the interim: ``lint``'s older success is not its last word at the tip."""
+        for under, expected in (({"status": "in_progress", "conclusion": None}, 4), ({"conclusion": "success"}, 0)):
+            with self.subTest(under=under):
+                answers = self._world()
+                answers["repos/o/r/actions/workflows?per_page=100"] = json.dumps(
+                    {"workflows": [{"id": 1, "name": "ci"}, {"id": 2, "name": "lint"}]})
+                lint: dict[str, object] = {"workflow_id": 2, "name": "lint", "head_sha": C}
+                answers["repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10"] = runs(
+                    {**lint, "conclusion": "cancelled", "id": 29}, {**lint, "id": 28, **under}, {**lint, "conclusion": "success", "id": 27})
+                rc, out, _ = self._base(answers, snapshot=True)
+                self.assertEqual(rc, expected, out)
+                self.assertEqual("green, interim" in out, expected == 0, out)
+
     def test_snapshot_keeps_waiting_interim_admission_with_an_older_green(self) -> None:
         for shape, answers, advisory, expected in (
             ("green head", self._world(), False, 0),
@@ -1628,6 +1642,32 @@ class AdvisoryStopped(unittest.TestCase):
                 self.assertEqual("--wait ceiling of 15 min reached" in out, ends == 900, out)
                 self.assertEqual("still waiting on o/r main: 1 run(s) in flight, 1 workflow(s)" in err, ends == 900, err)
 
+    def test_a_run_active_under_a_stop_holds_the_verdict_it_can_supersede(self) -> None:
+        """Review of PR #2147: the tip's older success read as its verdict, at once, over a
+        run between that and the stop, which can still fail."""
+        stop: dict[str, object] = {"conclusion": "cancelled", "head_sha": C, "id": 9}
+        going: dict[str, object] = {"status": "in_progress", "conclusion": None, "head_sha": C, "id": 8}
+        passed: dict[str, object] = {"conclusion": "success", "head_sha": C, "id": 7}
+        page = "repos/o/r/actions/workflows/1/runs?branch=main&event=push&per_page=10"
+        held, below = runs(stop, going, passed), runs(stop, passed, {**going, "id": 6})
+        for conclusion, code in (("failure", 1), ("success", 0)):
+            with self.subTest(ends=conclusion):
+                done = runs(stop, {"conclusion": conclusion, "head_sha": C, "id": 8}, passed)
+                clock = FakeClock()
+                rc, out, err, _ = base_run(world(C, "", **{page: [held, held, done]}), ["main", "--wait=900"], clock=clock)
+                self.assertEqual((rc, clock.slept), (code, [60, 60]), out + err)
+        for name, listing, flags, code in (
+            ("it never ends", held, ("--wait=900",), 4), ("a snapshot", held, ("--snapshot",), 4),
+            ("control: the success is newer than it", below, ("--wait=900",), 0),
+            ("control: the same, a snapshot", below, ("--snapshot",), 0),
+            ("control: a red stands at once", runs(stop, going, {**passed, "conclusion": "failure"}), ("--wait=900",), 1),
+        ):
+            with self.subTest(name):
+                clock = FakeClock()
+                rc, out, err, _ = base_run(world(C, listing), ["main", *flags], clock=clock)
+                self.assertEqual((rc, sum(clock.slept)), (code, 900 if name == "it never ends" else 0), out + err)
+                self.assertIn("(older run ", out)
+
     def test_the_tips_own_red_is_reported_under_another_commits_newer_green(self) -> None:
         """ludics#2107: a branch reset to a commit whose own run failed read green (plain), or as no verdict
         (--snapshot), with no word of that failure."""
@@ -1663,6 +1703,8 @@ class AdvisoryStopped(unittest.TestCase):
                     "repos/o/r/contents/.github/ship-pr-advisory-checks": ADVISORY}))
                 self.assertEqual(rc, code, out)
                 self.assertEqual(line in out, code == 1, out)
+                if code == 0:
+                    self.assertEqual(rows, [{"workflow": "ci", "sha": C, "run": "5", "job": MAC, "conclusion": "failure"}])
 
 
 class ActivityLine(unittest.TestCase):
@@ -3412,6 +3454,30 @@ class LongRangePathFilterCache(unittest.TestCase):
             {"total_commits": 2, "behind_by": 1, "commits": []})
         rc, out, err, _ = base_run(answers, ["main", "--snapshot"])
         self.assertEqual(rc, 4, out + err)
+
+    def test_a_manual_run_that_proves_nothing_hides_no_failed_read(self) -> None:
+        """Review of PR #2147: the manual range's refusal replaced the push range's, a failed read included."""
+        lost = (1, "gh: Not Found (HTTP 404)")
+        commits, answers = self._manual(2, files={3: self.LEAN})
+        push = f"repos/o/r/compare/{A}...{commits[-1]}?per_page=250"
+        manual = f"repos/o/r/compare/{commits[2]}...{commits[-1]}?per_page=250"
+        first = f"path-filter proof for Lean\\ proofs not attempted: the commits from {A[:8]} to {commits[-1][:8]} could not be read"
+        for name, more, second in (
+            ("its range is refused", {push: lost}, f"{self.LEAN} changed at {commits[3][:8]}"),
+            ("its range does not read either", {push: lost, manual: lost}, f"the commits from {commits[2][:8]} to"),
+        ):
+            for flags, code in (("--snapshot", 4), ("--wait=900", 0)):
+                with self.subTest(name, flags=flags):
+                    rc, out, err, _ = base_run({**answers, **more}, ["main", flags], clock=FakeClock())
+                    self.assertEqual(rc, code, out + err)
+                    self.assertEqual(out.count(first), 1, out)
+                    self.assertEqual(out.count("; from its manual run 77 at"), 1, out)
+                    self.assertIn(second, out.partition("; from its manual run 77 at")[2])
+        with self.subTest("the page of its manual runs"):
+            rc, out, err, _ = base_run({**answers, push: lost, self.MANUAL_PAGE: lost}, ["main", "--snapshot"])
+            self.assertEqual(rc, 4, out + err)
+            self.assertIn(first, out)
+            self.assertIn("its manual runs could not be read (gh: Not Found (HTTP 404))", out)
 
     def test_a_manual_green_clears_no_push_red(self) -> None:
         for at in (2, 4):

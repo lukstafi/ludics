@@ -284,7 +284,7 @@ class RunSignal:
     # one part of a reason that moves with the clock alone, so a wait leaves it out when it asks
     # whether its reason changed (ludics#2023).
     age: str = ""
-    # On a 4 that the run-creation grace alone holds: the clock second at which it is over (ludics#2107).
+    # On a 4 that the run-creation grace alone holds: the whole second (``Clock.now``) at which it is over (ludics#2107).
     grace_ends: int | None = None
     # On a 1: the ids of the red runs counted, in the run list's order (``Gate.red_runs``).
     red_ids: list[str] = field(default_factory=lambda: list[str]())
@@ -1185,7 +1185,7 @@ class Gate:
                 f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run"
                 f" may still appear{unproven}",
                 age=fmt_age(age),
-                grace_ends=None if age is None else math.ceil(now) + grace - age,
+                grace_ends=None if age is None else math.floor(now) + grace - age,
             )
         return RunSignal(
             0,

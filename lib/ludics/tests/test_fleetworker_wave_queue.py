@@ -575,13 +575,14 @@ class Queue(DriveCase):
         self.rc["gate"] = 4
         stop: dict[str, object] = {"head_sha": C, "conclusion": "cancelled"}
         active: dict[str, object] = {"head_sha": C, "status": "in_progress", "conclusion": None}
-        # The tip judged by a third run, and another workflow that no source judges: the settled header.
+        # The tip judged by a run the active one cannot supersede, and another workflow that no source judges:
+        # the settled header.
         settled = pushless_world()
         settled.update({
             "repos/o/r/actions/workflows?per_page=100": json.dumps(
                 {"workflows": [{"id": 1, "name": "retired"}, {"id": 2, "name": "ci"}]}),
             "repos/o/r/actions/workflows/2/runs?branch=main&event=push&per_page=10": runs(
-                *({**r, "workflow_id": 2} for r in (stop, active, {"head_sha": C, "conclusion": "success"}))),
+                *({**r, "workflow_id": 2} for r in (stop, {"head_sha": C, "conclusion": "success"}, active))),
             f"repos/o/r/commits/{C}/pulls?per_page=100": "[]"})
         # Another workflow's run at an older commit, named before the tip's.
         mixed = world(C, runs({**active, "head_sha": A}), **{

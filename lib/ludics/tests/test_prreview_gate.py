@@ -1592,8 +1592,9 @@ class RunningPause(unittest.TestCase):
         """ludics#2107: #2023's log holds a five-minute grace for nine and a half, its next poll a backoff
         step past the end. The head is 20 s old at the first read, so its grace ends 280 s later."""
         def wait(checks: str, *, wait_for: int = 1800, select: str = "", pushed: str = "2025-12-31T23:59:40Z",
-                 runs_at: Callable[[int], str] = lambda _at: "", recover: Recover | None = None) -> tuple[int, Gate, FakeClock]:
-            clk = FakeClock()
+                 runs_at: Callable[[int], str] = lambda _at: "", recover: Recover | None = None,
+                 start: float = T0) -> tuple[int, Gate, FakeClock]:
+            clk = FakeClock(t=start)
             gh = FakeGh()
             gh.on("pulls/7", ".updated_at", out="h1\t2025-01-01T00:00:00Z\tb1\ttopic\to/r\t-")
             gh.on("pulls/7", out="h1\tb1\ttopic")
@@ -1626,6 +1627,10 @@ class RunningPause(unittest.TestCase):
                 rc, gate, clk = wait(checks, select=select, wait_for=600)
                 self.assertEqual((rc, gate.verdict), ended, self.out.getvalue())
                 self.assertEqual(clk.sleeps[:3], [60, 120, 100], "the third pause, 240 before, stops at the grace's end")
+        for part in (0.25, 0.999):
+            with self.subTest("the clock reads fractions of a second", part=part):
+                rc, _, clk = wait(other_app, start=T0 + part)
+                self.assertEqual((rc, clk.sleeps), (0, [60, 120, 100]))
         with self.subTest("a selection that matches nothing yet"):
             rc, _, clk = wait(other_app, select="^build$")
             self.assertEqual((rc, clk.sleeps), (2, [60, 120, 100]))

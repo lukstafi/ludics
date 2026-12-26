@@ -44,9 +44,10 @@ gets a note naming the budgeted whole-run re-run of that run, ``rerun tip`` (rer
 no later run will judge the tip. An older run of that workflow still active at the tip, which a newer
 stopped run (``cancelled``, released or not, ``stale``, ``action_required``) would hide, is named on a
 line of its own (#1929), which moves no verdict. Any such run may still judge the tip, so the re-run note
-says to wait for them all first (#2037), and names the same command; and where nothing has judged the
-workflow at the tip, a ``--wait`` goes on for that run, to its ceiling, rather than end at the grace
-over the stopped one (#2107).
+says to wait for them all first (#2037), and names the same command. A ``--wait`` goes on for such a run
+to its ceiling, and neither ``--snapshot`` nor the interim is green over it, as over a newest run in
+flight (#2107): unless the stopped run was released, or the tip's newest judged run is newer than it,
+since it then supersedes nothing.
 A tip whose own newest judged run of a workflow FAILED is red though a newer run at another commit is
 that workflow's verdict (a branch reset to an older commit): ``Wait.hidden_tip_red``, over the rows read.
 
@@ -78,8 +79,9 @@ A file the range left alone is not asked about.
 
 READING A PROOF AGAIN (ludics#2107). A wait keeps a proof, and a refusal that rests on what GitHub
 answered about commits, for its whole length: neither can change. A stop at the read cap, a read that
-failed, and an answer that gives no proof and no reason are asked again the next round. A commit range
-or tip listing that did not read is named where the wait or the snapshot ends without the proof.
+failed, and an answer that gives no proof and no reason are asked again the next round. A read that
+failed is named where the wait or the snapshot ends without the proof, beside what stopped a manual run
+from starting it.
 
 A MANUAL RUN AS THE PROOF'S START. Where the range since the judged push run proves nothing, the
 workflow's newest ``workflow_dispatch`` run on the branch that was not stopped may start it: the range from
@@ -755,7 +757,7 @@ class _Round:
     inconsistent: list[str] = field(default_factory=lambda: [])
     # An older run in flight at the tip under its workflow's newer stopped run (#1929).
     under_stop: bool = False
-    # How many such runs are of a workflow nothing has judged at the tip: the wait goes on for them (#2107).
+    # How many such runs may still supersede their workflow's verdict at the tip: no wait settles over them (#2107).
     stop_waits: int = 0
 
     @property
@@ -1158,12 +1160,14 @@ class Base:
         """The manual run a path-filter proof may start at (the module header's A MANUAL RUN), or
         None and, where one stands on the branch, why it may not. Read afresh each round: a manual
         run can end during a wait, and a page older than an earlier round's (ludics-lite#550) offers
-        none. Nor does a runs page that cannot be read."""
+        none. Nor does a runs page that cannot be read, and that is said."""
         doc = self.gh_json(["api", f"repos/{self.repo}/actions/workflows/{wfid}/runs"
                             f"?branch={encode_ref(branch)}&event=workflow_dispatch&per_page=10"])
         items = None if isinstance(doc, (GhFailed, GhUnanswered)) else _items(get(doc, "workflow_runs"))
+        if items is None:
+            return None, f"its manual runs could not be read ({self.err_line() or 'the answer was no runs page'})"
         # The page is the server's filter; what it answered is checked, not trusted.
-        rows = [_run_row(r) for r in items or []
+        rows = [_run_row(r) for r in items
                 if get(r, "event") == "workflow_dispatch" and get(r, "head_branch") == branch]
         rows = [r for r in rows if r.status != "completed" or r.conclusion in _JUDGED]
         if not rows:
@@ -1225,7 +1229,8 @@ class Base:
                 again = (FilterResult("") if run.head_sha == tip
                          else self._filtered_from(wfid, name, run.head_sha, tip, judged))
                 if again.reason is None:
-                    return Filtered(False, refusal=again.refusal or res.refusal)
+                    second = f"from its manual run {run.run_id} at {run.head_sha[:8]}: {again.refusal}" if again.refusal else ""
+                    return Filtered(False, refusal="; ".join(x for x in (res.refusal, second) if x))
                 res = again
                 manual += (f"  manual   {name} — success at {run.head_sha[:8]} ({run.created_at}), every job"
                            f" of it; its path-filter proof starts there  {run.url}\n")
@@ -2133,7 +2138,7 @@ class Wait:
                 # page contradicts an earlier one: a stale page can hide the tip's run, and every
                 # settle here reads what the page does NOT hold as an answer (ludics-lite#550).
                 pass
-            elif rnd.inflight == 0 and rnd.uncovered == 0 and not rnd.src_pending:
+            elif rnd.inflight == 0 and rnd.uncovered == 0 and not rnd.src_pending and not rnd.stop_waits:
                 # A listed workflow with no push run on the branch: dispatch-only, or one the tip
                 # just added -- held until the tip has had that newcomer's creation window.
                 hold = False
@@ -2465,7 +2470,9 @@ class Wait:
                     f"           (older run {r.run_id} of {shell_quote(name)}, under the {concl} run {f.crun},"
                     f" is running now at {tip[:8]})\n" for r in active)
                 rnd.under_stop = rnd.under_stop or bool(active)
-                rnd.stop_waits += len(active) if vsha != tip else 0
+                if not released:
+                    own = judged_run(raw, f.wfid, tip) if vsha == tip else None
+                    rnd.stop_waits += len(active) if own is None else sum(raw.index(r) < raw.index(own) for r in active)
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip
             # anywhere in the rows read (a branch reset back to an older SHA leaves that commit's
@@ -2758,7 +2765,7 @@ class Wait:
                                 f" at an older commit is {newest} — the burst's verdict, not the PR"
                                 " head's)\n")
         if not (rnd.red == 0 and not rnd.src_pending and not rnd.src_none
-                and rnd.inflight == len(rnd.tipfly) and rnd.uncov_nofly == 0 and older_fly == 0
+                and rnd.inflight == len(rnd.tipfly) and rnd.uncov_nofly == 0 and older_fly == 0 and not rnd.stop_waits
                 and (self.args.wait_for > 0 or self.args.snapshot or rnd.pend > 0)):
             return "no"
         src = b.named_source(branch, tip, rnd.tipfly, proofs=rnd.tip_proofs)
