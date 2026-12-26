@@ -59,7 +59,9 @@ GROUPING, THRESHOLD, AND HONESTY RULES:
     its model or its effort unnamed declares nothing to fold (a gemini model's slug carries its
     effort): each box's own default then decides, so nothing says the two ran alike. A split whose
     arms are one kind and model compares their transports, and is not folded; the text form names no
-    profile. ``tasks[].arm`` stays the row's own tuple, which ``wave ab-pairs`` pairs by.
+    profile. ``tasks[].arm`` stays the row's own tuple, and ``tasks[].declared_arm`` is the arm its tier
+    group's cell counts it in when the row is of a declared arm, else ``null`` (a reassigned row, which
+    no cell counts, included): ``wave ab-pairs`` selects by it.
   - ``GROUPS`` partitions ``waveprep.TIERS`` into ``D1+D1/D2``, ``D2``, and ``D2/D3+D3``. Rows with
     no tier or a value outside ``TIERS`` land in ``untiered`` and never count toward a threshold.
   - Rows carrying a nonblank ``reassignment_reason`` (#1275) are set apart from the comparison
@@ -307,18 +309,20 @@ def declared_arms(wave: Wave) -> frozenset[tuple[str, str]]:
     return frozenset(key for key in keys if keys.count(key) == 1)
 
 
+def folds(t: Task, declared: dict[str, frozenset[tuple[str, str]]]) -> bool:
+    """Whether the row is of an arm its own wave declares (THE DECLARED ARM, the header)."""
+    return t.arm.complete and (t.arm.kind, t.arm.model) in declared[t.wave]
+
+
 def by_arm(rows: list[Task], declared: dict[str, frozenset[tuple[str, str]]]) -> dict[Arm, list[Task]]:
     """The rows by the arm the table compares: a declared arm over its transports here, else the row's own."""
-    def folds(t: Task) -> bool:
-        return t.arm.complete and (t.arm.kind, t.arm.model) in declared[t.wave]
-
     ran: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     for t in rows:
-        if folds(t):
+        if folds(t, declared):
             ran[(t.arm.kind, t.arm.model)].add(t.arm.transport)
     out: dict[Arm, list[Task]] = collections.defaultdict(list)
     for t in rows:
-        transport = "+".join(sorted(ran[(t.arm.kind, t.arm.model)])) if folds(t) else t.arm.transport
+        transport = "+".join(sorted(ran[(t.arm.kind, t.arm.model)])) if folds(t, declared) else t.arm.transport
         out[Arm(transport, t.arm.kind, t.arm.model)].append(t)
     return {arm: out[arm] for arm in sorted(out, key=lambda a: (a.transport, a.kind, a.model))}
 
@@ -948,6 +952,7 @@ def build_document(
     cells: list[dict[str, Any]] = []
     host_sections: list[dict[str, Any]] = []
     readings: list[dict[str, Any]] = []
+    declared_arm: dict[tuple[str, str], dict[str, Any]] = {}
 
     for gname in group_order:
         arms_in_group = by_arm([t for t in non_reassigned_all if t.group == gname], declared)
@@ -956,6 +961,7 @@ def build_document(
         group_by_transport: dict[str, dict[str, int]] = {}
         for arm, rows_here in arms_in_group.items():
             cell = _cell(gname, arm, rows_here)
+            declared_arm.update({(t.wave, t.task): arm.as_dict() for t in rows_here if folds(t, declared)})
             row_arms = sorted({t.arm for t in rows_here}, key=lambda a: a.transport)
             parts = [_cell(gname, a, [t for t in rows_here if t.arm == a]) for a in row_arms] if len(row_arms) > 1 else []
             cell["by_transport"] = parts
@@ -1018,7 +1024,7 @@ def build_document(
             }
             for t in reassigned_all
         ],
-        "tasks": [t.as_dict() for t in tasks],
+        "tasks": [{**t.as_dict(), "declared_arm": declared_arm.get((t.wave, t.task))} for t in tasks],
         "notes": notes,
         "errors": errors,
     }

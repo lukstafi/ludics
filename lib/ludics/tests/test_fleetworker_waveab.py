@@ -448,7 +448,9 @@ class DeclaredArms(BaseWaveAb):
                          {"cli/codex gpt-6.2-sol/high": 10, FOLDED_NEON: 10})
         self.assertEqual({t["arm"]["label"] for t in doc["tasks"]},
                          {"cli/codex gpt-6.2-sol/high", "cli/gemini gemini-4-neon-high", "subagent/gemini gemini-4-neon-high"},
-                         "a task keeps its own transport, which wave ab-pairs reads")
+                         "a task keeps its own transport")
+        self.assertEqual({t["declared_arm"]["label"] for t in doc["tasks"]}, {"cli/codex gpt-6.2-sol/high", FOLDED_NEON},
+                         "and carries the declared arm the table prints for it")
         self.assertIn("READING D2: at ten — at ten: cli/codex gpt-6.2-sol/high 10,"
                       f" {FOLDED_NEON} 10 (cli 5, subagent 5)", out_m)
         self.assertIn("| D2 | of which cli | 5 | 5 |", out_m)
@@ -466,6 +468,7 @@ class DeclaredArms(BaseWaveAb):
                 self.assertEqual(reading["below_ten"],
                                  {"cli/gemini gemini-4-neon-high": 5, "subagent/gemini gemini-4-neon-high": 5})
                 self.assertEqual(reading["by_transport"], {})
+                self.assertEqual({t["declared_arm"] for t in self.document(wpath)["tasks"]}, {None})
 
     def test_a_split_between_two_transports_of_one_model_is_not_folded(self) -> None:
         opposed = self.make_wave("w-opp", split={"by": "issue-number", "odd": "neon", "even": "neon-native"}, profiles=PROFILES)
@@ -485,7 +488,9 @@ class DeclaredArms(BaseWaveAb):
         self.plant("w-part", "a", ("subagent", "codex", "gpt-6.3-astra/high"), 1, first=301)
         self.plant("w-part", "n", NEON_ARM, 2, first=400)
         self.plant("w-part", "r", NEON_NATIVE_ARM, 1, first=500, reassignment_reason="approved")
-        reading = self.d2(self.document(wpath))
+        doc = self.document(wpath)
+        reading = self.d2(doc)
+        self.assertEqual({t["task"] for t in doc["tasks"] if t["declared_arm"] is None}, {"u0", "a0", "r0"})
         self.assertEqual(reading["below_ten"], {
             "cli/codex gpt-6.2-sol/high": 2, "subagent/codex gpt-6.2-sol": 1, "subagent/codex gpt-6.3-astra/high": 1,
             "cli/gemini gemini-4-neon-high": 2,

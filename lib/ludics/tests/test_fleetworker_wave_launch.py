@@ -208,7 +208,8 @@ class MixedWave(WaveDirCase):
     def issue_number_split(self, split: Any = SPLIT) -> None:
         data = wave_data(self.dir, split=split, **MIXED)
         data["profiles"] = {**MIXED["profiles"], "neon": {"transport": "cli", "kind": "gemini"},
-                            "sol-native": {"transport": "subagent", "kind": "codex"},
+                            "sol-native": {"transport": "subagent", "kind": "codex", "effort": "medium"},
+                            "sol-bare": {"transport": "subagent", "kind": "codex", "model": "gpt-6.1-sol"},
                             "astra": {"transport": "cli", "kind": "codex", "model": "gpt-6.1-astra", "effort": "medium"}}
         self.write("wave.json", json.dumps(data))
         self.write("tasks/t45.md", "# Task @@T@@: @@ISSUE@@\n")
@@ -258,6 +259,29 @@ class MixedWave(WaveDirCase):
             rc, out, err = self.prep("t43", "--base", "main", "--profile", "sol-plain")
         self.assertEqual(rc, 0, out + err)
         self.assertIn("WAVE PREP NOTE t43: 'o/up#43' is odd: the split assigns profile sol (codex). Prep used profile sol-plain (codex).", err)
+
+    def test_issue_number_split_notes_an_effort_the_arm_or_the_worker_leaves_unnamed(self) -> None:
+        """wave ab counts a row in its declared arm only when both name the effort (ludics#2106)."""
+        def note(task: str, who: str) -> str:
+            return (f"WAVE PREP NOTE {task}: no effort is named by {who}: wave ab will not count this row in the split's"
+                    " declared arm.\n")
+
+        self.issue_number_split()
+        with self.world():
+            rc, out, err = self.prep("t43", "--base", "main", "--profile", "sol-bare")
+            self.assertEqual(rc, 0, out + err)
+            self.assertIn("WAVE PREP t43: ready:", out)
+            self.assertEqual(err, note("t43", "the worker's profile sol-bare"))
+            rc, out, err = self.prep("t42", "--base", "main", "--profile", "neon")
+            self.assertEqual((rc, err), (0, ""), "a gemini model's slug carries its effort")
+            self.issue_number_split({**SPLIT, "odd": "sol-bare"})
+            for task, profile, who in (("t45", "sol-bare", "the arm's profile sol-bare"),
+                                       ("p8", "sol", "the arm's profile sol-bare")):
+                with self.subTest(task=task):
+                    source = ("--source", "43") if task == "p8" else ()
+                    rc, out, err = self.prep(task, "--base", "main", "--profile", profile, *source)
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertEqual(err, note(task, who))
 
     def test_the_text_form_of_the_split_assigns_a_kind(self) -> None:
         self.issue_number_split("issue-number")

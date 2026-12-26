@@ -79,8 +79,9 @@ an arm is Claude, or as a third-family check. Each pair's outputs land in
 streams, its `answer.txt`, `judge.json` (the model asked for and, where known, the one that ran),
 and `verdict.json` only when the answer is one JSON object naming that pair and its `prefer`. A judge is slow (minutes per pair), so run each family as a background job.
 A judge writes only into an absent or empty pair directory; the verb never replaces a file and
-removes nothing. A rerun skips pairs that already hold a verdict of the same pair files and names
-every other non-empty one (a failed run's outputs, another export's verdict) without judging it: to
+removes nothing. A rerun skips pairs that already hold a verdict of the same pair files by the same
+`--model` and `--effort`, and names every other non-empty one (a failed run's outputs, another export's or another
+judge's verdict, one with no `judge.json`) without judging it: to
 judge such a pair again, use a fresh `--out`. `--pair <P..>` picks pairs. Exit 3 names each pair left without a verdict.
 
 ## 4. Unblind and read the result
