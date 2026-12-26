@@ -77,7 +77,8 @@ THE SAME JUDGE (ludics#2106). One family directory holds one judge's verdicts. A
 stands for this run only when its ``judge.json`` has the ``family``, ``model`` and ``effort`` this
 run asks for, compared as spelled (an effort left out is ""; codex's is ``high``). One that differs,
 or that is absent (a run before it was written) or does not read, so that nothing says who judged,
-is that pair's NO VERDICT, left whole. An operator who knows who gave such a verdict may write its
+is that pair's NO VERDICT, left whole. While any pair directory beside it holds such a verdict,
+selected by this run or not, no new pair is judged there: each is NO VERDICT, with nothing made. An operator who knows who gave such a verdict may write its
 ``judge.json`` by hand. ``model_ran`` is not compared: an alias that moved to a newer model between
 two runs shows in the run's lines alone.
 
@@ -426,13 +427,24 @@ def _standing(where: str, pair: Pair, judge: dict[str, str]) -> str:
         return f"{where} holds a verdict.json that does not read as {pair.id}'s"
     if recorded != inputs_digest(pair):
         return f"{where} holds a verdict of other inputs (another export's {pair.id}?)"
+    return not_by(where, judge) or "judged"
+
+
+def not_by(where: str, judge: dict[str, str]) -> str:
+    """Why the verdict ``where`` holds is not known to be ``judge``'s, "" when it is (THE SAME JUDGE)."""
     record = judge_record(where)
     if not record:
         return f"{where} holds a verdict whose judge is unknown (no {JUDGE} that reads)"
     if any(record.get(key) != value for key, value in judge.items()):
         earlier = json.dumps({key: record.get(key) for key in judge})
         return f"{where} holds another judge's verdict ({earlier}, not {json.dumps(judge)})"
-    return "judged"
+    return ""
+
+
+def other_judge(family_dir: str, judge: dict[str, str]) -> str:
+    """The first verdict under ``family_dir`` that is not known to be ``judge``'s, "" for none."""
+    places = [os.path.join(family_dir, name) for name in sorted(os.listdir(family_dir)) if PAIR_ID.fullmatch(name)]
+    return next((why for where in places if os.path.lexists(os.path.join(where, VERDICT)) and (why := not_by(where, judge))), "")
 
 
 @contextlib.contextmanager
@@ -506,9 +518,10 @@ def cmd_ab_judge(_cfg: Config, args: list[str]) -> int:
         if not held:
             err(f"WAVE AB JUDGE REFUSED: another run holds {family_dir}/.lock")
             return 1
+        mixed = other_judge(family_dir, requested(opts))
         for pair in pairs:
             where = os.path.join(family_dir, pair.id)
-            state = standing(where, pair, requested(opts))
+            state = standing(where, pair, requested(opts)) or mixed
             if state == "judged":
                 print(f"WAVE AB JUDGE {opts.family} {pair.id}: already judged ({where}/{VERDICT}) {judged_by(where)}; a fresh --out judges it anew")
                 kept += 1

@@ -749,17 +749,17 @@ class TestDeclaredArms(BaseWaveAbPairs):
 
     def setUp(self) -> None:
         super().setUp()
-        profiles = {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
-                    "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}}
+        self.profiles = {"sol": {"transport": "cli", "kind": "codex", "model": "gpt-6.2-sol", "effort": "high"},
+                         "neon": {"transport": "cli", "kind": "gemini", "model": "gemini-4-neon-high"}}
         # The D2 neon arm ran under two transports, the D1 one under the CLI alone.
-        self.wave_file = self.make_wave("w-decl", profiles=profiles, split={"by": "issue-number", "odd": "sol", "even": "neon"})
+        self.wave_file = self.make_wave("w-decl", profiles=self.profiles, split={"by": "issue-number", "odd": "sol", "even": "neon"})
         self.write_board("w-decl", [
             self.merged_row("s1", 1, 1, SOL_ARM), self.merged_row("n2", 2, 2, NEON_ARM),
             self.merged_row("s3", 3, 3, SOL_ARM), self.merged_row("n4", 4, 4, self.NATIVE),
             self.merged_row("s5", 5, 5, SOL_ARM, tier="D1"), self.merged_row("n6", 6, 6, NEON_ARM, tier="D1"),
         ])
         # An unsplit wave's rows are of no declared arm.
-        self.other = self.make_wave("w-load", profiles=profiles, split="issue-number")
+        self.other = self.make_wave("w-load", profiles=self.profiles, split="issue-number")
         self.write_board("w-load", [self.merged_row("c8", 8, 8, NEON_ARM)])
         self.fixture: dict[str, Any] = {
             "prs": {f"fork/proj#{n}": _pr_files_node(n, [(f"d{(n - 1) // 2}/x.py", 10, 0)]) for n in range(1, 9)},
@@ -804,7 +804,15 @@ class TestDeclaredArms(BaseWaveAbPairs):
         cli_neon = "cli/gemini gemini-4-neon-high"
         rc, err, _ = self.export("two", self.wave_file, self.other, "--arms", self.SOL, cli_neon)
         self.assertEqual(rc, 1)
-        self.assertIn(f"--arms {cli_neon!r} is a different arm in different tier groups ({self.NEON}, {cli_neon}); pass --group", err)
+        self.assertIn(f"{cli_neon!r} is a different arm in different tier groups ({self.NEON}, {cli_neon}); pass --group", err)
+        # The two labels alone: their D1 rows share one cell of the table, so they are no two arms there.
+        self.write_board("w-load", [self.merged_row("c7", 7, 7, NEON_ARM, tier="D1")])
+        neon_only = self.make_wave("w-neon", split={"by": "issue-number", "odd": "sol", "even": "neon"}, profiles=self.profiles)
+        self.write_board("w-neon", [self.merged_row("n2", 2, 2, NEON_ARM), self.merged_row("n4", 4, 4, self.NATIVE),
+                                    self.merged_row("n6", 6, 6, NEON_ARM, tier="D1")])
+        rc, err, _ = self.export("auto-two", neon_only, self.other)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"{cli_neon!r} is a different arm in different tier groups", err)
         rc, err, _ = self.export("twice", self.wave_file, "--arms", cli_neon, self.NEON)
         self.assertEqual(rc, 1)
         self.assertIn(f"--arms names one arm twice: {self.NEON}", err)

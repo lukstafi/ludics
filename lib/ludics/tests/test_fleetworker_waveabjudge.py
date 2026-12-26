@@ -349,6 +349,15 @@ class TestStaleOutput(JudgeBase):
         rc, out, _ = self.run_judge("codex", "--pair", "P01")
         self.assertEqual((rc, "P01: already judged" in out), (0, True), "the same judge's rerun still skips it")
 
+    def test_no_new_pair_is_judged_beside_another_judges_verdict(self) -> None:
+        self.answer("codex", by_pair={pid: {"o": json.dumps(verdict(pid))} for pid in ("P01", "P02")})
+        self.assertEqual(self.run_judge("codex", "--pair", "P01")[0], 0)
+        rc, out, _ = self.run_judge("codex", "--pair", "P02", asked=("--model", "m-2"))
+        self.assertEqual(rc, 3, out)
+        self.assertIn(f"P02: NO VERDICT: {os.path.join(self.out, 'codex', 'P01')} holds another judge's verdict", out)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "codex", "P02")), "nothing is made")
+        self.assertEqual(self.run_judge("codex", "--pair", "P02")[0], 0, "the same judge goes on")
+
     def test_a_verdict_whose_judge_is_unknown_is_left_whole(self) -> None:
         for judge in (None, "", "[]", "{"):
             with self.subTest(judge=judge):

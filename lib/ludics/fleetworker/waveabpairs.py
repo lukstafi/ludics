@@ -68,7 +68,7 @@ AREA MATCHING (project-neutral, before reading any diff):
     (``tasks[].declared_arm``) is one arm over every transport its candidates' tier groups ran it
     under, and any other row, one of a document without that field included, keeps its own tuple.
     ``--arms`` takes that label or the one ``wave ab`` prints for the arm in a single tier group; a
-    label that is one arm in one group and another elsewhere is refused, and ``--group`` settles it.
+    label that is one arm in one group and another elsewhere is refused, given or selected, and ``--group`` settles it.
     Each side's own transport is in the key file (``task_row.arm``). Two PRs may pair only when they
     share at least one parent directory (or exact file). Candidate edges are taken greedily in descending order of
     ``(file_score, dir_score, same_tier, same_host, same_wave)`` with deterministic ``(wave, task)``
@@ -657,33 +657,35 @@ def fold_declared(candidates: list[Candidate]) -> list[Candidate]:
 
 def resolve_arms(candidates: list[Candidate], requested: tuple[str, str] | None) -> tuple[str, str] | int:
     present = sorted({c.arm_label for c in candidates})
-    if requested is not None:
-        named = {a: sorted({c.arm_label for c in candidates if a in (c.arm_label, c.table_label)}) for a in requested}
-        missing = [a for a, arms in named.items() if not arms]
-        if missing:
-            avail = ", ".join(present) if present else "(none)"
-            err(f"WAVE AB-PAIRS REFUSED: --arms names arm(s) with no eligible tasks: {', '.join(missing)} (available: {avail})")
+    if requested is None:
+        if len(present) < 2:
+            avail = ", ".join(present) if present else "none"
+            err(f"WAVE AB-PAIRS REFUSED: need two eligible complete arms to pair (found {len(present)}: {avail})")
             return 1
-        for a, arms in named.items():
-            if len(arms) > 1:
-                err(f"WAVE AB-PAIRS REFUSED: --arms {a!r} is a different arm in different tier groups"
-                    f" ({', '.join(arms)}); pass --group to pair within one")
-                return 1
-        a1, a2 = (named[a][0] for a in requested)
-        if a1 == a2:
-            err(f"WAVE AB-PAIRS REFUSED: --arms names one arm twice: {a1}")
-            return 1
-        return a1, a2
-    if len(present) < 2:
-        avail = ", ".join(present) if present else "none"
-        err(f"WAVE AB-PAIRS REFUSED: need two eligible complete arms to pair (found {len(present)}: {avail})")
+        if len(present) > 2:
+            die(
+                f"wave ab-pairs: found {len(present)} complete arms ({', '.join(present)});"
+                " pass --arms <armA> <armB> to select two"
+            )
+        requested = (present[0], present[1])
+    named = {a: sorted({c.arm_label for c in candidates if a in (c.arm_label, c.table_label)}) for a in requested}
+    missing = [a for a, arms in named.items() if not arms]
+    if missing:
+        avail = ", ".join(present) if present else "(none)"
+        err(f"WAVE AB-PAIRS REFUSED: --arms names arm(s) with no eligible tasks: {', '.join(missing)} (available: {avail})")
         return 1
-    if len(present) > 2:
-        die(
-            f"wave ab-pairs: found {len(present)} complete arms ({', '.join(present)});"
-            " pass --arms <armA> <armB> to select two"
-        )
-    return present[0], present[1]
+    # An unsplit wave's rows may share a declared arm's cell in one group and not in another: pairing
+    # the two labels over both groups would set one worker configuration against itself.
+    for a, arms in named.items():
+        if len(arms) > 1:
+            err(f"WAVE AB-PAIRS REFUSED: {a!r} is a different arm in different tier groups"
+                f" ({', '.join(arms)}); pass --group to pair within one")
+            return 1
+    a1, a2 = (named[a][0] for a in requested)
+    if a1 == a2:
+        err(f"WAVE AB-PAIRS REFUSED: --arms names one arm twice: {a1}")
+        return 1
+    return a1, a2
 
 
 # --- GitHub readers (PR files before pairing; issue + diff only for selected pairs) ---------------
