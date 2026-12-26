@@ -2217,6 +2217,8 @@ def await_measurements(cfg: Config, box: str, records: list[dict[str, Any]], bou
             if unread is not None:
                 for line in unread.lines:
                     cli.say(line)
+                if unread.rc != SLOT_VOICE.unread:  # a status that does not say it: a leg's refusal
+                    errline(f"{voice.prefix} {box}: exit {unread.rc} for a registry unread at the end of the wait: {unread.reason}")
                 return unread.rc
             if isinstance(at_cutoff, Ended) or not at_cutoff:
                 reason = "wait cutoff elapsed"
