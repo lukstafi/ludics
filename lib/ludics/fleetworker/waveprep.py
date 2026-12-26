@@ -99,7 +99,9 @@ each prep reads the file as it is now. The driver's internal ``--driver-config <
 ``launch_config`` of the driver's copy: the keys a queued task's prep is decided and made by. Prep
 computes the same object from the file it loaded and, on any difference, refuses before reading or
 making anything, with its own exit status ``CONFIG_CHANGED`` (3) and one line naming each changed
-key with the driver's value and the file's. The compared keys
+key with the driver's value and the file's. Only the keys the driver sent are compared: a key a newer
+prep adds to ``launch_config`` is no edit under a driver that does not know it (ludics#2032), while one
+the driver sent and prep no longer has reads as ``absent`` in the file. The compared keys
 are a fail-closed allowlist: ``wave``, ``repository``, ``issue_repository``, ``checkout``,
 ``agent_host``, ``vars.MAIN``, ``hosts`` (its box names, sorted: the driver places a task among
 them, wavedrive.py's THE PLACEMENT AT LAUNCH, ludics#1853) and the named profile's ``transport``,
@@ -312,7 +314,7 @@ from ludics.fleetworker.lease import anchor_gate, mutation_failure_status, triag
 from ludics.fleetworker.registry import inputs_problem
 from ludics.fleetworker.takeover import board_status, row_of
 from ludics.fleetworker.transport import fleet_name, run
-from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, LEGACY_SPLIT_KINDS, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave
+from ludics.fleetworker.wave import ISSUE_NUMBER_SPLIT, LEGACY_SPLIT_KINDS, TASK, USAGE, Leg, Profile, Wave, load_wave, parse_wave, unknown_keys
 from ludics.fleetworker.wavebrief import PLACEHOLDER, Part, render, write_atomically
 from ludics.prreview.checkpoint import ACCEPTANCES
 from ludics.prreview.closekw import closing_refs
@@ -566,6 +568,9 @@ def reassignment_of(wave: str, reason: str, issue_ref: str, source_ref: str, pro
 
 
 PROFILE_KEYS = ("transport", "kind", "model", "effort")
+# ``reassignment_of``'s keys. An approval with any other is refused, by its name: it may be a condition
+# its writer set, and a reader that ignored it would act against that.
+REASSIGNMENT_KEYS = ("wave", "reason", "issue", "source", "host", *PROFILE_KEYS)
 
 
 def launch_config(wave: Wave, profile: str) -> dict[str, str | None]:
@@ -577,12 +582,13 @@ def launch_config(wave: Wave, profile: str) -> dict[str, str | None]:
 
 
 def config_drift(held: dict[str, str | None], found: dict[str, str | None]) -> str:
-    """Each key whose value differs, the driver's value then the file's; "" when they agree."""
+    """Each key of ``held`` whose value differs, the driver's value then the file's; "" when they agree
+    (THE DRIVER'S CONFIG, the header: a key of ``found`` alone is no difference)."""
     def shown(value: str | None) -> str:
         return "absent" if value is None else json.dumps(value)
 
-    return "; ".join(f"{key} is {shown(held.get(key))} in the driver's config and {shown(found.get(key))} in the file"
-                     for key in dict.fromkeys([*held, *found]) if held.get(key) != found.get(key))
+    return "; ".join(f"{key} is {shown(held[key])} in the driver's config and {shown(found.get(key))} in the file"
+                     for key in held if held[key] != found.get(key))
 
 
 def parse_driver_config(raw: str) -> dict[str, str | None]:
@@ -601,14 +607,17 @@ def parse_reassignment(raw: str) -> dict[str, str]:
         approval: Any = json.loads(raw)
     except ValueError:
         approval = None
+    unknown = ""
     if isinstance(approval, dict):
         fields = cast(dict[object, object], approval)
         reason = fields.get("reason")
-        if (set(fields) == {"wave", "reason", "issue", "source", "host", "transport", "kind", "model", "effort"}
+        unknown = unknown_keys(fields, REASSIGNMENT_KEYS)
+        if (set(fields) == set(REASSIGNMENT_KEYS)
                 and all(isinstance(value, str) for value in fields.values())
                 and isinstance(reason, str) and valid_reassignment_reason(reason)):
             return cast(dict[str, str], fields)
-    die("wave: --reassignment-approval needs the saved reassignment object from prep")
+    die("wave: --reassignment-approval needs the saved reassignment object from prep"
+        + (f"; this one has unknown key(s) {unknown}" if unknown else ""))
 
 
 def board_model(model: str, effort: str) -> str:
@@ -1225,7 +1234,8 @@ def record(prep: Prep, step: str) -> None:
         **({"profile": prep.profile} if prep.profile else {}),
         # THE LAUNCH RECORD: everything ``wave launch`` does for a CLI task, as prepared here. It reads
         # this and re-derives nothing from the wave file, so no later edit of that file can make it
-        # launch one thing and reserve or record another (wavelaunch.py).
+        # launch one thing and reserve or record another (wavelaunch.py). A running driver older than this
+        # prep ignores a key it does not know (ludics#2032), so a new one may not change what these mean.
         "launch": {
             "wave": prep.wave.wave, "repository": prep.wave.repository, "main": prep.wave.vars.get("MAIN", ""),
             "transport": prep.transport, "kind": prep.kind, "model": prep.model, "effort": prep.effort,

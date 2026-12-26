@@ -484,7 +484,7 @@ class StandingLaunch(unittest.TestCase):
                                               "--cwd", "/checkout", "--brief", brief, "--status", status_file])
             self.assertEqual(rc, 6)
             self.assertIn("LAUNCH STATUS NOTE box/w:", stderr.getvalue())
-            # Fail-closed reader rejects wrong exit, host, worker, outcome, or extra keys.
+            # Fail-closed reader rejects wrong exit, host, worker, outcome, or a missing key; it ignores one it does not know.
             good_path = os.path.join(d, "good.json")
             workers.write_launch_status(good_path, 6, "box", "w", "pre-start")
             self.assertIsNotNone(workers.read_launch_status(good_path, 6, "box", "w"))
@@ -493,7 +493,14 @@ class StandingLaunch(unittest.TestCase):
             self.assertIsNone(workers.read_launch_status(good_path, 6, "box", "other"))
             with open(good_path, "w", encoding="utf-8") as f:
                 json.dump({"exit": 6, "host": "box", "worker": "w", "outcome": "pre-start", "extra": 1}, f)
-            self.assertIsNone(workers.read_launch_status(good_path, 6, "box", "w"))
+            read = workers.read_launch_status(good_path, 6, "box", "w")
+            self.assertEqual(read and read["outcome"], "pre-start", "a field a newer launch writes (ludics#2114)")
+            for bad in ({"exit": 6, "host": "box", "outcome": "pre-start", "extra": 1},
+                        {"exit": 6, "host": "box", "worker": "w", "outcome": "new-outcome", "extra": 1}):
+                with self.subTest(bad=bad):
+                    with open(good_path, "w", encoding="utf-8") as f:
+                        json.dump(bad, f)
+                    self.assertIsNone(workers.read_launch_status(good_path, 6, "box", "w"))
 
 
 def admit(*_args: object) -> gate.Read:

@@ -66,8 +66,9 @@ STATE-CHANGE AND SUPERSESSION RULES (closed allowlist; fail closed):
   registry) neither deliver nor supersede; they are retried on the next tick.
 
 RECOVERY BOUNDARY:
-  - Records live in ``<wave dir>/deliveries/<id>.json`` (schema ``version=1``, closed key allowlist)
-    alongside an immutable atomic copy ``<wave dir>/deliveries/<id>.message.md`` pinned by SHA-256.
+  - Records live in ``<wave dir>/deliveries/<id>.json`` (schema ``version=1``, closed key allowlist: a
+    key a newer ``wave deliver`` added may be a condition, so a driver that does not know it refuses the
+    delivery and names it, ludics#2114) alongside an immutable atomic copy ``<wave dir>/deliveries/<id>.message.md`` pinned by SHA-256.
     Missing or tampered snapshots fail closed (``failed`` + ``DRIVE ATTENTION``).
   - ``<wave dir>/logs/deliver.lock`` serializes local metadata reads and atomic writes across
     ``wave deliver`` (enqueue / ``--ready`` / ``--cancel``) and ``wave drive``; it is NEVER held
@@ -117,7 +118,7 @@ from ludics.fleetworker.lease import anchor_gate, lost_status
 from ludics.fleetworker.takeover import DONE_STATES, state_word
 from ludics.fleetworker.tally import said
 from ludics.fleetworker.transport import substitution
-from ludics.fleetworker.wave import USAGE, WORD, Wave, load_wave, read_jsonl, shim, utc_now
+from ludics.fleetworker.wave import USAGE, WORD, Wave, load_wave, read_jsonl, shim, unknown_keys, utc_now
 from ludics.fleetworker.waveprep import TASK
 
 VERSION = 1
@@ -204,8 +205,10 @@ def validate_record(data: Any, expected_wave: str, expected_id: str) -> tuple[di
         return None, "not a JSON object"
     rec = cast(dict[str, Any], data)
     keys = set(rec)
-    if not RECORD_REQUIRED.issubset(keys) or keys - RECORD_REQUIRED - RECORD_OPTIONAL:
-        return None, "missing required keys or contains unknown keys"
+    if unknown := unknown_keys(keys, RECORD_REQUIRED | RECORD_OPTIONAL):
+        return None, f"unknown key(s) {unknown}"
+    if not RECORD_REQUIRED.issubset(keys):
+        return None, "missing required keys"
     if rec["version"] != VERSION:
         return None, f"unsupported version {rec['version']!r}"
     if rec["id"] != expected_id or not isinstance(rec["id"], str) or not DELIVERY_ID.fullmatch(rec["id"]):
@@ -226,6 +229,8 @@ def validate_record(data: Any, expected_wave: str, expected_id: str) -> tuple[di
         if opt in rec and not isinstance(rec[opt], str):
             return None, f"{opt} must be a string"
     raw_basis: Any = rec["basis"]
+    if isinstance(raw_basis, dict) and (unknown := unknown_keys(cast(dict[str, Any], raw_basis), BASIS_KEYS)):
+        return None, f"basis has unknown key(s) {unknown}"
     if not isinstance(raw_basis, dict) or frozenset(cast(dict[str, Any], raw_basis)) != BASIS_KEYS:
         return None, "basis must be an object with exact schema keys"
     basis = cast(dict[str, Any], raw_basis)
@@ -245,12 +250,16 @@ def validate_record(data: Any, expected_wave: str, expected_id: str) -> tuple[di
         if not isinstance(req_id, str) or not req_id or not isinstance(snap, dict):
             return None, "invalid basis.requests entry"
         sdict = cast(dict[str, Any], snap)
+        if unknown := unknown_keys(sdict, REQUEST_SNAP_KEYS):
+            return None, f"basis.requests snapshot for {req_id!r} has unknown key(s) {unknown}"
         if (frozenset(sdict) != REQUEST_SNAP_KEYS
                 or not isinstance(sdict["state"], str) or not sdict["state"]
                 or not isinstance(sdict["bound_commit"], str) or not registry.OBJECT_ID.fullmatch(sdict["bound_commit"])
                 or not isinstance(sdict["observed_sha"], str)):
             return None, f"invalid basis.requests snapshot for {req_id!r}"
     raw_conds: Any = rec["conditions"]
+    if isinstance(raw_conds, dict) and (unknown := unknown_keys(cast(dict[str, Any], raw_conds), CONDITION_KEYS)):
+        return None, f"conditions has unknown key(s) {unknown}"
     if not isinstance(raw_conds, dict) or frozenset(cast(dict[str, Any], raw_conds)) != CONDITION_KEYS:
         return None, "conditions must be an object with exact schema keys"
     conds = cast(dict[str, Any], raw_conds)

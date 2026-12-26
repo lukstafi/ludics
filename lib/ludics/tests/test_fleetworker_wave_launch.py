@@ -194,7 +194,16 @@ class MixedWave(WaveDirCase):
         self.assertEqual((rc, err), (0, ""))
         m = self.manifest("t42")
         self.assertEqual(m.get("profile"), "sol-opus")
-        self.assertIsNotNone(wavelaunch.record_of(m["launch"]))
+        record = wavelaunch.record_of(m["launch"])
+        self.assertIsNotNone(record)
+        # A key a newer prep adds, to the record or to a leg, changes nothing an older reader sees (ludics#2114).
+        leg = {"box": "gpu-box", "suffix": "gpu", "worktree": "/w", "standing": "s"}
+        legged = wavelaunch.record_of({**m["launch"], "legs": [leg]})
+        self.assertIsNotNone(legged)
+        self.assertEqual(wavelaunch.record_of({**m["launch"], "extra": 1}), record)
+        self.assertEqual(wavelaunch.record_of({**m["launch"], "legs": [{**leg, "extra": 1}]}), legged)
+        self.assertIsNone(wavelaunch.record_of({**{k: v for k, v in m["launch"].items() if k != "host"}, "extra": 1}),
+                          "a known key missing is still no record")
 
     def issue_number_split(self, split: Any = SPLIT) -> None:
         data = wave_data(self.dir, split=split, **MIXED)
@@ -282,6 +291,9 @@ class MixedWave(WaveDirCase):
             self.assertEqual(rc, 1, out + err)
             self.assertIn("the resolved inputs differ from the stored reassignment approval", out)
             self.assertEqual(self.shim_calls, [])
+            rc, out, err = self.prep(*args, json.dumps({**approval, "until": "noon"}))
+            self.assertEqual((rc, self.shim_calls), (2, []), out + err)
+            self.assertIn('needs the saved reassignment object from prep; this one has unknown key(s) "until"', err)
             rc, out, err = self.prep(*args, json.dumps(approval))
         self.assertEqual(rc, 0, out + err)
         self.assertEqual(self.manifest()["reassignment"], approval)
@@ -301,6 +313,8 @@ class MixedWave(WaveDirCase):
             self.assertEqual(self.shim_calls, [], "nothing is read from the anchor or made")
             self.assertFalse(os.path.exists(os.path.join(self.wavedir, "prep", "t42.json")))
             self.assertEqual(self.prep(*args, "[]")[0], 2, "a malformed object is a usage refusal")
+            rc, out, err = self.prep(*args, json.dumps({**held, "dropped": "x"}))
+            self.assertEqual(rc, waveprep.CONFIG_CHANGED, "a key the driver sent and this prep does not know: " + out + err)
             with open(self.path) as f:
                 kept = f.read()
             with open(self.path, "w") as f:
@@ -311,6 +325,18 @@ class MixedWave(WaveDirCase):
             self.assertEqual(rc, waveprep.CONFIG_CHANGED, out + err)
             self.assertRegex(out, r"^WAVE PREP REFUSED t42: the wave file changed under the driver: the wave file cannot be read as a"
                                   r" wave file \(.+\); nothing made\n$")
+            rc, out, err = self.prep(*args, json.dumps(held))
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("WAVE PREP t42: ready", out)
+
+    def test_a_key_only_a_newer_preps_config_has_is_no_drift(self) -> None:
+        """ludics#2114: a running driver sends the keys it knows, and prep compares those alone."""
+        held = waveprep.launch_config(wave.load_wave(self.path, "prep"), "sol")
+        with self.world(), mock.patch.object(waveprep, "launch_config", return_value={**held, "added": "x"}):
+            args = ["t42", "--base", "main", "--profile", "sol", "--host", "far", "--driver-config"]
+            rc, out, err = self.prep(*args, json.dumps({**held, "agent_host": "mini"}))
+            self.assertEqual(rc, waveprep.CONFIG_CHANGED, out + err)
+            self.assertNotIn("added", out)
             rc, out, err = self.prep(*args, json.dumps(held))
         self.assertEqual(rc, 0, out + err)
         self.assertIn("WAVE PREP t42: ready", out)
@@ -1095,7 +1121,6 @@ class MixedWave(WaveDirCase):
             kept = self.manifest()
             for damage, why in (({**kept, "launch": {**kept["launch"], "main": ""}}, "its prep recorded no base branch"),
                                 ({k: v for k, v in kept.items() if k != "launch"}, "holds no launch record wave prep wrote"),
-                                ({**kept, "launch": {**kept["launch"], "extra": 1}}, "holds no launch record"),
                                 ({**kept, "launch": {**kept["launch"], "remote": "no"}}, "holds no launch record"),
                                 ({**kept, "launch": {**kept["launch"], "legs": [{"box": "gpu-box"}]}}, "holds no launch record"),
                                 ({**kept, "launch": {k: v for k, v in kept["launch"].items() if k != "worktree"}}, "holds no launch record")):
