@@ -16,6 +16,7 @@ the original project's `ludics#N` or `gh-ludics-N` from before that date is `lud
 | `ship-pr` | Land finished work: decide between a direct push and a PR, then carry the PR through automated review to merge, with a watcher that survives reviewer delays. |
 | `wait-and-proceed` | Block a task behind another branch or PR until it lands, then continue. |
 | `after-merge` | Right after a merge, brainstorm what the experience suggests about the codebase and route each idea to an issue, a task chip, or the bin. |
+| `cross-coordinator` | Keep the waves of several projects going from one long-lived session: decide when each project gets its next wave and start it, set its share of the fleet, watch, and run the weekly pause. |
 | `issue-planning` | Update the sequencing plan of one project, named in the call, in the private `self-improve` checkout: what is open, what waits on what, and what a wave can start now. |
 | `issue-wave` | Run a wave with one coordinator per set of repositories, several waves sharing the fleet: pick issues from a sequencing plan, launch one worker per issue in its own worktree on a chosen box, and supervise the wave to full merge. |
 | `ocannl-sweep` | Run the weekly OCANNL test sweep over every backend and box, whole or in parts as boxes come free, from the lab host, and report what changed. |
@@ -53,8 +54,9 @@ The loop skips `routines/`, whose contents are cloud-routine prompts rather than
 Routines and Lab script sections. It skips `lib/` too: that is the Python package the scripts
 run through `scripts/py` (ludics-lite#403), reached from the checkout, never as a skill, and
 `docs/`, which holds the design decisions ledger. Rerun the loop after adding a skill. The
-preflight below refuses a box that lacks a skill's link, except `issue-planning`'s, which only a box
-that plans needs, and `ocannl-sweep`'s, which only the lab host needs. Replace
+preflight below refuses a box that lacks a skill's link, except `cross-coordinator`'s, which only the
+box of that session needs, `issue-planning`'s, which only a box that plans needs, and
+`ocannl-sweep`'s, which only the lab host needs. Replace
 any pre-existing real directory in `~/.claude/skills/` by hand first, and diff it against this
 copy, since a divergent local edit may be a fix worth keeping.
 
