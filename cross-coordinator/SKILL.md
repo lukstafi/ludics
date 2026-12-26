@@ -41,8 +41,8 @@ A wave has closed when its lease is released, after its last post-wave round. Th
 Message that session to start it, without asking: the maintainer can veto from the wave summary. What
 they hold stays held; the plan's "ask" questions stay theirs. A project with no session needs one,
 which the desktop app starts only on a turn the maintainer's own message began, so ask them to write
-from that app: over Remote Control it refuses sessions on another folder or machine. Never put the
-skills repository's coordinator on a machine with another project's.
+from that app: over Remote Control it refuses sessions on another folder or machine. Two
+coordinators never share a machine when either holds the skills repository.
 
 The message says:
 
