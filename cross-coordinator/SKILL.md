@@ -21,8 +21,8 @@ Verbs below are `~/.claude/skills/issue-wave/scripts/fleet-worker.sh <verb>`.
 3. Find each project's coordinator session: the `session` note on its last wave's board, else your
    session list. Do not write to one that is resting after a close-out; when you cannot tell how long
    it has rested, give it a full hour.
-4. Read the last commit of `issue-wave/worker-defaults.json` on `origin/main`: a switch made for a
-   usage limit is yours to undo.
+4. Fetch, then read the last commit of `issue-wave/worker-defaults.json` on `origin/main`: a switch made
+   for a usage limit is yours to undo.
 
 ## A project's next wave
 
@@ -52,6 +52,8 @@ The message says:
 - its share, in slots per box, to be set before launch in `wave.json` (`places`: boxes for owed runs),
   `queue.json` (`capacity`: workers per box) and `tail.md`, which every brief carries (batches per box,
   the order of heavy runs, how timing windows are announced);
+- the families the maintainer chose, where `wave defaults` gives others, and what this skill's
+  *Model families* asks of a coordinator when a model refuses a task;
 - when the next pause starts, and what is held;
 - note its own session id, the one messages go to (`get_session "self"`), on the board (`board note
   <wave> session=<id>`), and write to you, at yours, with the wave's id at launch and again when it
@@ -92,7 +94,8 @@ question never blocks a launch: the current defaults apply until it is answered.
   avoids the family in every role, reviewer and planner included, name the other models in the start
   message, for the wave's own file.
 - **Only you edit that file.** A coordinator that sees a model refuse a task moves that one task to
-  another family and reports it. When one family keeps refusing, change the default.
+  another family, with a reviewer in another family than the new worker, and reports it. When one family
+  keeps refusing, change the default.
 - **A refusal that raises a real objection to the work** goes to the maintainer, not to another model.
 
 ## The weekly pause
@@ -120,4 +123,4 @@ You record every planning run and sweep, also one that somebody started by hand,
 record: `planned_at` from the `Plans-checked` trailer of the published plan's commit, `last_sweep_at`
 from the start time in the report of a complete sweep. No other session takes the schedule to record
 one. When either is overdue, [age-check.sh](../scripts/age-check.sh) opens an issue, and closes it
-once you have had the plan or the sweep run.
+when every check reads fresh.
