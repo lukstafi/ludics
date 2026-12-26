@@ -16,7 +16,7 @@ from unittest import mock
 
 from ludics import cli, proc
 from ludics.prreview import localreview
-from ludics.tests.fake import Answer, FakeTool
+from ludics.tests.fake import Answer, FakeTool, failing_git
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 ROOT = os.path.dirname(LIB)
@@ -102,6 +102,21 @@ class Refusals(Checkout):
             self.assert_refused(done, codex, "have no merge base")
             self.assertIn(r"work\ copy", done[2])
         self.assertFalse(os.path.exists(os.path.join(self.out, localreview.LOG)))
+
+    def test_a_read_git_does_not_answer_blames_neither_the_head_nor_the_histories(self) -> None:
+        """#2104: git's own "no" is status 1."""
+        for words, says, never in (
+            ("rev-parse --verify --quiet HEAD^{commit}", "git could not read HEAD in ", "is not a commit"),
+            ("merge-base ", "git could not find the merge base of HEAD ", "have no merge base"),
+        ):
+            for status in (124, 128):
+                with self.subTest(says=says, status=status), FakeTool("codex") as codex:
+                    codex.script(self.verdict_answer())
+                    with failing_git(words, status=status):
+                        done = self.review()
+                    self.assert_refused(done, codex, says)
+                    self.assertIn("(timed out)", done[2])
+                    self.assertNotIn(never, done[2])
 
     def test_deleted_base_is_refused_even_with_a_cached_tip(self) -> None:
         git(self.origin, "update-ref", "-d", "refs/heads/main")

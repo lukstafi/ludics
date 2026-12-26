@@ -18,7 +18,9 @@ The record, file by file, in the order it is written:
 - ``dirty`` then ``head``: the launch-time source, as test-run.sh records it (dirty first, so both
   or neither): ``git status --porcelain=v1 --untracked-files=normal`` and HEAD of the directory the
   hold runs in, written last before the command starts, when that directory is in a work tree and
-  its HEAD reads the same after the status (three attempts, as test-run.sh's). Otherwise neither,
+  its HEAD reads the same after the status (three attempts, as test-run.sh's). A status git warned in
+  (a directory it could not open, whose paths it then does not list) is no reading (ludics#2104).
+  Otherwise neither,
   and ``--from-run`` refuses a held record without them: it is no evidence for any commit.
 - ``cmd``: the command, shell-quoted; ``wt``: the top of that work tree, else the directory itself.
 - ``log``: the command's stdout and stderr, and nothing else: the hold's own lines stay on its
@@ -196,9 +198,10 @@ class RunRecord:
         sys.stderr.flush()
 
     def source(self, top: str, env: dict[str, str]) -> None:
-        """``dirty`` then ``head``, when all three reads succeed and HEAD reads the same before and
+        """``dirty`` then ``head``, when all three reads succeed, the status with no warning, and HEAD reads the same before and
         after the status, in up to three attempts; else neither (a checkout committing under the launch is one no launch fact
         describes), said here, and refused by ``--from-run``."""
+        said = ""
         for _ in range(3):
             before = _git(["rev-parse", "--verify", "--quiet", "HEAD"], top, env)
             status = _git(["status", "--porcelain=v1", "--untracked-files=normal"], top,
@@ -206,13 +209,16 @@ class RunRecord:
             after = _git(["rev-parse", "--verify", "--quiet", "HEAD"], top, env)
             if not (before and status and after and before.returncode == status.returncode == after.returncode == 0):
                 continue
+            said = status.stderr.strip()
+            if said:
+                continue
             head = before.stdout.strip()
             if head and head == after.stdout.strip() and all(c in "0123456789abcdef" for c in head):
                 _write(self.path("dirty"), status.stdout)
                 _write(self.path("head"), head + "\n")
                 return
         self.say(f"{self.label}: WARNING: no launch source recorded (git could not read {shlex.quote(top)}'s HEAD"
-                 " and status alike), so conclude --from-run refuses this record")
+                 f" and status alike{': ' + said.splitlines()[0] if said else ''}), so conclude --from-run refuses this record")
 
     def ended(self, pgid: int, code: int, outcome: str) -> None:
         """Publish how the command ended, then its status, LAST -- once no process of its group

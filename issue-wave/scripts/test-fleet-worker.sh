@@ -7162,6 +7162,31 @@ expect "a control run that leaves residue is no control, never a pass" 1 "NO CON
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
   sh -c 'if [ -e broken ]; then : > residue; exit 3; fi; exit 0'
 rm -f "$lwt/residue"; git -C "$lco" config --unset status.showUntrackedFiles
+# A git that, once $TMP/warn-status exists, counts the status calls in it and warns in the first alone.
+mkdir -p "$TMP/bin-warn" && cat > "$TMP/bin-warn/git" <<EOF && chmod +x "$TMP/bin-warn/git" || ko "could not write the warning git (setup)"
+#!/usr/bin/env bash
+if [ -e "$TMP/warn-status" ]; then for a in "\$@"; do [ "\$a" = status ] || continue
+  [ -s "$TMP/warn-status" ] || echo "warning: could not open directory 'shut/'" >&2
+  echo status >> "$TMP/warn-status"; break
+done; fi
+exec "$TMP/bin/git" "\$@"
+EOF
+PATH="$TMP/bin-warn:$PATH" expect "...nor is a tree git warned of in the one read made of it (ludics#2104)" 1 "NO CONTROL: after the control run $lwt is not clean at $lb (UNREAD (git exit 0: warning: .*shut" -- \
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
+  sh -c 'if [ -e broken ]; then : > "$1"; exit 3; fi; exit 0' x "$TMP/warn-status"
+[ "$(cat "$TMP/warn-status")" = status ] && ok "...one status call after the control" || ko "status calls after the control: $(cat "$TMP/warn-status")"
+rm -f "$TMP/warn-status"
+# Nor does a directory git cannot open, which it only warns of (ludics#2104).
+if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the control's unread worktree)"; else
+  expect "a control run that leaves a directory git cannot open is no control" 1 "NO CONTROL: after the control run $lwt is not clean at $lb (UNREAD (git exit 0: warning: .*shut" -- \
+    leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
+    sh -c 'if [ -e broken ]; then mkdir shut; : > shut/new; chmod 000 shut; exit 3; fi; exit 0'
+  chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the control's shut directory"
+  expect "...nor is one a main run left, which is not counted as a change" 1 "NO CONTROL: git could not read the whole of $lwt after the main run (above)" -- \
+    leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
+    sh -c 'mkdir shut; : > shut/new; chmod 000 shut'
+  chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the main run's shut directory"
+fi
 # Each run carries the leg's --deadline; the wrapper holding both runs carries none, so a main run
 # that spends most of it leaves the control its own.
 expect "a controlled leg gives each run the whole --deadline" 0 "control failed as required (exit 3)" -- \
@@ -7215,7 +7240,23 @@ expect "...a failed main run that leaves it dirty too, its control not run" 2 "W
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- sh -c ': > leftover; exit 2'
 rm -f "$lwt/leftover"
 expect "...and a clean run says nothing of it" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
-grep -q "uncommitted path" <<<"$out" && ko "a clean run warned of dirt: $out" || ok "...no warning"
+grep -q "uncommitted path\|cannot be read whole" <<<"$out" && ko "a clean run warned of dirt: $out" || ok "...no warning"
+PATH="$TMP/bin-warn:$PATH" expect "...a warning in the one read made after the run is said, with the path it lists (ludics#2104)" 0 \
+  "WARNING: $lwt cannot be read whole after the run: UNREAD (git exit 0: warning: .*shut.*); git lists 1 path(s): ?? seen;" -- \
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- sh -c ': > seen; : > "$1"' x "$TMP/warn-status"
+[ "$(cat "$TMP/warn-status")" = status ] && ok "...one status call after the run" || ko "status calls after the run: $(cat "$TMP/warn-status")"
+rm -f "$TMP/warn-status" "$lwt/seen"
+if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the run's unread worktree)"; else
+  expect "a run that leaves a directory git cannot open is said, its status the runner's (ludics#2104)" 0 \
+    "^EXECUTION LEG testbox: WARNING: $lwt cannot be read whole after the run: UNREAD (git exit 0: warning: .*shut" -- \
+    leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- sh -c 'mkdir shut; : > shut/new; chmod 000 shut'
+  chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the run's shut directory"
+  expect "...a path listed beside it is named, and is no count of the whole" 0 \
+    "WARNING: $lwt cannot be read whole after the run: UNREAD (git exit 0: warning: .*shut.*); git lists 1 path(s): ?? seen;" -- \
+    leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- sh -c ': > seen; mkdir shut; : > shut/new; chmod 000 shut'
+  grep -q "uncommitted path" <<<"$out" && ko "a partial count was given for the whole: $out" || ok "...nor said as one"
+  chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" "${lwt:?}/seen" || ko "could not remove what the run left"
+fi
 # A directory git cannot open, left in the worktree, hides its paths from the clean check (ludics#2028), so no
 # leg runs there again: the tree is set aside, that directory still in it, and the leg runs in a fresh one.
 if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the unread worktree)"; else

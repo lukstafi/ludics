@@ -39,6 +39,7 @@ from ludics.prreview.clock import FuncClock
 from ludics.prreview.core import GhSession, Json, load_config
 from ludics.fleetworker.config import SHORT_BOUND
 from ludics.prreview.mergebuild import AboveGrammar, BuildConfig, build_inputs, build_reason, parse_config
+from ludics.tests.fake import failing_git
 
 
 def parsed_any(text: str) -> tuple[BuildConfig | AboveGrammar | None, str]:
@@ -52,6 +53,9 @@ def parsed(text: str) -> tuple[BuildConfig | None, str]:
     result, err = parsed_any(text)
     assert not isinstance(result, AboveGrammar), result
     return result, err
+
+
+REMOTE_URLS = r"^remote\..*\.url$"  # words of the call that lists a checkout's remotes
 
 
 class SlotRunner(unittest.TestCase):
@@ -1308,6 +1312,31 @@ class Build(Repo):
         rc, out = self.build(head)
         self.assertEqual(rc, 2, out)
         self.assertIn("is shallow", out)
+
+    def test_a_clone_read_git_does_not_answer_is_exit_3(self) -> None:
+        """#2104: a failed partial-clone read is no full clone, nor are remotes git does not list a
+        clone of another repository."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        for words, says in (
+            ("partialclone", f"git could not say whether the clone this merge runs in ({self.clone}) is partial (timed out)"),
+            ("--is-shallow-repository", f"git could not say whether the clone this merge runs in ({self.clone}) is shallow (timed out)"),
+            (REMOTE_URLS, f"git could not list the remotes of {self.clone} (timed out)"),
+        ):
+            with self.subTest(says=says):
+                with failing_git(words):
+                    rc, out = self.build(head)
+                self.assertEqual(rc, 3, out)
+                self.assertIn(says, out)
+                self.assertNotIn("PASSED", out)
+
+    def test_the_preflight_leaves_unread_remotes_to_the_build_step(self) -> None:
+        said = io.StringIO()
+        session = mock.Mock()
+        session.retry.side_effect = AssertionError("the config was read")
+        with failing_git(REMOTE_URLS), contextlib.redirect_stderr(said):
+            mergebuild.clone_preflight(session, "owner/repo", "7", self.clone)
+        self.assertIn(f"git could not list the remotes of {self.clone} (timed out)", said.getvalue())
+        self.assertIn("is unknown until its build step", said.getvalue())
 
     def test_a_textual_conflict_is_refused(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
@@ -3998,6 +4027,19 @@ class PostMerge(Repo):
         time.sleep(3)
         self.assertFalse(os.path.exists(self.seen), "what it left running was ended with it")
 
+    def test_a_clone_read_git_does_not_answer_stops_it(self) -> None:
+        """#2104: it neither runs in a clone that may be partial nor changes merge's exit."""
+        for words, says in (
+            ("partialclone", f"did not run: git could not say whether the clone {self.clone} is partial (timed out)"),
+            ("--is-shallow-repository", f"did not run: git could not say whether the clone {self.clone} is shallow (timed out)"),
+            (REMOTE_URLS, f"did not run: git could not list the remotes of {self.clone} (timed out)"),
+        ):
+            with self.subTest(says=says):
+                with failing_git(words):
+                    out = self.after(f"echo ran >{shlex.quote(self.seen)}")
+                self.assertIn(says, out)
+                self.assertFalse(os.path.exists(self.seen), out)
+
     def test_windows_is_a_warning_before_any_signal_handler(self) -> None:
         err = io.StringIO()
         with (
@@ -4572,6 +4614,24 @@ exec {shlex.quote(real)} "$@"
                     done = self.dry("--base", tip, "--head", head, "--config", cfg)
                     self.assertEqual((done.returncode, done.stdout), (3, ""), done.stderr)
                     self.assertIn(f"merge-build: git could not {asked} in ", done.stderr)
+                    self.assertIn("(timed out)", done.stderr)
+
+    def test_a_base_name_git_does_not_answer_never_reaches_the_plan_as_typed(self) -> None:
+        """#2104: a plan looks nothing up under ``origin/main``, and its answer reads as nothing owed."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        self.fetched()
+        cfg = self.config(f'plan echo "{mergebuild.PLAN_PREFIX} unadmitted $SHIP_PR_MERGE_BASE_REF"\ncommand true\ninput *.sh\n')
+        for pattern, repo, says in (
+            ("*--symbolic-full-name*", "", "merge-build: git could not read the full name of --base origin/main in "),
+            (f"*'{REMOTE_URLS}'*", "", "git could not list the remotes of "),
+            (f"*'{REMOTE_URLS}'*", "owner/repo", "git could not list the remotes of "),
+        ):
+            for status in (124, 128):
+                with self.subTest(says=says, repo=repo, status=status):
+                    self.unanswered(pattern, status)
+                    done = self.dry("--plan-only", "--base", "origin/main", "--head", head, "--config", cfg, repo=repo)
+                    self.assertEqual((done.returncode, done.stdout), (3, ""), done.stderr)
+                    self.assertIn(says, done.stderr)
                     self.assertIn("(timed out)", done.stderr)
 
     def test_unrelated_histories_are_exit_2(self) -> None:

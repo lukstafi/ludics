@@ -392,7 +392,8 @@ HOSTS AND CLONES -- the boundary. The merge build runs on POSIX hosts (the fleet
 boxes); under Windows a merge that needs one is refused (exit 2), so nothing below has a Windows
 branch. It needs a FULL clone: a shallow one may lack the merge base, and a partial one (a promisor
 remote) holds objects only as promises the build's repository cannot redeem, so both are refused
-(exit 2) rather than deepened or materialized here. Deepening is declined, not deferred: it would
+(exit 2) rather than deepened or materialized here. A read of either, or of the clone's remotes, that
+git does not answer is exit 3, never a full clone (ludics#2104). Deepening is declined, not deferred: it would
 rewrite the caller's clone (its ``shallow`` file, or its promisor packs) as a side effect of a merge,
 the one lasting change to the clone this build otherwise never makes; ``git fetch --unshallow`` is
 the caller's to run. Git's repository-selection variables (``GIT_DIR``, ``GIT_WORK_TREE``, ...) are
@@ -1143,10 +1144,21 @@ def _remote_matches(url: str, repo: str) -> bool:
     return len(parts) >= 2 and "/".join(parts[-2:]).lower() == repo.lower()
 
 
+class RemotesUnread(cli.Exit):
+    """git did not list a checkout's remotes, which is no answer that none names the repository
+    (ludics#2104). Uncaught it is exit 3; a caller that goes on without the clone catches it."""
+
+    def __init__(self, root: str, done: proc.Completed) -> None:
+        super().__init__(3, f"git could not list the remotes of {shlex.quote(root)} ({_first_line(done)}).")
+
+
 def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str, bool]]:
-    """The remotes of the checkout ``root``, one entry per URL, and whether that URL names ``repo``."""
+    """The remotes of the checkout ``root``, one entry per URL, and whether that URL names ``repo``;
+    raises ``RemotesUnread``."""
     quiet = ["-c", f"core.hooksPath={hooks}"] if hooks else []
     listed = _git([*quiet, "config", "--null", "--get-regexp", r"^remote\..*\.url$"], root)
+    if listed.rc not in (0, 1):  # 1 is git's "no such setting"
+        raise RemotesUnread(root, listed)
     found: list[tuple[str, bool]] = []
     for record in listed.stdout.split("\0"):  # not splitlines(): a remote's name may hold U+2028
         key, _, url = record.partition("\n")
@@ -1158,7 +1170,8 @@ def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str
 
 def clone_of(repo: str, where: str, hooks: str | None = None) -> tuple[str | None, str | None]:
     """The git checkout ``where`` is in (None: not a directory inside one) and its remote naming
-    ``repo`` (None: no such remote) -- ``origin`` first, else the first by name."""
+    ``repo`` (None: no such remote) -- ``origin`` first, else the first by name. Raises
+    ``RemotesUnread``."""
     if not os.path.isdir(where):
         return None, None
     top = _git(["rev-parse", "--show-toplevel"], where)
@@ -1172,7 +1185,8 @@ def clone_of(repo: str, where: str, hooks: str | None = None) -> tuple[str | Non
 
 
 def find_clone(repo: str, where: str, hooks: str, stop: str = "NOT merging") -> tuple[str, str]:
-    """The checkout ``where`` is in and its remote naming ``repo``; exit 2 when there is none."""
+    """The checkout ``where`` is in and its remote naming ``repo``; exit 2 when there is none, 3 when
+    git does not list the remotes."""
     root, remote = clone_of(repo, where, hooks)
     if root is None:
         fail(
@@ -1208,10 +1222,15 @@ def clone_preflight(session: GhSession, repo: str, pr: str, where: str) -> None:
     non-POSIX host nothing is read here, so its host refusal comes first there, as before. Any
     other answer of the config read (a 404, a refusal, no answer) is no refusal here: the build
     step reads the config again after the wait and decides as before. A non-answer says so on
-    stderr."""
+    stderr, and so do remotes git does not list, which the build step reads again too."""
     if os.name == "nt":
         return
-    root, remote = clone_of(repo, where)
+    try:
+        root, remote = clone_of(repo, where)
+    except RemotesUnread as unread:
+        warn(f"{unread.message} Whether this merge runs in a clone of {repo} is unknown until its build step;",
+             "waiting for the build signal.")
+        return
     if remote is not None:
         return
     result = session.retry(
@@ -1768,6 +1787,8 @@ def _build_in_scratch(
             remote = ""
         subject = replace(subject, clone=root)
         gap = _history_gap(quiet, root)
+        if gap is not None and gap.kind == "unread":
+            fail(3, f"{stop}: {why}, and git could not say whether the clone this merge runs in ({root}) is {gap.answer}. Retry.")
         if gap is not None and gap.kind == "shallow":
             fail(
                 2,
@@ -2051,17 +2072,21 @@ def _make_scratch(parent: str | None) -> str:
 
 @dataclass(frozen=True)
 class _Gap:
-    kind: Literal["shallow", "partial"]
-    answer: str  # what git said of the depth
+    kind: Literal["shallow", "partial", "unread"]
+    answer: str  # what git said of the depth; unread: which of the two git did not say, and why
 
 
 def _history_gap(quiet: list[str], root: str) -> _Gap | None:
-    """Why the clone ``root`` cannot lend its objects (HOSTS AND CLONES): shallow (or of unread
-    depth), or partial; None for a full clone."""
+    """Why the clone ``root`` cannot lend its objects (HOSTS AND CLONES): shallow, partial, or a read
+    of either that git did not answer; None for a full clone."""
     shallow = _git([*quiet, "rev-parse", "--is-shallow-repository"], root)
+    if shallow.rc != 0:
+        return _Gap("unread", f"shallow ({_first_line(shallow)})")
     if shallow.stdout.strip() != "false":
         return _Gap("shallow", _first_line(shallow))
     partial = _git([*quiet, "config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], root)
+    if partial.rc not in (0, 1):  # 1 is git's "no such setting"
+        return _Gap("unread", f"partial ({_first_line(partial)})")
     return _Gap("partial", "") if partial.stdout.strip() else None
 
 
@@ -3177,10 +3202,15 @@ def _post_merge(repo: str, pr: str, head: str, landed: str, command: str, checko
         hooks = os.path.join(scratch, "no-hooks")
         os.mkdir(hooks)
         quiet = ["-c", f"core.hooksPath={hooks}"]
-        root, remote = clone_of(repo, where, hooks)
+        try:
+            root, remote = clone_of(repo, where, hooks)
+        except RemotesUnread as unread:
+            return f"did not run: {unread.message}"
         if root is None or remote is None:
             return f"did not run: {shlex.quote(where)} is in no clone of {repo} (name one with -C <clone>)"
         gap = _history_gap(quiet, root)
+        if gap is not None and gap.kind == "unread":
+            return f"did not run: git could not say whether the clone {shlex.quote(root)} is {gap.answer}"
         if gap is not None:
             return f"did not run: the clone {shlex.quote(root)} is {gap.kind}, and it needs a full one"
         fetched = fetch_objects(quiet, root, remote, landed)

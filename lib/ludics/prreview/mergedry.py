@@ -54,8 +54,8 @@ match, so it is exit 3. Not judged, and read as git reads it: a name followed by
 git looks up by other rules, and one ref whose name is also an abbreviated SHA (git takes the ref).
 
 AN UNANSWERED READ (ludics#2050). git's own "no" is status 1: no such ref, no such commit, no merge
-base, no partial-clone setting. Each of those reads, and the shallow one, ends the run with exit 3 on
-any other failure, a timeout included, since it says nothing of the checkout or the revisions. Two
+base, no partial-clone setting, no remote, no full name for the ``--base``. Each of those reads, and the
+shallow one, ends the run with exit 3 on any other failure, a timeout included, since it says nothing of the checkout or the revisions. Two
 things are judged by the status alone: ``HEAD@{99}`` past the reflog's end is exit 3, git dying of it
 (128) as of a fault, and a commit whose object is corrupt is exit 2, git answering 1.
 
@@ -182,6 +182,8 @@ def target_name(root: str, repo: str, base_arg: str) -> tuple[str, bool]:
     """What the build calls the base ``base_arg``, a revision of ``root``, and whether that names one
     branch (THE BASE'S NAME)."""
     done = run_git(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", "--end-of-options", base_arg], root)
+    if done.rc not in (0, 1):  # an unread name would reach the plan as typed, `origin/main` for `main`
+        unanswered(f"read the full name of --base {shlex.quote(base_arg)}", root, done)
     ref = done.stdout.removesuffix("\n")  # not strip(): a ref name may end in Unicode whitespace
     owners: dict[str, bool] = {}  # each remote the ref may be of, and whether it names the repository
     for name, matches in remotes_of(root, repo):

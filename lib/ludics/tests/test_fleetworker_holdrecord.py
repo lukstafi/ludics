@@ -150,6 +150,23 @@ class Launch(Scratch):
         self.assertNotIn("dirty", os.listdir(record.directory))
         self.assertIn("no launch source recorded", said)
 
+    @unittest.skipIf(os.geteuid() == 0, "root opens every directory")
+    def test_a_status_git_warned_in_is_no_launch_source(self) -> None:
+        """#2104: git exits 0 and lists no path of a directory it cannot open."""
+        repo = self.checkout()
+        shut = os.path.join(repo, "shut")
+        os.mkdir(shut)
+        open(os.path.join(shut, "new"), "w", encoding="utf-8").close()
+        os.chmod(shut, 0)
+        self.addCleanup(os.chmod, shut, 0o700)
+        os.chdir(repo)
+        record = RunRecord.claim(os.path.join(self.tmp, "r"), "EXECUTION HOLD box")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            os.close(record.launch(["true"]))
+        self.assertFalse({"head", "dirty"} & set(os.listdir(record.directory)))
+        self.assertRegex(err.getvalue(), "no launch source recorded .*: warning: .*shut")
+
     def test_an_unwritable_record_refuses_before_the_command_starts(self) -> None:
         os.chdir(self.tmp)
         record = RunRecord.claim(os.path.join(self.tmp, "r"), "EXECUTION HOLD box")
