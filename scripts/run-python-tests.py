@@ -35,16 +35,26 @@ watchdog.
 With --token (--all's children) the names are the list --all validated and froze, and are run as
 given, without reading lib/ again.
 
+Every run (--shard without --list, --all, --modules) keeps its tests off the box (#2117):
+  SHIP_PR_STATE_DIR and XDG_STATE_HOME name a fresh directory under the caller's temp directory,
+    removed with the run (one killed, by the watchdog say, leaves it). So a test that names no state
+    directory, or drops every SHIP_PR_* name, never reads or extends this box's quota hold and
+    observer locks. LUDICS_PR_BUDGET_DIR, which outranks both, is dropped. Boundary: a child started
+    with none of these names (`env -i`), and a module run without this script, still resolve the
+    box's own.
+  A temp directory inside a checkout (a .git entry in it or above it, links resolved) is refused,
+    exit 2 with one line and nothing loaded: `pr-review.sh base --advisory-red` looks for .git above
+    its file by itself, so its fixtures fail there whatever GIT_CEILING_DIRECTORIES says.
+
 --foreign-env, with --shard, --all (which passes it to each child) or --modules, runs the tests in
-the two environments a plain Linux run lacks (#2035); CI's shards take it. Without it nothing here
-touches the caller's environment. Closed list of what it changes, for this process and its children:
+the two environments a plain Linux run lacks (#2035); CI's shards take it. Closed list of what it
+changes beside the above, for this process and its children:
   every name in transport.FORWARDED, the settings an execution leg gives its runner, and the leg's
     registry pin: each names FOREIGN_BOX, which no fixture's roster holds, so a fixture that
     inherits one is refused here as it is on a leg. Read from there, so a later name is covered;
     one that takes no bare box name needs its form in FOREIGN_FORMS to be well-formed too.
-  TMPDIR: a link to a fresh directory beside it, both in a new directory under the caller's temp
-    directory and removed with it, so an unresolved temp path differs from its resolved one as on
-    macOS. A run the watchdog ends leaves them behind.
+  TMPDIR: a link to a fresh directory beside it, both in the run's own directory (the one that holds
+    the state above), so an unresolved temp path differs from its resolved one as on macOS.
 A tree whose lib/ has no such list fails at the import, before any test.
 
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
@@ -95,7 +105,7 @@ test_every_record_the_real_runner_writes_is_read_by_one_form reads this script's
 import argparse
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import math
 import os
@@ -529,8 +539,24 @@ FOREIGN_FORMS = {
 
 
 @contextmanager
-def foreign_env() -> Iterator[None]:
-    """--foreign-env (the module docstring). Restores nothing: the run is the process's last act."""
+def run_env(foreign: bool) -> Iterator[None]:
+    """The environment of a run (the module docstring). Restores nothing: the run is the process's
+    last act."""
+    # What a test leaves behind (a directory without write permission, say) is no failure of the run.
+    with tempfile.TemporaryDirectory(prefix="lt-", ignore_cleanup_errors=True) as directory:
+        state = os.path.join(directory, "s")
+        os.mkdir(state)
+        # ship-pr's directory is the one XDG_STATE_HOME gives too, so both names find one state. A
+        # merge build forwards its own under the third name, which outranks both.
+        os.environ.pop("LUDICS_PR_BUDGET_DIR", None)
+        os.environ.update(XDG_STATE_HOME=state, SHIP_PR_STATE_DIR=os.path.join(state, "ship-pr"))
+        if foreign:
+            foreign_env(directory)
+        yield
+
+
+def foreign_env(directory: str) -> None:
+    """--foreign-env (the module docstring), with TMPDIR's link in ``directory``."""
     # Imported here: this script also runs over trees with no ludics package, and under a python3
     # too old for it (test-python-shards.py).
     from ludics.fleetworker.config import REGISTRY_PIN, registry_pin
@@ -538,14 +564,17 @@ def foreign_env() -> Iterator[None]:
 
     os.environ.update({name: FOREIGN_FORMS.get(name, FOREIGN_BOX) for name in FORWARDED})
     os.environ[REGISTRY_PIN] = registry_pin(FOREIGN_BOX, FOREIGN_FORMS["FLEET_ANCHOR_STATE"])
-    # What a test leaves behind (a directory without write permission, say) is no failure of the run.
-    with tempfile.TemporaryDirectory(prefix="lt-", ignore_cleanup_errors=True) as directory:
-        link = os.path.join(directory, "l")
-        os.mkdir(os.path.join(directory, "d"))
-        os.symlink("d", link)
-        os.environ["TMPDIR"] = link
-        tempfile.tempdir = None  # gettempdir() keeps its first answer, the directory above
-        yield
+    link = os.path.join(directory, "l")
+    os.mkdir(os.path.join(directory, "d"))
+    os.symlink("d", link)
+    os.environ["TMPDIR"] = link
+    tempfile.tempdir = None  # gettempdir() keeps its first answer, the directory above
+
+
+def checkout_around(directory: str) -> Path | None:
+    """The nearest directory at or above ``directory``, links resolved, with a .git entry of any kind."""
+    real = Path(directory).resolve()
+    return next((d for d in (real, *real.parents) if os.path.lexists(d / ".git")), None)
 
 
 def _replay(log: BinaryIO, size: int, shard: str) -> None:
@@ -677,6 +706,16 @@ def main(argv: list[str] | None = None) -> int:
         print(JOBS)
         return 0
 
+    if not (args.list or args.check_headroom):
+        checkout = checkout_around(tempfile.gettempdir())
+        if checkout is not None:
+            print(
+                f"run-python-tests.py: the temp directory {_one_line(shlex.quote(tempfile.gettempdir()))} is inside the "
+                f"checkout {_one_line(shlex.quote(str(checkout)))}: set TMPDIR to a directory outside every checkout. No test ran",
+                file=sys.stderr,
+            )
+            return 2
+
     root = Path(__file__).resolve().parent.parent / "lib"
     if args.modules is not None:
         try:
@@ -684,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
-        with foreign_env() if args.foreign_env else nullcontext():
+        with run_env(args.foreign_env):
             return 0 if run_modules(selected, args.token).wasSuccessful() else 1
 
     try:
@@ -735,7 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     index, total = map(int, args.shard[0].split("/"))
     record(f"Python shard {index}/{total}: {len(selected)} modules")
     sys.path.insert(0, str(root))
-    with foreign_env() if args.foreign_env else nullcontext():
+    with run_env(args.foreign_env):
         return 0 if run_modules(selected).wasSuccessful() else 1
 
 

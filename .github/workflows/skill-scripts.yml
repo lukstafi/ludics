@@ -558,10 +558,17 @@ jobs:
       - name: Install tmux
         timeout-minutes: 1
         uses: ./.github/actions/setup-tmux
+      - name: Make a linked temp directory
+        env:
+          PARENT: ${{ runner.temp }}
+        run: mkdir "$PARENT/fleet-tmp" && ln -s fleet-tmp "$PARENT/fleet-tmp-link"
       - name: Exercise execution reservations
         # A caller's fleet environment, as an `execution leg` passes it on: the suite clears it
-        # (ludics#1548), and refused every claim under this pin before it did.
+        # (ludics#1548), and refused every claim under this pin before it did. And a TMPDIR that is
+        # a link, as on macOS, so an unresolved temp path is red here and not first on a Mac
+        # (ludics#2117): in place of the plain one, which hides such a path, and not as a second run.
         env:
+          TMPDIR: ${{ runner.temp }}/fleet-tmp-link
           FLEET_REGISTRY_PIN: '["elsewhere", "/nonexistent"]'
           FLEET_BOX_CORRECTNESS_SLOTS: mac-studio=6
         run: python3 issue-wave/scripts/test-fleet-execution.py

@@ -16,7 +16,8 @@ not ``LC_ALL``, which would change the character set too; sort order stays the b
 that encloses it. Git splits that variable at ``os.pathsep`` with no escape, so a temp directory
 with one in its name gets no ceiling: a checkout around such a directory is still found.
 The ceiling stops Git alone. ``pr-review.sh base --advisory-red`` looks for a ``.git`` above its file
-by itself, so the modules that drive it still need a temp directory outside every checkout.
+by itself, so the modules that drive it still need a temp directory outside every checkout:
+``run-python-tests.py`` refuses any other (#2117), and ``-m unittest`` does not.
 
 Cases probing any of these set it themselves; other environment is untouched.
 

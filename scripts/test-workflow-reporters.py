@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Pin the unattended reporters without merging their distinct vocabulary, and the inputs of
-windows-git-bash.yml's `repeat` job.
+"""Pin the unattended reporters without merging their distinct vocabulary, the inputs of
+windows-git-bash.yml's `repeat` job, and the linked TMPDIR of skill-scripts.yml's execution suite.
 
 This deliberately accepts only their current, simple YAML layout. A layout change
 must update this probe; it is not a general YAML or GitHub expression evaluator.
@@ -313,6 +313,28 @@ class RepeatInputs(unittest.TestCase):
     def test_the_inputs_choose_one_of_the_two_jobs(self):
         for job, guard in (("git-bash", "!inputs.case && !inputs.repeat"), ("repeat", "inputs.case || inputs.repeat")):
             self.assertEqual(re.findall(r"^    if: (.*)$", self.job(job), re.M), [f"${{{{ {guard} }}}}"])
+
+
+class LinkedTmpdir(unittest.TestCase):
+    """skill-scripts.yml runs test-fleet-execution.py under a TMPDIR that is a link (ludics#2117).
+    Python falls back to /tmp in silence where TMPDIR names no directory, so the step that makes the
+    link is executed, and Python asked where the suite's temp directories would then go."""
+
+    def test_the_execution_suite_s_temp_directory_is_a_link(self):
+        text = (ROOT / ".github/workflows/skill-scripts.yml").read_text()
+        [job] = re.findall(r"^  fleet-helpers:\n(.*?)(?=^  [a-z-]+:\n)", text, re.M | re.S)
+        before, suite = job.split("\n        run: python3 issue-wave/scripts/test-fleet-execution.py\n")[0].rsplit("\n      - name: ", 1)
+        [make] = re.findall(r"^        run: (mkdir .*)$", before, re.M)
+        [parent] = re.findall(r"^          PARENT: (.*)$", before, re.M)
+        [tmpdir] = re.findall(r"^          TMPDIR: (.*)$", suite, re.M)
+        # Characters a shell would read: localci.py's runner.temp is below its caller's TMPDIR.
+        with tempfile.TemporaryDirectory(prefix='linked-tmpdir $HOME"') as tmp:
+            parent, tmpdir = (text.replace("${{ runner.temp }}", tmp) for text in (parent, tmpdir))
+            self.assertNotIn("${{", make)
+            subprocess.run(["bash", "-e", "-c", make], env=dict(os.environ, PARENT=parent), check=True, timeout=10)
+            used = subprocess.run([sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"],
+                                  env=dict(os.environ, TMPDIR=tmpdir), check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual((used, os.path.islink(used)), (tmpdir, True))
 
 
 def read_step(text):

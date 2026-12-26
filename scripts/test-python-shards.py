@@ -61,7 +61,7 @@ def _main_over(
     with mock.patch.object(shards, "modules", return_value=known), \
             mock.patch.object(shards, "resolve_cuts", return_value=cuts or []), \
             mock.patch.object(shards, "run_modules", return_value=passed) as ran, \
-            mock.patch.object(sys, "path", list(sys.path)), \
+            mock.patch.object(sys, "path", list(sys.path)), mock.patch.dict(os.environ), \
             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
         try:
             rc = shards.main(list(argv))
@@ -801,7 +801,9 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                     self.assertEqual(Path(real).parents[1], root / "tmp")
                     self.assertEqual(os.listdir(root / "tmp"), [])  # removed with the run
                     plain = str(root / "tmp")
-                    self.assertEqual(seen(*argv), [None, None, None, plain, plain, plain, []])
+                    *unset, own = seen(*argv)
+                    self.assertEqual(unset, [None, None, None, plain, plain, plain])
+                    self.assertRegex(" ".join(own), r"^lt-\S+$")  # the run's own directory alone
 
         for argv in (["--shard", "0/1", "--list"], ["--print-jobs"], ["--check-headroom", "--watchdog", "200"]):
             with self.subTest(argv=argv):
@@ -809,6 +811,83 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                 self.assertEqual(rc, 2, stderr)
                 self.assertIn("--foreign-env requires a run", stderr)
                 ran.assert_not_called()
+
+    def test_a_run_keeps_its_tests_off_the_box_s_polling_state(self):
+        """#2117: a test that names no state directory, or drops every SHIP_PR_* name, resolves a
+        scratch one in every form of run. The same module without the runner finds what is planted
+        in the caller's default directory, so it does see a read of that. The module is outside
+        ludics.tests, whose initializer drops a merge build's forward by itself."""
+        with tempfile.TemporaryDirectory(prefix="python-shards-state-") as temporary:
+            root = Path(temporary).resolve()
+            for name in ("tmp", "scripts", "lib", "box/ship-pr", "named"):
+                (root / name).mkdir(parents=True)
+            for directory in ("box/ship-pr", "named"):
+                (root / directory / "planted").touch()
+            shutil.copy(ROOT / "scripts/run-python-tests.py", root / "scripts")
+            (root / "lib" / "test_seen.py").write_text(
+                "import json, os, sys, unittest\n"
+                f"sys.path.insert(0, {str(ROOT / 'lib')!r})\n"
+                "from ludics.prreview.budget import budget_dir\n"
+                "class T(unittest.TestCase):\n    def test_seen(self):\n"
+                "        stripped = {k: v for k, v in os.environ.items() if not k.startswith('SHIP_PR_')}\n"
+                "        dirs = [budget_dir(os.environ), budget_dir(stripped)]\n"
+                "        print('SEEN ' + json.dumps([[d, os.path.exists(os.path.join(d, 'planted'))] for d in dirs]))\n",
+                encoding="utf-8")
+            clean = {k: v for k, v in os.environ.items()
+                     if k not in ("SHIP_PR_STATE_DIR", "LUDICS_PR_BUDGET_DIR")}
+
+            def seen(*argv: str, **env: str) -> list[list[object]]:
+                done = subprocess.run(
+                    [str(ROOT / "scripts/py"), *argv], capture_output=True, text=True, check=False,
+                    env={**clean, "PYTHON_TEST_CUTS": "", "TMPDIR": str(root / "tmp"), "XDG_STATE_HOME": str(root / "box"), **env})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                rows = re.findall(r"^SEEN (.*)$", done.stdout + done.stderr, re.M)
+                self.assertEqual(len(rows), 1, done.stderr)
+                return json.loads(rows[0])
+
+            default, named = [str(root / "box/ship-pr"), True], [str(root / "named"), True]
+            bare = ("-m", "unittest", "discover", "-s", str(root / "lib"))
+            self.assertEqual(seen(*bare), [default, default])
+            self.assertEqual(seen(*bare, SHIP_PR_STATE_DIR=named[0]), [named, default])
+            self.assertEqual(seen(*bare, LUDICS_PR_BUDGET_DIR=named[0]), [named, named])
+            for argv in (["--shard", "0/1"], ["--all"], ["--modules", "test_seen"]):
+                for env in ({}, {"SHIP_PR_STATE_DIR": named[0]}, {"LUDICS_PR_BUDGET_DIR": named[0]}):
+                    with self.subTest(argv=argv, env=env):
+                        (own, planted), stripped = seen(str(root / "scripts/run-python-tests.py"), *argv, **env)
+                        self.assertEqual(stripped, [own, planted])
+                        self.assertFalse(planted)
+                        self.assertEqual(Path(own).parents[2], root / "tmp")
+                        self.assertEqual(os.listdir(root / "tmp"), [])  # removed with the run
+
+    def test_a_temp_directory_inside_a_checkout_is_refused(self):
+        """#2117: one line naming both directories, exit 2, nothing loaded; a linked worktree's .git
+        file and a link into the checkout count, and what runs no test is not asked."""
+        def named(path: Path) -> str:
+            return shards._one_line(shlex.quote(str(path)))
+
+        # What the runner escapes, here in every path as a caller's TMPDIR may have it.
+        with tempfile.TemporaryDirectory(prefix="python-shards-checkout-\\ \n") as temporary:
+            root = Path(temporary).resolve()
+            for name in ("clone/.git", "clone/a/b", "linked/tmp", "outside"):
+                (root / name).mkdir(parents=True)
+            (root / "linked" / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+            (root / "link").symlink_to(root / "clone" / "a")
+            for used, checkout in (("clone", "clone"), ("clone/a/b", "clone"), ("linked/tmp", "linked"), ("link", "clone")):
+                for argv in (["--shard", "0/1"], ["--all"], ["--modules", "test_a"], ["--foreign-env", "--shard", "0/1"]):
+                    with self.subTest(used=used, argv=argv), mock.patch.object(tempfile, "tempdir", str(root / used)):
+                        rc, stderr, ran = _main_over(["test_a"], argv)
+                        self.assertEqual(rc, 2, stderr)
+                        self.assertEqual(
+                            stderr, f"run-python-tests.py: the temp directory {named(root / used)} is inside the checkout "
+                            f"{named(root / checkout)}: set TMPDIR to a directory outside every checkout. No test ran\n")
+                        # Counted apart from the escape the expected message shares with the runner.
+                        self.assertEqual((stderr.count("\n"), stderr[-1]), (1, "\n"), stderr)
+                        ran.assert_not_called()
+            for used, argv in (("outside", ["--modules", "test_a"]), ("clone", ["--shard", "0/1", "--list"]),
+                               ("clone", ["--print-jobs"])):
+                with self.subTest(used=used, argv=argv), mock.patch.object(tempfile, "tempdir", str(root / used)):
+                    rc, stderr, _ = _main_over(["test_a"], argv)
+                    self.assertEqual((rc, stderr), (0, ""))
 
     def test_modules_names_resolve_or_refuse_before_loading(self):
         """#1733: a bare name runs as its one module; an unknown one exits 2 with nothing loaded,
