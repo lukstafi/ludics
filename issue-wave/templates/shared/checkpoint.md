@@ -20,13 +20,14 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    You may decline it and fail toward the alert with a documented boundary.
 3. **When that message said the verdict is blocking — or, on a measurement-accepted task, when you
    push any commit after the last clearing checkpoint:** before merging (the build green on the
-   head, the ship-pr loop ended, every thread answered), end your turn with
+   head, the ship-pr loop ended, every thread answered and resolved), end your turn with
    `CONFIRM_REQUEST <PR number> <head sha>` as the last line of your final message. You are
    resumed with one of:
    - `MERGE CLEARED <PR number> <head sha>`: merge that head. A push after it is a new head, so
      ask again before merging it.
-   - `MERGE NOT CLEARED <PR number> <head sha>`: blocking findings remain. Fix or rebut each and
-     reply on the PR, then ask again. When you rebutted and pushed nothing, ask at the same SHA.
+   - `MERGE NOT CLEARED <PR number> <head sha>`: blocking findings remain, or review threads
+     are still open (it names them, and no review ran). Fix or rebut each, reply on the PR and
+     resolve its thread, then ask again. When you rebutted and pushed nothing, ask at the same SHA.
      For a blocker you cannot rebut and no scope decision settles, stop before fixing it if
      an earlier verdict (`at-open` included) blocked on that invariant, or if the last
      two confirms since the latest at-open both have positive blocking counts and the finding
