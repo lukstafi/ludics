@@ -909,6 +909,23 @@ class RecordCheckout(unittest.TestCase):
                 streamed.assert_called_once()
 
 
+class HoldInWorktree(unittest.TestCase):
+    def test_the_default_checkout_is_the_current_directorys_under_a_callers_git_dir(self) -> None:
+        root = os.path.realpath(tempfile.mkdtemp(prefix="leg-hold-"))
+        self.addCleanup(shutil.rmtree, root)
+        for name in ("repo", "other"):
+            subprocess.run(["git", "init", "-q", os.path.join(root, name)], check=True)
+        os.mkdir(os.path.join(root, "repo", "sub"))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(os.path.join(root, "repo", "sub"))
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "testbox"}, host="testbox")
+        with (mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(root, "other", ".git")}),
+              mock.patch.object(leg, "cmd_leg", return_value=0) as ran):
+            self.assertEqual(leg.hold_in_worktree(cfg, "m", "main", "", "/w", None, ["true"]), 0)
+        args = ran.call_args.args[1]
+        self.assertEqual(args[args.index("--checkout") + 1], os.path.join(root, "repo"))
+
+
 class LegBudget(unittest.TestCase):
     """THE HOLD'S DEADLINE (registry.py, ludics#1755): a measurement leg's release carries its runs' bounds."""
 

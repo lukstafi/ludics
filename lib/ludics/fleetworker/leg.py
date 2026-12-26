@@ -604,6 +604,7 @@ from typing import IO, Any, Literal, NoReturn, assert_never, cast
 from ludics import cli, grammar, proc
 from ludics.fleetworker import execution, graces, revision, slot
 from ludics.fleetworker.config import SHORT_BOUND, Config, fetch_timeout_s
+from ludics.fleetworker.farside import clear_git_repo_vars
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.preflight import knob
 from ludics.fleetworker.registry import bound_commit, holder_facts, ref_name_ok, standing_on_host
@@ -2754,6 +2755,8 @@ def hold_in_worktree(cfg: Config, request: str, rev: str, checkout: str, worktre
     ``--worktree`` runs its command."""
     if not cfg.local_box:
         die("execution hold: --request needs this host's fleet name; set FLEET_LOCAL_BOX")
+    # This hold's command runs in the worktree's far side, which clears these too, so nothing is passed on.
+    clear_git_repo_vars(os.environ)
     if not checkout:
         top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False)
         checkout = top.stdout.strip()
