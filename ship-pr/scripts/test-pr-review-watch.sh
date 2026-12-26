@@ -2364,11 +2364,14 @@ test_a_new_request_during_fixed_grace_remains_pending() {
   done
 }
 
-# The actual summary row uses fractional UTC seconds and a short commit stamp.
+# The actual summary row uses fractional UTC seconds and a short commit stamp, and marks a completed
+# round ✅: only that shape gives the head a 👍 its push does not (ludics#2101).
 activity_summary() { # <sha> <status> <time>
+  local icon=🔄
+  [ "$2" != Completed ] || icon=✅
   summary_comment 700 "$3" "<!-- codex-pull-request-review-summary -->
 | Review | Status | Commit | Review trigger |
-| 📝 **Code Review** | 🔄 **$2** <relative-time datetime=\"${3%Z}.484070Z\">$3</relative-time> | \`$1\` | New commits |"
+| 📝 **Code Review** | $icon **$2** <relative-time datetime=\"${3%Z}.484070Z\">$3</relative-time> | \`$1\` | New commits |"
 }
 
 test_current_head_running_blocks_older_approval_until_completion() {
