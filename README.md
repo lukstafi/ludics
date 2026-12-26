@@ -1451,8 +1451,10 @@ costs; that read pages to the end, and a connection whose stated count leads its
 paging at the cap, a row that did not parse and a GraphQL outage are each `unknown` (exit 3),
 never a clean approval. A 👍 from before the head arrived is not an approval of it (ludics-lite#418):
 one the reviewer's summary row gives another commit, or, with no Completed row to give it the head
-(ludics#2101), one not later than the head's push or whose push does not read (ludics#2034), reads `expected` (or a live 👀's `reviewing`) with no feed read twice, and `watch`
-does not end on it. A clean round the app left without a 👍 is one (ludics-lite#439): the summary's
+(ludics#2101), one not later than the head's push or whose push does not read (ludics#2034), is set
+aside with no feed read twice, and the head's other evidence decides: `expected`, a live 👀's
+`reviewing`, or `failed` under a Failed row on the head when the push dates the 👍 before it.
+`watch` does not end on it as an approval. A clean round the app left without a 👍 is one (ludics-lite#439): the summary's
 Code Review row Completed on the head, newer than the 👀, with nothing posted since the 👀, reads
 `approved` where ocannl-staging#828 read `stalled` — and its controls read as before: the row
 naming an older head, a findings review inside the round (before the row flips, as the app posts

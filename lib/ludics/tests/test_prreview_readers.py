@@ -811,9 +811,25 @@ class NudgeRead(unittest.TestCase):
             for when, plus, pushed, want in (("before", 600, iso(500), before), ("after", 200, iso(500), after),
                                              ("unread", 600, "yesterday", unread)):
                 with self.subTest(name, when=when):
-                    got = run_state(feeds(reactions=[reaction("+1", iso(plus))], comments=[row], head_at=iso(500),
-                                          pushed_at=pushed, created=iso(9000)))
+                    gh = feeds(reactions=[reaction("+1", iso(plus))], comments=[row], head_at=iso(500),
+                               pushed_at=pushed, created=iso(9000))
+                    got = run_state(gh)
                     self.assertEqual(got.tok, want, got.detail)
+                    if name in ("Completed, no record", "Completed clean"):
+                        # The row gave it, not the push, nor the clean record's own arm further on.
+                        self.assertEqual(got.detail, f"👍 from {REV}")
+                        self.assertEqual(gh.calls.count(PUSH_LOG), 0)
+
+    def test_an_eyes_spent_by_the_earlier_thumb_leaves_a_failed_run_expected(self) -> None:
+        """ludics#2101: the 👀 bounds the run, and the 👍 after it reads as the reviewer's word inside
+        it, as an earlier head's review does. It is no approval either way."""
+        row = comment(5, iso(100), (
+            "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+            f'| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="{iso(100)}">x</relative-time>'
+            f" | `{HEAD[:7]}` | New commits |"))
+        got = run_state(feeds(reactions=[reaction("eyes", iso(900)), reaction("+1", iso(600))], comments=[row],
+                              head_at=iso(500), pushed_at=iso(500), created=iso(9000)))
+        self.assertEqual(got.tok, "expected", got.detail)
 
     def test_a_thumb_in_the_push_s_second_keeps_a_failed_run_from_a_request(self) -> None:
         """ludics#2101: the two have no order there, so the 👍 is no approval, and as it may be this
