@@ -1752,6 +1752,39 @@ class WindowWait(unittest.TestCase):
             result = leg.await_window(cfg, "it", records[0], records, flags, ["tools/check.sh"])
         return result, out.getvalue(), err.getvalue(), reader.call_count
 
+    def test_a_registry_unread_at_the_bound_is_a_refusal_and_only_an_unreached_anchor_is_4(self) -> None:
+        """Every read before the last succeeds, so only the end of the wait can say on stderr what a 1 hides."""
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {"FLEET_LOCAL_BOX": "agent"}, host="agent")
+        held = Done(0, json.dumps([standing(), window("w1")]))
+        for flag, final in (("--wait-window", True), ("--wait-window=20", False)):
+            for answer, status, why in ((Done(1, ""), 1, "registry read failed (exit 1)"),
+                                        (Done(0, "torn {"), 1, "registry data did not parse"),
+                                        (Done(124, ""), 1, "registry read failed (exit 124)"), (Done(255, ""), 4, "")):
+                clock, asked = [0.0], [0]
+
+                def nap(seconds: float) -> None:
+                    clock[0] += seconds
+
+                def read(*_: object, timeout: float | None = None, **__: object) -> Done:
+                    asked[0] += 1
+                    if final:  # the bounded check at a pending window's deadline
+                        return held if timeout is None else answer
+                    clock[0] += 30  # a poll that crosses the bound
+                    return answer
+
+                records = [standing(), window("w1")]
+                err = io.StringIO()
+                with self.subTest(flag=flag, answer=answer), mock.patch.object(slot, "listing", side_effect=read), \
+                        mock.patch.object(slot.time, "monotonic", side_effect=lambda: clock[0]), \
+                        mock.patch.object(slot.time, "sleep", side_effect=nap), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    self.assertEqual(leg.await_window(cfg, "it", records[0], records, [flag], ["tools/check.sh"]), status)
+                    self.assertGreater(asked[0], 1 if final else 0)
+                    self.assertNotIn("asking again", err.getvalue())
+                    said = [line for line in err.getvalue().splitlines() if "unread at the end of the wait" in line]
+                    self.assertEqual(said, [f"EXECUTION LEG testbox: exit 1 for a registry unread at the end of the wait: {why}"]
+                                     if why else [])
+
     def test_fractional_remainder_includes_the_post_yield_listing(self) -> None:
         cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh",
                           {"FLEET_LOCAL_BOX": "testbox", "FLEET_SLOT_WINDOW_POLL": "0.1"}, host="testbox")

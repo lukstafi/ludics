@@ -1500,7 +1500,8 @@ class ReadBox(unittest.TestCase):
     def test_a_box_gives_its_clock_its_slots_and_its_batches(self) -> None:
         line = {"started": "2026-12-25T01:00:00+00:00", "ended": "2026-12-25T01:30:00+00:00", "exit": 0, "command": "gate"}
         with open(self.log, "w", encoding="utf-8") as f:
-            f.write(json.dumps(line) + "\nno JSON\n")
+            refused = {"refused": line["ended"], "waited": 1800, "exit": 1, "command": "gate"}  # batchlog.py's A REFUSED BATCH
+            f.write(json.dumps(line) + "\n" + json.dumps(refused) + "\nno JSON\n")
         self.lines('{"event":"held","slot":1}\n{"event":"waiting"}\n')
         before = int(time.time())
         word, box = assign.read_box(self.cfg, "rog")

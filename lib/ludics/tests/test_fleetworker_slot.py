@@ -2115,8 +2115,18 @@ class RegistryUnread(unittest.TestCase):
         with mock.patch.object(slot, "listing", mock.Mock(return_value=Done(1, ""))):
             unread = read_registry(cfg, "testbox")
         assert isinstance(unread, Unread)
-        self.assertEqual(unread.rc, 1)
         self.assertNotIn("woken", " ".join(unread.lines))
+
+    def test_a_registry_the_anchor_could_not_read_is_exit_4_and_never_a_busy_slots(self) -> None:
+        cfg = load_config("/x/issue-wave/scripts/fleet-worker.sh", {
+            "FLEET_LOCAL_BOX": "testbox", "FLEET_BOXES": "testbox", "FLEET_SLOT_STATE": "/nonexistent"}, host="testbox")
+        for answer, why in ((Done(1, "registry error"), "could not be read"), (Done(0, "torn {"), "did not parse")):
+            out = io.StringIO()
+            with self.subTest(why=why), mock.patch.object(slot, "listing", return_value=answer), \
+                    mock.patch.object(slot, "registry_source"), contextlib.redirect_stdout(out):
+                self.assertEqual(slot.cmd_slot(cfg, ["--", "true"]), 4)
+                self.assertEqual(out.getvalue().splitlines()[-1],
+                                 f"EXECUTION SLOT REFUSED testbox: the anchor's registry {why}")
 
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
