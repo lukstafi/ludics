@@ -11,32 +11,40 @@ that commit's. A claim of ``DEAD`` seconds or more is a dead run's and may be ta
   and the claim are recorded with the tree, in its git directory; the next two take the tree alone
   and refuse a directory without that record, the served checkout included.
 - ``release <tree>``: end without publishing. It deletes the ref where it is still this claim.
-- ``publish <tree> <message file>``: commit the plan, push it to ``main`` and delete the ref, all in
-  one atomic push. Where ``main`` moved and the plan did not, it rebases and pushes again. Where the
-  plan moved too (a hand edit), it prints that edit, leaves both changes merged and uncommitted in
-  the tree, and publishes nothing: a person or an agent reads them, and calls again. A call again is
-  safe after every exit that leaves the tree.
+- ``publish <tree> <message file>``: put the plan file on ``main`` as one commit and delete the ref, in
+  one atomic push. Where the plan on ``main`` changed since the run read it (a hand edit), it prints
+  that edit, merges it into the plan file, and publishes nothing: a person or an agent reads the two,
+  and calls again. A call again is safe after every exit that leaves the tree.
 - ``serve <core>``: fast-forward ``~/self-improve`` where it is on ``main``, then compare the file
-  there, byte for byte, with the plan on ``origin/main``, fetched again after the merge. The bytes and not ``git
-  diff``, which passes over a file it was told to ignore or never checked out. Whatever keeps the
-  comparison from being made is a failure, and nothing is repaired.
+  there, byte for byte, with the plan on ``origin/main``, fetched again after the merge. The bytes
+  and not ``git diff``, which passes over a file it was told to ignore or never checked out. Whatever
+  keeps the comparison from being made is a failure, and nothing is repaired.
+
+THE PLAN FILE IS THE ONLY WORK IN THE TREE. ``publish`` makes its commit from ``main`` as it is then and
+the bytes of that file, in an index of its own, and never moves the tree's HEAD or index: so it can
+commit no other file, needs no rebase, and has no half-done git operation to come back to. A hand
+edit is shown first, then merged into the file, then recorded as seen; stopped between any two, the
+next call shows and merges it again. No filter or attribute of the repository is applied.
 
 A push that fails is never read by its message: the refs are read again, and they decide. So an
 answer that was lost, or a push killed at ``NET_TIMEOUT``, is found out as the success it was.
 
 THE BOUNDARY. ``serve`` speaks of this box at that moment: not of another box's copy, nor of a plan
 published after the fetch. A ``release`` whose push went through unanswered finds no ref, as after a
-takeover that has ended, and says LOST. A run killed outright leaves its claim (for ``DEAD``) and its
-tree. What the plan says, and whether the core is a project's, is the caller's.
+takeover that has ended, and says LOST. A tree that git will not remove (a locked one) is left, and
+the last message says so; the status stays that of the publication or the release. A run killed
+outright leaves its claim (for ``DEAD``) and its tree. What the plan says, and whether the core is a
+project's, is the caller's.
 
-WHAT IT WRITES, and nothing else: the refs above; a new directory in the temp directory; inside that
-tree, its git directory's ``RECORD`` and the plan file (where it merges a hand edit); and
-``~/self-improve`` through ``git fetch``, ``worktree`` and ``merge --ff-only``, which refuses where
-another session's commits or edits are in the way. A plan file that is not a regular file is refused.
+WHAT IT WRITES, and nothing else: the refs above, and git objects; new directories in the temp
+directory; inside the tree, its git directory's ``RECORD`` and the plan file (where it merges a hand
+edit), each written beside itself and then moved into place; and ``~/self-improve`` through ``git
+fetch``, ``worktree`` and ``merge --ff-only``, which refuses where another session's commits, edits
+or ignored files are in the way. A plan file that is not a regular file is refused.
 
 Exit: 0 done; 1 not done, or not known to be; 2 usage, or a tree or file it does not take, with
-nothing pushed; 3 HELD, another run has the plan; 4 LOST, another run took this one for dead, and the tree
-is removed; 5 EDITED, the hand edit above.
+nothing pushed; 3 HELD, another run has the plan; 4 LOST, another run took this one for dead;
+5 EDITED, the hand edit above.
 """
 
 import json
@@ -49,6 +57,8 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from typing import NoReturn
 
@@ -61,11 +71,12 @@ PROG = "plan.sh"
 USAGE = "usage: plan.sh claim <core> | release <tree> | publish <tree> <message file> | serve <core>"
 # A run takes well under an hour.
 DEAD = 7200
+MARKER_SIZE = 7
 # A git that never answers would leave the run with no verdict at all.
 NET_TIMEOUT = 120.0
 RECORD = "ludics-plan-claim"
 CORE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-MARKER = re.compile(rb"^(<{7}|>{7}) ", re.MULTILINE)
+MARKER = re.compile(rf"^(<{{{MARKER_SIZE}}}|>{{{MARKER_SIZE}}}) ", re.MULTILINE)
 
 
 class GitFailed(Exception):
@@ -74,13 +85,15 @@ class GitFailed(Exception):
 
 @dataclass(frozen=True)
 class Run:
-    """One run's claim and tree. ``base`` is the commit of ``main`` the tree's work stands on, so a
-    HEAD that differs from it is this run's own commit."""
+    """One run's claim and tree. ``base`` is the commit of ``main`` whose plan the run has read, and
+    ``sent`` every commit it tried to push: one of them on ``main`` is the plan published, whatever
+    the push said."""
 
     core: str
     claim: str
     base: str
     tree: str
+    sent: tuple[str, ...] = ()
 
     @property
     def ref(self) -> str:
@@ -102,24 +115,36 @@ def plan_path(core: str) -> str:
 # --- git ------------------------------------------------------------------------------------------
 
 
-def _git(where: str, *args: str, timeout: float | None = None) -> proc.Completed:
+def _git(where: str, *args: str, stdin: bytes | None = None, extra: Mapping[str, str] | None = None,
+         timeout: float | None = None) -> proc.Completed:
     # A caller's GIT_DIR and the like would outrank -C and send a push elsewhere.
-    return proc.run_tool("git", ["-C", where, *args], env=git_env(), stdin=subprocess.DEVNULL, timeout=timeout)
+    return proc.run_tool("git", ["-C", where, *args], env={**git_env(), **(extra or {})},
+                         stdin=subprocess.DEVNULL if stdin is None else stdin, timeout=timeout)
 
 
 def _failure(args: tuple[str, ...], done: proc.Completed) -> GitFailed:
     return GitFailed(f"git {args[0]} failed ({done.rc}): {(done.stderr or done.stdout).strip()}")
 
 
-def _out(where: str, *args: str, timeout: float | None = None) -> str:
-    done = _git(where, *args, timeout=timeout)
+def _out(where: str, *args: str, stdin: bytes | None = None, extra: Mapping[str, str] | None = None) -> str:
+    done = _git(where, *args, stdin=stdin, extra=extra)
     if done.rc != 0:
         raise _failure(args, done)
     return done.stdout
 
 
-def _line(where: str, *args: str) -> str:
-    return _out(where, *args).rstrip("\n")
+def _line(where: str, *args: str, stdin: bytes | None = None, extra: Mapping[str, str] | None = None) -> str:
+    return _out(where, *args, stdin=stdin, extra=extra).rstrip("\n")
+
+
+def _ask(where: str, *args: str) -> str:
+    """A read of origin, which a passing failure is allowed once."""
+    done = _git(where, *args, timeout=NET_TIMEOUT)
+    if done.rc != 0:
+        done = _git(where, *args, timeout=NET_TIMEOUT)
+    if done.rc != 0:
+        raise _failure(args, done)
+    return done.stdout
 
 
 def _yes(where: str, *args: str) -> bool:
@@ -130,14 +155,10 @@ def _yes(where: str, *args: str) -> bool:
     return done.rc == 0
 
 
-def _names(where: str, *args: str) -> set[str]:
-    return {name for name in _out(where, *args, "-z").split("\0") if name}
-
-
 def fetch_main(where: str) -> str:
     """``origin/main`` as it is now. The commit is returned, since another session's fetch moves the
     tracking ref under a later read."""
-    _out(where, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=NET_TIMEOUT)
+    _ask(where, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
     return _line(where, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
 
 
@@ -154,7 +175,7 @@ def lease(core: str, expected: str) -> str:
 def read_claim(where: str, core: str) -> str:
     """The commit that holds the plan now, or nothing."""
     # ls-remote matches a name's tail, so the whole name is compared here.
-    for line in _out(where, "ls-remote", "origin", claim_ref(core), timeout=NET_TIMEOUT).splitlines():
+    for line in _ask(where, "ls-remote", "origin", claim_ref(core)).splitlines():
         commit, _, name = line.partition("\t")
         if name == claim_ref(core):
             return commit
@@ -164,9 +185,17 @@ def read_claim(where: str, core: str) -> str:
 def claim_age(where: str, held: str) -> tuple[int, str]:
     """The claim's age in seconds, and its subject. By commit, never through FETCH_HEAD, which every
     run on this box shares."""
-    _out(where, "fetch", "--quiet", "origin", held, timeout=NET_TIMEOUT)
+    _ask(where, "fetch", "--quiet", "origin", held)
     stamp, _, subject = _line(where, "log", "-1", "--format=%ct %s", held).partition(" ")
     return int(time.time()) - int(stamp), subject
+
+
+def plan_at(where: str, commit: str, core: str) -> str | None:
+    """The plan's text in ``commit``, byte for byte (``proc.decode``), or None where it has none."""
+    entry = _out(where, "ls-tree", "-z", "--full-tree", commit, "--", plan_path(core))
+    if not entry:
+        return None
+    return _out(where, "cat-file", "blob", entry.partition("\t")[0].split()[2])
 
 
 # --- the run and its tree -------------------------------------------------------------------------
@@ -180,24 +209,43 @@ def _record(tree: str) -> str:
     return os.path.join(_line(tree, "rev-parse", "--absolute-git-dir"), RECORD)
 
 
+def _replace(path: str, text: str) -> None:
+    """Whole or not at all: a full disk must not cost the plan it was writing over."""
+    beside = f"{path}.new"
+    try:
+        with open(beside, "wb") as f:
+            f.write(encode(text))
+        os.replace(beside, path)
+    except OSError:
+        with suppress(OSError):
+            os.remove(beside)
+        raise
+
+
+def encode(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
+
+
 def save(run: Run) -> None:
-    with open(_record(run.tree), "w", encoding="utf-8") as f:
-        json.dump(asdict(run), f)
+    _replace(_record(run.tree), json.dumps(asdict(run)))
 
 
 def load(tree: str) -> Run:
     try:
         with open(_record(tree), encoding="utf-8") as f:
-            run = Run(**json.load(f))
-    except (GitFailed, OSError, ValueError, TypeError):
+            fields = json.load(f)
+        sent = tuple(fields.pop("sent"))
+        return Run(**fields, sent=sent)
+    except (GitFailed, OSError, ValueError, TypeError, KeyError):
         cli.exit_with(2, f"{shell_quote(tree)} is no tree that `plan.sh claim` made; nothing was done")
-    return run
 
 
-def remove_tree(tree: str) -> None:
+def remove_tree(tree: str) -> str:
+    """What became of the tree, for the last message."""
     done = _git(checkout(), "worktree", "remove", "--force", tree)
-    if done.rc != 0:
-        cli.note(PROG, f"the tree {shell_quote(tree)} is still there: {done.stderr.strip()}")
+    if done.rc == 0:
+        return "the tree is removed"
+    return f"THE TREE {shell_quote(tree)} IS STILL THERE, report it: {done.stderr.strip()}"
 
 
 def lost(run: Run, holder: str) -> NoReturn:
@@ -208,10 +256,9 @@ def lost(run: Run, holder: str) -> NoReturn:
             who = f"its claim is {subject!r}, {age} s old"
         except GitFailed:
             who = f"its claim is {holder}"
-    remove_tree(run.tree)
+    tree = remove_tree(run.tree)
     cli.exit_with(4, f"LOST: another run took this one for dead and holds the plan of {run.core} ({who}). Nothing of",
-                  "yours was published, and the tree is removed. Stop here: report that run, and that its plan may not",
-                  "be published yet")
+                  "yours was published. Stop here: report that run, and that its plan may not be published yet;", tree)
 
 
 # --- the commands ---------------------------------------------------------------------------------
@@ -279,116 +326,121 @@ def release(tree: str) -> int:
             continue
         if holder != run.claim:
             lost(run, holder)
-    remove_tree(run.tree)
+    tree = remove_tree(run.tree)
     if failed is not None:
         cli.exit_with(1, f"the claim on the plan of {run.core} was not given up: {failed}. Stop here, and report this",
-                      "error and that the claim may stand for two hours")
-    cli.say(f"RELEASED {run.core}")
+                      "error and that the claim may stand for two hours;", tree)
+    cli.say(f"RELEASED {run.core}; {tree}")
     return 0
 
 
-def _commit(run: Run, message: str) -> None:
-    """Make the tree's plan one commit on ``run.base``. An earlier call's commit is kept when nothing
-    changed since: a second one with the same content could not be recognised on ``main`` if the
-    first one landed."""
-    head = _line(run.tree, "rev-parse", "HEAD")
-    unsaved = _out(run.tree, "status", "--porcelain", "--untracked-files=all")
-    if unsaved and head != run.base and _yes(run.tree, "merge-base", "--is-ancestor", head, fetch_main(run.tree)):
-        cli.exit_with(1, f"an earlier call published the plan of {run.core} as {head} and gave the claim up, and what",
-                      f"you changed since is only in {shell_quote(run.tree)}. Claim the plan again and carry it over")
-    changed = (_names(run.tree, "diff", "--name-only", "--no-renames", "--no-ext-diff", run.base)
-               | _names(run.tree, "ls-files", "--others", "--exclude-standard"))
-    if others := changed - {run.path}:
+def _read_plan(run: Run) -> str:
+    """The plan file, once it is fit to publish."""
+    # Two letters and a blank before each name; no rename makes an entry of two names.
+    entries = _out(run.tree, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").split("\0")
+    if others := sorted({entry[3:] for entry in entries if entry} - {run.path}):
         cli.exit_with(2, f"a run changes {run.path} alone, and this tree changes",
-                      ", ".join(shell_quote(name) for name in sorted(others)) + "; nothing was pushed")
-    if run.path not in changed:
-        cli.exit_with(2, f"{run.path} is as on main, so there is nothing to publish; `plan.sh release` ends the run")
+                      ", ".join(shell_quote(name) for name in others) + "; nothing was pushed")
     full = os.path.join(run.tree, run.path)
     if os.path.islink(full) or not os.path.isfile(full):
         cli.exit_with(2, f"{run.path} is not a regular file; nothing was pushed")
     with open(full, "rb") as f:
-        if MARKER.search(f.read()):
-            cli.exit_with(2, f"{run.path} still holds conflict markers; nothing was pushed")
-    if unsaved:
-        if head != run.base:
-            _out(run.tree, "reset", "--quiet", "--soft", run.base)
-        _out(run.tree, "add", "--", run.path)
-        _out(run.tree, "commit", "--quiet", "-F", message)
+        text = proc.decode(f.read())
+    if MARKER.search(text):
+        cli.exit_with(2, f"{run.path} still holds conflict markers; nothing was pushed")
+    return text
 
 
-def _merge_edit(run: Run, main: str) -> NoReturn:
-    edit = _out(run.tree, "diff", "--no-color", "--no-ext-diff", "--no-textconv", run.base, main, "--", run.path)
-    ours = _line(run.tree, "rev-parse", "HEAD")
-    # The record first: stopped between the two, the next call refuses the tree, where the other
-    # order would let it take main's own commit for this run's published one.
-    save(replace(run, base=main))
-    try:
-        _out(run.tree, "reset", "--quiet", "--hard", main)
-    except GitFailed:
-        save(run)
-        raise
-    args = ("cherry-pick", "--no-commit", ours)
-    picked = _git(run.tree, *args)
-    if picked.rc != 0 and not _out(run.tree, "ls-files", "--unmerged"):
-        raise GitFailed(f"{_failure(args, picked)}; your plan is the commit {ours}")
+def _commit(run: Run, main: str, text: str, message: str) -> str:
+    """``main`` with the plan file and nothing else changed."""
+    blob = _line(run.tree, "hash-object", "-w", "--stdin", stdin=encode(text))
+    with tempfile.TemporaryDirectory(prefix="plan-index.") as scratch:
+        index = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        _out(run.tree, "read-tree", main, extra=index)
+        _out(run.tree, "update-index", "--add", "--cacheinfo", f"100644,{blob},{run.path}", extra=index)
+        tree = _line(run.tree, "write-tree", extra=index)
+    return _line(run.tree, "commit-tree", tree, "-p", main, "-F", "-", stdin=encode(message))
+
+
+def _merge_edit(run: Run, main: str, text: str, theirs: str | None) -> NoReturn:
+    edit = _out(run.tree, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", run.base, main, "--", run.path)
+    with tempfile.TemporaryDirectory(prefix="plan-merge.") as scratch:
+        names = [os.path.join(scratch, name) for name in ("yours", "before", "main")]
+        for name, side in zip(names, (text, plan_at(run.tree, run.base, run.core), theirs), strict=True):
+            with open(name, "wb") as f:
+                f.write(encode(side or ""))
+        args = ("merge-file", "-p", f"--marker-size={MARKER_SIZE}", "-L", "yours", "-L", "before", "-L", "main", *names)
+        merged = _git(run.tree, *args)
+    # The status counts the conflicts, so a failure can look like one: it leaves no marker.
+    conflicts = MARKER.search(merged.stdout) is not None
+    if (merged.rc != 0) != conflicts:
+        raise _failure(args, merged)
     cli.say(edit.rstrip("\n"))
+    full = os.path.join(run.tree, run.path)
+    _replace(full, merged.stdout)
+    save(replace(run, base=main))
     cli.exit_with(5, f"EDITED: somebody changed {run.path} on main while you worked, as printed. Nothing is published.",
-                  f"{shell_quote(os.path.join(run.tree, run.path))} now holds both changes,",
-                  "with conflict markers where they meet:" if picked.rc else "merged without a conflict:",
+                  f"{shell_quote(full)} now holds both changes,",
+                  "with conflict markers where they meet:" if conflicts else "merged without a conflict:",
                   "read it against that edit, which wins where the two disagree, and call publish again")
 
 
-def publish(tree: str, message: str) -> int:
+def publish(tree: str, message_file: str) -> int:
     run = load(tree)
-    message = os.path.abspath(message)
-    if not os.path.isfile(message):
-        cli.exit_with(2, f"no message file at {shell_quote(message)}; nothing was pushed")
     try:
-        _commit(run, message)
-        _push_plan(run)
-        commit = _line(run.tree, "rev-parse", "HEAD")
+        require_regular(message_file)
+        with open(message_file, "rb") as f:
+            message = _out(run.tree, "stripspace", stdin=f.read())
+    except OSError as e:
+        cli.exit_with(2, f"no message file: {e}; nothing was pushed")
+    if not message:
+        cli.exit_with(2, f"the message file {shell_quote(message_file)} is empty; nothing was pushed")
+    try:
+        commit = _push_plan(run, _read_plan(run), message)
     except (GitFailed, OSError) as e:
         cli.exit_with(1, f"NOT KNOWN TO BE PUBLISHED: the plan of {run.core} in {shell_quote(run.tree)}: {e}.",
                       "The same call may be made again. If it goes on failing, leave the tree, and end the report by",
                       "saying this and that the claim keeps other runs off the plan for two hours")
-    remove_tree(run.tree)
-    cli.say(f"PUBLISHED {run.core} {commit}")
+    cli.say(f"PUBLISHED {run.core} {commit}; {remove_tree(run.tree)}")
     return 0
 
 
-def _push_plan(run: Run) -> None:
-    """Returns once HEAD is on ``main`` and the claim given up."""
-    failed, still = GitFailed("main moved at every push"), 0
+def _push_plan(run: Run, text: str, message: str) -> str:
+    """The commit that is on ``main`` with the claim given up."""
+    before, holder, tried, still = plan_at(run.tree, run.base, run.core), run.claim, "", 0
+    failed = GitFailed("main moved at every push")
     for _ in range(10):
-        push_failed = push(run.tree, "--atomic", lease(run.core, run.claim), "origin", "HEAD:refs/heads/main",
-                           f":{run.ref}")
-        if push_failed is None:
-            return
-        failed = push_failed
-        try:
-            # The claim first: read after main, a claim that this very push gave up in between
-            # would look lost.
-            holder, main = read_claim(run.tree, run.core), fetch_main(run.tree)
-        except GitFailed as unread:
-            failed, holder, main = GitFailed(f"{failed}; then {unread}"), run.claim, run.base
-        if _yes(run.tree, "merge-base", "--is-ancestor", "HEAD", main):
-            return
+        main = fetch_main(run.tree)
+        for commit in run.sent:
+            if _yes(run.tree, "merge-base", "--is-ancestor", commit, main):
+                if plan_at(run.tree, commit, run.core) == text:
+                    return commit
+                cli.exit_with(1, f"an earlier call published the plan of {run.core} as {commit} and gave the claim up,",
+                              f"and what you changed since is only in {shell_quote(run.tree)}. Claim the plan again and",
+                              "carry it over")
         if holder != run.claim:
             lost(run, holder)
-        if main == run.base:
+        theirs = plan_at(run.tree, main, run.core)
+        if theirs != before:
+            _merge_edit(run, main, text, theirs)
+        if text == theirs:
+            cli.exit_with(2, f"{run.path} is as on main, so there is nothing to publish; `plan.sh release` ends the run")
+        if main == tried:
             still += 1
             if still == 2:
                 break
-        elif _yes(run.tree, "diff-tree", "-r", "--quiet", run.base, main, "--", run.path):
-            args = ("rebase", "--quiet", "--onto", main, run.base)
-            done = _git(run.tree, *args)
-            if done.rc != 0:
-                _git(run.tree, "rebase", "--abort")
-                raise _failure(args, done)
-            run = replace(run, base=main)
-            save(run)
         else:
-            _merge_edit(run, main)
+            run = replace(run, sent=(*run.sent, _commit(run, main, text, message)))
+            save(run)  # before the push, whose answer may be lost
+        tried = main
+        push_failed = push(run.tree, "--atomic", lease(run.core, run.claim), "origin",
+                           f"{run.sent[-1]}:refs/heads/main", f":{run.ref}")
+        if push_failed is None:
+            return run.sent[-1]
+        failed = push_failed
+        # Read before main is, at the top: after it, a claim that this very push gave up in between
+        # would look lost.
+        holder = read_claim(run.tree, run.core)
     raise failed
 
 
@@ -401,12 +453,14 @@ def serve(core: str) -> int:
         if branch != "main":
             in_the_way.append(f"the checkout is on {shell_quote(branch) if branch else 'no branch'}")
         else:
-            args = ("merge", "--quiet", "--ff-only", "--no-autostash", main)
+            args = ("merge", "--quiet", "--ff-only", "--no-autostash", "--no-overwrite-ignore", main)
             merged = _git(repo, *args)
             if merged.rc != 0:
                 in_the_way.append(str(_failure(args, merged)))
             main = fetch_main(repo)
-        published = _out(repo, "cat-file", "blob", f"{main}:{path}")
+        published = plan_at(repo, main, core)
+        if published is None:
+            raise GitFailed(f"origin/main has no {path}")
         served = os.path.join(repo, path)
         require_regular(served)
         with open(served, "rb") as f:

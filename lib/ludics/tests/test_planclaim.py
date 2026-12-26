@@ -226,6 +226,17 @@ class Release(PlanCase):
         self.assertEqual(self.held(), other)
         self.assertFalse(os.path.exists(tree))
 
+    def test_a_tree_that_stays_is_reported(self) -> None:
+        for taken, rc, says in ((False, 0, "RELEASED x"), (True, 4, "LOST: ")):
+            with self.subTest(says):
+                tree = self.claim(self.a)
+                self.git(tree, "worktree", "lock", tree)
+                if taken:
+                    self.git(self.origin, "update-ref", "-d", REF)
+                done = self.plan(self.a, "release", tree)
+                self.ends(done, rc, says, f"THE TREE {tree} IS STILL THERE")
+                self.assertNotIn("is removed", done.stdout + done.stderr)
+
     def test_a_release_is_tried_twice(self) -> None:
         self.ends(self.plan(self.a, "release", self.claim(self.a), **self.flaky({"push": "refuse"})), 0, "RELEASED x")
         tree = self.claim(self.a)
@@ -254,7 +265,7 @@ class Publish(PlanCase):
         self.assertEqual(self.on_main(), text)
         self.assertEqual(self.held(), "")
         self.assertFalse(os.path.exists(self.tree))
-        self.assertEqual(self.git(self.origin, "log", "-1", "--format=%H", "main", "--", PLAN), out.split()[-1])
+        self.assertEqual(self.git(self.origin, "log", "-1", "--format=%H", "main", "--", PLAN), out.split()[2].rstrip(";"))
 
     def test_the_plan_lands_and_the_claim_goes(self) -> None:
         self.write(self.tree, PLAN, "mine\n")
@@ -324,11 +335,24 @@ class Publish(PlanCase):
         self.ends(self.publish(), 1, "an earlier call published the plan of x", self.tree)
         self.assertEqual((self.on_main(), self.read(self.tree)), ("mine", "mine, and more\n"))
 
-    def test_a_hand_edit_that_could_not_be_merged_is_met_by_the_next_call(self) -> None:
-        self.write(self.tree, PLAN, "MINE\n\n\n\nmiddle\n\n\n\nend\n")
-        self.land(PLAN, "top\n\n\n\nmiddle\n\n\n\nHAND\n")
-        self.ends(self.publish(**self.flaky({"reset": "refuse"})), 1, "NOT KNOWN TO BE PUBLISHED")
+    def test_a_merge_that_stops_half_way_loses_neither_side(self) -> None:
+        mine, hand = "MINE\n\n\n\nmiddle\n\n\n\nend\n", "top\n\n\n\nmiddle\n\n\n\nHAND\n"
+        self.write(self.tree, PLAN, mine)
+        self.land(PLAN, hand)
+        for word in ("merge-file", "diff", "cat-file"):
+            for mode in ("refuse", "answer"):
+                with self.subTest(word=word, mode=mode):
+                    self.ends(self.publish(**self.flaky({word: mode}, 9)), 1, "NOT KNOWN TO BE PUBLISHED")
+                    self.assertEqual((self.read(self.tree), self.on_main()), (mine, hand.strip()))
+        record = os.path.join(self.git(self.tree, "rev-parse", "--absolute-git-dir"), planclaim.RECORD)
+        with open(record, encoding="utf-8") as f:
+            unseen = f.read()
         self.ends(self.publish(), 5, "+HAND\n", "EDITED: ")
+        # As if stopped after the file was written and before the edit was recorded as seen.
+        with open(record, "w", encoding="utf-8") as f:
+            f.write(unseen)
+        self.ends(self.publish(), 5, "+HAND\n", "merged without a conflict")
+        self.published(self.publish(), "MINE\n\n\n\nmiddle\n\n\n\nHAND")
 
     def test_a_hand_edit_elsewhere_in_the_plan_is_merged_and_shown(self) -> None:
         self.write(self.tree, PLAN, "MINE\n\n\n\nmiddle\n\n\n\nend\n")
@@ -341,6 +365,9 @@ class Publish(PlanCase):
         self.published(self.publish(), both.strip())
 
     def test_a_hand_edit_of_the_same_lines_waits_for_its_reader(self) -> None:
+        # An attribute that sets the size of git's own markers, which the check would then not know.
+        self.git(self.repo(self.a), "config", "core.attributesFile", os.path.join(self.top, "attributes"))
+        self.write(self.top, "attributes", "plans/x.md conflict-marker-size=9\n")
         self.write(self.tree, PLAN, "top\n\n\n\nMINE\n\n\n\nend\n")
         self.land(PLAN, "top\n\n\n\nHAND\n\n\n\nend\n")
         self.land("plans/y.md", "two\n")
@@ -348,9 +375,24 @@ class Publish(PlanCase):
         self.assertIn("HAND", self.read(self.tree))
         self.assertIn("MINE", self.read(self.tree))
         self.ends(self.publish(), 2, "still holds conflict markers")
+        self.assertNotEqual(self.held(), "")
         self.write(self.tree, PLAN, "HAND over MINE\n")
         self.published(self.publish(), "HAND over MINE")
         self.assertEqual(self.on_main("plans/y.md"), "two")
+
+    def test_a_commit_holds_the_plan_alone_whatever_the_index_holds(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        self.write(self.tree, "plans/y.md", "hidden\n")
+        self.git(self.tree, "add", "plans/y.md")
+        self.git(self.tree, "commit", "-qm", "by hand")
+        self.published(self.publish(), "mine")
+        self.assertEqual(self.on_main("plans/y.md"), "one")
+
+    def test_a_tree_that_stays_is_reported(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        self.git(self.tree, "worktree", "lock", self.tree)
+        self.ends(self.publish(), 0, "PUBLISHED x ", f"THE TREE {self.tree} IS STILL THERE")
+        self.assertEqual((self.on_main(), self.held()), ("mine", ""))
 
     def test_what_is_no_plan_is_refused_with_nothing_pushed(self) -> None:
         before = self.git(self.origin, "rev-parse", "main")
@@ -360,7 +402,10 @@ class Publish(PlanCase):
         self.write(self.tree, "a b", "stray\n")
         self.ends(self.publish(), 2, "a run changes plans/x.md alone", r"a\ b, plans/y.md")
         os.remove(os.path.join(self.tree, "a b"))
-        self.git(self.tree, "checkout", "-q", "--", "plans/y.md")
+        self.git(self.tree, "add", "plans/y.md")
+        self.write(self.tree, "plans/y.md", "one\n")
+        self.ends(self.publish(), 2, "this tree changes plans/y.md;")
+        self.git(self.tree, "reset", "-q", "--", "plans/y.md")
         self.ends(self.plan(self.a, "publish", self.tree, self.message + "s"), 2, "no message file")
         os.remove(os.path.join(self.tree, PLAN))
         self.ends(self.publish(), 2, "not a regular file")
@@ -436,6 +481,15 @@ class Serve(PlanCase):
         theirs = self.git(repo, "rev-parse", "HEAD")
         self.assertIn("git merge failed", self.unserved())
         self.assertEqual(self.git(repo, "rev-parse", "HEAD"), theirs)
+
+    def test_an_ignored_draft_is_not_overwritten(self) -> None:
+        repo = self.repo(self.a)
+        with open(os.path.join(repo, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+            f.write("plans/new.md\n")
+        self.write(repo, "plans/new.md", "draft\n")
+        self.land("plans/new.md", "published\n")
+        self.assertIn("git merge failed", self.unserved("new"))
+        self.assertEqual(self.read(repo, "plans/new.md"), "draft\n")
 
     def test_a_fifo_in_the_plans_place_is_not_waited_on(self) -> None:
         full = os.path.join(self.repo(self.a), PLAN)
