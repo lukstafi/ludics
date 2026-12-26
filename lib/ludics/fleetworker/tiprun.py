@@ -98,10 +98,10 @@ again only a poll later, so under steady merges the busier of two loops on a box
 So a loop's start, once nothing above holds it, is turned away (``TIP-RUN NOT STARTED``, exit 1, nothing
 reserved) while another loop of its wave is overdue on the box and waits for it:
   - A LOOP'S START is a run with ``--tip`` and ``--id-prefix`` and without ``--reserved``; the prefix is the
-    loop's name. Any other run (a targeted rerun, a hand-made id, a payload of the mark's own name)
-    neither waits so nor is turned away so. Nor does a reserved run, which yields only to measurement: a
-    loop beside one that owns a slot of the box still yields to its every run, so no backend's loop is
-    homed there.
+    loop's name. Any other run (a targeted rerun, a hand-made id, a payload that is itself the file
+    at the mark's path) neither waits so nor is turned away so. Nor does a reserved run, which yields only
+    to measurement: a loop beside one that owns a slot of the box still yields to its every run, so no
+    backend's loop is homed there.
   - WAITS: a start this verb turned away before its command (step 2, or this rule) leaves the mark
     ``<prefix>.waiting`` beside its payload, which for ``wave loop`` is the wave's ``logs/``, shared by its
     loops: ``{"wave", "loop", "box", "at", "poll", "overdue_after"}``, ``at`` in seconds since the epoch.
@@ -111,9 +111,12 @@ reserved) while another loop of its wave is overdue on the box and waits for it:
   - OVERDUE: this loop has started ``overdue_after`` runs on the box since the waiting one's newest there
     (or at all, where it has none). Of loops that wait for each other's turn the one whose newest run is
     oldest is held back by none, so they never all wait.
-  ``--poll <s>`` and ``--overdue-after <n>`` say the loop's own; the defaults are the wave file's
-(wave.py). The rule is here and not in the driver, which keeps the code it started with: a driver older
-than the two flags takes turns by the defaults, and to it a start turned away is the busy box it knows.
+  The two numbers are the loop's own, read as it is turned away from the wave file in the directory above
+its payload's, where ``wave loop`` has it: of the ``*.json`` files there that ``wave.load_wave`` takes, the
+entry of this loop on this box (of several, the longest ``poll`` and the least ``overdue_after``); with
+none, wave.py's defaults. A loop's entry is edited with its loop stopped, so it is what the driver waits by.
+The rule is here and not in the driver, which keeps the code it started with: to a driver, however old, a
+start turned away is the busy box it knows.
   The mark is a convenience, never a reason to refuse: one that cannot be written is a ``TIP-RUN NOTE``,
 and one that is no regular file, does not read as above or is another wave's is passed over. Writing
 renames a new file over the path, so an absent path, a regular file, a symlink (itself, never its target), a FIFO or a device
@@ -373,7 +376,7 @@ from ludics.fleetworker.leg import BASE, FLOOR, PIN, WORKTREE, disk_claims, min_
 from ludics.fleetworker.preflight import refresh_box
 from ludics.fleetworker.registry import bound_commit, credit_ok, halt_generation, halt_reason, holder_facts, one_line, pending_facts, ref_name_ok
 from ludics.fleetworker.slot import measurement_records
-from ludics.fleetworker.wave import KINDS, OVERDUE_AFTER, POLL, Wave, load_wave
+from ludics.fleetworker.wave import KINDS, OVERDUE_AFTER, POLL, Loop, Wave, load_wave
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.sshlog import no_answer, refusal_note
 from ludics.fleetworker.transport import (
@@ -390,7 +393,7 @@ from ludics.fleetworker.transport import (
 USAGE = (
     "execution tip-run <json-file> [--tip <branch>] [--base <branch>] --checkout <dir> [--id-prefix <prefix>] [--runs <dir>] [--cpu] [--full-loop]"
     " [--pin-backend <backend>] [--credit]"
-    " [--reserved <id>] [--leg <leg>] [--poll <s>] [--overdue-after <n>] -- <command> [args...],"
+    " [--reserved <id>] [--leg <leg>] -- <command> [args...],"
     " or tip-run --wait <id> [--within <s>] [--tip <branch>], or tip-run --coverage <wave.json>"
 )
 SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -525,8 +528,6 @@ class TipRunArgs:
     credit: bool = False
     pin_backend: str = ""  # THE PINNED CC LOOP: the backend the command must pin, on a purpose naming none
     leg: str = ""  # THE LEG: the declared integration leg the command must be
-    poll: int = POLL  # THE TURN: the seconds after which a start turned away is tried again
-    overdue_after: int = OVERDUE_AFTER  # THE TURN: the runs of another loop that make this one overdue
 
 
 @dataclass(frozen=True)
@@ -560,7 +561,6 @@ def parse_wait(args: list[str]) -> WaitArgs:
 def parse(args: list[str]) -> TipRunArgs:
     payload, checkout, runs, cpu, tip, id_prefix, base, full_loop, reserved, pin = "", "", "", False, "", "", "", False, "", ""
     credit, leg = False, ""
-    turn = {"--poll": POLL, "--overdue-after": OVERDUE_AFTER}
     i = 0
     while i < len(args):
         arg = args[i]
@@ -597,12 +597,6 @@ def parse(args: list[str]) -> TipRunArgs:
             reserved = args[i + 1]
             i += 2
             continue
-        if arg in turn:
-            if i + 1 >= len(args) or not re.fullmatch(r"[1-9][0-9]*", args[i + 1]):
-                die(f"execution tip-run: {arg} takes a positive whole number")
-            turn[arg] = int(args[i + 1])
-            i += 2
-            continue
         if arg in ("--checkout", "--runs"):
             if i + 1 >= len(args) or not args[i + 1]:
                 die(f"execution tip-run: expected a directory for {arg}")
@@ -634,8 +628,7 @@ def parse(args: list[str]) -> TipRunArgs:
                 die("execution tip-run: --credit requires --tip, --id-prefix and --pin-backend on a cc loop")
             if leg and (pin or full_loop):
                 die("execution tip-run: --leg is one leg of a repository's integration run, so it goes with no backend pin and no --credit")
-            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved, credit, pin, leg,
-                              turn["--poll"], turn["--overdue-after"])
+            return TipRunArgs(payload, checkout, runs, cpu, command, tip, id_prefix, base, full_loop, reserved, credit, pin, leg)
         elif not payload and not arg.startswith("-"):
             payload = arg
         else:
@@ -930,13 +923,31 @@ def pending_on(cfg: Config, box: str) -> str | None:
 
 
 def turn_mark(parsed: TipRunArgs) -> str:
-    """The path of this loop's THE TURN mark, or '' for a run that is no LOOP'S START or a payload of the
-    mark's own name (a case-blind filesystem's too), which the mark would replace."""
-    directory, payload = os.path.split(os.path.abspath(parsed.payload))
-    name = parsed.id_prefix + WAITING
-    if not (parsed.tip and parsed.id_prefix) or parsed.reserved or payload.lower() == name.lower():
+    """The path of this loop's THE TURN mark, or '' for a run that is no LOOP'S START, or whose payload is
+    the file there, by whatever name or link: the mark would replace it."""
+    if not (parsed.tip and parsed.id_prefix) or parsed.reserved:
         return ""
-    return os.path.join(directory, name)
+    path = os.path.join(os.path.dirname(os.path.abspath(parsed.payload)), parsed.id_prefix + WAITING)
+    with contextlib.suppress(OSError):  # nothing there, or a link to nothing
+        if os.path.samefile(path, parsed.payload):
+            return ""
+    return path
+
+
+def own_terms(mark: str, loop: str, box: str) -> tuple[int, int]:
+    """(``poll``, ``overdue_after``) of the loop whose mark this is, off its wave file (THE TURN)."""
+    found: list[Loop] = []
+    try:
+        with os.scandir(os.path.dirname(os.path.dirname(mark))) as entries:
+            paths = [e.path for e in entries if e.name.endswith(".json") and e.is_file()]
+    except OSError:
+        paths = []
+    for path in paths:
+        with contextlib.suppress(cli.Exit):  # no wave file
+            wave = load_wave(path, "file (tip-run)")
+            found += [entry for entry in wave.loops.values() if f"{wave.wave}-{entry.name}" == loop and entry.box == box]
+    return (max((entry.poll for entry in found), default=POLL),
+            min((entry.overdue_after for entry in found), default=OVERDUE_AFTER))
 
 
 @dataclass(frozen=True)
@@ -1122,9 +1133,10 @@ def cmd_tip_run(cfg: Config, args: list[str]) -> int:
 
     def wait_turn() -> None:
         if mark:
+            poll, overdue_after = own_terms(mark, parsed.id_prefix, box)
             try:
                 write_atomically(mark, json.dumps({"wave": fields.get("wave"), "loop": parsed.id_prefix, "box": box, "at": wall(),
-                                                   "poll": parsed.poll, "overdue_after": parsed.overdue_after}) + "\n")
+                                                   "poll": poll, "overdue_after": overdue_after}) + "\n")
             except OSError as exc:
                 err(f"TIP-RUN NOTE {label}: {shlex.quote(mark)} was not written ({exc.strerror}), so no other loop gives way to"
                     " this one (THE TURN)")

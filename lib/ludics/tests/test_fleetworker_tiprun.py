@@ -662,7 +662,8 @@ class Turn(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(tmp.name) / "logs"
+        self.dir.mkdir()
         self.own = self.dir / "w-hip.waiting"
 
     def ran(self, *loops: str, box: str = "rog", wave: str = "w") -> list[dict[str, Any]]:
@@ -707,17 +708,35 @@ class Turn(unittest.TestCase):
 
     def test_a_start_gives_way_to_an_overdue_loop_that_waits_and_then_waits_itself(self) -> None:
         self.waits()
-        for value in ("0", "x", "--"):
-            self.assertEqual(self.start([], "--poll", value)[0], 2)
-        rc, out, _ = self.start(self.ran("multidev", "hip", "hip"), "--poll", "60", "--overdue-after", "3")
+        rc, out, _ = self.start(self.ran("multidev", "hip", "hip"))
         self.assertEqual(rc, 1, out)
         self.assertIn("TIP-RUN NOT STARTED w-hip-3: it is w-multidev's turn on rog: 2 run(s) of w-hip started there since its newest,"
                       " it is overdue after 2, and the box is kept for its next try for at most 360s (tiprun.py, THE TURN);"
                       " nothing reserved\n", out)
         self.assertEqual(json.loads(self.own.read_text(encoding="utf-8")),
-                         {"wave": "w", "loop": "w-hip", "box": "rog", "at": self.NOW, "poll": 60, "overdue_after": 3})
+                         {"wave": "w", "loop": "w-hip", "box": "rog", "at": self.NOW, "poll": 300, "overdue_after": 2})
         rc, out, _ = self.start(self.ran("hip", "hip"))
         self.assertEqual(rc, 1, "a loop with no run there yet is overdue too: " + out)
+
+    def test_its_mark_says_the_wave_files_own_poll_and_bound(self) -> None:
+        def entry(**fields: Any) -> dict[str, Any]:
+            return {"box": "rog", "purpose": "GPU integration loop, hip: tests", "checkout": "/co", "tip": "main",
+                    "command": ["true"], **fields}
+
+        def wave_file(name: str, *more: str, **fields: Any) -> None:
+            data = wave_data(str(self.dir.parent), wave="w", loops={"hip": entry(**fields), "multidev": entry(poll=7)})
+            (self.dir.parent / name).write_text("".join(more) or json.dumps(data), encoding="utf-8")
+
+        leg = outstanding("leg-1", host="rog")
+        for name, texts, fields, said in (("other.json", ["{}"], {}, (300, 2)), ("w.json", [], {"poll": 900, "overdue_after": 6}, (900, 6)),
+                                          ("moved.json", [], {"box": "minix", "poll": 5000}, (900, 6)),
+                                          ("copy.json", [], {"poll": 60, "overdue_after": 3}, (900, 3))):
+            with self.subTest(name):
+                wave_file(name, *texts, **fields)
+                rc, out, err = self.start([leg])
+                self.assertEqual((rc, "wave file" in out + err), (1, False), err)
+                mark = json.loads(self.own.read_text(encoding="utf-8"))
+                self.assertEqual((mark["poll"], mark["overdue_after"]), said)
 
     def test_a_start_goes_on_where_no_other_loop_is_both_overdue_and_waiting(self) -> None:
         overdue = self.ran("multidev", "hip", "hip")
@@ -749,11 +768,13 @@ class Turn(unittest.TestCase):
         self.assertEqual(self.start([*overdue, slot], "--cpu", "--reserved", "w-slot")[0], 0)
         self.assertEqual(self.start([*overdue, busy], allocate=False)[0], 1)
         self.assertFalse(self.own.exists())
-        for name in ("w-hip.waiting", "W-hip.waiting"):
+        for name in ("w-hip.waiting", "linked.json"):
             for records, rc in (([busy], 1), ([], 0)):
                 with self.subTest(name, rc=rc):
                     self.assertEqual(self.start(records, name=name)[0], rc)
-                    self.assertIn("purpose", json.loads((self.dir / name).read_text(encoding="utf-8")), "the payload is kept")
+                    self.assertIn("purpose", json.loads(self.own.read_text(encoding="utf-8")), "the payload is kept")
+            if name != "linked.json":
+                (self.dir / "linked.json").symlink_to(self.own)  # the next round's payload is written, and read, through it
 
     def test_a_loop_waits_wherever_the_box_was_taken_and_not_where_its_own_run_failed(self) -> None:
         leg = outstanding("leg-1", host="rog")

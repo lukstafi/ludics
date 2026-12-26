@@ -153,7 +153,7 @@ class Loop(unittest.TestCase):
         rc, out = self.drive([rec(2, "concluded", "pass", B)])
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.starts()[0][3:], ["--tip", "master", "--id-prefix", "wv-cc", "--checkout", "/home/u/integ",
-                                                "--full-loop", "--poll", "5", "--", "env", "OCANNL_BACKEND=hip", "tools/run", "all"])
+                                                "--full-loop", "--", "env", "OCANNL_BACKEND=hip", "tools/run", "all"])
 
     def test_the_kits_example_drives_a_loop_for_each_backend(self) -> None:
         # The kit's own text, so what a coordinator copies is what the driver takes.
@@ -175,8 +175,7 @@ class Loop(unittest.TestCase):
             with open(start[2]) as f:
                 self.assertNotIn("integration", json.load(f), "informative, never a gate")
             self.assertEqual(start[3:], ["--tip", "master", "--id-prefix", f"{wid}-{name}", "--checkout", loop.checkout,
-                                         *(["--cpu"] if loop.cpu else []), "--full-loop",
-                                         *(["--overdue-after", "6"] if loop.overdue_after == 6 else []), "--", *loop.command])
+                                         *(["--cpu"] if loop.cpu else []), "--full-loop", "--", *loop.command])
             backend = tiprun.loop_backend({"purpose": loop.purpose})
             self.assertIn(f"OCANNL_BACKEND={backend}", loop.command)
             seen[backend] = (loop.cpu, loop.reserve_slot, loop.overdue_after)
@@ -198,7 +197,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         start = self.starts()[0]
         self.assertEqual(start[3:], ["--tip", "master", "--id-prefix", "wv-cc", "--checkout", "/home/u/integ", "--cpu",
-                                     "--poll", "5", "--", "tools/run", "all"])
+                                     "--", "tools/run", "all"])
         with open(start[2]) as f:
             self.assertEqual(json.load(f)["integration"], True)
         self.assertIn(f"PASS wv-cc-3 at {A}", out)
@@ -290,7 +289,6 @@ class OneBox:
         self.horizon, self.lasts = horizon, lasts
         self.now = 0.0
         self.records: list[dict[str, Any]] = []
-        self.old: set[str] = set()  # loops whose driver predates tip-run's --poll and --overdue-after
         self.baton = threading.Condition()
         self.wakes: dict[str, float] = {}
         self.turn = ""
@@ -354,10 +352,6 @@ class OneBox:
             record = next(r for r in self.records if r["request_id"] == args[3])
             record |= {"state": "concluded", "verdict": "pass"}
             return Done(0, f"TIP-RUN CONCLUDED {args[3]} pass rog {record['observed_sha']} /r\n")
-        if threading.current_thread().name in self.old:
-            for flag in ("--poll", "--overdue-after"):
-                if flag in args:
-                    del args[args.index(flag):args.index(flag) + 2]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = tiprun.cmd_tip_run(self.cfg, args[2:])
@@ -394,7 +388,8 @@ class OneBox:
 
 class TwoLoopsOneBox(unittest.TestCase):
     """ludics#2121: two backends' loops on one box, a merge a minute, so each has always a tip to run. HIP's
-    run takes 15 minutes and multidev_cc's 42, as OCANNL's do on the box they share."""
+    run takes 15 minutes and multidev_cc's 42, as OCANNL's do on the box they share. The turn is tip-run's
+    alone, so the drivers here are as those already running."""
 
     def box(self, multidev: dict[str, Any], hours: int = 12) -> OneBox:
         tmp = tempfile.TemporaryDirectory()
@@ -409,17 +404,11 @@ class TwoLoopsOneBox(unittest.TestCase):
         return box
 
     def test_both_run_and_the_overdue_one_is_next(self) -> None:
-        for name, multidev, old, longest in (
-                ("the defaults", {}, set[str](), 2),
-                ("its own overdue_after", {"overdue_after": 6}, set[str](), 6),
-                ("its own poll", {"poll": 1000}, set[str](), 2),
-                ("drivers older than the flags", {"overdue_after": 6}, {"hip", "multidev"}, 2),
-                ("an old driver beside a new one", {"overdue_after": 6}, {"hip"}, 6),
-                ("a new driver beside an old one", {"overdue_after": 6}, {"multidev"}, 2)):
-            with self.subTest(name):
-                box = self.box(multidev)
-                box.old = old
-                ran = box.run()
+        for multidev, longest in (({}, 2), ({"overdue_after": 6}, 6),
+                                  # HIP's run and this poll end together, and HIP is asked first each time.
+                                  ({"poll": 900}, 2), ({"poll": 1000, "overdue_after": 3}, 3)):
+            with self.subTest(**multidev):
+                ran = self.box(multidev).run()
                 self.assertEqual({len(turn) for turn in ran.split("m")[1:-1] if turn}, {longest}, ran)
                 self.assertEqual({len(turn) for turn in ran.split("h")[1:-1] if turn}, {2}, ran)
                 self.assertGreater(ran.count("m"), 4, ran)
