@@ -796,7 +796,7 @@ class NudgeRead(unittest.TestCase):
              "expected", "approved", "expected"),
             ("Completed in another shape", "✅ Completed", "", HEAD[:7], "expected", "approved", "expected"),
             ("Completed naming no commit", done, record("completed", None).replace(f'"{HEAD}"', "null"), "",
-             "expected", "approved", "expected"),
+             "failed", "approved", "expected"),
             ("Failed", failed, "", HEAD[:7], "failed", "approved", "expected"),
             ("Skipped", "⏭️ **Skipped**", "", HEAD[:7], "expected", "approved", "expected"),
             ("a word not known", "🌀 **Queued**", "", HEAD[:7], "expected", "approved", "expected"),
@@ -823,16 +823,48 @@ class NudgeRead(unittest.TestCase):
                         self.assertEqual(got.detail, f"👍 from {REV}")
                         self.assertEqual(gh.calls.count(PUSH_LOG), 0)
 
-    def test_an_eyes_spent_by_the_earlier_thumb_leaves_a_failed_run_expected(self) -> None:
-        """ludics#2101: the 👀 bounds the run, and the 👍 after it reads as the reviewer's word inside
-        it, as an earlier head's review does. It is no approval either way."""
+    def test_an_earlier_head_s_thumb_over_an_older_eyes_leaves_the_run_failed(self) -> None:
+        """ludics#2174: the 👀 bounds the run, and an earlier head's 👍 after it is no word of the
+        reviewer's inside it. One that may be this head's still is, and so is a review."""
         row = comment(5, iso(100), (
             "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
             f'| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="{iso(100)}">x</relative-time>'
             f" | `{HEAD[:7]}` | New commits |"))
-        got = run_state(feeds(reactions=[reaction("eyes", iso(900)), reaction("+1", iso(600))], comments=[row],
-                              head_at=iso(500), pushed_at=iso(500), created=iso(9000)))
-        self.assertEqual(got.tok, "expected", got.detail)
+        for name, plus, pushed, reviews, want in (
+            ("before the push", 600, iso(500), [], "failed"),
+            ("in the push's second", 500, iso(500), [], "expected"),
+            ("the push unread", 600, "yesterday", [], "expected"),
+            ("an earlier head's review since the 👀", 600, iso(500), [review(5, "b" * 40, iso(700))], "expected"),
+        ):
+            with self.subTest(name):
+                got = run_state(feeds(reactions=[reaction("eyes", iso(900)), reaction("+1", iso(plus))],
+                                      comments=[row], reviews=reviews, head_at=iso(500), pushed_at=pushed,
+                                      created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
+                if want == "failed":
+                    self.assertIn(f"no 👍 for it (the one at {iso(600)} is from before the head arrived", got.detail)
+
+    def test_an_earlier_head_s_thumb_over_a_row_naming_no_commit_is_dated_by_the_arrival(self) -> None:
+        """ludics#2174: only a 👍 from before the head's arrival leaves the run failed; one that may
+        be this head's is not for a request to clear."""
+        row = state_summary(5, iso(100), state_record(sha=None, unresolved=None, any_findings=None))
+        row["body"] = str(row["body"]).replace(f"`{HEAD[:7]}`", "—")
+        pushed = iso(500)
+        for name, plus, push, want in (
+            ("before the push", iso(600), pushed, "failed"),
+            ("in its second", pushed, pushed, "expected"),
+            ("in its second, with a fraction", pushed[:-1] + ".5Z", pushed, "expected"),
+            # Sorts before the push, so only its not being a time keeps it from reading as earlier.
+            ("no time of its own", "0", pushed, "expected"),
+            ("the push unread", iso(600), "yesterday", "expected"),
+        ):
+            with self.subTest(name):
+                got = run_state(feeds(reactions=[reaction("+1", plus)], comments=[row], head_at=pushed,
+                                      pushed_at=push, created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
+                if want == "failed":
+                    self.assertTrue(got.detail.startswith("aaaaaaa|run|"), got.detail)
+                    self.assertIn(f"no 👍 for it (the one at {plus} is from before the head arrived", got.detail)
 
     def test_a_thumb_in_the_push_s_second_keeps_a_failed_run_from_a_request(self) -> None:
         """ludics#2101: the two have no order there, so the 👍 is no approval, and as it may be this
@@ -1135,6 +1167,20 @@ class SummaryStateRecord(unittest.TestCase):
             with self.subTest(name):
                 st = run_state(feeds(comments=[state_summary(1, at, record)], reviews=[earlier]))
                 self.assertEqual(st.tok, "expected", st.line())
+
+    def test_a_record_with_unresolved_findings_over_an_eyes_approves_nothing(self) -> None:
+        """ludics#2174: the review of a findings round had not reached the feed, so the Completed row
+        over its 👀 looked silent and approved the head."""
+        for name, record, old, fresh in (
+            ("unresolved findings", state_record(unresolved=True), "stalled", "reviewing"),
+            ("control: a clean record", state_record(), "approved", "approved"),
+            ("control: no record that reads", "{}", "approved", "approved"),
+        ):
+            for eyes, want in ((3000, old), (300, fresh)):
+                with self.subTest(name, eyes=eyes):
+                    st = run_state(feeds(comments=[state_summary(1, iso(60), record)],
+                                         reactions=[reaction("eyes", iso(eyes))]))
+                    self.assertEqual(st.tok, want, st.line())
 
     def test_anything_posted_since_or_about_the_head_outranks_the_record(self) -> None:
         at = "2026-10-18T16:27:30Z"
