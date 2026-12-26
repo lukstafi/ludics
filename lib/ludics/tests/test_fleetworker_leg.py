@@ -1645,8 +1645,8 @@ class OwedReceipt(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "root opens every directory")
     def test_a_worktree_git_reads_only_in_part_skips_publication_and_the_control(self) -> None:
         """#2104: git exits 0 and lists no path of a directory it cannot open."""
-        for patch in ("", "a patch"):
-            with self.subTest(patch=patch), tempfile.TemporaryDirectory() as d:
+        for patch, beside in (("", ""), ("a patch", ""), ("a patch", ": >seen; ")):
+            with self.subTest(patch=patch, beside=beside), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 wt, fw, _py, head = self._setup_repo(root)
                 results = root / "results"
@@ -1654,7 +1654,7 @@ class OwedReceipt(unittest.TestCase):
                 done = subprocess.run(
                     [*runs_command(wt), patch and str(root / patch), str(results), "testbox", str(fw), head, "", "",
                      "hook", "req", str(root / "record"), str(root / "pointer"), "2", "--deadline", "30",
-                     RUNS_BASH, "-ec", "mkdir shut; : >shut/new; chmod 000 shut"],
+                     RUNS_BASH, "-ec", beside + "mkdir shut; : >shut/new; chmod 000 shut"],
                     capture_output=True, text=True, env={**os.environ, "EXPECTED": "unset"},
                 )
                 (wt / "shut").chmod(0o700)

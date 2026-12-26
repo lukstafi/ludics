@@ -7146,6 +7146,10 @@ if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the control'
     leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
     sh -c 'if [ -e broken ]; then mkdir shut; : > shut/new; chmod 000 shut; exit 3; fi; exit 0'
   chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the control's shut directory"
+  expect "...nor is one a main run left, which is not counted as a change" 1 "NO CONTROL: git could not read the whole of $lwt after the main run (above)" -- \
+    leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" -- \
+    sh -c 'mkdir shut; : > shut/new; chmod 000 shut'
+  chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the main run's shut directory"
 fi
 # Each run carries the leg's --deadline; the wrapper holding both runs carries none, so a main run
 # that spends most of it leaves the control its own.
@@ -7206,6 +7210,11 @@ if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the run's un
     "^EXECUTION LEG testbox: WARNING: $lwt cannot be read whole after the run: UNREAD (git exit 0: warning: .*shut" -- \
     leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- sh -c 'mkdir shut; : > shut/new; chmod 000 shut'
   chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the run's shut directory"
+  expect "...a path listed beside it is named, and is no count of the whole" 0 \
+    "WARNING: $lwt cannot be read whole after the run: UNREAD (git exit 0: warning: .*shut.*); git lists 1 path(s): ?? seen;" -- \
+    leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- sh -c ': > seen; mkdir shut; : > shut/new; chmod 000 shut'
+  grep -q "uncommitted path" <<<"$out" && ko "a partial count was given for the whole: $out" || ok "...nor said as one"
+  chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" "${lwt:?}/seen" || ko "could not remove what the run left"
 fi
 # A directory git cannot open, left in the worktree, hides its paths from the clean check (ludics#2028), so no
 # leg runs there again: the tree is set aside, that directory still in it, and the leg runs in a fresh one.

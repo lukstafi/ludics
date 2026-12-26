@@ -2144,9 +2144,10 @@ class LeftoverWarning(unittest.TestCase):
             try:
                 self.assertEqual(facts(), ["dirty=unreadable"])
                 open(os.path.join(repo, "seen"), "w", encoding="utf-8").close()
-                self.assertEqual(facts(), ["dirty=1"])
+                self.assertEqual(facts(), ["dirty=unreadable"], "one path listed is no whole count")
             finally:
                 os.chmod(shut, 0o700)
+            self.assertEqual(facts(), ["dirty=2"])
 
 
 class ThePaths(unittest.TestCase):

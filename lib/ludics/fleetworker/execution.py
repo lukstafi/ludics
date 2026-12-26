@@ -567,16 +567,16 @@ printf 'said=%s\n' "$said"
 # `head=` line, or, exiting 1, one `checkout=` line (`missing`: no such directory; `headless`: no
 # HEAD to read), which ``observed_head`` words as its refusal (THE PATHS); then, for a checkout that
 # is not clean, one `dirty=` line (``observed_head``'s warning, ludics-lite#732): the count of
-# `git status --porcelain` entries, or `unreadable`: git failed, or listed nothing and warned (a
-# directory it could not open, whose paths it then does not list; ludics#2104).
+# `git status --porcelain` entries, or `unreadable`: git failed or warned (a directory it could
+# not open, whose paths it then does not list, so no count of the others is whole; ludics#2104).
+# A warning is what the read with stderr has and the one without it lacks.
 OBSERVED_FROM = r"""co="$1"
 [ -d "$co" ] || { printf 'checkout=missing\n'; exit 1; }
 head=$(git -C "$co" rev-parse --verify -q 'HEAD^{commit}') || { printf 'checkout=headless\n'; exit 1; }
 printf 'head=%s\n' "$head"
-if left=$(git --no-optional-locks -C "$co" status --porcelain 2>/dev/null); then
-  if [ -n "$left" ]; then printf 'dirty=%s\n' "$(printf '%s\n' "$left" | grep -c '')"
-  else said=$(git --no-optional-locks -C "$co" status --porcelain 2>&1) && [ -z "$said" ] || printf 'dirty=unreadable\n'
-  fi
+if said=$(git --no-optional-locks -C "$co" status --porcelain 2>&1) &&
+  left=$(git --no-optional-locks -C "$co" status --porcelain 2>/dev/null) && [ "$said" = "$left" ]; then
+  [ -z "$left" ] || printf 'dirty=%s\n' "$(printf '%s\n' "$left" | grep -c '')"
 else
   printf 'dirty=unreadable\n'
 fi
