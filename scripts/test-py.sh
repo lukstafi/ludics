@@ -184,17 +184,44 @@ out=$(cd "$TMP/project" && "$PY" -c 'import json; print(json.dumps([1]))' 2>&1)
   ko "the cwd shadowed a module: $out"
 
 # No bytecode lands in the checkout (ludics-lite#585): lib/ is a box's served skills checkout, and
-# the preflight refuses on any file there, ignored ones included. A copy of the wrapper and lib/,
-# so a cache this checkout already holds cannot stand in for the run's; PYTHONDONTWRITEBYTECODE is
-# unset, as in a non-interactive ssh session, since a caller that exports it hides the defect.
-mkdir -p "$TMP/served/scripts"
-cp "$PY" "$TMP/served/scripts/py" && cp -R "$ROOT/lib" "$TMP/served/lib" &&
-  find "$TMP/served/lib" -name __pycache__ -type d -prune -exec rm -rf {} + ||
-  ko "could not copy scripts/py and lib/ (setup, not the wrapper)"
+# the preflight refuses on any file there, ignored ones included. A copy of the wrapper and the
+# package, so a cache this checkout already holds cannot stand in for the run's;
+# PYTHONDONTWRITEBYTECODE is unset, as in a non-interactive ssh session, since a caller that exports
+# it hides the defect.
+# copy_served <dir>: the wrapper and the parts of the package the run below imports, and no other:
+# each file copied is an input of this suite's green (ludics#2026).
+copy_served() {
+  mkdir -p "$1/scripts" "$1/lib/ludics/fleetworker" "$1/lib/ludics/prreview" &&
+    cp "$PY" "$1/scripts/py" &&
+    cp "$ROOT"/lib/ludics/*.py "$1/lib/ludics/" &&
+    cp "$ROOT"/lib/ludics/fleetworker/*.py "$1/lib/ludics/fleetworker/" &&
+    cp "$ROOT"/lib/ludics/prreview/*.py "$1/lib/ludics/prreview/"
+}
+copy_served "$TMP/served" || ko "could not copy scripts/py and the package (setup, not the wrapper)"
 out=$(unset PYTHONDONTWRITEBYTECODE; "$TMP/served/scripts/py" -c 'import ludics.fleetworker.farside, ludics.prreview; print("ran")' 2>&1)
 caches=$(find "$TMP/served/lib" -name __pycache__ 2>/dev/null)
 [ "$out" = ran ] && [ -z "$caches" ] && ok "a run with PYTHONDONTWRITEBYTECODE unset leaves no __pycache__ under lib/" ||
   ko "a run with PYTHONDONTWRITEBYTECODE unset: output '$out', caches left: $caches"
+
+# What that copy leaves out it never opens: a file copied and then removed was read, and an edit to
+# it would void this suite's green. So a cp that refuses any argument holding a unit test, the
+# package's README or another subpackage still makes the whole copy.
+mkdir "$TMP/cp-bin"
+cat >"$TMP/cp-bin/cp" <<EOF
+#!/bin/sh
+for arg; do
+  seen=\$arg
+  [ ! -d "\$arg" ] || seen=\$(CDPATH= cd "\$arg" && pwd -P) # so that lib/. is lib
+  if [ -n "\$(find "\$seen" '(' -path '*/lib/ludics/README.md' -o -path '*/lib/ludics/*/*' ! -path '*/lib/ludics/fleetworker/*' ! -path '*/lib/ludics/prreview/*' ')' 2>/dev/null)" ]; then
+    echo "cp was given \$arg" >&2; exit 2
+  fi
+done
+exec '$(command -v cp)' "\$@"
+EOF
+chmod +x "$TMP/cp-bin/cp"
+out=$(PATH="$TMP/cp-bin:$PATH" && copy_served "$TMP/served-inputs" 2>&1) &&
+  ok "the copy opens no unit test, README or subpackage the run does not import" ||
+  ko "the copy reads a file its run does not import: $out"
 
 # UTF-8 on the streams whatever the locale.
 out=$(LC_ALL=C LANG=C "$PY" -c 'print("—")' 2>&1)

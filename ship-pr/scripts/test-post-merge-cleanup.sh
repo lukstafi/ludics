@@ -22,6 +22,10 @@ set -euo pipefail
 # five that redirect a write are named outright too, so a failed probe cannot leave them set.
 # shellcheck disable=SC2046 # one variable name per word
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+# The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
+# and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
+# Each case then gets a scratch global file of its own (isolate_git_config).
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
 HELPER="$SCRIPT_DIR/post-merge-cleanup.sh"
 # Git for Windows' MSYS2 bash, and Cygwin: the one platform family whose shell is not the one Git
@@ -5204,6 +5208,8 @@ SELF_CASE_TIMEOUT=60
 # is a forwarder to `scripts/py` and the package under `lib/` -- so the copy sits in a mirror of the
 # checkout's layout, with copies of both beside it. Copies, not links: a rewrite of a copy must
 # never reach this checkout's files, and Git Bash makes a directory link only with privileges.
+# Of the package only what the helper runs travels: each file copied is an input of this suite's
+# green (ludics#2026). A helper that comes to import another part fails here on the missing module.
 COPY_DIR=copy/ship-pr/scripts
 copy_runner() {
   local dir="$1" tag="$2" mirror checkout
@@ -5211,15 +5217,43 @@ copy_runner() {
   mirror=$(CDPATH= cd "$dir/../.." && pwd -P) || fail "could not resolve the copy's checkout mirror"
   checkout=$(CDPATH= cd "$SCRIPT_DIR/../.." && pwd -P) || fail "could not resolve this checkout"
   rm -rf "$mirror/scripts" "$mirror/lib"
-  mkdir -p "$mirror/scripts"
+  mkdir -p "$mirror/scripts" "$mirror/lib/ludics/postmergecleanup"
   cp "$checkout/scripts/py" "$mirror/scripts/py" || fail "could not copy scripts/py into the mirror"
-  cp -R "$checkout/lib" "$mirror/lib" || fail "could not copy lib/ into the mirror"
+  cp "$checkout"/lib/ludics/*.py "$mirror/lib/ludics/" &&
+    cp "$checkout"/lib/ludics/postmergecleanup/*.py "$mirror/lib/ludics/postmergecleanup/" ||
+    fail "could not copy the helper's package into the mirror"
   sed "s|/tmp/post-merge-cleanup-test\.XXXXXX|/tmp/post-merge-cleanup-test.$tag.XXXXXX|" "$RUNNER" \
     >"$dir/test-post-merge-cleanup.sh"
   grep -q "post-merge-cleanup-test\.$tag\.XXXXXX" "$dir/test-post-merge-cleanup.sh" ||
     fail "could not retarget the copy's scratch root"
   cp "$HELPER" "$dir/post-merge-cleanup.sh"
   chmod +x "$dir/test-post-merge-cleanup.sh" "$dir/post-merge-cleanup.sh"
+}
+
+# What the copy leaves out it never opens: a file copied and then removed was read, and an edit to
+# it would void this suite's green. So a cp that refuses any argument holding a unit test, the
+# package's README or another subpackage still makes the whole copy, whose helper then runs.
+test_runner_copies_only_what_the_helper_runs() {
+  local copy="$TEST_ROOT/$COPY_DIR" bin="$TEST_ROOT/bin" said
+  mkdir "$bin"
+  cat >"$bin/cp" <<EOF
+#!/bin/sh
+for arg; do
+  seen=\$arg
+  [ ! -d "\$arg" ] || seen=\$(CDPATH= cd "\$arg" && pwd -P) # so that lib/. is lib
+  if [ -n "\$(find "\$seen" '(' -path '*/lib/ludics/README.md' -o -path '*/lib/ludics/*/*' ! -path '*/lib/ludics/postmergecleanup/*' ')' 2>/dev/null)" ]; then
+    echo "cp was given \$arg" >&2; exit 2
+  fi
+done
+exec '$(command -v cp)' "\$@"
+EOF
+  chmod +x "$bin/cp"
+  said=$(PATH="$bin:$PATH" && copy_runner "$copy" "inputs$$" 2>&1) ||
+    fail "the copy reads a file the helper does not run: $said"
+  "$copy/post-merge-cleanup.sh" --help >"$TEST_ROOT/copy.out" 2>&1 || :
+  grep -q '^usage: post-merge-cleanup\.sh ' "$TEST_ROOT/copy.out" ||
+    fail "the copied helper does not run: $(cat "$TEST_ROOT/copy.out")"
+  echo "PASS: a scratch copy holds the helper's own part of the package and opens no other"
 }
 
 # run_copy <command...>: run a scratch copy without this run's knobs. SHIP_PR_TEST_LOG_DIR in
@@ -5963,6 +5997,7 @@ test_runner_counts_a_stated_boundary() {
 # remote base, and the case fails if the helper never saw it. The negative control strips the
 # isolation from a copy: the same case under the HOME leg must then go red on the race it no
 # longer ran, which is what makes the passing legs a test of the isolation and not of the case.
+# The isolation is the suite's own line at the top and each case's isolate_git_config.
 test_runner_isolates_ambient_git_config() {
   local tag="gc$$" copy="$TEST_ROOT/$COPY_DIR" out="$TEST_ROOT/copy.out" home="$TEST_ROOT/home"
   # Relative, and never made: Git runs no hook from it, and Git Bash does not respell it as it does
@@ -6002,9 +6037,9 @@ test_runner_isolates_ambient_git_config() {
 
   rm -rf "$copy"
   copy_runner "$copy" "$tag-open"
-  patched=$(sed 's/^  isolate_git_config$/  :/' "$copy/test-post-merge-cleanup.sh")
+  patched=$(sed -e 's/^  isolate_git_config$/  :/' -e '/^export GIT_CONFIG_NOSYSTEM=1 /d' "$copy/test-post-merge-cleanup.sh")
   printf '%s\n' "$patched" >"$copy/test-post-merge-cleanup.sh"
-  ! grep -q '^  isolate_git_config$' "$copy/test-post-merge-cleanup.sh" ||
+  ! grep -q -e '^  isolate_git_config$' -e '^export GIT_CONFIG_NOSYSTEM=1 ' "$copy/test-post-merge-cleanup.sh" ||
     fail "could not strip the isolation from the copy"
   if run_copy "${home_env[@]}" \
     "$copy/test-post-merge-cleanup.sh" -j 1 "$race" >"$out" 2>&1 </dev/null; then
@@ -6189,6 +6224,7 @@ TESTS=(
   test_runner_keeps_job_control_to_the_spawn
   test_runner_counts_a_stated_boundary
   test_runner_isolates_ambient_git_config
+  test_runner_copies_only_what_the_helper_runs
 )
 
 usage() {

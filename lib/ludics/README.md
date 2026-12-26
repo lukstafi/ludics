@@ -362,8 +362,11 @@ The inputs of the other suites that copy the package (ludics#2026), each with it
   without `tests/` and this README.
 - `test-cache-misses.py`: `cache-misses.py`, `fleet-worker.sh`, `scripts/py`, and the package without
   `tests/`. It copies this README.
-- `test-post-merge-cleanup.sh`, `scripts/test-py.sh` and CI's `run-pr-review-hostile.sh` copy all of
-  `lib/`, so any edit there, a unit test's included, voids their greens.
+- `test-post-merge-cleanup.sh`: `post-merge-cleanup.sh`, `scripts/py`, the package's top-level
+  modules and `postmergecleanup/`.
+- `scripts/test-py.sh`: `scripts/py`, the package's top-level modules, `fleetworker/` and `prreview/`.
+- CI's `run-pr-review-hostile.sh` copies all of `lib/`, since the suites it runs reach much of the
+  package between them. CI runs it at each head that reaches it, so no earlier green is carried.
 
 The suites of the lint guards also judge files across the checkout, each by its guard's scope, and
 `test-wake-lab.sh` looks for a hardware address in tracked files. `owed` names them in one fixed note,
