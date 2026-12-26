@@ -54,7 +54,8 @@ class PlanCase(unittest.TestCase):
         self.env = {**os.environ, "TMPDIR": self.top}
         for role in ("AUTHOR", "COMMITTER"):
             self.env |= {f"GIT_{role}_NAME": "t", f"GIT_{role}_EMAIL": "t@example.com"}
-        self.origin = os.path.join(self.top, "origin.git")
+        # Not "origin.git": git takes a remote it does not know for a path, and would find that one here.
+        self.origin = os.path.join(self.top, "hub.git")
         self.git(self.top, "init", "-q", "--bare", "-b", "main", self.origin)
         seed = os.path.join(self.top, "seed")
         self.git(self.top, "init", "-q", "-b", "main", seed)
@@ -461,7 +462,7 @@ class CommandLine(PlanCase):
 
     def test_a_callers_git_dir_is_not_followed(self) -> None:
         other = os.path.join(self.top, "seed", ".git")
-        self.ends(self.plan(self.a, "claim", "x", GIT_DIR=other, GIT_WORK_TREE=self.top), 0, "CLAIMED x")
+        self.ends(self.plan(self.a, "claim", "x", GIT_DIR=other), 0, "CLAIMED x")
         self.assertNotEqual(self.held(), "")
 
     def test_the_skill_calls_the_script_and_holds_no_push(self) -> None:

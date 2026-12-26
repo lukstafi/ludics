@@ -287,17 +287,15 @@ def release(tree: str) -> int:
     return 0
 
 
-def _commit(run: Run, message: str) -> bool:
-    """Make the tree's plan one commit on ``run.base``; False where an earlier call's commit turns
-    out to have been published. That commit is kept when nothing changed since: a second one with
-    the same content could not be recognised on ``main`` if the first one landed."""
+def _commit(run: Run, message: str) -> None:
+    """Make the tree's plan one commit on ``run.base``. An earlier call's commit is kept when nothing
+    changed since: a second one with the same content could not be recognised on ``main`` if the
+    first one landed."""
     head = _line(run.tree, "rev-parse", "HEAD")
     unsaved = _out(run.tree, "status", "--porcelain", "--untracked-files=all")
-    if head != run.base and _yes(run.tree, "merge-base", "--is-ancestor", head, fetch_main(run.tree)):
-        if unsaved:
-            cli.exit_with(1, f"an earlier call published the plan of {run.core} as {head} and gave the claim up, and what",
-                          f"you changed since is only in {shell_quote(run.tree)}. Claim the plan again and carry it over")
-        return False
+    if unsaved and head != run.base and _yes(run.tree, "merge-base", "--is-ancestor", head, fetch_main(run.tree)):
+        cli.exit_with(1, f"an earlier call published the plan of {run.core} as {head} and gave the claim up, and what",
+                      f"you changed since is only in {shell_quote(run.tree)}. Claim the plan again and carry it over")
     changed = (_names(run.tree, "diff", "--name-only", "--no-renames", "--no-ext-diff", run.base)
                | _names(run.tree, "ls-files", "--others", "--exclude-standard"))
     if others := changed - {run.path}:
@@ -316,7 +314,6 @@ def _commit(run: Run, message: str) -> bool:
             _out(run.tree, "reset", "--quiet", "--soft", run.base)
         _out(run.tree, "add", "--", run.path)
         _out(run.tree, "commit", "--quiet", "-F", message)
-    return True
 
 
 def _merge_edit(run: Run, main: str) -> NoReturn:
@@ -347,8 +344,8 @@ def publish(tree: str, message: str) -> int:
     if not os.path.isfile(message):
         cli.exit_with(2, f"no message file at {shell_quote(message)}; nothing was pushed")
     try:
-        if _commit(run, message):
-            _push_plan(run)
+        _commit(run, message)
+        _push_plan(run)
         commit = _line(run.tree, "rev-parse", "HEAD")
     except (GitFailed, OSError) as e:
         cli.exit_with(1, f"NOT KNOWN TO BE PUBLISHED: the plan of {run.core} in {shell_quote(run.tree)}: {e}.",
