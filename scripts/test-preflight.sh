@@ -601,6 +601,15 @@ else
   ok "SKIP: pwsh is on the system PATH, so the skip under --jobs is not exercised here"
 fi
 expect "...and --as-ci does too" 1 '::error file=scripts/ok.sh::' -- "$PF" --root "$T" --as-ci --jobs 2 syntax modes
+# A shell cannot trap a signal it was started with ignored. Held to the serial run, since this suite
+# may itself have been started so.
+tree jobs_int
+printf '#!/usr/bin/env bash\ntrap "exit 0" INT\nkill -INT $$\necho "INT is ignored"\nexit 1\n' >"$T/scripts/check-jq-shapes.sh"
+chmod +x "$T/scripts/check-jq-shapes.sh"
+serial=$("$PF" --root "$T" jq-shapes 2>&1)
+side=$("$PF" --root "$T" --jobs 2 jq-shapes 2>&1)
+[ "$side" = "$serial" ] && ok "a step under --jobs can trap INT as it can in the serial run" \
+  || ko "INT under --jobs: $side -- serially: $serial"
 tree jobs_scope
 rm "$T"/askill/scripts/*.sh
 printf '#!/usr/bin/env bash\necho ran-jq-shapes\n' >"$T/scripts/check-jq-shapes.sh"

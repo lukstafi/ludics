@@ -262,7 +262,6 @@ class RepeatInputs(unittest.TestCase):
             root = Path(tmp)
             stubs = {
                 "bin/uname": f"echo {kernel}",
-                "bin/git": "echo git version 2.56.1.windows.2",
                 "scripts/run-suites.sh": "printf '%s\\n' \"$@\"",
                 "ship-pr/scripts/test-one.sh": "true",
             }

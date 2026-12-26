@@ -299,10 +299,7 @@ jobs:
           LOGS: ${{ runner.temp }}/repeat-logs
         run: |
           refuse() { printf '::error title=Bad dispatch inputs::%s\n' "$1"; exit 1; }
-          case "$(uname -s) $(git --version)" in
-          MINGW*.windows.* | MSYS*.windows.*) ;;
-          *) refuse "this shell is not Git for Windows' bash" ;;
-          esac
+          case "$(uname -s)" in MINGW* | MSYS*) ;; *) refuse "this shell is not Git for Windows' bash" ;; esac
           case "$SUITE" in
           *[!A-Za-z0-9_.-]*) refuse "suite is no file name" ;;
           test-*.sh) [ -f "ship-pr/scripts/$SUITE" ] || refuse "ship-pr/scripts/$SUITE does not exist" ;;

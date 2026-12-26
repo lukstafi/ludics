@@ -909,12 +909,15 @@ run_side_by_side() {
   SBS=$(mktemp -d "${TMPDIR:-/tmp}/preflight-jobs.XXXXXX") || die "no scratch directory for --jobs"
   SBS=$(CDPATH= cd "$SBS" && pwd -P) || die "no scratch directory for --jobs"
   trap 'rm -rf "${SBS:?}"' EXIT
-  # In the background, so that a signal to this shell alone reaches the runner too. It is passed on
-  # as TERM: a background command ignores INT.
+  # In the background, so that a signal to this shell can be passed on while it waits. Under job
+  # control, because a plain `&` would start every step with SIGINT ignored, which no step can undo
+  # and scripts/test-run-against-base.sh refuses.
   pid=
   trap 'STOPPED=1; [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null' INT TERM HUP
+  set -m
   "$runner" --jobs "$JOBS" --timeout 0 --logs "$SBS/logs" -- "${lines[@]}" >"$SBS/report" &
   pid=$!
+  set +m
   # One that came between the trap and the pid.
   [ -z "$STOPPED" ] || kill -TERM "$pid" 2>/dev/null
   # A trapped signal ends the wait, not the runner.
