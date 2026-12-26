@@ -862,13 +862,15 @@ class Turns(unittest.TestCase):
             raise cli.Exit(3, "refused")
 
         merge = self.merge("7")
-        merge.opts = merge_mod.parse(["-C", "/a clone", "7", "--wait", "--slot-wait", "9"], load_gate_config({}))
+        merge.opts = merge_mod.parse(["-C", "/a clone", "7", "--wait", "--slot-wait", "9", "--", "--subject", "~/s", "--body", "one\ntwo"],
+                                     load_gate_config({}))
         with (mock.patch.object(merge_mod, "merge_build", side_effect=refuse), mock.patch.object(merge_mod, "clone_preflight"),
               mock.patch.object(merge, "conflict_preflight"), contextlib.redirect_stderr(self.err),
               self.assertRaises(cli.Exit) as caught):
             merge.run()
         self.assertEqual((caught.exception.rc, self.landed), (3, []))
-        self.assertEqual(asked, ["pr-review.sh merge -C '/a clone' 'o/r#7' --wait --slot-wait 9"])
+        self.assertEqual(asked, ["pr-review.sh merge -C '/a clone' 'o/r#7' --wait --slot-wait 9 -- --subject '~/s' --body $'one\\ntwo'"],
+                         "one line, whatever the words hold")
         self.assertEqual(self.err.getvalue().count("release acknowledged"), 1)
         waits = mock.Mock(side_effect=AssertionError("the lease was not free"))
         self.assertEqual(self.run_alone(self.merge("8", clock=FuncClock(sleep=waits)), None), 0)

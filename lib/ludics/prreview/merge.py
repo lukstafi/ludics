@@ -160,6 +160,7 @@ from ludics.prreview.core import (
     die,
     fail,
     pr_arg,
+    shell_quote,
     warn,
 )
 from ludics.prreview.reply import MARKER, mention_refusal
@@ -2013,10 +2014,12 @@ class Merge:
         return read_config(self.session, self.repo, self.config.limits.contents_dir_cap)
 
     def again(self) -> str:
-        """The command that runs this merge again: the words given, the PR's in full."""
+        """The command that runs this merge again: the words given, the PR's in full. ``shlex.quote``
+        keeps a newline, and a multiline ``--body`` would break the refusal's one line, so a word with a
+        control character goes through ``shell_quote`` (which leaves a plain word's leading ``~`` to expand)."""
         words = list(self.opts.words) or [""]
         words[self.opts.pr_at] = f"{self.repo}#{self.num}"
-        return "pr-review.sh merge " + shlex.join(words)
+        return "pr-review.sh merge " + " ".join(shlex.quote(w) if w.isprintable() else shell_quote(w) for w in words)
 
     def build_and_call(self, judged_head: str, ceiling: Ceiling | None, turn: MergeLease | None = None) -> None:
         """The base's drift, the build it asks for and the merge call, under ``turn`` when the
