@@ -639,15 +639,16 @@ signal_rc=$?
   || ko "--jobs left scratch behind: $(ls -A "$TMP/jobs_tmp")"
 # A signal once every step has ended: an exported printf sends it as the summary is printed.
 tree jobs_late_signal
-out=$(
+(
   printf() {
     case "${2:-}" in *' passed, '*) kill -TERM $$ ;; esac
     builtin printf "$@"
   }
   export -f printf
-  "$PF" --root "$T" --jobs 2 syntax modes 2>&1
-)
+  exec "$PF" --root "$T" --jobs 2 syntax modes
+) >"$TMP/late.out" 2>&1
 rc=$?
+out=$(cat "$TMP/late.out")
 [ "$rc" -eq 130 ] && has_line 'preflight: 2 passed, 0 failed, 0 skipped' "$out" \
   && ok "a signal as the summary prints is exit 130 as well" \
   || ko "a TERM at the summary: exit $rc -- $out"
