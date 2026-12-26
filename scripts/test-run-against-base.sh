@@ -88,7 +88,9 @@
 #     a mutant whose run fails without naming its test is MISSED, exit 1; a stale anchor, a bad
 #     spec, one not named *.toml (#1967) and a tree that fails unmutated exit 125 before any mutant (#1622);
 #     with no --timeout a mutant that never ends is stopped at a multiple of the unmutated run's time (#2027);
-#   - each run's worktree has a name of its own, so git's administrative directory does too (#2027).
+#   - each run's worktree has a name of its own, so git's administrative directory does too (#2027);
+#   - a `git worktree add` that read another's empty commondir is made again, at most five times in
+#     all, and one that failed in any other way is not (#2131).
 #   - this suite itself refuses to start with SIGINT ignored, in one line.
 #
 # Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
@@ -512,6 +514,70 @@ if [ "$rc" -eq 0 ] && [ -n "$admin_one" ] && [ -n "$admin_two" ] && [ "$admin_on
 else
   ko "two runs' administrative directories: [$admin_one] and [$admin_two], rc=$rc -- $out"
 fi
+
+# ---- another `git worktree add`, caught before it wrote its commondir, does not refuse the run (#2131)
+# The git here leaves a worktree's directory in that state for its first $HALF_ADDS adds, so that the
+# failure is git's own, and counts the adds. Real adds started together meet it once in some hundreds.
+mkdir -p "$TMP/half-bin"
+cat >"$TMP/half-bin/git" <<'EOF'
+#!/usr/bin/env bash
+half=$HALF_REPO/.git/worktrees/half
+case " $* " in *" worktree add "*) ;; *) exec "$HALF_GIT" "$@" ;; esac
+echo add >>"$HALF_LOG"
+if [ "$(grep -c . "$HALF_LOG")" -le "$HALF_ADDS" ]; then
+  mkdir -p "$half" && printf '%s\n' /nonexistent/.git >"$half/gitdir" && : >"$half/commondir"
+fi
+"$HALF_GIT" "$@"
+rc=$?
+rm -rf "$half"
+exit "$rc"
+EOF
+chmod +x "$TMP/half-bin/git"
+# run_half ADDS ARGS...: run_rab under that git; sets $adds, the adds the helper made, too.
+run_half() {
+  local n=$1
+  shift
+  : >"$TMP/half.log"
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 HALF_GIT="$(type -P git)" \
+    HALF_REPO="$R" HALF_LOG="$TMP/half.log" HALF_ADDS="$n" PATH="$TMP/half-bin:$PATH" "$RAB" "$@" 2>&1)
+  rc=$?
+  adds=$(grep -c . "$TMP/half.log")
+}
+run_half 1 test-toy.sh
+if [ "$rc" -eq 1 ] && [ "$adds" -eq 2 ] && grep -qF 'run-against-base: exit 1 on origin/main: 1 passed, 1 failed' <<<"$out"; then
+  ok "an add that read another's empty commondir is made again, and the run goes on"
+else
+  ko "an add that read another's empty commondir: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after an add made again"
+run_half 99 test-toy.sh
+if [ "$rc" -eq 125 ] && [ "$adds" -eq 5 ] && grep -qF 'git worktree add failed for origin/main' <<<"$out" \
+  && grep -qF '/worktrees/half/commondir' <<<"$out"; then
+  ok "a commondir that stays empty is refused with 125 after five adds, and named"
+else
+  ko "a commondir that stays empty: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after a commondir that stays empty"
+# Any other failure is refused at the first add: here a hook's, whose text could pass for that one.
+printf '#!/bin/sh\necho "failed to read .git/worktrees/half/commondir" >&2\nexit 1\n' >"$R/.git/hooks/post-checkout"
+chmod +x "$R/.git/hooks/post-checkout"
+run_half 0 test-toy.sh
+rm -f "$R/.git/hooks/post-checkout"
+if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF 'failed to read .git/worktrees/half/commondir' <<<"$out"; then
+  ok "an add that failed after making the worktree is not made again"
+else
+  ko "an add failed by a post-checkout hook: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after an add a hook failed"
+printf 'x\n' >"$R/.git/worktrees.is-a-file" && rm -rf "$R/.git/worktrees" && mv "$R/.git/worktrees.is-a-file" "$R/.git/worktrees"
+run_half 0 test-toy.sh
+rm -f "$R/.git/worktrees"
+if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF 'git worktree add failed for origin/main' <<<"$out"; then
+  ok "an add that failed in another way is not made again"
+else
+  ko "an add that cannot make its directory: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after an add that failed in another way"
 
 # ---- a signal mid-run: the worktree still goes, and so does the suite ------------------------
 # signal_case SIG WANT_RC [MODE [twice]]: `set -m` gives the helper its own process group with default signal
