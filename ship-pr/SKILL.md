@@ -827,7 +827,8 @@ Refresh ids with `jobs` after each success.
 
 `rerun <pr> wait` is a build observer: stop the PR's `checks --wait` or `merge --wait` before
 starting it. The log of any other job is `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs
---allow-escape-sequences > <file>`; without the flag gh leaves an empty file for a coloured log.
+--allow-escape-sequences > <file>`; without the flag gh leaves a coloured log's file empty. A gh before
+2.101 refuses the flag and needs none.
 
 **Awaiting CI is `checks --wait`'s job, never `gh run watch`'s.** `checks <pr>` reads the same
 gate without merging, and its last line is `checks: verdict=<v>`. A conflict is exit 4 there

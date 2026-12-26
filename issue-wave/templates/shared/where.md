@@ -20,6 +20,9 @@
   sibling's `stash pop` can apply yours. Make WIP commits; squash onto the merge base
   (`git reset --soft "$(git merge-base HEAD origin/@@MAIN@@)"`), never `git reset --soft
   origin/@@MAIN@@` once the main branch has moved.
+- Stop only processes that you started, by the pid or process group you recorded at their start, never
+  by a name or a pattern (`pkill`, `killall`, `kill` fed from `pgrep` or a `ps` match), in a scratch
+  script too: other sessions share the box, and a pattern with an empty variable matches them all.
 - Credentials: never borrow, copy or export a credential from another box, file or account to get
   past an authentication failure. A `gh`, push or login that fails on authentication or
   authorization (a 401 or 403, `Permission denied (publickey)`, `could not read Username`, an
