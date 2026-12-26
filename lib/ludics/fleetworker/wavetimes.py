@@ -54,6 +54,7 @@ from ludics.fleetworker.cotenants import read_lines
 from ludics.fleetworker.execution import field, listing, recorded_checkout, records_of, slot_record
 from ludics.fleetworker.registry import one_line
 from ludics.fleetworker.takeover import board_document, checked, gh_json, phase_of
+from ludics.fleetworker.sshlog import not_reached
 from ludics.fleetworker.transport import fleet_name
 
 type Span = tuple[datetime, datetime]
@@ -271,7 +272,7 @@ def cmd_times(cfg: Config, wave: str) -> int:
     rows = [cast(dict[str, Any], row) for row in cast(list[Any], doc.get("tasks")) if isinstance(row, dict)]
     done = listing(cfg, options={"compact": True})
     if done.unreachable:
-        cli.say(f"BOARD UNREACHABLE {cfg.anchor}")
+        cli.say(not_reached(done, "BOARD", cfg.anchor))
         return 4
     records = records_of(done.out) if done.rc == 0 else None
     tasks = tasks_of(cfg, rows)

@@ -124,6 +124,7 @@ from ludics.fleetworker.execution import field, listing, record_of, recorded_che
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import mutation_failure_status
 from ludics.fleetworker.takeover import KEYS, board_document, gh_json, open_records, row_of
+from ludics.fleetworker.sshlog import no_answer
 from ludics.fleetworker.transport import substitution
 from ludics.postmergecleanup.shellquote import bash_q
 
@@ -514,7 +515,7 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
     sha = "" if no_pr else merged_sha(cfg, wave, task, repo, pr, fields)
     done = listing(cfg)
     if done.unreachable:
-        raise refused(wave, task, f"the registry on {cfg.anchor} did not answer; nothing closed", 4)
+        raise refused(wave, task, no_answer(done, f"the registry on {cfg.anchor}", "; nothing closed"), 4)
     records = records_of(done.out) if done.rc == 0 else None
     if records is None:
         raise refused(wave, task, f"the registry on {cfg.anchor} could not be read; nothing closed")
@@ -533,7 +534,7 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
 
     def stopped(what: str, rc: int, said: str) -> cli.Exit:
         where = f"{len(landed)} concluded here, " if landed else ""
-        return refused(wave, task, f"{what} exit {rc} ({said}); {where}the row is not set; a re-run resumes", mutation_failure_status(rc))
+        return refused(wave, task, f"{what} exit {rc} ({said}); {where}the row is not confirmed set; a re-run resumes", mutation_failure_status(rc))
 
     unused: list[str] = []
     for request, checkout in todo:

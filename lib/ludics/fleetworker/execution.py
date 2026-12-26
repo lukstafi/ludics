@@ -89,8 +89,8 @@ the fleet, and so is a run started on the execution host with no leg (THE RELEAS
 ``<box>:<run-dir>/log`` under the box's fleet name; a call that matches what landed (that log, from
 ``--box`` or the box that was read) gets the landed payload back (THE RETRY RULE) with nothing read
 but the registry, and any other run, box or form meets a concluded record and is refused.
-``UNREACHED-LEG UNREACHABLE <box>`` (exit 4) is a run box that did not answer; any other failed
-clause is ``UNREACHED-LEG REFUSED`` (exit 1), naming it.
+``UNREACHED-LEG UNREACHABLE <box>`` (exit 4; ``UNRESOLVED`` when ssh refused its name: sshlog.py) is a
+run box that did not answer; any other failed clause is ``UNREACHED-LEG REFUSED`` (exit 1), naming it.
 
 THE NEVER-STARTED REQUEST (ludics#1752). ``conclude <id> --never-started`` concludes a request that never
 ran ``not-launched``, asking for none of a run's fields: one refused at its leg's start (its worktree
@@ -184,12 +184,14 @@ from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_
 from ludics.fleetworker.lease import ASSIGN_STEP_ENV, LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.preflight import knob, refresh_box
 from ludics.fleetworker.registry import ASSIGN_ACTION_REQUIRED, ASSIGN_STATUS_ARG, PENDING_TTL, WINDOW_DEADLINE_MAX, unreached_refusal, valid_attempt
+from ludics.fleetworker.sshlog import SshLog, no_answer, not_reached
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
     UNREACHABLE,
     BoxRefused,
     Done,
+    aside,
     bg_run_path,
     carried_bg_run,
     check_box,
@@ -247,10 +249,10 @@ def listing(cfg: Config, waiter: dict[str, Any] | None = None, options: dict[str
     if timeout is not None:
         # The final pending-window check has a hard bound, including an unresponsive local anchor.
         # run_tool already owns timeout cleanup for the whole process group and its output pipes.
-        argv = far_argv(cfg, cfg.anchor, args)
-        done = proc.run_tool(argv[0], argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=timeout)
-        sys.stderr.write(done.stderr)
-        return Done(done.rc, done.stdout)
+        with SshLog(far_argv(cfg, cfg.anchor, args)) as log:
+            done = proc.run_tool(log.argv[0], log.argv[1:], stdin=script.encode("utf-8", "surrogateescape"), timeout=timeout)
+            sys.stderr.write(done.stderr)
+            return Done(done.rc, done.stdout, **log.ended(done.rc))
     return run_on(cfg, cfg.anchor, script, args, capture=True)
 
 
@@ -265,12 +267,12 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
     process left by a dead transport could still write its caller's heartbeat after the release.
     Its stderr stays live."""
     try:
-        with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as result:
+        with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as result, SshLog(argv) as log:
             source.write(script.encode("utf-8", "surrogateescape"))
             source.seek(0)
             for stream in (source, result):
                 os.set_inheritable(stream.fileno(), True)
-            command = ["bash", "-c", OWNED_SH, "_", str(source.fileno()), str(result.fileno()), *argv]
+            command = ["bash", "-c", OWNED_SH, "_", str(source.fileno()), str(result.fileno()), *log.argv]
             outcome = group.run(command, timeout, "registry read", err, grace=1,
                                 reap="a registry read leaves nothing running", bound="its time limit of")
             if isinstance(outcome, group.Interrupted):
@@ -278,7 +280,7 @@ def owned_read(argv: Sequence[str], script: str, timeout: float | None) -> Done:
             if not isinstance(outcome, group.Exited):
                 return Done(124, "the registry read timed out or was killed")
             result.seek(0)
-            return Done(outcome.code, result.read().decode("utf-8", "surrogateescape"))
+            return Done(outcome.code, result.read().decode("utf-8", "surrogateescape"), **log.ended(outcome.code))
     except OSError as exc:  # no guardian, process or scratch file: unread, as ``transport.run`` says it
         err(f"registry read: {exc}")
         return Done(127, "")
@@ -343,17 +345,18 @@ def release_leg(cfg: Config, request: str, box: str, timeout: float, *, spawn: S
     argv = far_argv(cfg, cfg.anchor, args)
     sys.stdout.flush()
     sys.stderr.flush()
-    try:
-        child = spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
-    except OSError as exc:
-        sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
-        return Done(127, "")
-    try:
-        out, _ = child.communicate(script.encode("utf-8", "surrogateescape"), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        sys.stderr.write(f"{argv[0]}: no answer in {timeout:g}s\n")
-        return Done(UNREACHABLE, "")
-    return Done(child.returncode, out.decode("utf-8", "surrogateescape"))
+    with SshLog(argv) as log:
+        try:
+            child = spawn(log.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+        except OSError as exc:
+            sys.stderr.write(f"{argv[0]}: {exc.strerror}\n")
+            return Done(127, "")
+        try:
+            out, _ = child.communicate(script.encode("utf-8", "surrogateescape"), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            sys.stderr.write(f"{argv[0]}: no answer in {timeout:g}s\n")
+            return Done(UNREACHABLE, "")
+        return Done(child.returncode, out.decode("utf-8", "surrogateescape"), **log.ended(child.returncode))
 
 def pending_windows(cfg: Config) -> Done:
     """The anchor's live pending-window marks as JSON (registry.py, THE PENDING WINDOW): a read, lease-free
@@ -699,7 +702,7 @@ def read_run(cfg: Config, box: str, run_dir: str, sha: str, checkout: str = "") 
     record's worktree when empty); a refusal only when they cannot be read."""
     done = run_on(cfg, box, prelude(cfg, box) + FROM_RUN, [run_dir, sha, checkout], capture=True)
     if done.unreachable:
-        return Refusal(f"FROM-RUN UNREACHABLE {box}: nothing concluded", 4)
+        return Refusal(not_reached(done, "FROM-RUN", box, ": nothing concluded"), 4)
     text = substitution(done.out)
     facts = run_facts(text) if done.rc == 0 else None
     if facts is None:
@@ -978,7 +981,7 @@ def read_bg_run(cfg: Config, run_dir: str, box: str, bgrun_path: str) -> dict[st
     script = prelude(cfg, box) + FROM_BG_RUN_HEAD + carried_bg_run(bgrun_path) + FROM_BG_RUN_TAIL
     done = run_on(cfg, box, script, [run_dir], capture=True)
     if done.unreachable:
-        return Refusal(f"FROM-BG-RUN UNREACHABLE {box}: nothing concluded", 4)
+        return Refusal(not_reached(done, "FROM-BG-RUN", box, ": nothing concluded"), 4)
     text = substitution(done.out)
     facts = bg_run_facts(text) if done.rc == 0 else None
     if facts is None:
@@ -1243,7 +1246,7 @@ def conclude_unreached_leg(
     lines = [f"{RECEIPT_VERSION} {request} {host} {stage}" for stage in RECEIPT_STAGES]
     said = run_on(cfg, where, UNSENT, [run_dir, *lines], capture=True)
     if said.unreachable:
-        return Refusal(f"UNREACHED-LEG UNREACHABLE {box}: its run directory cannot be read; nothing concluded", 4)
+        return Refusal(not_reached(said, "UNREACHED-LEG", box, ": its run directory cannot be read; nothing concluded"), 4)
     found = facts_of(substitution(said.out), "unsent")
     if said.rc != 0 or not re.fullmatch(r"[1-9][0-9]*", found) or int(found) > len(lines):
         what = {"0": "none", "!": "not a regular file", "?": "not this request's receipt for its host"}.get(found, "unreadable")
@@ -1268,7 +1271,7 @@ def unreached_leg_payload(cfg: Config, args: list[str]) -> str:
     check_identity(cfg)
     done = listing(cfg)
     if done.unreachable:
-        cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot read request {request}'s record")
+        cli.say(not_reached(done, "EXECUTION", cfg.anchor, f": cannot read request {request}'s record"))
         raise cli.Exit(4)
     if done.rc != 0:
         cli.say(substitution(done.out))
@@ -1387,7 +1390,7 @@ def observed_head(cfg: Config, box: str, checkout: str) -> str | Refusal:
     """``--observed-from``: the checkout's HEAD, read on the box (the request's execution host)."""
     done = run_on(cfg, box, prelude(cfg, box) + OBSERVED_FROM, [checkout], capture=True)
     if done.unreachable:
-        return Refusal(f"OBSERVED-FROM UNREACHABLE {box}: nothing concluded", 4)
+        return Refusal(not_reached(done, "OBSERVED-FROM", box, ": nothing concluded"), 4)
     facts = substitution(done.out)
     if done.rc != 0:
         why = {"missing": f"no checkout {shown(checkout)} on {box}",
@@ -1547,7 +1550,7 @@ def slot_record(cfg: Config, host: str, name: str, what: str) -> SlotRecord | st
     except BoxRefused as refused:  # a host that left the roster: its record must still conclude
         return f"{what} unread on {host}: {' '.join(refused.message.split())}"
     if done.unreachable:
-        return f"{what} unread: {host} did not answer"
+        return f"{what} unread: {no_answer(done, host)}"
     record = slot_record_of(done.out) if done.rc == 0 else None
     return f"{what} unread on {host}: exit {done.rc}, {done.out.partition('\n')[0][:200]!r}" if record is None else record
 
@@ -1631,9 +1634,9 @@ def with_box_evidence(cfg: Config, payload: str) -> str:
         return payload
     done = listing(cfg)
     if done.unreachable:
-        cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot read request {request}'s record to tell whether"
+        cli.say(not_reached(done, "EXECUTION", cfg.anchor, f": cannot read request {request}'s record to tell whether"
                 " it is a measurement, whose conclusion carries its GPU co-tenant record, or a standing"
-                " reservation, whose carries its worker's batches; nothing concluded")
+                " reservation, whose carries its worker's batches; nothing concluded"))
         raise cli.Exit(4)
     records = records_of(done.out) if done.rc == 0 else None
     if records is None:
@@ -1730,12 +1733,12 @@ def execution_refresh(cfg: Config, record_text: str) -> None:
     host = refresh_host(record_text)
     match host:
         case Unreadable():
-            err(host.line)
+            aside(host.line)
         case str():
             record: Any = json.loads(record_text)
             if field(record, "state") == "suspended":
                 window = jq_text(field(record, "suspended_by"))
-                err(
+                aside(
                     f"REFRESH DEFERRED {host}: measurement window {window} is measuring there;"
                     f" run fleet-worker.sh refresh {host} once it concludes"
                 )
@@ -1825,7 +1828,7 @@ def record_to_check(cfg: Config, request: str) -> dict[str, Any] | None:
     registry has no such request (it refuses the payload itself)."""
     done = listing(cfg)
     if done.unreachable:
-        cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot read request {request}'s record to check its revision")
+        cli.say(not_reached(done, "EXECUTION", cfg.anchor, f": cannot read request {request}'s record to check its revision"))
         raise cli.Exit(4)
     records = records_of(done.out) if done.rc == 0 else None
     if records is None:
@@ -2033,7 +2036,7 @@ def from_run_payload(cfg: Config, args: list[str]) -> str:
         done = listing(cfg)
         records = records_of(done.out) if done.rc == 0 else None
         if records is None:
-            cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot resolve the request's execution host")
+            cli.say(not_reached(done, "EXECUTION", cfg.anchor, ": cannot resolve the request's execution host"))
             raise cli.Exit(4)
         record = record_of(records, request)
         box = "" if record is None else jq_text(field(record, "request", "execution_host"))
@@ -2075,7 +2078,7 @@ def from_bg_run_payload(cfg: Config, args: list[str]) -> str:
     check_identity(cfg)
     done = listing(cfg)
     if done.unreachable:
-        cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: cannot resolve the request's execution host")
+        cli.say(not_reached(done, "EXECUTION", cfg.anchor, ": cannot resolve the request's execution host"))
         raise cli.Exit(4)
     if done.rc != 0:
         cli.say(substitution(done.out))
@@ -2502,10 +2505,10 @@ def cmd_execution(cfg: Config, args: list[str]) -> int:
     out = substitution(done.out)
     cli.emit(out)
     if done.unreachable:
-        cli.say(f"EXECUTION UNREACHABLE {cfg.anchor}: outcome unknown; reconcile before retrying dispatch")
+        cli.say(not_reached(done, "EXECUTION", cfg.anchor, ": outcome unknown; reconcile before retrying dispatch"))
         return 4
     if done.rc == 0 and resolution:
-        err(resolution)
+        aside(resolution)
     if done.rc == 0 and action in ("run", "dispatch", "window"):
         execution_refresh(cfg, out)
     return done.rc

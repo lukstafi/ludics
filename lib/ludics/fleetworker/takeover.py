@@ -94,6 +94,7 @@ from ludics import bgrun, cli, proc
 from ludics.fleetworker.config import Config
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, placement_part, placements_of, unconfirmed_of
 from ludics.fleetworker.identity import die
+from ludics.fleetworker.sshlog import no_answer, not_reached
 from ludics.fleetworker.transport import (
     BG_RUN_TAG,
     PAYLOAD_ON_FD,
@@ -257,7 +258,7 @@ def board_status(cfg: Config, wave: str) -> dict[str, Any] | int:
     script = prelude(cfg, cfg.anchor) + "shift 3\n" + store_command(raw)
     done = run_on(cfg, cfg.anchor, script, ["BOARD", "x", "x", "show", "x", PAYLOAD_ON_FD], capture=True)
     if done.unreachable:
-        cli.say(f"BOARD UNREACHABLE {cfg.anchor}")
+        cli.say(not_reached(done, "BOARD", cfg.anchor))
         return 4
     if done.rc == NO_BOARD_EXIT:
         return NO_BOARD_EXIT  # the store said so on stderr
@@ -356,7 +357,7 @@ def brief_text(cfg: Config, keys: dict[str, str], fields: dict[str, str]) -> tup
     except BoxRefused as refused:  # each section says its own refusal, and the report goes on
         return None, refused.message
     if done.unreachable:
-        return None, f"{host} did not answer for the brief {keys['brief']}"
+        return None, no_answer(done, host, f" for the brief {keys['brief']}")
     if done.rc != 0:
         return None, done.out.strip() or f"exit {done.rc} reading {keys['brief']} {where}"
     return done.out, f"{keys['brief']} {where}"
@@ -371,7 +372,7 @@ def worktree_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
     except BoxRefused as refused:
         return [f"- not read: {refused.message}"]
     if done.unreachable:
-        return [f"- {host} did not answer"]
+        return [f"- {no_answer(done, host)}"]
     facts = dict(line.split("=", 1) for line in done.out.splitlines() if "=" in line)
     if done.rc != 0 or not facts:
         return [f"- unreadable on {host} (exit {done.rc}): {done.out.strip()[:200]}"]
@@ -444,7 +445,7 @@ def registry_records(cfg: Config) -> list[dict[str, Any]] | str:
 
     done = listing(cfg)
     if done.unreachable:
-        return f"the registry on {cfg.anchor} did not answer"
+        return no_answer(done, f"the registry on {cfg.anchor}")
     records = records_of(done.out) if done.rc == 0 else None
     return "the registry could not be read" if records is None else records
 
@@ -514,7 +515,7 @@ def run_lines(cfg: Config, keys: dict[str, str]) -> list[str]:
     except BoxRefused as refused:
         return [f"- not read: {refused.message}"]
     if done.unreachable:
-        return [f"- {host} did not answer"]
+        return [f"- {no_answer(done, host)}"]
     rows = [line.split("\t", 2) for line in done.out.splitlines() if "\t" in line]
     if done.rc != 0:
         return [f"- unreadable on {host} (exit {done.rc})"]

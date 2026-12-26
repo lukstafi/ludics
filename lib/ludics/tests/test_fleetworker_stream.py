@@ -24,10 +24,12 @@ SCRIPT = os.path.join(CHECKOUT, "issue-wave", "scripts", "fleet-worker.sh")
 # it; a HOST with no fixture home never answers (exit 255, as ssh does), and HOST `unnamed` is a name
 # ssh refuses before connecting (exit 255 too, ludics#1528).
 FAKE_SSH = """#!/bin/sh
+log=/dev/stderr
+case $1 in -E*) log=${1#-E}; shift ;; esac
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
-[ "$host" != unnamed ] || { echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255; }
-[ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
+[ "$host" != unnamed ] || { echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >> "$log"; exit 255; }
+[ -d "$FAKE_HOMES/$host" ] || { echo "ssh: connect to host $host port 22: Operation timed out" >> "$log"; exit 255; }
 HOME="$FAKE_HOMES/$host" exec sh -c "$*"
 """
 
@@ -198,7 +200,7 @@ class Verb(unittest.TestCase):
         self.assertEqual((rc, recs), (4, []))
         self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE gone")
 
-    def test_a_word_that_names_no_box_is_refused_and_an_ssh_refusal_stays_unreachable(self) -> None:
+    def test_a_word_that_names_no_box_is_refused_and_an_ssh_refusal_is_unresolved(self) -> None:
         # ludics#1528: the transport's one box-word check, and ssh's own refusal before connecting.
         # `gone` above (a roster box that does not answer) is the control: still UNREACHABLE, exit 4.
         for word in ("far w-1", "nowhere"):
@@ -207,12 +209,11 @@ class Verb(unittest.TestCase):
                 self.assertEqual((rc, recs), (2, []), errs)
                 self.assertIn(f"{shlex.quote(word)} is no box of this fleet (FLEET_BOXES: here far gone unnamed;", errs)
                 self.assertNotIn("UNREACHABLE", errs)
-        # A name ssh refuses before connecting is not classified (the decision on ludics#1528): the
-        # verdict stays the no-answer one, exit 4, with ssh's own message passed through above it.
+        # A name ssh refuses before connecting has its own word, the no-answer exit (4) and ssh's reason.
         rc, recs, errs = self.run_verb("unnamed", "w-1")
         self.assertEqual((rc, recs), (4, []), errs)
         self.assertIn("ssh: Could not resolve hostname unnamed: nodename nor servname provided, or not known\n", errs)
-        self.assertEqual(errs.splitlines()[-1], "STREAM UNREACHABLE unnamed")
+        self.assertRegex(errs.splitlines()[-1], r"^STREAM UNRESOLVED unnamed \(ssh: Could not resolve hostname unnamed: ")
 
     def test_after_dashes_every_word_is_a_name(self) -> None:
         self.put(self.here, "workers/-w/stream.jsonl", b"{}\n")

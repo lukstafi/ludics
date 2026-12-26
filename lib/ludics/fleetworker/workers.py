@@ -37,7 +37,8 @@ Every verb that changes a worker -- ``launch``, ``unstick``, ``close`` -- requir
 one triage worker). ``launch`` records that repository in the worker's meta (``target_repo``), and
 ``unstick`` and ``close`` read it back first, so only the lease holding it may intervene in the
 worker (ludics#1459); a record from before the field is admitted by any lease. A box that does
-not answer is ``<VERB> UNREACHABLE ...``, exit 4, never a verdict about the worker.
+not answer is ``<VERB> UNREACHABLE ...``, exit 4, never a verdict about the worker; one whose name ssh
+refused is ``<VERB> UNRESOLVED ...``, exit 4 too (sshlog.py).
 
 THE BATCH (#872). ``launch --batch <file> [--wait <seconds>]`` launches several workers on one base
 verdict: twelve sequential launches each paid the preflight and the gate read. The file is one JSON
@@ -101,7 +102,8 @@ from ludics.fleetworker.lease import LEASE_LOST_STATUS, anchor_gate, lost_status
 from ludics.fleetworker.outputs import resolve_outputs
 from ludics.fleetworker.preflight import knob, run_preflight, siblings_of
 from ludics.fleetworker.revision import REPOSITORY
-from ludics.fleetworker.transport import check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
+from ludics.fleetworker.sshlog import no_answer, not_reached, refusal_note
+from ludics.fleetworker.transport import Done, check_box, err, fleet_name, is_local, prelude, put_file, run_on, substitution
 from ludics.fleetworker.wavebrief import write_atomically
 
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -184,8 +186,8 @@ def _value(args: list[str], i: int) -> str:
     return args[i + 1] if i + 1 < len(args) else ""
 
 
-def _unreachable(line: str) -> int:
-    cli.say(line)
+def _unreachable(done: Done, verb: str, what: str, tail: str = "") -> int:
+    cli.say(not_reached(done, verb, what, tail))
     return 4
 
 
@@ -427,7 +429,7 @@ def repo_is_a_path(cfg: Config, spec: Spec) -> int | None:
         return None
     done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_EXISTS, [spec.repo])
     if done.unreachable:
-        return _unreachable(f"LAUNCH UNREACHABLE {spec.box}")
+        return _unreachable(done, "LAUNCH", spec.box)
     if done.rc != 0:
         die(
             f"launch: --repo takes the path of a checkout on {spec.box}, not a GitHub owner/name like {spec.repo};"
@@ -456,7 +458,7 @@ def launch_preflight(cfg: Config, spec: Spec, label: str) -> int | None:
     cross = "" if no_cross else siblings_of(cfg, box)
     done = run_preflight(cfg, box, mode, "1", cross, capture=True, cli_args=list(cli_args))
     if done.unreachable:
-        return _unreachable(f"LAUNCH UNREACHABLE {box}")
+        return _unreachable(done, "LAUNCH", box)
     pf = substitution(done.out)
     if done.rc != 0:
         cli.say(f"LAUNCH REFUSED {label}: {pf}")
@@ -475,7 +477,7 @@ def fetch_base(cfg: Config, spec: Spec) -> tuple[int | None, str]:
     done = run_on(cfg, spec.box, prelude(cfg, spec.box) + farside.LAUNCH_FETCH, [spec.repo, spec.base, spec.fetch_timeout],
                   capture=True)
     if done.unreachable:
-        return _unreachable(f"LAUNCH UNREACHABLE {spec.box}"), ""
+        return _unreachable(done, "LAUNCH", spec.box), ""
     if done.rc != 0:
         return done.rc, ""
     pinned = substitution(done.out)
@@ -565,7 +567,7 @@ def start(cfg: Config, spec: Spec, strict: bool) -> int:
                        if result_file else prefix + farside.LAUNCH_PREPARE)
         done = run_on(cfg, box, preparation, far_args, capture=True)
         if done.unreachable:
-            return finish(_unreachable(f"LAUNCH UNREACHABLE {box}"), "uncertain")
+            return finish(_unreachable(done, "LAUNCH", box), "uncertain")
         if done.rc != 0:
             cli.emit(done.out)
             return finish(done.rc, "pre-start")
@@ -592,7 +594,7 @@ def start(cfg: Config, spec: Spec, strict: bool) -> int:
     # Stage before admission: failure here cannot leave a dispatched reservation behind.
     done = put_file(cfg, box, spec.brief, f"{cfg.state}/incoming/{name}-{when}.md")
     if done.unreachable:
-        return finish(_unreachable(f"LAUNCH UNREACHABLE {box}"), "pre-start")
+        return finish(_unreachable(done, "LAUNCH", box), "pre-start")
     if done.rc != 0:
         cli.say(f"LAUNCH REFUSED {label}: cannot stage the brief under the worker state dir on {box} (unwritable, or a file in the way)")
         return finish(1, "pre-start")
@@ -641,7 +643,7 @@ def start(cfg: Config, spec: Spec, strict: bool) -> int:
                 "conclude not-launched only if no worker started, otherwise reconcile what ran")
         return finish(4, "uncertain")
     if done.unreachable:
-        return finish(_unreachable(f"LAUNCH UNREACHABLE {box}"), "uncertain")
+        return finish(_unreachable(done, "LAUNCH", box), "uncertain")
     if done.rc == 0 and replace:
         # The row's relaunch, when this launch replaced a record (tally.py: THE RELAUNCH DECISION),
         # on stderr, never this launch's exit.
@@ -784,17 +786,24 @@ def cmd_attach(cfg: Config, args: list[str]) -> int:
     if not _DIGITS.fullmatch(interval) or interval == "0":
         die("attach: --interval must be a positive number of seconds")
     # The far side waits; a dropped connection (box asleep, tailnet blip) is retried here, from the
-    # coordinator, because the worker is still running on its box regardless.
+    # coordinator, because the worker is still running on its box regardless. A name ssh refuses is not
+    # retried, unless ssh's log shows an earlier try here got past the name: then this host's resolver
+    # went away with the network (a tailnet blip reads so on macOS), and may come back with it. A lookup
+    # that only failed for the moment is no such try.
     script = prelude(cfg, box) + farside.VERDICT + farside.ATTACH
     tries = 0
+    past_name = False
     while True:
         done = run_on(cfg, box, script, [name, interval])
         if not done.unreachable:
             return done.rc
         tries += 1
+        if done.unresolved and not past_name:
+            return _unreachable(done, "ATTACH", f"{box}/{name}")
+        past_name = past_name or done.past_name
         if tries >= ATTACH_TRIES:
-            return _unreachable(f"ATTACH UNREACHABLE {box}/{name}: gave up after {tries} attempts")
-        cli.say(f"attach: {box} unreachable (attempt {tries}), retrying in {ATTACH_RETRY}s")
+            return _unreachable(done, "ATTACH", f"{box}/{name}", f": gave up after {tries} attempts")
+        cli.say(f"attach: {box} {'unresolved' if done.unresolved else 'unreachable'} (attempt {tries}), retrying in {ATTACH_RETRY}s")
         time.sleep(ATTACH_RETRY)
 
 
@@ -817,7 +826,7 @@ def cmd_status(cfg: Config, args: list[str]) -> int:
     extra = "".join(STATUS_FLAGS[flag] for flag in STATUS_FLAGS if flag in flags)
     done = run_on(cfg, box, prelude(cfg, box) + extra + farside.STATUS, [name])
     if done.unreachable:
-        return _unreachable(f"STATUS UNREACHABLE {box}/{name}")
+        return _unreachable(done, "STATUS", f"{box}/{name}")
     return done.rc
 
 
@@ -848,7 +857,7 @@ def cmd_log(cfg: Config, args: list[str]) -> int:
     else:
         done = run_on(cfg, box, prelude(cfg, box) + farside.LOG, [name, lines])
     if done.unreachable:
-        return _unreachable(f"LOG UNREACHABLE {box}/{name}")
+        return _unreachable(done, "LOG", f"{box}/{name}")
     return done.rc
 
 
@@ -872,7 +881,7 @@ def worker_repo(cfg: Config, verb: str, box: str, name: str, lost: int | None = 
     if rc != 0:
         return rc, "", ""
     if done.unreachable:
-        return _unreachable(f"{verb} UNREACHABLE {label}"), "", ""
+        return _unreachable(done, verb, label), "", ""
     if done.rc != 0:
         cli.say(f"{verb} REFUSED {label}: the worker's record was not read for its repository -- {line or f'exit {done.rc}'}")
     else:
@@ -898,7 +907,7 @@ def open_executions(cfg: Config, name: str) -> str:
 
     done = listing(cfg, None, {"active": True, "compact": True}, timeout=REGISTRY_WAIT)
     if done.unreachable:
-        return f"?the registry on {cfg.anchor} did not answer"
+        return "?" + no_answer(done, f"the registry on {cfg.anchor}")
     records = records_of(done.out) if done.rc == 0 else None
     if records is None:
         return f"?the registry on {cfg.anchor} could not be listed (exit {done.rc})"
@@ -989,7 +998,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
         when = stamp()
         done = put_file(cfg, box, msg, f"{cfg.state}/incoming/{name}-{when}.md")
         if done.unreachable:
-            return _unreachable(f"UNSTICK UNREACHABLE {box}")
+            return _unreachable(done, "UNSTICK", box)
         if done.rc != 0:
             cli.say(f"UNSTICK REFUSED {label}: cannot stage the message under the worker state dir on {box} (unwritable, or a file in the way)")
             return 1
@@ -1007,7 +1016,7 @@ def cmd_unstick(cfg: Config, args: list[str]) -> int:
     done = run_on(cfg, box, script, [name, "1" if kill else "0", when, mid, dwait, rid, "1" if given else "0",
                                      exp_session, exp_resumes, exp_results, line, held, *extra])
     if done.unreachable:
-        return _unreachable(f"UNSTICK UNREACHABLE {box}/{name}")
+        return _unreachable(done, "UNSTICK", f"{box}/{name}")
     if done.rc == 0:
         # The row's count of this coordinator turn (tally.py: the message classifies itself), on
         # stderr, never this unstick's exit.
@@ -1032,7 +1041,7 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
         return rc
     done = run_on(cfg, box, prelude(cfg, box) + farside.VERDICT + farside.CLOSE, [name, cwait, line])
     if done.unreachable:
-        return _unreachable(f"CLOSE UNREACHABLE {box}/{name}")
+        return _unreachable(done, "CLOSE", f"{box}/{name}")
     return done.rc
 
 
@@ -1051,7 +1060,7 @@ def cmd_ls(cfg: Config, args: list[str]) -> int:
     for box in boxes:
         done = run_on(cfg, box, prelude(cfg, box) + farside.LS, [])
         if done.unreachable:
-            cli.say(f"{box}: unreachable")
+            cli.say(f"{box}: {'unresolved' if done.unresolved else 'unreachable'}{refusal_note(done)}")
             worst = 4
         elif done.rc != 0:
             cli.say(f"{box}: inventory failed (exit {done.rc})")

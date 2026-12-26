@@ -426,6 +426,7 @@ from ludics.fleetworker.execution import BATCH_SLOT_WAIT, field, jq_text, listin
 from ludics.fleetworker.holdrecord import RunRecord
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WINDOW_START_WAIT, holder_facts, one_line
+from ludics.fleetworker.sshlog import not_reached, unresolved
 from ludics.fleetworker.transport import substitution
 
 HOLD_WAIT = 30  # seconds for systemd-inhibit to answer HELD or refuse; it answers at once
@@ -1748,18 +1749,21 @@ class Unread:
 WAKE_LAB_ANCHOR = re.compile(r"[A-Za-z0-9._@][A-Za-z0-9._@-]*")
 
 
-def unreachable_lines(anchor: str, caller: str, voice: Voice = SLOT_VOICE) -> tuple[str, ...]:
+def unreachable_lines(anchor: str, caller: str, voice: Voice = SLOT_VOICE, unread: object = None) -> tuple[str, ...]:
     """The UNREACHABLE refusal: the registry line, then why a freshly woken box may only need a retry.
-    ``caller`` is the box whose ssh to the anchor failed, or empty where this host has no fleet name."""
+    ``caller`` is the box whose ssh to the anchor failed, or empty where this host has no fleet name;
+    ``unread`` the read's Done. A name ssh refused gets the same retry: a freshly woken box's resolver
+    may be up later than its sshd."""
     box = shlex.quote(caller) if caller else "<box>"
-    retry = (f"{voice.prefix} UNREACHABLE {anchor}: a box woken in the last few minutes may only need its"
+    word = "UNRESOLVED" if unresolved(unread) else "UNREACHABLE"
+    retry = (f"{voice.prefix} {word} {anchor}: a box woken in the last few minutes may only need its"
              f" ssh to {anchor} to come up; retry in a minute")
     if WAKE_LAB_ANCHOR.fullmatch(anchor):
         retry += (f" (on a native-Linux or macOS box, WAKE_LAB_ANCHOR={anchor} wake-lab.sh --wait {box} waits for that"
                   " leg; it does not ask a WSL guest's)")
     else:
         retry += ", once its route to the anchor is up"
-    return (f"{voice.prefix} UNREACHABLE {anchor}: registry unread, {voice.refused}", retry)
+    return (not_reached(unread, voice.prefix, anchor, f": registry unread, {voice.refused}"), retry)
 
 
 def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
@@ -1775,7 +1779,8 @@ def read_registry(cfg: Config, box: str, voice: Voice = SLOT_VOICE,
         # anchor, this box's spelling of it, as WAKE_LAB_ANCHOR wants: wake-lab's own default
         # (mac-studio) is FLEET_ANCHOR's default, not whatever this one is. The box it names is this
         # host, whose ssh failed: a leg's ``box`` is its execution host, which made no read here.
-        return Unread(4, unreachable_lines(cfg.anchor, cfg.local_box, voice), f"anchor {shlex.quote(cfg.anchor)} unreachable")
+        return Unread(4, unreachable_lines(cfg.anchor, cfg.local_box, voice, done),
+                      f"anchor {shlex.quote(cfg.anchor)} {'unresolved' if done.unresolved else 'unreachable'}")
     if done.rc != 0:
         return Unread(1, (substitution(done.out), f"{voice.prefix} REFUSED {box}: the anchor's registry could not be read"),
                       f"registry read failed (exit {done.rc})")
@@ -2697,7 +2702,7 @@ def cmd_hold(cfg: Config, args: list[str]) -> int:
             def publish_opening() -> None:
                 done = open_hold(cfg, request, box, deadline)
                 if done.rc != 0:
-                    raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: cannot publish window opening; nothing started")
+                    raise cli.Exit(1, f"{HOLD_PREFIX} REFUSED {box}: the window's opening is not confirmed; nothing started")
             opened = publish_opening
         directory = os.path.join(cfg.path(cfg.slot_state), box)
         try:

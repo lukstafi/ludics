@@ -444,7 +444,7 @@ class Drive(DriveCase):
         partial-refusal and exit-4-with-a-message paths too, so their attention lines carry its tally lines; a path
         that printed no message reached no unstick of assign's and carries none, whatever its stderr holds."""
         self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
-        warning = "BOARD TALLY WARNING far/w1-42: the unstick reached the worker, and its turn was not counted (board exit 1)"
+        warning = "BOARD TALLY WARNING far/w1-42: the unstick reached the worker, and the count of its turn is not confirmed (board exit 1)"
         resumed = [("mixed ALREADY", 0, "ASSIGN ALREADY a: an earlier call dispatched it\nASSIGN ASSIGNED b correctness far abc\n",
                     "the worker was resumed with part of its assignments"),
                    ("partly refused", 1, "ASSIGN REFUSED a: the run exited 1 (above); nothing assigned\n",
@@ -882,7 +882,7 @@ class Drive(DriveCase):
 
     def test_a_box_a_person_must_wake_and_a_failed_wake_are_attention_naming_why(self) -> None:
         for status, said in ((3, "a person must wake tuf-amd-linux by hand: it has no waking NIC"),
-                             (1, "the wake of tuf-amd-linux did not bring it up (rc=1): read its log")):
+                             (1, "the wake of tuf-amd-linux did not confirm it is up (rc=1): read its log")):
             with self.subTest(status=status):
                 self.resumes += 1
                 self.message = "EXECUTION_REQUEST\n{}\nEND_EXECUTION_REQUEST\n"
@@ -927,7 +927,7 @@ class Drive(DriveCase):
     def test_an_alternate_whose_wake_fails_passes_it_to_the_next(self) -> None:
         """ludics#1743: the turn waits on no alternate, so NEEDS A PERSON (tuf stays manual) or a failed wake is no
         attention; its box is asked no more this turn, and a name the routine refuses is passed over."""
-        for status, said in ((3, "a person must wake tuf-amd-linux by hand"), (1, "the wake of tuf-amd-linux did not bring it up (rc=1)")):
+        for status, said in ((3, "a person must wake tuf-amd-linux by hand"), (1, "the wake of tuf-amd-linux did not confirm it is up (rc=1)")):
             with self.subTest(status=status), self.world():
                 self.resumes += 1
                 self.owed_alternates("nowhere", "tuf-amd-linux", "rog-nv-linux")
@@ -1155,7 +1155,7 @@ class Drive(DriveCase):
             self.assertIn("names no request_id, absolute run and 40-hex observed_sha", self.once()[1])
             self.resumes, self.rc = 4, {"unstick": 1}
             self.message = f"{line}\n"
-            self.assertIn("and the worker was NOT resumed (unstick exit 1", self.once()[1])
+            self.assertIn("and the worker is not confirmed resumed (unstick exit 1", self.once()[1])
 
     def test_an_unreachable_leg_that_observed_nothing_is_concluded_not_launched(self) -> None:
         # THE RECOVERY BOUNDARY (ludics#1530): exit 4 with a null observed_sha goes to --unreached-leg,

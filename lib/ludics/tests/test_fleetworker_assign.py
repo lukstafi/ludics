@@ -856,6 +856,17 @@ sys.exit(rc)
                 resend.assert_not_called()
                 self.assertFalse(os.path.exists(msg))
 
+    def test_an_unread_registry_writes_its_status_though_nobody_reads_stderr(self) -> None:
+        status, gone = os.path.join(self.dir, "status.json"), mock.Mock()
+        gone.write.side_effect = BrokenPipeError(errno.EPIPE, "fixture: the reader is gone")
+        gone.fileno.side_effect = OSError(errno.EBADF, "fixture")
+        unread = Done(UNREACHABLE, "", unresolved="Could not resolve hostname hub: Name or service not known")
+        with (mock.patch.object(execution, "listing", return_value=unread), contextlib.redirect_stdout(io.StringIO()),
+              contextlib.redirect_stderr(gone)):
+            rc = cmd_assign(self.cfg, [self.base, self.write("r.txt", message(block("a"))), "--status", status])
+        self.assertEqual((rc, self.status(status)["exit"]), (4, 4))
+        gone.write.assert_called()
+
     def test_missing_identity_is_a_board_note_and_remaining_requests_are_handled(self) -> None:
         requests = self.write("r.txt", message(block("a", checkout="/wt"), block("b", checkout="/other")))
         records = [{"request_id": "a", "state": "launching", "checkout": "/wt",
@@ -953,7 +964,7 @@ sys.exit(rc)
         requests = self.write("r.txt", message(block("a")))
         msg, status = os.path.join(self.dir, "msg.txt"), os.path.join(self.dir, "status.json")
         echoed = "BOARD TALLY WARNING far/w: printed by the step\n"
-        warning = "BOARD TALLY WARNING box/w: the unstick reached the worker, and its turn was not counted (board exit 1)"
+        warning = "BOARD TALLY WARNING box/w: the unstick reached the worker, and the count of its turn is not confirmed (board exit 1)"
         rc, _, err = self.assign([self.base, requests, "--message", msg, "--unstick", "box", "w", "--status", status], {"a": StepResult(0, "{}")},
                                  unstick_err=f"UNSTICKED box/w\n{warning}\n", step_err=echoed)
         self.assertEqual(rc, 0)

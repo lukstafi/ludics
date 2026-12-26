@@ -320,6 +320,7 @@ FAKE_SSH = """#!/bin/sh
 # ssh -o K=V... HOST CMD: the command line runs here, as ssh's remote shell would run it, under the
 # fixture home that stands for HOST's: the far box of fleet-worker.sh's `stream`, reached through its
 # own run_on. Each HOST asked is logged.
+case $1 in -E*) shift ;; esac
 while [ "$1" = -o ]; do shift 2; done
 host=$1; shift
 echo "$host" >> "$FAKE_HOMES/../ssh.log"

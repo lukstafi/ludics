@@ -43,6 +43,7 @@ from ludics import cli, proc
 from ludics.fleetworker.config import Config, load_config, roster_words
 from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.preflight import knob
+from ludics.fleetworker.sshlog import Said, SshLog, said_of
 from ludics.fleetworker.transport import UNREACHABLE, far_argv, fleet_name
 from ludics.prreview.core import die, fail, parse_ref
 from ludics.prreview.fleetpath import fleet_worker_path
@@ -102,6 +103,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 from ludics import cli, proc
 from ludics.fleetworker.config import anchor_name, load_config, pin_refusal
@@ -121,12 +123,17 @@ elif not all(re.fullmatch(sys.argv[3], name) for name in (cfg.anchor, endpoint))
 else:
     argv = far_argv(cfg, cfg.anchor, [])
     script = emit_var("ANCHOR_STATE", cfg.anchor_state) + sys.argv[2]
-    try:
-        done = proc.run_tool(argv[0], argv[1:], stdin=script.encode(), timeout=anchor_timeout)
-    except OSError:
-        print(json.dumps([accepted, endpoint, 255, ""]))
-    else:
-        print(json.dumps([accepted, endpoint, done.rc, done.stdout]))
+    # ssh's own messages in a file, as sshlog.py has them; written out here, since this box's checkout
+    # may be older than that module.
+    with tempfile.NamedTemporaryFile("r", encoding="utf-8", errors="replace") as log:
+        if os.path.basename(argv[0]) == "ssh" and os.name != "nt":
+            argv[1:1] = ["-E" + log.name, "-o", "LogLevel=INFO"]
+        try:
+            done = proc.run_tool(argv[0], argv[1:], stdin=script.encode(), timeout=anchor_timeout)
+        except OSError:
+            print(json.dumps([accepted, endpoint, 255, ""]))
+        else:
+            print(json.dumps([accepted, endpoint, done.rc, log.read() if done.rc == 255 else done.stdout]))
 READER_PY
 """.encode()
 
@@ -335,14 +342,21 @@ def parse_merge_processes(ps_output: str) -> list[MergeProcess] | None:
     return found
 
 
+def _not_reached(status: int, said: Said) -> str:
+    """A probe ssh did not carry through: it refused the name (sshlog.py), or no answer."""
+    return f"unresolved (ssh: {said['unresolved']})" if said["unresolved"] else f"unreachable (exit {status})"
+
+
 def _probe_reader(cfg: Config, box: str, cross_timeout: int) -> ReaderProbe:
     argv = far_argv(cfg, box, [_ANCHOR, _BOX.pattern, str(cross_timeout)])
     try:
-        done = proc.run_tool(argv[0], argv[1:], stdin=_READER, timeout=2 * cross_timeout)
+        with SshLog(argv, quiet=True) as log:
+            done = proc.run_tool(log.argv[0], log.argv[1:], stdin=_READER, timeout=2 * cross_timeout)
+            said = log.ended(done.rc)
     except OSError:
         return ReaderProbe(False, "unreachable (could not start probe)", None)
     if done.rc == UNREACHABLE:
-        return ReaderProbe(False, f"unreachable (exit {done.rc})", None)
+        return ReaderProbe(False, _not_reached(done.rc, said), None)
     if done.rc == 124:
         return ReaderProbe(True, f"reader probe timed out (exit {done.rc})", None)
     if done.rc:
@@ -355,7 +369,7 @@ def _probe_reader(cfg: Config, box: str, cross_timeout: int) -> ReaderProbe:
     reader = f"reader {'accepts' if accepted else 'rejects'} lease fleet"
     anchor = f"anchor {shlex.quote(endpoint)}"
     if status in (UNREACHABLE, 124):
-        return ReaderProbe(True, f"{reader}, {anchor} unreachable (exit {status})", None)
+        return ReaderProbe(True, f"{reader}, {anchor} {_not_reached(status, said_of(status, reply))}", None)
     if status == 2:
         return ReaderProbe(True, f"{reader}, {anchor} differs from the fleet registry pin", None)
     if status == 3:
@@ -377,11 +391,13 @@ def _probe_reader(cfg: Config, box: str, cross_timeout: int) -> ReaderProbe:
 def _probe_merges(cfg: Config, box: str, cross_timeout: int) -> MergeScan:
     argv = far_argv(cfg, box, [])
     try:
-        done = proc.run_tool(argv[0], argv[1:], stdin=_PROCESS_PROBE, timeout=cross_timeout)
+        with SshLog(argv, quiet=True) as log:
+            done = proc.run_tool(log.argv[0], log.argv[1:], stdin=_PROCESS_PROBE, timeout=cross_timeout)
+            said = log.ended(done.rc)
     except OSError:
         return MergeScan(False, "process probe unreachable (could not start probe)")
     if done.rc in (UNREACHABLE, 124):
-        return MergeScan(False, f"process probe unreachable (exit {done.rc})")
+        return MergeScan(False, f"process probe {_not_reached(done.rc, said)}")
     if done.rc:
         return MergeScan(False, f"process probe failed (exit {done.rc})")
     merges = parse_merge_processes(done.stdout)

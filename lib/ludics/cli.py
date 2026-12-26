@@ -11,7 +11,8 @@ import os
 import signal
 import sys
 from collections.abc import Callable, MutableMapping
-from typing import NoReturn
+from contextlib import suppress
+from typing import NoReturn, TextIO
 
 from ludics import proc
 
@@ -62,6 +63,32 @@ def note(prog: str, text: str) -> None:
     sys.stdout.flush()
     sys.stderr.write(f"{prog}: {text}\n")
     sys.stderr.flush()
+
+
+def flush_or_discard(stream: TextIO) -> None:
+    """Keep a failed buffered write from replacing the outcome with exit 120 at shutdown."""
+    try:
+        stream.flush()
+    except OSError:
+        with suppress(OSError):
+            fd = stream.fileno()
+            null_fd = os.open(os.devnull, os.O_WRONLY)
+            if null_fd != fd:
+                try:
+                    os.dup2(null_fd, fd)
+                finally:
+                    os.close(null_fd)
+
+
+def diagnose(text: str) -> None:
+    """``text`` as it is to stderr, best effort, after any stdout already written: a reader that went
+    away costs the text, never the status of the command whose outcome it describes (ludics#1528)."""
+    sys.stdout.flush()
+    try:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+    except OSError:
+        flush_or_discard(sys.stderr)
 
 
 def main_guard(prog: str, run: Callable[[list[str]], int], argv: list[str]) -> int:

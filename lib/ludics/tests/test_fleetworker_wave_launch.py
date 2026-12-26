@@ -636,8 +636,8 @@ class MixedWave(WaveDirCase):
             self.shim_calls.clear()
             rc, out, _ = self.start()
             self.assertEqual(rc, 3, out)
-            self.assertIn("WAVE LAUNCH NOTE t42: the standing leg on gpu-box is not reserved (execution run exit 1)", out)
-            self.assertIn("WAVE LAUNCH NOTE t42: the row is not set (board set exit 4): worktree=/home/u/repo-worktrees/w1-42"
+            self.assertIn("WAVE LAUNCH NOTE t42: the standing leg on gpu-box is not confirmed reserved (execution run exit 1)", out)
+            self.assertIn("WAVE LAUNCH NOTE t42: the row is not confirmed set (board set exit 4): worktree=/home/u/repo-worktrees/w1-42"
                           " state=launched standing=wv-t42-far-iterate", out)
             self.assertFalse(any(w.startswith("exec_hosts=") for w in self.shim_calls[-1]), "launch leaves exec_hosts to prep and assign")
             self.assertEqual(placed_in(self.shim_calls[-1]), placed(("far", "/home/u/repo-worktrees/w1-42")),

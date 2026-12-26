@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Sequence
@@ -27,6 +28,21 @@ from ludics import cli, grammar
 from ludics.fleetworker import execution, farside, farsideclose, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
+
+
+REFUSED = "Could not resolve hostname box: Name or service not known"
+
+
+def fake_ssh(directory: str, body: str) -> str:
+    """An ssh whose own messages (``say <line>``) go to its ``-E`` log, as the real one's do; ``debug`` is
+    what a user's LogLevel adds to them, where the command sets none."""
+    path = os.path.join(directory, "ssh")
+    Path(path).write_text("#!/bin/sh\nlog=/dev/stderr\ncase $1 in -E*) log=${1#-E}; shift ;; esac\n"
+                          f"say() {{ printf '%s\\r\\n' \"$1\" >> \"$log\"; }}\n"
+                          "case \" $* \" in *' LogLevel=INFO '*) debug() { :; } ;; *) debug() { say 'debug1: x'; } ;; esac\n"
+                          f"{body}\n")
+    os.chmod(path, 0o755)
+    return path
 
 
 class Stream(unittest.TestCase):
@@ -204,6 +220,28 @@ class Acknowledgement(unittest.TestCase):
                       " nothing that runs was sent to it, so nothing ran", said)
         self.assertFalse(os.path.exists(self.witness))
 
+    def test_a_name_ssh_refused_is_named_at_either_connection_and_keeps_the_receipt(self) -> None:
+        rc, out, said = self.run_far(self.ssh(f"ssh: {REFUSED}"))
+        self.assertEqual((rc, out, self.receipts), (4, "", ["ack"]))
+        self.assertIn("EXECUTION LEG UNRESOLVED box: ssh refused the box's name before connecting; nothing that runs was"
+                      f" sent to it, so nothing ran (ssh: {REFUSED}; ", said)
+        self.assertNotIn("UNREACHABLE", said)
+        # The anchor's name at the release: the box answered, and the line's reason names the anchor.
+        self.receipts.clear()
+        rc, _, said = self.run_far([self.bash, "-s"], release=Done(UNREACHABLE, "", unresolved=REFUSED))
+        self.assertEqual((rc, self.receipts, self.ends), (4, ["release"], []))
+        self.assertIn("EXECUTION LEG UNRESOLVED box: ssh refused the anchor's name when the leg asked it to release the"
+                      f" leg's body; nothing that runs was sent to it, so nothing ran (ssh: {REFUSED}; ", said)
+        self.assertFalse(os.path.exists(self.witness))
+        # The control: ssh's own timeout, through the same log.
+        self.receipts.clear()
+        rc, _, said = self.run_far(self.ssh("ssh: connect to host box port 22: Operation timed out"))
+        self.assertEqual((rc, self.receipts), (4, ["ack"]))
+        self.assertRegex(said, r"EXECUTION LEG UNREACHABLE box: ssh failed or the connection dropped .*, so nothing ran\n")
+
+    def ssh(self, line: str) -> list[str]:
+        return [fake_ssh(self.dir, f"say {shlex.quote(line)}; exit 255"), "box"]
+
     def test_no_pid_line_within_the_wait_gives_the_body_up(self) -> None:
         started = time.monotonic()
         rc, _, said = self.run_far(self.silent_far("exec sleep 30"), ack_wait=1)
@@ -359,6 +397,124 @@ class Stop(unittest.TestCase):
         pid = str(children[0].pid)
         self.assertEqual((got, asked), (signal.SIGTERM, [pid]))
         self.assertIn(f"EXECUTION LEG STOPPING box: SIGTERM; ending the far side (pid {pid})", said)
+
+    def stop_by_ssh(self, body: str, wait: float, *, full: bool = False) -> tuple[str, str]:
+        """``end_far`` with this ssh as its stop: what the leg and its stop said on stdout, in order, and
+        what reached stderr, once both have ended. ``full``: stderr is a full pipe nobody reads until then."""
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-far-stop."))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        filled = 0
+        os.set_blocking(read, False)
+        if full:
+            os.set_blocking(write, False)
+            with contextlib.suppress(BlockingIOError):
+                while True:
+                    filled += os.write(write, b"." * 512)
+            os.set_blocking(write, True)
+        saved = os.dup(1), os.dup(2)
+        children, popen = self.spawned()
+        try:
+            with open(os.path.join(tmp, "stdout"), "wb") as f:
+                os.dup2(f.fileno(), 1)
+            os.dup2(write, 2)
+            os.close(write)
+            with open(os.dup(1), "w", buffering=1) as said, contextlib.redirect_stdout(said), popen, \
+                    mock.patch.dict(os.environ, TMPDIR=tmp):
+                leg.end_far("box", "42", signal.SIGTERM, lambda _pid: ([fake_ssh(tmp, body), "box"], "true\n"),
+                            local=False, wait=wait)
+        finally:
+            for fd, was in zip((1, 2), saved, strict=True):
+                os.dup2(was, fd)
+                os.close(was)
+        children[0].wait(timeout=10)  # it ends whatever stderr does
+        err = b""
+        with contextlib.suppress(BlockingIOError):
+            while chunk := os.read(read, 65536):
+                err += chunk
+        self.assertEqual(list(Path(tmp).glob("fleet-ssh-*")), [])
+        return Path(tmp, "stdout").read_text(), err[filled:].decode()
+
+    def test_a_stop_starts_at_once_with_a_stderr_nobody_reads(self) -> None:
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-far-stop."))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        far = fake_ssh(tmp, "say 'a line'; echo 'execution-leg t0k: far: 4242'; sleep 0.5; kill -TERM $PPID; exec sleep 5")
+        read, write = os.pipe()
+        os.set_blocking(write, False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write, b"." * 512)
+        os.set_blocking(write, True)
+        asked: list[float] = []
+
+        def stop(_pid: str) -> tuple[list[str], str]:
+            asked.append(time.monotonic())
+            return ["true"], ""
+
+        # A write to that stderr is let through after 20 s, so a stop that waits for one fails here, not hangs.
+        drain = threading.Timer(20, lambda: os.read(read, 1 << 20))
+        drain.start()
+        children, popen = self.spawned()  # held: a warning about one still running is a write to that stderr
+        saved, began = os.dup(2), time.monotonic()
+        os.dup2(write, 2)
+        os.close(write)
+        try:
+            with (open(os.dup(2), "w", buffering=1) as full, contextlib.redirect_stderr(full),
+                  contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), mock.patch.dict(os.environ, TMPDIR=tmp), popen,
+                  self.assertRaises(leg.LegStopped)):
+                leg.stream([far, "box"], "", "box", "t0k", local=False, stop=stop)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            drain.cancel()
+            drain.join()
+            os.close(read)
+        for child in children:
+            child.wait(timeout=10)
+        self.assertEqual(len(asked), 1)
+        self.assertLess(asked[0] - began, 15)
+
+    def test_a_stop_says_its_verdict_once_however_slow_ssh_or_the_reader_of_stderr_is(self) -> None:
+        verdict = "EXECUTION LEG STOP UNRESOLVED box: ssh failed; the far side (pid 42) may still run and hold its"
+        why = f"debug; say 'ssh: {REFUSED}'; debug; exit 255"
+        for name, body, wait, full, goes_on in (
+            ("a full stderr", why, 30, True, False),
+            ("a slow resolver", f"sleep 1; {why}", 0.3, False, True),
+            ("both", f"sleep 1; {why}", 0.3, True, True),
+        ):
+            with self.subTest(name):
+                began = time.monotonic()
+                said, err = self.stop_by_ssh(body, wait, full=full)
+                self.assertLess(time.monotonic() - began, 10)
+                self.assertEqual(said.count(verdict), 1, said)
+                self.assertIn(f"pkill -TERM -P 42 -f 'execution (slot|hold)' (ssh: {REFUSED}; ", said)
+                self.assertEqual("the far stop goes on after" in said, goes_on, said)
+                self.assertEqual(err, "")
+
+    def test_a_stop_ssh_failed_names_its_last_message_and_still_gives_the_pid_to_end(self) -> None:
+        for word, body, why in (
+            ("UNRESOLVED", f"say 'ssh: {REFUSED}'; exit 255", f"{REFUSED}; "),
+            ("UNREACHABLE", "debug; say 'ssh: connect to host box port 22: Operation timed out'; debug; exit 255",
+             "connect to host box port 22: Operation timed out)"),
+            ("UNREACHABLE", "say 'debug@box: Permission denied (publickey).'; debug; exit 255",
+             "debug@box: Permission denied (publickey).)"),
+        ):
+            with self.subTest(why):
+                said, err = self.stop_by_ssh(body, 30)
+                self.assertIn(f"EXECUTION LEG STOP {word} box: ssh failed; the far side (pid 42) may still run and hold its"
+                              f" worktree's lock: ssh box pkill -TERM -P 42 -f 'execution (slot|hold)' (ssh: {why}", said)
+                self.assertEqual((said.count("pkill"), err), (1, ""))
+
+    def test_a_stop_that_died_before_it_could_say_its_line_leaves_the_remedy_to_the_leg(self) -> None:
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="ludics-far-stop."))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        said = io.StringIO()
+        with mock.patch.dict(os.environ, TMPDIR=tmp), contextlib.redirect_stdout(said):
+            leg.end_far("box", "42", signal.SIGTERM, lambda _pid: ([fake_ssh(tmp, "kill -KILL $PPID"), "box"], "true\n"),
+                        local=False, wait=30)
+        self.assertIn("EXECUTION LEG STOPPING box: the far stop exit -9 (above); if the far side still runs: ssh box"
+                      " pkill -TERM -P 42 -f 'execution (slot|hold)'", said.getvalue())
 
     def test_a_signal_before_the_pid_came_is_said_stops_nothing_and_sends_nothing(self) -> None:
         # THE ACKNOWLEDGEMENT: a far side that has not acknowledged when the stop lands was sent the
@@ -2528,8 +2684,9 @@ class CopyReceipts(unittest.TestCase):
         publish.assert_not_called()
 
     def test_each_copy_that_did_not_reach_the_box_leaves_its_receipt(self) -> None:
-        for stage, control, shipped in (("control-copy", True, False), ("file-copy", False, True)):
-            with self.subTest(stage), tempfile.TemporaryDirectory() as tmp:
+        for stage, control, shipped, word in (("control-copy", True, False, "UNREACHABLE"), ("file-copy", False, True, "UNREACHABLE"),
+                                              ("control-copy", True, False, "UNRESOLVED"), ("file-copy", False, True, "UNRESOLVED")):
+            with self.subTest(stage, word=word), tempfile.TemporaryDirectory() as tmp:
                 run_dir = os.path.realpath(tmp)
                 Path(run_dir, "cpid").write_text(f"{os.getpid()}\nsometime\n")
                 staged = os.path.join(run_dir, "staged")
@@ -2538,7 +2695,7 @@ class CopyReceipts(unittest.TestCase):
                                   {"FLEET_LOCAL_BOX": "agent", "FLEET_BOXES": "agent rog", "BG_RUN_DIR": run_dir}, host="agent")
                 record = {"request_id": "req-1", "state": "launching",
                           "request": {"execution_host": "rog", "kind": "correctness", "requested_revision": "origin/main"}}
-                put = mock.Mock(return_value=Done(UNREACHABLE, ""))
+                put = mock.Mock(return_value=Done(UNREACHABLE, "", unresolved=REFUSED if word == "UNRESOLVED" else ""))
                 with mock.patch.object(leg, "put_file", put), mock.patch.object(leg, "stream") as stream, \
                         contextlib.redirect_stdout(io.StringIO()) as said:
                     rc = leg.run_leg(cfg, "req-1", record, ["--cpu"], ["true"], "rog", "/co", "/wt", "origin", "main",
@@ -2546,7 +2703,7 @@ class CopyReceipts(unittest.TestCase):
                 self.assertEqual(rc, 4, said.getvalue())
                 self.assertEqual(stream.call_count, 0, "a leg whose copy failed started its far shell")
                 self.assertEqual(Path(run_dir, "unsent").read_text(), f"v1 req-1 rog {stage}\n")
-                self.assertIn("could not be copied; nothing ran", said.getvalue())
+                self.assertRegex(said.getvalue(), rf"EXECUTION LEG {word} rog: the .* copy is not confirmed; nothing ran")
 
 
 class RunRequest(unittest.TestCase):

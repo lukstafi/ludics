@@ -66,7 +66,8 @@ from ludics.fleetworker.config import (
 )
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import one_line
-from ludics.fleetworker.transport import BoxRefused, Done, err, is_local, prelude, run_on
+from ludics.fleetworker.sshlog import not_reached
+from ludics.fleetworker.transport import BoxRefused, Done, aside, err, is_local, prelude, run_on
 from ludics.fleetworker.wave import Planning, PlanningModel, load_wave
 from ludics.peerplan import plan
 
@@ -319,7 +320,7 @@ def cmd_preflight(cfg: Config, args: list[str]) -> int:
         die("preflight: -- <args> goes with --codex or --gemini (the args a Codex or Gemini CLI worker will run with)")
     done = run_preflight(cfg, box, codex, probe, cross, cli_args=cli_args)
     if done.unreachable:
-        cli.say(f"PREFLIGHT UNREACHABLE {box}")
+        cli.say(not_reached(done, "PREFLIGHT", box))
         slots_report(cfg)
         return 4
     if codex == "gemini":
@@ -513,10 +514,10 @@ def slots_report(cfg: Config) -> None:
 def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
     """The far-side refresh on one box: its line on stdout (stderr with ``to_stderr``, as the
     refresh after an ``execution run`` prints it beside the record), exit 0/1 (1 also for a REFRESH
-    REFUSED line: a name ssh refused, ludics#1528), or 4 with a REFRESH UNREACHABLE line when the box
-    did not answer (asleep, off the network: not checked)."""
+    REFUSED line: a word off the allowlist), or 4 with a REFRESH UNREACHABLE line when the box
+    did not answer (asleep, off the network: not checked), REFRESH UNRESOLVED when ssh refused its name."""
     script = prelude(cfg, box) + farside.FRESHNESS + farside.REFRESH
-    say = err if to_stderr else cli.say
+    say = aside if to_stderr else cli.say
     try:
         done = run_on(cfg, box, script, [knob(cfg, "FLEET_REFRESH_TIMEOUT", "30")], stdout_to_stderr=to_stderr)
     except BoxRefused as refused:
@@ -525,7 +526,7 @@ def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
         say(one_line(f"REFRESH REFUSED {box}: {refused.message}"))
         return 1
     if done.unreachable:
-        say(f"REFRESH UNREACHABLE {box}: its skills checkout was not checked")
+        say(not_reached(done, "REFRESH", box, ": the state of its skills checkout is unknown"))
         return 4
     return done.rc
 

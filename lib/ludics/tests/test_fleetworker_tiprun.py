@@ -412,7 +412,7 @@ class Race(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual([c[0] for c in calls], [["execution", "run"], ["execution", "conclude"]])
         self.assertEqual((calls[1][1] or {}).get("verdict"), "not-launched")
-        self.assertIn("the skills checkout on rog-nv-linux was not refreshed", out.getvalue())
+        self.assertIn("the skills checkout on rog-nv-linux is not confirmed fresh", out.getvalue())
 
 
 def reservation(request_id: str = "w-cc-slot-macbook-pro-1", state: str = "launching",
@@ -1418,7 +1418,7 @@ class Wait(unittest.TestCase):
     def test_a_conclusion_that_did_not_land_is_unknown(self) -> None:
         rc, out, _, worker = self.wait([[running()]], Done(0, "rc=1\n"), conclude_rc=4)
         self.assertEqual((rc, len(worker)), (4, 1))
-        self.assertIn("the conclusion did not land (above); re-issue the wait", out)
+        self.assertIn("its conclusion is not confirmed (above); re-issue the wait", out)
 
     def test_a_concluded_record_is_read_again_and_no_box_is(self) -> None:
         rc, out, far, worker = self.wait([[running(state="concluded", verdict="fail")]], None)

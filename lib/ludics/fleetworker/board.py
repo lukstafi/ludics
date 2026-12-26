@@ -99,6 +99,7 @@ from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.identity import check_identity, coordinator_id, die, my_token
 from ludics.fleetworker.lease import LEASE_LOST_STATUS, lease_mutation
 from ludics.fleetworker.takeover import DONE_STATES, LIVE_STATES, board_document, cmd_takeover, phase_of, row_state, state_word
+from ludics.fleetworker.sshlog import not_reached
 from ludics.fleetworker.transport import Done, PAYLOAD_ON_FD, err, fleet_name, prelude, run_on, shipped_python
 
 SPAWNED_USAGE = "board spawned <wave> <task> --agent <id> --transport <t> [--model <m>] [--launch-id <id>]"
@@ -330,7 +331,7 @@ def cmd_board(cfg: Config, args: list[str]) -> int:
     else:
         done = mutate(cfg, action, raw, lost=cfg.lease_loss_status)
     if done.unreachable:
-        cli.say(f"BOARD UNREACHABLE {cfg.anchor}")
+        cli.say(not_reached(done, "BOARD", cfg.anchor))
         return 4
     return done.rc
 

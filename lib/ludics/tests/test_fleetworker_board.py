@@ -1329,7 +1329,7 @@ class TallyVerbs(StoreCase):
         self.assertEqual((self.fields_of()["interventions"], self.fields_of()["routine_answers"]), ("1", "2"))
         with mock.patch.object(tally, "mutate", return_value=Done(1, "")), contextlib.redirect_stderr(io.StringIO()) as err2:
             tally.after_unstick(self.cfg, "testbox", "w1-42", self.message, kill=False, interrupt=False)
-        self.assertIn("BOARD TALLY WARNING testbox/w1-42: the unstick reached the worker, and its turn was not counted (board"
+        self.assertIn("BOARD TALLY WARNING testbox/w1-42: the unstick reached the worker, and the count of its turn is not confirmed (board"
                       " exit 1)", err2.getvalue())
         with mock.patch.object(tally, "mutate", side_effect=SystemExit(2)), contextlib.redirect_stderr(io.StringIO()) as err3:
             tally.after_unstick(self.cfg, "testbox", "w1-42", self.message, kill=False, interrupt=False)
@@ -1377,7 +1377,7 @@ class TallyVerbs(StoreCase):
         with mock.patch.object(tally, "run_on", return_value=Done(0, "")), mock.patch.object(tally, "mutate", return_value=Done(1, "")), \
                 contextlib.redirect_stderr(io.StringIO()) as err2:
             tally.after_replace(cfg, "local", "w1-77", "x")
-        self.assertIn("BOARD TALLY WARNING local/w1-77: the launch replaced a record, and its relaunch was not counted (board"
+        self.assertIn("BOARD TALLY WARNING local/w1-77: the launch replaced a record, and the count of its relaunch is not confirmed (board"
                       " exit 1)", err2.getvalue())
         self.assertEqual(self.doc()["tasks"][1]["fields"]["relaunches"], "1")
 

@@ -25,6 +25,7 @@ from ludics.fleetworker.board import fields_of, store_command
 from ludics.fleetworker.config import Config, SpecError, box_correctness_slots, in_roster, short_hostname
 from ludics.fleetworker.farside import FLEET_PYTHON
 from ludics.fleetworker.identity import check_identity, die
+from ludics.fleetworker.sshlog import not_reached
 from ludics.fleetworker.transport import PAYLOAD_ON_FD, err, prelude, run_on
 
 USAGE = (
@@ -96,6 +97,6 @@ def cmd_schedule(cfg: Config, args: list[str]) -> int:
         argv = [cfg.lock_wait, f"schedule-{action}", f"{short_hostname()}/{check_identity(cfg)}", PAYLOAD_ON_FD]
     done = run_on(cfg, cfg.anchor, script + store_command(json.dumps(payload), FIND_PYTHON), argv)
     if done.unreachable:
-        cli.say(f"SCHEDULE UNREACHABLE {cfg.anchor}")
+        cli.say(not_reached(done, "SCHEDULE", cfg.anchor))
         return 4
     return done.rc

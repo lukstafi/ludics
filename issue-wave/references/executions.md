@@ -365,10 +365,10 @@ reservation, dispatch or external-activity check.
 
 **The execution host's skills checkout.** Every successful `run` or `dispatch` ends with
 `fleet-worker.sh refresh <execution host>`, which fast-forwards the box's `~/ludics` and prints
-`REFRESH OK <box> skills=<sha> ...`, `REFRESH FAILED` with the reason, or `REFRESH UNREACHABLE`.
-The record on stdout and the exit status are the dispatch's, whatever the refresh reports, so
-read its line before sending the assignment: a FAILED or UNREACHABLE host runs whatever skill
-text it already has. For an unreachable box, wake it, then run `fleet-worker.sh refresh <box>`.
+`REFRESH OK <box> skills=<sha> ...`, or `REFRESH` with `FAILED`, `UNREACHABLE` or `UNRESOLVED`.
+The stdout record and exit status are the dispatch's, whatever the refresh reports, so read its
+line before sending the assignment: without `OK` the host runs whatever skill text it has.
+Wake an unreachable box, or mend the name, then run `fleet-worker.sh refresh <box>`.
 Refresh reports divergence and never resets the checkout.
 
 **Observe.** Use `execution record` with the request id, `state` (`running` or `uncertain`) and
@@ -559,8 +559,9 @@ running the leg again or calling it never started. What the caller decides and r
   the runner's status unless judging a control or reporting `DISK FULL` (exit 1). Every five
   seconds and at runner exit, zero available blocks on checkout, worktree or scratch ends the
   run without hooks. Final stdout line `execution-leg: exit: <status>` confirms completion.
-  For `EXECUTION LEG UNREACHABLE <box>` (4), check the box before retrying. Use a new id only
-  after `EXECUTION_CONCLUDED <id> not-launched`. Otherwise reconcile the request.
+  Before retrying, check the box for `EXECUTION LEG UNREACHABLE <box>` (4), its name for
+  `UNRESOLVED`. Use a new id only after `EXECUTION_CONCLUDED <id>
+  not-launched`. Otherwise reconcile the request.
 - **The backend pin.** A repository whose runner selects a GPU backend states how a command pins
   one, in `.github/fleet-leg`: OCANNL's are `pin-flag --expect-backend` and `pin-env
   OCANNL_BACKEND`. A leg that may hold the GPU (one that does not declare `--cpu`, a
@@ -631,8 +632,8 @@ running the leg again or calling it never started. What the caller decides and r
   its run, a Ctrl-C) ends the far side as well, reverts a control patch and frees the worktree.
   The stop can outlast the leg that asked for it, so read its last line, `the leg (pid <n>) has
   ended`, in the same log before reusing the worktree. What it does not reach: a leg killed with
-  SIGKILL and a dropped connection, which both leave the runner running (look on the box); a box
-  ssh cannot reach at stop time (`EXECUTION LEG STOP UNREACHABLE <box>`, which prints the command
+  SIGKILL and a dropped connection, which leave the runner running (look on the box); a box
+  ssh cannot reach at stop time (`EXECUTION LEG STOP UNREACHABLE` or `UNRESOLVED`, with the command
   that ends it there); and a process the runner moved out of its group.
 - **What a leg that never started leaves.** Nothing to clean by hand: a later leg on that box
   sweeps a staged file once it is over an hour old and no running leg holds it.

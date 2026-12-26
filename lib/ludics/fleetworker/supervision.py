@@ -22,6 +22,7 @@ from ludics.fleetworker.execution import listing
 from ludics.fleetworker.wavereview import STEER_ROUND
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.registry import WORKER_TRANSPORTS
+from ludics.fleetworker.sshlog import not_reached
 from ludics.fleetworker.transport import run, substitution
 from ludics.prreview.core import JqLiteral, Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, alt, fromdateiso8601, idx, jstr, path, sort_by, truthy, type_name, unique
@@ -810,7 +811,7 @@ def open_prs(cfg: Config, label: str, repo: str, wave: str, helper: str, limit: 
     if wave:
         done = listing(cfg)
         if done.unreachable:
-            cli.say(f"{label} UNREACHABLE {cfg.anchor}: the registry naming wave {wave}'s issues did not answer")
+            cli.say(not_reached(done, label, cfg.anchor, f": the registry naming wave {wave}'s issues did not answer"))
             return 4, None, False
         if done.rc != 0:
             cli.say(substitution(done.out))
