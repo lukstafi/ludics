@@ -35,7 +35,7 @@ switch there breaks every wave launch.
   suite case, a case in the matching shell or Python suite.
 - Include `scripts/py -m ludics.owed --base origin/main` output in the PR body. It reads
   `lib/ludics/README.md`, *Which suites drive each module*. Assess uncovered paths and any
-  further runs the change reaches. The whole-file carry rule still applies.
+  further runs the change reaches. Its `--carry <sha>` applies the whole-file carry rule to the greens of `<sha>`.
 - Run only the launcher sections your change reaches. Use `issue-wave/scripts/test-fleet-worker.sh --list`,
   then `scripts/run-bash32.sh issue-wave/scripts/test-fleet-worker.sh --jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)" <section substring> ...`
   in one CPU slot. The full run is CI's. The same goes for the

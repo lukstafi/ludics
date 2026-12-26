@@ -25,7 +25,7 @@ too short goes red only on main, where every job runs. test_cijobs.py holds one 
 module whose line reaches no suite job is imported by no module, dispatch aside, whose line does.
 
 What a job runs is read from the workflow's own text, not from a table here: the suite paths on the
-job's lines that are not comments, and for HOSTILE_RUNNER every suite it repeats. PACKAGE_JOBS
+job's lines that are not comments, and for owed.HOSTILE_RUNNER every suite it repeats. PACKAGE_JOBS
 run for every decided path that is not such a Markdown file. Refused (exit 2): a job that reads the
 classification in any other form, a skippable job that names no suite and is no package job, and an
 unreadable map, workflow or suite. The step then fails and writes no output, so every job runs, and the
@@ -46,8 +46,6 @@ from ludics.prreview.core import shell_quote
 
 USAGE = "usage: scripts/py -m ludics.cijobs (--base REF [--head REF] | --paths PATH ...) [--output FILE]"
 PACKAGE_JOBS = frozenset(("python", "python-unit"))
-PR_REVIEW = "ship-pr/scripts/test-pr-review-*.sh"
-HOSTILE_RUNNER = "ship-pr/scripts/run-pr-review-hostile.sh"
 JOB = re.compile(r"  ([A-Za-z0-9_-]+):")
 NEEDS = re.compile(r"    needs:.*\bchanges\b")
 CONDITION = "if: ${{{{ !cancelled() && !contains(needs.changes.outputs.skip, ' {job} ') }}}}"
@@ -104,8 +102,8 @@ def read_jobs(tree: Tree) -> Jobs:
                           CONDITION.format(job=job))
         words = {word.removeprefix("./") for line in lines for word in line.split()}
         own = {suite for suite in known if suite in words}
-        if HOSTILE_RUNNER in words:
-            own |= {suite for suite in known if fnmatchcase(suite, PR_REVIEW)}
+        if owed.HOSTILE_RUNNER in words:
+            own |= {suite for suite in known if fnmatchcase(suite, owed.PR_REVIEW)}
         if not own and job not in PACKAGE_JOBS:
             cli.exit_with(2, f"job {job} can be skipped but names no suite, so nothing says when it must run")
         suites[job] = frozenset(own)

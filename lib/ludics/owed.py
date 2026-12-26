@@ -33,20 +33,40 @@ the whole file. A # note says only what was computed here: for a whole selection
 file that has parts, the old and new line where the versions first differ outside them,
 never which edit that was. One fixed note names the suites that judge the checkout.
 The suites a Mac runs under Bash 3.2 are one command of run-bash32.sh, side by side when
-there are several (#217). A line that ends in a backslash goes on in the next one.
-This reports selection only, never coverage or green carry.
+there are several (#217). A whole launcher run is apart from them, as its shards at the cuts of
+macos-weekly.yml, SIDE to a command, since it alone is past a slot's 20 minutes (#2102). The unit
+modules are one command. A line that ends in a backslash goes on in the next one. A changed
+ship-pr/scripts/test-pr-review-*.sh also names the shard of the hostile runner that holds it, at
+the cuts of skill-scripts.yml. Each cut list is the one NAME: value line of its workflow.
+
+A *.py edit whose two versions parse to the same tree, docstrings and other strings included, and
+start with the same #! line owes less: of its line, only the runs that may read it as text. Those
+are the suites whose code names the file, and the suites that also run a package module or script
+whose code names it. Code is a Python string that is no docstring, the module of a NAME.__file__, or
+a shell line that is no comment. A reader that finds the file by a glob is not seen: those are the lint guards, preflight's
+to run at every push, and unit modules, whose full run is CI's. cijobs.py does not narrow by this.
+
+--carry SHA says of each owed run whether its green at SHA still counts, by whole file, and prints
+the commands of the void ones alone. A run is void when it reads a path that differs between SHA and
+the head or, where the base moved, between the two merge bases. It reads its own file, what the printed
+command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
+run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
+since CI runs it at each head. It cannot tell whether SHA had
+a green, of a clean tree. Otherwise this reports selection only, never coverage.
 """
 
 import ast
 import os
+import re
 import shlex
+from collections.abc import Iterator
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
 from ludics import cli, proc
 from ludics.checkprompts import suitemap as sm
 from ludics.checkprompts.bytes_view import lat, u
-from ludics.checkprompts.registers import platforms_of
+from ludics.checkprompts.registers import MACOS_WEEKLY, SKILL_SCRIPTS, platforms_of
 from ludics.checkprompts.tree import Report, Tree
 from ludics.fleetworker.suitecalls import SECTION
 from ludics.prreview.core import shell_quote
@@ -64,7 +84,8 @@ JOBS = '--jobs "$(scripts/py scripts/run-python-tests.py --print-jobs)"'
 # No quote, bracket or operator in any note's fixed text: an interactive zsh may read the line as a command.
 UNIT_NOTE = "# also the unit modules the change reaches, by run-python-tests.py --modules, and CI runs the full set"
 CARRY_NOTE = ("# this list selects runs and does not show that an earlier green carries: that is judged"
-              " by whole file, as Which green counts in the brief says")
+              " by whole file, as Which green counts in the brief says, and --carry SHA judges it")
+CARRIED_NOTE = "# a green that still counts is one of a clean tree at that commit"
 # The suites with a case that judges the checkout's own files, each by its guard's scope. The note is
 # the same for every diff: a copy of those scopes here would drift from the guards'. None is a command,
 # as preflight.sh runs each when due, but test-wake-lab.sh, whose case looks for a hardware address.
@@ -77,7 +98,50 @@ PREFLIGHT = "scripts/preflight.sh"
 UNCOMPARED = "no two versions were compared, as with --paths, a new file or a mode change"
 OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
-USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] | --paths PATH ...)"
+USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] [--carry SHA] | --paths PATH ...)"
+SIDE = 2  # run-python-tests.py's JOBS, the shards one command runs at once
+PYRIGHT = "npx --yes pyright@1.1.414"
+# Past the tests' own 600 s, which one shard fits and the longest list of the map does not.
+UNIT_RUN = "env LUDICS_TEST_WATCHDOG=1200 scripts/py scripts/run-python-tests.py --modules"
+PR_REVIEW = "ship-pr/scripts/test-pr-review-*.sh"
+HOSTILE_RUNNER = "ship-pr/scripts/run-pr-review-hostile.sh"
+# What a printed Mac command runs before any suite: run-bash32.sh, and JOBS where it has a count.
+MAC_RUNNERS = (BASH32, "scripts/run-suites.sh", "scripts/py", "scripts/run-python-tests.py")
+
+# What a run reads, as fnmatch patterns whose `*` crosses a `/`; the last that matches a path decides,
+# and `!` leaves it out. An entry that leaves out part of the package is for a suite that copies the
+# rest: a module it comes to need fails there as missing. A suite that runs the checkout's own copy
+# reads all of the package's code. A suite with no entry reads everything.
+CODE = ("lib/ludics/*", "!lib/ludics/tests/*", "!lib/ludics/README.md")
+TOP = ("scripts/py", "lib/ludics/*.py", "!lib/ludics/*/*")
+INPUTS: dict[str, tuple[str, ...]] = {
+    FLEET: ("issue-wave/scripts/fleet-worker.sh", "issue-wave/scripts/bg-run.sh", "scripts/py",
+            "issue-wave/scripts/windows-driver.ps1", *CODE, "!lib/ludics/prreview/mergebuild.py",
+            ".gitattributes", ".gitignore",  # by the git commands it runs in the checkout
+            MACOS_WEEKLY),  # the cuts of a whole run
+    "issue-wave/scripts/test-fleet-execution.py": (
+        "issue-wave/scripts/fleet-worker.sh", "scripts/wake-lab.sh", "scripts/py", *CODE),
+    "issue-wave/scripts/test-cache-misses.py": (
+        "issue-wave/scripts/cache-misses.py", "issue-wave/scripts/fleet-worker.sh", "scripts/py", *CODE,
+        "lib/ludics/README.md"),
+    "ship-pr/scripts/test-post-merge-cleanup.sh": (
+        "ship-pr/scripts/post-merge-cleanup.sh", *TOP, "lib/ludics/postmergecleanup/*"),
+    "ship-pr/scripts/test-pr-review-lib.sh": ("ship-pr/scripts/pr-review.sh", *TOP, "lib/ludics/prreview/*"),
+    PR_REVIEW: ("ship-pr/scripts/pr-review*.sh", "issue-wave/scripts/fleet-worker.sh", "ship-pr/scripts/test-pr-review-lib.sh",
+                "ship-pr/scripts/test-pr-review-base-lib.sh", "scripts/py", *CODE),
+    "scripts/test-py.sh": (*TOP, "lib/ludics/fleetworker/*", "lib/ludics/prreview/*"),
+    HOSTILE_RUNNER: ("ship-pr/scripts/*.sh", "scripts/py", "lib/*", SKILL_SCRIPTS),  # which holds the cuts
+    PYRIGHT: ("*.py", "pyrightconfig.json"),
+}
+# What some launcher sections read beside that, by a substring of the section's name.
+SECTION_READS: dict[str, tuple[str, ...]] = {
+    "the real checkout": ("*",),
+    "gemini workers": ("*",),  # its slot reads the state of the checkout, as FLEET_SKILLS_REPO
+    "wave kit": (sm.TEMPLATES + "*",),
+    "prs (": ("lib/ludics/prreview/mergebuild.py",),
+    "section call listing": ("scripts/check-silent-setup.sh",),
+    "section leftover check": ("scripts/check-silent-setup.sh",),
+}
 
 
 def git(*args: str) -> str:
@@ -98,15 +162,20 @@ class Change:
         return lat(git("cat-file", "blob", old)), lat(git("cat-file", "blob", new))
 
 
+def commit(ref: str) -> str:
+    return git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+
+
+def endpoints(args: list[str]) -> tuple[str, str]:
+    if len(args) not in (2, 4) or args[0] != "--base" or (len(args) == 4 and args[2] != "--head"):
+        cli.exit_with(2, USAGE)
+    return commit(args[1]), commit(args[3] if len(args) == 4 else "HEAD")
+
+
 def changes(args: list[str]) -> list[Change]:
     if len(args) >= 2 and args[0] == "--paths":
         return [Change(lat(path)) for path in args[1:]]
-    if len(args) not in (2, 4) or args[0] != "--base" or (len(args) == 4 and args[2] != "--head"):
-        cli.exit_with(2, USAGE)
-    base, head = [
-        git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
-        for ref in (args[1], args[3] if len(args) == 4 else "HEAD")
-    ]
+    base, head = endpoints(args)
     start = git("merge-base", base, head).strip()
     raw = git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
               start, head, "--")
@@ -351,6 +420,84 @@ def guards(tree: Tree, path: str) -> list[str]:
             if any(fnmatchcase(path, spec) for spec in " ".join(row[2:]).split())]
 
 
+def comments_only(change: Change) -> bool:
+    """Whether the two versions of a Python file are the same code."""
+    if not change.blobs or not change.path.endswith(".py"):
+        return False
+    old, new = change.sources()
+    shebangs = {text.split("\n", 1)[0] if text.startswith("#!") else "" for text in (old, new)}
+    try:
+        trees = {ast.dump(ast.parse(text.encode("latin1"))) for text in (old, new)}
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return len(shebangs) == len(trees) == 1
+
+
+def spoken(path: str, text: str) -> Iterator[str]:
+    """The file's code that can name another file: its strings but the docstrings, and the modules whose
+    __file__ it takes, or its lines but the comments."""
+    if not path.endswith(".py"):
+        yield from (line for line in text.split("\n") if not line.lstrip().startswith("#"))
+        return
+    try:
+        nodes = list(ast.walk(ast.parse(text.encode("latin1"))))
+    except (SyntaxError, ValueError):  # which of its words are code is unknown
+        yield text
+        return
+    docs = {id(node.value) for node in nodes if isinstance(node, ast.Expr)}
+    for node in nodes:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            yield node.value
+        elif isinstance(node, ast.Attribute) and node.attr == "__file__" and isinstance(node.value, ast.Name):
+            yield node.value.id + ".py"
+
+
+def names(tree: Tree, reader: str, path: str) -> bool:
+    """Whether the reader's code names the file, by its base name and any directory written before it."""
+    folder, _, name = path.rpartition("/")
+    spelled = re.compile(rf"(?:([\w.-]*)/)?(?<![\w.-]){re.escape(name)}(?![\w-])")
+    return any(match[1] in (None, "", ".", "..", folder.rpartition("/")[2])
+               for text in spoken(reader, tree.read(reader) or "") for match in spelled.finditer(text))
+
+
+def read_as_text(path: str, line: list[tuple[str, ...]], tree: Tree, mapping: sm.SuiteMap) -> list[tuple[str, ...]]:
+    """The runs of the file's line that may read it as text (the module docstring's rule). preflight.sh
+    names files too, but as the triggers of the guards it runs."""
+    known = set(sm.suites(tree))
+    suites = {run[0] for run in line if names(tree, run[0], path)}
+    keys = {f"{sm.PACKAGE}/{module}": module for module in sm.modules(tree)}
+    keys |= {script: script for script in tree.files("scripts/*", "*/scripts/*", "*/hooks/*")
+             if script.endswith((".py", ".sh", "/py")) and script not in known and script != PREFLIGHT}
+    for reader, key in keys.items():
+        if reader != path and names(tree, reader, path):
+            if key not in mapping:  # nothing says which suites run this reader
+                return line
+            suites |= {run[0] for run in mapping[key]}
+    return [run for run in line if run[0] in suites]
+
+
+def cuts(tree: Tree, workflow: str, name: str) -> list[str]:
+    found = re.findall(rf"(?m)^ +{name}: (\S.*)$", tree.read(workflow) or "")
+    if len(found) != 1:
+        cli.exit_with(2, f"want one {name} line in {workflow}, found {len(found)}")
+    return found[0].split("|")
+
+
+def matches(path: str, patterns: tuple[str, ...]) -> bool:
+    found = False
+    for pattern in patterns:
+        if fnmatchcase(path, pattern.removeprefix("!")):
+            found = not pattern.startswith("!")
+    return found
+
+
+def reads(suite: str, section: str, path: str) -> bool:
+    if path == suite or (path in MAC_RUNNERS and suite not in (PYRIGHT, HOSTILE_RUNNER)):
+        return True
+    patterns = INPUTS.get(suite) or next((INPUTS[key] for key in INPUTS if fnmatchcase(suite, key)), ("*",))
+    return matches(path, patterns) or any(part in section and matches(path, extra) for part, extra in SECTION_READS.items())
+
+
 def quoted(word: str) -> str:
     """The word for a shell line that is itself an argument, whose own quotes are single ones."""
     plain = shlex.quote(word) == word or set("'\"$`\\!") & set(word)
@@ -364,62 +511,147 @@ def bash32(lines: list[str]) -> list[str]:
     return [" \\\n  ".join([f"{BASH32} {JOBS}", *(shlex.quote(line) for line in lines)])]
 
 
-def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
+def launcher(tree: Tree) -> list[str]:
+    """The whole launcher suite as commands that each fit a slot."""
+    at = cuts(tree, MACOS_WEEKLY, "FLEET_WORKER_TEST_CUTS")
+    shards = [f"env FLEET_WORKER_TEST_CUTS={quoted(u('|'.join(at)))} {FLEET} --shard {i}/{len(at) + 1}"
+              for i in range(len(at) + 1)]
+    return [command for i in range(0, len(shards), SIDE) for command in bash32(shards[i:i + SIDE])]
+
+
+# A run's path and its arguments, none for the whole suite.
+type Runs = dict[str, set[str]]
+
+
+def add(runs: Runs, path: str, *args: str) -> None:
+    # An unqualified run subsumes every section selection for that suite.
+    if not args or path not in runs:
+        runs[path] = set(args)
+    elif runs[path]:
+        runs[path].update(args)
+
+
+def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, list[str]]:
+    """The suites one path owes, and the notes on how they were chosen."""
+    path = change.path
     known = set(sm.suites(tree))
-    runs: dict[str, set[str]] = {}
+    runs: Runs = {}
     notes: list[str] = []
-    package = options = False
-
-    def add(path: str, *args: str) -> None:
-        # An unqualified run subsumes every section selection for that suite.
-        if not args or path not in runs:
-            runs[path] = set(args)
-        elif runs[path]:
-            runs[path].update(args)
-
-    for change in diff:
-        path = change.path
-        package |= path.startswith("lib/")
-        options |= path.startswith(sm.PACKAGE + "/prreview/")
-        key = sm.TEMPLATES if path.startswith(sm.TEMPLATES) else path
-        if path == FLEET and path in known:
-            selected, why = fleet_sections(change, tree)
-            names = shlex.join([u(name) for name in selected])
-            notes.append(f"# {FLEET} changed: {names}" if selected else f"# {FLEET} changed: all sections, {why}")
-            add(path, *selected)
-        elif path in known:
-            add(path)
-        elif key in (sm.TEMPLATES, *sm.FILES) and key in mapping:
-            for run in mapping[key]:
-                add(*run)
-        elif path.startswith(sm.PACKAGE + "/") and (module := path[len(sm.PACKAGE) + 1:]) in mapping:
+    line: list[tuple[str, ...]] = []
+    key = sm.TEMPLATES if path.startswith(sm.TEMPLATES) else path
+    module = path.removeprefix(sm.PACKAGE + "/")
+    quiet = comments_only(change)
+    if path == FLEET and path in known:
+        selected, why = fleet_sections(change, tree)
+        listed = shlex.join([u(name) for name in selected])
+        notes.append(f"# {FLEET} changed: {listed}" if selected else f"# {FLEET} changed: all sections, {why}")
+        line = [(path, *selected)]
+    elif path in known:
+        line = [] if quiet else [(path,)]
+        if fnmatchcase(path, PR_REVIEW):
+            at = cuts(tree, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS")
+            line.append((HOSTILE_RUNNER, f"{sum(cut <= path.rpartition('/')[2] for cut in at)}/{len(at) + 1}"))
+    elif key in (sm.TEMPLATES, *sm.FILES) and key in mapping:
+        line = read_as_text(path, mapping[key], tree, mapping) if quiet else mapping[key]
+    elif module != path and module in mapping:
+        if quiet:
+            line = read_as_text(path, mapping[module], tree, mapping)
+        else:
             keys = module_keys(change, module, mapping, diff)
             if module in keys and any(k.startswith(module + ":") for k in mapping):
                 notes.append(f"# whole file {path}: {why_whole(change, module, mapping)}")
-            for part in keys:
-                for run in mapping[part]:
-                    add(*run)
-        elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
-            notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
-        elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
-            notes.append(f"# no suite mapping: {shell_quote(u(path))}, these preflight.sh guards list it: {' '.join(due)}")
-        else:
-            notes.append("# no suite mapping: " + shell_quote(u(path)))
+            line = [run for part in keys for run in mapping[part]]
+    elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
+        notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
+    elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
+        notes.append(f"# no suite mapping: {shell_quote(u(path))}, these preflight.sh guards list it: {' '.join(due)}")
+    else:
+        notes.append("# no suite mapping: " + shell_quote(u(path)))
+    if quiet and not notes:
+        notes.append(f"# no code differs in {shell_quote(u(path))}, so only suites that may read it as text are listed")
+    for run in line:
+        add(runs, *run)
+    return runs, notes
 
-    result = notes
-    if options:
-        result += OPTIONS
+
+def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, list[str]]:
+    """The runs whose green at sha is void, and a note on each owed run."""
+    by_map = {path: select(Change(path), [], tree, mapping)[0] for path in changed}
+
+    def why(suite: str, section: str) -> str:
+        for path in changed:
+            args = by_map[path].get(suite)
+            if args is not None and (not args or any(arg in section for arg in args)) or reads(suite, section, path):
+                return path
+        return ""
+
+    void: Runs = {}
+    notes = [f"# void at {sha}: every unit module, as each may read {shell_quote(u(changed[0]))}" if changed
+             else f"# still counts at {sha}: every unit module"]
+    for suite, args in sorted(runs.items()):
+        if suite.startswith(UNITS):
+            if changed:
+                void[suite] = args
+            continue
+        if suite != PYRIGHT and suite != HOSTILE_RUNNER and "macos" not in platforms_of(suite):
+            void[suite] = args  # its green is CI's, at each head
+            continue
+        listed = sm.sections(tree, suite) if suite == FLEET else sorted(args)
+        assert not isinstance(listed, str)  # the map's check read them
+        chosen = [one for one in listed or [""] if suite != FLEET or not args or any(arg in one for arg in args)]
+        verdicts: dict[str, list[str]] = {}
+        for one in chosen:
+            verdicts.setdefault(why(suite, one), []).append(one)
+        for path, some in sorted(verdicts.items()):
+            what = (suite if suite == PYRIGHT else shell_quote(u(suite))) + ("" if some == [""] else " " + shlex.join([u(one) for one in some]))
+            notes.append(f"# void at {sha}: {what}, which reads {shell_quote(u(path))}" if path
+                         else f"# still counts at {sha}: {what}")
+        gone = [one for path, some in verdicts.items() if path for one in some]
+        if gone:
+            void[suite] = args if len(gone) == len(chosen) else {*gone}
+    return void, notes
+
+
+def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
+             since: tuple[str, list[str]] | None = None) -> list[str]:
+    """The notes and commands for the diff; ``since`` is --carry's commit and the paths changed after it."""
+    runs: Runs = {}
+    result: list[str] = []
+    for change in diff:
+        selected, notes = select(change, diff, tree, mapping)
+        result += notes
+        for path, args in selected.items():
+            add(runs, path, *args)
+    package = any(change.path.startswith("lib/") for change in diff)
     if package:
-        result += ["npx --yes pyright@1.1.414", UNIT_NOTE]
+        add(runs, PYRIGHT)
+    if since:
+        runs, notes = carry(runs, *since, tree, mapping)
+        result += notes
+    if any(change.path.startswith(sm.PACKAGE + "/prreview/") for change in diff) and (since is None or since[1]):
+        result += OPTIONS
+    if PYRIGHT in runs:
+        result.append(PYRIGHT)
+    if package:
+        result.append(UNIT_NOTE)
+    units = [path for path in sorted(runs) if path.startswith(UNITS)]
+    if units:
+        result.append(" ".join([UNIT_RUN, *(shlex.quote(u(path[len(UNITS):-3])) for path in units)]))
+    whole: list[str] = []
     mac: list[str] = []
     for path, args in sorted(runs.items()):
-        if path.startswith(UNITS):
-            module = "ludics.tests." + u(path[len(UNITS):-3])
-            result.append(shlex.join(["scripts/py", "-m", "unittest", module]))
+        if path in units or path == PYRIGHT:
+            continue
+        if path == HOSTILE_RUNNER:
+            at = shlex.quote(u("|".join(cuts(tree, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS"))))
+            result += [f"env PR_REVIEW_HOSTILE_CUTS={at} {path} --shard {shard}" for shard in sorted(args)]
             continue
         platforms = platforms_of(path)
         if "macos" not in platforms:
             result.append(f"# CI on {', '.join(platforms)}: " + shell_quote(u(path)))
+            continue
+        if path == FLEET and not args:
+            whole = launcher(tree)
             continue
         words = [quoted(u(path)), *([JOBS] if path == FLEET else []), *sorted(quoted(u(arg)) for arg in args)]
         if path.endswith(".py"):
@@ -427,11 +659,23 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> list[str]:
         elif path == "ship-pr/scripts/test-post-merge-cleanup.sh":
             words.insert(0, "env SHIP_PR_TEST_JOBS=4")
         mac.append(" ".join(words))
-    result += bash32(mac)
-    return [*result, SWEEP_NOTE, CARRY_NOTE] if diff else result
+    result += [*whole, *bash32(mac)]
+    return [*result, SWEEP_NOTE, CARRIED_NOTE if since else CARRY_NOTE] if diff else result
+
+
+def changed_since(args: list[str], sha: str) -> list[str]:
+    """The paths that differ between sha and the head, or between their two merge bases."""
+    base, head = endpoints(args)
+    pairs = [(sha, head), tuple(git("merge-base", base, tip).strip() for tip in (sha, head))]
+    return sorted({lat(path) for old, new in pairs for path in git(
+        "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", old, new, "--").split("\0")[:-1]})
 
 
 def run(args: list[str]) -> int:
+    since = None
+    if len(args) >= 4 and args[0] == "--base" and args[-2] == "--carry":
+        args, sha = args[:-2], commit(args[-1])
+        since = sha[:12], changed_since(args, sha)
     tree = Tree(os.getcwd())
     diff = changes(args)
     mapping = sm.read_suite_map(Report(actions=False), tree)
@@ -444,7 +688,7 @@ def run(args: list[str]) -> int:
         if unread:
             cli.say(f"# uncommitted changes were not read, in {shell_quote(u(lat(unread[0])))}"
                     + (f" and {len(unread) - 1} more" if len(unread) > 1 else ""))
-    for line in commands(diff, tree, mapping):
+    for line in commands(diff, tree, mapping, since):
         cli.say(line)
     return 0
 
