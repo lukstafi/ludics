@@ -3,9 +3,9 @@
     scripts/py -m ludics.bash5 <pr>      (owner/name#N, or N in the checkout of the PR's own branch)
 
 Joins three readings: the runs ``ludics.owed`` selects for the diff from the merge base with
-origin/<the PR's base branch>, the jobs of skill-scripts.yml that name each run, and the check runs
-at the PR's head. Run it from the root of a clean checkout of that head, with origin fetched. The
-table goes to stdout, as Markdown for the PR body.
+the tip GitHub gives for the PR's base branch, the jobs of skill-scripts.yml that name each run, and
+the check runs at the PR's head. Run it from the root of a clean checkout of that head which has
+fetched that tip. The table goes to stdout, as Markdown for the PR body.
 
 THE TABLE IS WHOLE OR NOT PRINTED. A run is recorded only by a job that concluded ``success`` at the
 head. When any owed run has no such job, stdout stays empty and stderr names each one, with its job:
@@ -22,24 +22,25 @@ Boundary (closed):
   every unit module, so every shard.
 - A pull request's jobs run on its merge with the base branch. Where the base moved an owed run to
   another job or shard after the merge base, which of the two ran it is not known, so the run is
-  named as unrecorded. This reads origin's branch as last fetched.
+  named as unrecorded.
 - What ``owed`` does not select is not here, and the changed paths it maps to no suite are listed
   under the table. The Git Bash and macOS runs are no jobs of skill-scripts.yml, and not here either.
 
-Exit: 0 with the table, 1 when it would not be whole, 2 for a usage error or a checkout that is not
-the PR's head, 3 when GitHub did not answer.
+Exit: 0 with the table, 1 when it would not be whole, 2 for a usage error, a checkout that is not
+the PR's head or lacks the base's tip, or a head the base already holds, 3 when GitHub did not answer.
 """
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
-from ludics import cijobs, cli, owed
+from ludics import cijobs, cli, owed, proc
 from ludics.checkprompts import suitemap as sm
 from ludics.checkprompts.bytes_view import lat, u
 from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Report, Tree
 from ludics.prreview import budget
+from ludics.prreview.branchtip import REF_JQ, encode_ref
 from ludics.prreview.checkruns import conclusion_class
 from ludics.prreview.clock import clock_from_env, plain_sleep
 from ludics.prreview.core import GhOk, GhSession, load_config, pr_arg, shell_quote
@@ -69,6 +70,7 @@ class Plan:
     names: Mapping[str, str]
     words: Mapping[str, set[str]]
     cuts: Mapping[str, list[str]]
+    sections: Mapping[str, int]  # the launcher's, in its order, each with its shard
 
     def jobs(self, word: str, shard: int | None = None) -> list[Job]:
         """The jobs that name the word; of a matrix, that shard or every one. A matrix is a job that
@@ -98,27 +100,33 @@ class Check:
     rid: int
 
 
-def plan_of(workflow: str, units: str) -> Plan:
+def plan_of(workflow: str, units: str, launcher: str) -> Plan:
+    names = sm.section_names(launcher)
+    if not isinstance(names, list):
+        cli.exit_with(2, f"cannot read the sections of {owed.FLEET}: {names or 'it declares none'}")
+    at = owed.cut_list(workflow, SKILL_SCRIPTS, "FLEET_WORKER_TEST_CUTS")
     blocks = cijobs.job_blocks(cijobs.code(workflow))
     return Plan(
         {key: u(next((line.removeprefix("    name: ") for line in lines if line.startswith("    name: ")), key))
          for key, lines in blocks.items()},
         {key: cijobs.words(lines) for key, lines in blocks.items()},
-        {owed.FLEET: owed.cut_list(workflow, SKILL_SCRIPTS, "FLEET_WORKER_TEST_CUTS"),
+        {owed.FLEET: at,
          owed.HOSTILE_RUNNER: owed.cut_list(workflow, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS"),
-         UNIT_RUNNER: cijobs.code(units).split()})
+         UNIT_RUNNER: cijobs.code(units).split()},
+        {name: sum(cut in at for cut in names[:i + 1]) for i, name in enumerate(names)})
 
 
 def plan_at(rev: str) -> Plan:
-    return plan_of(*(lat(owed.git("show", f"{rev}:{path}")) for path in (SKILL_SCRIPTS, UNIT_CUTS)))
+    return plan_of(*(lat(owed.git("show", f"{rev}:{path}")) for path in (SKILL_SCRIPTS, UNIT_CUTS, owed.FLEET)))
 
 
 def span(text: str) -> str:
     return "`" + text.replace("|", "\\|") + "`"
 
 
-def place(suite: str, args: set[str], plan: Plan, sections: Sequence[str]) -> list[Row]:
-    """The run as the table's rows, each with the jobs that are its record."""
+def place(suite: str, args: set[str], plan: Plan, sections: Collection[str]) -> list[Row]:
+    """The run as the table's rows, each with the jobs that are its record. The sections are the
+    head's, whichever plan places them: one that only the base branch has is not the PR's to owe."""
     if suite == ALL_UNITS:
         return [(suite, plan.jobs(UNIT_RUNNER))]
     if suite.startswith(owed.UNITS):
@@ -131,12 +139,10 @@ def place(suite: str, args: set[str], plan: Plan, sections: Sequence[str]) -> li
         return [(span(f"{suite} --shard {arg}"), plan.jobs(suite, int(arg.split("/")[0]))) for arg in sorted(args)]
     if suite != owed.FLEET or not args:
         return [(span(u(suite)), plan.jobs(suite))]
-    parts: dict[int, list[str]] = {}
-    shard = 0
+    parts: dict[int | None, list[str]] = {}
     for section in sections:
-        shard += section in plan.cuts[suite]
         if any(arg in section for arg in args):
-            parts.setdefault(shard, []).append(section)
+            parts.setdefault(plan.sections.get(section), []).append(section)
     return [(f"{span(u(suite))}: {', '.join(span(u(one)) for one in some)}", plan.jobs(suite, i)) for i, some in parts.items()]
 
 
@@ -155,11 +161,11 @@ def judge(job: Job, checks: Mapping[str, list[Check]]) -> tuple[str, str]:
     return "", "has no check run at this head"
 
 
-def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], sections: Sequence[str],
-           checks: Mapping[str, list[Check]]) -> tuple[list[str], list[str]]:
+def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str, list[Check]]) -> tuple[list[str], list[str]]:
     """The table's rows, and what keeps it from being whole. The plans are the head's, the merge
     base's and the base branch's."""
     head, start, base = plans
+    sections = head.sections
     if owed.PYRIGHT in runs:
         runs = {suite: args for suite, args in runs.items() if not suite.startswith(owed.UNITS)} | {ALL_UNITS: set()}
     rows: list[str] = []
@@ -215,13 +221,18 @@ def run(args: list[str]) -> int:
         cli.exit_with(2, "this checkout has uncommitted changes, so what it owes is not the head's: commit them first")
     tree = Tree(os.getcwd())
     mapping = sm.read_suite_map(Report(actions=False), tree)
-    sections = sm.sections(tree, owed.FLEET)
-    if mapping is None or not isinstance(sections, list):
-        cli.exit_with(2, "invalid suite map or launcher sections, no table made")
-    base = f"refs/remotes/origin/{branch}"
-    runs, _, bare = owed.owe(owed.changes(["--base", base]), tree, mapping)
+    if mapping is None:
+        cli.exit_with(2, "invalid suite map, no table made")
+    # GitHub's answer, not a remote's ref here, which may be a fork's or an old one.
+    base = read(session, f"the tip of {shell_quote(branch)}", f"repos/{target.repo}/git/ref/heads/{encode_ref(branch)}",
+                "--jq", REF_JQ).strip()
+    if proc.run_tool("git", ["cat-file", "-e", base + "^{commit}"]).rc:
+        cli.exit_with(2, f"this checkout does not have {base}, the tip of {shell_quote(branch)}: fetch it from {target.repo} first")
     start = owed.git("merge-base", base, sha).strip()
-    rows, gaps = record(runs, (plan_at(sha), plan_at(start), plan_at(base)), sections, read_checks(session, target.repo, sha))
+    if start == sha:
+        cli.exit_with(2, f"{shell_quote(branch)} already holds {sha}, the head of {pr}, so there is no diff to read")
+    runs, _, bare = owed.owe(owed.changes(["--base", base]), tree, mapping)
+    rows, gaps = record(runs, (plan_at(sha), plan_at(start), plan_at(base)), read_checks(session, target.repo, sha))
     if gaps:
         cli.exit_with(1, f"no table for {pr} at {sha}, since these are no record yet:\n" + "\n".join(f"- {gap}" for gap in gaps))
     if rows:

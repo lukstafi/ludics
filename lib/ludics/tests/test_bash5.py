@@ -16,11 +16,11 @@ from ludics.checkprompts.tree import Tree
 from ludics.tests.fake import Answer, FakeTool, When
 
 ROOT = Path(__file__).resolve().parents[3]
-GUARDS, HELPERS = "small guards (ubuntu)", "fleet helpers (ubuntu)"
+GUARDS, LINT, HELPERS = "small guards (ubuntu)", "syntax, shellcheck, mode bits, parse guard", "fleet helpers (ubuntu)"
 WAKE = "wake-lab (ubuntu)"
 PYRIGHT = "python package, pyright (ubuntu)"
 LAUNCHER = "fleet launcher, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)"
-PLAN = bash5.plan_of(*((ROOT / path).read_text(encoding="utf-8") for path in (SKILL_SCRIPTS, bash5.UNIT_CUTS)))
+PLAN = bash5.plan_of(*((ROOT / path).read_text(encoding="utf-8") for path in (SKILL_SCRIPTS, bash5.UNIT_CUTS, owed.FLEET)))
 
 
 def matrix(template: str, runner: str) -> list[str]:
@@ -68,7 +68,7 @@ class Command(unittest.TestCase):
 
     def setUp(self) -> None:
         self.git("checkout", "-q", "-f", "-B", "edit", "main")
-        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.base = self.git("rev-parse", "main")
         self.gh = self.enterContext(FakeTool("gh"))
 
     def edit(self, *paths: str) -> str:
@@ -79,12 +79,12 @@ class Command(unittest.TestCase):
         return self.commit()
 
     def base_moves(self, path: str, old: str, new: str) -> None:
-        self.git("checkout", "-q", "--detach", "refs/remotes/origin/main")
+        self.git("checkout", "-q", "--detach", self.base)
         target = Path(self.tmp) / path
         text = target.read_text(encoding="utf-8")
         self.assertIn(old, text)
         target.write_text(text.replace(old, new, 1), encoding="utf-8")
-        self.git("update-ref", "refs/remotes/origin/main", self.commit())
+        self.base = self.commit()
         self.git("checkout", "-q", "edit")
 
     def ask(self, head: str, *checks: tuple[str, str | None], fail: str = "") -> proc.Completed:
@@ -94,6 +94,7 @@ class Command(unittest.TestCase):
         pull = {"head": {"sha": head}, "base": {"ref": "main"}}
         self.gh.route(
             (When(text=("/check-runs?",)), Answer(1, stderr=fail) if fail else Answer(stdout=json.dumps({"check_runs": listed}), jq=True)),
+            (When(has=("repos/o/r/git/ref/heads/main",)), Answer(stdout=json.dumps({"object": {"sha": self.base}}), jq=True)),
             (When(has=("repos/o/r/pulls/7",)), Answer(stdout=json.dumps(pull), jq=True)))
         env = {**os.environ, "SHIP_PR_STATE_DIR": self.state, "SHIP_PR_API_ATTEMPTS": "1"}
         return proc.run_tool(str(ROOT / "scripts/py"), ["-m", "ludics.bash5", "o/r#7"], cwd=self.tmp, env=env)
@@ -179,6 +180,25 @@ class Command(unittest.TestCase):
         self.refused(done, "- scripts/test-wake-lab.sh: the base branch has moved it")
         self.assertNotIn("test-py.sh", done.stderr)
 
+    def test_the_base_moved_a_section_over_a_cut(self) -> None:
+        """The cut list is the same; the section's place in the suite is not."""
+        head = self.edit("scripts/check-silent-setup.sh")
+        checks = [(name, "success") for name in [LINT, *UNIT_SHARDS, *matrix(LAUNCHER, owed.FLEET)]]
+        done = self.ask(head, *checks)
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn(f"| `{owed.FLEET}`: `section call listing`", done.stdout)
+        moved = '  "section call listing"\n'
+        self.base_moves(owed.FLEET, moved, "")
+        self.base_moves(owed.FLEET, "SECTIONS=(\n", "SECTIONS=(\n" + moved)
+        self.refused(self.ask(head, *checks), f"- {owed.FLEET}: the base branch has moved it")
+
+    def test_a_base_that_gives_no_diff(self) -> None:
+        head = self.edit("scripts/test-wake-lab.sh")
+        self.base = "1" * 40
+        self.refused(self.ask(head, (WAKE, "success")), f"does not have {'1' * 40}, the tip of main: fetch it from o/r first", rc=2)
+        self.base = head
+        self.refused(self.ask(head, (WAKE, "success")), f"main already holds {head}", rc=2)
+
     def test_nothing_owed(self) -> None:
         (Path(self.tmp) / "NOTES.md").write_text("new\n", encoding="utf-8")
         done = self.ask(self.commit())
@@ -193,9 +213,6 @@ class Placing(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.tree = Tree(str(ROOT))
-        sections = suitemap.sections(cls.tree, owed.FLEET)
-        assert isinstance(sections, list)
-        cls.sections: list[str] = sections
 
     def listed(self, *command: str, env: dict[str, str]) -> list[str]:
         done = proc.run_tool(command[0], command[1:], cwd=str(ROOT), env={**os.environ, **env})
@@ -204,7 +221,7 @@ class Placing(unittest.TestCase):
 
     def test_each_section_is_in_the_shard_that_runs_it(self) -> None:
         at = PLAN.cuts[owed.FLEET]
-        rows = bash5.place(owed.FLEET, {""}, PLAN, self.sections)
+        rows = bash5.place(owed.FLEET, {""}, PLAN, PLAN.sections)
         self.assertEqual(len(rows), len(at) + 1)
         for i, (what, jobs) in enumerate(rows):
             own = self.listed(owed.FLEET, "--list", "--shard", f"{i}/{len(at) + 1}", env={"FLEET_WORKER_TEST_CUTS": "|".join(at)})
@@ -216,20 +233,20 @@ class Placing(unittest.TestCase):
         for i in range(total):
             for module in self.listed("scripts/py", bash5.UNIT_RUNNER, "--shard", f"{i}/{total}", "--list", env={}):
                 suite = "lib/" + module.replace(".", "/") + ".py"
-                [(what, jobs)] = bash5.place(suite, set(), PLAN, self.sections)
+                [(what, jobs)] = bash5.place(suite, set(), PLAN, PLAN.sections)
                 self.assertEqual((what, [job.name for job in jobs]), (f"`{module}`", [f"python unit tests, shard {i} of {total} (ubuntu)"]))
 
     def test_every_suite_has_a_job(self) -> None:
         for suite in [*suitemap.suites(self.tree), owed.PYRIGHT, bash5.ALL_UNITS]:
             with self.subTest(suite):
-                for _, jobs in bash5.place(suite, set(), PLAN, self.sections):
+                for _, jobs in bash5.place(suite, set(), PLAN, PLAN.sections):
                     self.assertTrue(jobs)
                     self.assertFalse([job.name for job in jobs if "${{" in job.name])
         # The hostile job's own check runs in each of its rows.
-        [(_, jobs)] = bash5.place("ship-pr/scripts/test-pr-review-hostile.py", set(), PLAN, self.sections)
+        [(_, jobs)] = bash5.place("ship-pr/scripts/test-pr-review-hostile.py", set(), PLAN, PLAN.sections)
         total = len(PLAN.cuts[owed.HOSTILE_RUNNER]) + 1
         self.assertEqual(len(jobs), total)
-        [(what, jobs)] = bash5.place(owed.HOSTILE_RUNNER, {f"1/{total}"}, PLAN, self.sections)
+        [(what, jobs)] = bash5.place(owed.HOSTILE_RUNNER, {f"1/{total}"}, PLAN, PLAN.sections)
         self.assertEqual((what, [job.name for job in jobs]), (f"`{owed.HOSTILE_RUNNER} --shard 1/{total}`",
                                                              [f"pr-review fixtures, hostile runner, shard 1 of {total} (ubuntu)"]))
 
