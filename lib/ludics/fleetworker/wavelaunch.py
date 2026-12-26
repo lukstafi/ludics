@@ -85,7 +85,9 @@ to 1 for ``pre-start`` or ``not-started``, otherwise 4 (a contradictory ``starte
 Only this verb's own usage errors return 2 on the single-task path.
 Steps 1-3 write ``pre-start``; steps 5-7 (after worker startup) always write ``started``,
 including on a post-start lease loss (exit 6). A write failure prints a ``WAVE LAUNCH STATUS NOTE``
-on stderr and leaves the exit status unchanged. The file is under THE OUTPUT RULE (outputs.py), read
+on stderr and leaves the exit status unchanged. A running driver can be older than this file (ludics#2032):
+it ignores a field it does not know, so a new fact gets a new field and none of these changes its meaning.
+The file is under THE OUTPUT RULE (outputs.py), read
 against what this verb reads or keeps: the wave file, the task's manifest, lock and brief, and any place in
 ``reserve/``, since only the manifest, read under the lock, names the legs' payloads there.
 
@@ -213,8 +215,9 @@ class Record:
 
 def record_of(raw: Any) -> Record | None:
     """The record, or None when it is not the shape prep writes: every text a string, ``remote`` a
-    boolean, ``allow_rival`` a list of strings, each leg its four texts, a triage owner's ``triage``
-    and ``triage_halt`` (both nonempty strings, or neither), and no other key."""
+    boolean, ``allow_rival`` a list of strings, each leg its four texts, and a triage owner's ``triage``
+    and ``triage_halt`` (both nonempty strings, or neither). A key it does not know, there or in a leg, is
+    ignored (ludics#2032): prep can be newer than a running driver, which reads the record for its host and base."""
     if not isinstance(raw, dict):
         return None
     data = cast(dict[str, Any], raw)
@@ -223,7 +226,7 @@ def record_of(raw: Any) -> Record | None:
     triage = {key: data[key] for key in TRIAGE if key in data}
     if triage and (set(triage) != set(TRIAGE) or not all(isinstance(v, str) and v.strip() for v in triage.values())):
         return None
-    if set(data) - set(TRIAGE) != {*TEXTS, "remote", "allow_rival", "legs"} or not all(isinstance(data[key], str) for key in TEXTS):
+    if not data.keys() >= {*TEXTS, "remote", "allow_rival", "legs"} or not all(isinstance(data[key], str) for key in TEXTS):
         return None
     if not isinstance(data["remote"], bool) or not isinstance(legs, list) or not isinstance(rivals, list):
         return None
@@ -231,7 +234,7 @@ def record_of(raw: Any) -> Record | None:
         return None
     made: list[Leg] = []
     for entry in cast(list[Any], legs):
-        if not isinstance(entry, dict) or set(cast(dict[str, Any], entry)) != set(LEG_TEXTS):
+        if not isinstance(entry, dict) or not cast(dict[str, Any], entry).keys() >= set(LEG_TEXTS):
             return None
         leg = cast(dict[str, Any], entry)
         if not all(isinstance(leg[key], str) and leg[key] for key in LEG_TEXTS):
@@ -286,7 +289,7 @@ def write_wave_launch_status(path: str, rc: int, wave_name: str, task: str, host
 
 
 def read_wave_launch_status(path: str, rc: int, wave_name: str, task: str, host: str, launch_id: str) -> dict[str, Any] | None:
-    """Read ``wave launch --status`` fail-closed: exact schema, matching exit/wave/task/host/launch_id, known outcome."""
+    """Read ``wave launch --status`` (``read_status_file``): matching exit/wave/task/host/launch_id, known outcome."""
     return read_status_file(
         path,
         {"exit": rc, "wave": wave_name, "task": task, "host": host, "launch_id": launch_id},

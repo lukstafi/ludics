@@ -123,7 +123,9 @@ def write_status_file(path: str, fields: dict[str, Any], note_prefix: str) -> No
 
 
 def read_status_file(path: str, expected: dict[str, Any], outcomes: tuple[str, ...]) -> dict[str, Any] | None:
-    """Read a JSON status file fail-closed: exact key set, matching expected fields, known outcome."""
+    """Read a JSON status file, its known fields fail-closed: all present, the expected ones matching, a known
+    outcome. A key it does not know is ignored (ludics#2032): the command that wrote the file can be newer than a
+    running driver."""
     try:
         with open(path, encoding="utf-8") as f:
             data: Any = json.load(f)
@@ -132,7 +134,7 @@ def read_status_file(path: str, expected: dict[str, Any], outcomes: tuple[str, .
     if not isinstance(data, dict):
         return None
     st = cast(dict[str, Any], data)
-    if (set(st) != {*expected, "outcome"}
+    if (not st.keys() >= {*expected, "outcome"}
             or st["outcome"] not in outcomes
             or any(type(st[key]) is not type(val) or st[key] != val for key, val in expected.items())):
         return None
@@ -146,7 +148,7 @@ def write_launch_status(path: str, rc: int, host: str, worker: str, outcome: str
 
 
 def read_launch_status(path: str, rc: int, host: str, worker: str) -> dict[str, Any] | None:
-    """Read ``launch --status`` fail-closed: exact schema, matching exit/host/worker, known outcome."""
+    """Read ``launch --status`` (``read_status_file``): matching exit/host/worker, known outcome."""
     return read_status_file(path, {"exit": rc, "host": host, "worker": worker}, LAUNCH_OUTCOMES)
 
 

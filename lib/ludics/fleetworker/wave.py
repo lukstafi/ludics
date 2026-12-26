@@ -334,7 +334,7 @@ import re
 import shlex
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
@@ -1063,6 +1063,12 @@ def last_line(path: str) -> str | None:
     except OSError:
         return None
     return lines[-1] if lines else None
+
+
+def unknown_keys(found: Iterable[object], known: Collection[str]) -> str:
+    """The keys of ``found`` outside ``known``, for a refusal to name: JSON-quoted, so one line whatever the
+    file holds; "" when there is none."""
+    return ", ".join(sorted(json.dumps(key) for key in found if key not in known))
 
 
 def utc_now() -> str:

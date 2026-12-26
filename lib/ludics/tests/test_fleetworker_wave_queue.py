@@ -1891,6 +1891,41 @@ class Queue(DriveCase):
             self.assertEqual(launch[:4], ["wave", "launch", self.path, "t50"])
         self.assertEqual(self.attention(), [])
 
+    def test_stale_reprep_refuses_an_approval_with_a_key_the_driver_does_not_know_and_names_it(self) -> None:
+        path = self.reassigned_prep()
+        with open(path) as f:
+            manifest = json.load(f)
+        approval = {**manifest["reassignment"], "until": "noon"}
+        checkpoint = {"task": "t50", "worker": "", "session": "", "turn": wavedrive.LAUNCH, "kind": "launch", "status": "unpreparing",
+                      "reassignment": approval}
+        os.makedirs(os.path.join(self.wavedir, "logs"), exist_ok=True)
+        for where, prepared, ledger in (("manifest", {**manifest, "reassignment": approval}, ""),
+                                        ("the ledger's checkpoint", manifest, json.dumps(checkpoint) + "\n")):
+            with self.subTest(where=where):
+                self.write("prep/t50.json", json.dumps(prepared))
+                self.write("logs/drive.jsonl", ledger)
+                with self.world():
+                    rc, out = self.once()
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(self.launched(), [])
+                self.assertIn("DRIVE ATTENTION t50 launch: the stale re-prep has no matching reassignment approval", out)
+                self.assertIn('(the saved one has unknown key(s) "until")', out)
+
+    def test_a_stale_launch_record_with_a_key_the_driver_does_not_know_is_still_un_prepared(self) -> None:
+        """ludics#2114: a driver that read no record would not see the old base. It asked for the launch, which
+        ``wave launch`` or the base gate then refused, where it had to un-prepare the task."""
+        self.queue({"task": "t50", "profile": "sol", "host": "far"})
+        self.rows = [row("t50", state="pending")]
+        self.manifest("t50", "far", A)
+        with open(os.path.join(self.wavedir, "prep", "t50.json")) as f:
+            manifest = json.load(f)
+        manifest["launch"]["extra"] = 1
+        self.write("prep/t50.json", json.dumps(manifest))
+        with self.world():
+            rc, out = self.once()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.launched(), [["wave", "unprep", self.path, "t50"]], out)
+
     def test_stale_reprep_can_restart_before_recording_the_result_of_unprep(self) -> None:
         path = self.reassigned_prep()
         execute = self.execute
@@ -2415,7 +2450,7 @@ class Queue(DriveCase):
         self.manifest("t50", "far", B)
         with self.world():
             self.rc = {"wave launch": 6}
-            self.launch_status = {"outcome": "pre-start"}
+            self.launch_status = {"outcome": "pre-start", "extra": 1}  # a field a newer wave launch writes (ludics#2114)
             rc, out = self.once()
             self.assertEqual(rc, 1, out)
             self.assertIn("DRIVE t50 launch: launch lease-lost:", out)
@@ -2449,7 +2484,7 @@ class Queue(DriveCase):
             ("wrong-task", {"task": "t99", "outcome": "pre-start"}),
             ("wrong-host", {"host": "mac", "outcome": "pre-start"}),
             ("wrong-launch-id", {"launch_id": "wv-t50-99", "outcome": "pre-start"}),
-            ("extra-key", {"outcome": "pre-start", "extra": 1}),
+            ("unknown-outcome", {"outcome": "new-outcome", "extra": 1}),
         ]
         for name, status in bad_statuses:
             with self.subTest(case=name):

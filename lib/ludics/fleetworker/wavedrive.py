@@ -868,11 +868,11 @@ from ludics.fleetworker.execution import field, listing, record_list
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
 from ludics.fleetworker.wave import (DELIVER, LAUNCH, USAGE, WAKE, WINDOW, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave,
-                                     parse_wave, read_jsonl, save_quiet, shim, turn_label as label, utc_now)
+                                     parse_wave, read_jsonl, save_quiet, shim, turn_label as label, unknown_keys, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import PLAN_GATE_WAITING, Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
-    CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
+    CONFIG_CHANGED, CONFIG_CHANGED_LINE, REASSIGNMENT_KEYS, REASSIGNMENT_REASON_PROBLEM, TASK, TIERS, Stop, config_drift, launch_config,
     reassignment_of, reassignment_row, resolve_subject, stage_problem, unreadable_wave, valid_reassignment_reason,
 )
 from ludics.fleetworker.waveunprep import FENCE, HOST_READ_LINE, HOST_STATUS_ARG, HOST_UNREAD, KEEP_PREP, legacy_reassignment
@@ -3269,7 +3269,8 @@ class Driver:
         return cast(dict[str, Any], data) if isinstance(data, dict) else {}
 
     def approved_reassignment(self, queued: Queued, saved: object, host: str) -> dict[str, str] | None:
-        """The matching saved approval, or None when the queue's resolved inputs require attention."""
+        """The matching saved approval, or None when the queue's resolved inputs require attention. A key this
+        driver does not know is no match: it may be a condition of the approval (waveprep's ``REASSIGNMENT_KEYS``)."""
         if not isinstance(saved, dict):
             return None
         approval = cast(dict[str, object], saved)
@@ -3408,8 +3409,12 @@ class Driver:
             if (approval is None
                     or (checkpoint is not None and checkpoint["reassignment"] != approval)
                     or (row is not None and any(row.get(key, "") != value for key, value in reassignment_row(approval).items()))):
+                held = (manifest.get("reassignment"), checkpoint["reassignment"] if checkpoint is not None else None)
+                unknown = unknown_keys({key for one in held if isinstance(one, dict) for key in cast(dict[object, object], one)}, REASSIGNMENT_KEYS)
                 return self.attention(slot, LAUNCH, "launch", "the stale re-prep has no matching reassignment approval for its"
-                                      " wave, issue or source, effective profile, host and reason. Re-prep and launch are yours.")
+                                      " wave, issue or source, effective profile, host and reason"
+                                      + (f" (the saved one has unknown key(s) {unknown})" if unknown else "")
+                                      + ". Re-prep and launch are yours.")
         bound = ["--reassignment-approval", json.dumps(approval)] if approval is not None else []
         if stale:
             # A STALE PREPARED TASK (the header): un-prepared here, prepared again at the tip on a later tick.

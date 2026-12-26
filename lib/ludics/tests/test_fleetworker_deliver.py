@@ -397,6 +397,35 @@ class WaveDeliver(DeliverCase):
             rc, out, _ = captured(driver.round)
             self.assertEqual((rc, out), (0, ""))
 
+    def test_a_delivery_with_a_key_the_driver_does_not_know_is_not_sent_and_the_refusal_names_it(self) -> None:
+        with self.world():
+            self.park_at_attention()
+            rc, out, _ = self.deliver("t42", "--turn", "0", "--message", self.msg_path, "--when-ready", "--for-request", "req-rog-1")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(self.deliver("--ready", "t42-1")[0], 0)
+            kept = self.load_delivery("t42-1")
+            path = os.path.join(self.wavedir, "deliveries", "t42-1.json")
+            snap = kept["basis"]["requests"]["req-rog-1"]
+            for where, record, said in (
+                ("record", {**kept, "until": "noon"}, 'unknown key(s) "until"'),
+                ("conditions", {**kept, "conditions": {**kept["conditions"], "until": "noon"}}, 'conditions has unknown key(s) "until"'),
+                ("basis", {**kept, "basis": {**kept["basis"], "until": "noon"}}, 'basis has unknown key(s) "until"'),
+                ("request", {**kept, "basis": {**kept["basis"], "requests": {"req-rog-1": {**snap, "until": "noon"}}}},
+                 "basis.requests snapshot for 'req-rog-1' has unknown key(s) \"until\""),
+            ):
+                with self.subTest(where=where):
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(record, f)
+                    rc, out = self.once()
+                    self.assertEqual(rc, 0, out)
+                    self.assertIn("DRIVE ATTENTION deliveries deliver: unreadable or invalid delivery record t42-1.json", out)
+                    self.assertIn(said, out)
+                    self.assertEqual(self.sent_payloads, [])
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(kept, f)
+            rc, out = self.once()
+            self.assertIn("deliver answered: delivered t42-1", out)
+
     def test_tampered_snapshot_fails_closed_without_sending(self) -> None:
         with self.world():
             self.park_at_attention()
