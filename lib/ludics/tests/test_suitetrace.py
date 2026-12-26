@@ -21,6 +21,8 @@ from ludics.checkprompts.tree import Tree
 ROOT = Path(__file__).resolve().parents[3]
 ONE, TWO = "scripts/test-one.sh", "scripts/test-two.sh"
 # The jobs and suites of a small checkout; `python` and `python-unit` must be there for cijobs.
+SHARED = "Shared setup is what at least 2/3 of a suite's sections reach."
+NONE_LEFT = "0 runs left out by 0 lines of the suite map"
 JOBS = {"one": ONE, "two": TWO, "python": "", "python-unit": ""}
 
 
@@ -52,7 +54,7 @@ def workflow() -> str:
 
 
 def suite_map(text: str) -> str:
-    return f"{suitemap.HEADING}\n\n```\n{text}```\n"
+    return f"{suitemap.HEADING}\n\n{SHARED}\n\n```\n{text}```\n"
 
 
 def called(command: list[str], out: Path, tree: Path) -> tuple[int, str]:
@@ -128,7 +130,7 @@ class Constants(unittest.TestCase):
             self.assertIn("lib/ludics/a.py line 2: an import of the package", end.exception.message)
 
 
-class Verdict(unittest.TestCase):
+class Checkout(unittest.TestCase):
     """A small checkout: job one runs suite one, and job two suite two."""
 
     def setUp(self) -> None:
@@ -159,8 +161,10 @@ class Verdict(unittest.TestCase):
         rc, printed = called(["judge"], self.out, self.tree)
         return rc, printed.splitlines()
 
+
+class Verdict(Checkout):
     def test_a_map_that_misses_nothing(self) -> None:
-        self.assertEqual(self.judge(), (0, ["0 missing jobs in the suite map, 2 of 2 runs traced"]))
+        self.assertEqual(self.judge(), (0, [NONE_LEFT, "0 missing jobs in the suite map, 2 of 2 runs traced"]))
         # b.py is reached by suite one alone, by its constant.
         self.map(f"a.py\n    {ONE}\n    {TWO}\n\nb.py\n    {ONE}\n")
         self.assertEqual(self.judge()[0], 0)
@@ -168,6 +172,8 @@ class Verdict(unittest.TestCase):
     def test_a_suite_removed_from_one_line(self) -> None:
         self.map(f"a.py\n    {ONE}\n\nb.py\n    {ONE}\n    {TWO}\n")
         self.assertEqual(self.judge(), (1, [f"a.py: its line misses two, which runs stop (in {TWO})",
+                                            f"LEFT OUT a.py: {TWO} (reached by stop)",
+                                            "1 runs left out by 1 lines of the suite map",
                                             "1 missing jobs in the suite map, 2 of 2 runs traced"]))
         self.map(f"a.py\n    {ONE}\n    {TWO}\n\nb.py\n    {TWO}\n")
         self.assertEqual(self.judge()[1][0], f"b.py: its line misses one, which runs LIMIT (in {ONE})")
@@ -201,7 +207,72 @@ class Verdict(unittest.TestCase):
         self.map(f"a.py\nb.py\n    {TWO}\n")
         self.trace(TWO, {}, rc=1)
         rc, lines = self.judge()
-        self.assertEqual((rc, len(lines)), (1, 4), lines)
+        self.assertEqual((rc, len(lines)), (1, 7), lines)
+
+
+class LeftOut(Checkout):
+    """Suite two has the sections alpha, beta and gamma."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        write(self.tree, {TWO: '#!/bin/sh\nSECTIONS=(\n"alpha"\n"beta"\n"gamma"\n)\n'})
+        commit(self.tree)
+        self.sections(["go"], ["go"], ["stop"])
+
+    def sections(self, *reached: list[str]) -> None:
+        names = ("alpha", "beta", "gamma")
+        for i, functions in enumerate(reached):
+            item = suitetrace.Item(TWO, names[i], i, names)
+            record = {"commit": "HEAD", "title": item.title, "rc": 0, "reached": {"a.py": functions}}
+            write(self.out, {item.stem + ".json": json.dumps(record)})
+
+    def left(self, line: str) -> list[str]:
+        """What the report says of a line of a.py; the exit status is that of the jobs alone."""
+        self.map(f"a.py\n    {ONE}\n    {TWO} {line}\n\nb.py\n    {ONE}\n    {TWO}\n")
+        rc, lines = self.judge()
+        self.assertEqual((rc, lines[-1]), (0, "0 missing jobs in the suite map, 4 of 4 runs traced"))
+        return lines[:-1]
+
+    def test_a_section_left_out_is_named_and_shared_setup_is_not(self) -> None:
+        # Two of three sections reach `go`, the share, so only `stop` names a section.
+        want = [f"LEFT OUT a.py: {TWO} 'gamma' (reached by stop)", "1 runs left out by 1 lines of the suite map"]
+        self.assertEqual(self.left("alpha"), want)
+        self.assertEqual(self.left("gam"), [NONE_LEFT])
+        self.assertEqual(self.left(""), [NONE_LEFT])
+        # Below the share, each section that reaches it is named.
+        self.sections(["go"], ["stop"], [])
+        self.assertEqual(self.left("gamma")[0], f"LEFT OUT a.py: {TWO} 'alpha', {TWO} 'beta' (reached by go, stop)")
+
+    def test_a_suite_with_a_section_not_traced_to_a_pass_is_not_reported(self) -> None:
+        # `go` is shared setup by the whole suite, and by what is left of these traces it is alpha's alone.
+        self.map(f"a.py\n    {ONE}\n    {TWO} gamma\n\nb.py\n    {ONE}\n    {TWO}\n")
+        beta = self.out / (suitetrace.Item(TWO, "beta", 1).stem + ".json")
+        short = json.loads(beta.read_text()) | {"rc": 1, "reached": {}}
+        for name, spoil in (("short", lambda: beta.write_text(json.dumps(short))), ("missing", beta.unlink)):
+            with self.subTest(name):
+                spoil()
+                rc, lines = self.judge()
+                self.assertEqual(rc, 2)
+                self.assertTrue(lines[0].startswith(f"NOT JUDGED {TWO} 'beta': "), lines)
+                self.assertEqual(lines[1:-1], [f"NOT REPORTED {TWO}: 1 of its sections not traced to a pass, so which runs"
+                                               " its lines leave out is unknown", NONE_LEFT])
+
+    def test_a_part_that_leaves_out_a_section(self) -> None:
+        self.map(f"a.py\nb.py\n    {ONE}\n    {TWO}\n\na.py:stop\n    {TWO} alpha\n")
+        self.assertEqual(self.judge()[1][0], f"LEFT OUT a.py:stop: {TWO} 'gamma' (reached by stop)")
+
+    def test_the_share_is_the_one_line_of_the_map(self) -> None:
+        self.assertLess(suitetrace.shared_setup(Tree(str(ROOT))), 1)
+        text = suite_map(f"a.py\nb.py\n    {ONE}\n    {TWO} gamma\n")
+        write(self.tree, {suitemap.README: text.replace("2/3", "3/3")})
+        self.assertIn(f"LEFT OUT a.py: {TWO} 'alpha', {TWO} 'beta' (reached by go)", self.judge()[1])
+        for name, spoiled in (("none", text.replace(SHARED, "")), ("two", text.replace(SHARED, f"{SHARED}\n{SHARED}")),
+                              ("elsewhere", text.replace(SHARED, "") + f"\n## Next\n{SHARED}\n")):
+            write(self.tree, {suitemap.README: spoiled})
+            with self.subTest(name), self.assertRaises(cli.Exit) as end:
+                self.judge()
+            self.assertEqual(end.exception.rc, 2)
+            self.assertIn("one line in lib/ludics/README.md that says what is shared setup", end.exception.message)
 
 
 class Runs(unittest.TestCase):
