@@ -19,10 +19,10 @@ Verbs below are `~/.claude/skills/issue-wave/scripts/fleet-worker.sh <verb>`.
 2. Once the keeper that the schedule names is gone, or when there is no schedule, run `schedule take`,
    then correct the rows.
 3. Find each project's coordinator session: the `session` note on its last wave's board, else your
-   session list. Do not write to one that is resting after a close-out; when you cannot tell how long
-   it has rested, give it a full hour.
-4. Fetch, then read the last commit of `issue-wave/worker-defaults.json` on `origin/main`: a switch made
-   for a usage limit is yours to undo.
+   session list. Do not write to one that is resting after a close-out; when unsure how long it has
+   rested, give it a full hour.
+4. Fetch, then read the last commit on `origin/main` whose subject starts `Worker defaults:`. A
+   temporary switch is yours to undo.
 
 ## A project's next wave
 
@@ -52,8 +52,7 @@ The message says:
 - its share, in slots per box, to be set before launch in `wave.json` (`places`: boxes for owed runs),
   `queue.json` (`capacity`: workers per box) and `tail.md`, which every brief carries (batches per box,
   the order of heavy runs, how timing windows are announced);
-- the families the maintainer chose, where `wave defaults` gives others, and what this skill's
-  *Model families* asks of a coordinator when a model refuses a task;
+- what this skill's *Model families* asks of a coordinator when a model refuses a task;
 - when the next pause starts, and what is held;
 - note its own session id, the one messages go to (`get_session "self"`), on the board (`board note
   <wave> session=<id>`), and write to you, at yours, with the wave's id at launch and again when it
@@ -61,7 +60,7 @@ The message says:
 
 Advice sent mid-run costs interventions. When a share has to change, change one wave's at a time, and
 raise one only when the wave that gives the slots has agreed or closed; they go to waves with work
-ready. The change reaches the tasks prepared after it; running workers keep their briefs.
+ready. Running workers keep their briefs.
 
 ## Watch
 
@@ -83,16 +82,18 @@ whose end wakes you, a `sleep` say: the app pauses an idle session, and timers f
 ## Model families
 
 Ask the maintainer ahead of time, while they are around, which families the coming waves use. The
-question never blocks a launch: the current defaults apply until it is answered.
+question never blocks a launch: the current defaults apply until it is answered. The answer, and every
+temporary switch, goes into `issue-wave/worker-defaults.json`; a start message names no family.
 
-- **A usage limit is hit**: switch `issue-wave/worker-defaults.json` to another variant
-  ([Worker defaults](../issue-wave/references/coordinator-kit.md#worker-defaults)), keeping each
-  reviewer in another family than its workers. Commit it in a detached worktree at `origin/main` and
-  push it straight to `main`. The commit message names the maintainer's own choice and when the limit
-  resets; restore that choice then. After either, `refresh` each coordinator's box, since `wave
-  defaults` reads the checkout there. A live wave keeps the lineup in its `wave.json`. Where no variant
-  avoids the family in every role, reviewer and planner included, name the other models in the start
-  message, for the wave's own file.
+- **To change the file**, copy a variant over it
+  ([Worker defaults](../issue-wave/references/coordinator-kit.md#worker-defaults)). Where none fits,
+  write one in `issue-wave/worker-defaults/` for the same commit. Each reviewer stays in another family
+  than its workers. Commit in a detached worktree at `origin/main` and push straight to `main`; the
+  subject starts `Worker defaults:`, and the message names the maintainer's own choice. Then `refresh`
+  each coordinator's box, where `wave defaults` reads it. A live wave keeps its lineup.
+- **A usage limit is hit**: switch to a variant without that family in any role, and say in the
+  message when the limit resets. Restore the maintainer's choice then. An answer given during a switch
+  is the new choice to restore: commit it the same way, empty if the file stays.
 - **Only you edit that file.** A coordinator that sees a model refuse a task moves that one task to
   another family, with a reviewer in another family than the new worker, and reports it. When one family
   keeps refusing, change the default.
@@ -103,24 +104,23 @@ question never blocks a launch: the current defaults apply until it is answered.
 It starts on Tuesday morning; `next_pause` holds that date.
 
 1. From about a day and a half before, start no wave that would run past it (OCANNL's run longest).
-   Shorter waves fill the time.
 2. On Tuesday morning, tell each live coordinator to finish its scope, add no task and start no
    further post-wave round. Start no wave.
 3. When the last lease is released, at whatever hour, run the [ocannl-sweep](../ocannl-sweep/SKILL.md)
    skill.
 4. While all is settled: fix or file the sweep's failures, land the changes that no wave may be live
-   for, and do machine upkeep. The maintainer can review the week's `unreviewed` ledger rows.
+   for, and do machine upkeep.
 5. Plan every project, set the next `next_pause`, and start waves again.
 
 ## The schedule
 
-Write each change when it happens (`schedule set`), so that a fresh session can take over at any time.
-The states: `running`, until the lease is released; `closing`, from then until the project is planned
-and rested; `ready`, waiting for room; `held`, by the maintainer or for want of worthwhile work. When
-a wave has closed, clear its `shares` and keep its `wave`, which leads to its board.
+Write each change when it happens (`schedule set`), so that a fresh session can take over. The states:
+`running`, until the lease is released; `closing`, then until planned and rested; `ready`, waiting for
+room; `held`, by the maintainer or for want of worthwhile work. When a wave has closed, clear its
+`shares` and keep its `wave`, which leads to its board.
 
-You record every planning run and sweep, also one that somebody started by hand, from the run's own
-record: `planned_at` from the `Plans-checked` trailer of the published plan's commit, `last_sweep_at`
-from the start time in the report of a complete sweep. No other session takes the schedule to record
-one. When either is overdue, [age-check.sh](../scripts/age-check.sh) opens an issue, and closes it
-when every check reads fresh.
+You record every planning run and sweep, hand-started ones too, from the run's own record:
+`planned_at` from the `Plans-checked` trailer of the published plan's commit, `last_sweep_at` from the
+start time in the report of a complete sweep. No other session takes the schedule to record one. When
+either is overdue, [age-check.sh](../scripts/age-check.sh) opens an issue, and closes it when every
+check reads fresh.

@@ -14,7 +14,7 @@
 
 974 after-merge/SKILL.md
 
-1292 cross-coordinator/SKILL.md
+1284 cross-coordinator/SKILL.md
 
 2623 issue-planning/SKILL.md
 
