@@ -565,7 +565,8 @@ and makes nothing final; a corrected file is read on the next tick, and a differ
 told again. Like the gate's, its "once" is this process's (#1130's fourth item).
 A CLI entry whose task is already prepared (a prep manifest) with another ``acceptance`` than the
 entry names is final attention, and so is one prepared with ``--plan-gate`` (waveprep.py's THE PLAN GATE):
-no entry says it, so a stale re-prep would drop it. One prepared with another ``stage`` is told once per difference
+no entry says it, so a stale re-prep would drop it. Either stays the coordinator's to launch, un-prepared
+or not. One prepared with another ``stage`` is told once per difference
 (in memory, as the missing prerequisites are) and is not launched while it differs: the prepared
 worker, branch and records are what a launch would use. An entry corrected to the prepared stage
 launches on the next tick; changing the stage itself takes ``wave unprep`` first.
@@ -3137,8 +3138,9 @@ class Driver:
                     continue
                 if manifest.get("plan_gate"):
                     self.attention(slot, LAUNCH, "launch", "the task is prepared with --plan-gate, which no queue entry says, and"
-                                   " a stale one would be prepared again without it: launch it by hand (wave launch, with"
-                                   " --plan-only before the launch gate opens), or unprep it for the queue to prepare")
+                                   " a stale one would be prepared again without it: the queue leaves it to you. Launch it by hand"
+                                   " (wave launch, with --plan-only before the launch gate opens); to drop the gate, wave unprep,"
+                                   " prep it without --plan-gate and launch it by hand too")
                     continue
                 prep_acc = manifest.get("acceptance", "")
                 if not isinstance(prep_acc, str) or prep_acc != queued.acceptance:
