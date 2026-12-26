@@ -2075,6 +2075,8 @@ test_a_child_s_ssh_call_is_refused_and_fails_its_case() {
   printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$(dirname "$0")/reached"' >"$standin/ssh"
   chmod +x "$standin/ssh"
   printf '%s\r\n' '@echo off' '>>"%~dp0reached" echo %*' 'exit /b 0' >"$standin/ssh.cmd"
+  # And under a suffix the PATHEXT control below leaves in, so no lookup goes past the stand-in.
+  cp "$standin/ssh.cmd" "$standin/ssh.bat"
   suite="$root/suite.sh"
   # shellcheck disable=SC2016 # the fixture suite's text, expanded there
   printf '%s\n' 'unset GITHUB_ACTIONS' \
@@ -2091,7 +2093,8 @@ test_a_child_s_ssh_call_is_refused_and_fails_its_case() {
   assert_contains "$CONTROL_ERR" "  ssh guard-control.invalid from-bash" "and the bash child's call"
   assert_contains "$(tr -d '"' <<<"$CONTROL_ERR")" "  ssh guard-control.invalid from-python" "and the package's"
   [ ! -e "$standin/reached" ] || bail "the stand-in ssh was reached through the guard: $(cat "$standin/reached")"
-  # The controls: the guard's PATH entry reverted in a copy, then under Git Bash its `ssh.cmd` alone.
+  # The controls: the guard's PATH entry reverted in a copy, then under Git Bash its PATHEXT and its
+  # `ssh.cmd`, each alone.
   bare="$root/copy"
   copy_checkout "$bare" || bail "could not copy the checkout (setup)"
   lib="$bare/ship-pr/scripts/$LIB_BASENAME"
@@ -2105,9 +2108,15 @@ test_a_child_s_ssh_call_is_refused_and_fails_its_case() {
   MINGW* | MSYS* | CYGWIN*)
     rm -f "$standin/reached"
     { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")"; cat "$suite.body"; } >"$root/pathext.sh"
-    PATHEXT='.COM;.EXE' PATH="$standin:$PATH" control_run "$root/pathext.sh"
+    PATHEXT='.COM;.EXE;.BAT' PATH="$standin:$PATH" control_run "$root/pathext.sh"
+    [ ! -e "$standin/reached" ] || bail "a caller's PATHEXT without .CMD let a call past the guard to the stand-in: $(cat "$standin/reached")"
     assert_contains "$(tr -d '"' <<<"$CONTROL_ERR")" "  ssh guard-control.invalid from-python" \
       "a caller's PATHEXT without .CMD does not hide the guard"
+    mutation_copy "$lib" "export PATHEXT='.COM;.EXE;.BAT;.CMD'" ':'
+    PATHEXT='.COM;.EXE;.BAT' PATH="$standin:$PATH" control_run "$suite"
+    assert_contains "$(cat "$standin/reached" 2>/dev/null)" "from-python" \
+      "control: without the pinned PATHEXT the package's lookup passes over the guard to the stand-in"
+    rm -f "$standin/reached"
     mutation_copy "$lib" 'lib_guards+=(ssh.cmd)' ':'
     PATH="$standin:$PATH" control_run "$suite"
     assert_contains "$(cat "$standin/reached" 2>/dev/null)" "from-python" \
