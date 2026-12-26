@@ -19,6 +19,13 @@ The ceiling stops Git alone. ``pr-review.sh base --advisory-red`` looks for a ``
 by itself, so the modules that drive it still need a temp directory outside every checkout:
 ``run-python-tests.py`` refuses any other (#2117), and ``-m unittest`` does not.
 
+The box's polling state does not reach a case either (#2117): ``SHIP_PR_STATE_DIR`` and
+``XDG_STATE_HOME`` name a fresh directory under the temp directory, removed as the interpreter exits
+(one killed, by the watchdog say, leaves it). So a case that names no state directory, or drops every
+``SHIP_PR_*`` name, never reads or extends this box's quota hold and observer locks, however the
+module was started: a shard, ``-m unittest``, by path, ``run-against-base.sh``. Boundary: a child
+started with neither name (``env -i``) still resolves the box's own.
+
 Cases probing any of these set it themselves; other environment is untouched.
 
 Importing this package arms a watchdog: once ``LUDICS_TEST_WATCHDOG`` seconds (default 600) have
@@ -67,6 +74,12 @@ os.environ.update(GIT_BOX_ENV)
 os.environ.pop("GIT_CEILING_DIRECTORIES", None)
 if os.pathsep not in tempfile.gettempdir():
     os.environ["GIT_CEILING_DIRECTORIES"] = tempfile.gettempdir()
+
+# The module's reference keeps the directory until exit. Both names find one state: ship-pr's
+# directory is the one XDG_STATE_HOME gives too.
+_STATE = tempfile.TemporaryDirectory(prefix="ludics-tests-state.", ignore_cleanup_errors=True)
+_state_home = os.path.realpath(_STATE.name)
+os.environ.update(XDG_STATE_HOME=_state_home, SHIP_PR_STATE_DIR=os.path.join(_state_home, "ship-pr"))
 
 _WATCHDOG_SECONDS = float(os.environ.get("LUDICS_TEST_WATCHDOG", "600"))
 if _WATCHDOG_SECONDS > 0:

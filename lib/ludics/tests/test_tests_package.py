@@ -1,5 +1,5 @@
 """The test package's initializer clears git's repository-local variables (#1437) and shuts the
-box's Git out (#502, ``BoxGit``).
+box's Git out (#502, ``BoxGit``) and its polling state (#2117, ``BoxState``).
 
 A git hook or ``git rebase --exec`` exports ``GIT_INDEX_FILE`` (and ``GIT_DIR`` ...) as absolute
 paths. A case's scratch ``git init``/``git add`` under them stages its fixture files into the
@@ -11,6 +11,7 @@ A third runs one scratch-repository module by path, where unittest imports no pa
 module imports ``ludics.tests`` itself.
 """
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -192,6 +193,58 @@ class BoxGit(unittest.TestCase):
     def test_git_messages_are_untranslated(self) -> None:
         # LANGUAGE=C outranks a translating LC_ALL in gettext; no translation need be installed here.
         self.assertEqual(self.after_import("LANGUAGE", {**self.base, "LANGUAGE": "pl"}), "C")
+
+
+# A module as `-m unittest` finds it. Its package is not ludics.tests, so argv decides the import.
+STATE_MODULE = """
+import json, os, unittest
+if os.environ["PROBE_ISOLATED"]:
+    import ludics.tests
+from ludics.prreview.budget import budget_dir
+class T(unittest.TestCase):
+    def test_seen(self):
+        stripped = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_PR_")}
+        dirs = [budget_dir(os.environ), budget_dir(stripped)]
+        print(json.dumps([[d, os.path.exists(os.path.join(d, "planted"))] for d in dirs]))
+        if os.environ["PROBE_ISOLATED"]:  # state for the run's exit to remove, as a budget writer leaves
+            os.makedirs(dirs[0])
+            open(os.path.join(dirs[0], "written"), "w").close()
+"""
+
+
+class BoxState(unittest.TestCase):
+    def test_the_box_s_polling_state_does_not_reach_a_case(self) -> None:
+        """A case that names no state directory, or drops every SHIP_PR_* name, resolves a scratch
+        one, gone with the run. Without the import it finds what is planted in the caller's."""
+        with tempfile.TemporaryDirectory(prefix="tests-state-") as tmp:
+            root = Path(os.path.realpath(tmp))
+            for name in ("tmp", "modules", "box/ship-pr", "named"):
+                (root / name).mkdir(parents=True)
+            default, named = str(root / "box/ship-pr"), str(root / "named")
+            for directory in (default, named):
+                Path(directory, "planted").touch()
+            (root / "modules" / "test_seen.py").write_text(STATE_MODULE)
+            clean = {k: v for k, v in os.environ.items() if k not in ("SHIP_PR_STATE_DIR", "LUDICS_PR_BUDGET_DIR")}
+
+            def seen(isolated: str, env: dict[str, str]) -> list[list[object]]:
+                done = subprocess.run(
+                    [sys.executable, "-B", "-m", "unittest", "test_seen"], cwd=root / "modules", capture_output=True, text=True,
+                    env={**clean, "PYTHONPATH": LIB, "PROBE_ISOLATED": isolated, "TMPDIR": str(root / "tmp"),
+                         "XDG_STATE_HOME": str(root / "box"), **env})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return json.loads(done.stdout)
+
+            legs: tuple[tuple[dict[str, str], list[str]], ...] = (
+                ({}, [default, default]), ({"SHIP_PR_STATE_DIR": named}, [named, default]),
+                ({"LUDICS_PR_BUDGET_DIR": named}, [named, named]))
+            for env, reached in legs:
+                with self.subTest(env=env):
+                    self.assertEqual(seen("", env), [[d, True] for d in reached], "the plant does not reach a case")
+                    (own, planted), stripped = seen("yes", env)
+                    self.assertEqual(stripped, [own, planted])
+                    self.assertFalse(planted)
+                    self.assertEqual(Path(str(own)).parents[1], root / "tmp")
+                    self.assertEqual(os.listdir(root / "tmp"), [], "removed with the run")
 
 
 if __name__ == "__main__":
