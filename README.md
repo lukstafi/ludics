@@ -782,7 +782,9 @@ run, and one's failure is its red (`lib/ludics/prreview/base.py`, *THE INTEGRATI
 **The Bash 5 record is CI's Ubuntu jobs** (#754): each suite's job in `skill-scripts.yml` runs it
 under the Ubuntu image's Bash 5. So a PR cites, for each suite its change reaches, the job that runs
 it: by name when the PR opens, with the run's link once that job is green at the head. A skipped job
-ran nothing and is no record. A pull request skips each suite job that no path it changes reaches
+ran nothing and is no record. `scripts/py -m ludics.bash5 <owner/name#pr>`, run in a clean checkout of
+the PR's head, prints that table with the links, or prints none and names each suite whose job is
+missing, skipped, still running, stopped or red (#2123). A pull request skips each suite job that no path it changes reaches
 by the suite map (#938): `scripts/py -m ludics.cijobs --base origin/main` prints which, and
 `lib/ludics/cijobs.py`'s header has the rules. A path it cannot place runs every job, as every push
 to `main` does. `.github/workflows/suite-map-weekly.yml` checks the map weekly against a trace of those suites, and

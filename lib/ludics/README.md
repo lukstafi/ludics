@@ -329,6 +329,8 @@ launcher run, whose shards take a command per pair to fit a slot. An edit to Pyt
 owes only the runs that may read the file as text. The notes name uncovered paths for a person to
 assess, where two versions of a module that has parts first differ outside them, and uncommitted
 changes, which are not read. See `owed.py` for the exact boundaries.
+`scripts/py -m ludics.bash5 <pr>` joins that list with the jobs that ran it at the PR's head and prints
+the Bash 5 table for the PR body, or names what keeps it from being whole (#2123).
 CI reads the same map: `cijobs.py` names the jobs of `skill-scripts.yml` a pull request skips
 (#938), so a line that is too short also skips the suite there, until `main`'s full run.
 `scripts/py -m ludics.suitetrace` finds such lines: it runs the suites on copies that record which
@@ -504,10 +506,15 @@ scripts/guard-import-closure.py
 owed.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
+    lib/ludics/tests/test_bash5.py
 
 cijobs.py
     lib/ludics/tests/test_cijobs.py
     lib/ludics/tests/test_localci.py
+    lib/ludics/tests/test_bash5.py
+
+bash5.py
+    lib/ludics/tests/test_bash5.py
 
 suitetrace.py
     lib/ludics/tests/test_suitetrace.py
