@@ -412,6 +412,17 @@ class Store(StoreCase):
                 fields[update[0]] = update[1]
                 self.assertEqual(self.doc()["tasks"][-1]["fields"], {**fields, **ZERO})
 
+    def test_a_merge_time_leaves_the_row_with_its_pr(self) -> None:
+        """ludics#2120: a row given another PR by hand never keeps the first one's merge time."""
+        merged = (("repository", "o/r"), ("pr", "7"), ("merged_at", "2026-11-24T12:00:00Z"))
+        for update, kept in (((("pr", "9"),), None), ((("repository", "o/x"),), None),
+                             ((("pr", "7"), ("state", "merged #7")), "2026-11-24T12:00:00Z"),
+                             ((("merged_at", "2026-11-25T12:00:00Z"), ("pr", "9")), "2026-11-25T12:00:00Z")):
+            with self.subTest(update=update):
+                self.set("t1", *merged)
+                self.assertEqual(self.set("t1", *update)[0], 0)
+                self.assertEqual(self.doc()["tasks"][0]["fields"].get("merged_at"), kept)
+
     def test_a_launch_is_stamped_once_by_the_stores_clock(self) -> None:
         """THE LAUNCH STAMP: ``state=launched`` (wave launch's, or a native coordinator's by hand)
         writes ``launched_at`` beside it, so every launch is timed with no step of its own."""

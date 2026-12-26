@@ -556,8 +556,6 @@ class WorktreeClose(unittest.TestCase):
         self.assertEqual(sets(self.run_merged(None, extra_fields=closed)[2]), [[f"merged_at={MERGED_AT}"]],
                          "a row closed before the field gets it from a close run again")
         self.assertEqual(sets(self.run_merged(None, extra_fields=closed, merged_at="")[2]), [], "no time, no empty field")
-        self.assertEqual(sets(self.run_merged(None, extra_fields={**closed, "merged_at": "2026-11-01T00:00:00Z"}, merged_at="")[2]),
-                         [["merged_at="]], "another PR's time does not stay")
 
     def test_merged_close_with_farside_runs_farside_close_and_reports_cleared(self) -> None:
         rc, said, calls = self.run_merged(WT)

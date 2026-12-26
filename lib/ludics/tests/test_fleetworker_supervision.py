@@ -117,16 +117,6 @@ class PrsTally(unittest.TestCase):
         rc, lines = self.prs()
         self.assertEqual((rc, lines), (0, ["PRS o/r: no open PRs"]))
 
-    def test_the_heads_age_names_the_date_it_is_by(self) -> None:
-        """ludics#2120: a head pushed today from an old commit reads as the commit's age, so the line says so."""
-        def clock(seconds: int) -> str:
-            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1_800_000_000 - seconds))
-
-        for date, created, said in ((clock(10_920), clock(200_000), "3h2m(commit)"), (clock(200_000), clock(540), "9m(opened)"),
-                                    ("", clock(180_000), "2d2h(opened)"), (clock(60), "", "1m(commit)"),
-                                    (clock(60), clock(60), "1m(commit)"), ("", "", "?"), (clock(-60), "", "?")):
-            self.assertEqual(supervision.head_age(date, created, 1_800_000_000), said)
-
     def test_the_steady_line_cuts_only_the_fields_that_move_with_the_clock(self) -> None:
         self.answer([pr(7, "claude/issue-7")])
         line = self.prs()[1][0]

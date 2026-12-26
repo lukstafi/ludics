@@ -45,6 +45,9 @@ as ``registry.py``'s header states it for the registry; any other word is the pa
         word (``;:,.`` stripped, case ignored) adds ``launched_at`` if the row has no stamp. The
         stamp is the store's clock (the same as ``updated_at``), and only a set naming
         ``launched_at`` can replace it.
+        THE MERGE TIME (ludics#2120): ``merged_at`` is of the row's PR, written by ``board close``. A
+        set that changes ``pr`` or ``repository`` and names no ``merged_at`` removes it, so ``board
+        times`` never reads one PR's time for another.
         THE RELAUNCH COUNT (ludics#1236; the decision is ``ludics.fleetworker.tally``'s header):
         for compatibility, a set naming a ``launched`` state on a previously stamped row still
         counts a relaunch. A set that supplies its own ``relaunches`` writes that value directly.
@@ -1374,6 +1377,8 @@ def main(argv: list[str]) -> None:
                         or ("plan_dir" in changed and changed["plan_dir"] != fields.get("plan_dir"))):
                     for key in PLANNER_KEYS:
                         fields.pop(key, None)
+                if any(key in changed and changed[key] != fields.get(key) for key in ("pr", "repository")):
+                    fields.pop("merged_at", None)  # THE MERGE TIME (the header)
             for key, value in pairs:
                 fields[key] = value
             if placed is not None and replacing:

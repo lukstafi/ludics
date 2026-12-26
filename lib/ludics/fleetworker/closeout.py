@@ -13,7 +13,8 @@ WHAT IT DOES, in this order, each read before any write:
    never guessed. ``standing`` is ``none`` for a task with no standing reservation.
 2. With a PR, GitHub, ``gh pr view``: the PR must be MERGED with a merge commit, and its head branch the row's
    ``branch`` when the row has one (a wrong number typed is the slip this catches). The merge SHA and
-   the merge time are read here and nowhere else; no flag names them. A split task still refuses a different branch:
+   the merge time are read here and nowhere else; no flag names them. A split task still refuses a
+   different branch:
    the refusal gives an exact shell-quoted board set, to run only after verifying the split's PR.
    No branch is inferred or changed by this verb.
 3. The registry: every id ``standing`` names must be this task's own record, with ``"standing": true``,
@@ -29,9 +30,8 @@ WHAT IT DOES, in this order, each read before any write:
 5. ``board log``, one line, unless the board already holds that exact line.
 6. With a PR, ``board set``: ``state`` ``merged #<n> at <sha>``, ``merge`` the full SHA, ``merged_at``
    GitHub's merge time as it spells it (ludics#2120; ``board times`` reads it), ``pr``, and ``agent`` when
-   given. A merge time GitHub does not give refuses nothing: the row gets none, and one it held for
-   another PR is emptied. The set comes last, so a row reads done only once every step before it landed. A row already
-   holding those values is not written.
+   given. A merge time GitHub does not give refuses nothing: the set names none. The set comes last, so a
+   row reads done only once every step before it landed. A row already holding those values is not written.
 7. With a verified merged PR and placements on the row (boardstore's THE PLACEMENTS, ludics#1310,
    ludics#1558), ``farside-close <wave> --task <task>`` runs after ``board set``, applying every gate of
    ``farside-close`` (clean tree, no outstanding reservation, no not-done row naming the path,
@@ -558,11 +558,11 @@ def cmd_close(cfg: Config, args: list[str]) -> int:
         rc, said = step(cfg, ["board", "log", wave, line])
         if rc != 0:
             raise stopped("board log", rc, said)
-    wanted = {"state": f"merged #{pr} at {sha[:12]}", "merge": sha, "merged_at": merged_at, "pr": pr,
-              **({"agent": agent} if agent else {})}
+    wanted = {"state": f"merged #{pr} at {sha[:12]}", "merge": sha, "pr": pr,
+              **({"merged_at": merged_at} if merged_at else {}), **({"agent": agent} if agent else {})}
     if no_pr:
         wanted = {"state": "done, no PR", **({"agent": agent} if agent else {})}
-    changed = [f"{key}={value}" for key, value in wanted.items() if fields.get(key, "") != value]
+    changed = [f"{key}={value}" for key, value in wanted.items() if fields.get(key) != value]
     if changed:
         rc, said = step(cfg, ["board", "set", wave, task, *changed])
         if rc != 0:
