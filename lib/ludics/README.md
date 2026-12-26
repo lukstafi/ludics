@@ -53,6 +53,8 @@ lib/ludics/cachemisses.py        cache-misses.py's two readers (Claude subagent 
                                  streams), the script itself a forward through scripts/py (#1550)
 lib/ludics/agecheck.py           age-check.sh, launchd's daily look at the age of the slow sweeps and of the plans,
                                  which opens, updates or closes one issue (#2055)
+lib/ludics/planclaim.py          issue-planning/scripts/plan.sh: hold one project's plan by a ref on its origin,
+                                 publish it, give it up, and check the served copy (#2112)
 lib/ludics/mutants.py            run-against-base.sh --mutants: the spec, a mutant in the run's tree,
                                  the report and its PR-body table (run as a script, from a copy)
 lib/ludics/shellquote.py         shell_quote, bash's `printf %q`, for the guards, the driver and pr-review.sh (core.shell_quote)
@@ -534,6 +536,7 @@ cli.py proc.py
     lib/ludics/tests/test_checkpspipe.py
     lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_agecheck.py
+    lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
     issue-wave/scripts/test-cache-misses.py
@@ -549,6 +552,7 @@ fs.py
     lib/ludics/tests/test_prreview_budget.py
     lib/ludics/tests/test_prreview_mergebuild.py
     lib/ludics/tests/test_agecheck.py
+    lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_peerplan.py
     lib/ludics/tests/test_peerplan_runs.py
 
@@ -563,9 +567,13 @@ shellquote.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_cijobs.py
     lib/ludics/tests/test_agecheck.py
+    lib/ludics/tests/test_planclaim.py
 
 agecheck.py
     lib/ludics/tests/test_agecheck.py
+
+planclaim.py
+    lib/ludics/tests/test_planclaim.py
 
 mutants.py
     lib/ludics/tests/test_mutants.py
@@ -615,6 +623,7 @@ trackedfiles.py
     scripts/test-check-ps-pipes.sh
     scripts/test-preflight.sh
     lib/ludics/tests/test_trackedfiles.py
+    lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_checkbidi.py
     lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_checkpspipe.py

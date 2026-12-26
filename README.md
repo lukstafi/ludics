@@ -1151,6 +1151,13 @@ header has the installation, `scripts/age-check.conf` what is watched, and
 `lib/ludics/agecheck.py`'s header what is read. `ludics.tests.test_agecheck` runs it whole against a
 stand-in for GitHub.
 
+`issue-planning/scripts/plan.sh` does the git steps of a planning run: it holds one project's plan by
+a ref on the plans repository, publishes it, gives it up, and checks that this box serves what was
+published (`lib/ludics/planclaim.py`'s header is the contract). `ludics.tests.test_planclaim` runs it
+whole on two clones of a scratch origin: a second claimant, a lost claim, a race inside the push (a
+`pre-push` hook, which runs once origin's refs are read), an answer that is lost, a hand edit, and a
+served copy that differs.
+
 `test-wake-lab-linux.sh` exercises native Ubuntu status, wake and power handling with the WSL
 adapter absent, including the lab-lock columns (a held lock, a free one with a stale line, and no
 file at all, with status leaving every file and holder as it found them) and the reservation count

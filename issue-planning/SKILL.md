@@ -20,37 +20,18 @@ The argument is a core name from this table, or one of the repositories beside i
 
 With no argument, one that matches no row, or more than one project, plan nothing and say which cores there are. Without a `~/self-improve` checkout on this box, or a `gh` that can read each of the row's repositories (`gh api repos/<repo> --jq .full_name`), plan nothing and say what is missing.
 
-**Two runs never edit one plan.** A run holds its plan by a ref on GitHub, `refs/planning/<core>`, which only one run can create, whatever box each is on. Take it before you read the plan or an issue, and write out in full the values the commands print, since shell variables may not outlast a call:
+**Two runs never edit one plan.** `~/.claude/skills/issue-planning/scripts/plan.sh` holds the plan for this run, whatever box the others are on, and does every git step that writes. Do none of them by hand. Take the plan before you read it or an issue:
 
-    git -C ~/self-improve fetch origin main
-    id=$(uuidgen) && git -C ~/self-improve commit-tree -p origin/main -m "planning <core>: $(hostname), $id" "origin/main^{tree}"
-    git -C ~/self-improve push --force-with-lease=refs/planning/<core>: origin <claim>:refs/planning/<core>
+    ~/.claude/skills/issue-planning/scripts/plan.sh claim <core>
 
-`<claim>` is the commit the second command prints; its `uuidgen` word keeps two runs of one second from printing the same one. The push succeeds only while the ref does not exist. When it is rejected (`stale info`), another run holds the plan. Read its claim by the commit `ls-remote` prints, `<held>`, never through `FETCH_HEAD`, which every run on this box shares; the last command prints its age in seconds:
+It prints your claim and `tree: <tree>`, a tree of your own made from the published plans: work there and not in `~/self-improve`, which is read live and which other sessions edit. Write `<tree>` out in full in the commands below, since shell variables may not outlast a call. Once you have a tree, a run that ends without publishing ends with:
 
-    git -C ~/self-improve ls-remote origin refs/planning/<core>
-    git -C ~/self-improve fetch origin <held>
-    git -C ~/self-improve log -1 --format=%s <held>
-    echo $(( $(date +%s) - $(git -C ~/self-improve log -1 --format=%ct <held>) ))
+    ~/.claude/skills/issue-planning/scripts/plan.sh release <tree>
 
-- **No line from `ls-remote`**: that run has just ended. Make your claim again.
-- **An age under 7200**: that run is at work, and a run takes well under an hour. Stop here, edit nothing, and report its claim's subject and age. The caller reads that run's plan when it lands, after *The served copy* of section 3, and calls again only for something that run cannot have seen. A call that asks for a rebuild stops here too.
-- **7200 or more**: that run died. Take its claim over by the same push with `--force-with-lease=refs/planning/<core>:<held>`; if that is rejected, another run took it first, so stop as above.
+Exit 0 is done. On any other, here and below, its last message says what happened, what is left standing and what to do: do that, and put the message in your report. Two of them end the run whatever step you were in:
 
-After any other failure of a push here (authentication, network), you hold the claim only if `git -C ~/self-improve ls-remote origin refs/planning/<core>` shows `<claim>`; otherwise plan nothing and report the error.
-
-Work in a tree of your own, since `~/self-improve` is read live and other sessions edit it. Make it only now, so that it holds whatever an earlier run landed:
-
-    git -C ~/self-improve fetch origin main
-    mktemp -d
-    git -C ~/self-improve worktree add --detach <tree> origin/main
-
-`<tree>` is the empty directory `mktemp` printed. Whenever you stop after this point without publishing, give the claim up and remove the tree:
-
-    git -C ~/self-improve push --force-with-lease=refs/planning/<core>:<claim> origin :refs/planning/<core>
-    git -C ~/self-improve worktree remove --force <tree>
-
-**Losing the claim.** Only a first command that succeeds gives the claim up, here and wherever a step below says to. When it is rejected (`stale info`), another run took this one for dead. Then, whatever that step goes on to say, remove the tree and stop as for a claim under two hours old: report that run, and that its plan may not be published yet. When it fails otherwise, try once more; if it fails again, stop the same way, and report that the claim may stand for two hours.
+- **`HELD`** (3): another run is at work on this plan, and takes well under an hour. The caller reads that run's plan when it lands, after *The served copy* of section 3, and calls again only for something that run cannot have seen. A call that asks for a rebuild stops here too.
+- **`LOST`** (4): your run went two hours without publishing, and another took it for dead.
 
 ## 2. What moved
 
@@ -70,43 +51,23 @@ Two exceptions:
 
 Read the state of each issue outside the project that the plan waits on, too: one that is closed counts as movement.
 
-When every query answered and nothing moved, the plan is current: give the claim up, bring up *The served copy* (section 3), and report that with `<since>`. Go on all the same when the caller asked for a rebuild even if nothing moved. A query that failed counts as movement. With no trailer, `<since>` is the date of the plan's last commit and the project has moved; with no plan file, write one from every open issue, with run number 1.
+When every query answered and nothing moved, the plan is current: release the tree, bring up *The served copy* (section 3), and report that with `<since>`. Go on all the same when the caller asked for a rebuild even if nothing moved. A query that failed counts as movement. With no trailer, `<since>` is the date of the plan's last commit and the project has moved; with no plan file, write one from every open issue, with run number 1.
 
 If the project's work needs particular hardware, read the fleet once, since the plan names its boxes: the roster (`FLEET_BOXES` where it is set, else the fleet list in the issue-wave skill's *Inputs*), the site's `kind_of` (in `~/.config/wake-lab/hosts.sh`, whose addresses go in no plan and no report), and `~/ludics/scripts/wake-lab.sh status`. Where this box can read neither, keep the box names the plan has and say so in the report.
 
 ## 3. Publish
 
-Write the plan by section 4, as an update of `<tree>/plans/<core>.md`, and change no other file. Then commit that one file:
+Write the plan by section 4, as an update of `<tree>/plans/<core>.md`, and change no other file. Write the commit message to a file outside `<tree>`: the narrative of the project's activity since `<since>` (what merged, what was filed, what closed) and, among the trailers that end it, `Plans-checked: <this run's check time>`, which the next run reads. Then publish, which also gives up the claim and removes the tree:
 
-    git -C <tree> add plans/<core>.md
-    git -C <tree> commit -F <message file>
+    ~/.claude/skills/issue-planning/scripts/plan.sh publish <tree> <message file>
 
-The message carries the narrative of the project's activity since `<since>` (what merged, what was filed, what closed) and, among the trailers that end it, `Plans-checked: <this run's check time>`, which the next run reads. One push publishes the plan and gives up the claim, both or neither:
-
-    git -C <tree> push --atomic --force-with-lease=refs/planning/<core>:<claim> origin HEAD:main :refs/planning/<core>
-
-When it fails, read both refs and see which one moved:
-
-    git -C <tree> fetch origin main
-    git -C <tree> ls-remote origin refs/planning/<core>
-
-- **Either command fails** (authentication, network): you know nothing about the push, so drop nothing. Try both once more, then the push. If that still fails, leave the tree and the claim, and end the report with an explicit last line: the plan is committed in `<tree>` but not known to be published, the error, and that the claim keeps other runs off it for two hours.
-- **`origin/main` holds your commit** (`git -C <tree> merge-base --is-ancestor HEAD origin/main`): the push went through and only its answer was lost. Go on as after a push.
-- **The claim is not yours any more** (`ls-remote` answered with another commit, or with exit 0 and no line): do not push your plan, and stop as *Losing the claim* (section 1) says.
-- **`main` moved, and `git -C <tree> diff --stat HEAD~1 origin/main -- plans/<core>.md` prints nothing**: `git -C <tree> rebase origin/main` and push again.
-- **`main` moved, and that command names your plan**: somebody edited the plan by hand while you worked. Read their change (`git -C <tree> diff HEAD~1 origin/main -- plans/<core>.md`), carry it into your plan, and push again after a rebase whose result holds both. A hand edit is the maintainer's word: where it and your text disagree, it wins.
-- **Neither moved**: push once more; if it fails again, end as in the first case.
-
-After the push, remove the tree and bring up the served copy.
+**`EDITED`** (5) means that somebody edited the plan by hand while you worked. The command printed their change and left your file alone. Carry the change over yourself, then publish again. A hand edit is the maintainer's word: where it and your text disagree, it wins.
 
 **The served copy.** Waves read `~/self-improve/plans/<core>.md` live, so every run that ends with a published plan, its own or one it found current, ends by bringing this box's copy to it:
 
-    git -C ~/self-improve branch --show-current
-    git -C ~/self-improve fetch origin main
-    git -C ~/self-improve merge --ff-only origin/main
-    (set -o pipefail; git -C ~/self-improve fetch origin main && git -C ~/self-improve show origin/main:plans/<core>.md | cmp - ~/self-improve/plans/<core>.md); echo $?
+    ~/.claude/skills/issue-planning/scripts/plan.sh serve <core>
 
-Merge only where the first command prints `main`. The merge moves nothing but a fast-forward: it leaves another session's unpushed commits and edits alone and refuses where they are in the way. The last command settles it: 0 means that the file waves read here is, byte for byte, the plan on `origin/main` at that moment. It compares the file itself, since `git diff` passes over one it was told to ignore or never checked out. On anything else, repair nothing, and report that this box is not known to serve the plan, with what stood in the way. Other boxes have the plan after their own pull.
+`SERVED` means that the file waves read here is, byte for byte, the plan on `origin/main` at that moment. On anything else, repair nothing, and report that this box is not known to serve the plan, with what stood in the way. Other boxes have the plan after their own pull.
 
 Report, for a reader who has seen none of this: the project, the commit that published the plan, the one-line "what changed" of its header, the narrative, any milestone you corrected, whether this box serves the plan, and anything you could not do.
 
