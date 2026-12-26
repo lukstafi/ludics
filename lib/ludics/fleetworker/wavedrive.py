@@ -314,7 +314,7 @@ A Gemini CLI worker's plans are paired like any other's (#1754): agy's step sele
 which make the turn the coordinator's.
 
 A PLAN GATE (ludics#2040). A row with ``plan_gate=waiting`` is a plan-first worker's that has no GO yet
-(``wave launch --plan-only``; SKILL.md, *Wave mode*). The driver launches, answers and closes nothing for
+(``wave prep --plan-gate``; SKILL.md, *Wave mode*). The driver launches, answers and closes nothing for
 it beyond what it does for any row, its peer planner's relays included, and never sends
 ``GO_IMPLEMENT``: GO also approves the plan, which no rule here can judge. Its turn that waits for GO
 is a ``plan`` turn of a row with no paired planning, or, for any planning, one whose only handoff line
@@ -564,7 +564,8 @@ for was read only at the next full tick (wave-20261115-ludics: ten minutes). It 
 and makes nothing final; a corrected file is read on the next tick, and a different refusal is
 told again. Like the gate's, its "once" is this process's (#1130's fourth item).
 A CLI entry whose task is already prepared (a prep manifest) with another ``acceptance`` than the
-entry names is final attention. One prepared with another ``stage`` is told once per difference
+entry names is final attention, and so is one prepared with ``--plan-gate`` (waveprep.py's THE PLAN GATE):
+no entry says it, so a stale re-prep would drop it. One prepared with another ``stage`` is told once per difference
 (in memory, as the missing prerequisites are) and is not launched while it differs: the prepared
 worker, branch and records are what a launch would use. An entry corrected to the prepared stage
 launches on the next tick; changing the stage itself takes ``wave unprep`` first.
@@ -3133,6 +3134,11 @@ class Driver:
                 if manifest.get("evidence", []) != list(queued.evidence):
                     self.attention(slot, LAUNCH, "launch", "prepared evidence names differ from the queue:"
                                    " reconcile the queue or unprep by hand")
+                    continue
+                if manifest.get("plan_gate"):
+                    self.attention(slot, LAUNCH, "launch", "the task is prepared with --plan-gate, which no queue entry says, and"
+                                   " a stale one would be prepared again without it: launch it by hand (wave launch, with"
+                                   " --plan-only before the launch gate opens), or unprep it for the queue to prepare")
                     continue
                 prep_acc = manifest.get("acceptance", "")
                 if not isinstance(prep_acc, str) or prep_acc != queued.acceptance:

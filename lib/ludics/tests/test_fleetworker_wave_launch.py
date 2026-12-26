@@ -512,7 +512,7 @@ class MixedWave(WaveDirCase):
     def test_a_plan_only_launch_defers_the_gate_and_sets_the_rows_plan_gate(self) -> None:
         """wavelaunch.py's PLAN ONLY (ludics#2040): an ordinary launch but for the option and the field."""
         with self.world():
-            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box")[0], 0)
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box", "--plan-gate")[0], 0)
             self.shim_calls.clear()
             self.shim_rc = {"board set": 4}
             rc, out, err = self.start("t42", "--plan-only", "--status", os.path.join(self.dir, "s.json"))
@@ -524,6 +524,36 @@ class MixedWave(WaveDirCase):
             self.assertIn("state=launched standing=wv-t42-far-iterate wv-t42-gpu-box-iterate plan_gate=waiting\n", out,
                           "a row that did not land is reconciled with its gate")
             self.assertEqual(self.manifest()["done"][-1], "launched far/w1-42")
+
+    def test_a_plan_only_launch_refuses_a_task_prepared_without_the_plan_gate(self) -> None:
+        """PLAN ONLY (ludics#2109): its brief tells no worker to wait for GO, so nothing starts."""
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            path, kept = os.path.join(self.wavedir, "prep", "t42.json"), self.manifest()
+            self.assertNotIn("plan_gate", kept, "an ordinary prep's manifest is what it was")
+            for said in ({}, {"plan_gate": False}, {"plan_gate": "yes"}):
+                with self.subTest(said=said), open(path, "w") as f:
+                    json.dump({**kept, **said}, f)
+                self.shim_calls.clear()
+                self.far_calls.clear()
+                rc, out, _ = self.start("t42", "--plan-only")
+                self.assertEqual((rc, self.shim_calls, self.far_calls), (1, [], []), out)
+                self.assertIn("WAVE LAUNCH REFUSED t42: --plan-only, and ", out)
+                self.assertIn("prepare it again with wave prep --plan-gate; nothing launched", out)
+                self.assertEqual(self.manifest()["done"][-1], "ready")
+
+    def test_an_ordinary_launch_of_a_plan_gated_task_says_on_its_row_that_it_waits(self) -> None:
+        """Its brief waits for GO however it was started, so the driver's A PLAN GATE has to see it."""
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far", "--plan-gate")[0], 0)
+            self.assertIs(self.manifest()["plan_gate"], True)
+            self.assertNotIn("plan_gate", self.manifest()["launch"], "an older driver fails to read a record with a new key")
+            self.shim_calls.clear()
+            rc, out, err = self.start()
+            self.assertEqual(rc, 0, out + err)
+            launch, board = self.shim_calls
+            self.assertNotIn("--plan-only", launch)
+            self.assertIn("plan_gate=waiting", board)
 
     def test_a_triage_owner_is_never_plan_only(self) -> None:
         with self.world(), mock.patch.object(waveprep, "triage_gate", return_value=(0, "h1")):
@@ -1171,11 +1201,11 @@ class MixedWave(WaveDirCase):
         self.assertEqual(rc, 2)
         self.assertIn("name the wave file and the task", err)
 
-    def prep_both(self) -> None:
+    def prep_both(self, *extra: str) -> None:
         """wavelaunch.py's THE BATCH (ludics#1690): two CLI tasks prepared on one base, each with a leg."""
         self.write("tasks/t44.md", "# Task @@T@@: @@ISSUE@@\n")
         for task in ("t42", "t44"):
-            rc, out, err = self.prep(task, "--issue", task[1:], "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box")
+            rc, out, err = self.prep(task, "--issue", task[1:], "--base", "main", "--profile", "sol", "--host", "far", "--legs", "gpu-box", *extra)
             self.assertEqual(rc, 0, out + err)
         self.shim_calls.clear()
         self.far_calls.clear()
@@ -1209,9 +1239,14 @@ class MixedWave(WaveDirCase):
 
     def test_a_plan_only_batch_may_span_bases_but_no_other_repository(self) -> None:
         with self.world():
-            self.prep_both()
+            self.prep_both("--plan-gate")
             path = os.path.join(self.wavedir, "prep", "t44.json")
             kept = self.manifest("t44")
+            with open(path, "w") as f:
+                json.dump({key: value for key, value in kept.items() if key != "plan_gate"}, f)
+            rc, out, _ = self.start("t42", "t44", "--plan-only")
+            self.assertEqual((rc, self.shim_calls), (1, []), out)
+            self.assertIn("WAVE LAUNCH REFUSED t44: --plan-only, and ", out, "one task without the part holds the batch")
             for key, value, what in (("repository", "o/other", "repositorys"), ("main", "next", "base branchs")):
                 with open(path, "w") as f:
                     json.dump({**kept, "launch": {**kept["launch"], key: value}}, f)

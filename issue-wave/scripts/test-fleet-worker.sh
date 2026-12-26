@@ -10479,8 +10479,13 @@ got=$("${FWK[@]}" board show wkv --json | jq -r '[.tasks[] | select(.task == "t9
 for t in 97 98; do settle "wk-$t"; fixture_done "wkv-t$t-testbox-iterate"; "${FWK[@]}" board set wkv "t$t" state=dropped >/dev/null; done
 # ludics#2040: a prepared plan-first task starts under the closed gate that refuses the same launch
 # without --plan-only (wavelaunch.py's PLAN ONLY), and its row says that it waits for GO.
-printf '# Task @@T@@\n' > "$K/tasks/t100.md"
-"${FWK[@]}" wave prep "$K/wave.json" t100 --base master --profile sol >/dev/null || ko "could not prep t100 (setup)"
+# One prepared without --plan-gate is refused, before anything is asked of its box (ludics#2109).
+printf '# Task @@T@@\n' > "$K/tasks/t101.md"; printf '# Task @@T@@\n' > "$K/tasks/t100.md"
+"${FWK[@]}" wave prep "$K/wave.json" t101 --base master --profile sol >/dev/null || ko "could not prep t101 (setup)"
+expect "wave launch --plan-only refuses a task prepared without --plan-gate" 1 "^WAVE LAUNCH REFUSED t101: --plan-only, and " -- \
+  env SHIM_BASE_RC=1 "${FWK[@]}" wave launch "$K/wave.json" t101 --plan-only
+"${FWK[@]}" wave unprep "$K/wave.json" t101 >/dev/null || ko "could not unprep t101"
+"${FWK[@]}" wave prep "$K/wave.json" t100 --base master --profile sol --plan-gate >/dev/null || ko "could not prep t100 (setup)"
 expect "a closed gate refuses a prepared task's ordinary launch" 1 "BASE REFUSED" -- env SHIM_BASE_RC=1 "${FWK[@]}" wave launch "$K/wave.json" t100
 expect "...and wave launch --plan-only starts it" 0 "^WAVE LAUNCH t100: launched testbox/wk-100 worktree $cli_proj-worktrees/wk-100 standing wkv-t100-testbox-iterate$" -- \
   env SHIM_BASE_RC=1 "${FWK[@]}" wave launch "$K/wave.json" t100 --plan-only

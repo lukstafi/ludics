@@ -28,7 +28,8 @@ WHAT IT DOES, in this order:
    record is no CLI worker's (a native worker is spawned by its coordinator's runtime), one whose
    last step is not prep's ``ready`` (a prep that failed part-way left a brief with no assign base
    or no row), one that records a launch already, one prepared for another wave than the wave file
-   names, or one with no base branch (prep found no ``vars.MAIN``) refuses.
+   names, one with no base branch (prep found no ``vars.MAIN``), or, with ``--plan-only``, one
+   prepared without ``--plan-gate`` (PLAN ONLY) refuses.
 2. The rival PRs, read again as prep read them (a queued task can wait hours for its launch).
 3. The worktree path on the worker's host (``WORKTREE_STATE``): nothing there, or a clean worktree
    whose HEAD is prep's base (an earlier launch that made it and started nothing: the retry). Any
@@ -126,13 +127,16 @@ each launch's ``launching`` hold and ``--launch-id`` before the call, and retrie
 task on its own refusal, which a batch's one refusal for all would merge.
 
 PLAN ONLY (ludics#2040). ``--plan-only`` passes ``launch --plan-only`` (workers.py's PLAN ONLY) for every
-task named, so a prepared plan-first task starts while the base gate is closed, and step 6's write
+task named, so a prepared plan-first task starts while the base gate is closed. It refuses a task whose
+manifest does not say ``"plan_gate": true`` (waveprep.py's THE PLAN GATE, ludics#2109): that brief has no
+part telling the worker to wait for GO, so it would implement on a base whose gate nobody read. For a task
+prepared with that part, started with this option or without it, step 6's write
 also sets ``plan_gate=waiting`` on the row: the coordinator sets ``plan_gate=go`` once it has sent
 ``GO_IMPLEMENT``, and wavedrive.py's A PLAN GATE says what the driver does until then. Everything else
 is an ordinary launch's, a halt's refusal included. A triage owner is refused with it (it acts
-now), and a batch may span prep bases, since no verdict judges one tip for it. BOUNDARY: the brief
-is not read, so that it tells the worker to end its turn with the plan and wait for GO (SKILL.md, *Wave
-mode*) is the coordinator's to see to; the driver never passes this option.
+now), and a batch may span prep bases, since no verdict judges one tip for it. BOUNDARY: the manifest
+is read and the brief is not, so a brief edited after its prep is the coordinator's to see to; the
+driver never passes this option.
 
 Exit: 0 launched; 1 refused; 2 usage; 3 launched, with a NOTE to reconcile; 4 unknown; 6 lease lost (under ``--lease-status``).
 """
@@ -327,9 +331,10 @@ class Task:
     manifest: dict[str, Any]
     record: Record
     done: list[str]
+    plan_gate: bool  # its brief has the plan gate's part (waveprep.py's THE PLAN GATE)
 
 
-def read_task(wave: Wave, path: str, task: str, status_host: list[str]) -> Task:
+def read_task(wave: Wave, path: str, task: str, status_host: list[str], plan_only: bool) -> Task:
     """Step 1: the manifest and its launch record, or Stop (``status_host`` learns the host first)."""
     manifest_path = os.path.join(wave.directory, "prep", f"{task}.json")
     manifest, record, done = read_manifest(manifest_path, task)
@@ -348,7 +353,15 @@ def read_task(wave: Wave, path: str, task: str, status_host: list[str]) -> Task:
     if not record.main:
         raise Stop(1, f"WAVE LAUNCH REFUSED {task}: its prep recorded no base branch (the wave file had no vars.MAIN then),"
                       " which launch reads CI for; add it and prepare the task again")
-    return Task(task, manifest_path, manifest, record, done)
+    if plan_only and record.triage:
+        raise Stop(1, f"WAVE LAUNCH REFUSED {task}: a triage owner acts now, on a red base its record admits: launch it"
+                      " without --plan-only; nothing launched")
+    plan_gate = manifest.get("plan_gate") is True
+    if plan_only and not plan_gate:
+        raise Stop(1, f"WAVE LAUNCH REFUSED {task}: --plan-only, and {manifest_path} records no plan gate: nothing in its brief tells"
+                      " the worker to wait for GO. Un-prepare the task (wave unprep) and prepare it again with wave prep"
+                      " --plan-gate; nothing launched")
+    return Task(task, manifest_path, manifest, record, done, plan_gate)
 
 
 def ready_place(cfg: Config, task: Task) -> None:
@@ -420,11 +433,8 @@ def launched_locked(
     status_host: list[str],
     plan_only: bool,
 ) -> int:
-    prepared = read_task(wave, path, task, status_host)
+    prepared = read_task(wave, path, task, status_host, plan_only)
     record = prepared.record
-    if plan_only and record.triage:
-        raise Stop(1, f"WAVE LAUNCH REFUSED {task}: a triage owner acts now, on a red base its record admits: launch it"
-                      " without --plan-only; nothing launched")
     ready_place(cfg, prepared)
     with tempfile.TemporaryDirectory(prefix="ludics-launch-") as result_dir:
         result_path = os.path.join(result_dir, "result.json")
@@ -448,11 +458,11 @@ def launched_locked(
         if worktree is None:
             unknown_result(prepared)
             return finish(4, "uncertain", record.host)
-    rc, _ = after_start(cfg, wave, prepared, worktree, False, plan_only)
+    rc, _ = after_start(cfg, wave, prepared, worktree, False)
     return finish(rc, "started", record.host)
 
 
-def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lost: bool, plan_only: bool) -> tuple[int, bool]:
+def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lost: bool) -> tuple[int, bool]:
     """Steps 5-7 for a worker launch started on ``worktree``: its exit (0, 3 or the lost lease's) and
     whether the lease is lost now. A lease lost before (``lease_lost``: an earlier task of the same
     call lost it) makes no anchor write here, and the manifest still records the launch."""
@@ -485,7 +495,7 @@ def after_start(cfg: Config, wave: Wave, prepared: Task, worktree: str, lease_lo
         placed = []
         notes.append(f"the row's placements are not recorded ({exc}); reconcile by hand")
     standing = " ".join([record.standing, *(leg.standing for leg in reserved)])
-    gate = [f"plan_gate={PLAN_GATE_WAITING}"] if plan_only else []
+    gate = [f"plan_gate={PLAN_GATE_WAITING}"] if prepared.plan_gate else []
     if lost_lease:
         notes.append(" ".join(["the lease was lost after startup; reconcile the remaining legs and the board row", *gate]))
     else:
@@ -558,7 +568,7 @@ def launched_batch(cfg: Config, path: str, names: list[str], plan_only: bool = F
         with contextlib.ExitStack() as locks:
             for name in names:
                 locks.enter_context(task_lock(wave.directory, name, "WAVE LAUNCH"))
-            tasks = [read_task(wave, path, name, [""]) for name in names]
+            tasks = [read_task(wave, path, name, [""], plan_only) for name in names]
             problem = batch_problem(tasks, plan_only)
             if problem is not None:
                 raise problem
@@ -618,7 +628,7 @@ def launched_batch_locked(cfg: Config, wave: Wave, tasks: list[Task], label: str
     said: list[str] = []
     for task, end, worktree in zip(tasks, ends, worktrees):
         if end is None:
-            rc, lease_lost = after_start(cfg, wave, task, worktree, lease_lost, plan_only)
+            rc, lease_lost = after_start(cfg, wave, task, worktree, lease_lost)
             end = (rc, "started")
         rcs.append(end[0])
         outcomes.append(end[1])

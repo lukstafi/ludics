@@ -1440,7 +1440,7 @@ class SuiteMapTest(Case):
 # --- the brief template (ludics#1072) ------------------------------------------------------------
 
 
-BRIEF_OK = "ok: the brief template (14 parts) renders, its references exist, it holds no retired step, and its shared parts name no runtime"
+BRIEF_OK = "ok: the brief template (15 parts) renders, its references exist, it holds no retired step, and its shared parts name no runtime"
 BRIEF_OWN = ("who.md", "tests.md", "blocking.md", "context.md")
 BRIEF_SHARED = ("where.md", "startup.md", "task.md", "requests.md", "landing.md", "checkpoint.md", "after-merge.md")
 BRIEF_COMMON = """\
@@ -1500,7 +1500,7 @@ def brief_tree(root: str) -> None:
         if part == "checkpoint.md":
             body = read(os.path.join(SRC, "issue-wave", "templates", "shared", part))
         write(os.path.join(root, "issue-wave", "templates", "shared", part), body)
-    for part in ("planning-paired.md", "planning-paired+critique.md"):
+    for part in ("planning-paired.md", "planning-paired+critique.md", "plan-gate.md"):
         write(os.path.join(root, "issue-wave", "templates", "shared", part), BRIEF_PLANNING)
     write(os.path.join(root, ".github", "wave-brief.md"), BRIEF_PROJECT)
 
@@ -1535,14 +1535,14 @@ class BriefTemplateTest(Case):
         brief_tree(self.root)
         for part in BRIEF_OWN:
             write(os.path.join(self.root, "issue-wave", "templates", "cli-codex", part), f"## {part} on `@@HOST@@`\n")
-        self.expect("a CLI kind with its four own parts passes", 0, BRIEF_OK.replace("14 parts", "18 parts"))
+        self.expect("a CLI kind with its four own parts passes", 0, BRIEF_OK.replace("15 parts", "19 parts"))
 
     def test_native_codex_uses_the_kind_rules(self) -> None:
         brief_tree(self.root)
         template = os.path.join(self.root, "issue-wave", "templates", "native-codex")
         for part in BRIEF_OWN:
             write(os.path.join(template, part), f"## {part} on `@@HOST@@`\n")
-        self.expect("native Codex ships four own parts", 0, BRIEF_OK.replace("14 parts", "18 parts"))
+        self.expect("native Codex ships four own parts", 0, BRIEF_OK.replace("15 parts", "19 parts"))
         append(os.path.join(template, "blocking.md"), "@@UNKNOWN@@\n")
         self.expect("native Codex placeholders are checked too", 1,
                     "@@UNKNOWN@@ is not rendered (no value for UNKNOWN)")
@@ -1663,7 +1663,7 @@ class BriefTemplateTest(Case):
             write(os.path.join(R, ".github", "review-checkpoint.md"), "## This project\n\nRead `lib/ludics/README.md` at @@MAIN@@.\n")
 
         review_tree()
-        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("14 parts", "27 parts"))
+        self.expect("the review parts and the project's review part pass", 0, BRIEF_OK.replace("15 parts", "28 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("a missing review part", lambda: os.remove(os.path.join(R, V, "confirm.md")),
              f"FAIL: {V}confirm.md: is missing, or no regular file: wave review looks this shipped part up"),
@@ -1718,7 +1718,7 @@ class BriefTemplateTest(Case):
             write(os.path.join(R, A, "judge.md"), "Judge @@PAIR@@ in @@REPO@@ at @@CHECKOUT@@ from @@DIR@@.\n")
 
         ab_tree()
-        self.expect("the ab judge part passes", 0, BRIEF_OK.replace("14 parts", "15 parts"))
+        self.expect("the ab judge part passes", 0, BRIEF_OK.replace("15 parts", "16 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("missing judge.md", lambda: os.remove(os.path.join(R, A, "judge.md")),
              f"FAIL: {A}judge.md: is missing, or no regular file: wave ab judge looks this shipped part up"),
@@ -1745,7 +1745,7 @@ class BriefTemplateTest(Case):
             write(os.path.join(R, C, "scope.md"), "The saved assignment is the task.\n")
 
         ca_tree()
-        self.expect("the critique-audit parts pass", 0, BRIEF_OK.replace("14 parts", "17 parts"))
+        self.expect("the critique-audit parts pass", 0, BRIEF_OK.replace("15 parts", "18 parts"))
         cases: tuple[tuple[str, Callable[[], None], str], ...] = (
             ("missing prompt.md", lambda: os.remove(os.path.join(R, C, "prompt.md")),
              f"FAIL: {C}prompt.md: is missing, or no regular file: wave audit-critiques looks this shipped part up"),
@@ -1770,7 +1770,7 @@ class BriefTemplateTest(Case):
         R = self.root
         gemini = gemini_brief_tree(R)
         self.expect("cli-gemini with its pinned hand-back rule passes (including across a line wrap)",
-                    0, BRIEF_OK.replace("14 parts", "18 parts"))
+                    0, BRIEF_OK.replace("15 parts", "19 parts"))
         write(os.path.join(gemini, "who.md"), "## Who you are\n\nGemini CLI worker on `@@HOST@@`.\n")
         self.expect("removing the pinned hand-back rule from cli-gemini/who.md is refused", 1,
                     "FAIL: issue-wave/templates/cli-gemini/who.md: missing pinned sentence"
@@ -1791,7 +1791,7 @@ class BriefTemplateTest(Case):
 
     def test_t1351_each_gemini_part_pins_the_wakeup_sentence(self) -> None:
         gemini_brief_tree(self.root)
-        self.expect("wrapped wakeup sentences pass", 0, BRIEF_OK.replace("14 parts", "18 parts"))
+        self.expect("wrapped wakeup sentences pass", 0, BRIEF_OK.replace("15 parts", "19 parts"))
         for part in ("blocking.md", "tests.md"):
             with self.subTest(part=part):
                 gemini = gemini_brief_tree(self.root)

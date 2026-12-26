@@ -2696,6 +2696,16 @@ class Queue(DriveCase):
             self.assertIn("prepared evidence names differ", self.once()[1])
             self.assertEqual(self.launched(), [])
 
+    def test_a_queued_task_prepared_with_the_plan_gate_is_the_coordinators_to_launch(self) -> None:
+        """No entry says the gate, so a stale re-prep would launch a worker that waits for no GO (ludics#2109)."""
+        os.makedirs(os.path.join(self.wavedir, "prep"), exist_ok=True)
+        with self.world():
+            with open(os.path.join(self.wavedir, "prep", "t52.json"), "w") as f:
+                json.dump({"task": "t52", "wave": "wv", "plan_gate": True, "done": ["manifest", "unprepare"]}, f)
+            self.queue({"task": "t52", "profile": "sol", "host": "far"})
+            self.assertIn("the task is prepared with --plan-gate", self.once()[1])
+            self.assertEqual(self.launched(), [])
+
     def test_queue_acceptance_measurement_forwarding_cues_refusals_and_manifest_mismatch(self) -> None:
         good = {"task": "t50", "profile": "sol", "host": "far"}
         with self.world():
