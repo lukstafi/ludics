@@ -937,6 +937,14 @@ class Production(unittest.TestCase):
                         "SHIP_PR_STATE_DIR": os.path.join(self.dir, "state"), **env})
         return subprocess.run([*entry, *args], capture_output=True, text=True, env=environ, cwd=cwd or self.dir, check=False)
 
+    def before_gh(self, code: str) -> None:
+        """Run ``code`` (whole lines, with os and sys imported) before each answer of the fake gh."""
+        gh = Path(self.dir, "gh")
+        plain = gh.rename(gh.with_name("gh-plain"))
+        gh.write_text(f"#!{sys.executable}\nimport os, sys\n{code}"
+                      f"os.execv(sys.executable, [sys.executable, {str(plain)!r}, *sys.argv[1:]])\n", encoding="utf-8")
+        gh.chmod(0o755)
+
     def entries(self) -> list[list[str]]:
         return [[PY, "-m", "ludics.prreview"], [PR_REVIEW]]
 
@@ -1341,20 +1349,13 @@ class Production(unittest.TestCase):
                 self.assertEqual(len([c for c in self.calls() if c[:2] == ["pr", "merge"]]), 1)
 
     def test_merge_requests_plain_gh_output_even_when_color_is_forced(self) -> None:
-        gh = Path(self.dir, "gh")
-        plain = gh.rename(gh.with_name("gh-plain"))
         refusal = "X Pull request o/r#7 is not mergeable: the merge commit cannot be cleanly created.\n"
         coloured = "\x1b[31mX\x1b[0m" + refusal[1:]
-        gh.write_text(
-            f"#!{sys.executable}\n"
-            "import os, sys\n"
+        self.before_gh(
             'if sys.argv[1:3] == ["pr", "merge"] and not os.getenv("NO_COLOR"):\n'
             f"    sys.stderr.write({coloured!r})\n"
             "    sys.exit(1)\n"
-            f"os.execv(sys.executable, [sys.executable, {str(plain)!r}, *sys.argv[1:]])\n",
-            encoding="utf-8",
         )
-        gh.chmod(0o755)
         for entry in self.entries():
             with self.subTest(entry=entry[0]):
                 self.route([(MERGE, 1, "", refusal), ([".mergeable | tostring"], 0, "false\n", ""), *GREEN])
@@ -1365,17 +1366,11 @@ class Production(unittest.TestCase):
     def test_every_merge_call_is_sent_to_github_com_whatever_server_gh_defaults_to(self) -> None:
         """With no GH_HOST, a gh signed in to one other server would read and merge a same-named
         repository there (#2116). A GH_HOST naming another server is still refused, not overridden."""
-        gh, hosts = Path(self.dir, "gh"), Path(self.dir, "hosts")
-        plain = gh.rename(gh.with_name("gh-plain"))
-        gh.write_text(
-            f"#!{sys.executable}\n"
-            "import os, sys\n"
+        hosts = Path(self.dir, "hosts")
+        self.before_gh(
             f"with open({str(hosts)!r}, 'a', encoding='utf-8') as log:\n"
             "    log.write(os.environ.get('GH_HOST', 'gh default') + '\\n')\n"
-            f"os.execv(sys.executable, [sys.executable, {str(plain)!r}, *sys.argv[1:]])\n",
-            encoding="utf-8",
         )
-        gh.chmod(0o755)
         unset = {k: v for k, v in os.environ.items() if k != "GH_HOST"}
         for entry in self.entries():
             for words in ([], ["--", "--merge"]):
