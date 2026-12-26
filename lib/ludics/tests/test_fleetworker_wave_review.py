@@ -18,10 +18,10 @@ from collections.abc import Generator
 from typing import Any
 from unittest import mock
 
-from ludics import proc
-from ludics.fleetworker import wave, wavedrive, waveprep, wavereview
+from ludics import cli, proc
+from ludics.fleetworker import assign, wave, wavedrive, waveprep, wavereview
 from ludics.fleetworker.transport import Done
-from ludics.prreview import evidence
+from ludics.prreview import evidence, threads
 from ludics.prreview.checkpoint import LABEL_SUFFIX, post_of
 from ludics.prreview.comment import coordinator_footer
 from ludics.prreview.state import PR_FEED_FILTER
@@ -82,7 +82,16 @@ class Review(WaveDirCase):
         self.comment_rc, self.comment_url = 0, COMMENT
         self.scope = Answer(stdout=json.dumps({"comments": []}))
         self.comments: list[dict[str, str]] = []  # the PR's issue comments, a confirm's OWED EVIDENCE read
+        self.threads = self.connection()  # the PR's review threads, a confirm's OPEN THREADS read
         self.registry = Done(0, "[]")  # the execution registry MEASURED INPUTS reads, never this box's
+
+    @staticmethod
+    def connection(*threads: tuple[int, str, bool]) -> Answer:
+        """The review-threads read's answer: one (first comment's id, path, isResolved) per thread."""
+        nodes = [{"id": f"T{ident}", "isResolved": resolved, "path": path, "comments": {"nodes": [
+            {"fullDatabaseId": str(ident), "databaseId": ident, "author": {"login": "bot"}, "commit": {"oid": C},
+             "originalCommit": {"oid": C}}]}} for ident, path, resolved in threads]
+        return Answer(stdout=json.dumps({"totalCount": len(nodes), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}))
 
     def read_registry(self, *_: Any, **__: Any) -> Done:
         return self.registry
@@ -104,6 +113,7 @@ class Review(WaveDirCase):
               mock.patch.object(wavereview, "run", side_effect=self.helper_run)):
             gh.route((When(prefix=("api", "--method", "GET"), text=("repos/o/staging/issues/7/comments",)),
                       Answer(stdout=json.dumps(self.comments) + "\n")),
+                     (When(prefix=("api",), has=("graphql",)), self.threads),
                      (When(prefix=("issue", "view"), has=("comments",)), self.scope),
                      (When(prefix=("pr", "view")), Answer(stdout=json.dumps({"state": state, "headRefOid": head or self.base}))))
             claude.script(reviewer or Answer(stdout=json.dumps(
@@ -604,6 +614,80 @@ class Review(WaveDirCase):
             rc, _, err = self.review(*args)
             self.assertEqual(rc, 2)
             self.assertIn("--again starts a new round, to be reviewed and posted", err)
+
+    def test_a_confirm_over_an_open_thread_is_answered_with_it_before_a_review(self) -> None:
+        """ludics#2138: the merge refuses on the same thread, by the same reader, after the review is spent."""
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        self.threads = self.connection((31, "a b.ml", False), (32, "b.ml", True), (33, "c.ml", False))
+        with self.world(verdict="VERDICT: clean"):
+            self.shim_calls.clear()
+            rc, out, _ = self.review(kind="confirm")
+            self.assertEqual((rc, self.claude.calls(), self.shim_calls), (0, [], []), out)
+            with self.assertRaises(cli.Exit) as refused:
+                threads.merge_threads_gate(assign.github(self.cfg), "o/staging", "7", 50)
+        self.assertIn("31 by bot on a\\ b.ml, 33 by bot on c.ml", refused.exception.message)
+        self.assertIn("open threads 31, 33 decision=threads", out)
+        # The reader of a driver that started before this answer existed takes the line and its message file.
+        said = wavedrive.REVIEWED.fullmatch(out.rstrip("\n"))
+        assert said is not None
+        self.assertEqual(said.groups(), ("threads", self.stem("confirm") + ".message.md"))
+        message = self.read(said.group(2))
+        self.assertTrue(message.startswith(f"MERGE NOT CLEARED 7 {self.base}\nNo review ran: 2 review thread(s)"), message)
+        self.assertIn("- 31 by bot on a\\ b.ml: https://github.com/o/staging/pull/7#discussion_r31\n"
+                      "- 33 by bot on c.ml: https://github.com/o/staging/pull/7#discussion_r33\n", message)
+        self.assertNotIn("discussion_r32", message)
+        self.assertIn("CONFIRM_REQUEST 7 <head sha>", message)
+        self.assertFalse(os.path.exists(self.stem("confirm") + ".json"), "no review is on record")
+        # The driver counts that answer as a round, so the next request at this head comes with --again.
+        self.threads = self.connection((31, "a b.ml", True), (33, "c.ml", True))
+        with self.world(verdict="VERDICT: clean"):
+            rc, out, _ = self.review("--again", kind="confirm")
+            self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+            self.assertIn("decision=cleared", out)
+        self.assertIn("This is confirm round 1 of this PR", self.read(self.stem("confirm") + ".prompt.md"))
+        # A thread opened after that review: the replay is the recorded answer, a new round names the thread.
+        self.threads = self.connection((34, "d.ml", False))
+        with self.world(verdict="VERDICT: clean"):
+            self.assertIn("decision=cleared", self.review(kind="confirm")[1])
+            self.assertIn("open threads 34 decision=threads", self.review("--again", kind="confirm")[1])
+            self.assertIn("open threads 34 decision=threads", self.review("--again", kind="confirm")[1])
+            self.assertEqual(self.claude.calls(), [])
+        self.assertTrue(os.path.exists(self.stem("confirm") + ".r1.json"), "the reviewed round is kept, set aside")
+
+    def test_an_open_thread_holds_a_confirm_no_reviewer_would_run_for(self) -> None:
+        with self.world(verdict="VERDICT: clean"):
+            self.assertEqual(self.review("--acceptance", "measurement")[0], 0)
+        self.threads = self.connection((31, "a.ml", False))
+        with self.world():
+            self.shim_calls.clear()
+            self.assertIn("decision=threads", self.review(kind="confirm")[1])
+            self.assertEqual(self.shim_calls, [], "nothing is posted that would clear the merge")
+            rc, out, _ = self.review("--dry-run", kind="confirm")
+            self.assertIn("open review threads 31 (--dry-run goes on)", out)
+            self.assertIn("decision=cleared", out)
+        os.remove(self.stem("confirm") + ".json")
+        self.threads = self.connection()
+        with self.world():
+            rc, out, _ = self.review("--again", kind="confirm")
+            self.assertEqual((rc, self.claude.calls()), (0, []), "the resolved thread buys no review: " + out)
+            self.assertIn("decision=cleared", out)
+
+    def test_an_unread_thread_list_is_noted_and_holds_no_confirm(self) -> None:
+        with self.world():
+            self.assertEqual(self.review()[0], 0)
+        for unread, why in ((Answer(1, "", "gh: Bad gateway (HTTP 502)\n"), "Bad gateway (HTTP 502)"),
+                            (Answer(1, "", "unknown flag: --hostname\n"), "unknown flag: --hostname"),
+                            (Answer(stdout="null"), "without a thread connection")):
+            with self.subTest(why):
+                for path in glob.glob(self.stem("confirm") + ".*"):
+                    os.remove(path)
+                self.threads = unread
+                with self.world(verdict="VERDICT: clean"):
+                    rc, out, _ = self.review(kind="confirm")
+                    self.assertEqual((rc, len(self.claude.calls())), (0, 1), out)
+                self.assertRegex(out, r"(?m)^WAVE REVIEW NOTE t42: .*its open review threads are not known \(.*" + re.escape(why))
+                self.assertIn("decision=cleared", out)
 
     def test_a_confirm_names_its_round_and_steers_a_stuck_parser_from_round_three(self) -> None:
         """ludics#1447: the round is 1 + the PR's earlier confirms, --again rounds and ambiguous posts included;
