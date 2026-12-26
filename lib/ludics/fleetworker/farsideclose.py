@@ -175,6 +175,7 @@ from ludics.fleetworker.execution import field, jq_text, listing, recorded_check
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
 from ludics.fleetworker.leg import ASIDE, REMOTE, WORKTREE
+from ludics.fleetworker.registry import dotted
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of, row_state, state_word
 from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.operations import ACTIVE_OPERATIONS
@@ -471,16 +472,6 @@ def judge(cfg: Config, box: str, path: str) -> tuple[str, str]:
     if not path.startswith("/") or not parts or any(part in ("", ".", "..") for part in parts):
         return box, "not an absolute path to a directory, with no ., .. or empty component"
     return fleet_name(cfg, box), ""
-
-
-def dotted(path: str) -> bool:
-    """A path with a ``..`` component, which no lexical key can place (a symlink may stand before it):
-    split at ``/`` alone for a POSIX path (a backslash is a filename character there), at ``/`` and
-    ``\\`` for a drive-letter one."""
-    return ".." in (re.split(r"[/\\]", path) if DRIVE.match(path) else path.split("/"))
-
-
-DRIVE = re.compile(r"[A-Za-z]:[/\\]")
 
 
 def shown(text: str) -> str:
