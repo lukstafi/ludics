@@ -158,6 +158,13 @@ class Review(WaveDirCase):
                         driver.call(*args, gated=True)
                     self.assertIn("coordinator lease", diagnostic.getvalue())
 
+    def test_a_callers_git_dir_names_no_other_repository(self) -> None:
+        git_dir = os.path.join(self.foreign_repo(), ".git")
+        with self.world("VERDICT: clean"):
+            rc, out, err = self.dispatched(git_dir, "wave", "review", self.path, "t42", "7", self.base, "--kind", "at-open")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"at-open at {self.base[:8]}: verdict=clean", out)
+
     def test_a_blocking_at_open_review_is_posted_and_asks_for_a_confirm(self) -> None:
         with self.world() as (gh, gated):
             rc, out, err = self.review()

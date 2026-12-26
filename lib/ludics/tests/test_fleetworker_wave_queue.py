@@ -2370,6 +2370,26 @@ class Queue(DriveCase):
             self.assertIn("DRIVE ATTENTION t50 launch: the queued task was not prepared: WAVE PREP REFUSED t50: open rival PR(s) #9", out)
             self.assertEqual(self.ledger(), [(wavedrive.LAUNCH, "launch", "attention")])
 
+    def test_a_callers_git_dir_names_no_other_repository(self) -> None:
+        git_dir, repo = os.path.join(self.foreign_repo(), ".git"), os.path.join(self.dir, "repo")
+        self.queue({"task": "t50", "profile": "sol", "host": "far"})
+        clone = os.path.join(self.dir, "clone")  # main moves on origin, which only a fetch in the wave's checkout shows it
+        git("clone", "-q", os.path.join(self.dir, "origin.git"), clone)
+        git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "moved")
+        git("-C", clone, "push", "-q", "origin", "main")
+        tip = git("-C", clone, "rev-parse", "HEAD")
+        real, scripted = wavedrive.execute, self.execute
+
+        def with_real_git(argv: list[str], timeout: float | None = None) -> tuple[int, str, str]:
+            return (real if argv[0] == "git" else scripted)(argv, timeout)
+
+        with mock.patch.object(self, "execute", side_effect=with_real_git), self.world():
+            rc, out, err = self.dispatched(git_dir, "wave", "drive", self.path, "--once")
+        self.assertEqual(rc, 0, out + err)
+        prep = self.launched()[0]
+        self.assertEqual(prep[prep.index("--base") + 1], tip)
+        self.assertEqual(git("-C", repo, "rev-parse", "refs/remotes/origin/main"), tip)
+
     def test_a_refused_prep_is_final_a_refused_launch_is_told_once_and_retried(self) -> None:
         tasks = [{"task": name, "profile": "sol", "host": "far"} for name in ("t50", "t51", "t52")]
         self.queue(tasks[0])

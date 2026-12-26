@@ -339,6 +339,17 @@ class Prep(WaveDirCase):
                                             "repository": "o/staging", "branch": "claude/w1-42", "issue": "o/up#42"})
         self.assertTrue(os.path.isdir(os.path.join(self.wavedir, "scratch", "t42", "runs")))
 
+    def test_a_callers_git_dir_names_no_other_repository(self) -> None:
+        other = self.foreign_repo()
+        before = git("-C", other, "for-each-ref")
+        with self.world():
+            rc, out, err = self.dispatched(os.path.join(other, ".git"), "wave", "prep", self.path, "t42", "--base", "main")
+        self.assertEqual(rc, 0, out + err)
+        wt = os.path.join(self.dir, "repo-worktrees", "w1-42")
+        self.assertEqual(git("-C", wt, "rev-parse", "HEAD"), self.base)
+        self.assertIn(f"worktree {wt}\n", git("-C", os.path.join(self.dir, "repo"), "worktree", "list", "--porcelain"))
+        self.assertEqual(git("-C", other, "for-each-ref"), before, "no branch is made in the caller's repository")
+
     def test_coordinator_inputs_go_to_the_assign_base_and_manifest_only(self) -> None:
         with self.world():
             for pattern in ("../src", ""):

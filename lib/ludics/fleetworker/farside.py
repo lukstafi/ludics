@@ -10,9 +10,10 @@ gemini ``unstick --interrupt`` (UNSTICK's OWN_HOLDS), which start the box's flee
 leg's far side does, and say so when they cannot.
 
 Every text is the shell's heredoc byte for byte, so a box runs exactly what it ran before the port,
-and the comments inside them are the design notes they always were. One part is generated:
+and the comments inside them are the design notes they always were. Two parts are generated:
 LOG_LAST_RESULT's gemini handoff guard spells its regexes from THE HANDOFF GRAMMAR (handoff.py, a
-leaf module, ludics#1760), the grammar wavedrive.classify reads. What each one is, and the
+leaf module, ludics#1760), the grammar wavedrive.classify reads, and HELPERS names the variables of
+GIT_REPO_VARS, which fleet-worker.sh's Python entry clears on the near side (ludics#2115). What each one is, and the
 composition the near side does around it:
 
   HELPERS      the prelude every far side starts with (``transport.prelude`` prefixes the paths,
@@ -47,8 +48,23 @@ unlinks only the entries it inspected, followed by a non-recursive rmdir.
 
 import re
 import shlex
+from collections.abc import MutableMapping
 
 from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
+
+# The variables by which an environment names a git repository; they outrank the directory a command
+# runs in and `git -C`, and a git hook or `git rebase --exec` exports them. GIT_CONFIG_* is not among
+# them: it names no repository, and a box may pass credentials in it.
+GIT_REPO_VARS = (
+    "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+)
+
+
+def clear_git_repo_vars(env: MutableMapping[str, str]) -> None:
+    """The near side's form of the ``unset`` in ``HELPERS``, over the same names."""
+    for name in GIT_REPO_VARS:
+        env.pop(name, None)
 
 
 # Every far-side script starts with this, after the paths and BOX (``transport.prelude``): the same
@@ -56,13 +72,10 @@ from ludics.fleetworker.handoff import JQ_FENCE, JQ_FENCE_TAIL, JQ_HANDOFF_LINE
 # addressed the box by, so every line it prints is greppable by that name.
 HELPERS = r"""set -uo pipefail
 expand_tilde() { case "$1" in '~/'*) printf '%s' "$HOME/${1#\~/}" ;; '~') printf '%s' "$HOME" ;; *) printf '%s' "$1" ;; esac; }
-# The variables by which an environment names a git repository; they outrank the directory a command
-# runs in and `git -C`. A git hook or `git rebase --exec` exports them, and a local far side inherits
-# its caller's: they are cleared here, before any far side's own git (ludics#2042). A tmux server
-# keeps those it was started with, so tm_worker clears them again for the worker it starts.
-# GIT_CONFIG_* stays: it names no repository, and a box may pass credentials in it.
-GIT_REPO_VARS="GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX"
-unset $GIT_REPO_VARS
+# A local far side inherits its caller's GIT_REPO_VARS: they are cleared here, before any far side's
+# own git (ludics#2042). A tmux server keeps those it was started with, so tm_worker clears them again
+# for the worker it starts.
+""" + f'GIT_REPO_VARS="{" ".join(GIT_REPO_VARS)}"\n' + r"""unset $GIT_REPO_VARS
 tmux_exe=""
 tm() {
   local verb=$1 exe=${tmux_exe:-tmux}

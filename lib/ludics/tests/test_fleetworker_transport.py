@@ -21,7 +21,8 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437, #1538).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics.fleetworker import board, boardstore, execution, leg, registry, tiprun
+from ludics.fleetworker import __main__ as fleet_main
+from ludics.fleetworker import board, boardstore, execution, farside, leg, registry, tiprun
 from ludics.fleetworker.config import REGISTRY_PIN, Config, load_config, pin_refusal, registry_pin
 from ludics.fleetworker import sshlog, transport
 from ludics.fleetworker.transport import (
@@ -81,6 +82,33 @@ class CallersGit(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         seen = dict(line.split("=", 1) for line in done.stdout.splitlines() if line.startswith("GIT_"))
         self.assertEqual(seen, kept)
+
+
+    def test_only_the_callers_own_command_gets_them_from_the_entry(self) -> None:
+        planted = {name: "/caller" for name in farside.GIT_REPO_VARS}
+        kept = {"GIT_CONFIG_COUNT": "0"}
+        for argv, passed in (
+            (["execution", "slot", "--cpu", "--", "git", "status"], True),
+            (["execution", "hold", "--", "git", "status"], True),
+            (["execution", "leg", "--", "git", "status"], False),
+            (["execution", "assign"], False),
+            (["--lease-status", "--own-refreshed", "launch", "hub"], False),
+            (["wave", "drive"], False),
+            (["sibling-scan", "o/r", "--", "true"], False),
+            (["last-pushed"], False),
+            ([], False),
+        ):
+            with self.subTest(argv=argv), mock.patch.dict(os.environ, {**planted, **kept}):
+                seen: dict[str, str] = {}
+
+                def verb(_cfg: Config, _verb: str, _rest: list[str], seen: dict[str, str] = seen) -> int:
+                    seen.update((name, value) for name, value in os.environ.items() if name in planted or name in kept)
+                    return 0
+
+                with (mock.patch.object(fleet_main, "run_verb", side_effect=verb),
+                      mock.patch.object(fleet_main, "load_config", return_value=coordinator(FLEET_BOXES="hub"))):
+                    self.assertEqual(fleet_main.dispatch([SCRIPT, *argv]), 0)
+                self.assertEqual(seen, {**planted, **kept} if passed else kept)
 
 
 class Forwarded(unittest.TestCase):

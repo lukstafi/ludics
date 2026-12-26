@@ -8993,6 +8993,8 @@ kill "$gm11" 2>/dev/null; wait "$gm11" 2>/dev/null
 expect "a batch runs under one of the box's run-time slots" 0 "EXECUTION SLOT testbox: slot 1 of 1 held for: echo batch-ran" -- "${FWS[@]}" execution slot -- echo batch-ran
 grep -q batch-ran <<<"$out" && ok "...and the command's own output came through" || ko "the wrapped command's output was lost: $out"
 expect "...and the wrapped command's own status is what the slot call returns" 3 "slot 1 of 1" -- "${FWS[@]}" execution slot -- sh -c 'exit 3'
+expect "...in the environment the caller gave it, git's own variables included" 0 "^git=/callers/index$" -- \
+  env GIT_INDEX_FILE=/callers/index "${FWS[@]}" execution slot -- sh -c 'echo "git=$GIT_INDEX_FILE"'
 expect "a command that cannot be run is a refusal, not a held slot" 127 "cannot run /nonexistent/runner" -- "${FWS[@]}" execution slot -- /nonexistent/runner
 expect "...and the slot it never took is still free" 0 "slot 1 of 1" -- "${FWS[@]}" execution slot --wait 0 -- echo still-free
 "${FWS[@]}" execution slot -- sleep 30 > "$TMP/slot-h0.log" 2>&1 &

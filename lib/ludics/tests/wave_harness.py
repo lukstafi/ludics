@@ -12,6 +12,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
+from ludics.fleetworker import __main__ as fleet_main
 from ludics.fleetworker import assign, wavedrive, waveunprep
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
@@ -110,6 +111,22 @@ class WaveDirCase(unittest.TestCase):
     def write(self, name: str, text: str) -> None:
         with open(os.path.join(self.wavedir, name), "w") as f:
             f.write(text)
+
+    def foreign_repo(self) -> str:
+        """Another repository, whose main and origin are not the wave's."""
+        other, origin = os.path.join(self.dir, "other"), os.path.join(self.dir, "other-origin.git")
+        git("init", "-q", "-b", "main", "--bare", origin)
+        git("init", "-q", "-b", "main", other)
+        git("-C", other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "another repository")
+        git("-C", other, "remote", "add", "origin", origin)
+        git("-C", other, "push", "-q", "origin", "main")
+        return other
+
+    def dispatched(self, git_dir: str, *argv: str) -> tuple[int, str, str]:
+        """The verb through fleet-worker.sh's Python entry, its caller exporting ``git_dir`` as GIT_DIR."""
+        with (mock.patch.dict(os.environ, {"GIT_DIR": git_dir}),
+              mock.patch.object(fleet_main, "load_config", return_value=self.cfg)):
+            return captured(fleet_main.dispatch, [SCRIPT, *argv])
 
     def fake_run(self, argv: list[str], **_: Any) -> Done:
         self.shim_calls.append(argv[1:])

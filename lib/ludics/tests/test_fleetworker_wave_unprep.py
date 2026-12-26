@@ -124,6 +124,18 @@ class Unprep(launch.MixedWave):
             self.assertEqual(self.manifest()["base"], tip, "prepared again at the moved tip, under its own id")
             self.assertEqual(self.unprep()[0], 0, "and it can be taken back again")
 
+    def test_a_callers_git_dir_names_no_other_repository(self) -> None:
+        git_dir, repo = os.path.join(self.foreign_repo(), ".git"), os.path.join(self.dir, "repo")
+        with self.world():
+            self.assertEqual(self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far")[0], 0)
+            git("-C", repo, "push", "-q", "origin", "main:codex/w1-42")
+            rc, out, _ = self.dispatched(git_dir, "wave", "unprep", self.path, "t42")
+            self.assertEqual(rc, 1, "the wave's own origin has the worker's branch, the caller's has not: " + out)
+            self.assertIn("branch codex/w1-42 exists on origin (a worker pushed); nothing removed", out)
+            git("-C", repo, "push", "-q", "origin", ":codex/w1-42")
+            rc, out, err = self.dispatched(git_dir, "wave", "unprep", self.path, "t42")
+            self.assertEqual(rc, 0, out + err)
+
     def test_guarded_unprep_preserves_a_row_whose_approval_changed(self) -> None:
         with self.world():
             rc, out, err = self.prep("t42", "--base", "main", "--profile", "sol", "--host", "far",
