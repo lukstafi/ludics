@@ -197,6 +197,10 @@ runs_json() {
         event: (.value.event // "push")}]}'
 }
 jobs_json() { jq -cn --argjson jobs "$1" '{jobs:$jobs}'; }
+# Dated when the feed is read, not when the gate reads its clock, so the age the gate prints is off by
+# the time between the two: under the value set for the push (read after the clock), over it for the
+# PR's updated_at (read before). A case that matches a printed age sets one in the middle of the
+# minute it matches: 90 for "1m".
 iso_ago() { jq -rn --argjson n "$1" '(now - $n) | todateiso8601'; }
 
 # Pops the next canned answer, and repeats the last one forever after: the round count is the
@@ -586,7 +590,7 @@ test_fresh_push_without_a_run_waits() {
 # Past the grace with no run, in a repository with no workflow to create one: the clock settles it.
 test_stale_push_without_a_run_is_absent() {
   reset_fixture
-  PUSH_AGE=1800
+  PUSH_AGE=1830
   no_workflow
   run_gate
   assert_eq "$GATE_RC" 0 "no run 30 min after the push, and no workflow, is the absence verdict"
@@ -1642,13 +1646,13 @@ test_the_commit_date_is_no_clock_of_the_grace() {
   run_gate
   assert_eq "$GATE_RC" 0 "a commit date ahead of the push does not hold the absence verdict"
   assert_contains "$GATE_OUTPUT" ": ABSENT" "the push is past the grace"
-  # The converse: committed a day ago and pushed 20 seconds ago, with no other clock to say so.
+  # The converse: committed a day ago and pushed 90 seconds ago, with no other clock to say so.
   reset_fixture
   COMMIT_AGE=86400
-  PUSH_AGE=20
+  PUSH_AGE=90
   run_gate
   assert_eq "$GATE_RC" 4 "an old commit just pushed is inside the grace"
-  assert_contains "$GATE_OUTPUT" "in place at most 2" "and its age is the push's"
+  assert_contains "$GATE_OUTPUT" "in place at most 1m" "and its age is the push's"
 }
 
 # GitHub dated the push, so one ahead of this box's clock has just happened. Read as no clock at all
@@ -2027,11 +2031,11 @@ test_one_finished_run_does_not_bypass_the_grace() {
 test_an_old_push_under_a_fresh_pr_waits() {
   reset_fixture
   PUSH_AGE=86400
-  PR_UPDATED_AGE=20
+  PR_UPDATED_AGE=90
   run_gate
-  assert_eq "$GATE_RC" 4 "a day-old push under a PR that moved 20s ago is inside the creation window"
-  assert_contains "$GATE_OUTPUT" "in place at most 2" \
-    "the fresher clock (~20s) should be the one reported, not the day-old push"
+  assert_eq "$GATE_RC" 4 "a day-old push under a PR that moved 90s ago is inside the creation window"
+  assert_contains "$GATE_OUTPUT" "in place at most 1m" \
+    "the fresher clock (~90s) should be the one reported, not the day-old push"
   assert_not_contains "$GATE_OUTPUT" "in place at most 1440m" \
     "the push must not be the clock here"
   assert_not_contains "$GATE_OUTPUT" ": ABSENT" \
