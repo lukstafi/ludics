@@ -515,7 +515,8 @@
 # name (detected from the hostname through FLEET_HOSTNAME_MAP; FLEET_LOCAL_BOX overrides) for the
 # coordinator's own machine. Only `local`, that name, a FLEET_BOXES word, FLEET_ANCHOR and FLEET_LAB_HOST
 # are reached: any other word is refused by name (exit 2) before anything connects (ludics#1528,
-# ONE BOX-WORD CHECK in lib/ludics/fleetworker/transport.py).
+# ONE BOX-WORD CHECK in lib/ludics/fleetworker/transport.py). `refresh` alone goes on past one: it prints
+# `REFRESH REFUSED <word>: ...` on that word's line, refreshes the other boxes, and exits 1 at the end.
 #
 # Exit: 0 ok | 1 the fact does not hold (refused, worker failed, stale) | 2 usage |
 #       3 worker vanished without an exit record | 4 the box never answered |

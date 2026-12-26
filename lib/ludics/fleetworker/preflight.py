@@ -65,7 +65,8 @@ from ludics.fleetworker.config import (
     in_roster,
 )
 from ludics.fleetworker.identity import die
-from ludics.fleetworker.transport import BoxRefused, Done, check_box, err, is_local, prelude, run_on
+from ludics.fleetworker.registry import one_line
+from ludics.fleetworker.transport import BoxRefused, Done, err, is_local, prelude, run_on
 from ludics.fleetworker.wave import Planning, PlanningModel, load_wave
 from ludics.peerplan import plan
 
@@ -521,7 +522,7 @@ def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
     except BoxRefused as refused:
         # A refusal is this box's line, not the end of the caller: a dispatch's best-effort refresh
         # keeps the dispatch's own status, and `refresh a b` goes on to b.
-        say(f"REFRESH REFUSED {box}: {refused.message}")
+        say(one_line(f"REFRESH REFUSED {box}: {refused.message}"))
         return 1
     if done.unreachable:
         say(f"REFRESH UNREACHABLE {box}: its skills checkout was not checked")
@@ -531,14 +532,13 @@ def refresh_box(cfg: Config, box: str, *, to_stderr: bool = False) -> int:
 
 def cmd_refresh(cfg: Config, args: list[str]) -> int:
     """``refresh <box>...``: bring each box's skills checkout to origin/main, or report why not.
-    Exit 1 when any box was not refreshed, else 4 when any did not answer, else 0."""
+    Exit 1 when any box was not refreshed (a word that names no box is a REFRESH REFUSED line, and the
+    boxes after it are still refreshed), else 4 when any did not answer, else 0."""
     if not args:
         die("refresh: which box(es)?")
     for box in args:
         if box.startswith("-"):
             die(f"refresh: unknown option {box}")
-    for box in args:  # every word before any box is refreshed: the transport's own check (ludics#1528)
-        check_box(cfg, box)
     worst = 0
     for box in args:
         rc = refresh_box(cfg, box)

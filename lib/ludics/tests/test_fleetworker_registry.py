@@ -848,6 +848,33 @@ class Checkout(RegistryCase):
         self.assertEqual(self.call("run", request("ok", standing=True, checkout="C:\\wt\\ok"))[0], 0)
         self.assertEqual(self.call("run", request("plain"), slots="mac=9")[0], 0, "a non-standing request may name none")
 
+    def test_a_new_record_refuses_a_dotdot_component_whoever_asks(self) -> None:
+        for action in ("reserve", "run"):
+            for bad in ("/wt/../r", "/wt/..", "C:\\wt\\..\\r", "C:/wt/../r"):
+                rc, out, err = registry_call(self.root, action, request("s", standing=True, checkout=bad), assignment=True)
+                self.assertEqual((rc, out), (registry.ASSIGN_ACTION_REQUIRED, ""), "no retry admits it: " + bad)
+                self.assertIn(f"checkout {json.dumps(bad)} must have no .. component", err)
+            rc, _, err = self.call(action, request("n", checkout="/wt/../r"))
+            self.assertEqual(rc, 1, "a non-standing request's too")
+            self.assertIn("must have no .. component", err)
+        self.assertEqual(self.call("list", {})[1], [])
+        for n, good in enumerate(("/wt/a..b", "/wt/..b", "/wt/a\\..\\b")):  # a backslash is a POSIX filename character
+            self.assertEqual(self.call("run", request(f"ok{n}", checkout=good), slots="mac=9")[0], 0, good)
+
+    def test_an_older_record_with_a_dotdot_component_is_still_read_retried_and_concluded(self) -> None:
+        self.assertEqual(self.call("reserve", request("old", standing=True))[0], 0)
+        path = os.path.join(self.root, "executions", "old.json")
+        with open(path) as f:
+            data = json.load(f)
+        data["checkout"] = data["history"][0]["data"]["checkout"] = "/wt/../old"
+        with open(path, "w") as f:
+            json.dump(data, f)
+        self.assertEqual([r["checkout"] for r in self.call("list", {})[1]], ["/wt/../old"])
+        self.assertEqual(self.call("run", request("old", standing=True, checkout="/wt/../old"))[0], 0, "its retry")
+        done = {"request_id": "old", "verdict": "pass", "log": "/l", "evidence": "x", "handle": "h",
+                "remote_checkout": "/w", "observed_sha": "a" * 40}
+        self.assertEqual(self.call("conclude", done)[0], 0)
+
     def test_the_checkout_is_a_top_level_field_never_a_request_field(self) -> None:
         rc, rec, _ = self.call("run", request("s", standing=True, evidence="go"))
         self.assertEqual((rc, rec["checkout"]), (0, "/wt/s"))

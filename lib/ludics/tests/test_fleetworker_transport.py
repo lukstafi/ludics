@@ -417,6 +417,21 @@ esac
             f"REFRESH REFUSED fra: {transport.box_refusal(self.cfg, 'fra')}",
         ])
 
+    def test_a_refresh_of_an_unknown_name_still_asks_every_known_box(self) -> None:
+        from ludics.fleetworker import preflight
+
+        for words in (["fra", "asleep"], ["asleep", "fra"]):
+            out = io.StringIO()
+            with self.subTest(words=words), contextlib.redirect_stdout(out):
+                self.assertEqual(preflight.cmd_refresh(self.cfg, words), 1, "not refreshed outranks no answer")
+            line = {"asleep": "REFRESH UNREACHABLE asleep: its skills checkout was not checked",
+                    "fra": f"REFRESH REFUSED fra: {transport.box_refusal(self.cfg, 'fra')}"}
+            self.assertEqual(out.getvalue().splitlines(), [line[word] for word in words])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(preflight.cmd_refresh(self.cfg, ["fra\nREFRESH OK far"]), 1)
+        self.assertEqual(out.getvalue().count("\n"), 1, "one line per word, whatever the word holds")
+
     def test_a_name_ssh_refuses_is_the_same_result_as_no_answer_with_sshs_own_message_passed_through(self) -> None:
         # The decision on ludics#1528: no classification here. ssh's stderr reaches ours untouched.
         asleep, _ = self.far("asleep")

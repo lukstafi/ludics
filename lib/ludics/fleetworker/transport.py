@@ -73,8 +73,8 @@ def fleet_name(cfg: Config, box: str) -> str:
 # entries. A remote word starting with `-` is never admitted, since ssh would read it as an option.
 # Any other word is refused by name (``BoxRefused``, exit 2) before anything connects, so nothing
 # has changed when it ends the verb. A verb with a stricter rule of its own keeps it beside this one
-# (``preflight <box>`` and farside-close: a roster box or this box only); the multi-box verbs
-# (``refresh``, ``ls``) check every word first.
+# (``preflight <box>`` and farside-close: a roster box or this box only). Of the multi-box verbs,
+# ``ls`` checks every word first; ``refresh`` refuses a word on its own line and refreshes the others.
 #
 # Not here (the decision on ludics#1528): telling a name ssh refuses before connecting ("Could not
 # resolve hostname", "hostname contains invalid characters") from a box that did not answer. Both

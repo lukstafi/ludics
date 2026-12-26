@@ -327,8 +327,10 @@ module and validates the whole ledger with it, and a copy from before THE STORED
 request field it does not know, which would refuse every record to every box whose checkout lags,
 while it ignores a top-level field. A NEW standing request must carry it (a standing record is concluded at its
 worker's hand-back with `--observed-from`, and on 2026-10-18 one was concluded off another worker's
-worktree); any other request may. A retried reserve or run names the same checkout, or none if the
-record has none, or is refused. `remote_checkout` is not it: that is the evidence's own field, which
+worktree); any other request may. A NEW record's checkout has no `..` component (`dotted`): behind a
+symlink one names two places, and `execution leg` refuses it, so the mistake is refused before the
+record is made. A record that already has one is still read, retried and concluded.
+A retried reserve or run names the same checkout, or none if the record has none, or is refused. `remote_checkout` is not it: that is the evidence's own field, which
 any record, reconcile or conclude payload rewrites. What reads it is fleet-worker's near side
 (`execution.observed_sha_of`, and `execution leg`, whose `--worktree` must be it: ludics-lite#749);
 this module only records it.
@@ -822,6 +824,16 @@ def checkout_ok(value: Any) -> str:
     if not isinstance(value, str) or not value.strip() or not ABSOLUTE.match(value):
         refuse(f"checkout {json.dumps(value)} must be an absolute path on the execution host (POSIX, or a drive letter)")
     return value
+
+
+DRIVE = re.compile(r"[A-Za-z]:[/\\]")
+
+
+def dotted(path: str) -> bool:
+    """A path with a ``..`` component, which no lexical key can place (a symlink may stand before it):
+    split at ``/`` alone for a POSIX path (a backslash is a filename character there), at ``/`` and
+    ``\\`` for a drive-letter one."""
+    return ".." in (re.split(r"[/\\]", path) if DRIVE.match(path) else path.split("/"))
 
 
 INPUTS_MAX = 64
@@ -2506,6 +2518,8 @@ def main(argv: list[str]) -> None:
                 check_issue(request)
             except ValueError as exc:
                 raise AssignmentInput(str(exc)) from exc
+            if checkout is not None and dotted(checkout):  # a new record's alone: THE CHECKOUT (see the header)
+                raise AssignmentInput(f"checkout {json.dumps(checkout)} must have no .. component: name the directory itself")
             # THE PLACED REQUEST (see the header): one request is dispatched once, on one box.
             check_placed_unique(identity, placed_for, records, request["execution_host"], checkout)
             if request.get("integration") and (facts := lease_facts()) is not None:

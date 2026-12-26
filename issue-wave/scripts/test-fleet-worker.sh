@@ -8706,12 +8706,12 @@ expect "a holder that outlasts the bound fails the refresh, whatever the caller'
   env ISSUE_WAVE_STATE="$TMP/sweep-state" FLEET_REFRESH_TIMEOUT=2 "$FW" refresh testbox
 kill "$lockholder" 2>/dev/null; wait "$lockholder" 2>/dev/null; rm -rf "$repo/.git/fleet-checkout.lock"
 expect "a box that does not answer is unreachable (exit 4), not failed" 4 "^REFRESH UNREACHABLE other: its skills checkout was not checked" -- env FLEET_BOXES="testbox other" "$FW" refresh other
-# One box-word check, in the transport (ludics#1528): a word that names no box is a refusal by name
-# (exit 2) before any box is refreshed. A name ssh refuses before connecting is not classified (the
+# One box-word check, in the transport (ludics#1528): a word that names no box is refused by name on
+# its own line, and the boxes beside it are still refreshed. A name ssh refuses before connecting is not classified (the
 # decision on #1528): ssh's own message, and the no-answer verdict of the box above.
-expect "a word that names no box is refused by name, before any box is refreshed" 2 "'testbox other' is no box of this fleet .*a box and its options go as separate words; nothing was run" -- \
-  env FLEET_BOXES="testbox other" "$FW" refresh testbox "testbox other"
-grep -q "REFRESH" <<<"$out" && ko "...yet a box was refreshed first: $out" || ok "...and no box was refreshed first"
+expect "a word that names no box is refused by name, on its line (exit 1)" 1 "^REFRESH REFUSED testbox other: 'testbox other' is no box of this fleet .*a box and its options go as separate words; nothing was run" -- \
+  env FLEET_BOXES="testbox other" "$FW" refresh "testbox other" other
+grep -q "^REFRESH UNREACHABLE other" <<<"$out" && ok "...and the box after it is still asked" || ko "the refresh stopped at the unknown name: $out"
 expect "a name ssh refuses before connecting keeps the no-answer verdict (exit 4)" 4 "^REFRESH UNREACHABLE unnamed: its skills checkout was not checked" -- \
   env FLEET_BOXES="testbox other unnamed" SHIM_SSH_UNRESOLVED=unnamed "$FW" refresh unnamed other
 grep -q "^ssh: Could not resolve hostname unnamed: " <<<"$out" && ok "...with ssh's own message passed through" || ko "no ssh message: $out"
