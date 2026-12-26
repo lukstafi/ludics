@@ -274,19 +274,19 @@ sprint, settled five more rules (ludics#867):
   gate*), and at wave-20261102's first merge every quiet Linux box held workers' full-suite runs,
   so the cc loop went to macbook-pro.
 - **The plan gate: plan in free capacity, implement at GO.** An issue whose launch waits, on a
-  dependency's merge or on the base gate, may launch plan-first into free agent capacity, its brief
-  carrying *The brief*'s Plan gate addition: the worker ends at `PLAN_READY` (a paired worker, once
-  it has reconciled, at `PLAN_RECONCILED`) and waits for `GO_IMPLEMENT <sha>`. A plan-only launch
-  makes no edits, so the base gate runs at GO, not at the spawn (wave-20261102 launched eight
-  plan-gated workers before the gate's verdict came back, and the verdict refused): the
-  coordinator creates the worktree at the verified base SHA, spawns, and when the issue is ready
-  runs `fleet-worker.sh gate` and resumes the worker with `GO_IMPLEMENT` and the SHA on the gate's
-  final `tip` line. A CLI worker starts with `wave launch ... --plan-only`, which skips the gate and
-  sets the row's `plan_gate=waiting` (native: `board set`); the driver says when the gate opens and
-  sends no GO. At GO, set `plan_gate=go`. Planning overlaps the implementation
-  waits, and the move at GO keeps the base fresh. This is sprint-only (the maintainer's call,
-  2026-11-02): in regular mode a planned worker idling for its GO is the idle-gap cost regular
-  mode exists to avoid, so regular mode keeps gating the launch.
+  dependency's merge or on the base gate, may launch plan-first into free agent capacity, prepared
+  with `wave prep --plan-gate`: that part of its brief (`templates/shared/plan-gate.md`) has the
+  worker end at its plan and wait for `GO_IMPLEMENT <sha>`. A plan-only launch makes no edits, so
+  the base gate runs at GO, not at the spawn (wave-20261102 launched eight plan-gated workers before
+  the gate's verdict came back, and the verdict refused): the coordinator creates the worktree at
+  the verified base SHA, spawns, and when the issue is ready runs `fleet-worker.sh gate` and resumes
+  the worker with `GO_IMPLEMENT` and the SHA on the gate's final `tip` line. A CLI worker starts
+  with `wave launch ... --plan-only`, which skips the gate, refuses a task prepared without that
+  part and sets the row's `plan_gate=waiting` (native: `board set`); the driver says when the gate
+  opens and sends no GO. At GO, set `plan_gate=go`. Planning overlaps the implementation waits, and
+  the move at GO keeps the base fresh. This is sprint-only (the maintainer's call, 2026-11-02): in
+  regular mode a planned worker idling for its GO is the idle-gap cost regular mode exists to avoid,
+  so regular mode keeps gating the launch.
 
 ## Scope and sequencing
 
@@ -624,7 +624,7 @@ The worker's rules live in the template, `issue-wave/templates/`, and are not re
   `cli-gemini/`: who it is and its shell traps,
   the slot-wrapped batch and the commit gate read off the batch's own status (*Never pipe a
   suite*), blocking on every run before yielding, and context discipline;
-- the paired-planning parts, `planning-paired.md` and `planning-paired+critique.md`;
+- the planning parts, `planning-paired.md`, `planning-paired+critique.md` and `plan-gate.md`;
 - the project part (`@@PROJECT@@`, the file the wave file's `project_part` names, read at the
   task's base): the project's commands, box traps, formatter gate, pre-push scope and backend
   legs. This repository's is `.github/wave-brief.md`; OCANNL's is its own `.github/wave-brief.md`
@@ -673,20 +673,13 @@ What no template can know is the coordinator's, written in the task's part (`tas
 - **Siblings and news**: the files sibling tasks edit, what earlier merges landed (*Gate later
   waves*), and for a task that adds a scan, the sibling-scan check before its merge.
 - **The variant, where there is one**: an experiment-only item (*Supervise*); in a sprint, the
-  placement of a cross-cutting change's long run (*Wave mode*) and the **plan gate**, which has no
-  shipped part: plan first, alone, under the headings of
-  [paired-planning.md](references/paired-planning.md#the-brief-addition), and end the turn with the
-  plan in its `PLAN_READY` ... `END_PLAN_READY` block (a paired worker reconciles as that addition
-  says, then ends with `PENDING PLAN_RECONCILED <the plan comment's URL>`). No edit and no batch
-  before GO. Resumed with `GO_IMPLEMENT <sha>`, the worker rebases onto that SHA, re-checks the
-  plan against what landed since its base (`git diff --stat <base> <sha>`), notes in the PR body
-  any change that forces, and implements and ships as the rest of the brief says.
+  placement of a cross-cutting change's long run (*Wave mode*).
 - **Encouragement**: name why the issue matters and express confidence. It is cheap and the user
   asked for it: workers visibly do their best work when the brief treats them as trusted
   colleagues.
 
 A wave directory may override a shipped part (`common/<part>`, `project.md`,
-`planning-<mode>.md`: the kit's *The wave directory*). A wave that overrides a kind's own part
+`planning-<mode>.md`, `plan-gate.md`: the kit's *The wave directory*). A wave that overrides a kind's own part
 states what the shipped kinds' parts state in that transport's form: the slot-wrapped batch
 ([which form](references/executions.md#exclusivity-and-the-run-time-slots)), the commit gate read off the
 batch's own status, never a pipe, and blocking on every run before yielding

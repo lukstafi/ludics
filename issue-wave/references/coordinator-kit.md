@@ -30,7 +30,7 @@ file and the heartbeat, `wavebrief.py`, `waveprep.py`, `wavelaunch.py`, `waveloo
 <wave>/tail.md                optional, last: e.g. "where the task section differs, it wins"
 <wave>/common/<part>          optional: overrides one shipped common section (who.md, landing.md, ...)
 <wave>/common.md              optional: the common sections whole, in place of every shipped one
-<wave>/planning-<mode>.md     optional: overrides a shipped paired-planning section (paired, paired+critique)
+<wave>/planning-<mode>.md, plan-gate.md   optional: overrides a shipped planning section (paired, paired+critique)
 <wave>/project.md             optional: overrides the project part the wave file's project_part names
 <wave>/queue.json             optional: the launches left to the handoff driver (step 9)
 <wave>/review/<part>          optional: overrides a shipped review part; review/project.md overrides the
@@ -44,8 +44,8 @@ A wave copies no brief text forward. The repository ships the reference template
 
 - `shared/`: where the worker works, its startup check, the task, requests, landing through
   ship-pr, the review checkpoint (only for a wave file that names a `review`), the steps after
-  the merge, and the paired-planning additions, `planning-paired.md` and
-  `planning-paired+critique.md` ([paired-planning.md](paired-planning.md));
+  the merge, the planning additions, `planning-paired.md` and
+  `planning-paired+critique.md` ([paired-planning.md](paired-planning.md)), and `plan-gate.md`;
 - `native-claude/`, `native-codex/`, `native-gemini/`, `cli-claude/`, `cli-codex/` and `cli-gemini/`:
   what differs by the worker's kind. That is who it is, how it runs tests, how it holds a long run, and how it
   keeps its context lean.
@@ -268,10 +268,10 @@ driver hands you as an attention line.
 2. **Per task:**
 
    ```
-   fleet-worker.sh wave prep <wave.json> <task> --base <sha> --tier <tier> [--profile <name>] [--mode ...] [--legs ...]
+   fleet-worker.sh wave prep <wave.json> <task> --base <sha> --tier <tier> [--profile <name>] [--mode ...] [--plan-gate] [--legs ...]
    ```
 
-   `--profile` is the profile the tier picks (SKILL.md, *Launch*).
+   `--profile` is the tier's (SKILL.md, *Launch*).
 
    `--tier` is the plan's difficulty tier for the task (`D1`, `D1/D2`, `D2`, `D2/D3` or `D3`),
    written to the row as `tier=` so model comparisons read it there and not from the task part.

@@ -23,7 +23,8 @@ COMMON = ("who.md", "where.md", "startup.md", "task.md", "tests.md", "requests.m
           "landing.md", "checkpoint.md", "after-merge.md")
 OWN = ("who.md", "tests.md", "blocking.md", "context.md")
 SHARED = tuple(name for name in COMMON if name not in OWN)
-PLANNING = ("planning-paired.md", "planning-paired+critique.md")
+PLAN_GATE = "plan-gate.md"  # wave prep --plan-gate's
+PLANNING = ("planning-paired.md", "planning-paired+critique.md", PLAN_GATE)
 SHIPPED_VARS = ("COORDINATOR", "MAIN")
 # The parts under issue-wave/templates/review/ (wavereview.py) and the NAMEs each may use.
 REVIEW_NAMES = frozenset({"WAVE", "KIND", "REPO", "PR", "SHA", "SHA8", "CHECKOUT", "MAIN"})

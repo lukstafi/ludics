@@ -5,14 +5,16 @@ import dataclasses
 import io
 import json
 import os
+import re
 import shlex
 import shutil
+import textwrap
 import unittest
 from collections.abc import Generator
 from typing import Any
 from unittest import mock
 
-from ludics.fleetworker import preflight, takeover, waveprep
+from ludics.fleetworker import preflight, takeover, wavedrive, waveprep
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
@@ -871,6 +873,33 @@ class Prep(WaveDirCase):
         with open(os.path.join(waveprep.TEMPLATES, "shared", "planning-paired.md")) as f:
             self.assertIn("@@ISSUE_REPO@@#@@N@@", f.read(), "the fixture reads the shipped part, not a copy")
 
+    def test_the_plan_gate_part_follows_the_planning_part_and_only_where_asked(self) -> None:
+        """THE PLAN GATE (ludics#2109): the last word on when the worker implements, before the tail."""
+        self.write("tail.md", "The tail.\n")
+        with self.world():
+            rc, _, err = self.prep("t42", "--base", "main", "--plan-gate", "--triage", "owner of red abc")
+            self.assertEqual(rc, 2)
+            self.assertIn("--plan-gate and --triage exclude each other", err)
+            rc, out, err = self.prep("t42", "--base", "main", "--mode", "paired", "--plan-gate")
+            self.assertEqual(rc, 0, out + err)
+            gated = self.brief()
+            self.write("tasks/t43.md", "# Task @@T@@\n")
+            self.assertEqual(self.prep("t43", "--base", "main", "--mode", "paired")[0], 0)
+        places = [gated.index(text) for text in ("## Paired planning (mode: paired)", "## Plan gate (planning mode: paired)", "The tail.")]
+        self.assertEqual(places, sorted(places))
+        self.assertIn(f"`git diff --stat {self.base} <sha>`", gated)
+        with open(os.path.join(self.wavedir, "briefs", "brief-t43.md")) as f:
+            self.assertNotIn("Plan gate", f.read())
+        for task, recorded in (("t42", True), ("t43", None)):
+            with open(os.path.join(self.wavedir, "prep", f"{task}.json")) as f:
+                self.assertIs(json.load(f).get("plan_gate"), recorded, task)
+
+    def test_the_drivers_reader_knows_both_endings_the_plan_gate_part_gives(self) -> None:
+        """Each indented block of the part is a message a worker ends its turn with (wavedrive.py's A PLAN GATE)."""
+        with open(os.path.join(waveprep.TEMPLATES, "shared", "plan-gate.md")) as f:
+            blocks = [textwrap.dedent(block) for block in re.findall(r"(?:^ {6}.*\n)+", f.read(), re.M)]
+        self.assertEqual([wavedrive.classify(block).kind for block in blocks], ["plan", "reconciled"], blocks)
+
     def test_the_shipped_planning_part_stands_in_for_no_native_codex_worker(self) -> None:
         self.rewave(kind="codex")
         with self.world():
@@ -878,6 +907,11 @@ class Prep(WaveDirCase):
         self.assertEqual(rc, 1, out)
         self.assertIn(f"WAVE PREP REFUSED t42: the template part {self.wavedir}/planning-paired.md does not exist", out)
         self.assertNotIn("nor the shipped", out)
+        self.assert_made_nothing(out)
+        with self.world():
+            rc, out, _ = self.prep("t42", "--base", "main", "--plan-gate")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"WAVE PREP REFUSED t42: the template part {self.wavedir}/plan-gate.md does not exist", out)
         self.assert_made_nothing(out)
 
     def test_a_claude_cli_worker_preps_from_the_shipped_parts_alone(self) -> None:

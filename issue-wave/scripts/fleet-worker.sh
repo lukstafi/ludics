@@ -413,7 +413,7 @@
 #   fleet-worker.sh wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>]
 #                          [--mode none|paired|paired+critique] [--legs <box,...>] [--allow-rival <pr>]...
 #                          [--profile <name>] [--host <box>] [--tier D1|D1/D2|D2|D2/D3|D3] [--input <pattern>]... [--evidence <name>]...
-#                          [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
+#                          [--plan-gate] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
 #                          # a worker's launch prep: worktree, standing reservations, brief,
 #                          # assign base and pending board row, every read before any write; refuses
 #                          # a rival PR or an existing worktree/branch; spawns nothing. --profile
@@ -421,14 +421,15 @@
 #                          # task is prepared with nothing made or reserved; --tier writes the
 #                          # task's difficulty tier to its row as tier=; --triage appoints the
 #                          # standing halt's triage owner, the one prep the halt admits, its facts
-#                          # in its payloads, assign base, launch record and row (waveprep.py)
+#                          # in its payloads, assign base, launch record and row; --plan-gate adds
+#                          # the part that has the worker plan and wait for GO_IMPLEMENT (waveprep.py)
 #   fleet-worker.sh wave launch <wave.json> <task> [--plan-only] [--status <file>] [--launch-id <id>]   # start a prepared CLI worker: the rivals read
 #                          # again, its scratch on its host, launch --standing with the profile's
 #                          # model and effort, its legs' reservations and the row; exit 3 when it
 #                          # launched with a NOTE to reconcile; --status records the outcome JSON
 #                          # (pre-start/not-started/reserved/started/uncertain) bound to --launch-id;
-#                          # --plan-only starts a plan-first worker while the base gate is closed and
-#                          # sets the row's plan_gate=waiting (wavelaunch.py's PLAN ONLY)
+#                          # --plan-only starts a plan-first worker while the base gate is closed, and
+#                          # refuses a task prepared without --plan-gate (wavelaunch.py's PLAN ONLY)
 #   fleet-worker.sh wave launch <wave.json> <task> <task>... [--plan-only]   # several prepared CLI workers through one
 #                          # launch --batch: one base-gate read, one initial lease read, one preflight
 #                          # per box and probe configuration; a refused batch leaves every manifest
