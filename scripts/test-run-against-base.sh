@@ -2727,7 +2727,9 @@ no_ps_refused() { # LABEL ARGS...
 no_ps_refused "a run far from its timeout" --command --timeout 60 -- sleep 30
 no_ps_refused "a command that passed before its timeout" --command --timeout 1 -- true
 no_ps_refused "one past it that ignores TERM" --command --timeout 1 -- sh -c 'trap "" TERM; sleep 30; sleep 30'
-# With no limit to keep the run has its result, and what it left in the group is still stopped.
+# With no limit to keep the run has its result, and what it left in the group is still stopped. This
+# process, and the next case's, outlast the 30 s drain of the output they hold: one that ended by then
+# would pass for stopped.
 rm -f "$TMP/orphan.pid"
 # shellcheck disable=SC2016 # expanded by the inner sh
 no_ps --command -- sh -c 'trap "" TERM; sleep 60 & echo "$!" >"$1"' - "$TMP/orphan.pid"
@@ -2745,7 +2747,7 @@ chmod +x "$TMP/lost-ps/ps"
 rm -f "$TMP/grow.pid"
 # shellcheck disable=SC2016 # expanded by the inner sh
 out=$(cd "$R/scripts" && PATH="$TMP/lost-ps:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --timeout 60 -- \
-  sh -c 'python3 "$1" "$2" 40 --own-session & while [ ! -s "$2" ]; do sleep 0.1; done; sleep 2; : >"$3"; wait' - "$TMP/grow.py" "$TMP/grow.pid" "$TMP/lost-ps/now" 2>&1)
+  sh -c 'python3 "$1" "$2" 120 --own-session & while [ ! -s "$2" ]; do sleep 0.1; done; sleep 2; : >"$3"; wait' - "$TMP/grow.py" "$TMP/grow.pid" "$TMP/lost-ps/now" 2>&1)
 rc=$?
 gpid=$(cat "$TMP/grow.pid" 2>/dev/null)
 if [ "$rc" -eq 125 ] && grep -qF 'cannot read the process table (ps)' <<<"$out" \
