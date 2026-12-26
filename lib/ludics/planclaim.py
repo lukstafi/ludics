@@ -13,34 +13,35 @@ that commit's. A claim of ``DEAD`` seconds or more is a dead run's and may be ta
 - ``release <tree>``: end without publishing. It deletes the ref where it is still this claim.
 - ``publish <tree> <message file>``: put the plan file on ``main`` as one commit and delete the ref, in
   one atomic push. Where the plan on ``main`` changed since the run read it (a hand edit), it prints
-  that edit, merges it into the plan file, and publishes nothing: a person or an agent reads the two,
-  and calls again. A call again is safe after every exit that leaves the tree.
+  that edit, records it as seen, and publishes nothing: the caller carries it into the plan file and
+  calls again. A call again is safe after every exit that leaves the tree.
 - ``serve <core>``: fast-forward ``~/self-improve`` where it is on ``main``, then compare the file
   there, byte for byte, with the plan on ``origin/main``, fetched again after the merge. The bytes
   and not ``git diff``, which passes over a file it was told to ignore or never checked out. Whatever
   keeps the comparison from being made is a failure, and nothing is repaired.
 
-THE PLAN FILE IS THE ONLY WORK IN THE TREE. ``publish`` makes its commit from ``main`` as it is then and
-the bytes of that file, in an index of its own, and never moves the tree's HEAD or index: so it can
-commit no other file, needs no rebase, and has no half-done git operation to come back to. A hand
-edit is shown first, then merged into the file, then recorded as seen; stopped between any two, the
-next call shows and merges it again. No filter or attribute of the repository is applied.
+THE PLAN FILE IS THE ONLY WORK IN THE TREE, and nothing here writes it. ``publish`` makes its commit
+from ``main`` as it is then and the bytes of that file, in an index of its own, and never moves the
+tree's HEAD or index: so it can commit no other file, needs no rebase, and has no half-done git
+operation to come back to. The commit keeps the mode the plan has on ``main``. A hand edit is shown
+before it is recorded as seen; stopped between the two, the next call shows it again.
 
 A push that fails is never read by its message: the refs are read again, and they decide. So an
 answer that was lost, or a push killed at ``NET_TIMEOUT``, is found out as the success it was.
 
 THE BOUNDARY. ``serve`` speaks of this box at that moment: not of another box's copy, nor of a plan
 published after the fetch. A ``release`` whose push went through unanswered finds no ref, as after a
-takeover that has ended, and says LOST. A tree that git will not remove (a locked one) is left, and
+takeover that has ended, and says LOST. The claim and ``main`` are two reads: a takeover that
+publishes and ends between them shows as EDITED, and the next call says LOST. A tree that git will not remove (a locked one) is left, and
 the last message says so; the status stays that of the publication or the release. A run killed
-outright leaves its claim (for ``DEAD``) and its tree. What the plan says, and whether the core is a
-project's, is the caller's.
+outright leaves its claim (for ``DEAD``) and its tree. What the plan says, whether it holds the hand
+edit that was shown, and whether the core is a project's, is the caller's.
 
 WHAT IT WRITES, and nothing else: the refs above, and git objects; new directories in the temp
-directory; inside the tree, its git directory's ``RECORD`` and the plan file (where it merges a hand
-edit), each written beside itself and then moved into place; and ``~/self-improve`` through ``git
-fetch``, ``worktree`` and ``merge --ff-only``, which refuses where another session's commits, edits
-or ignored files are in the way. A plan file that is not a regular file is refused.
+directory; the tree's ``RECORD``, in its git directory, through a new file moved into place; and
+``~/self-improve`` through ``git fetch``, ``worktree`` and ``merge --ff-only``, which refuses where
+another session's commits, edits or ignored files are in the way. A plan that is not a regular file,
+in the tree or on ``main``, is refused.
 
 Exit: 0 done; 1 not done, or not known to be; 2 usage, or a tree or file it does not take, with
 nothing pushed; 3 HELD, another run has the plan; 4 LOST, another run took this one for dead;
@@ -71,12 +72,10 @@ PROG = "plan.sh"
 USAGE = "usage: plan.sh claim <core> | release <tree> | publish <tree> <message file> | serve <core>"
 # A run takes well under an hour.
 DEAD = 7200
-MARKER_SIZE = 7
 # A git that never answers would leave the run with no verdict at all.
 NET_TIMEOUT = 120.0
 RECORD = "ludics-plan-claim"
 CORE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-MARKER = re.compile(rf"^(<{{{MARKER_SIZE}}}|>{{{MARKER_SIZE}}}) ", re.MULTILINE)
 
 
 class GitFailed(Exception):
@@ -102,6 +101,14 @@ class Run:
     @property
     def path(self) -> str:
         return plan_path(self.core)
+
+
+@dataclass(frozen=True)
+class Plan:
+    """A plan as a commit has it: its mode, and its text byte for byte (``proc.decode``)."""
+
+    mode: str
+    text: str
 
 
 def claim_ref(core: str) -> str:
@@ -190,12 +197,14 @@ def claim_age(where: str, held: str) -> tuple[int, str]:
     return int(time.time()) - int(stamp), subject
 
 
-def plan_at(where: str, commit: str, core: str) -> str | None:
-    """The plan's text in ``commit``, byte for byte (``proc.decode``), or None where it has none."""
+def plan_at(where: str, commit: str, core: str) -> Plan | None:
     entry = _out(where, "ls-tree", "-z", "--full-tree", commit, "--", plan_path(core))
     if not entry:
         return None
-    return _out(where, "cat-file", "blob", entry.partition("\t")[0].split()[2])
+    mode, _, blob = entry.partition("\t")[0].split()
+    if mode not in ("100644", "100755"):
+        raise GitFailed(f"{plan_path(core)} is not a regular file in {commit} (mode {mode})")
+    return Plan(mode, _out(where, "cat-file", "blob", blob))
 
 
 # --- the run and its tree -------------------------------------------------------------------------
@@ -209,25 +218,18 @@ def _record(tree: str) -> str:
     return os.path.join(_line(tree, "rev-parse", "--absolute-git-dir"), RECORD)
 
 
-def _replace(path: str, text: str) -> None:
-    """Whole or not at all: a full disk must not cost the plan it was writing over."""
-    beside = f"{path}.new"
+def save(run: Run) -> None:
+    """Whole or not at all, through a file that only this call has made."""
+    record = _record(run.tree)
+    fd, beside = tempfile.mkstemp(prefix=f"{RECORD}.", dir=os.path.dirname(record))
     try:
-        with open(beside, "wb") as f:
-            f.write(encode(text))
-        os.replace(beside, path)
+        with open(fd, "w", encoding="utf-8") as f:
+            json.dump(asdict(run), f)
+        os.replace(beside, record)
     except OSError:
         with suppress(OSError):
             os.remove(beside)
         raise
-
-
-def encode(text: str) -> bytes:
-    return text.encode("utf-8", "surrogateescape")
-
-
-def save(run: Run) -> None:
-    _replace(_record(run.tree), json.dumps(asdict(run)))
 
 
 def load(tree: str) -> Run:
@@ -345,44 +347,28 @@ def _read_plan(run: Run) -> str:
     if os.path.islink(full) or not os.path.isfile(full):
         cli.exit_with(2, f"{run.path} is not a regular file; nothing was pushed")
     with open(full, "rb") as f:
-        text = proc.decode(f.read())
-    if MARKER.search(text):
-        cli.exit_with(2, f"{run.path} still holds conflict markers; nothing was pushed")
-    return text
+        return proc.decode(f.read())
 
 
-def _commit(run: Run, main: str, text: str, message: str) -> str:
-    """``main`` with the plan file and nothing else changed."""
-    blob = _line(run.tree, "hash-object", "-w", "--stdin", stdin=encode(text))
+def _commit(run: Run, main: str, plan: Plan, message: str) -> str:
+    """``main`` with the plan and nothing else changed."""
+    text = plan.text.encode("utf-8", "surrogateescape")
+    blob = _line(run.tree, "hash-object", "-w", "--stdin", stdin=text)
     with tempfile.TemporaryDirectory(prefix="plan-index.") as scratch:
         index = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
         _out(run.tree, "read-tree", main, extra=index)
-        _out(run.tree, "update-index", "--add", "--cacheinfo", f"100644,{blob},{run.path}", extra=index)
+        _out(run.tree, "update-index", "--add", "--cacheinfo", f"{plan.mode},{blob},{run.path}", extra=index)
         tree = _line(run.tree, "write-tree", extra=index)
-    return _line(run.tree, "commit-tree", tree, "-p", main, "-F", "-", stdin=encode(message))
+    return _line(run.tree, "commit-tree", tree, "-p", main, "-F", "-", stdin=message.encode("utf-8", "surrogateescape"))
 
 
-def _merge_edit(run: Run, main: str, text: str, theirs: str | None) -> NoReturn:
+def _show_edit(run: Run, main: str) -> NoReturn:
     edit = _out(run.tree, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", run.base, main, "--", run.path)
-    with tempfile.TemporaryDirectory(prefix="plan-merge.") as scratch:
-        names = [os.path.join(scratch, name) for name in ("yours", "before", "main")]
-        for name, side in zip(names, (text, plan_at(run.tree, run.base, run.core), theirs), strict=True):
-            with open(name, "wb") as f:
-                f.write(encode(side or ""))
-        args = ("merge-file", "-p", f"--marker-size={MARKER_SIZE}", "-L", "yours", "-L", "before", "-L", "main", *names)
-        merged = _git(run.tree, *args)
-    # The status counts the conflicts, so a failure can look like one: it leaves no marker.
-    conflicts = MARKER.search(merged.stdout) is not None
-    if (merged.rc != 0) != conflicts:
-        raise _failure(args, merged)
     cli.say(edit.rstrip("\n"))
-    full = os.path.join(run.tree, run.path)
-    _replace(full, merged.stdout)
     save(replace(run, base=main))
-    cli.exit_with(5, f"EDITED: somebody changed {run.path} on main while you worked, as printed. Nothing is published.",
-                  f"{shell_quote(full)} now holds both changes,",
-                  "with conflict markers where they meet:" if conflicts else "merged without a conflict:",
-                  "read it against that edit, which wins where the two disagree, and call publish again")
+    cli.exit_with(5, f"EDITED: somebody changed {run.path} on main while you worked, as printed. Nothing is published,",
+                  f"and your file is as you left it. Carry that edit into {shell_quote(os.path.join(run.tree, run.path))},",
+                  "where it wins over your text, and call publish again, which publishes your file as it is then")
 
 
 def publish(tree: str, message_file: str) -> int:
@@ -407,13 +393,17 @@ def publish(tree: str, message_file: str) -> int:
 
 def _push_plan(run: Run, text: str, message: str) -> str:
     """The commit that is on ``main`` with the claim given up."""
-    before, holder, tried, still = plan_at(run.tree, run.base, run.core), run.claim, "", 0
+    before, tried, still = plan_at(run.tree, run.base, run.core), "", 0
     failed = GitFailed("main moved at every push")
     for _ in range(10):
+        # The claim is read before main: after it, a claim that this run's own push gave up in between
+        # would look lost, and a takeover that published and ended would look like a hand edit.
+        holder = read_claim(run.tree, run.core)
         main = fetch_main(run.tree)
         for commit in run.sent:
             if _yes(run.tree, "merge-base", "--is-ancestor", commit, main):
-                if plan_at(run.tree, commit, run.core) == text:
+                sent = plan_at(run.tree, commit, run.core)
+                if sent is not None and sent.text == text:
                     return commit
                 cli.exit_with(1, f"an earlier call published the plan of {run.core} as {commit} and gave the claim up,",
                               f"and what you changed since is only in {shell_quote(run.tree)}. Claim the plan again and",
@@ -422,15 +412,16 @@ def _push_plan(run: Run, text: str, message: str) -> str:
             lost(run, holder)
         theirs = plan_at(run.tree, main, run.core)
         if theirs != before:
-            _merge_edit(run, main, text, theirs)
-        if text == theirs:
+            _show_edit(run, main)
+        if theirs is not None and theirs.text == text:
             cli.exit_with(2, f"{run.path} is as on main, so there is nothing to publish; `plan.sh release` ends the run")
         if main == tried:
             still += 1
             if still == 2:
                 break
         else:
-            run = replace(run, sent=(*run.sent, _commit(run, main, text, message)))
+            mode = "100644" if theirs is None else theirs.mode
+            run = replace(run, sent=(*run.sent, _commit(run, main, Plan(mode, text), message)))
             save(run)  # before the push, whose answer may be lost
         tried = main
         push_failed = push(run.tree, "--atomic", lease(run.core, run.claim), "origin",
@@ -438,9 +429,6 @@ def _push_plan(run: Run, text: str, message: str) -> str:
         if push_failed is None:
             return run.sent[-1]
         failed = push_failed
-        # Read before main is, at the top: after it, a claim that this very push gave up in between
-        # would look lost.
-        holder = read_claim(run.tree, run.core)
     raise failed
 
 
@@ -464,7 +452,7 @@ def serve(core: str) -> int:
         served = os.path.join(repo, path)
         require_regular(served)
         with open(served, "rb") as f:
-            if proc.decode(f.read()) == published:
+            if proc.decode(f.read()) == published.text:
                 cli.say(f"SERVED {core}: this box's {path} is the one on origin/main, {main}")
                 return 0
         in_the_way.append(f"{path} differs from the one on origin/main")

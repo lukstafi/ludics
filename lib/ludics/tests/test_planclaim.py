@@ -26,13 +26,18 @@ REF = "refs/planning/x"
 PLAN = "plans/x.md"
 
 # Stands before git on PATH. $FLAKY maps a word to a mode: the first $FLAKY_TIMES calls with that
-# word fail after the real git ran them ("answer") or in its place ("refuse").
+# word fail after the real git ran them ("answer") or in its place ("refuse"); "cut" refuses every
+# call once a push was made.
 FLAKY = r'''
 import json, os, subprocess, sys
 here, argv = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
 real = os.environ["REAL_GIT"]
 for word, mode in json.loads(os.environ["FLAKY"]).items():
     if word not in argv:
+        continue
+    if mode == "cut":
+        if os.path.exists(os.path.join(here, "seen-push")):
+            sys.exit("fatal: unable to access origin")
         continue
     with open(os.path.join(here, "seen-" + word), "a+") as f:
         f.write("x")
@@ -317,7 +322,7 @@ class Publish(PlanCase):
 
     def test_a_publication_nobody_could_confirm_is_found_by_the_next_call(self) -> None:
         self.write(self.tree, PLAN, "mine\n")
-        done = self.publish(**self.flaky({"push": "answer", "ls-remote": "refuse"}, 9))
+        done = self.publish(**self.flaky({"push": "answer", "ls-remote": "cut"}, 9))
         self.ends(done, 1, "NOT KNOWN TO BE PUBLISHED")
         self.published(self.publish(), "mine")
 
@@ -330,55 +335,61 @@ class Publish(PlanCase):
 
     def test_what_changed_after_a_landed_push_is_kept(self) -> None:
         self.write(self.tree, PLAN, "mine\n")
-        self.ends(self.publish(**self.flaky({"push": "answer", "ls-remote": "refuse"}, 9)), 1)
+        self.ends(self.publish(**self.flaky({"push": "answer", "ls-remote": "cut"}, 9)), 1)
         self.write(self.tree, PLAN, "mine, and more\n")
         self.ends(self.publish(), 1, "an earlier call published the plan of x", self.tree)
         self.assertEqual((self.on_main(), self.read(self.tree)), ("mine", "mine, and more\n"))
 
-    def test_a_merge_that_stops_half_way_loses_neither_side(self) -> None:
-        mine, hand = "MINE\n\n\n\nmiddle\n\n\n\nend\n", "top\n\n\n\nmiddle\n\n\n\nHAND\n"
-        self.write(self.tree, PLAN, mine)
-        self.land(PLAN, hand)
-        for word in ("merge-file", "diff", "cat-file"):
-            for mode in ("refuse", "answer"):
-                with self.subTest(word=word, mode=mode):
-                    self.ends(self.publish(**self.flaky({word: mode}, 9)), 1, "NOT KNOWN TO BE PUBLISHED")
-                    self.assertEqual((self.read(self.tree), self.on_main()), (mine, hand.strip()))
-        record = os.path.join(self.git(self.tree, "rev-parse", "--absolute-git-dir"), planclaim.RECORD)
-        with open(record, encoding="utf-8") as f:
-            unseen = f.read()
-        self.ends(self.publish(), 5, "+HAND\n", "EDITED: ")
-        # As if stopped after the file was written and before the edit was recorded as seen.
-        with open(record, "w", encoding="utf-8") as f:
-            f.write(unseen)
-        self.ends(self.publish(), 5, "+HAND\n", "merged without a conflict")
-        self.published(self.publish(), "MINE\n\n\n\nmiddle\n\n\n\nHAND")
-
-    def test_a_hand_edit_elsewhere_in_the_plan_is_merged_and_shown(self) -> None:
-        self.write(self.tree, PLAN, "MINE\n\n\n\nmiddle\n\n\n\nend\n")
-        hand = "top\n\n\n\nmiddle\n\n\n\nHAND\n"
-        self.land(PLAN, hand)
-        self.ends(self.publish(), 5, "+HAND\n", "EDITED: ", "merged without a conflict")
-        self.assertEqual(self.on_main(), hand.strip())
-        both = "MINE\n\n\n\nmiddle\n\n\n\nHAND\n"
-        self.assertEqual(self.read(self.tree), both)
-        self.published(self.publish(), both.strip())
-
-    def test_a_hand_edit_of_the_same_lines_waits_for_its_reader(self) -> None:
-        # An attribute that sets the size of git's own markers, which the check would then not know.
-        self.git(self.repo(self.a), "config", "core.attributesFile", os.path.join(self.top, "attributes"))
-        self.write(self.top, "attributes", "plans/x.md conflict-marker-size=9\n")
-        self.write(self.tree, PLAN, "top\n\n\n\nMINE\n\n\n\nend\n")
-        self.land(PLAN, "top\n\n\n\nHAND\n\n\n\nend\n")
+    def test_a_hand_edit_is_shown_and_left_to_the_run(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        self.land(PLAN, "hand\n")
         self.land("plans/y.md", "two\n")
-        self.ends(self.publish(), 5, "+HAND\n", "with conflict markers")
-        self.assertIn("HAND", self.read(self.tree))
-        self.assertIn("MINE", self.read(self.tree))
-        self.ends(self.publish(), 2, "still holds conflict markers")
+        self.ends(self.publish(), 5, "+hand\n", "EDITED: ")
+        self.assertEqual((self.read(self.tree), self.on_main()), ("mine\n", "hand"))
         self.assertNotEqual(self.held(), "")
-        self.write(self.tree, PLAN, "HAND over MINE\n")
-        self.published(self.publish(), "HAND over MINE")
+        self.land(PLAN, "hand again\n")
+        self.assertNotIn("+hand\n", self.ends(self.publish(), 5, "+hand again\n"))
+        self.write(self.tree, PLAN, "hand again and mine\n")
+        self.published(self.publish(), "hand again and mine")
         self.assertEqual(self.on_main("plans/y.md"), "two")
+
+    def test_a_hand_edit_is_seen_only_once_it_was_shown(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        self.land(PLAN, "hand\n")
+        for mode in ("refuse", "answer"):
+            self.ends(self.publish(**self.flaky({"diff": mode})), 1, "NOT KNOWN TO BE PUBLISHED")
+        self.ends(self.publish(), 5, "+hand\n")
+
+    def test_a_hand_edit_of_the_mode_alone_is_shown_and_kept(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        seed = os.path.join(self.top, "seed")
+        self.git(seed, "update-index", "--chmod=+x", PLAN)
+        self.git(seed, "commit", "-qm", "mode")
+        self.git(seed, "push", "-q", self.origin, "main")
+        self.ends(self.publish(), 5, "new mode 100755", "EDITED: ")
+        self.published(self.publish(), "mine")
+        self.assertTrue(self.git(self.origin, "ls-tree", "main", "--", PLAN).startswith("100755 "))
+
+    def test_a_plan_on_main_that_is_no_regular_file_is_refused(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        seed = os.path.join(self.top, "seed")
+        blob = self.git(seed, "rev-parse", f"HEAD:{PLAN}")  # the same bytes, as a symlink's target
+        self.git(seed, "update-index", "--cacheinfo", f"120000,{blob},{PLAN}")
+        self.git(seed, "commit", "-qm", "link")
+        self.git(seed, "push", "-q", self.origin, "main")
+        head = self.git(self.origin, "rev-parse", "main")
+        self.ends(self.publish(), 1, "plans/x.md is not a regular file in", "mode 120000")
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), head)
+        self.assertNotEqual(self.held(), "")
+
+    def test_a_takeover_that_published_and_ended_is_a_lost_claim(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        self.git(self.origin, "update-ref", "-d", REF)
+        theirs = self.claim(self.b)
+        self.write(theirs, PLAN, "theirs\n")
+        self.ends(self.plan(self.b, "publish", theirs, self.message), 0, "PUBLISHED x ")
+        self.ends(self.publish(), 4, "LOST: ", "it has ended")
+        self.assertEqual(self.on_main(), "theirs")
 
     def test_a_commit_holds_the_plan_alone_whatever_the_index_holds(self) -> None:
         self.write(self.tree, PLAN, "mine\n")

@@ -61,7 +61,7 @@ Write the plan by section 4, as an update of `<tree>/plans/<core>.md`, and chang
 
     ~/.claude/skills/issue-planning/scripts/plan.sh publish <tree> <message file>
 
-**`EDITED`** (5) means that somebody edited the plan by hand while you worked. The command printed their change and merged it into your file. A hand edit is the maintainer's word: where it and your text disagree, it wins. Make the file say both, then publish again.
+**`EDITED`** (5) means that somebody edited the plan by hand while you worked. The command printed their change and left your file alone. Carry the change over yourself, then publish again. A hand edit is the maintainer's word: where it and your text disagree, it wins.
 
 **The served copy.** Waves read `~/self-improve/plans/<core>.md` live, so every run that ends with a published plan, its own or one it found current, ends by bringing this box's copy to it:
 
