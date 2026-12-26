@@ -3,7 +3,7 @@
 ``wave prep <wave.json> <task> --base <rev> [--issue <N> | --source <N>] [--mode none|paired|paired+critique]
 [--legs <box,...>] [--allow-rival <pr>]... [--profile <name>] [--host <box>] [--tier <tier>]
 [--acceptance measurement] [--reassignment-reason <reason>] [--triage <reason> [--triage-boxes <box,...>]]
-[--stage <s>] [--input <pattern>]... [--evidence <name>]...`` makes what a worker needs before it is spawned: its
+[--stage <s>] [--input <pattern>]... [--evidence <name>]... [--plan-gate]`` makes what a worker needs before it is spawned: its
 worktree and branch, its scratch directory, its standing reservations (the agent host's, and one per
 GPU home box ``--legs`` names), its rendered brief, its ``execution assign`` base, and its board row.
 Each wave's ``next.sh`` did this by hand, and each copy lost an exit status in a pipe, rendered the
@@ -146,9 +146,16 @@ manifest (``"evidence"``), whence ``wave review`` declares it on the PR under th
 heading, and ``merge`` holds the PR for its result (prreview/evidence.py). That post is what publishes
 it, so prep refuses ``--evidence`` where no reviewer is configured, as for the acceptance.
 
+THE PLAN GATE (ludics#2109). ``--plan-gate`` adds ``plan-gate.md`` to the brief: the worker plans, ends
+its turn with the plan and implements only at ``GO_IMPLEMENT <sha>``. The manifest records it as a
+top-level ``"plan_gate": true``, and has no such key without the option, so an ordinary prep's manifest is
+what it was. ``wave launch --plan-only`` refuses a task whose manifest does not say it (wavelaunch.py's
+PLAN ONLY). A triage owner is refused with it: it acts now. BOUNDARY: prep records that the part was
+rendered, not what it says, so a wave directory's own ``plan-gate.md`` is the coordinator's to get right.
+
 THE BRIEF is wavebrief.py's render of these parts, in this order: THE COMMON PARTS; ``tasks/<task>.md``;
 with --legs, ``legs.md``, whose ``@@LEGLINES@@`` is ``leg.md`` rendered once per leg; with a --mode
-other than none, ``planning-<mode>.md``; and ``tail.md`` when it exists. Every part but tail.md is
+other than none, ``planning-<mode>.md``; with --plan-gate, ``plan-gate.md``; and ``tail.md`` when it exists. Every part but tail.md is
 required. The NAMEs every part is given: WAVE, T (the task), N, ISSUE (``<issue_repository>#<N>``,
 issue tasks only) or SOURCE (--source tasks only), REPO, ISSUE_REPO (the wave file's
 issue_repository, every task), CHECKOUT (the repository's clone on the worker's host), WAVE_DIR,
@@ -205,10 +212,10 @@ its context) for ``native-claude``, ``native-codex``, ``native-gemini``, ``cli-c
 A part found nowhere refuses, naming it.
 
 THE PARTS, where each other part is found (ludics#1072): the wave directory's part wins; for the
-two ``PLANNING`` parts (``planning-paired.md``, ``planning-paired+critique.md``) the shipped
+``PLANNING`` parts (``planning-paired.md``, ``planning-paired+critique.md``, ``plan-gate.md``) the shipped
 ``issue-wave/templates/shared/<part>`` stands in when the wave directory has none and the worker's
 kind is one of ``PAIRED`` (``native-claude``, ``native-gemini``, ``cli-claude``, ``cli-codex``, ``cli-gemini``; a
-native Codex worker sends its plan mid-turn, so a paired wave of it supplies its own); any other part
+native Codex worker sends its plan mid-turn, so a wave that pairs or gates one supplies its own); any other part
 is the wave directory's or refuses. The shipped parts are the reference brief, where a worker's
 rules live (issue-wave SKILL.md's *The brief* says what a task part adds to them), and
 are read by check-prompts (checkprompts/brieftemplate.py). They hold no project fact: the NAMEs they use are the built-ins
@@ -306,7 +313,7 @@ from typing import Any, cast
 from ludics import cli, proc
 from ludics.fleetworker.board import place_key, placements_field, row_placements
 from ludics.fleetworker.boardstore import NO_BOARD_EXIT, legacy_farside
-from ludics.fleetworker.briefparts import COMMON, OWN as OWN, PLANNING, SHARED as SHARED, SHIPPED_VARS as SHIPPED_VARS
+from ludics.fleetworker.briefparts import COMMON, OWN as OWN, PLAN_GATE, PLANNING, SHARED as SHARED, SHIPPED_VARS as SHIPPED_VARS
 from ludics.fleetworker.config import SHORT_BOUND, Config, in_roster
 from ludics.fleetworker.execution import BATCH_SLOT_WAIT, gh_timeout, listing, records_of
 from ludics.fleetworker.identity import die
@@ -375,6 +382,7 @@ class Prep:
     inputs: list[str] = field(default_factory=lambda: [])
     stage: str = ""  # --stage (THE STAGE); "" for an unstaged task
     evidence: list[str] = field(default_factory=lambda: [])  # --evidence (THE EVIDENCE)
+    plan_gate: bool = False  # --plan-gate (THE PLAN GATE)
 
     def __post_init__(self) -> None:
         chosen = self.wave.profiles[self.profile] if self.profile else Profile(self.wave.transport, self.wave.kind)
@@ -514,11 +522,15 @@ def parse(args: list[str]) -> tuple[str, str, dict[str, Any]]:
     opts: dict[str, Any] = {"base": "", "issue": "", "source": "", "mode": "none", "legs": "", "allow_rival": set(),
                             "profile": "", "host": "", "tier": None, "acceptance": None, "reassignment_reason": None,
                             "reassignment_approval": None, "driver_config": None, "triage": None, "triage_boxes": None,
-                            "stage": None, "inputs": [], "evidence": []}
+                            "stage": None, "inputs": [], "evidence": [], "plan_gate": False}
     rest = args[2:]
     i = 0
     while i < len(rest):
         word = rest[i]
+        if word == "--plan-gate":
+            opts["plan_gate"] = True
+            i += 1
+            continue
         key = {"--base": "base", "--issue": "issue", "--source": "source", "--mode": "mode", "--legs": "legs",
                "--allow-rival": "allow_rival", "--profile": "profile", "--host": "host",
                "--tier": "tier", "--acceptance": "acceptance", "--reassignment-reason": "reassignment_reason",
@@ -674,6 +686,8 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
         die("wave prep: --triage needs a nonblank single line of printable text (the triage reason)")
     if named is not None and triage is None:
         die("wave prep: --triage-boxes is only for a --triage task")
+    if opts["plan_gate"] and triage is not None:
+        die("wave prep: --plan-gate and --triage exclude each other: a triage owner acts now, on a red base its record admits")
     extra = [box for box in named.split(",")] if named is not None else []
     for box in extra:
         if not in_roster(cfg, box):
@@ -709,7 +723,8 @@ def build(cfg: Config, path: str, task: str, opts: dict[str, Any]) -> Prep:
         legs.append(wave.legs[box])
     prep = Prep(wave, task, number, issue_ref, source_ref, opts["base"], opts["mode"], legs, opts["allow_rival"],
                 cfg.path(cfg.state), profile, host, opts["tier"] or "", opts["acceptance"] or "", reassignment_reason=reason or "",
-                triage=triage or "", triage_extra=extra, stage=opts["stage"] or "", inputs=opts["inputs"], evidence=opts["evidence"])
+                triage=triage or "", triage_extra=extra, stage=opts["stage"] or "", inputs=opts["inputs"], evidence=opts["evidence"],
+                plan_gate=opts["plan_gate"])
     if prep.acceptance == "measurement" and prep.wave.review_for(prep.kind) is None:
         die(f"wave prep: --acceptance measurement needs a configured reviewer for worker kind {prep.kind!r} in {path}")
     if prep.evidence and prep.wave.review_for(prep.kind) is None:
@@ -1110,6 +1125,10 @@ def brief_text(prep: Prep) -> str:
         planning = part(prep, f"planning-{prep.mode}.md")
         assert planning is not None
         parts.append(planning)
+    if prep.plan_gate:  # after the planning part, whose last step it holds back
+        gate = part(prep, PLAN_GATE)
+        assert gate is not None
+        parts.append(gate)
     tail = part(prep, "tail.md", required=False)
     if tail is not None:
         parts.append(tail)
@@ -1247,7 +1266,8 @@ def record(prep: Prep, step: str) -> None:
             "legs": [{"box": leg.box, "suffix": leg.suffix, "worktree": prep.leg_worktree(leg), "standing": prep.standing_id(leg.box)}
                      for leg in prep.legs],
             **({"triage": prep.triage, "triage_halt": prep.triage_halt} if prep.triage else {})},
-        **({"inputs": prep.inputs} if prep.inputs else {}), **({"evidence": prep.evidence} if prep.evidence else {}), **acceptance, **stage, **reassignment, "done": prep.done}, indent=1) + "\n")
+        **({"inputs": prep.inputs} if prep.inputs else {}), **({"evidence": prep.evidence} if prep.evidence else {}),
+        **({"plan_gate": True} if prep.plan_gate else {}), **acceptance, **stage, **reassignment, "done": prep.done}, indent=1) + "\n")
 
 
 def board_fields(prep: Prep, brief: str) -> list[str]:
