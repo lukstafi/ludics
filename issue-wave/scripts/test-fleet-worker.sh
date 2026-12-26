@@ -10215,7 +10215,7 @@ kit_mixed_wave() {
 section "wave kit" && {
 need_lease
 kit_fixtures
-kit_templates cli-codex/{who,tests,blocking,context}.md shared/{where,startup,task,requests,landing,after-merge}.md \
+kit_templates cli-codex/{who,tests,blocking,context}.md shared/{where,startup,task,requests,landing,after-merge,plan-gate}.md \
   review/{checkpoint,issue,scope,confirm,measurement,verdict}.md
 # ludics#1047: the coordinator kit, end to end through the shim. Each wave rebuilt it by hand: a
 # sed render whose leftover check ran after the worktree existed, a launch prep that printed rival
