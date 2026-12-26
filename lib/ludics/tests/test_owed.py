@@ -115,6 +115,8 @@ class Selections(unittest.TestCase):
             *((f"scripts/check-{guard}.sh", [f"{BASH} scripts/test-check-{guard}.sh"]) for guard in (
                 "bidi-controls", "jq-shapes", "mkdir-claims", "parse-guards", "ps-pipes", "scratch-dirs")),
             ("scripts/check-prompts.sh", units("checkprompts_cli", "checkprompts_cli_checks")),
+            ("scripts/check-mac-addresses.sh", [f"{BASH} scripts/test-preflight.sh"]),
+            ("issue-planning/SKILL.md", units("agecheck", "planclaim", "checkprompts_cli")),
             ("scripts/check-silent-setup.sh", [f'{LAUNCH} "section call listing" "section leftover check"',
                                                f"{BASH} scripts/test-preflight.sh"]),
             ("scripts/guard-import-closure.py", [f"{BASH} scripts/test-preflight.sh"]),
@@ -193,7 +195,7 @@ class Selections(unittest.TestCase):
             ("scripts/run-bash32.sh", "# no suite mapping: scripts/run-bash32.sh, these preflight.sh guards list it: bash32-wrapper"),
             ("scripts/run-suites.sh", "# no suite mapping: scripts/run-suites.sh, these preflight.sh guards list it:"
                                       " bash32-wrapper suite-runner"),
-            ("ship-pr/SKILL.md", "# no suite mapping: ship-pr/SKILL.md, these preflight.sh guards list it:"
+            ("after-merge/SKILL.md", "# no suite mapping: after-merge/SKILL.md, these preflight.sh guards list it:"
                                  " prompt-fixtures prompt-checks-fixtures"),
             ("lib/ludics/prreview/__init__.py", "# no suite mapping: lib/ludics/prreview/__init__.py"),
         ):

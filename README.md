@@ -796,8 +796,8 @@ This repository also declares a merge build
 (`.github/ship-pr-merge-build`, ludics-lite#721): when `main` has moved since a PR's head and both
 sides changed a `lib/*.py` path, `pr-review.sh merge` runs the package's unit tests on the PR
 merged with `main`'s tip and refuses the merge when they fail, as the merge of #700 and #698 would
-have been refused. Independently, when each side changed a skill, reference or the word-ceiling
-register, it runs `scripts/check-prompts.sh` on that merge before taking any slot (#1826), and
+have been refused. Independently, when each side changed a file that `scripts/check-prompts.sh`
+judges (that file's `guard-input` lines), it runs `scripts/check-prompts.sh` on that merge before taking any slot (#1826), and
 `merge-build --recheck-only`, which a wave's worker runs before it asks for a confirm, runs it too (#2030).
 `.github/ship-pr-merge-turns` makes this repository's merges take turns: each holds the fleet merge
 lease from its read of `main` to its merge call, so no other `pr-review.sh merge` lands during its
@@ -812,15 +812,17 @@ scratch directory guard (`scripts/check-scratch-dirs.sh`, with `scripts/test-che
 beside it), the bidi control guard (`scripts/check-bidi-controls.sh`, with
 `scripts/test-check-bidi-controls.sh` beside it), the mkdir claim guard
 (`scripts/check-mkdir-claims.sh`, with `scripts/test-check-mkdir-claims.sh` beside it), the ps
-pipe guard (`scripts/check-ps-pipes.sh`, with `scripts/test-check-ps-pipes.sh` beside it), and the
-silent setup guard (`scripts/check-silent-setup.sh`, its cases in `scripts/test-preflight.sh`). The three shell guards print their `::error`
+pipe guard (`scripts/check-ps-pipes.sh`, with `scripts/test-check-ps-pipes.sh` beside it), the
+silent setup guard (`scripts/check-silent-setup.sh`, its cases in `scripts/test-preflight.sh`), and the
+hardware address guard (`scripts/check-mac-addresses.sh`, likewise). The three shell guards print their `::error`
 annotations through one escaping helper, `scripts/gh-annotation.sh` (#1541). The first four were inline `run:` shell in that job until ludics-lite#123 (the parse guard became
 a script of its own in ludics-lite#247, and preflight runs it as one more step): nothing
 but a push ran them, nothing probed them, and the file list they sweep was spelled three times in
 the YAML and a fourth time by hand in whatever buffer the next worker pre-flighted a push in. The suites
 run on every push to main and on a pull request that touches anything but Markdown, or Markdown
 those suites read (this README, whose install loops the fleet suite executes,
-`issue-wave/templates/` and `.github/wave-brief.md`); two jobs run on
+`issue-wave/templates/`, `.github/wave-brief.md` and the others that `FILES` in
+`lib/ludics/checkprompts/suitemap.py` lists); two jobs run on
 every head regardless, the lint and the small guards, so every PR's merge gate reads a verdict
 rather than `ABSENT`, a prompt-only PR included. The small guards job gathers the prompt hygiene
 check (`scripts/check-prompts.sh`) and the Ubuntu suites short enough not to deserve a runner of
@@ -1045,6 +1047,12 @@ are `lib/ludics/tests/test_checkpspipe.py`'s.
 both its streams before a `(setup` ko hides why the setup failed, so it goes through `setup_step`
 instead (#1100). It is one `grep` over that one file, and its header states the closed grammar.
 
+`check-mac-addresses.sh` (a forward to `lib/ludics/checkmac.py`) is the hardware address guard, run
+in the lint job on every head over every tracked file: a MAC address belongs in the untracked site
+file (#2110). Its header states the closed form and the placeholders it passes, and it names a hit's
+place without printing the address. The form's cases are `lib/ludics/tests/test_checkmac.py`'s; the
+step's, a planted address included, are `scripts/test-preflight.sh`'s.
+
 `test-fleet-worker.sh 'coordinator lease'` pauses a stale contender's process-start check until
 a successor enters its lease mutation. It checks the refusal and both files in the successor's lock.
 It also checks that help and usage errors preserve a live lease and that a named release frees
@@ -1176,9 +1184,8 @@ a leg that comes up late is waited for, one that never does ends in `NOT all up`
 and an anchor name that is not a plain ssh destination is refused before anything is sent. `test-wake-lab.sh` runs the WSL path against shim `curl`, `python3` and `ssh` on PATH, so it
 touches neither the router nor the network. It pins the split above from both sides: that every
 MAC the script sends comes from the sourced host table and that a missing, incomplete or
-short-a-target one is refused before any router traffic, and that no MAC-shaped literal is tracked
-anywhere in the repository, in either separator the script accepts (with a negative control, since
-a scan that cannot fail would prove nothing). It also pins `--help` to the whole header comment,
+short-a-target one is refused before any router traffic (that no MAC is tracked anywhere in the
+repository is `check-mac-addresses.sh`'s to hold). It also pins `--help` to the whole header comment,
 which was a hard-coded line range that truncated silently whenever the header grew; that the WSL
 kick reaches the Windows side through whichever of the two aliases answers, since after a cold boot
 that is the LAN one; and that the polling loops honour a wall-clock deadline against slow probes,

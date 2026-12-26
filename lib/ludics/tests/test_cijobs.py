@@ -60,17 +60,22 @@ class Live(unittest.TestCase):
             ("scripts/run-python-tests.py", UNITS),
             ("scripts/check-scratch-dirs.sh", UNITS),  # its suite runs in the lint job, which none skips
             ("scripts/check-silent-setup.sh", {"fleet-worker"} | UNITS),
+            ("scripts/check-mac-addresses.sh", UNITS),
             ("scripts/wake-lab.sh", {"wake-lab", "fleet-helpers"} | UNITS),
             ("scripts/wake-lab-wsl.sh", {"wake-lab"} | UNITS),
             ("scripts/wake-lab-idle.sh", {"wake-lab"} | UNITS),
             (".github/wave-brief.md", UNITS),
-            ("ship-pr/SKILL.md", set[str]()),
+            # Markdown that a unit module compares with code (#2110), and Markdown that none does.
+            ("issue-planning/SKILL.md", UNITS),
+            ("ship-pr/SKILL.md", UNITS),
+            ("issue-wave/references/coordinator-kit.md", UNITS),
+            ("after-merge/SKILL.md", set[str]()),
             # The map itself, which this module and test_owed.py judge.
             ("lib/ludics/README.md", UNITS),
         ):
             with self.subTest(path):
                 self.assertEqual(self.runs(path), want)
-        self.assertEqual(self.runs("lib/ludics/fleetworker/board.py", "ship-pr/SKILL.md",
+        self.assertEqual(self.runs("lib/ludics/fleetworker/board.py", "after-merge/SKILL.md",
                                    "ship-pr/scripts/test-post-merge-cleanup.sh"),
                          {"fleet-worker", "cleanup"} | UNITS)
 
@@ -131,7 +136,7 @@ class Live(unittest.TestCase):
                      "ship-pr/scripts/test-gone.sh", "new-dir/tool", "bad\nname"):
             with self.subTest(path):
                 self.assertEqual(self.runs(path), EVERY)
-                self.assertEqual(self.runs("lib/ludics/owed.py", path, "ship-pr/SKILL.md"), EVERY)
+                self.assertEqual(self.runs("lib/ludics/owed.py", path, "after-merge/SKILL.md"), EVERY)
 
     def test_an_empty_diff_runs_every_job(self) -> None:
         self.assertEqual(cijobs.skippable([], Tree(str(ROOT)), {}, cijobs.read_jobs(Tree(str(ROOT)))), [])
@@ -158,6 +163,31 @@ class Live(unittest.TestCase):
         mapping = suitemap.read_suite_map(Report(actions=False), tree)
         assert mapping is not None
         self.assertLessEqual({*suitemap.FILES}, mapping.keys())
+
+    def test_markdown_a_unit_module_opens_runs_the_package_jobs(self) -> None:
+        listed = proc.run_tool("git", ["ls-files", "-z", "*.md"], cwd=str(ROOT))
+        self.assertEqual(listed.rc, 0, listed.stderr)
+        tracked = {*listed.stdout.split("\0")} - {""}
+        opened: dict[str, str] = {}
+        for module in sorted((ROOT / owed.UNITS).glob("*.py")):
+            # The two suites of check-prompts.sh, which copy every prompt: the small-guards job runs them on every head.
+            if module.name.startswith(("checkprompts_cli", "test_checkprompts_cli")):
+                continue
+            for node in ast.walk(ast.parse(module.read_bytes())):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("join", "joinpath"):
+                    path = "/".join(a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str))
+                    if path in tracked:
+                        opened[path] = module.name
+        self.assertIn("issue-planning/SKILL.md", opened)
+        tree = Tree(str(ROOT))
+        mapping = suitemap.read_suite_map(Report(actions=False), tree)
+        assert mapping is not None
+        jobs = cijobs.read_jobs(tree)
+        for path, module in opened.items():
+            with self.subTest(path):
+                reached = cijobs.reached(owed.Change(path), [owed.Change(path)], tree, mapping, jobs)
+                assert reached is not None
+                self.assertLessEqual(UNITS, reached, f"{module} reads {path}: list it in suitemap.FILES, with its line in the map")
 
     def test_no_suite_job_reads_the_unit_modules(self) -> None:
         # Why an edit under lib/ludics/tests/ reaches the package jobs alone.

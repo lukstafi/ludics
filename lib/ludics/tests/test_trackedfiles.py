@@ -1,6 +1,6 @@
 """Unit tests for ``ludics.trackedfiles`` (ludics#1626): the command line and the file selection
-that check-bidi-controls.sh, check-mkdir-claims.sh and check-ps-pipes.sh share. ``Guards`` runs all
-three over the same arguments; what each finds in a file is its own module's tests."""
+that check-bidi-controls.sh, check-mac-addresses.sh, check-mkdir-claims.sh and check-ps-pipes.sh share.
+``Guards`` runs all four over the same arguments; what each finds in a file is its own module's tests."""
 
 import io
 import os
@@ -13,7 +13,7 @@ from unittest import mock
 
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
-from ludics import cli
+from ludics import checkmac as mac, cli
 from ludics.checkbidi import __main__ as bidi
 from ludics.checkmkdir import __main__ as mkdir
 from ludics.checkpspipe import __main__ as pspipe
@@ -250,7 +250,7 @@ class Named(Scratch):
 
 class Guards(Scratch):
     GUARDS = ((bidi.PROG, bidi.USAGE, bidi.HERE_ENV, bidi.run), (mkdir.PROG, mkdir.USAGE, mkdir.HERE_ENV, mkdir.run),
-              (pspipe.PROG, pspipe.USAGE, pspipe.HERE_ENV, pspipe.run))
+              (pspipe.PROG, pspipe.USAGE, pspipe.HERE_ENV, pspipe.run), (mac.PROG, mac.USAGE, mac.HERE_ENV, mac.run))
 
     def test_every_guard_takes_one_command_line_and_one_file_selection(self) -> None:
         git(self.root, "init", "-q")
@@ -259,7 +259,7 @@ class Guards(Scratch):
         git(empty, "init", "-q")
         # The one file of every sweep is clean, and what each guard refuses is in the files beside it, so
         # a named file read as a sweep, or a sweep that reaches past the rule, changes the verdict.
-        refused = f"# {chr(0x202E)}\nmkdir d\nps -A | head -1\n"
+        refused = f"# {chr(0x202E)}\nmkdir d\nps -A | head -1\n{':'.join(['02'] * 6)}\n"
         write(self.root, "-ok.sh", "true\n")
         write(self.root, "-bad.sh", refused)
         write(self.root, "untracked.sh", refused)
