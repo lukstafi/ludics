@@ -42,7 +42,9 @@ reaches, by the same two rules, and which does not select that run: a suite, or 
 every section reaches is the suite's shared setup and names no section: counting it would make every edit owe
 the whole suite. The share that counts as nearly every is the one line of the map's section that SHARE
 reads (lib/ludics/README.md); without exactly one the map is invalid, exit 2. A suite without sections has no
-shared setup. These lines change no exit status, as each such suite's job is judged above.
+shared setup. The share is of all the suite's sections, so when one was not traced to a pass, what is shared is
+unknown: a NOT REPORTED line names the suite, and none of its sections is. These lines change no exit status,
+as each such suite's job is judged above.
 
 THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, and no line misses a
 job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
@@ -441,7 +443,7 @@ def gaps(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap,
 
 
 def left_out(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap, share: Fraction) -> dict[str, Gap]:
-    """THE LEFT OUT: each line of the map that leaves out a run, with those runs."""
+    """THE LEFT OUT: each line of the map that leaves out a run, with those runs. All of a suite's sections, or none."""
     sections = Counter((item.suite, module, name) for item, reached in runs if item.section
                        for module, names in reached.items() for name in names)
     found: dict[str, Gap] = defaultdict(Gap)
@@ -476,7 +478,8 @@ def judge(out: Path, tree: Tree) -> int:
     traces = [one for _, one in read if isinstance(one, Trace)]
     runs = [(one.item, reach(one, sources)) for one in traces]
     missed = gaps(runs, sources, mapping, jobs)
-    left = left_out(runs, sources, mapping, share)
+    short = Counter(item.suite for item, one in read if item.section and (isinstance(one, str) or one.rc))
+    left = left_out([run for run in runs if run[0].suite not in short], sources, mapping, share)
     unknown = [f"{item.title}: {one}" for item, one in read if isinstance(one, str)]
     unknown += [f"{one.item.title}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
     for commit in sorted({one.commit for one in traces}):
@@ -486,6 +489,8 @@ def judge(out: Path, tree: Tree) -> int:
             unknown.append(f"the traces of {commit}: its files outside Markdown are not this checkout's, or it is not here")
     for line in missed + ["NOT JUDGED " + line for line in unknown]:
         cli.say(line)
+    for suite, count in sorted(short.items()):
+        cli.say(f"NOT REPORTED {suite}: {count} of its sections not traced to a pass, so which runs its lines leave out is unknown")
     for key, gap in sorted(left.items()):
         cli.say(f"LEFT OUT {key}: {', '.join(sorted(gap.titles))} (reached by {some(gap.names)})")
     cli.say(f"{sum(len(gap.titles) for gap in left.values())} runs left out by {len(left)} lines of the suite map")

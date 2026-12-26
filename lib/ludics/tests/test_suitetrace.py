@@ -243,6 +243,20 @@ class LeftOut(Checkout):
         self.sections(["go"], ["stop"], [])
         self.assertEqual(self.left("gamma")[0], f"LEFT OUT a.py: {TWO} 'alpha', {TWO} 'beta' (reached by go, stop)")
 
+    def test_a_suite_with_a_section_not_traced_to_a_pass_is_not_reported(self) -> None:
+        # `go` is shared setup by the whole suite, and by what is left of these traces it is alpha's alone.
+        self.map(f"a.py\n    {ONE}\n    {TWO} gamma\n\nb.py\n    {ONE}\n    {TWO}\n")
+        beta = self.out / (suitetrace.Item(TWO, "beta", 1).stem + ".json")
+        short = json.loads(beta.read_text()) | {"rc": 1, "reached": {}}
+        for name, spoil in (("short", lambda: beta.write_text(json.dumps(short))), ("missing", beta.unlink)):
+            with self.subTest(name):
+                spoil()
+                rc, lines = self.judge()
+                self.assertEqual(rc, 2)
+                self.assertTrue(lines[0].startswith(f"NOT JUDGED {TWO} 'beta': "), lines)
+                self.assertEqual(lines[1:-1], [f"NOT REPORTED {TWO}: 1 of its sections not traced to a pass, so which runs"
+                                               " its lines leave out is unknown", NONE_LEFT])
+
     def test_a_part_that_leaves_out_a_section(self) -> None:
         self.map(f"a.py\nb.py\n    {ONE}\n    {TWO}\n\na.py:stop\n    {TWO} alpha\n")
         self.assertEqual(self.judge()[1][0], f"LEFT OUT a.py:stop: {TWO} 'gamma' (reached by stop)")
