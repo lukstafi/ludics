@@ -22,6 +22,27 @@ REST = {"cleanup", "wake-lab", "windows-driver"}
 EVERY = PR_REVIEW | FLEET | UNITS | REST
 
 
+def checkout_joins(source: bytes) -> set[str]:
+    """The paths a module spells whole from the checkout: ``os.path.join(BASE, "a", "b")`` and
+    ``BASE.joinpath("a/b")``, every argument after BASE a string literal, and BASE naming ``ROOT`` or
+    ``CHECKOUT``, which are the checkout in every unit module, or ``__file__``. Any other base may be
+    a scratch directory, where the same relative path is a fixture's."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        match node:
+            case ast.Call(func=ast.Attribute(attr="join"), args=[base, *rest]) if rest:
+                pass
+            case ast.Call(func=ast.Attribute(value=base, attr="joinpath"), args=rest):
+                pass
+            case _:
+                continue
+        names = {n.id for n in ast.walk(base) if isinstance(n, ast.Name)}
+        words = [a.value for a in rest if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        if names & {"ROOT", "CHECKOUT", "__file__"} and len(words) == len(rest):
+            found.add("/".join(words))
+    return found
+
+
 def classify(*args: str, root: Path = ROOT) -> proc.Completed:
     env = {**os.environ, "PYTHONPATH": str(ROOT / "lib")}
     return proc.run_tool(str(ROOT / "scripts/py"), ["-m", "ludics.cijobs", *args], cwd=str(root), env=env)
@@ -173,12 +194,9 @@ class Live(unittest.TestCase):
             # The two suites of check-prompts.sh, which copy every prompt: the small-guards job runs them on every head.
             if module.name.startswith(("checkprompts_cli", "test_checkprompts_cli")):
                 continue
-            for node in ast.walk(ast.parse(module.read_bytes())):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("join", "joinpath"):
-                    path = "/".join(a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str))
-                    if path in tracked:
-                        opened[path] = module.name
-        self.assertIn("issue-planning/SKILL.md", opened)
+            opened |= dict.fromkeys(checkout_joins(module.read_bytes()) & tracked, module.name)
+        self.assertLessEqual({"issue-planning/SKILL.md", "ship-pr/SKILL.md", "issue-wave/references/coordinator-kit.md"},
+                             opened.keys())
         tree = Tree(str(ROOT))
         mapping = suitemap.read_suite_map(Report(actions=False), tree)
         assert mapping is not None
@@ -188,6 +206,18 @@ class Live(unittest.TestCase):
                 reached = cijobs.reached(owed.Change(path), [owed.Change(path)], tree, mapping, jobs)
                 assert reached is not None
                 self.assertLessEqual(UNITS, reached, f"{module} reads {path}: list it in suitemap.FILES, with its line in the map")
+
+    def test_a_scratch_join_opens_no_file_of_the_checkout(self) -> None:
+        for source, want in (
+            ('os.path.join(ROOT, "after-merge", "SKILL.md")', {"after-merge/SKILL.md"}),
+            ('Path(__file__).resolve().parents[3].joinpath("after-merge/SKILL.md")', {"after-merge/SKILL.md"}),
+            ('os.path.join(self.repo, "after-merge", "SKILL.md")', set[str]()),
+            ('os.path.join(root, "after-merge/SKILL.md")', set[str]()),
+            ('Path(tmp).joinpath("after-merge/SKILL.md")', set[str]()),
+            ('os.path.join(ROOT, name, "SKILL.md")', set[str]()),
+        ):
+            with self.subTest(source):
+                self.assertEqual(checkout_joins(source.encode()), want)
 
     def test_no_suite_job_reads_the_unit_modules(self) -> None:
         # Why an edit under lib/ludics/tests/ reaches the package jobs alone.

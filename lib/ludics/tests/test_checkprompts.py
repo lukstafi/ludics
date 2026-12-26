@@ -546,7 +546,8 @@ class MergeGuardTest(unittest.TestCase):
         tree = Tree(str(root))
         templates = [p.relative_to(root).as_posix() for p in (root / brieftemplate.TEMPLATES).rglob("*.md")]
         judged = [*tree.files(*links.LINK_FILE_GLOBS), *templates, ceilings.CEILINGS, suitemap.README,
-                  *(p for p in (brieftemplate.PROJECT_PART, brieftemplate.REVIEW_PROJECT_PART) if tree.is_file(p))]
+                  # Present or not: a PR that only adds one skips the shards that run this test.
+                  brieftemplate.PROJECT_PART, brieftemplate.REVIEW_PROJECT_PART]
         self.assertLessEqual({"README.md", "routines/README.md", ".github/wave-brief.md",
                               "issue-wave/templates/shared/checkpoint.md"}, {*judged})
         pins = ["lib/ludics/checkprompts/brieftemplate.py", "lib/ludics/fleetworker/briefparts.py"]

@@ -43,9 +43,9 @@ merge-ref-rest nothing
 
 # The guard uses any-input independently of the Python trigger (#1826). Each side must touch
 # a prompt file the checker judges (a skill, a reference, a brief template, this repository's part
-# of the brief), a register (the ceilings, the README indexes and fixture register, the suite map)
-# or the code that says what those must hold: the checker, whose modules pin template sentences,
-# and briefparts.py, the names a template may use (#2110). test_checkprompts.py holds the
+# of a brief, present or not), a register (the ceilings, the README indexes and fixture register,
+# the suite map) or the code that says what those must hold: the checker, whose modules pin template
+# sentences, and briefparts.py, the names a template may use (#2110). test_checkprompts.py holds the
 # list to the files the checker names. This covers ceilings and links between skills and references,
 # including a heading renamed on one side and cited on the other. The globs cross slashes and
 # match dotfiles, covering routines and dotted references too. An edit on either side to only the
@@ -57,6 +57,7 @@ guard-input */references/*.md
 guard-input scripts/prompt-word-ceilings.txt
 guard-input issue-wave/templates/*
 guard-input .github/wave-brief.md
+guard-input .github/review-checkpoint.md
 guard-input README.md
 guard-input routines/README.md
 guard-input lib/ludics/README.md

@@ -25,7 +25,8 @@ undecided. The map is its author's reading of the call paths, and a job skipped 
 too short goes red only on main, where every job runs. test_cijobs.py holds one floor under it: a
 module whose line reaches no suite job is imported by no module, dispatch aside, whose line does.
 Another holds the Markdown the unit modules open: a tracked file that a ``join`` or ``joinpath`` call
-there spells in its literal arguments runs the package jobs. A path built any other way is not seen.
+there spells in literal arguments from the checkout's root runs the package jobs. A path built any
+other way is not seen.
 
 What a job runs is read from the workflow's own text, not from a table here: the suite paths on the
 job's lines that are not comments, and for owed.HOSTILE_RUNNER every suite it repeats. PACKAGE_JOBS
