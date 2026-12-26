@@ -25,6 +25,7 @@ from dataclasses import replace
 from ludics import cli
 from ludics.fleetworker import board, execution, farsideclose, gate, lease, preflight, siblingscan, status, supervision, wave, workers
 from ludics.fleetworker.config import LEASE_STATUS_ARG, OWN_REFRESHED_ARG, Config, load_config, pin_refusal
+from ludics.fleetworker.farside import clear_git_repo_vars
 from ludics.fleetworker.identity import PROG, die
 
 VERBS = (
@@ -55,6 +56,13 @@ VERBS = (
     "release",
     "coordinator",
 )
+
+
+# The verbs that run the caller's own command in this process's environment. That command gets git's
+# repository variables as the caller set them: a batch under a git hook may need the hook's
+# GIT_INDEX_FILE. The git these two run for themselves leaves the variables out at each call
+# (treestate.py, holdrecord.py, leg.hold_in_worktree).
+RUNS_CALLERS_COMMAND = (["execution", "slot"], ["execution", "hold"])
 
 
 def usage_text(script: str) -> str:
@@ -101,6 +109,10 @@ def dispatch(argv: list[str]) -> int:
     if args[:1] == [OWN_REFRESHED_ARG]:
         cfg = replace(cfg, own_refreshed=True)
         args = args[1:]
+    if args[:2] not in RUNS_CALLERS_COMMAND:
+        # Every other verb names its checkout, by `git -C` or by the directory it runs in, and an
+        # inherited GIT_DIR would outrank both, here and in every command the verb starts (ludics#2115).
+        clear_git_repo_vars(os.environ)
     return run_verb(cfg, args[0] if args else "", args[1:])
 
 

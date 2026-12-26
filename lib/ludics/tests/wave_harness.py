@@ -12,6 +12,7 @@ from typing import Any
 from unittest import mock
 
 from ludics import cli
+from ludics.fleetworker import __main__ as fleet_main
 from ludics.fleetworker import assign, wavedrive, waveunprep
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
@@ -76,6 +77,16 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def make_repo(repo: str, origin: str, message: str) -> None:
+    """A checkout on main with one commit, pushed to its bare origin. Two made within a second have
+    different commits only by their ``message``."""
+    git("init", "-q", "-b", "main", "--bare", origin)
+    git("init", "-q", "-b", "main", repo)
+    git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message)
+    git("-C", repo, "remote", "add", "origin", origin)
+    git("-C", repo, "push", "-q", "origin", "main")
+
+
 class WaveDirCase(unittest.TestCase):
     """A scratch project checkout with its origin, a wave directory and its wave file."""
 
@@ -83,11 +94,7 @@ class WaveDirCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.dir = os.path.realpath(self.tmp.name)
         repo = os.path.join(d, "repo")
-        git("init", "-q", "-b", "main", "--bare", os.path.join(d, "origin.git"))
-        git("init", "-q", "-b", "main", repo)
-        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
-        git("-C", repo, "remote", "add", "origin", os.path.join(d, "origin.git"))
-        git("-C", repo, "push", "-q", "origin", "main")
+        make_repo(repo, os.path.join(d, "origin.git"), "init")
         self.base = git("-C", repo, "rev-parse", "HEAD")
         self.wavedir = os.path.join(d, "state", "wv")
         os.makedirs(os.path.join(self.wavedir, "tasks"))
@@ -110,6 +117,18 @@ class WaveDirCase(unittest.TestCase):
     def write(self, name: str, text: str) -> None:
         with open(os.path.join(self.wavedir, name), "w") as f:
             f.write(text)
+
+    def foreign_repo(self) -> str:
+        """Another repository, whose main and origin are not the wave's."""
+        other = os.path.join(self.dir, "other")
+        make_repo(other, os.path.join(self.dir, "other-origin.git"), "another repository")
+        return other
+
+    def dispatched(self, git_dir: str, *argv: str) -> tuple[int, str, str]:
+        """The verb through fleet-worker.sh's Python entry, its caller exporting ``git_dir`` as GIT_DIR."""
+        with (mock.patch.dict(os.environ, {"GIT_DIR": git_dir}),
+              mock.patch.object(fleet_main, "load_config", return_value=self.cfg)):
+            return captured(fleet_main.dispatch, [SCRIPT, *argv])
 
     def fake_run(self, argv: list[str], **_: Any) -> Done:
         self.shim_calls.append(argv[1:])
