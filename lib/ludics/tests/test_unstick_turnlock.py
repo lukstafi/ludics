@@ -1,5 +1,5 @@
 """ludics.fleetworker.farside's TURN_LOCK (ludics#1789): the lock every process of a gemini turn
-inherits, THE CODEX SIGNS (ludics#1927), and THE RULE a resume after --interrupt or --kill asks of them. Real processes; the CLI stop is
+inherits, THE CODEX and THE CLAUDE SIGNS (ludics#1927, #2119), and THE RULE a resume after --interrupt or --kill asks of them. Real processes; the CLI stop is
 test-fleet-worker.sh's *gemini workers*. The module's name puts it in the last python-unit shard, not
 in test_fleetworker_workers's, which is near its watchdog."""
 
@@ -7,9 +7,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -62,8 +64,8 @@ class TurnLock(unittest.TestCase):
         with open(os.path.join(self.dir, "exit")) as f:
             return f.read().strip()
 
-    def test_only_a_gemini_or_codex_stop_marks_the_record(self) -> None:
-        for kind, kill in (("claude", 1), ("codex", 0), ("gemini", 0)):
+    def test_only_a_stop_marks_the_record(self) -> None:
+        for kind, kill in (("claude", 0), ("codex", 0), ("gemini", 0)):
             self.assertEqual(self.far(f"kind={kind} kill={kill} turn_mark\n").returncode, 0)
             self.assertFalse(os.path.lexists(self.marker))
         mark = "kind=gemini kill=1 turn_mark\n"
@@ -81,7 +83,10 @@ class TurnLock(unittest.TestCase):
 
     def codex(self, script: str, cli: str = "no such cli") -> tuple[int, str]:
         """``script`` for a stopped codex worker of session ``self.sid`` whose CLI's command line is ``cli``."""
-        done = self.far(f"kind=codex kill=1 sid={self.sid}\nlive_pat() {{ printf '%s' {shlex.quote(cli)}; }}\n" + self.NO_NAPS + script)
+        return self.stopped("codex", script, cli)
+
+    def stopped(self, kind: str, script: str, cli: str = "no such cli") -> tuple[int, str]:
+        done = self.far(f"kind={kind} kill=1 sid={self.sid}\nlive_pat() {{ printf '%s' {shlex.quote(cli)}; }}\n" + self.NO_NAPS + script)
         return done.returncode, done.stdout
 
     # Python, not sleep: macOS shows no environment of a program it ships.
@@ -138,7 +143,118 @@ class TurnLock(unittest.TestCase):
             tool.wait()
             self.assertEqual(self.codex("turn_clear\n"), (0, ""))
 
-    # A perl module that gets between codex_procs and one read about one process, $BREAK_PID: `open` of its
+    def test_a_kinds_session_is_read_under_its_own_name(self) -> None:
+        for kind, name, other in (("claude", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID"), ("codex", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID")):
+            with self.subTest(kind=kind):
+                neighbour = self.sleeper(*self.NAP, **{other: self.sid, name: self.sid + "0"})
+                self.assertEqual(self.stopped(kind, "turn_mark\nturn_clear\n"), (0, ""))
+                tool = self.sleeper(*self.NAP, **{name: self.sid})
+                self.assertEqual(self.stopped(kind, "turn_mark\n"), (0, ""))
+                rc, said = self.stopped(kind, "turn_clear\n")
+                self.assertEqual((rc, f"still runs: pid {tool.pid} (" in said, "; pid " in said), (1, True, False), said)
+                for proc in (tool, neighbour):
+                    proc.kill()
+                    proc.wait()
+                self.assertEqual(self.stopped(kind, "turn_clear\n"), (0, ""))
+
+    BG_RUN = os.path.join(os.path.dirname(farside.__file__), "../../../issue-wave/scripts/bg-run.sh")
+
+    def bg_run(self, *how: str, **env: str) -> str:
+        """A live `bg-run.sh` run started with ``env``, by default a tool command's of session ``self.sid``: its directory."""
+        env = env or {"CLAUDE_CODE_SESSION_ID": self.sid, "CODEX_SESSION_ID": self.sid}
+        done = subprocess.run(["/bin/bash", self.BG_RUN, "spawn", os.path.join(self.dir, "its runs"), "--", *how],
+                              env={**os.environ, **env},
+                              text=True, capture_output=True, check=True, timeout=60)
+        run = done.stdout.strip()
+        self.addCleanup(subprocess.run, ["/bin/bash", self.BG_RUN, "stop", run], capture_output=True, check=False, timeout=60)
+        for _ in range(100):
+            if os.path.exists(os.path.join(run, "cpid")):
+                break
+            time.sleep(0.1)
+        return run
+
+    def pid_of(self, run: str, file: str) -> int:
+        with open(os.path.join(run, file)) as f:
+            return int(f.readline())
+
+    def test_a_claude_workers_own_run_is_no_tool_of_the_turn(self) -> None:
+        run = self.bg_run("/bin/sh", "-c", '"$@" & wait', "sh", *self.NAP)
+        wrapper = self.pid_of(run, "pid")
+        listed = "turn_mark\n", re.escape(os.path.basename(self.dir) + "/its runs/run-")  # as a run still below the CLI is
+        self.assertEqual(self.stopped("claude", *listed), (0, ""))
+        with open(self.marker) as f:
+            self.assertIn(f"{wrapper} ", f.read())
+        self.assertEqual(self.stopped("claude", "turn_clear\n"), (0, ""))
+        # Beside it a tool still refuses, named alone.
+        tool = self.sleeper(*self.NAP, CLAUDE_CODE_SESSION_ID=self.sid)
+        self.assertEqual(self.stopped("claude", *listed), (0, ""))
+        rc, said = self.stopped("claude", "turn_clear\n")
+        self.assertEqual((rc, f"still runs: pid {tool.pid} (" in said, "; pid " in said), (1, True, False), said)
+        rc, said = self.stopped("codex", "turn_clear\n")
+        self.assertEqual((rc, f"pid {wrapper} (" in said), (1, True), said)  # a codex turn's run is asked for (#1927)
+
+    def test_a_run_the_unstick_is_below_hides_no_tool(self) -> None:
+        ask, said_at = os.path.join(self.dir, "ask"), os.path.join(self.dir, "said")
+        with open(ask, "w") as f:
+            f.write(f"kind=claude kill=1 sid={self.sid} STATE=/none BOX=far name=w TMUX_SOCKET=x d={shlex.quote(self.dir)}\n"
+                    + farside.HELPERS + farside.TURN_LOCK + "live_pat() { printf 'no such cli'; }\n" + self.NO_NAPS + "turn_mark\nturn_clear\n")
+        self.bg_run("/bin/sh", "-c", 'at=$1 ask=$2; shift 2; "$@" & /bin/bash "$ask" > "$at.new"; echo "tool $!" >> "$at.new"; mv "$at.new" "$at"; wait',
+                    "sh", said_at, ask, "env", f"CLAUDE_CODE_SESSION_ID={self.sid}", *self.NAP, CLAUDE_CODE_SESSION_ID="the caller's")
+        for _ in range(300):
+            if os.path.exists(said_at):
+                break
+            time.sleep(0.1)
+        with open(said_at) as f:
+            said = f.read()
+        self.assertIn(f"still runs: pid {said.split()[-1]} (", said)
+
+    def test_a_run_no_live_wrapper_holds_is_a_tool(self) -> None:
+        run = self.bg_run(*self.NAP)
+        wrapper, command = self.pid_of(run, "pid"), self.pid_of(run, "cpid")
+        self.assertEqual(self.stopped("claude", "turn_mark\n"), (0, ""))
+        with self.subTest("a command line that the run's record does not name"):
+            fifo = os.path.join(self.dir, "fifo")  # a reader of it would never return, so one is let go, and told
+            os.mkdir(fifo)
+            os.mkfifo(os.path.join(fifo, "pid"))
+            read, done = threading.Event(), threading.Event()
+
+            def let_go() -> None:
+                while not done.wait(0.05):
+                    try:
+                        os.close(os.open(os.path.join(fifo, "pid"), os.O_WRONLY | os.O_NONBLOCK))
+                        read.set()
+                    except OSError:  # ENXIO: nobody reads it
+                        pass
+
+            watcher = threading.Thread(target=let_go)
+            watcher.start()
+            self.addCleanup(watcher.join)
+            self.addCleanup(done.set)
+            for where in (run, fifo):
+                like = self.sleeper(*self.NAP, "bg-run.sh", "start", where, "--", "x", CLAUDE_CODE_SESSION_ID=self.sid)
+                rc, said = self.stopped("claude", "turn_clear\n")
+                self.assertEqual((rc, f"still runs: pid {like.pid} (" in said, "; pid " in said), (1, True, False), said)
+                like.kill()
+                like.wait()
+            self.assertFalse(read.is_set(), "the FIFO was opened")
+        record = os.path.join(run, "pid")
+        with open(record) as f:
+            was = f.read()
+        with self.subTest("a record of the pid's earlier process"):
+            with open(record, "w") as f:
+                f.write(f"{wrapper}\n1\n10\n")
+            rc, said = self.stopped("claude", "turn_clear\n")
+            self.assertEqual((rc, f"pid {command} (" in said), (1, True), said)
+        with open(record, "w") as f:
+            f.write(was)
+        with self.subTest("a wrapper killed alone"):
+            os.kill(wrapper, signal.SIGKILL)
+            rc, said = self.stopped("claude", "turn_clear\n")
+            self.assertEqual((rc, f"still runs: pid {command} (" in said), (1, True), said)
+            os.kill(command, signal.SIGKILL)
+        self.assertEqual(self.stopped("claude", "unset -f sleep\nturn_clear\n"), (0, ""))
+
+    # A perl module that gets between turn_procs and one read about one process, $BREAK_PID: `open` of its
     # file $BREAK under /proc, or macOS's sysctl. $BREAK_AS says what the read meets.
     BREAK = r"""package Break;
 use strict; no strict "refs"; no warnings;
