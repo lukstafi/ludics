@@ -545,10 +545,9 @@ jobs:
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' fleet-helpers ') }}
     runs-on: ubuntu-latest
     # The fleet launcher job's other suites, its own job since ludics#974 so that no matrix row of
-    # the launcher repeats them. Whole-job p90 296s over the 16 green runs of 2026-12-07 (229-296s;
-    # four more were cancelled at the old 5-minute cap, 303-316s, every test passed), after
-    # #1613 and #1580 grew the execution suites: ceil(1.5 x 296 / 60) = 8, by THE CAPS.
-    timeout-minutes: 8
+    # the launcher repeats them. Whole-job p90 369s over the 66 green runs of 2026-12-26 (272-395s):
+    # ceil(1.5 x 369 / 60) = 10, by THE CAPS.
+    timeout-minutes: 10
     steps:
       # The whole history and tmux, as the job these steps came from had them.
       - uses: actions/checkout@v4
