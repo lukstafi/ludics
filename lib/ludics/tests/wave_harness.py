@@ -77,6 +77,16 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def make_repo(repo: str, origin: str, message: str) -> None:
+    """A checkout on main with one commit, pushed to its bare origin. Two made within a second have
+    different commits only by their ``message``."""
+    git("init", "-q", "-b", "main", "--bare", origin)
+    git("init", "-q", "-b", "main", repo)
+    git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message)
+    git("-C", repo, "remote", "add", "origin", origin)
+    git("-C", repo, "push", "-q", "origin", "main")
+
+
 class WaveDirCase(unittest.TestCase):
     """A scratch project checkout with its origin, a wave directory and its wave file."""
 
@@ -84,11 +94,7 @@ class WaveDirCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.dir = os.path.realpath(self.tmp.name)
         repo = os.path.join(d, "repo")
-        git("init", "-q", "-b", "main", "--bare", os.path.join(d, "origin.git"))
-        git("init", "-q", "-b", "main", repo)
-        git("-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
-        git("-C", repo, "remote", "add", "origin", os.path.join(d, "origin.git"))
-        git("-C", repo, "push", "-q", "origin", "main")
+        make_repo(repo, os.path.join(d, "origin.git"), "init")
         self.base = git("-C", repo, "rev-parse", "HEAD")
         self.wavedir = os.path.join(d, "state", "wv")
         os.makedirs(os.path.join(self.wavedir, "tasks"))
@@ -114,12 +120,8 @@ class WaveDirCase(unittest.TestCase):
 
     def foreign_repo(self) -> str:
         """Another repository, whose main and origin are not the wave's."""
-        other, origin = os.path.join(self.dir, "other"), os.path.join(self.dir, "other-origin.git")
-        git("init", "-q", "-b", "main", "--bare", origin)
-        git("init", "-q", "-b", "main", other)
-        git("-C", other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "another repository")
-        git("-C", other, "remote", "add", "origin", origin)
-        git("-C", other, "push", "-q", "origin", "main")
+        other = os.path.join(self.dir, "other")
+        make_repo(other, os.path.join(self.dir, "other-origin.git"), "another repository")
         return other
 
     def dispatched(self, git_dir: str, *argv: str) -> tuple[int, str, str]:

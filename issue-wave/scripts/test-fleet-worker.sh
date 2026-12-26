@@ -9430,10 +9430,10 @@ kill -9 "$n1" 2>/dev/null; wait "$n1" 2>/dev/null
 # commands wait on a gate file, so each is seen holding its slot after the call that started it
 # returned.
 # shellcheck disable=SC2016 # the batch's own sh expands these
-GATED='while [ ! -e "$0" ]; do sleep 0.1; done; echo gated-done; exit "$1"'
+GATED='while [ ! -e "$0" ]; do sleep 0.1; done; echo "gated-done git=${GIT_INDEX_FILE-}"; exit "$1"'
 bgcmd=(sh -c "$GATED" "$TMP/slot-bg-gate1" 3)
 expect "execution slot --bg returns at once with a bg-run.sh run directory" 0 "^$TMP/slot-bg/run-1$" -- \
-  "${FWS[@]}" execution slot --bg "$TMP/slot-bg" -- "${bgcmd[@]}"
+  env GIT_INDEX_FILE=/callers/index "${FWS[@]}" execution slot --bg "$TMP/slot-bg" -- "${bgcmd[@]}"
 bgd="$TMP/slot-bg/run-1"
 if [ "$out" = "$bgd" ] && held "$bgd/log" "slot 1 of 1 held for: sh -c"; then
   ok "...whose detached batch takes the slot"
@@ -9442,7 +9442,7 @@ if [ "$out" = "$bgd" ] && held "$bgd/log" "slot 1 of 1 held for: sh -c"; then
   expect "...and bg-run.sh wait reads it RUNNING" 3 RUNNING -- "$BGR" wait "$bgd" --within 0
   : > "$TMP/slot-bg-gate1"
   expect "...then the batch's own status (rc=3)" 0 "rc=3" -- "$BGR" wait "$bgd" --within 30
-  grep -q "^gated-done$" "$bgd/log" && ok "...with its output in the run's log" || ko "the --bg batch's log: $(cat "$bgd/log")"
+  grep -q "^gated-done git=/callers/index$" "$bgd/log" && ok "...with its output in the run's log, its caller's git variables passed on" || ko "the --bg batch's log: $(cat "$bgd/log")"
   expect "...and the slot is free once it ends" 0 "slot 1 of 1" -- "${FWS[@]}" execution slot --wait 0 -- echo after-bg
 else ko "the --bg batch printed $out and never took the slot: $(cat "$bgd/log" 2>/dev/null)"; fi
 bgkill "$bgd"
