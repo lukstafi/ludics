@@ -1229,7 +1229,8 @@ half_written() {
   [[ $1 =~ $re ]] || return 1
   f=${BASH_REMATCH[1]}
   case "$f" in /*) ;; *) f=$TOP/$f ;; esac
-  if [ -f "$f" ]; then cat -- "$f" >/dev/null 2>&1; else [ ! -e "$f" ]; fi
+  # Absence is asked last: a worktree's removal may take the file at any point before the read ends.
+  { [ -f "$f" ] && cat -- "$f" >/dev/null 2>&1; } || [ ! -e "$f" ]
 }
 tries=5
 # LANGUAGE=C: git's messages untranslated, for half_written, with the locale left to hooks and filters.

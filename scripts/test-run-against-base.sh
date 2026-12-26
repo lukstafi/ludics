@@ -517,9 +517,11 @@ fi
 
 # ---- another `git worktree add`, caught before it wrote its commondir, does not refuse the run (#2131)
 # The git here leaves a worktree's directory in that state for its first $HALF_ADDS adds, so that the
-# failure is git's own, and counts the adds. HALF_KIND: `sealed`, the file cannot be read either;
-# `gone`, the directory goes as the add ends, as a removed worktree's does. Few boxes have git's
-# translations, so its message is translated here, unless LANGUAGE=C asks for it as it is. Real adds started together meet it once in some hundreds.
+# failure is git's own, and counts the adds. Real adds started together meet it once in some hundreds.
+# HALF_KIND: `sealed`, the file cannot be read either; `gone`, the directory goes as the add ends, as
+# a removed worktree's does; `going`, it goes only as the helper reads the file, by the cat here.
+# Few boxes have git's translations, so its message is translated here, unless LANGUAGE=C asks for it
+# as it is.
 mkdir -p "$TMP/half-bin"
 cat >"$TMP/half-bin/git" <<'EOF'
 #!/usr/bin/env bash
@@ -537,18 +539,23 @@ if [ "${LANGUAGE-}" = C ]; then cat "$HALF_LOG.err"; else sed 's/failed to read/
 [ "$HALF_KIND" != gone ] || rm -rf "$half"
 exit "$rc"
 EOF
-chmod +x "$TMP/half-bin/git"
+cat >"$TMP/half-bin/cat" <<'EOF'
+#!/usr/bin/env bash
+case "$HALF_KIND $*" in "going "*/worktrees/half/commondir) rm -rf "$HALF_REPO/.git/worktrees/half" ;; esac
+exec "$HALF_CAT" "$@"
+EOF
+chmod +x "$TMP/half-bin/git" "$TMP/half-bin/cat"
 # run_half ADDS KIND ARGS...: run_rab under that git; sets $adds, the adds the helper made, too.
 run_half() {
   local n=$1 kind=$2
   shift 2
   : >"$TMP/half.log"
-  HALF_GIT="$(type -P git)" HALF_REPO="$R" HALF_LOG="$TMP/half.log" HALF_ADDS="$n" HALF_KIND="$kind" \
+  HALF_GIT="$(type -P git)" HALF_CAT="$(type -P cat)" HALF_REPO="$R" HALF_LOG="$TMP/half.log" HALF_ADDS="$n" HALF_KIND="$kind" \
     PATH="$TMP/half-bin:$PATH" run_rab "$@"
   adds=$(grep -c . "$TMP/half.log")
   rm -rf "$R/.git/worktrees/half"
 }
-for kind in empty gone; do
+for kind in empty gone going; do
   run_half 1 "$kind" test-toy.sh
   if [ "$rc" -eq 1 ] && [ "$adds" -eq 2 ] && grep -qF 'run-against-base: exit 1 on origin/main: 1 passed, 1 failed' <<<"$out"; then
     ok "an add that read another's empty commondir ($kind after) is made again, and the run goes on"
