@@ -21,18 +21,20 @@ Boundary (closed):
   their runners cut them; ``owed`` places the hostile runner's shard itself. A diff under lib/ owes
   every unit module, so every shard.
 - A pull request's jobs run on its merge with the base branch. Where the base moved an owed run to
-  another job or shard after the merge base, which of the two ran it is not known, so the run is
-  named as unrecorded.
+  another job or shard after the merge base, or removed or renamed its suite, whether and where it ran
+  is not known, so the run is named as unrecorded. A cut that moves and leaves it in its shard is no
+  such move.
+- The suites are the commit's. One that stands in the checkout alone, untracked or ignored, is refused.
 - What ``owed`` does not select is not here, and the changed paths it maps to no suite are listed
   under the table. The Git Bash and macOS runs are no jobs of skill-scripts.yml, and not here either.
 
 Exit: 0 with the table, 1 when it would not be whole, 2 for a usage error, a checkout that is not
-the PR's head or lacks the base's tip, or a head the base already holds, 3 when GitHub did not answer.
+the PR's head, holds a suite the head does not, or lacks the base's tip, or a head the base already holds, 3 when GitHub did not answer.
 """
 
 import os
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ludics import cijobs, cli, owed, proc
 from ludics.checkprompts import suitemap as sm
@@ -60,7 +62,7 @@ CHECKS_JQ = ('.check_runs[] | select(.app.slug == "github-actions")'
 class Job:
     name: str
     template: str  # the workflow's own text, which names a matrix that was skipped whole
-    bounds: tuple[str, ...] = ()  # the cuts around its shard
+    bounds: tuple[str, ...] = ()  # the cuts around the shard, where the owed run is that range itself
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,7 @@ class Plan:
     words: Mapping[str, set[str]]
     cuts: Mapping[str, list[str]]
     sections: Mapping[str, int]  # the launcher's, in its order, each with its shard
+    paths: Collection[str]  # every file of the commit
 
     def jobs(self, word: str, shard: int | None = None) -> list[Job]:
         """The jobs that name the word; of a matrix, that shard or every one. A matrix is a job that
@@ -86,7 +89,7 @@ class Plan:
                 continue
             for i in range(len(at) + 1) if shard is None else [shard]:
                 own_name = name.replace(INDEX, str(i)).replace(TOTAL, str(len(at) + 1))
-                found.append(Job(own_name, name, tuple(at[max(i - 1, 0):i + 1])))
+                found.append(Job(own_name, name))
         return found
 
 
@@ -100,7 +103,7 @@ class Check:
     rid: int
 
 
-def plan_of(workflow: str, units: str, launcher: str) -> Plan:
+def plan_of(workflow: str, units: str, launcher: str, paths: Collection[str]) -> Plan:
     names = sm.section_names(launcher)
     if not isinstance(names, list):
         cli.exit_with(2, f"cannot read the sections of {owed.FLEET}: {names or 'it declares none'}")
@@ -113,11 +116,14 @@ def plan_of(workflow: str, units: str, launcher: str) -> Plan:
         {owed.FLEET: at,
          owed.HOSTILE_RUNNER: owed.cut_list(workflow, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS"),
          UNIT_RUNNER: cijobs.code(units).split()},
-        {name: sum(cut in at for cut in names[:i + 1]) for i, name in enumerate(names)})
+        {name: sum(cut in at for cut in names[:i + 1]) for i, name in enumerate(names)},
+        paths)
 
 
 def plan_at(rev: str) -> Plan:
-    return plan_of(*(lat(owed.git("show", f"{rev}:{path}")) for path in (SKILL_SCRIPTS, UNIT_CUTS, owed.FLEET)))
+    workflow, units, launcher = (lat(owed.git("show", f"{rev}:{path}")) for path in (SKILL_SCRIPTS, UNIT_CUTS, owed.FLEET))
+    listed = owed.git("ls-tree", "-r", "-z", "--name-only", rev).split("\0")
+    return plan_of(workflow, units, launcher, frozenset(map(lat, listed)))
 
 
 def span(text: str) -> str:
@@ -136,7 +142,12 @@ def place(suite: str, args: set[str], plan: Plan, sections: Collection[str]) -> 
     if suite == owed.PYRIGHT:
         return [(span(u(suite)), plan.jobs(suite.split()[-1]))]
     if suite == owed.HOSTILE_RUNNER:
-        return [(span(f"{suite} --shard {arg}"), plan.jobs(suite, int(arg.split("/")[0]))) for arg in sorted(args)]
+        rows: list[Row] = []
+        for arg in sorted(args):
+            i = int(arg.split("/")[0])
+            bounds = tuple(plan.cuts[suite][max(i - 1, 0):i + 1])
+            rows.append((span(f"{suite} --shard {arg}"), [replace(job, bounds=bounds) for job in plan.jobs(suite, i)]))
+        return rows
     if suite != owed.FLEET or not args:
         return [(span(u(suite)), plan.jobs(suite))]
     parts: dict[int | None, list[str]] = {}
@@ -171,9 +182,10 @@ def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str,
     rows: list[str] = []
     gaps: list[str] = []
     for suite, args in sorted(runs.items()):
-        if place(suite, args, start, sections) != place(suite, args, base, sections):
-            gaps.append(f"{u(suite)}: the base branch has moved it to another job or shard since the merge base,"
-                        " and the jobs of a pull request run on the merge. Merge the base branch, push and wait for CI")
+        then, now = ((suite in plan.paths, place(suite, args, plan, sections)) for plan in (start, base))
+        if then != now:
+            gaps.append(f"{u(suite)}: since the merge base the base branch has moved it to another job or shard, or"
+                        " removed it, and the jobs of a pull request run on the merge. Merge the base branch, push and wait for CI")
             continue
         for what, jobs in place(suite, args, head, sections):
             if not jobs:
@@ -220,6 +232,9 @@ def run(args: list[str]) -> int:
     if owed.git("status", "--porcelain", "--untracked-files=no"):
         cli.exit_with(2, "this checkout has uncommitted changes, so what it owes is not the head's: commit them first")
     tree = Tree(os.getcwd())
+    head = plan_at(sha)
+    if stray := [suite for suite in sm.suites(tree) if suite not in head.paths]:
+        cli.exit_with(2, f"{shell_quote(u(stray[0]))} is in this checkout and not in {sha}: move it away first")
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, no table made")
@@ -232,7 +247,7 @@ def run(args: list[str]) -> int:
     if start == sha:
         cli.exit_with(2, f"{shell_quote(branch)} already holds {sha}, the head of {pr}, so there is no diff to read")
     runs, _, bare = owed.owe(owed.changes(["--base", base]), tree, mapping)
-    rows, gaps = record(runs, (plan_at(sha), plan_at(start), plan_at(base)), read_checks(session, target.repo, sha))
+    rows, gaps = record(runs, (head, plan_at(start), plan_at(base)), read_checks(session, target.repo, sha))
     if gaps:
         cli.exit_with(1, f"no table for {pr} at {sha}, since these are no record yet:\n" + "\n".join(f"- {gap}" for gap in gaps))
     if rows:

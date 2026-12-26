@@ -20,7 +20,8 @@ GUARDS, LINT, HELPERS = "small guards (ubuntu)", "syntax, shellcheck, mode bits,
 WAKE = "wake-lab (ubuntu)"
 PYRIGHT = "python package, pyright (ubuntu)"
 LAUNCHER = "fleet launcher, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)"
-PLAN = bash5.plan_of(*((ROOT / path).read_text(encoding="utf-8") for path in (SKILL_SCRIPTS, bash5.UNIT_CUTS, owed.FLEET)))
+PLAN = bash5.plan_of(*((ROOT / path).read_text(encoding="utf-8") for path in (SKILL_SCRIPTS, bash5.UNIT_CUTS, owed.FLEET)),
+                     paths=())
 
 
 def matrix(template: str, runner: str) -> list[str]:
@@ -29,6 +30,7 @@ def matrix(template: str, runner: str) -> list[str]:
     return [template.replace(bash5.INDEX, str(i)).replace(bash5.TOTAL, str(total)) for i in range(total)]
 
 
+HOSTILE = "pr-review fixtures, hostile runner, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)"
 UNIT_SHARDS = matrix("python unit tests, shard ${{ strategy.job-index }} of ${{ strategy.job-total }} (ubuntu)", bash5.UNIT_RUNNER)
 
 
@@ -38,6 +40,9 @@ def url(rid: int) -> str:
 
 class Command(unittest.TestCase):
     tmp: str
+    # What an edit of scripts/wake-lab.sh owes, a unit module of a shard's middle among it.
+    QUEUE = "lib/ludics/tests/test_fleetworker_wave_queue.py"
+    WAKE_LAB = tuple((name, "success") for name in (WAKE, HELPERS, *UNIT_SHARDS))
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -106,8 +111,7 @@ class Command(unittest.TestCase):
 
     def test_the_whole_table(self) -> None:
         head = self.edit("scripts/wake-lab.sh")
-        done = self.ask(head, (WAKE, "success"), (HELPERS, "success"),
-                        *((name, "success") for name in UNIT_SHARDS))
+        done = self.ask(head, *self.WAKE_LAB)
         self.assertEqual(done.rc, 0, done.stderr)
         lines = done.stdout.splitlines()
         self.assertEqual(lines[0], f"CI's record at `{head}`, as `scripts/py -m ludics.bash5` prints it. Each job concluded `success`.")
@@ -177,7 +181,7 @@ class Command(unittest.TestCase):
         self.assertEqual(self.ask(head, *checks).rc, 0)
         self.base_moves(SKILL_SCRIPTS, "        run: scripts/test-wake-lab.sh\n", "        run: scripts/test-gone.sh\n")
         done = self.ask(head, *checks)
-        self.refused(done, "- scripts/test-wake-lab.sh: the base branch has moved it")
+        self.refused(done, "- scripts/test-wake-lab.sh: since the merge base the base branch has moved it")
         self.assertNotIn("test-py.sh", done.stderr)
 
     def test_the_base_moved_a_section_over_a_cut(self) -> None:
@@ -190,7 +194,54 @@ class Command(unittest.TestCase):
         moved = '  "section call listing"\n'
         self.base_moves(owed.FLEET, moved, "")
         self.base_moves(owed.FLEET, "SECTIONS=(\n", "SECTIONS=(\n" + moved)
-        self.refused(self.ask(head, *checks), f"- {owed.FLEET}: the base branch has moved it")
+        self.refused(self.ask(head, *checks), f"- {owed.FLEET}: since the merge base the base branch has moved it")
+
+    def test_the_base_renamed_a_unit_module(self) -> None:
+        """Its shard would be the same one, green, and ran it under another name if at all."""
+        head = self.edit("scripts/wake-lab.sh")
+        self.git("checkout", "-q", "--detach", self.base)
+        self.git("mv", self.QUEUE, self.QUEUE.replace("_queue", "_queued"))
+        self.base = self.commit()
+        self.git("checkout", "-q", "edit")
+        self.refused(self.ask(head, *self.WAKE_LAB), f"- {self.QUEUE}: since the merge base", "or removed it")
+
+    def test_a_unit_cut_that_moves(self) -> None:
+        head = self.edit("scripts/wake-lab.sh")
+        module = self.QUEUE.removeprefix("lib/").removesuffix(".py").replace("/", ".")
+        at = PLAN.cuts[bash5.UNIT_RUNNER]
+        shard = sum(cut <= module for cut in at)
+        self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard]}\n", f"\n{at[shard]}_later\n")
+        done = self.ask(head, *self.WAKE_LAB)
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn(f"| `{module}` | [{UNIT_SHARDS[shard]}](", done.stdout)
+        self.base_moves(bash5.UNIT_CUTS, f"\n{at[shard - 1]}\n", f"\n{module}_later\n")
+        self.refused(self.ask(head, *self.WAKE_LAB), f"- {self.QUEUE}: since the merge base")
+
+    def test_a_launcher_cut_that_leaves_the_section_in_its_shard(self) -> None:
+        head = self.edit("README.md")
+        cut = PLAN.cuts[owed.FLEET][0]
+        later = [*PLAN.sections][[*PLAN.sections].index(cut) + 1]
+        self.base_moves(SKILL_SCRIPTS, f"FLEET_WORKER_TEST_CUTS: {cut}|", f"FLEET_WORKER_TEST_CUTS: {later}|")
+        done = self.ask(head, *((name, "success") for name in matrix(LAUNCHER, owed.FLEET)))
+        self.assertEqual(done.rc, 0, done.stderr)
+        self.assertIn(f"[{matrix(LAUNCHER, owed.FLEET)[0]}]({url(1)})", done.stdout)
+
+    def test_a_hostile_cut_that_moves(self) -> None:
+        """What is owed there is the shard, so a moved bound is another run."""
+        head = self.edit("ship-pr/scripts/test-pr-review-watch.sh")
+        checks = [(name, "success") for name in ("pr-review fixtures, part 2 of 2 (ubuntu)", *matrix(HOSTILE, owed.HOSTILE_RUNNER))]
+        self.assertEqual(self.ask(head, *checks).rc, 0)
+        self.base_moves(SKILL_SCRIPTS, "|test-pr-review-reply.sh\n", "|test-pr-review-rounds.sh\n")
+        done = self.ask(head, *checks)
+        self.refused(done, f"- {owed.HOSTILE_RUNNER}: since the merge base")
+        self.assertNotIn("test-pr-review-watch.sh", done.stderr)
+
+    def test_a_suite_that_is_not_the_commits(self) -> None:
+        head = self.edit("scripts/wake-lab.sh")
+        stray = Path(self.tmp) / "lib/ludics/tests/test_fleetworker_wave_extra.py"
+        stray.write_text("", encoding="utf-8")
+        self.addCleanup(stray.unlink)
+        self.refused(self.ask(head, *self.WAKE_LAB), f"lib/ludics/tests/{stray.name} is in this checkout and not in {head}", rc=2)
 
     def test_a_base_that_gives_no_diff(self) -> None:
         head = self.edit("scripts/test-wake-lab.sh")
