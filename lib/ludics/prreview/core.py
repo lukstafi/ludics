@@ -572,18 +572,19 @@ def _first_line(text: str) -> str:
     return text.split("\n", 1)[0]
 
 
-def _github_tool(name: str, args: Sequence[str]) -> proc.Completed:
+def github_tool(name: str, args: Sequence[str], gh_env: Mapping[str, str] | None = None) -> proc.Completed:
     """``proc.run_tool``, gh's default host fixed to github.com: a caller's GH_HOST, or a gh signed in
-    to one other server alone, would have a same-named repository there answer (#2041)."""
+    to one other server alone, would have a same-named repository there answer (#2041). ``gh_env``:
+    more variables for a ``gh`` call."""
     if name != "gh":
         return proc.run_tool(name, args)
-    return proc.run_tool(name, args, env={**os.environ, "GH_HOST": "github.com"})
+    return proc.run_tool(name, args, env={**os.environ, **(gh_env or {}), "GH_HOST": "github.com"})
 
 
 class GhSession:
     """One command's gh calls: the retry policy, and the last error for messages.
 
-    Its own calls, and a caller's budgeted one, go to github.com by ``_github_tool``, a ``budget`` having
+    Its own calls, and a caller's budgeted one, go to github.com by ``github_tool``, a ``budget`` having
     refused another GH_HOST first (``Budget.require_github``). A caller's ``run`` says its own host.
 
     ``err_line()`` is ``gh_err_line``: the first stderr line of the last FAILED attempt, empty
@@ -601,10 +602,10 @@ class GhSession:
     ) -> None:
         self.config = config
         self._run: Callable[[str, Sequence[str]], proc.Completed] = (
-            run if run is not None else _github_tool if budget is None else proc.run_tool
+            run if run is not None else github_tool if budget is None else proc.run_tool
         )
         # What a call inside the budget is sent through: the hold it reads and sets is github.com's.
-        self._run_budgeted: Callable[[str, Sequence[str]], proc.Completed] = run if run is not None else _github_tool
+        self._run_budgeted: Callable[[str, Sequence[str]], proc.Completed] = run if run is not None else github_tool
         self._sleep = sleep
         self._err_line = ""
         self._unclear_attempts = 0
@@ -620,8 +621,9 @@ class GhSession:
 
     def tool(self, name: str, args: Sequence[str]) -> proc.Completed:
         """A local tool run through the session's runner (``git``, ``gh repo view``): the same
-        fixture the suites answer gh through, outside the retry policy."""
-        return self._run(name, args)
+        fixture the suites answer gh through, outside the retry policy. gh is asked of github.com,
+        where the repository it names is then read."""
+        return self._run_budgeted(name, args)
 
     def unclear_attempts(self) -> int:
         """How many attempts of the last call failed in a way that says nothing about whether the
@@ -974,7 +976,7 @@ def pr_arg(arg: str, repo: str, session: "GhSession | None" = None) -> PrTarget:
 
 
 def repo_from_cwd(
-    run: Callable[[str, Sequence[str]], proc.Completed] = proc.run_tool,
+    run: Callable[[str, Sequence[str]], proc.Completed] = github_tool,
     budget: "Budget | None" = None,
 ) -> str | None:
     """``repo_from_cwd``, for ``base`` and ``checkout_pr``'s proof: ``gh repo view`` (it honours gh-resolved), then the

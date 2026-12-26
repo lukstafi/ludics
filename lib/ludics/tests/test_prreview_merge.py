@@ -1362,6 +1362,36 @@ class Production(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn("really does not merge cleanly", done.stderr)
 
+    def test_every_merge_call_is_sent_to_github_com_whatever_server_gh_defaults_to(self) -> None:
+        """With no GH_HOST, a gh signed in to one other server would read and merge a same-named
+        repository there (#2116). A GH_HOST naming another server is still refused, not overridden."""
+        gh, hosts = Path(self.dir, "gh"), Path(self.dir, "hosts")
+        plain = gh.rename(gh.with_name("gh-plain"))
+        gh.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            f"with open({str(hosts)!r}, 'a', encoding='utf-8') as log:\n"
+            "    log.write(os.environ.get('GH_HOST', 'gh default') + '\\n')\n"
+            f"os.execv(sys.executable, [sys.executable, {str(plain)!r}, *sys.argv[1:]])\n",
+            encoding="utf-8",
+        )
+        gh.chmod(0o755)
+        unset = {k: v for k, v in os.environ.items() if k != "GH_HOST"}
+        for entry in self.entries():
+            for words in ([], ["--", "--merge"]):
+                with self.subTest(entry=entry[0], words=words), mock.patch.dict(os.environ, unset, clear=True):
+                    self.route(GREEN)
+                    hosts.write_text("")
+                    done = self.run_cmd(entry, "merge", "o/r#7", *words)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertIn(["pr", "merge"], [c[:2] for c in self.calls()])
+                    self.assertEqual(hosts.read_text().splitlines(), ["github.com"] * len(self.calls()))
+            with self.subTest(entry=entry[0], refused=True):
+                self.route(GREEN)
+                done = self.run_cmd(entry, "merge", "o/r#7", GH_HOST="ghe.example.com")
+                self.assertEqual((done.returncode, self.calls()), (2, []), done.stdout + done.stderr)
+                self.assertIn("GH_HOST names ghe.example.com", done.stderr)
+
     def test_checks_ends_with_its_trailer_and_a_red_is_one(self) -> None:
         red = [(["check-runs"], 0, "ci\tfailure\thttps://u\t1\n", ""), *GREEN]
         for entry in self.entries():

@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from ludics import cli, proc
 from ludics.prreview import budget
 from ludics.prreview.clock import clock_from_env, plain_sleep
-from ludics.prreview.core import PROG, GhSession, die, load_config
+from ludics.prreview.core import PROG, GhSession, die, github_tool, load_config
 
 PORTED = (
     "body", "reply", "resolve", "comment", "retry", "poll", "status", "rounds", "checks", "merge",
@@ -29,10 +29,10 @@ INTERNAL = ("status-state", "status-line")
 
 
 def _merge_tool(name: str, args: Sequence[str]) -> proc.Completed:
-    if name == "gh" and tuple(args[:2]) == ("pr", "merge"):
+    if tuple(args[:2]) == ("pr", "merge"):
         # Merge reads the exact CLI preflight line, even when the caller forces gh colour.
-        return proc.run_tool(name, args, env={**os.environ, "NO_COLOR": "1", "CLICOLOR_FORCE": "0"})
-    return proc.run_tool(name, args)
+        return github_tool(name, args, {"NO_COLOR": "1", "CLICOLOR_FORCE": "0"})
+    return github_tool(name, args)
 
 
 # The subcommands that take ``-C <dir>``, the clone they read; pr-review.sh's CHECKOUT_VERBS.

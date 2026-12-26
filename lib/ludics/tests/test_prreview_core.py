@@ -851,6 +851,16 @@ class RepoFromCwd(unittest.TestCase):
             self.assertEqual(got, want, url)
         self.assertIsNone(core.repo_from_cwd(runner(ok, failed)))
 
+    def test_gh_is_asked_of_github_com_whatever_server_it_defaults_to(self) -> None:
+        """The name is then read on github.com, so gh's other default server must not give it."""
+        environ = {k: v for k, v in os.environ.items() if k != "GH_HOST"}
+        with mock.patch.dict(os.environ, environ, clear=True), FakeTool("gh") as gh:
+            gh.route((When(env=(("GH_HOST", "github.com"),)), Answer(0, "o/r\n")),
+                     (When(), Answer(0, "elsewhere/r\n")))
+            self.assertEqual(core.repo_from_cwd(), "o/r", "base's call")
+            session = GhSession(config(), budget=mock.Mock(spec=Budget))
+            self.assertEqual(core.repo_from_cwd(session.tool), "o/r", "a bare PR number's call")
+
 
 class Feeds(unittest.TestCase):
     def test_api_list_splices_every_pages_array_and_drops_the_rest(self) -> None:
