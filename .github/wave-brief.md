@@ -11,7 +11,9 @@ switch there breaks every wave launch.
 - `.github/workflows/skill-scripts.yml`: the `lint` job and the suite steps. The Git Bash leg is
   `.github/workflows/windows-git-bash.yml` (nightly plus `workflow_dispatch`).
   **Before every push, run `scripts/preflight.sh --jobs 4`** (CI's lint job, locally) slot-wrapped. A red CI
-  after approval is the failure this repo keeps paying for.
+  after approval is the failure this repo keeps paying for. With the PR open and preflight on a leg,
+  which takes only a commit GitHub has: push the fix to a temporary branch (a push there starts no
+  CI), run the leg at that SHA, push the same SHA to the PR's branch, then delete the temporary one.
 - A new or changed `test-*` suite needs its register line in README's Tests section and its CI
   steps; `check-prompts.sh` enforces this. Prompt text (SKILL.md, references, the brief template
   under `issue-wave/templates/`, this file) is prompt-checked: run `scripts/check-prompts.sh` on
@@ -48,8 +50,10 @@ switch there breaks every wave launch.
   other reads may gain something an older reader ignores, and may not lose, rename or re-mean what
   it relies on. Keep the old form beside the new one, or give the new one only to a caller that asks
   for it (as `wave unprep --host-status` does), and write a reader that ignores what it does not
-  know. Name in the PR body the running reader you checked, and how. A change that cannot be made
-  compatible waits for a moment with no live wave: stop and ask.
+  know. The exception is a file that carries a condition (a delivery, an approval): its reader
+  refuses an unknown key, and the refusal names the key. Name in the PR body the running reader you
+  checked, and how. A change that cannot be made compatible waits for a moment with no live wave:
+  stop and ask.
 - This repository merges with `--merge`, so every commit message reaches the main branch: a closing
   keyword with an issue number in one closes that issue.
 

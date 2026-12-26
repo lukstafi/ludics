@@ -38,11 +38,11 @@ A wave has closed when its lease is released, after its last post-wave round. Th
    three live waves and about 25 tasks in flight over all projects, until evidence says otherwise); no
    weekly pause is near (below); and the plan holds enough worthwhile work, not polish alone.
 
-Start it by a message to that session, without asking for confirmation: the maintainer can veto from
-the wave summary. What the maintainer holds stays held, and the plan's "ask" questions stay theirs. A
-project with no session needs a new one, which the desktop app starts only on a turn that the
-maintainer's own message began, so ask them to write to you. Never put a coordinator that holds the
-skills repository on a machine with another project's.
+Message that session to start it, without asking: the maintainer can veto from the wave summary. What
+they hold stays held; the plan's "ask" questions stay theirs. A project with no session needs one,
+which the desktop app starts only on a turn the maintainer's own message began, so ask them to write
+from that app: over Remote Control it refuses sessions on another folder or machine. Two
+coordinators never share a machine when either holds the skills repository.
 
 The message says:
 
