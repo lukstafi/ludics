@@ -991,7 +991,7 @@ if [ "$infmt" = stream-json ]; then
     if grep -q '^HALFTURN' <<<"$msg"; then say "half"; result "half"; init; exit 0; fi
     extra=""
     n=$(sed -n '/^SLEEP [0-9]/ { s/^SLEEP \([0-9]*\).*/\1/; p; q; }' <<<"$msg")
-    grep -q '^DETACH' <<<"$msg" && bash "${0%/*}/claude-tool.sh" > /dev/null 2>&1 < /dev/null   # the turn's tool command
+    grep -q '^DETACH' <<<"$msg" && CLAUDE_CODE_SESSION_ID="$sid" bash "${0%/*}/claude-tool.sh" > /dev/null 2>&1 < /dev/null   # the turn's tool command
     i=0; aborted=0; noint=""; grep -q 'NOINT' <<<"$msg" && noint=1
     until_msg=""; grep -q '^SLEEP .*until a message' <<<"$msg" && until_msg=1
     while [ -n "$n" ] && [ "$i" -lt "$n" ]; do
@@ -3412,6 +3412,24 @@ kill -0 "$orphan" 2>/dev/null && ok "the orphan was not killed by the refused un
 expect "unstick --kill terminates the orphan and resumes" 0 "RESUMED testbox/wo" -- "$FW" unstick testbox wo --message "$TMP/msg.md" --kill
 kill -0 "$orphan" 2>/dev/null && ko "orphan survived --kill" || ok "--kill terminated the orphan"
 settle wo
+# ludics#2119, THE CLAUDE SIGNS (farside.py): a tool command that detached itself outlives the CLI and bars the
+# resume; the bg-run.sh run beside it does not. The tool is a python, whose environment macOS shows.
+cat > "$TMP/bin/claude-tool.sh" <<EOF
+$(printf '%q' "$HERE/bg-run.sh") spawn $(printf '%q' "$TMP/wk-runs") -- $(printf '%q' "$(command -v python3)") -c 'import time; time.sleep(120)' > $(printf '%q' "$TMP/wk-run")
+perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec @ARGV' $(printf '%q' "$(command -v python3)") -c 'import os, sys, time
+open(sys.argv[1] + ".new", "w").write(str(os.getpid())); os.rename(sys.argv[1] + ".new", sys.argv[1]); time.sleep(120)' $(printf '%q' "$TMP/wk-tool.pid")
+EOF
+printf 'SLEEP 60 then report\nDETACH\n' > "$TMP/wk-brief.md"
+"$FW" launch testbox wk --target-repo example/project --kind claude --brief "$TMP/wk-brief.md" --cwd "$proj" >/dev/null
+for _ in $(seq 1 150); do [ -s "$TMP/wk-tool.pid" ] && break; sleep 0.2; done
+wk_tool=$(cat "$TMP/wk-tool.pid"); wk_run=$(cat "$TMP/wk-run"); wk_cmd=$(head -n 1 "$wk_run/cpid")
+expect "claude --kill refuses the resume beside a detached tool command and prints the way past it" 1 \
+  "^UNSTICK REFUSED testbox/wk: .* still runs: pid $wk_tool (.* first run on testbox: rm .*interrupted$" -- "$FW" unstick testbox wk --kill --message "$TMP/msg.md"
+! grep -q "pid $wk_cmd (" <<<"$out" && proc_alive "$wk_tool" && proc_alive "$wk_cmd" && ok "...its own bg-run.sh run is not named, and neither was signalled" || ko "the run $wk_cmd beside the tool $wk_tool: $out"
+kill "$wk_tool"
+expect "...and resumes once the tool stops, the run still going" 0 "^RESUMED testbox/wk kind=claude " -- "$FW" unstick testbox wk --message "$TMP/msg.md"
+proc_alive "$wk_cmd" || ko "the run $wk_cmd ended before the resume"
+"$HERE/bg-run.sh" stop "$wk_run" >/dev/null; settle wk
 mv "$ISSUE_WAVE_STATE/workers/wo/run.sh" "$TMP/run.saved"; mkdir "$ISSUE_WAVE_STATE/workers/wo/run.sh"
 expect "unstick refuses when the resume script cannot be written" 1 "UNSTICK REFUSED testbox/wo: cannot write .*run.sh" -- "$FW" unstick testbox wo --message "$TMP/msg.md"
 [ -f "$ISSUE_WAVE_STATE/workers/wo/exit" ] && ok "a refused unstick keeps the previous exit record" || ko "refused unstick destroyed the exit record"

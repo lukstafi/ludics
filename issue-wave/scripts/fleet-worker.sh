@@ -146,7 +146,9 @@
 #                          # a live claude worker: append (APPENDED); else kill-and-resume (RESUMED),
 #                          # with the launch's recorded args unless `--` names others, which then
 #                          # replace them for later resumes too (the RESUMED line's args=); --expect-*
-#                          # checks the worker's basis under its lock before placing the message
+##                          # checks the worker's basis under its lock before placing the message;
+#                          # after --kill, refused, naming it, while a tool of the stopped turn still
+#                          # runs (a claude worker's own bg-run.sh runs aside)
 #   fleet-worker.sh unstick <box> <name> --interrupt [--message <file>]
 #                          # a live claude worker: stop its turn and tool call (INTERRUPTED), then
 #                          # append the message, if any, as its next turn; no restart. A live gemini
