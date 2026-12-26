@@ -22,6 +22,10 @@ set -euo pipefail
 # five that redirect a write are named outright too, so a failed probe cannot leave them set.
 # shellcheck disable=SC2046 # one variable name per word
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+# The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
+# and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
+# Each case then gets a scratch global file of its own (isolate_git_config).
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
 HELPER="$SCRIPT_DIR/post-merge-cleanup.sh"
 # Git for Windows' MSYS2 bash, and Cygwin: the one platform family whose shell is not the one Git
@@ -5993,6 +5997,7 @@ test_runner_counts_a_stated_boundary() {
 # remote base, and the case fails if the helper never saw it. The negative control strips the
 # isolation from a copy: the same case under the HOME leg must then go red on the race it no
 # longer ran, which is what makes the passing legs a test of the isolation and not of the case.
+# The isolation is the suite's own line at the top and each case's isolate_git_config.
 test_runner_isolates_ambient_git_config() {
   local tag="gc$$" copy="$TEST_ROOT/$COPY_DIR" out="$TEST_ROOT/copy.out" home="$TEST_ROOT/home"
   # Relative, and never made: Git runs no hook from it, and Git Bash does not respell it as it does
@@ -6032,9 +6037,9 @@ test_runner_isolates_ambient_git_config() {
 
   rm -rf "$copy"
   copy_runner "$copy" "$tag-open"
-  patched=$(sed 's/^  isolate_git_config$/  :/' "$copy/test-post-merge-cleanup.sh")
+  patched=$(sed -e 's/^  isolate_git_config$/  :/' -e '/^export GIT_CONFIG_NOSYSTEM=1 /d' "$copy/test-post-merge-cleanup.sh")
   printf '%s\n' "$patched" >"$copy/test-post-merge-cleanup.sh"
-  ! grep -q '^  isolate_git_config$' "$copy/test-post-merge-cleanup.sh" ||
+  ! grep -q -e '^  isolate_git_config$' -e '^export GIT_CONFIG_NOSYSTEM=1 ' "$copy/test-post-merge-cleanup.sh" ||
     fail "could not strip the isolation from the copy"
   if run_copy "${home_env[@]}" \
     "$copy/test-post-merge-cleanup.sh" -j 1 "$race" >"$out" 2>&1 </dev/null; then

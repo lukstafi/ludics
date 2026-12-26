@@ -35,9 +35,9 @@ set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
 # The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
 # and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 # WAIT_FOR_TEST_GITCONFIG is test_planted_hook_stops_the_suite's: the global file of its inner run.
-export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 XDG_CONFIG_HOME=/dev/null
-export GIT_CONFIG_GLOBAL="${WAIT_FOR_TEST_GITCONFIG:-/dev/null}"
+[ -z "${WAIT_FOR_TEST_GITCONFIG:-}" ] || export GIT_CONFIG_GLOBAL="$WAIT_FOR_TEST_GITCONFIG"
 HERE=$(cd "$(dirname "$0")" && pwd)
 WAIT_FOR="$HERE/wait-for.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/wait-for-test.XXXXXX") || exit 1

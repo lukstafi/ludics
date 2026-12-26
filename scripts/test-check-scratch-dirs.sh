@@ -27,6 +27,9 @@ set -uo pipefail
 # five that redirect a write are named outright too, so a failed probe cannot leave them set.
 # shellcheck disable=SC2046 # one variable name per word
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+# The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
+# and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=$(cd "$HERE/.." && pwd -P)
 CS="$HERE/check-scratch-dirs.sh"
@@ -1234,6 +1237,7 @@ GIT_REFUSAL='with no clearing'
 NOT_COUNTED='this clearing does not count'
 UNIT_REFUSAL='with no top-level `import ludics.tests` above this statement'
 HOUSE_UNSET='unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)'
+HOUSE_EXPORT='export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null'
 
 # gprobe DIR NAME: writes $TMP/git/DIR/NAME from stdin (DIR may be nested, `x/ludics/tests`).
 gprobe() {
@@ -1257,6 +1261,7 @@ set -euo pipefail
 unset GITHUB_ACTIONS
 # shellcheck disable=SC2046
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 R=$TMPDIR/repo
 cat >"$TMPDIR/fixture.sh" <<-FIX
 	git init -q "$TMPDIR/other"
@@ -1265,12 +1270,13 @@ git init -q "$R"
 git -C "$R" clone -q "$R" "$R.2"
 }
 EOF
-expect "the house unset among the opening statements passes" 0 "$GIT_CLEAN (1 test file(s))" -- \
+expect "the house unset and export among the opening statements pass" 0 "$GIT_CLEAN (1 test file(s))" -- \
   "$CS" "$TMP/git/sh_house/test-house.sh"
 
 gprobe sh_below test-below.sh <<'EOF'
 git init -q "$TMPDIR/repo"
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 EOF
 expect "a clearing below the first git is refused at that git" 1 "test-below.sh:1: this test runs git" -- \
   "$CS" "$TMP/git/sh_below/test-below.sh"
@@ -1299,19 +1305,42 @@ for line in 'unset TMP # $(git rev-parse --local-env-vars)' \
   printf '%s\n%s\n' "$line" 'git init -q "$TMPDIR/repo"' | gprobe "sh_odd$odd" test-odd.sh
   expect "\`$line\` is not a clearing" 1 "test-odd.sh:1: $NOT_COUNTED" -- "$CS" "$TMP/git/sh_odd$odd/test-odd.sh"
 done
-printf '%s\n%s\n' 'unset $(git rev-parse --local-env-vars)' 'git init -q "$TMPDIR/repo"' | gprobe sh_bare_unset test-odd.sh
+printf '%s\n' 'unset $(git rev-parse --local-env-vars)' "$HOUSE_EXPORT" 'git init -q "$TMPDIR/repo"' | gprobe sh_bare_unset test-odd.sh
 expect "...while the bare house substitution, unset on its own, is one" 0 "$GIT_CLEAN" -- \
   "$CS" "$TMP/git/sh_bare_unset/test-odd.sh"
+
+# The clearing's second line keeps the user's Git configuration out (#502). Without it the file is
+# refused at its first git below the unset; and so it is with any line but the exact one, or with
+# the exact one above the unset, inside a function, or below a command that is no opening statement.
+CONFIG_REFUSAL="with the user's Git configuration still read"
+printf '%s\n' "$HOUSE_UNSET" 'R=$TMPDIR/repo' 'git init -q "$R"' | gprobe sh_config test-config.sh
+expect "a shell test that clears git's variables but reads the user's configuration is refused" 1 \
+  "test-config.sh:3: this test runs git (this is its first line naming it below its clearing) $CONFIG_REFUSAL" -- "$CS" "$TMP/git/sh_config/test-config.sh"
+expect "...naming where its opening statements end" 1 "the opening statements here end at line 2" -- "$CS" "$TMP/git/sh_config/test-config.sh"
+co=0
+for body in "${HOUSE_EXPORT% *}" "${HOUSE_EXPORT/=\/dev\/null/=\"\$HOME/.gitconfig\"}" "$HOUSE_EXPORT || true" "  $HOUSE_EXPORT" \
+  "${HOUSE_EXPORT#export }" "f() {@$HOUSE_EXPORT@}" "echo start@$HOUSE_EXPORT"; do
+  co=$((co + 1))
+  { printf '%s\n' "$HOUSE_UNSET"; printf '%s\n' "$body" | tr '@' '\n'; printf '%s\n' 'git init -q "$TMPDIR/repo"'; } |
+    gprobe "sh_config$co" test-config.sh
+  expect "\`${body}\` below the unset does not keep it out" 1 "$CONFIG_REFUSAL" -- "$CS" "$TMP/git/sh_config$co/test-config.sh"
+done
+printf '%s\n' "$HOUSE_EXPORT" "$HOUSE_UNSET" 'git init -q "$TMPDIR/repo"' | gprobe sh_config_above test-config.sh
+expect "...nor does the exact line above the unset" 1 "test-config.sh:2: $NOT_COUNTED" -- "$CS" "$TMP/git/sh_config_above/test-config.sh"
+printf '%s\n' "$HOUSE_UNSET" 'set -u' "$HOUSE_EXPORT" 'export GIT_CONFIG_GLOBAL="$MINE"' 'git init -q "$TMPDIR/repo"' |
+  gprobe sh_config_own test-config.sh
+expect "...while an opening statement between the two, and a global file of the suite's own below them, pass" 0 "$GIT_CLEAN" -- \
+  "$CS" "$TMP/git/sh_config_own/test-config.sh"
 
 # A brace group closed piped or backgrounded is a subshell: its clearing never reaches the file's
 # shell (Codex review). The control closes the same group bare, and a redirected inner group
 # (`} > file`) is no subshell.
 for foot in '} | tee "$TMPDIR/log"' '} &' '  } | cat'; do
-  printf '%s\n' '{' "$HOUSE_UNSET" 'git init -q "$TMPDIR/repo"' "$foot" | gprobe "sh_foot$((${#foot}))" test-foot.sh
-  expect "a group closed with \`$foot\` does not clear this shell" 1 "test-foot.sh:4: this brace group closes piped or backgrounded" -- \
+  printf '%s\n' '{' "$HOUSE_UNSET" "$HOUSE_EXPORT" 'git init -q "$TMPDIR/repo"' "$foot" | gprobe "sh_foot$((${#foot}))" test-foot.sh
+  expect "a group closed with \`$foot\` does not clear this shell" 1 "test-foot.sh:5: this brace group closes piped or backgrounded" -- \
     "$CS" "$TMP/git/sh_foot$((${#foot}))/test-foot.sh"
 done
-printf '%s\n' '{' "$HOUSE_UNSET" 'f() {' 'echo x' '} > "$TMPDIR/out"' 'git init -q "$TMPDIR/repo"' '}' |
+printf '%s\n' '{' "$HOUSE_UNSET" "$HOUSE_EXPORT" 'f() {' 'echo x' '} > "$TMPDIR/out"' 'git init -q "$TMPDIR/repo"' '}' |
   gprobe sh_foot_ok test-foot.sh
 expect "...while a bare closing brace, and a redirected inner group, keep the clearing" 0 "$GIT_CLEAN" -- \
   "$CS" "$TMP/git/sh_foot_ok/test-foot.sh"
@@ -1355,6 +1384,7 @@ expect "git in a comment, .git, github, git-x and gitdir are not git commands" 0
 gprobe sh_helper test-x-lib.sh <<'EOF'
 {
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
 HELPER_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 }
 EOF
@@ -1398,11 +1428,13 @@ expect "a helper source that credits nothing ends the opening statements" 1 "tes
   "$CS" "$d/test-moved.sh"
 
 # A helper's clearing counts on the helper's own terms: in its heredoc, below a `return`, or
-# below its own git, it is no clearing, and the suite sourcing it is refused naming it.
+# below its own git, or without the configuration line, it is no clearing, and the suite sourcing it
+# is refused naming it.
 hb=0
-for body in "cat >/dev/null <<'X'@$HOUSE_UNSET@X" "return 0@$HOUSE_UNSET" "{@$HOUSE_UNSET@} | cat" \
-  "{@$HOUSE_UNSET@ } | cat" \
-  "git init -q \"\$TMPDIR/early\"@$HOUSE_UNSET" "helper() { :; }"; do
+both="$HOUSE_UNSET@$HOUSE_EXPORT"
+for body in "cat >/dev/null <<'X'@$both@X" "return 0@$both" "{@$both@} | cat" \
+  "{@$both@ } | cat" "$HOUSE_UNSET" "$HOUSE_UNSET@echo start@$HOUSE_EXPORT" \
+  "git init -q \"\$TMPDIR/early\"@$both" "helper() { :; }"; do
   hb=$((hb + 1))
   d="$TMP/git/sh_helper_bad$hb"
   mkdir -p "$d"
@@ -1410,7 +1442,7 @@ for body in "cat >/dev/null <<'X'@$HOUSE_UNSET@X" "return 0@$HOUSE_UNSET" "{@$HO
   printf '%s\n%s\n%s\n' 'SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd -P)' \
     'source "${SCRIPT_DIR}/test-x-lib.sh"' 'git init -q "$TMPDIR/repo"' >"$d/test-uses-lib.sh"
   expect "a helper whose clearing is not among its opening statements credits nothing (${body%%@*})" 1 \
-    "or make the sourced test-x-lib.sh carry it among its own opening statements" -- "$CS" "$d/test-uses-lib.sh"
+    "or make the sourced test-x-lib.sh carry both among its own opening statements" -- "$CS" "$d/test-uses-lib.sh"
 done
 
 # The boundary: a file not named test-* is the mktemp rule's alone (install-linux.sh's clone runs
@@ -1880,6 +1912,8 @@ git_witness() {
 }
 git_witness scripts/test-run-against-base.sh '/^unset .*--local-env-vars/d' sh/test-run-against-base.sh \
   'this test runs git (this is its first line naming it)'
+git_witness scripts/test-run-against-base.sh '/^export GIT_CONFIG_NOSYSTEM=1 /d' sh-config/test-run-against-base.sh \
+  "$CONFIG_REFUSAL"
 git_witness scripts/test-install-linux.py '/^for _name in .*--local-env-vars/,/os\.environ\.pop/d' \
   py/test-install-linux.py 'this test runs git (this is its first string naming it)'
 git_witness lib/ludics/tests/test_checkbidi.py '/^import ludics\.tests/d' unit/ludics/tests/test_checkbidi.py \

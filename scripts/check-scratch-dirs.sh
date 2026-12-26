@@ -60,10 +60,13 @@
 # nothing. The day a file path is compared, this is where the rule grows.
 #
 # THE SCRATCH-GIT RULE (#1538), the second rule here: a test that runs git clears git's
-# repository-local variables before its first git command. A git hook or `git rebase --exec`
+# repository-local variables before its first git command, and a shell one then keeps the user's Git
+# configuration out too. A git hook or `git rebase --exec`
 # exports GIT_DIR, GIT_INDEX_FILE ..., and a fixture's `git init`/`add` in a scratch repository
 # then writes into the caller's repository and index, silently (#1426 and #1437 were two hand
-# sweeps for the missing line). Its boundary is a fail-closed allowlist, in three parts.
+# sweeps for the missing line). A user's or a box's configuration (a global core.hooksPath, a signing
+# program, an ignore file) reaches the same fixtures, and a suite is then red, or passes on broken
+# ones, on that box alone (#502). The rule's boundary is a fail-closed allowlist, in three parts.
 #
 # WHAT IT READS: three kinds of file, chosen by the file's physical parent directory and its
 # basename (not by how its path is spelled), and no other:
@@ -80,12 +83,16 @@
 # `__main__`, and the package initializer that clears the variables never runs.
 #
 # WHAT CLEARS, exactly these and nothing else:
-#   - shell: the line `unset [NAME...] $(git rev-parse --local-env-vars)` -- column 0, the
-#     substitution unquoted, nothing after it -- among the file's OPENING STATEMENTS, which end
+#   - shell: two lines in this order, the second anywhere below the first: `unset [NAME...]
+#     $(git rev-parse --local-env-vars)` -- column 0, the substitution unquoted, nothing after it --
+#     and, character for character,
+#     `export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null`
+#     (a suite that wants a global file of its own exports it on a later line). Both stand
+#     among the file's OPENING STATEMENTS, which end
 #     at the first code line that is not one of: `set` with options, a lone `{`, `unset` of plain
 #     names, `V=$(cd "$(dirname "$0")" && pwd -P)` (or `${BASH_SOURCE[0]}`, or `CDPATH= cd`), or
 #     `source "$V/NAME.sh"` (`.` and `${V}` too) for such a V, which credits the clearing when
-#     NAME.sh beside this file carries that line among ITS opening statements (one level: how the
+#     NAME.sh beside this file carries both lines among ITS opening statements (one level: how the
 #     pr-review suites share theirs; a plain `unset V` withdraws V, and a source that credits
 #     nothing ends the opening statements). Among the opening statements,
 #     nothing -- no function, no subshell, no branch, no heredoc -- can stand between the clearing
@@ -97,11 +104,15 @@
 #   - unit module: a top-level `import ludics.tests[.x]` or `from ludics.tests[.x] import`.
 # Each must stand above the first trigger. A Python file that does not parse is refused.
 #
+# The configuration line is asked of the shell tests only: a unit module gets it from the package
+# (`lib/ludics/tests/__init__.py`), and a `test-*.py` outside it is not checked for it.
+#
 # Out of the boundary: a per-command `env -u`/`GIT_DIR= git`, any other spelling of a clearing
 # (refused, not guessed at), a git reached only through a variable (`"$GIT" init`) or through a
 # helper in a file of none of the three kinds, and every file not named as above (install-linux.sh's
 # clone runs in the user's own environment by design). The rule does not judge whether a
-# clearing's list is complete; `git rev-parse --local-env-vars` is git's own answer to that.
+# clearing's list is complete; `git rev-parse --local-env-vars` is git's own answer to that. Nor does
+# it follow what a file does to those variables below the two lines.
 #
 # Usage: check-scratch-dirs.sh [file...]   (default: every */scripts/*.sh, scripts/*.sh and
 # ship-pr/hooks/*.sh in the checkout, less this guard and its fixtures -- see EXCLUDED below --
@@ -971,7 +982,7 @@ done
 # file, judged by its kind, printing one `<line><TAB><reason>` record at the first trigger no
 # clearing stands above -- the same record the mktemp rule prints, annotated by the same helper.
 #
-# A shell test is read line by line, by awk. A clearing counts only among the file's OPENING
+# A shell test is read line by line, by awk. The clearing's two lines count only among the file's OPENING
 # STATEMENTS: before the first line that is not a comment, a blank, `set` with options, a lone
 # `{`, `unset` of plain names, the file's own-directory assignment or a helper source, each in
 # its exact shape. So it runs in the outer shell, before anything else does -- no function, no
@@ -982,7 +993,8 @@ SH_RULE='
   # `git` as a word: not inside `.git`, `git-x`, `github` or `gitdir`; `/usr/bin/git` counts.
   function git_word(s) { return s ~ /(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.\/-]|$)/ }
   function clearing(s) { return s ~ /^unset( [A-Za-z_][A-Za-z0-9_]*)* \$\(git rev-parse --local-env-vars\)$/ }
-  # One opening statement that is not a clearing: 1 if it may precede one, else 0.
+  function isolating(s) { return s == "export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null" }
+  # One opening statement that is neither of those two lines: 1 if it may precede one, else 0.
   # A plain `unset` also takes its names out of the own-directory table (Codex review: `unset D`
   # then `source "$D/x.sh"` sources `/x.sh`).
   function opening(s,   v, w, n, i) {
@@ -1024,14 +1036,16 @@ SH_RULE='
   # the over-approximation (a pipeline over an inner group is written `{ ...; } | x` on one line,
   # or its output goes to a file).
   function subshell_close(s) { return s ~ /^[ \t]*\}[ \t]*(\||&([^&]|$))/ }
-  function helper_clears(name,   path, l, ok, saved, hb) {
+  function helper_clears(name,   path, l, ok, saved, hb, unsets) {
     path = ENVIRON["SCAN_DIR"] "/" name
     ok = 0
+    unsets = 0
     for (saved in selfdir) keep[saved] = 1
     while ((getline l < path) > 0) {
       if (comment(l)) continue
       if (l == "{") hb = 1
-      if (clearing(l)) {
+      if (clearing(l)) { unsets = 1; continue }
+      if (unsets && isolating(l)) {
         ok = 1
         if (hb) while ((getline l < path) > 0) if (subshell_close(l)) { ok = 0; break }
         break
@@ -1049,7 +1063,7 @@ SH_RULE='
     bad = 1
     exit
   }
-  BEGIN { opened = 1; HELPER = ""; tried = "" }
+  BEGIN { opened = 1; HELPER = ""; tried = ""; unsets = 0 }
   credited {
     if (subshell_close($0))
       refuse(FNR, "this brace group closes piped or backgrounded, so it runs in a subshell, and a clearing inside it never reaches this shell; since this file opens a `{` among its opening statements, no line may close a group that way, at any indent. Close the outer group with a bare `}`, and an inner one on its own line or into a file")
@@ -1058,7 +1072,8 @@ SH_RULE='
   comment($0) { next }
   opened {
     if ($0 == "{") braced = 1
-    if (clearing($0)) { if (!braced) exit; credited = 1; next }
+    if (clearing($0)) { unsets = 1; next }
+    if (unsets && isolating($0)) { if (!braced) exit; credited = 1; next }
     if (opening($0)) next
     if (source_line($0)) {
       if (helper_clears(HELPER)) { if (!braced) exit; credited = 1; next }
@@ -1070,9 +1085,11 @@ SH_RULE='
     first = FNR
   }
   git_word($0) {
+    if (unsets)
+      refuse(FNR, "this test runs git (this is its first line naming it below its clearing) with the user'"'"'s Git configuration still read: a global core.hooksPath, a signing program or an ignore file then reaches its scratch repositories, and the suite goes red, or passes on broken fixtures, only on a box that has one (#502). Below the `unset ... $(git rev-parse --local-env-vars)` line, still among the opening statements, put exactly `export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null` at column 0" (first ? "; the opening statements here end at line " first : ""))
     if (index($0, "--local-env-vars"))
       refuse(FNR, "this clearing does not count: only the exact column-0 line `unset [NAME...] $(git rev-parse --local-env-vars)`, the substitution unquoted and nothing after it, counts, and only among the opening statements -- comments, `set` with options, a lone `{`, `unset` of plain names, `V=$(cd \"$(dirname \"$0\")\" && pwd -P)` and `source \"$V/NAME.sh\"` -- which here end at line " first ". Put that line among them")
-    refuse(FNR, "this test runs git (this is its first line naming it) with no clearing among its opening statements: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Put `unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)` at column 0 near the top" (tried != "" ? ", or make the sourced " tried " carry it among its own opening statements" : ""))
+    refuse(FNR, "this test runs git (this is its first line naming it) with no clearing among its opening statements: a git hook or `git rebase --exec` exports GIT_DIR, GIT_INDEX_FILE ..., and a scratch repository'"'"'s git then writes into the caller'"'"'s repository and index, silently (#1437). Put `unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $(git rev-parse --local-env-vars)` at column 0 near the top, and below it `export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null`" (tried != "" ? ", or make the sourced " tried " carry both among its own opening statements" : ""))
   }
   END { exit bad ? 1 : 0 }
 '
@@ -1197,7 +1214,7 @@ if [ "$rc" -ne 0 ]; then
   echo "check-scratch-dirs.sh: refused; see scripts/test-check-bidi-controls.sh for the one-line idiom" >&2
 fi
 if [ "$git_rc" -ne 0 ]; then
-  echo "check-scratch-dirs.sh: refused; a test that runs git clears git's local variables first -- see scripts/test-check-bidi-controls.sh's unset line" >&2
+  echo "check-scratch-dirs.sh: refused; a test that runs git clears git's local variables first, and a shell one the user's Git configuration -- see scripts/test-check-bidi-controls.sh's unset and export lines" >&2
 fi
 [ "$rc" -eq 0 ] && [ "$git_rc" -eq 0 ] || exit 1
 echo "check-scratch-dirs.sh: every mktemp -d is resolved or rooted in a resolved path ($scanned file(s))"
