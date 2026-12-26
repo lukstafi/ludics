@@ -88,7 +88,9 @@
 #     a mutant whose run fails without naming its test is MISSED, exit 1; a stale anchor, a bad
 #     spec, one not named *.toml (#1967) and a tree that fails unmutated exit 125 before any mutant (#1622);
 #     with no --timeout a mutant that never ends is stopped at a multiple of the unmutated run's time (#2027);
-#   - each run's worktree has a name of its own, so git's administrative directory does too (#2027).
+#   - each run's worktree has a name of its own, so git's administrative directory does too (#2027);
+#   - a `git worktree add` that read another's empty commondir is made again, at most five times in
+#     all, and one that failed in any other way is not (#2131).
 #   - this suite itself refuses to start with SIGINT ignored, in one line.
 #
 # Usage: test-run-against-base.sh   (exit 0 all pass, 1 otherwise)
@@ -512,6 +514,118 @@ if [ "$rc" -eq 0 ] && [ -n "$admin_one" ] && [ -n "$admin_two" ] && [ "$admin_on
 else
   ko "two runs' administrative directories: [$admin_one] and [$admin_two], rc=$rc -- $out"
 fi
+
+# ---- another `git worktree add`, caught before it wrote its commondir, does not refuse the run (#2131)
+# The git here leaves a worktree's directory in that state for its first $HALF_ADDS adds, so that the
+# failure is git's own, and counts the adds. Real adds started together meet it once in some hundreds.
+# HALF_KIND: `sealed`, the file cannot be read either; `gone`, the directory goes as the add ends, as
+# a removed worktree's does; `going`, it goes only as the helper reads the file, by the cat here.
+# Few boxes have git's translations, so its message is translated here, unless LANGUAGE=C asks for it
+# as it is.
+mkdir -p "$TMP/half-bin"
+cat >"$TMP/half-bin/git" <<'EOF'
+#!/usr/bin/env bash
+half=$HALF_REPO/.git/worktrees/half
+case " $* " in *" worktree add "*) ;; *) exec "$HALF_GIT" "$@" ;; esac
+echo add >>"$HALF_LOG"
+rm -rf "$half"
+if [ "$(grep -c . "$HALF_LOG")" -le "$HALF_ADDS" ]; then
+  mkdir -p "$half" && printf '%s\n' /nonexistent/.git >"$half/gitdir" && : >"$half/commondir"
+  [ "$HALF_KIND" != sealed ] || chmod 000 "$half/commondir"
+fi
+"$HALF_GIT" "$@" 2>"$HALF_LOG.err"
+rc=$?
+if [ "${LANGUAGE-}" = C ]; then cat "$HALF_LOG.err"; else sed 's/failed to read/konnte nicht lesen:/' "$HALF_LOG.err"; fi >&2
+[ "$HALF_KIND" != gone ] || rm -rf "$half"
+exit "$rc"
+EOF
+cat >"$TMP/half-bin/cat" <<'EOF'
+#!/usr/bin/env bash
+case "$HALF_KIND $*" in "going "*/worktrees/half/commondir) rm -rf "$HALF_REPO/.git/worktrees/half" ;; esac
+exec "$HALF_CAT" "$@"
+EOF
+chmod +x "$TMP/half-bin/git" "$TMP/half-bin/cat"
+# run_half ADDS KIND ARGS...: run_rab under that git; sets $adds, the adds the helper made, too.
+run_half() {
+  local n=$1 kind=$2
+  shift 2
+  : >"$TMP/half.log"
+  HALF_GIT="$(type -P git)" HALF_CAT="$(type -P cat)" HALF_REPO="$R" HALF_LOG="$TMP/half.log" HALF_ADDS="$n" HALF_KIND="$kind" \
+    PATH="$TMP/half-bin:$PATH" run_rab "$@"
+  adds=$(grep -c . "$TMP/half.log")
+  rm -rf "$R/.git/worktrees/half"
+}
+for kind in empty gone going; do
+  run_half 1 "$kind" test-toy.sh
+  if [ "$rc" -eq 1 ] && [ "$adds" -eq 2 ] && grep -qF 'run-against-base: exit 1 on origin/main: 1 passed, 1 failed' <<<"$out"; then
+    ok "an add that read another's empty commondir ($kind after) is made again, and the run goes on"
+  else
+    ko "an add that read another's empty commondir ($kind after): rc=$rc after $adds adds -- $out"
+  fi
+  worktrees_clean "after an add made again ($kind)"
+done
+run_half 99 empty test-toy.sh
+if [ "$rc" -eq 125 ] && [ "$adds" -eq 5 ] && grep -qF 'git worktree add failed for origin/main' <<<"$out" \
+  && grep -qF '/worktrees/half/commondir' <<<"$out"; then
+  ok "a commondir that stays empty is refused with 125 after five adds, and named"
+else
+  ko "a commondir that stays empty: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after a commondir that stays empty"
+# Any other failure is refused at the first add. First, a commondir git may not read; root may read it
+# whatever its mode, so there is no such file to try there.
+: >"$TMP/sealed" && chmod 000 "$TMP/sealed"
+if [ -r "$TMP/sealed" ]; then
+  ok "SKIP: this user (root?) reads a file of mode 000, so no commondir is unreadable here"
+else
+  run_half 99 sealed test-toy.sh
+  if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF '/worktrees/half/commondir: Permission denied' <<<"$out"; then
+    ok "an add that may not read a commondir is not made again"
+  else
+    ko "an add that may not read a commondir: rc=$rc after $adds adds -- $out"
+  fi
+  worktrees_clean "after a commondir git may not read"
+fi
+# A checkout that fails, so that git removes the worktree again, on a tracked file of such a name.
+blob=$(printf 'x\n' | g -C "$R" hash-object -w --stdin)
+smudged=$(
+  export GIT_INDEX_FILE="$TMP/smudged.index"
+  g -C "$R" read-tree "$BASE_SHA" \
+    && g -C "$R" update-index --add --cacheinfo "100644,$blob,src/worktrees/half/commondir" \
+    && tree=$(g -C "$R" write-tree) && g -C "$R" commit-tree -m smudged -p "$BASE_SHA" "$tree"
+)
+printf 'src/worktrees/half/commondir filter=refuses\n' >"$R/.git/info/attributes"
+g -C "$R" config filter.refuses.smudge false
+g -C "$R" config filter.refuses.required true
+run_half 0 empty test-toy.sh --base "$smudged"
+g -C "$R" config --remove-section filter.refuses
+rm -f "$R/.git/info/attributes"
+if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF 'src/worktrees/half/commondir: smudge filter' <<<"$out"; then
+  ok "an add whose checkout failed on a file of that name is not made again"
+else
+  ko "an add whose checkout failed on a file of that name: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after an add whose checkout failed"
+# A hook's failure, after the worktree is made, with the very line git prints for an empty commondir.
+printf '#!/bin/sh\necho "fatal: failed to read .git/worktrees/half/commondir: Success" >&2\nexit 1\n' >"$R/.git/hooks/post-checkout"
+chmod +x "$R/.git/hooks/post-checkout"
+run_half 0 empty test-toy.sh
+rm -f "$R/.git/hooks/post-checkout"
+if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF 'failed to read .git/worktrees/half/commondir' <<<"$out"; then
+  ok "an add that failed after making the worktree is not made again"
+else
+  ko "an add failed by a post-checkout hook: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after an add a hook failed"
+printf 'x\n' >"$R/.git/worktrees.is-a-file" && rm -rf "$R/.git/worktrees" && mv "$R/.git/worktrees.is-a-file" "$R/.git/worktrees"
+run_half 0 empty test-toy.sh
+rm -f "$R/.git/worktrees"
+if [ "$rc" -eq 125 ] && [ "$adds" -eq 1 ] && grep -qF 'git worktree add failed for origin/main' <<<"$out"; then
+  ok "an add that failed in another way is not made again"
+else
+  ko "an add that cannot make its directory: rc=$rc after $adds adds -- $out"
+fi
+worktrees_clean "after an add that failed in another way"
 
 # ---- a signal mid-run: the worktree still goes, and so does the suite ------------------------
 # signal_case SIG WANT_RC [MODE [twice]]: `set -m` gives the helper its own process group with default signal
