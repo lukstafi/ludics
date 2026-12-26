@@ -110,9 +110,9 @@ strip='s/# ps-pipe-ok: .*/#/'
 a917='# ps-pipe-ok: the probe of #917'
 undo "#917's probe in test-post-merge-cleanup.sh" "$ROOT/ship-pr/scripts/test-post-merge-cleanup.sh" \
   "$strip" "$a917" "$a917" "17: refused ps pipe: it stands in the body of a heredoc"
-arb='{ f = 1 } END { exit !f }'
-undo "run-against-base.sh's group probe" "$ROOT/scripts/run-against-base.sh" \
-  "$strip" "$arb" "$arb" "7: refused ps pipe: the pipeline is not literal"
+undo "run-against-base.sh's sample of a run" "$ROOT/scripts/run-against-base.sh" \
+  "$strip" '# ps-pipe-ok: awk reads to its END; only its -v operand' \
+  "$P -A -o pid=,ppid=,pgid=,stat=,rss= 2>/dev/null | awk" "10: refused ps pipe: the pipeline is not literal"
 # bg-run.sh's annotation is the comment line above its ps.
 undo "bg-run.sh's process table" "$ROOT/issue-wave/scripts/bg-run.sh" \
   "$strip" '# ps-pipe-ok: awk reads every line; its getline' \

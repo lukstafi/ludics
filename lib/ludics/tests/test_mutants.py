@@ -43,7 +43,7 @@ class Spec(Case):
         self.assertEqual(one.red, ["test_a_hold_holds_the_line_off"])
         self.assertEqual(one.edits[0].old, "            if hold is not None:\n                return")
         self.assertEqual(one.edits[0].new, "            pass")
-        self.assertEqual([edit.file for edit in two.edits], ["a.py", "b.py"])
+        self.assertEqual([edit.file for edit in two.edits], ["a.py", "a.py", "b.py"])
         self.assertEqual(two.red, ["test_one", "test_two"])
         self.assertEqual(old.paths, ["lib/ludics/fleetworker", "lib/ludics/proc.py"])
         self.assertRegex(old.rev, "^[0-9a-f]{40}$")
@@ -117,16 +117,42 @@ class Tree(Case):
         self.assertEqual((self.repo / "lib/added").read_text(), "")
         self.assertEqual(self.code.stat().st_mode & 0o777, 0o755)
 
-    def test_two_edits_never_reach_one_file(self) -> None:
+    def test_edits_of_one_file_are_made_together(self) -> None:
+        # Each `old` is the file's as it was: "new" is not looked for in what the first edit wrote.
+        edits = [Edit("lib/code", "kept", "new new"), Edit("lib/code", "new", "kept, longer")]
+        for order in (edits, edits[::-1]):
+            self.code.write_text("new code\nkept\n")
+            mutants.apply(Mutant("m", ["t"], order), str(self.repo))
+            self.assertEqual(self.code.read_text(), "kept, longer code\nnew new\n")
+
+    def test_edits_of_one_file_by_two_names(self) -> None:
         os.link(self.code, self.repo / "lib/hard")
         second = ["lib/code", "lib/hard"]
         if (self.repo / "lib/Code").exists():  # a case-insensitive volume
             second.append("lib/Code")
         for name in second:
-            with self.subTest(name), self.refused(f"{name} is reached twice"):
+            with self.subTest(name):
+                self.code.write_text("new code\nkept\n")
                 edits = [Edit("lib/code", "new", "old"), Edit(name, "kept", "gone")]
                 mutants.apply(Mutant("m", ["t"], edits), str(self.repo))
+                self.assertEqual(self.code.read_text(), "old code\ngone\n")
+
+    def test_edits_that_undo_each_other_are_refused_before_any_run(self) -> None:
+        edits = [Edit("lib/code", "new", "new code"), Edit("lib/code", " code", "")]
+        with self.refused(r"^\[1\] m: it leaves the run's tree as it was"):
+            mutants.check_all([Mutant("m", ["t"], edits)], str(self.repo))
+        mutants.check_all([Mutant("m", ["t"], [*edits, Edit("lib/added", "added", "x")])], str(self.repo))
+
+    def test_edits_that_share_text_are_refused(self) -> None:
+        for second in ("new code", "code\nk", "w", "new"):
+            with self.subTest(second), self.refused("^old text overlaps another edit's in lib/code: '"):
+                edits = [Edit("lib/code", "new", "old"), Edit("lib/code", second, "x")]
+                if second == "code\nk":
+                    edits[0] = Edit("lib/code", "new c", "old c")
+                mutants.apply(Mutant("m", ["t"], edits), str(self.repo))
         self.assertEqual(self.code.read_text(), "new code\nkept\n")
+        mutants.apply(Mutant("m", ["t"], [Edit("lib/code", "new", "1"), Edit("lib/code", " code", "2")]), str(self.repo))
+        self.assertEqual(self.code.read_text(), "12\nkept\n")
 
     def test_an_anchor_stands_exactly_once_and_every_bad_mutant_is_named(self) -> None:
         self.code.write_text("new code\naaa\n")
@@ -202,7 +228,7 @@ class Report(Case):
         mutants.write_plan(plan, self.dir)
         for k, log in enumerate([unmutated, *(log for _, log in runs)]):
             (self.dir / f"mutant.{k}").write_text(log)
-        return mutants.report(self.dir, RED, True, "At X", [status for status, _ in runs])
+        return mutants.report(self.dir, RED, {123, 124}, "At X", [status for status, _ in runs])
 
     def test_a_kill_names_its_test(self) -> None:
         plan = [Mutant(name, ["test_a"], [Edit("f", "x", "y")]) for name in "abcdefg"]
@@ -237,6 +263,25 @@ class Report(Case):
             ],
         )
 
+    def test_a_run_stopped_at_its_memory_limit_is_named_and_kills_no_spec_s_mutant(self) -> None:
+        named, line = Mutant("a", ["t"], [Edit("f", "x", "y")]), Mutant("f: s/x/y/")
+        (first, *_), status = self.report([named], (123, "FAIL: t\n"))
+        self.assertEqual(
+            (first, status),
+            (
+                "run-against-base: batch: [1] a: MISSED, exit 123 (over the memory limit), 1 red: "
+                "running out of memory is no kill",
+                1,
+            ),
+        )
+        (first, *_), status = self.report([line], (123, ""))
+        self.assertEqual(
+            (first, status),
+            ("run-against-base: batch: [1] f: s/x/y/: killed, exit 123 (over the memory limit), nothing red", 0),
+        )
+        # With no limit armed it is the suite's own status.
+        self.assertEqual(mutants.judge(named, 123, ["FAIL: t"], [], {124}).text, "killed, exit 123, 1 red")
+
     def test_a_note_of_import_errors_is_repeated_beside_the_verdict(self) -> None:
         note = "run-against-base: note: 1 of 1 red tests stopped at an import -- nothing was tested"
         log = f"ERROR: t (m.C.t)\nrun-against-base: exit 1 on b: FAILED\nrun-against-base: note: other\n{note}\n"
@@ -268,7 +313,7 @@ class Report(Case):
         mutants.write_plan([Mutant("f: s/x/y/")], self.dir)
         (self.dir / "mutant.1").write_bytes(b"FAIL: \xff\r\n")
         ran = subprocess.run(
-            [sys.executable, "-I", "-X", "utf8", mutants.__file__, "report", str(self.dir), RED, "0", "At X", "1"],
+            [sys.executable, "-I", "-X", "utf8", mutants.__file__, "report", str(self.dir), RED, "0", "0", "At X", "1"],
             capture_output=True,
             check=False,
         )
