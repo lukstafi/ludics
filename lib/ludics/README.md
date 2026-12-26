@@ -623,6 +623,7 @@ trackedfiles.py
     scripts/test-check-ps-pipes.sh
     scripts/test-preflight.sh
     lib/ludics/tests/test_trackedfiles.py
+    lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_checkbidi.py
     lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_checkpspipe.py

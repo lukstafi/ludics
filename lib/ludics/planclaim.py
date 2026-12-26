@@ -17,7 +17,7 @@ that commit's. A claim of ``DEAD`` seconds or more is a dead run's and may be ta
   the tree, and publishes nothing: a person or an agent reads them, and calls again. A call again is
   safe after every exit that leaves the tree.
 - ``serve <core>``: fast-forward ``~/self-improve`` where it is on ``main``, then compare the file
-  there, byte for byte, with the plan on the ``origin/main`` just fetched. The bytes and not ``git
+  there, byte for byte, with the plan on ``origin/main``, fetched again after the merge. The bytes and not ``git
   diff``, which passes over a file it was told to ignore or never checked out. Whatever keeps the
   comparison from being made is a failure, and nothing is repaired.
 
@@ -55,6 +55,7 @@ from typing import NoReturn
 from ludics import cli, proc
 from ludics.fs import require_regular
 from ludics.shellquote import shell_quote
+from ludics.trackedfiles import git_env, resolve_git_root
 
 PROG = "plan.sh"
 USAGE = "usage: plan.sh claim <core> | release <tree> | publish <tree> <message file> | serve <core>"
@@ -102,7 +103,8 @@ def plan_path(core: str) -> str:
 
 
 def _git(where: str, *args: str, timeout: float | None = None) -> proc.Completed:
-    return proc.run_tool("git", ["-C", where, *args], stdin=subprocess.DEVNULL, timeout=timeout)
+    # A caller's GIT_DIR and the like would outrank -C and send a push elsewhere.
+    return proc.run_tool("git", ["-C", where, *args], env=git_env(), stdin=subprocess.DEVNULL, timeout=timeout)
 
 
 def _failure(args: tuple[str, ...], done: proc.Completed) -> GitFailed:
@@ -171,10 +173,7 @@ def claim_age(where: str, held: str) -> tuple[int, str]:
 
 
 def checkout() -> str:
-    path = os.path.expanduser("~/self-improve")
-    if _git(path, "rev-parse", "--git-dir").rc != 0:
-        cli.exit_with(2, f"there is no git checkout at {shell_quote(path)}")
-    return path
+    return resolve_git_root(os.path.expanduser("~/self-improve"))
 
 
 def _record(tree: str) -> str:
@@ -293,7 +292,11 @@ def _commit(run: Run, message: str) -> bool:
     out to have been published. That commit is kept when nothing changed since: a second one with
     the same content could not be recognised on ``main`` if the first one landed."""
     head = _line(run.tree, "rev-parse", "HEAD")
+    unsaved = _out(run.tree, "status", "--porcelain", "--untracked-files=all")
     if head != run.base and _yes(run.tree, "merge-base", "--is-ancestor", head, fetch_main(run.tree)):
+        if unsaved:
+            cli.exit_with(1, f"an earlier call published the plan of {run.core} as {head} and gave the claim up, and what",
+                          f"you changed since is only in {shell_quote(run.tree)}. Claim the plan again and carry it over")
         return False
     changed = (_names(run.tree, "diff", "--name-only", "--no-renames", "--no-ext-diff", run.base)
                | _names(run.tree, "ls-files", "--others", "--exclude-standard"))
@@ -308,7 +311,7 @@ def _commit(run: Run, message: str) -> bool:
     with open(full, "rb") as f:
         if MARKER.search(f.read()):
             cli.exit_with(2, f"{run.path} still holds conflict markers; nothing was pushed")
-    if _out(run.tree, "status", "--porcelain"):
+    if unsaved:
         if head != run.base:
             _out(run.tree, "reset", "--quiet", "--soft", run.base)
         _out(run.tree, "add", "--", run.path)
@@ -322,7 +325,11 @@ def _merge_edit(run: Run, main: str) -> NoReturn:
     # The record first: stopped between the two, the next call refuses the tree, where the other
     # order would let it take main's own commit for this run's published one.
     save(replace(run, base=main))
-    _out(run.tree, "reset", "--quiet", "--hard", main)
+    try:
+        _out(run.tree, "reset", "--quiet", "--hard", main)
+    except GitFailed:
+        save(run)
+        raise
     args = ("cherry-pick", "--no-commit", ours)
     picked = _git(run.tree, *args)
     if picked.rc != 0 and not _out(run.tree, "ls-files", "--unmerged"):
@@ -401,6 +408,7 @@ def serve(core: str) -> int:
             merged = _git(repo, *args)
             if merged.rc != 0:
                 in_the_way.append(str(_failure(args, merged)))
+            main = fetch_main(repo)
         published = _out(repo, "cat-file", "blob", f"{main}:{path}")
         served = os.path.join(repo, path)
         require_regular(served)

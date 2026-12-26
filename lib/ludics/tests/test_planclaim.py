@@ -8,6 +8,7 @@ answer that is lost is a ``git`` first on PATH that runs the real one and then f
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -139,6 +140,9 @@ class PlanCase(unittest.TestCase):
             f.write(f'#!/bin/sh\nset -e\nunset $(git rev-parse --local-env-vars)\n{script}\nrm "$0"\n')
         os.chmod(hook, 0o755)
 
+    def other_git(self) -> str:
+        return f"git -C {shlex.quote(self.repo(self.b))}"
+
     def flaky(self, modes: dict[str, str], times: int = 1) -> dict[str, str]:
         bin_dir = tempfile.mkdtemp(prefix="bin.", dir=self.top)
         real = shutil.which("git")
@@ -170,7 +174,7 @@ class Claim(PlanCase):
 
     def test_a_claimant_that_comes_first_inside_the_push_wins(self) -> None:
         other = self.git(self.repo(self.b), "commit-tree", "-m", "planning x: b, 2", "origin/main^{tree}")
-        self.during_push(self.a, f"git -C {self.repo(self.b)} push -q origin {other}:{REF}")
+        self.during_push(self.a, f"{self.other_git()} push -q origin {other}:{REF}")
         self.ends(self.plan(self.a, "claim", "x"), 3, "'planning x: b, 2'")
         self.assertEqual(self.held(), other)
 
@@ -184,7 +188,7 @@ class Claim(PlanCase):
         other = self.git(self.repo(self.b), "commit-tree", "-m", "planning x: b, 3", "origin/main^{tree}")
         # Git tells the hook what the ref holds. A's first push finds the dead claim and stops before the
         # hook, so the push the other run comes into is the takeover.
-        self.during_push(self.a, f'grep -q " {old}$"\ngit -C {self.repo(self.b)} push -q --force origin {other}:{REF}')
+        self.during_push(self.a, f'grep -q " {old}$"\n{self.other_git()} push -q --force origin {other}:{REF}')
         self.ends(self.plan(self.a, "claim", "x"), 3, "'planning x: b, 3'")
         self.assertEqual(self.held(), other)
 
@@ -258,6 +262,7 @@ class Publish(PlanCase):
 
     def test_a_first_plan_lands(self) -> None:
         self.ends(self.plan(self.a, "claim", "new"), 0)
+        self.git(self.repo(self.a), "config", "status.showUntrackedFiles", "no")
         tree = next(os.path.join(self.top, name) for name in os.listdir(self.top) if name.startswith("plan-new."))
         self.write(tree, "plans/new.md", "first\n")
         self.ends(self.plan(self.a, "publish", tree, self.message), 0, "PUBLISHED new ")
@@ -274,7 +279,7 @@ class Publish(PlanCase):
         repo = self.repo(self.b)
         self.write(repo, "plans/y.md", "raced\n")
         self.git(repo, "commit", "-qam", "race")
-        self.during_push(self.a, f"git -C {repo} push -q origin main")
+        self.during_push(self.a, f"{self.other_git()} push -q origin main")
         self.published(self.publish(), "mine")
         self.assertEqual(self.on_main("plans/y.md"), "raced")
 
@@ -282,7 +287,7 @@ class Publish(PlanCase):
         self.write(self.tree, PLAN, "mine\n")
         repo, before = self.repo(self.b), self.on_main()
         other = self.git(repo, "commit-tree", "-m", "planning x: b, 4", "origin/main^{tree}")
-        self.during_push(self.a, f"git -C {repo} push -q --force origin {other}:{REF}")
+        self.during_push(self.a, f"{self.other_git()} push -q --force origin {other}:{REF}")
         self.ends(self.publish(), 4, "LOST: ", "'planning x: b, 4'")
         self.assertEqual((self.on_main(), self.held()), (before, other))
         self.assertFalse(os.path.exists(self.tree))
@@ -310,6 +315,19 @@ class Publish(PlanCase):
         self.assertNotEqual(self.held(), "")
         self.land("plans/y.md", "two\n")
         self.published(self.publish(), "mine")
+
+    def test_what_changed_after_a_landed_push_is_kept(self) -> None:
+        self.write(self.tree, PLAN, "mine\n")
+        self.ends(self.publish(**self.flaky({"push": "answer", "ls-remote": "refuse"}, 9)), 1)
+        self.write(self.tree, PLAN, "mine, and more\n")
+        self.ends(self.publish(), 1, "an earlier call published the plan of x", self.tree)
+        self.assertEqual((self.on_main(), self.read(self.tree)), ("mine", "mine, and more\n"))
+
+    def test_a_hand_edit_that_could_not_be_merged_is_met_by_the_next_call(self) -> None:
+        self.write(self.tree, PLAN, "MINE\n\n\n\nmiddle\n\n\n\nend\n")
+        self.land(PLAN, "top\n\n\n\nmiddle\n\n\n\nHAND\n")
+        self.ends(self.publish(**self.flaky({"reset": "refuse"})), 1, "NOT KNOWN TO BE PUBLISHED")
+        self.ends(self.publish(), 5, "+HAND\n", "EDITED: ")
 
     def test_a_hand_edit_elsewhere_in_the_plan_is_merged_and_shown(self) -> None:
         self.write(self.tree, PLAN, "MINE\n\n\n\nmiddle\n\n\n\nend\n")
@@ -375,6 +393,18 @@ class Serve(PlanCase):
                 self.assertIn("plans/x.md differs", self.unserved())
                 self.assertEqual(self.read(repo), "hand\n")
 
+    def test_a_plan_published_as_the_checkout_moves_is_not_passed_over(self) -> None:
+        self.land(PLAN, "newer\n")
+        hook = os.path.join(self.repo(self.a), ".git", "hooks", "post-merge")
+        script = f"echo newest > {shlex.quote(os.path.join(self.repo(self.b), PLAN))}\n"
+        self.git(self.repo(self.b), "pull", "-q", "origin", "main")
+        with open(hook, "w", encoding="utf-8") as f:
+            f.write(f"#!/bin/sh\nset -e\nunset $(git rev-parse --local-env-vars)\n{script}"
+                    f"{self.other_git()} commit -qam newest\n{self.other_git()} push -q origin main\n")
+        os.chmod(hook, 0o755)
+        self.assertIn("plans/x.md differs", self.unserved())
+        self.assertEqual(self.on_main(), "newest")
+
     def test_a_plan_the_checkout_leaves_out_is_not_served(self) -> None:
         self.git(self.repo(self.a), "sparse-checkout", "set", "--no-cone", "/plans/y.md")
         self.assertIn("No such file", self.unserved())
@@ -423,7 +453,16 @@ class CommandLine(PlanCase):
 
     def test_a_box_without_the_checkout_is_refused(self) -> None:
         for verb in ("claim", "serve"):
-            self.ends(self.plan(self.top, verb, "x"), 2, "there is no git checkout at ")
+            self.ends(self.plan(self.top, verb, "x"), 2, "no such directory: ")
+            enclosed = os.path.join(self.repo(self.a), "home")
+            os.makedirs(os.path.join(enclosed, "self-improve"), exist_ok=True)
+            self.ends(self.plan(enclosed, verb, "x"), 2, "not the root of a git work tree: ")
+        self.assertEqual(self.held(), "")
+
+    def test_a_callers_git_dir_is_not_followed(self) -> None:
+        other = os.path.join(self.top, "seed", ".git")
+        self.ends(self.plan(self.a, "claim", "x", GIT_DIR=other, GIT_WORK_TREE=self.top), 0, "CLAIMED x")
+        self.assertNotEqual(self.held(), "")
 
     def test_the_skill_calls_the_script_and_holds_no_push(self) -> None:
         with open(os.path.join(ROOT, "issue-planning", "SKILL.md"), encoding="utf-8") as f:
