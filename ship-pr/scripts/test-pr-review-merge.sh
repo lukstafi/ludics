@@ -4449,6 +4449,18 @@ assert_posix_only_refusal() { # <what> [<why>]
   assert_clone_untouched
 }
 
+# The lease's own refusal there (exit 1): MSYS hands Windows' Python a local FLEET_ANCHOR_STATE as
+# C:/..., and an anchor is a POSIX host. A real Windows merge reaches it over ssh, at $HOME/... by
+# default. A turn that cannot be taken merges nothing.
+assert_local_anchor_refused() { # <what>
+  assert_eq "$MERGE_RC" 1 "$1 is refused under Windows, a local anchor being POSIX-only ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDERR" "REFUSED: FLEET_ANCHOR_STATE " "the refusal names the anchor's path"
+  assert_contains "$MERGE_STDERR" ' is not absolute (/... or $HOME/...)' "and the two forms it may take"
+  assert_not_contains "$MERGE_STDOUT" "merge build $REPO#7" "nothing was built"
+  assert_no_merge_call
+  assert_clone_untouched
+}
+
 # The caller's clone after a merge build: its working tree, its worktrees and every ref as they
 # were -- its remote-tracking ones included.
 assert_clone_untouched() {
@@ -5051,7 +5063,7 @@ test_a_merge_turn_covers_the_first_build() {
   printf '%s\t%s\t%s\n' 00000000000000000000000000000001 8 1 >"$BUILD_LEASE_RECORD"
   BUILD_PROBE_MOVES="$BUILD_TIP $BUILD_LATER" FLEET_LOCAL_BOX=not-a-fleet-box run_merge
   if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
-    assert_posix_only_refusal "building in turn"
+    assert_local_anchor_refused "building in turn"
     return 0
   fi
   assert_eq "$MERGE_RC" 0 "a dead holder's turn is taken over and the merge lands ($MERGE_OUTPUT)"
@@ -5070,10 +5082,14 @@ test_a_merge_with_no_build_takes_its_turn_too() {
   export FLEET_ANCHOR=local FLEET_ANCHOR_STATE="$TEST_ROOT/no-build-anchor"
   unset FLEET_REGISTRY_PIN
   run_merge
-  assert_eq "$MERGE_RC" 0 "a merge that needs no build lands ($MERGE_OUTPUT)"
-  assert_contains "$MERGE_STDOUT" "merge build $REPO#7: no build" "nothing was built"
-  assert_contains "$MERGE_STDERR" "$REPO#7: acquired merge lease on local" "it took its turn"
-  assert_contains "$MERGE_STDERR" "$REPO#7: merge lease release acknowledged on local" "and gave it back"
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_local_anchor_refused "taking a turn with no build"
+  else
+    assert_eq "$MERGE_RC" 0 "a merge that needs no build lands ($MERGE_OUTPUT)"
+    assert_contains "$MERGE_STDOUT" "merge build $REPO#7: no build" "nothing was built"
+    assert_contains "$MERGE_STDERR" "$REPO#7: acquired merge lease on local" "it took its turn"
+    assert_contains "$MERGE_STDERR" "$REPO#7: merge lease release acknowledged on local" "and gave it back"
+  fi
   MERGE_TURNS='lease flet'
   run_merge
   assert_eq "$MERGE_RC" 2 "a misspelt turns file refuses ($MERGE_OUTPUT)"
