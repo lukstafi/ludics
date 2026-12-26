@@ -6764,9 +6764,10 @@ expect "a runner whose output ends without a newline still reports its status, t
 [ "$(last_line)" = "execution-leg: exit: 255" ] && ok "...as the last line" || ko "last line: $(last_line)"
 n=$(marks)
 : > "$lwt/stray"
-expect "a worktree with uncommitted changes is refused, never overwritten" 1 "EXECUTION LEG REFUSED testbox: --worktree $lwt has uncommitted changes (1 path(s))" -- \
+git -C "$lwt" checkout -q -b mine
+expect "a worktree with uncommitted changes on a branch is refused, never overwritten" 1 "EXECUTION LEG REFUSED testbox: --worktree $lwt has uncommitted changes (1 path(s): ?? stray;), .*(not set aside: a branch is checked out there)" -- \
   leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
-rm -f "$lwt/stray"
+rm "$lwt/stray" && git -C "$lwt" checkout -q --detach && git -C "$lwt" branch -q -D mine || ko "could not restore the worktree (setup)"
 grep -q "execution-leg: exit" <<<"$out" && ko "a refusal printed the runner's sentinel: $out" || ok "...with no sentinel, the runner never started"
 expect "a revision the remote does not have is refused" 1 "git fetch origin claude/none in $lco failed" -- \
   leg --request leg-a --rev claude/none --checkout "$lco" --worktree "$lwt" -- tools/check.sh
@@ -6792,6 +6793,18 @@ mkdir -p "$TMP/leg plain"
 expect "a plain directory is refused as no checkout, by the leg's first check" 1 \
   "EXECUTION LEG REFUSED testbox: --checkout $TMP/leg plain is not a git checkout on testbox$" -- \
   leg --request leg-a --rev main --checkout "$TMP/leg plain" --worktree "$lwt" -- tools/check.sh
+# A `..` behind a link: the shell's `cd` reads `latest/../other` as the worktree beside the link, git's `-C` as the
+# clone beside the directory it links to, in a tree set aside. Refused, so neither moves.
+ldd="$TMP/leg dots" lin="$TMP/leg dots/.fleet-leg-aside.w.1"
+mkdir -p "$lin/logs" && ln -s "$lin/logs" "$ldd/latest" && git clone -q "$lremote" "$lin/other" &&
+  git -C "$lin/other" checkout -q --detach "$la" && git -C "$lco" worktree add -q --detach "$ldd/other" "$la" || ko "could not build the linked paths (setup)"
+expect "a --worktree with a .. component is refused" 2 "--worktree must have no \.\. component" -- \
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$ldd/latest/../other" -- tools/check.sh
+expect "...and a --checkout with one" 2 "--checkout must have no \.\. component" -- \
+  leg --request leg-a --rev claude/topic --checkout "$ldd/latest/../other" --worktree "$lwt" -- tools/check.sh
+[ "$(git -C "$lin/other" rev-parse HEAD) $(git -C "$ldd/other" rev-parse HEAD)" = "$la $la" ] &&
+  ok "...neither tree the path could name moved" || ko "a leg moved a tree beside a link"
+git -C "$lco" worktree remove "$ldd/other" && rm -rf "${ldd:?}" || ko "could not remove the linked paths"
 [ "$(marks)" = "$n" ] && ok "...none of them ran the runner" || ko "a refused leg ran its runner"
 # The control: a patch that must make the runner fail, in the same slot, reverted after.
 expect "a control the runner catches makes the leg pass" 0 "control failed as required (exit 4), patch reverted" -- \
@@ -6926,7 +6939,7 @@ git -C "$lsrc" checkout -q -b subbed main && git -C "$lsrc" -c protocol.file.all
 lwt2="$TMP/leg wts/sub"
 setup_step "could not make the submodule worktree (setup)" leg --request leg-a --rev sub1 --checkout "$lco" --worktree "$lwt2" -- true
 setup_step "could not initialize the submodule (setup)" git -C "$lwt2" -c protocol.file.allow=always submodule update -q --init
-expect "a submodule the checkout moved past is refused, never updated" 1 "is not clean at $(git -C "$lremote" rev-parse sub2) ( M sub;)" -- \
+expect "a submodule the checkout moved past is refused, never updated" 1 "is not clean at $(git -C "$lremote" rev-parse sub2) (1 path(s):  M sub;): a submodule .*(not set aside: git worktree move: " -- \
   leg --request leg-a --rev sub2 --checkout "$lco" --worktree "$lwt2" -- tools/check.sh
 n=$(marks)
 expect "a control that does not apply is refused before anything runs" 1 "the control patch does not apply to $lb" -- \
@@ -6998,15 +7011,17 @@ expect "...a failed main run that leaves it dirty too, its control not run" 2 "W
 rm -f "$lwt/leftover"
 expect "...and a clean run says nothing of it" 0 "execution-leg: exit: 0" -- leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
 grep -q "uncommitted path" <<<"$out" && ko "a clean run warned of dirt: $out" || ok "...no warning"
-# ludics#2028: a directory git cannot open, left in the worktree, hides its paths from the clean check:
-# the leg runs as before, and its line does not call the tree clean.
+# A directory git cannot open, left in the worktree, hides its paths from the clean check (ludics#2028), so no
+# leg runs there again: the tree is set aside, that directory still in it, and the leg runs in a fresh one.
 if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the unread worktree)"; else
   mkdir "$lwt/shut" && : > "$lwt/shut/new" && chmod 000 "$lwt/shut" || ko "could not shut a directory of the worktree (setup)"
-  expect "a leg in a worktree git cannot read whole says UNREAD and why, its status the runner's" 0 \
-    "^EXECUTION LEG testbox: refreshed $lwt at $lb .* for request leg-a, worktree UNREAD (git exit 0: warning: .*shut.*); observed_sha=$lb$" -- \
+  expect "a worktree git cannot read whole is not run in: the leg makes a fresh one" 0 \
+    "^EXECUTION LEG testbox: created $lwt at $lb .* for request leg-a, worktree clean; observed_sha=$lb$" -- \
     leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" -- tools/check.sh
-  grep -q "worktree clean" <<<"$out" && ko "...yet called it clean: $out" || ok "...never clean"
-  chmod 700 "$lwt/shut" && rm -f "$lwt/shut/new" && rmdir "$lwt/shut" || ko "could not remove the shut directory"
+  lleft="${lwt%/*}/.fleet-leg-aside.${lwt##*/}.1"
+  grep -q "^EXECUTION LEG testbox: --worktree $lwt cannot be read whole: UNREAD (git exit 0: warning: .*shut.*): set aside whole as " <<<"$out" &&
+    ok "...saying why" || ko "no word of the tree set aside: $out"
+  chmod 700 "$lleft/shut" && [ -e "$lleft/shut/new" ] && [ ! -e "$lwt/shut" ] && ok "...and keeps the first as it was" || ko "the unread tree was not kept"
 fi
 # ...and a record that names a checkout refuses a --worktree that is not it, lexically, as conclude
 # --observed-from does, before anything is copied to the box.
@@ -7973,6 +7988,35 @@ expect "past every gate the worktree goes" 0 "^FARSIDE REMOVED testbox:.*/fcwts/
 git -C "$lco" worktree list | grep -q fcwts && ko "git still lists it" || ok "...and from the checkout's worktree list"
 expect "a re-run says it is gone" 0 "^FARSIDE GONE testbox:.*/fcwts/a (t1): " -- "${FWC[@]}" fcw
 grep -q "^FARSIDE CLOSE fcw: 1 gone$" <<<"$out" && ok "...and counts it" || ko "no count line: $out"
+# THE DIRTY WORKTREE (ludics#1742), both kinds: a placed run's worktree, handed to the next record once the
+# first concluded, and a wave's leg worktree, used again under one standing record. The next run there
+# runs, in a fresh tree, and the close takes what the first left once no record is open.
+sreq() { # <id> <worktree> <standing>: a record of worker w-left bound to that worktree
+  jq -n --arg id "$1" --arg wt "$2" --argjson standing "$3" '{request_id:$id, wave:"w", worker:"w-left", transport:"subagent",
+    issue:"o/r#1742", purpose:"leg fixture", agent_host:"testbox", execution_host:"testbox", repository:"o/r",
+    requested_revision:"origin/main", kind:"correctness", checkout:$wt} + (if $standing then {standing:true} else {} end)' > "$TMP/$1.json"
+  setup_step "could not run $1 (setup)" "${FWL[@]}" execution run "$TMP/$1.json"
+}
+for skind in placed leg; do
+  if [ "$skind" = placed ]; then swt="$lco-placed/w-left-1"; sfirst=leg-s1; sreq leg-s1 "$swt" false; snext=leg-s2
+  else swt="$lco-worktrees/w-left-gpu"; sfirst=leg-s3; sreq leg-s3 "$swt" true; snext=leg-s3; fi
+  sleft="${swt%/*}/.fleet-leg-aside.${swt##*/}.1"
+  expect "a run may leave its $skind worktree dirty" 0 "sets this worktree aside" -- \
+    leg --request "$sfirst" --rev main --checkout "$lco" --worktree "$swt" --cpu -- sh -c 'echo promoted > README; : > stray'
+  if [ "$skind" = placed ]; then fixture_done leg-s1; sreq leg-s2 "$swt" false; fi
+  n=$(marks)
+  expect "...and the next run there runs, in a fresh tree" 0 "^EXECUTION LEG testbox: created $swt at $la .*worktree clean; observed_sha=$la$" -- \
+    leg --request "$snext" --rev "$la" --checkout "$lco" --worktree "$swt" --cpu -- tools/check.sh
+  grep -q "^EXECUTION LEG testbox: --worktree $swt has uncommitted changes (2 path(s): .*): set aside whole as .*/\.fleet-leg-aside\.${swt##*/}\.1," <<<"$out" &&
+    [ "$(marks)" = $((n + 1)) ] && [ "$(cat "$sleft/README")" = promoted ] && [ -e "$sleft/stray" ] &&
+    ok "...what the first left whole, out of its way" || ko "the $skind worktree was not set aside: $out"
+  "$FW" board set --new-row fcw "s-$skind" state=done "$(placed testbox "$swt")" >/dev/null || ko "could not set the row (setup)"
+  expect "...kept while a record on it is open" 3 "^FARSIDE CLOSE fcw: 1 kept$" -- "${FWC[@]}" fcw --task "s-$skind"
+  [ -e "$sleft/stray" ] && ok "...still whole" || ko "it went under an open record"
+  fixture_done "$snext"
+  expect "...and cleared with its worktree once none is" 0 "^FARSIDE CLOSE fcw: 2 removed$" -- "${FWC[@]}" fcw --task "s-$skind"
+  [ ! -e "$swt" ] && [ ! -e "$sleft" ] && ok "...both gone" || ko "still there: $(ls "$(dirname "$swt")")"
+done
 # A leg running in a worktree the row does not otherwise tie to any record: the leg's own lock keeps it.
 lreq leg-busy
 "$FW" board set --new-row fcw t2 state=done "$(placed testbox "$TMP/fcwts/busy")" >/dev/null

@@ -1407,7 +1407,7 @@ def dirty_warning(box: str, checkout: str, dirty: str) -> None:
     """THE LEFTOVER WARNING (ludics-lite#732): a checkout a conclusion reads that is not clean -- a
     golden promoted on the GPU box after its last run, an edit made over ssh -- is named on stderr,
     so the conclusion's caller learns it before close-out removes the worktree and its edits with it,
-    and before the next ``execution leg`` there refuses it. It warns and never refuses: what is left
+    and before the next ``execution leg`` there sets it aside. It warns and never refuses: what is left
     after a run does not change that run's verdict, and a run launched over edits is the run record's
     to judge (``from_run_refusal``), not this read's. Its boundary: what ``git status --porcelain``
     lists (tracked changes and untracked files git does not ignore), read once, at this call; ignored
@@ -1422,7 +1422,7 @@ def dirty_warning(box: str, checkout: str, dirty: str) -> None:
     sys.stderr.write(
         f"OBSERVED-FROM WARNING: {where} on {box} is not clean: {count} (`git -C {where} status` there)."
         " Revert or commit them (a promotion made on the box belongs in the branch, not left there):"
-        " an `execution leg` refuses a worktree that is not clean, and removing the worktree discards them\n"
+        " an `execution leg` sets aside or refuses a worktree that is not clean, and removing the worktree discards them\n"
     )
     sys.stderr.flush()
 

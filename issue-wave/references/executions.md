@@ -542,15 +542,15 @@ running the leg again or calling it never started. What the caller decides and r
 - **The worktree.** `--checkout` is the project's checkout on the box and `--worktree` a linked
   worktree of it, each path absolute or a quoted `~/` (the caller's shell expands an unquoted one
   to the caller's home). The leg creates the worktree or moves it to the commit, and refuses one
-  that is another repository's, the main checkout, or dirty: a leg never overwrites. It
+  that is another repository's, or the main checkout. A leg-made dirty one is set aside. It
   fetches the base first (`--base <branch>`, or the checkout's `<remote>/HEAD`; with neither it
   is `WARNING: no base fetched` and the leg runs, so pass `--base` where the runner diffs against
   a base), and prints
   `EXECUTION LEG <box>: created|refreshed <worktree> at <sha> ..., worktree clean; observed_sha=<sha>` before
   the runner starts. One leg at a time holds a worktree: a second waits, up to `--wait`.
   After the run it warns when the runner moved HEAD or left changed or untracked paths
-  (`WARNING: <worktree> has N uncommitted path(s) after the run`), which the next leg there
-  refuses: clean them, and ask whether the runner wrote what it should only have read (an
+  (`WARNING: <worktree> has N uncommitted path(s) after the run`), which the next leg
+  sets aside: ask whether the runner wrote what it should only have read (an
   auto-promoted golden). A worktree the leg creates has none of the checkout's ignored setup (a
   virtualenv, a build directory, a local config), so its command reaches the box's shared copy
   as the project's notes say, never a path inside the checkout.

@@ -139,7 +139,8 @@ def placed_worktree(clone: str, worker: str, index: int) -> str:
 
 def worktree_index(records: Iterable[Mapping[str, Any]], box: str, clone: str, worker: str, taken: Iterable[str]) -> int:
     """The lowest index whose worktree on ``box`` no unconcluded record and no other placement of this
-    call (``taken``) holds: a concluded run's worktree is reused, two live ones never share one."""
+    call (``taken``) holds: a concluded run's worktree is reused, two live ones never share one.
+    One a run left dirty is handed out again too: the leg sets it aside there (leg.py, THE DIRTY WORKTREE)."""
     busy = {checkout_key(path) for path in taken}
     for record in records:
         request: Any = record.get("request")

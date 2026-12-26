@@ -24,7 +24,7 @@ from unittest import mock
 # Run by path, the module still clears the caller's GIT_* through the package first (#1437).
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, grammar
-from ludics.fleetworker import execution, farside, leg, slot
+from ludics.fleetworker import execution, farside, farsideclose, leg, slot
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import UNREACHABLE, Done
 
@@ -2281,6 +2281,239 @@ class WorktreeReading(unittest.TestCase):
             input=script, env={**os.environ, "HOME": str(self.tmp)}, capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
         self.assertEqual(done.stderr, f"EXECUTION LEG REFUSED box: --checkout {self.plain} is not a git checkout on box\n")
+
+
+class DirtyWorktree(unittest.TestCase):
+    """THE DIRTY WORKTREE (ludics#1742): the whole far side against real git, up to a control patch that applies
+    nowhere, the first refusal past the worktree. A run on the fresh tree is the shell suite's."""
+
+    bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
+    PAST = "the control patch does not apply to"
+
+    def git(self, where: Path, *args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(where), *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def setUp(self) -> None:
+        made = tempfile.TemporaryDirectory()
+        self.addCleanup(made.cleanup)
+        self.tmp = Path(made.name).resolve()
+        self.co, remote = self.tmp / "co", self.tmp / "r.git"
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(remote))
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.co))
+        self.git(self.co, "remote", "add", "origin", str(remote))
+        (self.co / ".gitignore").write_text("*.out\n")
+        (self.co / "golden").write_text("a\n")
+        self.git(self.co, "add", "-A")
+        self.git(self.co, "commit", "-q", "-m", "A")
+        self.a = self.git(self.co, "rev-parse", "HEAD")
+        (self.co / ".gitignore").write_text("")
+        self.git(self.co, "commit", "-q", "-am", "B: ignores nothing")
+        self.b = self.git(self.co, "rev-parse", "HEAD")
+        self.git(self.co, "push", "-q", "origin", "main")
+
+    def leg(self, wt: Path | str, rev: str, **env: str) -> str:
+        """The far side's stderr."""
+        root = Path(leg.__file__).resolve().parents[3]
+        staged = self.tmp / "state" / "leg-control"
+        staged.mkdir(parents=True, exist_ok=True)
+        (staged / "p.patch").write_text("no patch\n")
+        script = f"STATE={shlex.quote(str(self.tmp / 'state'))}\nSKILLS_REPO={shlex.quote(str(root))}\nBOX=box\n" + farside.HELPERS + leg.LEG
+        done = subprocess.run(
+            [self.bash, "-s", *leg_args(str(self.co), str(wt), rev=rev, pname="p.patch", wrap=("execution", "slot"))],
+            input=script, env={**os.environ, "HOME": str(self.tmp), **env}, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        return done.stderr
+
+    def made(self, name: str = "wt") -> Path:
+        wt = self.tmp / name
+        self.assertIn(self.PAST, self.leg(wt, self.a))
+        return wt
+
+    def aside(self, wt: Path, k: int) -> Path:
+        return wt.parent / f".fleet-leg-aside.{wt.name}.{k}"
+
+    def test_a_dirty_worktree_is_set_aside_whole_and_the_leg_goes_on_in_a_fresh_one(self) -> None:
+        # The two kinds: a placed run's path (placement.py) and a wave's leg's (waveprep.py), both used again.
+        for name in ("co-placed/w-1", "co-worktrees/w-gpu"):
+            with self.subTest(name=name):
+                wt = self.made(name)
+                left = self.aside(wt, 1)
+                (wt / "golden").write_text("promoted\n")
+                (wt / "stray").write_text("s\n")
+                (wt / "log.out").write_text("ignored\n")
+                said = self.leg(wt, self.b)
+                self.assertIn(self.PAST, said)
+                self.assertIn(f"--worktree {wt} has uncommitted changes (2 path(s):  M golden;?? stray;): set aside whole as {left},", said)
+                self.assertEqual([(left / f).read_text() for f in ("golden", "stray", "log.out")], ["promoted\n", "s\n", "ignored\n"])
+                self.assertEqual(self.git(left, "rev-parse", "HEAD"), self.a)
+                self.assertEqual((self.git(wt, "rev-parse", "HEAD"), self.git(wt, "status", "--porcelain", "--ignored")), (self.b, ""))
+
+    def test_each_goes_to_the_first_free_path_and_nothing_there_is_replaced(self) -> None:
+        wt = self.made()
+        self.aside(wt, 1).symlink_to("nowhere")
+        self.aside(wt, 2).write_text("mine\n")
+        for k in (3, 4):
+            (wt / "stray").write_text(f"{k}\n")
+            self.assertIn(f"set aside whole as {self.aside(wt, k)},", self.leg(wt, self.a))
+            self.assertEqual((self.aside(wt, k) / "stray").read_text(), f"{k}\n")
+        self.assertEqual((os.readlink(self.aside(wt, 1)), self.aside(wt, 2).read_text()), ("nowhere", "mine\n"))
+
+    def test_no_worktree_a_leg_takes_is_where_another_is_set_aside(self) -> None:
+        # Names one of which is the other's and a number, and a hidden one: each keeps to its own.
+        trees = [self.made(name) for name in ("w.1", "w.1.1", ".worker")]
+        for wt in trees:
+            (wt / "stray").write_text(f"{wt.name}\n")
+            self.assertIn(f"set aside whole as {self.aside(wt, 1)},", self.leg(wt, self.a))
+        self.assertEqual([(self.aside(wt, 1) / "stray").read_text() for wt in trees], ["w.1\n", "w.1.1\n", ".worker\n"])
+        # A second reservation of such a path, there or yet to be, below it, or by a link, is refused.
+        one = trees[0]
+        (self.tmp / "link").symlink_to(self.aside(one, 1))
+        for taken in (self.aside(one, 1), self.aside(one, 2), self.aside(one, 1) / "in", self.tmp / ".Fleet-Leg-Aside.x.1", self.tmp / "link"):
+            self.assertIn(f"--worktree {taken} is at or under a .fleet-leg-aside.*,", self.leg(taken, self.a))
+        self.assertFalse(self.aside(one, 2).exists())
+
+    def test_a_link_beside_a_worktree_sends_nothing_into_another_reservation(self) -> None:
+        # The other worker's worktree, at what `.fleet-leg-aside/<name>.<k>/<name>` and the next free path link to.
+        other = self.made("scratch/w.1/w")
+        (self.tmp / "h").mkdir()
+        (self.tmp / "h" / ".fleet-leg-aside").symlink_to(self.tmp / "scratch")
+        wt = self.made("h/w")
+        self.aside(wt, 1).symlink_to(other)
+        (wt / "stray").write_text("h\n")
+        self.assertIn(f"set aside whole as {self.aside(wt, 2)},", self.leg(wt, self.a))
+        self.assertEqual((self.aside(wt, 2) / "stray").read_text(), "h\n")
+        self.assertEqual((self.git(other, "status", "--porcelain"), sorted(p.name for p in (self.tmp / "scratch").rglob("w*"))), ("", ["w", "w.1"]))
+
+    def test_a_close_out_beside_it_as_a_leg_sets_a_tree_aside_stops_neither(self) -> None:
+        # Two worktrees of one parent, each under its own lock: `v`'s last tree set aside is removed just before
+        # the leg on `w` moves its own.
+        v, w = self.made("v"), self.made("w")
+        for wt in (v, w):
+            (wt / "stray").write_text(f"{wt.name}\n")
+        self.assertIn("set aside whole as ", self.leg(v, self.a))
+        root = Path(leg.__file__).resolve().parents[3]
+        (self.tmp / "close").write_text(f"STATE={shlex.quote(str(self.tmp / 'state'))}\nSKILLS_REPO={shlex.quote(str(root))}\nBOX=box\n"
+                                        + farside.HELPERS + farsideclose.CLOSE)
+        real, shims, said = shutil.which("git"), self.tmp / "bin", self.tmp / "closed"
+        shims.mkdir()
+        (shims / "git").write_text(
+            f"#!{self.bash}\ncase \"$*\" in *\" worktree move \"*)\n"
+            f"  PATH={shlex.quote(os.environ['PATH'])} {self.bash} -s -- {shlex.quote(str(self.aside(v, 1)))} origin 30 0 t0k '' 1"
+            f" <{shlex.quote(str(self.tmp / 'close'))} >{shlex.quote(str(said))} 9>&- ;;\nesac\nexec {shlex.quote(str(real))} \"$@\"\n")
+        (shims / "git").chmod(0o755)
+        out = self.leg(w, self.b, PATH=f"{shims}:{os.environ['PATH']}")
+        self.assertTrue(said.read_text().startswith("REMOVED\t"), said.read_text())
+        self.assertIn(self.PAST, out)
+        self.assertIn(f"set aside whole as {self.aside(w, 1)},", out)
+        self.assertEqual((self.aside(v, 1).exists(), (self.aside(w, 1) / "stray").read_text()), (False, "w\n"))
+
+    def test_output_only_the_old_commit_ignored_is_set_aside_too(self) -> None:
+        wt = self.made()
+        (wt / "log.out").write_text("x\n")
+        said = self.leg(wt, self.b)
+        self.assertIn(self.PAST, said)
+        self.assertIn(f"is not clean at {self.b} (1 path(s): ?? log.out;): set aside whole as {self.aside(wt, 1)},", said)
+        self.assertTrue((self.aside(wt, 1) / "log.out").exists())
+        # farside-close reads the mark against HEAD, which this leg had moved.
+        marks = Path(self.git(self.aside(wt, 1), "rev-parse", "--git-dir"))
+        self.assertEqual([(marks / f).read_text() for f in ("fleet-leg", "fleet-leg-aside")], [f"{self.b}\n", f"{wt}\n"])
+
+    def test_a_dirty_worktree_past_the_boundary_is_refused_as_it_stands(self) -> None:
+        def branch(wt: Path) -> None:
+            self.git(wt, "checkout", "-q", "-b", "mine")
+
+        def unmarked(wt: Path) -> None:
+            (Path(self.git(wt, "rev-parse", "--git-dir")) / "fleet-leg").unlink()
+
+        def locked(wt: Path) -> None:
+            self.git(wt, "worktree", "lock", str(wt))
+
+        def linked(wt: Path) -> None:
+            wt.rename(self.tmp / "real")
+            wt.symlink_to("real")
+            self.git(self.tmp / "real", "worktree", "repair")
+
+        for n, (change, why) in enumerate(((branch, "a branch is checked out there"), (unmarked, "no leg's mark is on it"),
+                                           (locked, "git worktree move: fatal: "), (linked, "it is a symlink"))):
+            with self.subTest(why=why):
+                wt = self.made(f"wt{n}")
+                change(wt)
+                (wt / "stray").write_text("s\n")
+                for end in ("", "/", "//", "/."):  # a path ending in `/` or `/.` follows a link
+                    said = self.leg(f"{wt}{end}", self.b)
+                    self.assertIn(f"--worktree {wt}{end.strip('/') and '/.'} has uncommitted changes (1 path(s): ?? stray;), and a leg never overwrites it", said)
+                    if end != "/.":
+                        self.assertIn(f"(not set aside: {why}", said)
+                self.assertEqual((wt / "stray").read_text(), "s\n")
+                self.assertEqual(self.git(wt, "rev-parse", "HEAD"), self.a)
+                self.assertEqual(list(self.tmp.glob(".fleet-leg-aside*")), [])
+
+    def test_a_worktree_no_leg_made_gets_no_mark_from_a_leg_that_moves_it(self) -> None:
+        wt = self.tmp / "own"
+        self.git(self.co, "worktree", "add", "-q", "--detach", str(wt), self.a)
+        self.assertIn(self.PAST, self.leg(wt, self.b))
+        (wt / "stray").write_text("s\n")
+        self.assertIn("(not set aside: no leg's mark is on it)", self.leg(wt, self.a))
+
+    def test_a_status_git_cannot_read_is_set_aside_or_refused_never_run_on(self) -> None:
+        wt = self.made()
+        index = Path(self.git(wt, "rev-parse", "--git-dir")) / "index"
+        index.write_bytes(b"not an index")
+        said = self.leg(wt, self.b)
+        self.assertNotIn(self.PAST, said)
+        self.assertIn(f"--worktree {wt} has a status git cannot read (exit 128), and a leg never", said)
+        self.assertIn("(not set aside: git worktree move: ", said)
+
+    @unittest.skipIf(os.geteuid() == 0, "root opens every directory")
+    def test_a_worktree_git_reads_only_in_part_is_set_aside_or_refused_never_run_on(self) -> None:
+        def shut(path: Path) -> None:
+            path.mkdir()
+            (path / "new").write_text("s\n")
+            path.chmod(0)
+            self.addCleanup(lambda: [p.chmod(0o700) for p in self.tmp.rglob("shut")])
+
+        wt = self.made()
+        shut(wt / "shut")
+        said = self.leg(wt, self.b)
+        self.assertIn(self.PAST, said)
+        self.assertRegex(said, r"--worktree \S+/wt cannot be read whole: UNREAD \(git exit 0: warning: .*shut.*\): set aside whole as ")
+        self.assertFalse((wt / "shut").exists())
+        kept = self.aside(wt, 1) / "shut"
+        kept.chmod(0o700)
+        self.assertEqual((kept / "new").read_text(), "s\n")
+        own = self.tmp / "own"
+        self.git(self.co, "worktree", "add", "-q", "--detach", str(own), self.a)
+        shut(own / "shut")
+        said = self.leg(own, self.b)
+        self.assertNotIn(self.PAST, said)
+        self.assertRegex(said, r"cannot be read whole: UNREAD .*\(not set aside: no leg's mark is on it\)")
+        self.assertEqual(self.git(own, "rev-parse", "HEAD"), self.a)
+        # One the new commit no longer ignores, so only the read after the checkout warns.
+        wt = self.made("late")
+        shut(wt / "shut.out")
+        said = self.leg(wt, self.b)
+        self.assertIn(self.PAST, said)
+        self.assertRegex(said, r"--worktree \S+/late cannot be read whole: .*set aside whole as ")
+
+
+class BoxPath(unittest.TestCase):
+    """``box_path``: the two paths a leg or a hold is given, before anything reaches the box."""
+
+    def test_a_dot_dot_component_is_refused_and_a_name_that_holds_two_dots_is_not(self) -> None:
+        cfg = load_config("fleet-worker.sh", {})
+        given = {"--checkout": "/h/co", "--worktree": "/h/w"}
+        for flag in given:
+            for path in ("/h/link/../w", "/h/link/..", "/../w", "~/../w", "/h/link/..//w/"):
+                with self.subTest(flag=flag, path=path):
+                    err = io.StringIO()
+                    words = [word for pair in {**given, flag: path}.items() for word in pair]
+                    with contextlib.redirect_stderr(err), self.assertRaises(cli.Exit) as raised:
+                        leg.leg_command(cfg, ["--request", "r", "--rev", "main", *words, "--", "true"])
+                    self.assertEqual(raised.exception.rc, 2)
+                    self.assertIn(f"{flag} must have no .. component, not {path!r}", f"{raised.exception}{err.getvalue()}")
+        for path in ("/h/a..b", "/h/..a/w", "~/a../w", "/h/./w"):
+            self.assertEqual(leg.box_path(path, "--worktree"), path)
 
 
 class CopyReceipts(unittest.TestCase):

@@ -17,9 +17,9 @@ component (a trailing ``/`` aside) and no control, line or paragraph separator c
 Cc, Zl, Zp: the far side reads the path through ``$(...)``, which drops a trailing newline, so such a
 path could reach the box as another), so one worktree has one lexical spelling for the row and
 registry gates to compare, the box by its fleet name (``local`` is this box's). A blank in a path is
-fine: the path travels as one argument. It takes no path from anywhere else: not a directory listing
-of the box, not ``git worktree list``, so a worktree the board does not name is never touched, and a
-past wave's debris is removed only by a coordinator who has written it on a board. A placement of
+fine: the path travels as one argument. It takes no path from anywhere else but SET ASIDE's: not a
+directory listing of the box, not ``git worktree list``, so any other worktree the board does not name is
+never touched, and a past wave's debris is removed only by a coordinator who has written it on a board. A placement of
 any other shape (a Windows ``C:/`` path included) is reported KEPT before its box is asked.
 A row from before ludics#1558 (boardstore's ``legacy_farside``: a ``farside`` text, not blank or
 ``none``) is UNCONVERTED, its text never split: a selected one is one KEPT line naming its text and
@@ -104,8 +104,29 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     remote-tracking ref nor a narrow fetch refspec can answer, and the served clone's own refs do not
     move. Bounded by FLEET_FETCH_TIMEOUT.
 
+SET ASIDE (ludics#1742). A leg that finds its worktree dirty moves it to
+``<parent>/.fleet-leg-aside.<name>.<k>`` (leg.py's THE DIRTY WORKTREE), a path no board names and no
+leg takes. So a placement the near side's gates let through is asked, whatever its own verdict,
+for what stands at exactly those paths (``<k>`` all digits), and each is a word of its own, listed after it.
+A parent that cannot be listed, for any reason but that it is missing (ASIDE_PY), keeps the placement,
+unjudged: what stands there is unknown, not none.
+Every gate above applies to each, the two near-side ones a path can
+fail (a row not done names it, an outstanding record) read again for its own path, but three:
+  - its uncommitted paths do not keep it: they are why it was set aside, and the verdict names them.
+    A git repository inside it does, since its commits may be nowhere else: any ``.git`` below its top (a
+    linked worktree's file too, whose detached commits its own HEAD alone holds), and any directory holding ``HEAD``, ``objects`` and ``refs`` (a bare one), tracked or not, looked for by a walk of
+    the whole tree, ignored directories included, since git's status shows only some of them. A tree the
+    walk could not read whole is kept;
+  - it must carry both of leg.WORKTREE's marks, the second naming this placement as where a leg moved it
+    from, and be on no branch;
+  - its HEAD is also proven by being the commit the mark names, the last one a leg checked out there, so
+    nothing was committed since. The placement's concluded observations count for it too.
+It is removed with one ``--force``, which git asks for a dirty tree; a locked worktree is still git's to refuse.
+A placement kept by a near-side gate keeps what was set aside from it, unlisted. A worktree the last run
+left dirty was never set aside: it is KEPT for a person, as any dirty one.
+
 THE VERDICTS, one line per word on stdout, ``FARSIDE <verdict> <box>:<path> (<task>): <why>``:
-  REMOVED       every gate passed; ``git worktree remove``, never ``--force``, so a locked worktree
+  REMOVED       every gate passed; ``git worktree remove``, never ``--force`` but for SET ASIDE, so a locked worktree
                 or one with initialized submodules is git's to refuse (KEPT, in git's words)
   TRIMMED       every gate passed but the last (the remote does not hold HEAD, or could not be
                 asked), and ``--regenerable`` directories were there: they alone were removed, and
@@ -138,7 +159,6 @@ and says nothing of how much it freed.
 """
 
 import json
-import posixpath
 import re
 import secrets
 import shlex
@@ -148,13 +168,13 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from ludics import cli
-from ludics.fleetworker.board import place_key, row_placements
+from ludics.fleetworker.board import path_key, place_key, row_placements
 from ludics.fleetworker.boardstore import cli_row, legacy_farside, placements_of, unconfirmed_of
 from ludics.fleetworker.config import Config, fetch_timeout_s, in_roster
 from ludics.fleetworker.execution import field, jq_text, listing, recorded_checkout, records_of
 from ludics.fleetworker.identity import die
 from ludics.fleetworker.lease import anchor_gate
-from ludics.fleetworker.leg import REMOTE, WORKTREE
+from ludics.fleetworker.leg import ASIDE, REMOTE, WORKTREE
 from ludics.fleetworker.takeover import DONE_STATES, board_document, phase_of, row_state, state_word
 from ludics.fleetworker.transport import box_refusal, err, fleet_name, is_local, prelude, run_on
 from ludics.postmergecleanup.operations import ACTIVE_OPERATIONS
@@ -170,9 +190,11 @@ CLEARED = ("REMOVED", "GONE", "WOULD-REMOVE")  # the verdicts that leave nothing
 FAR_VERDICTS = ("REMOVED", "TRIMMED", "KEPT", "GONE", "WOULD-REMOVE", "WOULD-TRIM")
 
 # The far side, after the prelude and leg.WORKTREE. Args: the worktree, the remote, the fetch's bound
-# in seconds, dry (0|1), this run's token, the space-separated allowed observed SHAs, then the --regenerable values (``regenerable``'s
+# in seconds, dry (0|1), this run's token, the space-separated allowed observed SHAs, whether the worktree is
+# one SET ASIDE (0|1), then the --regenerable values (``regenerable``'s
 # shapes: their components hold no glob character, so each is matched literally). Its stdout is one line,
-# `<verdict><TAB><why>`, whatever it found; every other word goes to stderr.
+# `<verdict><TAB><why>`, whatever it found, and for a worktree not SET ASIDE a further `<TAB><k> <k>...` when
+# some were set aside from it; every other word goes to stderr.
 VALID_REGEN = (
     "valid_regen() {\n"
     '  local v="$1" p rest part\n'
@@ -200,10 +222,46 @@ VALID_REGEN = (
     "  return 0\n"
     "}\n"
 )
-CLOSE = WORKTREE + f"operations={shlex.quote(' '.join(ACTIVE_OPERATIONS))}\n" + VALID_REGEN + r"""wt=$(expand_tilde "$1") remote="$2" fetch_timeout="$3" dry="$4" token="$5" observed="$6"; shift 6
+# What stands beside a worktree (SET ASIDE), argv its path and ASIDE. The shell's `-e` reads any failed lookup as
+# missing; here only ENOENT is, and only where no link on the way leads nowhere (a volume not mounted). Prints
+# each `<k>` and exits 0, else the error and exits 1.
+ASIDE_PY = r"""import os, sys
+wt, prefix = sys.argv[1:]
+parent, name = os.path.split(wt)
+def there(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+try:
+    there(wt)
+    try:
+        entries = os.listdir(parent)
+    except FileNotFoundError:
+        entries = []
+        while not there(parent):
+            parent = os.path.dirname(parent) or "/"
+        if os.path.islink(parent) and not os.path.isdir(parent):
+            sys.exit(print("a link on its path leads nowhere") or 1)
+    # The filesystem compares the name, so a spelling of the placement it takes for the leg's finds them.
+    ends = {entry.rpartition(".")[2] for entry in entries if entry.startswith(prefix)}
+    print(*sorted(k for k in ends if k.isascii() and k.isdigit() and there(f"{parent}/{prefix}{name}.{k}")))
+except OSError as e:
+    sys.exit(print(e.strerror) or 1)
+"""
+CLOSE = WORKTREE + f"ASIDE_PY={shlex.quote(ASIDE_PY)}\noperations={shlex.quote(' '.join(ACTIVE_OPERATIONS))}\n" + VALID_REGEN + r"""wt=$(expand_tilde "$1") remote="$2" fetch_timeout="$3" dry="$4" token="$5" observed="$6" aside="$7"; shift 7
 # No trailing `/`: `[ -L "$wt/" ]` follows the link and reads the directory behind it.
 wt=${wt%"${wt##*[!/]}"}
 ns="refs/fleet-close/$token"; pref="refs/fleet-close-policy/$token"; cdir=""
+# SET ASIDE: $left, the `<k>` of each tree set aside from $wt; else 1, $unlisted saying why it cannot be known.
+left="" unlisted=""
+asides() {
+  left=$("$SKILLS_REPO/scripts/py" -c "$ASIDE_PY" "$wt" "$aside_prefix" </dev/null) && return 0
+  unlisted="cannot list the directory it is in, where a leg sets worktrees aside: ${left:-no answer from scripts/py}"
+  left=""
+  return 1
+}
 verdict() {
   if [ -n "$cdir" ]; then
     git --git-dir="$cdir" update-ref -d "$pref" >/dev/null 2>&1
@@ -211,10 +269,13 @@ verdict() {
       git --git-dir="$cdir" update-ref -d "$r" >/dev/null 2>&1
     done
   fi
-  printf '%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')"
+  asides || [ "$1" = KEPT ] || set -- KEPT "$2; but now $unlisted"
+  printf '%s\t%s%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')" "${left:+$(printf '\t')$left}"
   exit 0
 }
 kept() { verdict KEPT "$1"; }
+# From here a $wt the shell does not see is missing, not out of its sight.
+asides || kept "$unlisted"
 [ -e "$wt" ] || [ -L "$wt" ] || verdict GONE "no such path on $BOX"
 [ -d "$wt" ] && [ ! -L "$wt" ] || kept "not a directory"
 found=$(common "$wt"); [ -n "$found" ] || kept "not the top of a worktree"
@@ -231,9 +292,34 @@ leg_flock; lrc=$?
 [ "$lrc" -ne 3 ] || kept "another leg is using it (lock $wlock)"
 [ "$lrc" -eq 0 ] || kept "cannot lock it (scripts/py exit $lrc)"
 dirty=$(dirt "$wt") || kept "cannot read its status"
-[ -z "$dirty" ] || kept "$(printf '%s\n' "$dirty" | grep -c '') uncommitted path(s): $(printf '%s\n' "$dirty" | head -n 3 | tr '\n' ';')"
-# What a clean status does not show (see the header).
 wdir=$(gitdir "$wt"); [ -n "$wdir" ] || kept "cannot find its git directory"
+named=""
+[ -z "$dirty" ] || named="$(printf '%s\n' "$dirty" | grep -c '') uncommitted path(s): $(printf '%s\n' "$dirty" | head -n 3 | tr '\n' ';')"
+state=clean force=() marked=""
+if [ "$aside" = 1 ]; then
+  [ -f "$wdir/$leg_mark" ] && [ -f "$wdir/$aside_mark" ] || kept "no leg's mark is on it"
+  from=${wkey##*/"$aside_prefix"}; from=${wkey%/*}/${from%.*}
+  [ "$(cat "$wdir/$aside_mark")" = "$from" ] || kept "no leg set it aside from $from"
+  marked=$(cat "$wdir/$leg_mark") || kept "cannot read the leg's mark on it"
+  ! on_branch "$wt" || kept "a branch is checked out there"
+  [ ! -e "$wdir/modules" ] || kept "it holds a submodule's repository"
+  # Its own commits go with a repository (SET ASIDE), so the walk's own exit closes the listing, as below.
+  nested="" walked=""
+  while IFS= read -r -d '' e; do
+    case "$e" in
+      "$wt/.git") ;;
+      find=*) walked=${e#find=} ;;
+      */HEAD) if [ -d "${e%/HEAD}/objects" ] && [ -d "${e%/HEAD}/refs" ]; then nested=${nested:-${e%/HEAD}}; fi ;;
+      *) nested=${nested:-${e%/*}} ;;
+    esac
+  done < <(LC_ALL=C find "$wt" \( -iname .git -o -name HEAD \) -print0 2>/dev/null; printf 'find=%s\0' "$?")
+  [ -z "$nested" ] || kept "a git repository of its own is in it: $(printf '%q' "$nested")"
+  [ "$walked" = 0 ] || kept "cannot look through all of it for a git repository of its own (find exit ${walked:-none})"
+  state="set aside by a leg, with ${named:-no uncommitted path}" force=(--force)
+elif [ -n "$dirty" ]; then
+  kept "$named"
+fi
+# What a clean status does not show (see the header).
 for op in $operations index.lock; do
   [ ! -e "$wdir/$op" ] && [ ! -L "$wdir/$op" ] || kept "a Git operation is under way or left behind in it: $op"
 done
@@ -310,6 +396,7 @@ proof=""
 for sha in $observed; do
   [ "$head" != "$sha" ] || proof="HEAD $head matches a concluded execution observation for this worker and worktree"
 done
+[ -z "$marked" ] || [ "$head" != "$marked" ] || proof="HEAD $head is the commit the last leg checked out there"
 # Into private refs of the repository, with the worktree's lock closed: a transport child the bound
 # outlives must not hold it. `--refmap=`: without it git also updates the remote-tracking refs the
 # configured refspec maps, in a clone served to every session. A fetch that fails leaves the question
@@ -322,9 +409,9 @@ held=""
 [ -z "$held" ] || proof="HEAD $head is on a branch of $remote"
 fi
 if [ -n "$proof" ]; then
-  [ "$dry" != 1 ] || verdict WOULD-REMOVE "clean, and $proof"
-  why=$(git --git-dir="$cdir" worktree remove "$wt" 2>&1 </dev/null) || kept "git worktree remove failed: $(printf '%s\n' "$why" | head -n 1)"
-  verdict REMOVED "$proof"
+  [ "$dry" != 1 ] || verdict WOULD-REMOVE "$state, and $proof"
+  why=$(git --git-dir="$cdir" worktree remove ${force[@]+"${force[@]}"} "$wt" 2>&1 </dev/null) || kept "git worktree remove failed: $(printf '%s\n' "$why" | head -n 1)"
+  verdict REMOVED "$([ "$aside" = 0 ] || printf '%s, and ' "$state")$proof"
 fi
 if [ "$frc" -eq 0 ]; then why="HEAD $head is on no branch of $remote"; else why="cannot ask $remote about HEAD $head (git fetch exit $frc)"; fi
 why="$why; no matching concluded execution observation for this worker and worktree"
@@ -349,6 +436,7 @@ class Word:
     path: str
     observed: tuple[str, ...]  # exact registry evidence, never revision intent
     held: str  # why the near side keeps it without asking the box; empty when it goes on
+    aside: bool = False  # SET ASIDE (the header): a tree a leg moved out of its placement's way
 
 
 @dataclass(frozen=True)
@@ -421,12 +509,13 @@ def row_done(fields: dict[str, str]) -> bool:
 
 
 def refers_to(bound: str, want: str) -> bool:
-    """A recorded checkout at or under ``want``. The registry keeps a checkout as it was spelled, so
-    it is compared collapsed; one with a ``..`` cannot be placed lexically, and counts as this one."""
+    """A recorded checkout at or under ``want``. The registry keeps a checkout as it was spelled, so both
+    are compared by the placements' one key (``board.path_key``); one with a ``..`` cannot be placed
+    lexically, and counts as this one."""
     if ".." in bound.split("/"):
         return True
-    collapsed = "/" + posixpath.normpath(bound).lstrip("/")
-    return collapsed == want or collapsed.startswith(want + "/")
+    key, at = path_key("/" + bound), path_key(want)
+    return key == at or key.startswith(at + "/")
 
 
 def outstanding(cfg: Config, records: list[dict[str, Any]], wave: str, fields: dict[str, str], box: str, path: str) -> list[str]:
@@ -483,13 +572,40 @@ def recovery_hint(fields: dict[str, str]) -> str:
     return PENDING_CLI if pending and cli_row(fields) else REPAIR
 
 
+LIVE = "a row that is not done names it too"
+
+
+def live_places(cfg: Config, rows: list[Row]) -> set[tuple[str, str]]:
+    """Every worktree a row not done names, by its place key."""
+    return {place_key(cfg, box, path) for row in rows if not row_done(row.fields) for box, path in row.named}
+
+
+def reserved(cfg: Config, records: list[dict[str, Any]], wave: str, fields: dict[str, str], box: str, path: str) -> str:
+    """The outstanding-reservation gate's reason, or ""."""
+    ids = outstanding(cfg, records, wave, fields, box, path)
+    return f"outstanding reservation: {' '.join(ids)}" if ids else ""
+
+
+def set_aside(cfg: Config, wave: str, rows: list[Row], records: list[dict[str, Any]], word: Word, left: list[str]) -> list[Word]:
+    """SET ASIDE (the header): a word for each ``<k>`` the box listed beside ``word``, which passed the near side."""
+    fields = next(row.fields for row in rows if row.task == word.task)
+    out: list[Word] = []
+    for k in left:
+        parent, _, name = word.path.rstrip("/").rpartition("/")
+        path = f"{parent}/{ASIDE}{name}.{k}"
+        why = (LIVE if place_key(cfg, word.box, path) in live_places(cfg, rows)
+               else reserved(cfg, records, wave, fields, word.box, path))
+        out.append(Word(word.task, f"{word.box}:{path}", word.box, path, word.observed, why, aside=True))
+    return out
+
+
 def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: list[dict[str, Any]]) -> list[Word]:
     """The chosen rows' placements, each with what the near side's gates found (THE GATES' first two,
     and WHAT IT READS' unconverted rows)."""
     # THE GATES' live-row gate: every worktree a row not done names (its own worktree and its
     # placements), under prep's one comparison key, a live path with a ``..`` naming its whole box.
     live_rows = [row for row in rows if not row_done(row.fields)]
-    live = {place_key(cfg, box, path) for row in live_rows for box, path in row.named}
+    live = live_places(cfg, rows)
     unplaced = {fleet_name(cfg, box) for row in live_rows for box, path in row.named if dotted(path)}
     opaque = [row for row in live_rows if row.legacy]
     out: list[Word] = []
@@ -513,32 +629,31 @@ def plan(cfg: Config, wave: str, rows: list[Row], chosen: list[str], records: li
             if not why and not row_done(fields):
                 why = f"the row's state is not a done word ({fields.get('state', fields.get('status', 'none'))})"
             if not why and place_key(cfg, box, path) in live:
-                why = "a row that is not done names it too"
+                why = LIVE
             if not why and named in unplaced:
                 why = f"a row that is not done names a path with .. on {named}, which cannot be compared lexically"
             if not why and opaque:
                 why = ("rows not done hold a farside field from before ludics#1558, which cannot be read for this gate: "
                        + "; ".join(f"{shown(o.task)}: {recovery_hint(o.fields)}" for o in opaque))
-            if not why:
-                ids = outstanding(cfg, records, wave, fields, named, path)
-                if ids:
-                    why = f"outstanding reservation: {' '.join(ids)}"
+            why = why or reserved(cfg, records, wave, fields, named, path)
             out.append(Word(row.task, f"{box}:{path}", named, path, observations(cfg, records, wave, fields, named, path), why))
     return out
 
 
-def close_on_box(cfg: Config, word: Word, remote: str, fetch_timeout: str, dry: bool, regenerable: list[str]) -> tuple[str, str]:
-    """(verdict, why) for a word the near side let through: the far side's line, read as an
-    allowlist. A far side that said nothing readable removed something or nothing: KEPT says so."""
-    args = [word.path, remote, fetch_timeout, "1" if dry else "0", secrets.token_hex(8), " ".join(word.observed), *regenerable]
+def close_on_box(cfg: Config, word: Word, remote: str, fetch_timeout: str, dry: bool, regenerable: list[str]) -> tuple[str, str, list[str]]:
+    """(verdict, why, the ``<k>`` of each SET ASIDE from it) for a word the near side let through: the far
+    side's line, read as an allowlist. A far side that said nothing readable removed something or nothing: KEPT says so."""
+    args = [word.path, remote, fetch_timeout, "1" if dry else "0", secrets.token_hex(8), " ".join(word.observed),
+            "1" if word.aside else "0", *regenerable]
     done = run_on(cfg, word.box, prelude(cfg, word.box) + CLOSE, args, capture=True)
     if done.unreachable:
-        return "UNREACHABLE", f"{word.box} did not answer; wake it and run this again"
+        return "UNREACHABLE", f"{word.box} did not answer; wake it and run this again", []
     lines = done.out.strip("\n").split("\n")
-    verdict, sep, why = lines[-1].partition("\t")
+    verdict, sep, rest = lines[-1].partition("\t")
+    why, _, left = rest.partition("\t")
     if done.rc != 0 or not sep or verdict not in FAR_VERDICTS:
-        return "KEPT", f"the far side gave no verdict (exit {done.rc}); see the path on {word.box} before a re-run"
-    return verdict, why
+        return "KEPT", f"the far side gave no verdict (exit {done.rc}); see the path on {word.box} before a re-run", []
+    return verdict, why, sorted(filter(str.isdecimal, left.split()), key=int)
 
 
 def regenerable_value(value: str) -> bool:
@@ -611,8 +726,11 @@ def cmd_farside_close(cfg: Config, args: list[str]) -> int:
         err(f"FARSIDE CLOSE REFUSED {wave}: no task {' '.join(shlex.quote(t) for t in unknown)} on the board; nothing removed")
         return 1
     tally: Counter[str] = Counter()
-    for word in plan(cfg, wave, rows, tasks, records):
-        verdict, why = ("KEPT", word.held) if word.held else close_on_box(cfg, word, remote, fetch_timeout, dry, regenerable)
+    words = plan(cfg, wave, rows, tasks, records)
+    while words:
+        word = words.pop(0)
+        verdict, why, left = ("KEPT", word.held, []) if word.held else close_on_box(cfg, word, remote, fetch_timeout, dry, regenerable)
+        words[:0] = set_aside(cfg, wave, rows, records, word, left)
         tally[verdict] += 1
         cli.say(f"FARSIDE {verdict} {shown(word.text)} ({shlex.quote(word.task)}): {why}")
     counts = ", ".join(f"{n} {name.lower()}" for name, n in sorted(tally.items())) or "no far-side worktrees"
