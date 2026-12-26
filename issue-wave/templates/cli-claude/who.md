@@ -16,7 +16,9 @@ your own batches are both `@@HOST@@` unless your task section names a leg elsewh
   with `=` expands as a command path (`echo =====` fails). Claude Code asks before any `rm` of a
   path built on a variable that may be empty, in every permission mode, and no one answers a
   headless process: write `rm -f "${D:?}"/*.out` or the literal path.
-- Never let a command fall back to reading stdin: your shell's stdin never closes, so the command
-  blocks until its timeout. `grep -n PATTERN $(find ...)` does this when `find` matches nothing.
-  Write `find ... -exec grep -n PATTERN {} +`, which runs nothing when nothing matches, or give
-  `</dev/null` to any command whose file arguments can expand to nothing.
+- Never let a command fall back to reading stdin, as `grep -n PATTERN $(find ...)` does when `find`
+  matches nothing. Your shell's stdin is usually empty, so the result reads as "no match" though no
+  file was searched. When anything in the same tool call has a `<` redirect or a heredoc, stdin
+  never closes instead: the command blocks until the tool's timeout, then may run on in the
+  background. Write `find ... -exec grep -n PATTERN {} +`, which runs nothing when nothing matches,
+  or give `</dev/null` to every command in the call whose file arguments can expand to nothing.
