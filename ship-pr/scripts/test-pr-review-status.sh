@@ -2334,6 +2334,20 @@ test_watch_re_requests_a_failed_run_under_an_earlier_head_s_thumbs_up_once() {
     "one re-request posted for the failed run"
   assert_contains "$WATCH_ERR" "no 👍 of its own to clear" "and the watch says what it does not clear"
   rm -f "$TEST_ROOT/posted"
+  # ludics#2174: nor does a 👀 the earlier head's 👍 has answered keep the run from its request...
+  failed_run_fixture
+  REACTIONS_JSON="[$(reaction eyes 2026-09-04T22:25:00Z),$(reaction +1 2026-09-04T22:30:00Z)]"
+  run_watch 0,1,0 1 3
+  assert_eq "$(grep -c -x "repos/$REPO/issues/7/comments" "$REQUEST_LOG" || true)" 1 \
+    "one re-request posted with a 👀 older than that 👍 still up"
+  rm -f "$TEST_ROOT/posted"
+  # ... nor a row that names no commit.
+  commitless_fixture
+  REACTIONS_JSON="[$(reaction +1 2026-10-23T09:40:00Z)]"
+  run_watch 0,1,0 1 3
+  assert_eq "$(grep -c -x "repos/$REPO/issues/7/comments" "$REQUEST_LOG" || true)" 1 \
+    "one re-request posted for a run closed naming no commit"
+  rm -f "$TEST_ROOT/posted"
 }
 
 test_a_failed_run_needs_a_silent_reviewer() {
