@@ -413,7 +413,7 @@ class Prep(WaveDirCase):
                     self.assertEqual(json.load(f).get("profile"), chosen or None)
 
     def test_prep_notes_respect_the_tier_scope_and_native_aliases(self) -> None:
-        worker = {"transport": "cli", "kind": "codex", "model": "gpt-test"}
+        worker = {"transport": "cli", "kind": "codex", "model": "gpt-test", "effort": "high"}
         profiles = {"light": worker, "strong": worker, "strong-native": {**worker, "transport": "subagent"}}
         self.rewave(profiles=profiles)
         self.assertEqual(self.prep_notes("t42", "--tier", "D1/D2", "--profile", "light"), [])
