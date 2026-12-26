@@ -337,7 +337,8 @@ So give a module the suites of every job that runs its code, not only of its own
 Importing a module runs it too. `prs` and `test-python-shards.py` import the build gate's modules
 through `mergebuild.py`. Every fleet verb imports some of `prreview/` at start-up, through
 `supervision.py` and `advisoryreds.py`. For a module it calls nothing in, "usage" and
-`test-cache-misses.py` stand for the rest. `test_owed` holds each of them to a launcher section.
+`test-cache-misses.py` stand for the rest. `test_owed` holds each of them to both, its parts too: a
+constant, a class and a function's defaults run at import.
 
 A new `pr-review` option must be classified in `test_prreview_pathargs`. `owed` prints that module
 first for any `prreview/` change, a check of seconds ahead of the full run, which stays required.
@@ -1158,6 +1159,7 @@ prreview/core.py
     issue-wave/scripts/test-fleet-worker.sh load "prs (" sibling-scan
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_agecheck.py
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/jqsem.py
     issue-wave/scripts/test-cache-misses.py
@@ -1191,6 +1193,8 @@ prreview/knobs.py:build_advisory prreview/knobs.py:checks_timing prreview/knobs.
     lib/ludics/tests/test_prreview_runners.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_prreview_mergebuild.py
+    issue-wave/scripts/test-fleet-worker.sh usage
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/knobs.py:stale_base
     ship-pr/scripts/test-pr-review-base-*.sh
@@ -1204,6 +1208,8 @@ prreview/knobs.py:stale_base
     lib/ludics/tests/test_prreview_gate.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_prreview_watch.py
+    issue-wave/scripts/test-fleet-worker.sh usage
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/knobs.py:pickup prreview/knobs.py:PICKUP prreview/knobs.py:review_clocks
     ship-pr/scripts/test-pr-review-watch.sh
@@ -1215,6 +1221,8 @@ prreview/knobs.py:pickup prreview/knobs.py:PICKUP prreview/knobs.py:review_clock
     lib/ludics/tests/test_prreview_parity.py
     lib/ludics/tests/test_prreview_readers.py
     lib/ludics/tests/test_prreview_watch.py
+    issue-wave/scripts/test-fleet-worker.sh usage
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/knobs.py:threads_page_cap
     ship-pr/scripts/test-pr-review-base-*.sh
@@ -1229,6 +1237,8 @@ prreview/knobs.py:threads_page_cap
     lib/ludics/tests/test_prreview_gate.py
     lib/ludics/tests/test_prreview_readers.py
     lib/ludics/tests/test_prreview_writers.py
+    issue-wave/scripts/test-fleet-worker.sh usage
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/base.py
     ship-pr/scripts/test-pr-review-base-*.sh
@@ -1383,6 +1393,7 @@ prreview/checkpoint.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     lib/ludics/tests/test_fleetworker_wave.py
     lib/ludics/tests/test_fleetworker_wave_*.py
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/evidence.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1394,6 +1405,7 @@ prreview/evidence.py
     lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_fleetworker_wave_review.py
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/merge.py
     ship-pr/scripts/test-pr-review-merge.sh
@@ -1418,6 +1430,7 @@ prreview/closekw.py
     lib/ludics/tests/test_fleetworker_wave_launch.py
     lib/ludics/tests/test_fleetworker_wave_prep.py
     lib/ludics/tests/test_fleetworker_wave_unprep.py
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/gate.py prreview/ere.py
     ship-pr/scripts/test-pr-review-checks-absent.sh
@@ -1518,6 +1531,7 @@ prreview/measurement.py
     lib/ludics/tests/test_prreview_merge.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
     lib/ludics/tests/test_fleetworker_wave_review.py
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/leasepreflight.py
     lib/ludics/tests/test_prreview_mergelease.py
@@ -1533,6 +1547,7 @@ prreview/fleetpath.py
     lib/ludics/tests/test_prreview_mergelease.py
     lib/ludics/tests/test_fleetworker_wave_drive.py
     lib/ludics/tests/test_fleetworker_wave_review.py
+    issue-wave/scripts/test-cache-misses.py
 
 prreview/localreview.py
     lib/ludics/tests/test_prreview_localreview.py
@@ -1549,6 +1564,7 @@ prreview/advisoryreds.py
     issue-wave/scripts/test-fleet-worker.sh "wave kit"
     ship-pr/scripts/test-pr-review-merge.sh
     lib/ludics/tests/test_prreview_advisoryreds.py
+    issue-wave/scripts/test-cache-misses.py
 ```
 
 Agent notes (#1826). A guard is independent of the main build. Keep it ahead of slot selection,

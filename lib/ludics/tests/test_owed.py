@@ -126,17 +126,20 @@ class Selections(unittest.TestCase):
                     self.assertTrue(any(line == command or line.startswith(command + " ") for line in lines), command)
                 self.assertNotIn("# no suite mapping", "\n".join(lines))
 
-    def test_a_module_every_fleet_verb_imports_selects_the_launcher(self) -> None:
-        """A break at import stops every verb, and cijobs.py skips the launcher's job for a line without it."""
+    def test_a_module_every_fleet_verb_imports_selects_both_fleet_suites(self) -> None:
+        """A break at import stops every verb, and cijobs.py skips the job of the suite a line leaves out."""
         done = proc.run_tool("scripts/py", ["-c", "import sys, ludics.fleetworker.__main__\nprint(*sys.modules)"], cwd=str(ROOT))
         mapping = suitemap.read_suite_map(Report(actions=False), Tree(str(ROOT)))
         assert mapping is not None
         loaded = [name.replace(".", "/").removeprefix("ludics/") + ".py" for name in done.stdout.split()
                   if name.startswith("ludics.prreview.")]
         self.assertIn("prreview/threads.py", loaded)
-        for module in loaded:
-            with self.subTest(module):
-                self.assertIn(FLEET, [run[0] for run in mapping[module]])
+        keys = [key for key in mapping if key.split(":")[0] in loaded]
+        self.assertIn("prreview/knobs.py:PICKUP", keys)
+        self.assertEqual({key for key in keys if ":" not in key}, {*loaded})
+        for key in keys:
+            with self.subTest(key):
+                self.assertLessEqual({FLEET, "issue-wave/scripts/test-cache-misses.py"}, {run[0] for run in mapping[key]})
 
     def test_a_changed_review_suite_names_its_hostile_shard(self) -> None:
         cut = ["test-pr-review-checks-absent.sh", "test-pr-review-merge.sh"]
@@ -593,14 +596,42 @@ class CommittedRange(unittest.TestCase):
         self.assertEqual([line for line in lines if line.startswith(BASH)], [f"{BASH} env SHIP_PR_TEST_JOBS=4 {suite}"])
 
     def test_carry_over_a_moved_base(self) -> None:
-        """What the base brought counts, also where the branch had it already, and an unmoved head voids nothing."""
+        """What the base brought counts, also where the branch had it already."""
         module = "lib/ludics/prreview/status.py"
         self.carried(["scripts/test-py.sh"], [module])
         git(self.tmp, "branch", "-f", "moved", "at1")
         # The same tree on two bases: `git diff` of the two heads is empty.
         self.assertIn(f"# void scripts/test-py.sh, which reads {module}", self.rebased())
-        self.assertEqual(self.carry("at0", "at0"), (
-            ["# still counts scripts/test-py.sh"], []))
+
+    def test_carry_with_nothing_changed(self) -> None:
+        """The same commit, and another with the same tree: every kind of owed run gets its verdict."""
+        self.carried(["scripts/test-py.sh", "lib/ludics/prreview/status.py", "lib/ludics/owed.py"], ["new"])
+        git(self.tmp, "checkout", "-q", "at0")
+        git(self.tmp, "-c", "user.name=fixture", "-c", "user.email=f@example.org", "-c", "commit.gpgsign=false",
+            "commit", "-q", "--allow-empty", "-m", "same tree")
+        git(self.tmp, "branch", "-f", "same")
+        git(self.tmp, "checkout", "-q", "main")
+        for head in ("at0", "same"):
+            with self.subTest(head):
+                notes, lines = self.carry("at0", head)
+                self.assertEqual(lines, [])
+                self.assertEqual([note for note in notes if note.startswith("# void")], [])
+                for still in ("every unit module", owed.PYRIGHT, "scripts/test-py.sh"):
+                    self.assertIn("# still counts " + still, notes)
+
+    def test_carry_over_what_the_printed_command_reads(self) -> None:
+        """The job count comes from one file, and a whole launcher run's shards from another."""
+        template, runner = "issue-wave/templates/shared/landing.md", "scripts/run-python-tests.py"
+        execution = "issue-wave/scripts/test-fleet-execution.py"
+        notes, lines = self.carried([template, "scripts/wake-lab.sh"], [runner])
+        self.assertIn(f"# void {execution}, which reads {runner}", notes)
+        [fleet] = [note for note in notes if FLEET in note]
+        self.assertRegex(fleet, rf"^# void .*'wave kit'.*, which reads {runner}$")
+        self.assertLessEqual({f'{LAUNCH} "wave kit"', f"{BASH} python3 {execution}"}, {*lines})
+        notes, lines = self.carried(["lib/ludics/proc.py"], [owed.MACOS_WEEKLY])
+        [fleet] = [note for note in notes if FLEET in note]
+        self.assertRegex(fleet, rf"^# void .* 'fixture copy' .*, which reads {owed.MACOS_WEEKLY}$")
+        self.assertIn(LAUNCH, lines)
 
     def rebased(self) -> list[str]:
         """The notes at a tip on the moved base for the green of the same tree committed on main."""
@@ -667,6 +698,12 @@ class CommittedRange(unittest.TestCase):
         self.assertIn("scripts/py -m unittest ludics.tests.test_fleetworker_stream", lines)
         self.assertNotIn(LAUNCH, lines)
 
+    def test_a_part_that_runs_at_import(self) -> None:
+        lines = self.select("lib/ludics/prreview/knobs.py", *assignment("lib/ludics/prreview/knobs.py", "PICKUP"))
+        self.assertIn(f"{LAUNCH} usage", lines)
+        self.assertIn(f"{BASH} python3 issue-wave/scripts/test-cache-misses.py", lines)
+        self.assertFalse([line for line in lines if line.startswith("# whole file")])
+
     def test_one_part(self) -> None:
         lines = self.select("lib/ludics/fleetworker/execution.py", 'BATCH_SLOT_WAIT = "1800"', 'BATCH_SLOT_WAIT = "2400"')
         self.assertIn(f'{LAUNCH} "execution assign" "execution slot" "wave kit"', lines)
@@ -688,6 +725,14 @@ class Inputs(unittest.TestCase):
         for part in owed.SECTION_READS:
             self.assertTrue([name for name in sections if part in name], part)
 
+    def test_a_carry_note_quotes_the_suite(self) -> None:
+        tree, name = Tree(str(ROOT)), "scripts/test-choice[1]'s.sh"
+        for changed, head, tail in ((["LICENSE"], ["void"], [",", "which", "reads", "LICENSE"]), ([], ["still", "counts"], [])):
+            with self.subTest(changed=changed):
+                note = owed.carry({name: set()}, "abc", changed, tree, {})[1][-1]
+                self.assertNotIn(name, note)
+                self.assertEqual(shlex.split(note.replace(",", " ,")), ["#", *head, "at", "abc:", name, *tail])
+
     def test_what_a_run_reads(self) -> None:
         template, build = "issue-wave/templates/shared/landing.md", "lib/ludics/prreview/mergebuild.py"
         review = "ship-pr/scripts/test-pr-review-"
@@ -697,7 +742,7 @@ class Inputs(unittest.TestCase):
             (FLEET, "board", build, False), (FLEET, "prs (the supervision read)", build, True),
             (FLEET, "the real checkout under the README's install loops", "after-merge/SKILL.md", True),
             (FLEET, "gemini workers", "after-merge/SKILL.md", True), (FLEET, "board", "after-merge/SKILL.md", False),
-            (FLEET, "board", BASH, True),
+            (FLEET, "board", BASH, True), (owed.PYRIGHT, "", BASH, False), (owed.PYRIGHT, "", "lib/ludics/cli.py", True),
             (review + "lib.sh", "", "lib/ludics/proc.py", True), (review + "lib.sh", "", "lib/ludics/fleetworker/board.py", False),
             (review + "merge.sh", "", "lib/ludics/fleetworker/board.py", True),
             (review + "merge.sh", "", review + "lib.sh", True), (review + "merge.sh", "", review + "watch.sh", False),

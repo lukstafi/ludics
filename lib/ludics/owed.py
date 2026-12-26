@@ -48,9 +48,10 @@ to run at every push, and unit modules, whose full run is CI's. cijobs.py does n
 
 --carry SHA says of each owed run whether its green at SHA still counts, by whole file, and prints
 the commands of the void ones alone. A run is void when it reads a path that differs between SHA and
-the head or, where the base moved, between the two merge bases. It reads its own file, the Bash 3.2
-runners, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
-run INPUTS leaves out reads every path, and so does each unit module. It cannot tell whether SHA had
+the head or, where the base moved, between the two merge bases. It reads its own file, what the printed
+command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
+run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
+since CI runs it at each head. It cannot tell whether SHA had
 a green, of a clean tree. Otherwise this reports selection only, never coverage.
 """
 
@@ -65,7 +66,7 @@ from fnmatch import fnmatchcase
 from ludics import cli, proc
 from ludics.checkprompts import suitemap as sm
 from ludics.checkprompts.bytes_view import lat, u
-from ludics.checkprompts.registers import SKILL_SCRIPTS, platforms_of
+from ludics.checkprompts.registers import MACOS_WEEKLY, SKILL_SCRIPTS, platforms_of
 from ludics.checkprompts.tree import Report, Tree
 from ludics.fleetworker.suitecalls import SECTION
 from ludics.prreview.core import shell_quote
@@ -98,13 +99,14 @@ UNCOMPARED = "no two versions were compared, as with --paths, a new file or a mo
 OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] [--carry SHA] | --paths PATH ...)"
-MACOS_WEEKLY = ".github/workflows/macos-weekly.yml"
 SIDE = 2  # run-python-tests.py's JOBS, the shards one command runs at once
 PYRIGHT = "npx --yes pyright@1.1.414"
 # Past the tests' own 600 s, which one shard fits and the longest list of the map does not.
 UNIT_RUN = "env LUDICS_TEST_WATCHDOG=1200 scripts/py scripts/run-python-tests.py --modules"
 PR_REVIEW = "ship-pr/scripts/test-pr-review-*.sh"
 HOSTILE_RUNNER = "ship-pr/scripts/run-pr-review-hostile.sh"
+# What a printed Mac command runs before any suite: run-bash32.sh, and JOBS where it has a count.
+MAC_RUNNERS = (BASH32, "scripts/run-suites.sh", "scripts/py", "scripts/run-python-tests.py")
 
 # What a run reads, as fnmatch patterns whose `*` crosses a `/`; the last that matches a path decides,
 # and `!` leaves it out. An entry that leaves out part of the package is for a suite that copies the
@@ -115,7 +117,8 @@ TOP = ("scripts/py", "lib/ludics/*.py", "!lib/ludics/*/*")
 INPUTS: dict[str, tuple[str, ...]] = {
     FLEET: ("issue-wave/scripts/fleet-worker.sh", "issue-wave/scripts/bg-run.sh", "scripts/py",
             "issue-wave/scripts/windows-driver.ps1", *CODE, "!lib/ludics/prreview/mergebuild.py",
-            ".gitattributes", ".gitignore"),  # by the git commands it runs in the checkout
+            ".gitattributes", ".gitignore",  # by the git commands it runs in the checkout
+            MACOS_WEEKLY),  # the cuts of a whole run
     "issue-wave/scripts/test-fleet-execution.py": (
         "issue-wave/scripts/fleet-worker.sh", "scripts/wake-lab.sh", "scripts/py", *CODE),
     "issue-wave/scripts/test-cache-misses.py": (
@@ -489,7 +492,7 @@ def matches(path: str, patterns: tuple[str, ...]) -> bool:
 
 
 def reads(suite: str, section: str, path: str) -> bool:
-    if path in (suite, BASH32, "scripts/run-suites.sh"):
+    if path == suite or (path in MAC_RUNNERS and suite not in (PYRIGHT, HOSTILE_RUNNER)):
         return True
     patterns = INPUTS.get(suite) or next((INPUTS[key] for key in INPUTS if fnmatchcase(suite, key)), ("*",))
     return matches(path, patterns) or any(part in section and matches(path, extra) for part, extra in SECTION_READS.items())
@@ -583,9 +586,8 @@ def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.Suit
         return ""
 
     void: Runs = {}
-    notes: list[str] = []
-    if changed:
-        notes.append(f"# void at {sha}: every unit module, as each may read {shell_quote(u(changed[0]))}")
+    notes = [f"# void at {sha}: every unit module, as each may read {shell_quote(u(changed[0]))}" if changed
+             else f"# still counts at {sha}: every unit module"]
     for suite, args in sorted(runs.items()):
         if suite.startswith(UNITS):
             if changed:
@@ -601,7 +603,7 @@ def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.Suit
         for one in chosen:
             verdicts.setdefault(why(suite, one), []).append(one)
         for path, some in sorted(verdicts.items()):
-            what = u(suite) + ("" if some == [""] else " " + shlex.join([u(one) for one in some]))
+            what = (suite if suite == PYRIGHT else shell_quote(u(suite))) + ("" if some == [""] else " " + shlex.join([u(one) for one in some]))
             notes.append(f"# void at {sha}: {what}, which reads {shell_quote(u(path))}" if path
                          else f"# still counts at {sha}: {what}")
         gone = [one for path, some in verdicts.items() if path for one in some]
