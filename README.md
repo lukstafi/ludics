@@ -1713,8 +1713,9 @@ The `test-pr-review-*.sh` suites share a preamble, `test-pr-review-lib.sh`, whic
 the scratch-directory cleanup and the fixture `gh`'s argument parsing. It also puts a refusing
 `gh` first on every suite's PATH and sets `GIT_CEILING_DIRECTORIES` at the suite's TMPDIR: a child
 process (`bash "$HELPER" ...`) does not inherit a suite's fixture `gh` function, and one read a
-real PR that way (ludics#939). The guard is on PATH before `pr-review.sh` is first sourced. It
-sends nothing, and `run_tests` fails the case during which a child called it, even when the case
+real PR that way (ludics#939). A refusing `ssh` stands beside it (under Git Bash an `ssh.cmd` too),
+since a merge case with no local anchor took a lease on the live one (ludics#2135).
+The guard is on PATH before `pr-review.sh` is first sourced. It sends nothing, and `run_tests` fails the case during which a child called it, even when the case
 swallowed the child's status. A case's background jobs are ended first however it ends: waited
 for after a pass, killed and reaped after a failure. A read that did not parse
 must refuse instead of rendering a plausible value (ludics-lite#89): the suites reach every site a

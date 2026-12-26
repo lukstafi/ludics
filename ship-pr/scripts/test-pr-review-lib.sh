@@ -84,10 +84,11 @@
 #                                       suite's only once that line printed (ludics#925).
 #                                       SHIP_PR_TEST_SHARD=I/N runs part I of N contiguous
 #                                       parts instead, CI included (ludics#515)
-#   (the network guard)                 sourcing puts a refusing `gh` first on PATH and sets
-#                                       GIT_CEILING_DIRECTORIES at TMPDIR, so a CHILD process,
+#   (the network guard)                 sourcing puts a refusing `gh` and `ssh` first on PATH and
+#                                       sets GIT_CEILING_DIRECTORIES at TMPDIR, so a CHILD process,
 #                                       which a fixture `gh` function does not reach, sends
-#                                       nothing; run_tests fails the case it ran in (ludics#939)
+#                                       nothing; run_tests fails the case it ran in (ludics#939,
+#                                       ludics#2135)
 #   (the scratch budget)                sourcing exports a scratch SHIP_PR_STATE_DIR, so a child
 #                                       that runs the whole command never reads or extends this
 #                                       host's quota hold (ludics#1628)
@@ -194,7 +195,7 @@ export SHIP_PR_API_BACKOFF=0
 # (prreview/measurement.py) then read no developer's execution registry.
 export FLEET_LOCAL_BOX=not-a-fleet-box
 unset FLEET_ANCHOR
-# --- the network guard: no child of a suite reaches the real gh (ludics#939) -------------------
+# --- the network guard: no child of a suite reaches the real gh or ssh (ludics#939, #2135) -----
 # A suite's fixture `gh` is a shell FUNCTION. The suite's own shell and the forward's bridge call
 # it; a child process does not inherit it -- `bash "$HELPER" rounds 7`, `env -i ... bash
 # "$HELPER"` -- and resolves `gh` on PATH instead, which was the real gh: the rounds suite's
@@ -202,7 +203,12 @@ unset FLEET_ANCHOR
 # gets a `gh` FIRST on PATH that refuses: it sends nothing, says so on stderr, exits 1, and
 # records the call, and `run_tests` FAILS the case during which a call was recorded, even when
 # the case swallowed the child's status and output. A case that wants a child to read a fixture
-# puts its own `gh` ahead of this one on PATH (test-pr-review-retry.sh's stub does). And
+# puts its own `gh` ahead of this one on PATH (test-pr-review-retry.sh's stub does).
+# `ssh` is guarded the same way (ludics#2135): with FLEET_ANCHOR unset, above, the anchor is the
+# default one, so a merge case that turned the fleet lease on and set no local anchor took a real
+# lease on the live anchor, and passed. A case that wants the default anchor puts its own `ssh`
+# ahead (test-pr-review-merge.sh's stub does). Under Git Bash the guard is two files: `ssh` for a
+# bash, and `ssh.cmd` for the package's `shutil.which`, which passes over a file with no extension.
 # GIT_CEILING_DIRECTORIES stops git's checkout discovery at this TMPDIR, so a child run from a
 # test_tmpdir directory finds no checkout above it whose remote would name a real repository.
 # It is installed HERE, before the constants probe and this file's own source of pr-review.sh, so
@@ -210,10 +216,11 @@ unset FLEET_ANCHOR
 # is test_tmpdir's shape, made by hand since nothing below exists yet, and removed by an EXIT trap
 # of its own until this file's test_cleanup takes it over.
 #
-# Boundary: it covers `gh` resolved on PATH by a bash that inherits this environment, and by
-# pr-review.sh's Python, whose lookup (ludics.proc) takes an extensionless `#!` file under Git Bash
-# too. A native program's own lookup, which takes `gh.exe` and passes over an extensionless file,
-# a child that sets its own PATH from scratch, a gh called by absolute path, and an EXPORTED `gh`
+# Boundary: it covers `gh` and `ssh` resolved on PATH by a bash that inherits this environment, and
+# by pr-review.sh's Python, whose lookup of `gh` (ludics.proc) takes an extensionless `#!` file under
+# Git Bash too. No other network program is guarded. A native program's own lookup, which takes
+# `gh.exe` and passes over an extensionless file (git's own ssh transport under Windows included),
+# a child that sets its own PATH from scratch, either called by absolute path, and an EXPORTED `gh`
 # function, which a child inherits as a fixture, are all past it. So is a child that outlives its
 # case: run_tests waits for a case's background jobs before judging it, but a process a job left
 # behind (a grandchild, disowned) can call after the guard is gone. The ceiling covers git's
@@ -235,29 +242,57 @@ case "$LIB_GH_GUARD" in *[:\;]*)
   exit 2
   ;;
 esac
-{
-  echo '#!/usr/bin/env bash'
-  echo "# Written by $LIB_BASENAME: the suites' gh guard (ludics#939). It sends nothing."
-  printf 'calls=%q\n' "$LIB_GH_GUARD/calls"
-  printf 'who=%q\n' "$LIB_BASENAME"
-  cat <<'GUARD'
+lib_guards=(gh ssh)
+case "$(uname -s 2>/dev/null)" in
+MINGW* | MSYS* | CYGWIN*)
+  lib_guards+=(ssh.cmd)
+  # `shutil.which` tries PATHEXT's suffixes alone: a caller's list without .CMD would pass over the
+  # guard to the real ssh.exe behind it.
+  export PATHEXT='.COM;.EXE;.BAT;.CMD'
+  ;;
+esac
+for lib_guard in "${lib_guards[@]}"; do
+  case "$lib_guard" in
+  *.cmd)
+    # A cmd.exe batch file, so CRLF. `%~dp0` is the guard's own directory, `%*` the words as given.
+    printf '%s\r\n' '@echo off' \
+      '>>"%~dp0calls" echo ssh %*' \
+      ">&2 echo $LIB_BASENAME: REFUSING ssh %*: this is the test suites' ssh guard (ludics#2135), first on PATH, and nothing was sent." \
+      'exit /b 1' >"$LIB_GH_GUARD/$lib_guard"
+    ;;
+  *)
+    {
+      echo '#!/usr/bin/env bash'
+      echo "# Written by $LIB_BASENAME: the suites' $lib_guard guard (ludics#939, ludics#2135). It sends nothing."
+      printf 'calls=%q\n' "$LIB_GH_GUARD/calls"
+      printf 'who=%q\n' "$LIB_BASENAME"
+      printf 'tool=%q\n' "$lib_guard"
+      cat <<'GUARD'
 args=$(printf ' %q' "$@")
-printf '%s\n' "gh$args" >>"$calls"
-printf '%s\n' "$who: REFUSING gh$args: this is the test suites' gh guard (ludics#939), first on PATH, and nothing was sent. A child process does not inherit the suite's gh() fixture function: put a fixture gh ahead of this one on the child's PATH, or run the command in the suite's own shell." >&2
+printf '%s\n' "$tool$args" >>"$calls"
+case "$tool" in
+gh) why="A child process does not inherit the suite's gh() fixture function: put a fixture gh ahead of this one on the child's PATH, or run the command in the suite's own shell." ;;
+*) why="Put a fixture $tool ahead of this one on the child's PATH, or give the case a local fleet anchor (FLEET_ANCHOR=local, FLEET_ANCHOR_STATE)." ;;
+esac
+printf '%s\n' "$who: REFUSING $tool$args: this is the test suites' $tool guard (ludics#939, ludics#2135), first on PATH, and nothing was sent. $why" >&2
 exit 1
 GUARD
-} >"$LIB_GH_GUARD/gh"
-chmod +x "$LIB_GH_GUARD/gh"
-# Run once by path before any case: a guard that cannot execute (a noexec TMPDIR) is passed over
-# by every PATH lookup, which then finds the real gh behind it.
-lib_gh_guard_rc=0
-"$LIB_GH_GUARD/gh" api guard-probe 2>/dev/null || lib_gh_guard_rc=$?
-if [ "$lib_gh_guard_rc" != 1 ] || [ "$(cat "$LIB_GH_GUARD/calls" 2>/dev/null)" != "gh api guard-probe" ]; then
-  echo "$LIB_BASENAME: REFUSING to run: the gh guard in $LIB_GH_GUARD did not run (exit $lib_gh_guard_rc, or no call recorded), so children would find the real gh behind it on PATH (ludics#939); a noexec TMPDIR does this" >&2
-  exit 2
-fi
+    } >"$LIB_GH_GUARD/$lib_guard"
+    ;;
+  esac
+  chmod +x "$LIB_GH_GUARD/$lib_guard"
+  # Run once by path before any case: a guard that cannot execute (a noexec TMPDIR) is passed over
+  # by every PATH lookup, which then finds the real program behind it.
+  : >"$LIB_GH_GUARD/calls"
+  lib_guard_rc=0
+  "$LIB_GH_GUARD/$lib_guard" guard-probe 2>/dev/null </dev/null || lib_guard_rc=$?
+  if [ "$lib_guard_rc" != 1 ] || [ "$(tr -d '\r' <"$LIB_GH_GUARD/calls")" != "${lib_guard%.cmd} guard-probe" ]; then
+    echo "$LIB_BASENAME: REFUSING to run: the $lib_guard guard in $LIB_GH_GUARD did not run (exit $lib_guard_rc, or no call recorded), so children would find the real ${lib_guard%.cmd} behind it on PATH (ludics#939, ludics#2135); a noexec TMPDIR does this" >&2
+    exit 2
+  fi
+done
 : >"$LIB_GH_GUARD/calls"
-unset lib_gh_guard_rc
+unset lib_guards lib_guard lib_guard_rc
 export PATH="$LIB_GH_GUARD:$PATH"
 export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$GIT_CEILING_DIRECTORIES}"
 
@@ -506,8 +541,10 @@ test_tmpdir() {
 # case's status becomes 1; a chained case's ends the run, as its own failure would.
 lib_gh_guard_read() {
   [ -s "$LIB_GH_GUARD/calls" ] || return 0
-  printf '%s\n' "FAIL: case $1 had a child process call gh with no fixture to answer it; the guard refused, and nothing was sent (ludics#939):" >&2
-  sed 's/^/  /' "$LIB_GH_GUARD/calls" >&2
+  local tools
+  tools=$(cut -d' ' -f1 "$LIB_GH_GUARD/calls" | tr -d '\r' | sort -u | paste -s -d/ -)
+  printf '%s\n' "FAIL: case $1 had a child process call $tools with no fixture to answer it; the guard refused, and nothing was sent (ludics#939, ludics#2135):" >&2
+  tr -d '\r' <"$LIB_GH_GUARD/calls" | sed 's/^/  /' >&2
   : >"$LIB_GH_GUARD/calls"
   return 1
 }
@@ -2007,7 +2044,7 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   case "$(uname -s 2>/dev/null)" in
   MINGW* | MSYS* | CYGWIN*) ;;
   *)
-    mutation_copy "$lib" 'chmod +x "$LIB_GH_GUARD/gh"' 'chmod -x "$LIB_GH_GUARD/gh"'
+    mutation_copy "$lib" 'chmod +x "$LIB_GH_GUARD/$lib_guard"' 'chmod -x "$LIB_GH_GUARD/$lib_guard"'
     PATH="$standin:$PATH" TMPDIR="$repo" control_run "$suite"
     assert_refused "a gh guard that cannot execute"
     assert_contains "$CONTROL_ERR" "the gh guard in" "the refusal names the guard"
@@ -2022,6 +2059,71 @@ export GIT_CEILING_DIRECTORIES="${LIB_GH_GUARD%/*}${GIT_CEILING_DIRECTORIES:+:$G
   assert_eq "$CONTROL_RC" 1 "a chained case whose child called gh ends the run ($CONTROL_ERR)"
   assert_contains "$CONTROL_ERR" "FAILED: chained case test_one ended the run" "the stop is the chained case's"
   assert_not_contains "$CONTROL_OUT" "PASS:" "no case passes, and the case after it does not run"
+}
+
+# The same guard on ssh (ludics#2135), shown both ways and never against a real one: a stand-in ssh
+# that records its call is on PATH behind the guard in every run here, and the box asked for is a
+# name that cannot resolve. The case swallows two calls: a bash child's, and one resolved and started
+# as the package's transport does it (`shutil.which`, then ludics.proc.run_tool), which under Git
+# Bash takes `ssh.cmd` and passes over `ssh`. Like the gh case, it needs the checkout.
+test_a_child_s_ssh_call_is_refused_and_fails_its_case() {
+  local root standin suite bare lib
+  [ -z "$LIB_INNER_RUN" ] || return 0
+  test_tmpdir root ssh-guard
+  standin="$root/standin"
+  mkdir "$standin"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$(dirname "$0")/reached"' >"$standin/ssh"
+  chmod +x "$standin/ssh"
+  printf '%s\r\n' '@echo off' '>>"%~dp0reached" echo %*' 'exit /b 0' >"$standin/ssh.cmd"
+  # And under a suffix the PATHEXT control below leaves in, so no lookup goes past the stand-in.
+  cp "$standin/ssh.cmd" "$standin/ssh.bat"
+  suite="$root/suite.sh"
+  # shellcheck disable=SC2016 # the fixture suite's text, expanded there
+  printf '%s\n' 'unset GITHUB_ACTIONS' \
+    'test_child() {' \
+    "  bash -c 'ssh guard-control.invalid from-bash' >/dev/null 2>&1 || :" \
+    '  "$(dirname "$HELPER")/../../scripts/py" -c '\''import shutil; from ludics import proc; proc.run_tool(shutil.which("ssh"), ["guard-control.invalid", "from-python"], stdin=b"true\n", timeout=60)'\'' >/dev/null 2>&1 || :' \
+    '}' \
+    'run_tests test_child -- "$@"' >"$suite.body"
+  { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")"; cat "$suite.body"; } >"$suite"
+  PATH="$standin:$PATH" control_run "$suite"
+  assert_eq "$CONTROL_RC" 1 "a case whose child called ssh fails, though it swallowed the child ($CONTROL_ERR)"
+  assert_contains "$CONTROL_ERR" "FAIL: case test_child had a child process call ssh with no fixture" \
+    "the failure names the case and why"
+  assert_contains "$CONTROL_ERR" "  ssh guard-control.invalid from-bash" "and the bash child's call"
+  assert_contains "$(tr -d '"' <<<"$CONTROL_ERR")" "  ssh guard-control.invalid from-python" "and the package's"
+  [ ! -e "$standin/reached" ] || bail "the stand-in ssh was reached through the guard: $(cat "$standin/reached")"
+  # The controls: the guard's PATH entry reverted in a copy, then under Git Bash its PATHEXT and its
+  # `ssh.cmd`, each alone.
+  bare="$root/copy"
+  copy_checkout "$bare" || bail "could not copy the checkout (setup)"
+  lib="$bare/ship-pr/scripts/$LIB_BASENAME"
+  mutation_copy "$lib" 'export PATH="$LIB_GH_GUARD:$PATH"' ':'
+  { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$lib")"; cat "$suite.body"; } >"$suite"
+  PATH="$standin:$PATH" control_run "$suite"
+  assert_eq "$CONTROL_RC" 0 "control: without the guard the same case passes ($CONTROL_ERR)"
+  assert_contains "$(cat "$standin/reached" 2>/dev/null)" "from-bash" "control: and the bash child reaches the stand-in"
+  assert_contains "$(cat "$standin/reached" 2>/dev/null)" "from-python" "control: and so does the package's lookup"
+  case "$(uname -s 2>/dev/null)" in
+  MINGW* | MSYS* | CYGWIN*)
+    rm -f "$standin/reached"
+    { printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "source $(printf '%q' "$TEST_LIB_FILE")"; cat "$suite.body"; } >"$root/pathext.sh"
+    PATHEXT='.COM;.EXE;.BAT' PATH="$standin:$PATH" control_run "$root/pathext.sh"
+    [ ! -e "$standin/reached" ] || bail "a caller's PATHEXT without .CMD let a call past the guard to the stand-in: $(cat "$standin/reached")"
+    assert_contains "$(tr -d '"' <<<"$CONTROL_ERR")" "  ssh guard-control.invalid from-python" \
+      "a caller's PATHEXT without .CMD does not hide the guard"
+    mutation_copy "$lib" "export PATHEXT='.COM;.EXE;.BAT;.CMD'" ':'
+    PATHEXT='.COM;.EXE;.BAT' PATH="$standin:$PATH" control_run "$suite"
+    assert_contains "$(cat "$standin/reached" 2>/dev/null)" "from-python" \
+      "control: without the pinned PATHEXT the package's lookup passes over the guard to the stand-in"
+    rm -f "$standin/reached"
+    mutation_copy "$lib" 'lib_guards+=(ssh.cmd)' ':'
+    PATH="$standin:$PATH" control_run "$suite"
+    assert_contains "$(cat "$standin/reached" 2>/dev/null)" "from-python" \
+      "control: without ssh.cmd the package's lookup passes over the guard"
+    assert_not_contains "$(cat "$standin/reached" 2>/dev/null)" "from-bash" "control: though a bash does not"
+    ;;
+  esac
 }
 
 # A child that runs the whole command reads a scratch polling budget, never the host's (ludics#1628):
@@ -3266,6 +3368,7 @@ tests=(
   test_the_forward_leaves_nothing_in_tmpdir
   test_the_copied_checkout_reads_only_what_its_verbs_run
   test_a_child_s_gh_call_is_refused_and_fails_its_case
+  test_a_child_s_ssh_call_is_refused_and_fails_its_case
   test_a_child_s_polling_budget_is_a_scratch_one
   test_a_trap_in_pr_review_sh_is_refused
   test_gh_fixture_parse

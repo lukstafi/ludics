@@ -5098,6 +5098,71 @@ test_a_merge_with_no_build_takes_its_turn_too() {
   assert_no_merge_call
 }
 
+# The default anchor, reached over ssh: what a real merge does from a box that is not the anchor, and
+# the only way a Windows one can take its turn (ludics#2135). The stub ssh stands ahead of the
+# library's refusing one, answers the lease's three actions, and records each call's box and action
+# and the script's first line, which names the state directory there. Under Git Bash the transport
+# takes `ssh.cmd`. A merge that builds nothing lands; one whose build is refused -- on POSIX because
+# it fails, under Windows by the platform -- merges nothing and gives its turn back.
+test_a_merge_takes_its_turn_over_ssh_at_the_default_anchor() {
+  local stub="$TEST_ROOT/ssh stub"
+  unset FLEET_ANCHOR FLEET_ANCHOR_STATE ISSUE_WAVE_STATE FLEET_REGISTRY_PIN
+  mkdir -p "$stub"
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf 'log=%q\n' "$stub"
+    cat <<'STUB'
+n=$#
+# shellcheck disable=SC2206 # the far-side command, one word per word
+far=(${!n})
+printf '%s\n' "${*:n-1:1} ${far[3]} ${far[4]}" >>"$log/calls"
+sed -n 1p >>"$log/scripts"
+case "${far[3]}" in
+take) printf 'taken\n' ;;
+renew) printf 'renewed\n' ;;
+release) printf 'released\n' ;;
+*) exit 1 ;;
+esac
+STUB
+  } >"$stub/ssh"
+  chmod +x "$stub/ssh"
+  printf '%s\r\n' '@echo off' 'bash "%~dp0ssh" %*' 'exit /b %errorlevel%' >"$stub/ssh.cmd"
+
+  reset
+  build_fixture notes
+  MERGE_BUILD_CONFIG=$MERGE_BUILD_SH
+  MERGE_TURNS='lease fleet'
+  PATH="$stub:$PATH" run_merge
+  assert_eq "$MERGE_RC" 0 "a merge that needs no build lands ($MERGE_OUTPUT)"
+  assert_contains "$MERGE_STDOUT" "merge build $REPO#7: no build" "nothing was built"
+  assert_contains "$MERGE_STDERR" "$REPO#7: acquired merge lease on mac-studio" "it took its turn at the default anchor"
+  assert_contains "$MERGE_STDERR" "$REPO#7: merge lease release acknowledged on mac-studio" "and gave it back"
+  assert_eq "$(merge_calls)" 1 "one merge call was made"
+  assert_eq "$(uniq "$stub/calls")" \
+    "$(printf 'mac-studio %s\n' "take $REPO" "renew $REPO" "release $REPO")" "the lease was taken, renewed and released"
+  assert_eq "$(sort -u "$stub/scripts")" 'ANCHOR_STATE="$HOME"/.local/state/issue-wave' \
+    "each script names the default state directory, expanded on the anchor"
+
+  rm -f "$stub/calls"
+  reset
+  build_fixture clash
+  MERGE_BUILD_CONFIG=$MERGE_BUILD_SH
+  MERGE_TURNS='lease fleet'
+  PATH="$stub:$PATH" run_merge
+  if [ "$MERGE_BUILD_RUNS" -eq 0 ]; then
+    assert_posix_only_refusal "building in turn"
+  else
+    assert_eq "$MERGE_RC" 1 "a build that fails refuses the merge ($MERGE_OUTPUT)"
+    assert_contains "$MERGE_STDOUT" "merge build $REPO#7: FAILED" "naming the failure"
+    assert_no_merge_call
+    assert_clone_untouched
+  fi
+  assert_contains "$MERGE_STDERR" "$REPO#7: merge lease release acknowledged on mac-studio" "the refused merge gives its turn back"
+  # Its first and last calls: a slow build may renew between them.
+  assert_eq "$(sed -n '1p;$p' "$stub/calls")" "$(printf 'mac-studio %s\n' "take $REPO" "release $REPO")" \
+    "the lease was taken and released"
+}
+
 test_a_build_with_a_symbolic_initial_base_is_refused() {
   reset
   build_fixture compatible
@@ -6129,6 +6194,7 @@ tests=(
   test_a_merge_takes_over_an_expired_lease_for_the_refresh
   test_a_merge_turn_covers_the_first_build
   test_a_merge_with_no_build_takes_its_turn_too
+  test_a_merge_takes_its_turn_over_ssh_at_the_default_anchor
   test_a_build_with_a_symbolic_initial_base_is_refused
   test_a_build_with_an_unread_current_base_is_refused
   test_a_build_cannot_authorize_a_retargeted_merge
