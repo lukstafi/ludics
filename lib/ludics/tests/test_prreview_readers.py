@@ -854,7 +854,8 @@ class NudgeRead(unittest.TestCase):
             ("before the push", iso(600), pushed, "failed"),
             ("in its second", pushed, pushed, "expected"),
             ("in its second, with a fraction", pushed[:-1] + ".5Z", pushed, "expected"),
-            ("no time of its own", "z", pushed, "expected"),
+            # Sorts before the push, so only its not being a time keeps it from reading as earlier.
+            ("no time of its own", "0", pushed, "expected"),
             ("the push unread", iso(600), "yesterday", "expected"),
         ):
             with self.subTest(name):
