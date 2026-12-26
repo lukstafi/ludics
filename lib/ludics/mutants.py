@@ -239,14 +239,17 @@ def mutated(mutant: Mutant, tree: str) -> list[tuple[Path, bytes]]:
         real = os.path.realpath(path) == str(path) and path.is_relative_to(root) and path.name != ".git"
         if not real or not path.is_file():
             raise Refused(f"{edit.file} is not the path, from the checkout's root, of a regular file")
-        found = path.stat()
-        _, before, spans = files.setdefault((found.st_dev, found.st_ino), (path, path.read_bytes(), []))
+        inode = (path.stat().st_dev, path.stat().st_ino)
+        if inode not in files:
+            files[inode] = (path, path.read_bytes(), [])
+        _, before, spans = files[inode]
         old = edit.old.encode()
-        starts = [match.start() for match in re.finditer(b"(?=" + re.escape(old) + b")", before)]
+        times = sum(1 for _ in re.finditer(b"(?=" + re.escape(old) + b")", before))
         first = edit.old.strip().splitlines()[0]
-        if len(starts) != 1:
-            raise Refused(f"old text found {len(starts)} times in {edit.file}, not once: {first!r}")
-        start, end = starts[0], starts[0] + len(old)
+        if times != 1:
+            raise Refused(f"old text found {times} times in {edit.file}, not once: {first!r}")
+        start = before.index(old)
+        end = start + len(old)
         if any(start < other_end and other_start < end for other_start, other_end, _ in spans):
             raise Refused(f"old text overlaps another edit's in {edit.file}: {first!r}")
         spans.append((start, end, edit.new.encode()))

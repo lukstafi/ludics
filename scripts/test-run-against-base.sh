@@ -94,7 +94,7 @@
 #   - started with SIGINT ignored, as by a script's `&`, the helper runs nothing and exits 125, and
 #     this suite itself refuses to start, in one line (#2108);
 #   - a mutant whose processes hold more than the memory limit is stopped, those in sessions of their
-#     own too, and named: exit 123, 8192 MiB by default, RUN_AGAINST_BASE_MEMORY otherwise, 0 none;
+#     own too, and those of its group that outlive it, and named: exit 123, 8192 MiB by default, RUN_AGAINST_BASE_MEMORY otherwise, 0 none;
 #     a batch whose unmutated run does not fit is refused, a suite's own 123 exits 1, and a run whose
 #     processes cannot be read is stopped with 125 (#2108);
 #   - a mutant's suite gets a TMPDIR of its own, which goes with it, on a signal too (#2108);
@@ -117,6 +117,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY $
 # The user's Git configuration stays out too (#502): the system files, the global one, and the ignore
 # and attributes files Git reads under XDG_CONFIG_HOME whatever GIT_CONFIG_GLOBAL names.
 export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null
+# So do the helper's own settings, which its batch over this suite hands down: a case sets its own.
+unset RUN_AGAINST_BASE_DIR RUN_AGAINST_BASE_TIMEOUT RUN_AGAINST_BASE_TALLY RUN_AGAINST_BASE_RED \
+  RUN_AGAINST_BASE_GRACE RUN_AGAINST_BASE_TEE_DRAIN RUN_AGAINST_BASE_CAP_FLOOR RUN_AGAINST_BASE_MEMORY
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 RAB="$HERE/run-against-base.sh"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/run-against-base-test.XXXXXX") || exit 1
@@ -1857,6 +1860,21 @@ if [ "$rc" -eq 125 ] && grep -qF 'stopped by the 2s timeout); it never ran' <<<"
 else
   ko "hanging interpreter search under --timeout: rc=$rc -- $out"
 fi
+# ...and one that fills the memory first is stopped by the limit, which the refusal names (#2108).
+cat >"$TMP/interp-bin/rab-hoarding-python" <<EOF
+#!/bin/sh
+exec python3 -c 'import time; held = b"x" * (300 * 1024 * 1024); time.sleep(20)'
+EOF
+chmod +x "$TMP/interp-bin/rab-hoarding-python"
+PY_EXTRA="LUDICS_PY_CANDIDATES=$TMP/interp-bin/rab-hoarding-python"
+out=$(cd "$P" && env "$PY_EXTRA" RUN_AGAINST_BASE_MEMORY=200 RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" lib/toy/tests/test_calc.py 2>&1)
+rc=$?
+PY_EXTRA=
+if [ "$rc" -eq 125 ] && grep -qE 'never started an interpreter for .*; stopped at its memory limit: its processes held [0-9]+ MiB, over the 200 MiB allowed .*; it never ran$' <<<"$out"; then
+  ok "...and one whose interpreter search fills the memory is stopped by the limit, which the refusal names"
+else
+  ko "an interpreter search over the memory limit: rc=$rc -- $out"
+fi
 run_py lib/toy/tests/test_calc.py --base old
 if [ "$rc" -ne 125 ] && grep -qF 'note: old has no scripts/py, so lib/toy/tests/test_calc.py runs under plain python3' <<<"$out" \
   && grep -qF 'runs as: python3 ./lib/toy/tests/test_calc.py' <<<"$out"; then
@@ -2653,16 +2671,16 @@ fi
 # its own, for at most 20 s, so a helper with no limit fails the case and leaves the box alone.
 cat >"$TMP/grow.py" <<'EOF'
 import os, sys, time
-if os.getpgrp() != os.getpid():
+if sys.argv[3:] == ["--own-session"]:
     os.setsid()
 with open(sys.argv[1], "w") as pid:
     pid.write(str(os.getpid()))
 held = b"x" * (300 * 1024 * 1024)
-time.sleep(20)
+time.sleep(int(sys.argv[2]))
 EOF
 rm -f "$TMP/grow.pid"
 printf '%s\n' '[[mutant]]' 'name = "a hoard"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "add()"' \
-  "new = \"python3 '$TMP/grow.py' '$TMP/grow.pid'; add()\"" >"$TMP/m.toml"
+  "new = \"python3 '$TMP/grow.py' '$TMP/grow.pid' 20 --own-session; add()\"" >"$TMP/m.toml"
 SECONDS=0
 out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=200 "$RAB" test-toy.sh --mutants "$TMP/m.toml" 2>&1)
 rc=$?
@@ -2686,19 +2704,64 @@ fi
 mkdir "$TMP/no-ps"
 printf '#!/bin/sh\n[ "$1" != -A ] || exit 1\nexec %q "$@"\n' "$(type -P ps)" >"$TMP/no-ps/ps"
 chmod +x "$TMP/no-ps/ps"
-out=$(cd "$R/scripts" && PATH="$TMP/no-ps:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=200 "$RAB" --command -- sleep 30 2>&1)
-rc=$?
-if [ "$rc" -eq 125 ] && grep -qF 'cannot read the process table (ps)' <<<"$out"; then
-  ok "a run whose processes cannot be read is stopped, and is no result"
+no_ps() { # ARGS...: run_rab with it
+  SECONDS=0
+  out=$(cd "$R/scripts" && PATH="$TMP/no-ps:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" "$@" 2>&1)
+  rc=$?
+  took=$SECONDS
+}
+no_ps_refused() { # LABEL ARGS...
+  local label=$1
+  shift
+  no_ps "$@"
+  if [ "$rc" -eq 125 ] && [ "$took" -lt 25 ] && grep -qF 'cannot read the process table (ps)' <<<"$out"; then
+    ok "with no process table $label is no result (${took}s)"
+  else
+    ko "with no process table $label: rc=$rc after ${took}s -- $out"
+  fi
+}
+no_ps_refused "a run far from its timeout" --command --timeout 60 -- sleep 30
+no_ps_refused "a command that passed before its timeout" --command --timeout 1 -- true
+no_ps_refused "one past it that ignores TERM" --command --timeout 1 -- sh -c 'trap "" TERM; sleep 30; sleep 30'
+# With no limit to keep the run has its result, and what it left in the group is still stopped.
+rm -f "$TMP/orphan.pid"
+# shellcheck disable=SC2016 # expanded by the inner sh
+no_ps --command -- sh -c 'trap "" TERM; sleep 30 & echo "$!" >"$1"' - "$TMP/orphan.pid"
+opid=$(cat "$TMP/orphan.pid" 2>/dev/null)
+if [ "$rc" -eq 0 ] && [ -n "$opid" ] && case $(ps -o stat= -p "$opid" 2>/dev/null) in '' | Z*) true ;; *) false ;; esac then
+  ok "...and an orphan that ignores TERM is still stopped after the grace"
 else
-  ko "a run with no process table: rc=$rc -- $out"
+  ko "an orphan with no process table: rc=$rc, orphan ${opid:-never started} -- $out"
+  [ -z "$opid" ] || kill -KILL "$opid" 2>/dev/null
 fi
+# The limit holds until the group is gone: here a TERM cleanup fills the memory, after the suite's own
+# end or its timeout. It would be done inside the grace, so only the limit can stop it.
+cat >"$TMP/late.sh" <<'EOF'
+#!/usr/bin/env bash
+( trap 'python3 "$1" "$2" 4; exit 0' TERM; : >"$2.ready"; sleep 60 & wait ) &
+for i in $(seq 1 300); do [ -e "$2.ready" ] && break; sleep 0.1; done
+[ -z "${3-}" ] || wait
+EOF
+chmod +x "$TMP/late.sh"
+late_case() { # LABEL TIMEOUT [HANG]
+  rm -f "$TMP/late.pid" "$TMP/late.pid.ready"
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=15 RUN_AGAINST_BASE_MEMORY=200 "$RAB" \
+    --command --timeout "$2" -- bash "$TMP/late.sh" "$TMP/grow.py" "$TMP/late.pid" "${@:3}" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 123 ] && [ -s "$TMP/late.pid" ] && grep -qE 'exit 123 on .*: stopped at its memory limit: its processes held [0-9]+ MiB' <<<"$out"; then
+    ok "the memory limit holds in the grace after $1"
+  else
+    ko "the memory limit in the grace after $1: rc=$rc -- $out"
+  fi
+}
+late_case "the suite's own end" 0
+late_case "a timeout" 2 hang
 memory_run() { # LIMIT ARGS...: run_rab under that limit
   out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY="$1" "$RAB" "${@:2}" 2>&1)
   rc=$?
 }
 printf '%s\n' '[[mutant]]' 'name = "minus"' 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' >"$TMP/m.toml"
-memory_run 200 --command --mutants "$TMP/m.toml" -- python3 "$TMP/grow.py" "$TMP/grow.pid"
+memory_run 200 --command --mutants "$TMP/m.toml" -- python3 "$TMP/grow.py" "$TMP/grow.pid" 20
 spec_refusal "a batch whose run with no mutant is over the limit" 'the run with no mutant fails, exit 123'
 memory_run '' test-toy.sh --mutants "$TMP/m.toml"
 if [ "$rc" -eq 0 ] && [ "$(grep -cxF 'run-against-base: memory limit: 8192 MiB' <<<"$out")" -eq 2 ]; then
