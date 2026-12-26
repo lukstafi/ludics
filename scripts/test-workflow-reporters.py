@@ -325,10 +325,13 @@ class LinkedTmpdir(unittest.TestCase):
         [job] = re.findall(r"^  fleet-helpers:\n(.*?)(?=^  [a-z-]+:\n)", text, re.M | re.S)
         before, suite = job.split("\n        run: python3 issue-wave/scripts/test-fleet-execution.py\n")[0].rsplit("\n      - name: ", 1)
         [make] = re.findall(r"^        run: (mkdir .*)$", before, re.M)
+        [parent] = re.findall(r"^          PARENT: (.*)$", before, re.M)
         [tmpdir] = re.findall(r"^          TMPDIR: (.*)$", suite, re.M)
-        with tempfile.TemporaryDirectory(prefix="linked-tmpdir-") as tmp:
-            make, tmpdir = (text.replace("${{ runner.temp }}", tmp) for text in (make, tmpdir))
-            subprocess.run(["bash", "-e", "-c", make], check=True, timeout=10)
+        # Characters a shell would read: localci.py's runner.temp is below its caller's TMPDIR.
+        with tempfile.TemporaryDirectory(prefix='linked-tmpdir $HOME"') as tmp:
+            parent, tmpdir = (text.replace("${{ runner.temp }}", tmp) for text in (parent, tmpdir))
+            self.assertNotIn("${{", make)
+            subprocess.run(["bash", "-e", "-c", make], env=dict(os.environ, PARENT=parent), check=True, timeout=10)
             used = subprocess.run([sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"],
                                   env=dict(os.environ, TMPDIR=tmpdir), check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual((used, os.path.islink(used)), (tmpdir, True))

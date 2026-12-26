@@ -559,7 +559,9 @@ jobs:
         timeout-minutes: 1
         uses: ./.github/actions/setup-tmux
       - name: Make a linked temp directory
-        run: mkdir "${{ runner.temp }}/fleet-tmp" && ln -s fleet-tmp "${{ runner.temp }}/fleet-tmp-link"
+        env:
+          PARENT: ${{ runner.temp }}
+        run: mkdir "$PARENT/fleet-tmp" && ln -s fleet-tmp "$PARENT/fleet-tmp-link"
       - name: Exercise execution reservations
         # A caller's fleet environment, as an `execution leg` passes it on: the suite clears it
         # (ludics#1548), and refused every claim under this pin before it did. And a TMPDIR that is

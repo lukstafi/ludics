@@ -39,8 +39,9 @@ Every run (--shard without --list, --all, --modules) keeps its tests off the box
   SHIP_PR_STATE_DIR and XDG_STATE_HOME name a fresh directory under the caller's temp directory,
     removed with the run (one killed, by the watchdog say, leaves it). So a test that names no state
     directory, or drops every SHIP_PR_* name, never reads or extends this box's quota hold and
-    observer locks. Boundary: a child started with neither name (`env -i`), and a module run without
-    this script, still resolve the box's own.
+    observer locks. LUDICS_PR_BUDGET_DIR, which outranks both, is dropped. Boundary: a child started
+    with none of these names (`env -i`), and a module run without this script, still resolve the
+    box's own.
   A temp directory inside a checkout (a .git entry in it or above it, links resolved) is refused,
     exit 2 with one line and nothing loaded: `pr-review.sh base --advisory-red` looks for .git above
     its file by itself, so its fixtures fail there whatever GIT_CEILING_DIRECTORIES says.
@@ -545,7 +546,9 @@ def run_env(foreign: bool) -> Iterator[None]:
     with tempfile.TemporaryDirectory(prefix="lt-", ignore_cleanup_errors=True) as directory:
         state = os.path.join(directory, "s")
         os.mkdir(state)
-        # ship-pr's directory is the one XDG_STATE_HOME gives too, so both names find one state.
+        # ship-pr's directory is the one XDG_STATE_HOME gives too, so both names find one state. A
+        # merge build forwards its own under the third name, which outranks both.
+        os.environ.pop("LUDICS_PR_BUDGET_DIR", None)
         os.environ.update(XDG_STATE_HOME=state, SHIP_PR_STATE_DIR=os.path.join(state, "ship-pr"))
         if foreign:
             foreign_env(directory)
@@ -707,8 +710,8 @@ def main(argv: list[str] | None = None) -> int:
         checkout = checkout_around(tempfile.gettempdir())
         if checkout is not None:
             print(
-                f"run-python-tests.py: the temp directory {shlex.quote(tempfile.gettempdir())} is inside the checkout "
-                f"{shlex.quote(str(checkout))}: set TMPDIR to a directory outside every checkout. No test ran",
+                f"run-python-tests.py: the temp directory {_one_line(shlex.quote(tempfile.gettempdir()))} is inside the "
+                f"checkout {_one_line(shlex.quote(str(checkout)))}: set TMPDIR to a directory outside every checkout. No test ran",
                 file=sys.stderr,
             )
             return 2

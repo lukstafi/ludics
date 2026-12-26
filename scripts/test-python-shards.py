@@ -815,7 +815,8 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
     def test_a_run_keeps_its_tests_off_the_box_s_polling_state(self):
         """#2117: a test that names no state directory, or drops every SHIP_PR_* name, resolves a
         scratch one in every form of run. The same module without the runner finds what is planted
-        in the caller's default directory, so it does see a read of that."""
+        in the caller's default directory, so it does see a read of that. The module is outside
+        ludics.tests, whose initializer drops a merge build's forward by itself."""
         with tempfile.TemporaryDirectory(prefix="python-shards-state-") as temporary:
             root = Path(temporary).resolve()
             for name in ("tmp", "scripts", "lib", "box/ship-pr", "named"):
@@ -848,8 +849,9 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
             bare = ("-m", "unittest", "discover", "-s", str(root / "lib"))
             self.assertEqual(seen(*bare), [default, default])
             self.assertEqual(seen(*bare, SHIP_PR_STATE_DIR=named[0]), [named, default])
+            self.assertEqual(seen(*bare, LUDICS_PR_BUDGET_DIR=named[0]), [named, named])
             for argv in (["--shard", "0/1"], ["--all"], ["--modules", "test_seen"]):
-                for env in ({}, {"SHIP_PR_STATE_DIR": named[0]}):
+                for env in ({}, {"SHIP_PR_STATE_DIR": named[0]}, {"LUDICS_PR_BUDGET_DIR": named[0]}):
                     with self.subTest(argv=argv, env=env):
                         (own, planted), stripped = seen(str(root / "scripts/run-python-tests.py"), *argv, **env)
                         self.assertEqual(stripped, [own, planted])
@@ -875,6 +877,11 @@ print(json.dumps([runs.closed, runs.stray, list(runs.failing.elements()),
                             stderr, f"run-python-tests.py: the temp directory {shlex.quote(str(root / used))} is inside the checkout "
                             f"{shlex.quote(str(root / checkout))}: set TMPDIR to a directory outside every checkout. No test ran\n")
                         ran.assert_not_called()
+            broken = root / "clone" / "a\nb"
+            broken.mkdir()
+            with mock.patch.object(tempfile, "tempdir", str(broken)):
+                rc, stderr, _ = _main_over(["test_a"], ["--all"])
+            self.assertEqual((rc, stderr.count("\n"), stderr[-1]), (2, 1, "\n"), stderr)
             for used, argv in (("outside", ["--modules", "test_a"]), ("clone", ["--shard", "0/1", "--list"]),
                                ("clone", ["--print-jobs"])):
                 with self.subTest(used=used, argv=argv), mock.patch.object(tempfile, "tempdir", str(root / used)):
