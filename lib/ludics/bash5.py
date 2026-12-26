@@ -20,10 +20,15 @@ Boundary (closed):
 - A matrix job is placed by its cut list: the launcher by section and the unit modules by name, as
   their runners cut them; ``owed`` places the hostile runner's shard itself. A diff under lib/ owes
   every unit module too, so every shard, in a row beside those of the modules ``owed`` names.
-- A pull request's jobs run on its merge with the base branch. Where the base moved an owed run to
-  another job or shard after the merge base, or removed or renamed its suite, whether and where it ran
-  is not known, so the run is named as unrecorded. A cut that moves and leaves it in its shard is no
-  such move.
+- A pull request's jobs run on its merge with the base branch, at a base this does not know. Where the
+  base moved an owed run to another job after the merge base, or removed or renamed its suite or one of
+  its owed sections, whether it ran is not known, so the run is named as unrecorded.
+- Where the base only moved it to another shard of the same matrix (#2175), every shard is its record: all
+  green in one workflow run, which has one tree and so one cut list, they ran the whole suite. The row
+  names them all. A red or unfinished shard at the head counts first here too, whichever run it is of,
+  and shards that are green in different runs are no record. A cut that moves and leaves the run in its
+  shard is no such move. A run owed whole (the launcher's suite, every unit module) is moved when any of
+  its parts is, though its jobs keep their names: of two runs on different cuts, each may lack a part.
 - Every run ``owed`` selects is compared so and has its own row. Of a run owed whole (the launcher's
   suite, pyright, every unit module) the record is that the whole ran, whatever parts the merge holds.
 - The suites are the commit's. One that stands in the checkout alone, untracked or ignored, is refused.
@@ -35,6 +40,7 @@ the PR's head, holds a suite the head does not, or lacks the base's tip, or a he
 """
 
 import os
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 
@@ -57,7 +63,11 @@ ALL_UNITS = "every unit module"
 INDEX, TOTAL = "${{ strategy.job-index }}", "${{ strategy.job-total }}"
 PR_JQ = '[(.head.sha // "-"), (.base.ref // "-")] | @tsv'
 CHECKS_JQ = ('.check_runs[] | select(.app.slug == "github-actions")'
-             ' | [.name, (.conclusion // "pending"), (.html_url // "-"), (.id | tostring)] | @tsv')
+             ' | [.name, (.conclusion // "pending"), (.html_url // "-"), (.id | tostring),'
+             ' (.check_suite.id | tostring)] | @tsv')
+# What a job's check runs come to, the class that counts first at the top.
+STANDINGS = {"red": "is red", "pending": "is still running", "success": "", "skipped": "was skipped",
+             "neutral": "concluded neutral", "nogo": "was stopped"}
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,7 @@ class Check:
     conclusion: str
     url: str
     rid: int
+    run: int  # its check suite: one per workflow run, whose later attempts test the same tree
 
 
 def plan_of(workflow: str, units: str, launcher: str, paths: Collection[str]) -> Plan:
@@ -132,18 +143,30 @@ def span(text: str) -> str:
     return "`" + text.replace("|", "\\|") + "`"
 
 
-def place(suite: str, args: set[str], plan: Plan, sections: Collection[str]) -> list[Row]:
+def owed_sections(args: set[str], sections: Collection[str]) -> list[str]:
+    return [section for section in sections if any(arg in section for arg in args)]
+
+
+def unit_module(suite: str) -> str:
+    return suite.removeprefix("lib/").removesuffix(".py").replace("/", ".")
+
+
+def unit_shard(module: str, plan: Plan) -> int:
+    return sum(at <= module for at in plan.cuts[UNIT_RUNNER])
+
+
+def place(suite: str, args: set[str], plan: Plan, sections: Collection[str], cut: bool = True) -> list[Row]:
     """The run as the table's rows, each with the jobs that are its record. The sections are the
-    head's, whichever plan places them: one that only the base branch has is not the PR's to owe."""
+    head's, whichever plan places them: one that only the base branch has is not the PR's to owe.
+    Without ``cut``, one row, with every shard of its matrix."""
     if suite == ALL_UNITS:
         return [(suite, plan.jobs(UNIT_RUNNER))]
     if suite.startswith(owed.UNITS):
-        module = suite.removeprefix("lib/").removesuffix(".py").replace("/", ".")
-        shard = sum(cut <= module for cut in plan.cuts[UNIT_RUNNER])
-        return [(span(module), plan.jobs(UNIT_RUNNER, shard))]
+        module = unit_module(suite)
+        return [(span(module), plan.jobs(UNIT_RUNNER, unit_shard(module, plan) if cut else None))]
     if suite == owed.PYRIGHT:
         return [(span(u(suite)), plan.jobs(suite.split()[-1]))]
-    if suite == owed.HOSTILE_RUNNER:
+    if suite == owed.HOSTILE_RUNNER and cut:
         rows: list[Row] = []
         for arg in sorted(args):
             i = int(arg.split("/")[0])
@@ -153,25 +176,63 @@ def place(suite: str, args: set[str], plan: Plan, sections: Collection[str]) -> 
     if suite != owed.FLEET or not args:
         return [(span(u(suite)), plan.jobs(suite))]
     parts: dict[int | None, list[str]] = {}
-    for section in sections:
-        if any(arg in section for arg in args):
-            parts.setdefault(plan.sections.get(section), []).append(section)
+    for section in owed_sections(args, sections):
+        parts.setdefault(plan.sections.get(section) if cut else None, []).append(section)
     return [(f"{span(u(suite))}: {', '.join(span(u(one)) for one in some)}", plan.jobs(suite, i)) for i, some in parts.items()]
 
 
-def judge(job: Job, checks: Mapping[str, list[Check]]) -> tuple[str, str]:
-    """The link of the job's green run, or "" and what it has instead."""
-    found = [check for name in {job.name, job.template} for check in checks.get(name, [])]
+def standing(found: Collection[Check]) -> tuple[str, str]:
+    """The link of the green check run, or "" and what there is instead."""
     by_class: dict[str, Check] = {}
     for check in sorted(found, key=lambda check: check.rid):
         # `merge` reads a skipped job as green, since nothing failed. As a record it ran nothing.
         kind = conclusion_class(check.conclusion)
         by_class[check.conclusion if kind == "green" else kind] = check
-    for kind, why in (("red", "is red"), ("pending", "is still running"), ("success", ""), ("skipped", "was skipped"),
-                      ("neutral", "concluded neutral"), ("nogo", "was stopped")):
+    for kind, why in STANDINGS.items():
         if (check := by_class.get(kind)) is not None:
             return (check.url, "") if not why else ("", f"{why}: {check.url}")
     return "", "has no check run at this head"
+
+
+def judge(job: Job, checks: Mapping[str, list[Check]]) -> tuple[str, str]:
+    return standing([check for name in {job.name, job.template} for check in checks.get(name, [])])
+
+
+def parted(suite: str, args: set[str], plan: Plan, head: Plan) -> list[int | None]:
+    """The shard of each of the head's parts of a run owed whole, which the names of its jobs do not say."""
+    if suite == ALL_UNITS:
+        return [unit_shard(unit_module(path), plan) for path in sorted(head.paths) if path.startswith(owed.UNITS + "test_")]
+    if suite == owed.FLEET and not args:
+        return [plan.sections.get(section) for section in head.sections]
+    return []
+
+
+def held(suite: str, args: set[str], plan: Plan, sections: Collection[str]) -> tuple[bool, list[str], set[str]]:
+    """What of the run the plan has, and in which jobs, whatever its shards."""
+    return (suite in plan.paths, [section for section in owed_sections(args, sections) if section in plan.sections],
+            {job.template for _, jobs in place(suite, args, plan, sections, cut=False) for job in jobs})
+
+
+def whole(template: str, checks: Mapping[str, list[Check]]) -> list[tuple[str, str, str]]:
+    """Every shard of the matrix as one workflow run had it: its name, and its link or "" and what it
+    has instead. The count of shards is the run's own, which either side may have changed."""
+    if TOTAL not in template:
+        return [(template, *judge(Job(template, template), checks))]
+    form = re.compile(re.escape(template).replace(re.escape(INDEX), "[0-9]+").replace(re.escape(TOTAL), "([0-9]+)"))
+    totals = {name: match[1] for name in checks if (match := form.fullmatch(name))}
+    if bad := [(name, "", f"{STANDINGS[kind]}: {check.url}") for name in [template, *sorted(totals)]
+               for check in checks.get(name, []) if (kind := conclusion_class(check.conclusion)) in ("red", "pending")]:
+        return bad
+    found = [(template, *judge(Job(template, template), checks))]
+    for run in sorted({check.run for name in totals for check in checks[name]}):
+        own = {name: some for name in totals if (some := [check for check in checks[name] if check.run == run])}
+        total = totals[next(iter(own))]
+        names = [template.replace(INDEX, str(i)).replace(TOTAL, total) for i in range(int(total))]
+        found = [(name, *(standing(own[name]) if name in own else ("", "has no check run beside the other shards of its run")))
+                 for name in names]
+        if not any(why for _, _, why in found):
+            break
+    return found
 
 
 def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str, list[Check]]) -> tuple[list[str], list[str]]:
@@ -185,21 +246,28 @@ def record(runs: owed.Runs, plans: tuple[Plan, Plan, Plan], checks: Mapping[str,
     rows: list[str] = []
     gaps: list[str] = []
     for suite, args in sorted(runs.items()):
-        then, now = ((suite in plan.paths, place(suite, args, plan, sections)) for plan in (start, base))
-        if then != now:
-            gaps.append(f"{u(suite)}: since the merge base the base branch has moved it to another job or shard, or"
-                        " removed it, and the jobs of a pull request run on the merge. Merge the base branch, push and wait for CI")
+        then, now = ((suite in plan.paths, place(suite, args, plan, sections), parted(suite, args, plan, head))
+                     for plan in (start, base))
+        recut = then != now
+        if recut and held(suite, args, start, sections) != held(suite, args, base, sections):
+            gaps.append(f"{u(suite)}: since the merge base the base branch has moved it to another job, or renamed or"
+                        " removed it or a section of it, and the jobs of a pull request run on the merge."
+                        " Merge the base branch, push and wait for CI")
             continue
-        for what, jobs in place(suite, args, head, sections):
+        for what, jobs in place(suite, args, head, sections, cut=not recut):
             if not jobs:
                 gaps.append(f"{what}: no job of {SKILL_SCRIPTS} runs it")
             links: list[str] = []
-            for job in jobs:
-                url, why = judge(job, checks)
-                links.append(f"[{job.name.replace('|', chr(92) + '|')}]({url})")
+            if recut:
+                found = [one for template in dict.fromkeys(job.template for job in jobs) for one in whole(template, checks)]
+            else:
+                found = [(job.name, *judge(job, checks)) for job in jobs]
+            for name, url, why in found:
+                links.append(f"[{name.replace('|', chr(92) + '|')}]({url})")
                 if why:
-                    gaps.append(f"{what}: {job.name} {why}")
-            rows.append(f"| {what} | {'<br>'.join(links)} |")
+                    gaps.append(f"{what}: {name} {why}")
+            note = " (covered by these shards, all green in one run)" if recut else ""
+            rows.append(f"| {what}{note} | {'<br>'.join(links)} |")
     return rows, gaps
 
 
@@ -215,8 +283,8 @@ def read_checks(session: GhSession, repo: str, sha: str) -> dict[str, list[Check
                 f"repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100", "--jq", CHECKS_JQ)
     checks: dict[str, list[Check]] = {}
     for line in filter(None, text.split("\n")):
-        name, conclusion, url, rid = tab_fields(line, 4)
-        checks.setdefault(name, []).append(Check(conclusion, url, int(rid)))
+        name, conclusion, url, rid, run = tab_fields(line, 5)
+        checks.setdefault(name, []).append(Check(conclusion, url, int(rid), int(run)))
     return checks
 
 
