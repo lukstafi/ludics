@@ -32,7 +32,7 @@ from types import TracebackType
 from typing import Self
 
 _PROGRAM = """\
-import json, os, subprocess, sys
+import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 argv = sys.argv[1:]
 with open(os.path.join(here, "calls.jsonl"), "a", encoding="utf-8") as log:
@@ -63,6 +63,7 @@ if a["file_flag"] and a["file_flag"] in argv[:-1]:
 rc, out = a["rc"], a["stdout"]
 sys.stderr.write(a["stderr"])
 if a["jq"] and "--jq" in argv[:-1]:
+    import subprocess  # here alone: importing it costs every other run a few ms
     done = subprocess.run(["jq", "-r", argv[argv.index("--jq") + 1]], input=out, capture_output=True,
                           text=True)
     out = done.stdout
@@ -112,7 +113,7 @@ class FakeTool:
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix=f"ludics-fake-{name}."))
         path = os.path.join(self.dir, name)
         with open(path, "w", encoding="utf-8") as f:
-            f.write(f"#!{sys.executable}\n{_PROGRAM}")
+            f.write(f"#!{sys.executable} -S\n{_PROGRAM}")  # -S: the program needs no site-packages
         os.chmod(path, 0o755)
         self._saved_path: str | None = None
         self._final_log: str | None = None
