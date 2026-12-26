@@ -130,12 +130,14 @@
 # MEMORY (#2108): a mutant (--mutate, each run of --mutants) is stopped when its processes hold more
 # than 8192 MiB between them. RUN_AGAINST_BASE_MEMORY, in whole MiB, sets another limit and gives any
 # other run one; 0 is none. The run is then reported as FAILING, exit 123, naming what was held.
-# BOUNDARY: what is added up is the resident memory `ps` shows, several times a second until the last
-# of the suite's process group is gone (its grace after a TERM included), of that group and every
-# descendant of it, all of which get KILL at once. So a run can pass the limit for a moment, a page that
-# several processes share counts for each, and a process that left the group and whose parent has exited
-# is not seen. With no process table to read, neither this limit nor the timeout can be kept: 125. Not `ulimit -v`: macOS refuses to set it,
-# on Linux it bounds each process alone, and address space only reserved counts against it.
+# It is a guard that samples, to keep a mutant that goes on growing from filling the box, and no proof
+# of peak memory. BOUNDARY: what is added up is the resident memory `ps` shows, about five times a second
+# until the last of the suite's process group is gone (its grace after a TERM included), of that group
+# and every descendant of it, all of which get KILL at once. A spike between two readings is not seen, a
+# page that several processes share counts for each, and a process that left the group and whose parent
+# has exited is not seen. A run whose processes could not be read, 25 times in a row or as its time ran
+# out, is no result: 125. Not `ulimit -v`: macOS refuses to set it, on Linux it bounds each process
+# alone, and address space only reserved counts against it.
 #   --tally <ERE>    the result line's verdict is the LAST output line matching this extended
 #                    regular expression (grep -E; default RUN_AGAINST_BASE_TALLY). The project names
 #                    its own verdict line (OCANNL's runner, say, its `^verdict:`); none is built in
@@ -972,6 +974,8 @@ WT=
 ADMIN=
 child=
 HELD_PIDS=
+KILLED=
+UNREAD=
 stopped= # the status of a run the helper stopped: 124 or 123
 teepid=
 inner_pid=
@@ -1012,18 +1016,47 @@ sample() {
   shift 3
   HELD_PIDS=$*
 }
-# over_limit: whether the last sample is over the memory limit; if so all of it is stopped, and the
-# run is a memory stop. No TERM first: what is still growing would have the grace to fill the box.
-over_limit() {
-  { [ "$MEMORY" -gt 0 ] && [ "$HELD" -gt $((MEMORY * 1024)) ]; } || return 1
-  stopped=123
-  OVER=$HELD
+# watch_for leader|group [SECONDS]: polls until the suite itself, or the last of its group, is gone; false
+# when that takes longer than SECONDS. The one place that says what a reading means (#2108): a good one
+# is held against the memory limit first, then asked for the end, then the deadline; a failed one is
+# never an end. A run over the limit (`stopped`), or one that could not be read while there was a limit
+# to keep (UNREAD), gets KILL at once: a TERM would leave what is growing the grace to fill the box in.
+watch_for() {
+  local i=0 unread=0 late left
+  while :; do
+    late=
+    [ -z "${2-}" ] || [ "$i" -lt $(($2 * 5)) ] || late=1
+    if sample; then
+      unread=0
+      if [ "$MEMORY" -gt 0 ] && [ "$HELD" -gt $((MEMORY * 1024)) ]; then
+        stopped=123
+        kill_all
+        return 0
+      fi
+      if [ "$1" = leader ]; then left=$LEADER; else left=$MEMBERS; fi
+      [ "$left" -gt 0 ] || return 0
+      [ -z "$late" ] || return 1
+    elif [ "$1$MEMORY" = group0 ]; then
+      [ -z "$late" ] || return 1
+    else
+      unread=$((unread + 1))
+      if [ -n "$late" ] || [ "$unread" -ge 25 ]; then
+        UNREAD=1
+        kill_all
+        return 0
+      fi
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+}
+kill_all() { # the group, and all that the last good sample saw
+  KILLED=1
   # shellcheck disable=SC2086 # one pid per word
   kill -KILL -- "-$child" $HELD_PIDS 2>/dev/null
-  return 0
 }
 over_said() {
-  printf '%s' "stopped at its memory limit: its processes held $((OVER / 1024)) MiB, over the $MEMORY MiB allowed (RUN_AGAINST_BASE_MEMORY sets another limit, 0 none)"
+  printf '%s' "stopped at its memory limit: its processes held $((HELD / 1024)) MiB, over the $MEMORY MiB allowed (RUN_AGAINST_BASE_MEMORY sets another limit, 0 none)"
 }
 # gone PID SECONDS: true once it is no longer live, polling for at most SECONDS -- no wait here is
 # unbounded, since a process that ignores TERM or an orphan holding the fifo would otherwise hold the
@@ -1091,19 +1124,12 @@ fifo_holders() {
 # TERM -- and none of it keeps running in (or writing to) a worktree about to be removed. The
 # grace is the GROUP's, not the leader's: a leader that has already exited must not cut short a
 # background child's own TERM cleanup. A descendant that leaves the group (`setsid`, its own
-# `set -m` job) has left what this helper owns; the suite that starts one stops it. The memory limit
-# holds here too, and a process table that cannot be read is no sign that the group is gone.
+# `set -m` job) has left what this helper owns; the suite that starts one stops it.
 stop_group() {
-  local i=0
-  kill -TERM -- "-$child" 2>/dev/null
-  until sample && { [ "$MEMBERS" -eq 0 ] || over_limit; }; do
-    if [ "$i" -ge $((GRACE * 10)) ]; then
-      kill -KILL -- "-$child" 2>/dev/null
-      break
-    fi
-    sleep 0.1
-    i=$((i + 1))
-  done
+  if [ -z "$KILLED" ]; then
+    kill -TERM -- "-$child" 2>/dev/null
+    watch_for group "$GRACE" || kill -KILL -- "-$child" 2>/dev/null
+  fi
   wait "$child" 2>/dev/null
   return 0
 }
@@ -1620,53 +1646,19 @@ trap 'exit 143' TERM HUP
 # The timeout and the memory limit poll the suite's state rather than arming a watchdog process: a
 # watchdog's own sleep would outlive it when it is stopped early, and it is one more process for every
 # exit path to account for. The poll counts its own sleeps, so it fires no earlier than the timeout.
-# Only a table that was read says that the suite runs or has ended: a deadline without one, or 25 polls
-# in a row, is no result. KILL then, with no grace, since nothing could tell when it is over, and to all
-# that the last good sample saw.
 if [ "$TIMEOUT" -gt 0 ] || [ "$MEMORY" -gt 0 ]; then
-  polls=0
-  unread=0
-  while :; do
-    late=
-    [ "$TIMEOUT" -eq 0 ] || [ "$polls" -lt $((TIMEOUT * 5)) ] || late=1
-    if sample; then
-      unread=0
-      if [ "$LEADER" -eq 0 ] || over_limit; then break; fi
-      if [ -n "$late" ]; then
-        stopped=124
-        break
-      fi
-    else
-      unread=$((unread + 1))
-      if [ -n "$late" ] || [ "$unread" -ge 25 ]; then
-        # shellcheck disable=SC2086 # one pid per word
-        kill -KILL -- "-$child" $HELD_PIDS 2>/dev/null
-        wait "$child" 2>/dev/null
-        child=
-        die "cannot read the process table (ps), so neither the timeout nor the memory limit can be kept: $rel was stopped, and its run is no result"
-      fi
-    fi
-    sleep 0.2
-    polls=$((polls + 1))
-  done
+  watch_for leader "$([ "$TIMEOUT" -eq 0 ] || echo "$TIMEOUT")" || stopped=124
 fi
-if [ -n "$stopped" ]; then
-  # The hang, or the memory, is the result: the group goes the way the cleanup stops it, TERM then
-  # KILL after the grace, and the run reports the base as failing rather than as one that never happened.
-  stop_group
-  rc=$stopped
-else
-  wait "$child"
-  rc=$?
-fi
-if [ -e "$SCRATCH/execfail" ]; then
-  stop_group
-  child=
-  die "could not start $rel on $base (exec failed, see above); it never ran"
-fi
+[ -n "$stopped$UNREAD" ] || { wait "$child"; rc=$?; }
+# Anything the suite left running still holds the fifo open; stop it so tee sees EOF.
+stop_group
+child=
+# The hang, or the memory, is the result: the base fails, rather than a run that never happened.
+[ -z "$stopped" ] || rc=$stopped
+[ -z "$UNREAD" ] \
+  || die "cannot read the process table (ps), so neither the timeout nor the memory limit can be kept: $rel was stopped, and its run is no result"
+[ ! -e "$SCRATCH/execfail" ] || die "could not start $rel on $base (exec failed, see above); it never ran"
 if [ -n "$started" ] && [ ! -e "$started" ]; then
-  stop_group
-  child=
   case "$stopped" in
   123) why="; $(over_said)" ;;
   124) why="; stopped by the ${TIMEOUT}s timeout" ;;
@@ -1674,10 +1666,6 @@ if [ -n "$started" ] && [ ! -e "$started" ]; then
   esac
   die "the base's scripts/py never started an interpreter for $rel (see above$why); it never ran"
 fi
-# Anything the suite left running still holds the fifo open; stop it so tee sees EOF.
-stop_group
-child=
-[ "$stopped" != 123 ] || rc=123
 # tee is reaped and judged too: a capture that failed, or that something outside the group still
 # held open past the grace, would make the result line (and a SIGPIPE'd suite's status) a claim
 # about output nobody read.

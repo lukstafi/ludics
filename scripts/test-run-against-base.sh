@@ -2680,6 +2680,7 @@ if sys.argv[3:] == ["--own-session"]:
 with open(sys.argv[1], "w") as pid:
     pid.write(str(os.getpid()))
 held = b"x" * (300 * 1024 * 1024)
+open(sys.argv[1] + ".held", "w").close()
 time.sleep(int(sys.argv[2]))
 EOF
 rm -f "$TMP/grow.pid"
@@ -2761,13 +2762,13 @@ fi
 # end or its timeout. It would be done inside the grace, so only the limit can stop it.
 cat >"$TMP/late.sh" <<'EOF'
 #!/usr/bin/env bash
-( trap 'python3 "$1" "$2" 4; exit 0' TERM; : >"$2.ready"; sleep 60 & wait ) &
+( trap ': >"$2.term"; python3 "$1" "$2" 4; exit 0' TERM; : >"$2.ready"; sleep 60 & wait ) &
 for i in $(seq 1 300); do [ -e "$2.ready" ] && break; sleep 0.1; done
 [ -z "${3-}" ] || wait
 EOF
 chmod +x "$TMP/late.sh"
 late_case() { # LABEL TIMEOUT [HANG]
-  rm -f "$TMP/late.pid" "$TMP/late.pid.ready"
+  rm -f "$TMP"/late.pid*
   out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=15 RUN_AGAINST_BASE_MEMORY=200 "$RAB" \
     --command --timeout "$2" -- bash "$TMP/late.sh" "$TMP/grow.py" "$TMP/late.pid" "${@:3}" 2>&1)
   rc=$?
@@ -2779,6 +2780,36 @@ late_case() { # LABEL TIMEOUT [HANG]
 }
 late_case "the suite's own end" 0
 late_case "a timeout" 2 hang
+# ...and a table lost in that grace is no result, though the suite had passed: here as the TERM cleanup
+# starts, for longer than 25 readings, and in a grace too short for them.
+printf '#!/bin/sh\n[ "$1" != -A ] || [ ! -e %q ] || exit 1\nexec %q "$@"\n' "$TMP/late.pid.term" "$(type -P ps)" >"$TMP/lost-ps/ps"
+for grace in 15 2; do
+  rm -f "$TMP"/late.pid*
+  out=$(cd "$R/scripts" && PATH="$TMP/lost-ps:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE="$grace" RUN_AGAINST_BASE_MEMORY=200 "$RAB" \
+    --command -- bash "$TMP/late.sh" "$TMP/grow.py" "$TMP/late.pid" 2>&1)
+  rc=$?
+  if [ "$rc" -eq 125 ] && [ -e "$TMP/late.pid.term" ] && grep -qF 'cannot read the process table (ps)' <<<"$out"; then
+    ok "a process table lost in a grace of ${grace}s is no result"
+  else
+    ko "a process table lost in a grace of ${grace}s: rc=$rc -- $out"
+  fi
+done
+# The reading that finds the suite gone is held against the limit too: each one here waits until the
+# child holds its memory, and long enough for a TERM to have ended it before the next.
+mkdir "$TMP/slow-ps"
+printf '#!/bin/sh\n[ "$1" != -A ] || { for i in $(seq 1 300); do [ -e %q ] && break; sleep 0.1; done; sleep 1; }\nexec %q "$@"\n' \
+  "$TMP/grow.pid.held" "$(type -P ps)" >"$TMP/slow-ps/ps"
+chmod +x "$TMP/slow-ps/ps"
+rm -f "$TMP"/grow.pid*
+# shellcheck disable=SC2016 # expanded by the inner sh
+out=$(cd "$R/scripts" && PATH="$TMP/slow-ps:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=5 RUN_AGAINST_BASE_MEMORY=200 "$RAB" \
+  --command -- sh -c 'python3 "$1" "$2" 20 & exit 0' - "$TMP/grow.py" "$TMP/grow.pid" 2>&1)
+rc=$?
+if [ "$rc" -eq 123 ] && grep -qF 'stopped at its memory limit' <<<"$out"; then
+  ok "a suite that left a child over the limit is stopped by it, though no reading saw the suite itself"
+else
+  ko "a child over the limit after the suite's end: rc=$rc -- $out"
+fi
 memory_run() { # LIMIT ARGS...: run_rab under that limit
   out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY="$1" "$RAB" "${@:2}" 2>&1)
   rc=$?
