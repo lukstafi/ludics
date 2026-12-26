@@ -158,7 +158,8 @@ class OwnCheckout(unittest.TestCase):
     def test_a_current_checkout_too_starts_again_with_the_same_words(self) -> None:
         # Another launch may have moved the checkout after this process read its modules, so "already
         # current" says nothing about what this process would send.
-        for verb, args in (("launch", self.spec("w")), ("launch", ["--batch", "/dev/stdin"]), ("preflight", ["box", "--no-probe"])):
+        for verb, args in (("launch", self.spec("w")), ("launch", ["--batch", "/dev/stdin"]), ("preflight", ["box", "--no-probe"]),
+                           ("preflight", ["a-new-box", "--a-new-mode"])):  # the refreshed tree's to judge
             with self.subTest(verb=verb, args=args):
                 cfg = replace(self.config(), lease_loss_status=6)
                 rc, _, far, execv = self.call(cfg, verb, args, Done(0, "REFRESH OK box skills=a (already current)\n"))

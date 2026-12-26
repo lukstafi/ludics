@@ -14,8 +14,9 @@ check that refused the box for the link that skill's own preflight exempts. So `
 ``preflight <box>`` first bring the checkout they run from to main (``own_checkout``: ``refresh``'s
 far side, run here), then start themselves again from it, so every module and far-side text of the
 launch is read from the refreshed tree. They start again even where the refresh found nothing to do:
-another launch may have moved the checkout after this process read its modules. ``launch`` does it
-before it reads its arguments, so a batch file or a payload on a pipe is read once. BOUNDARY:
+another launch may have moved the checkout after this process read its modules. Both do it before
+they read their arguments, so the refreshed tree's roster and options judge them, and a batch file
+or a payload on a pipe is read once. BOUNDARY:
   - only the served checkout (FLEET_SKILLS_REPO) is refreshed. A command run from any other tree (a
     worktree, a suite's copy) sends that tree's text, as whoever ran it there means it to.
   - a checkout FRESHNESS does not find at main (local changes, another branch, commits of its own, a
@@ -334,6 +335,10 @@ def cmd_preflight(cfg: Config, args: list[str]) -> int:
         die("preflight: which box?")
     if args[1:2] == ["--planner"]:
         return coordinator_preflight(cfg, box, args[2:])
+    stale = own_checkout(cfg, ["preflight", *args])
+    if stale:
+        cli.say(f"PREFLIGHT REFUSED {shlex.quote(box)}: {stale}")
+        return 1
     # The box word must name a fleet box (ludics#1490). A zsh caller's unquoted `$a` does not split,
     # so `a="mac-studio --codex"; preflight $a` handed ssh the one word as a host name; ssh refused it
     # ("hostname contains invalid characters", exit 255), and that status read as UNREACHABLE.
@@ -366,10 +371,6 @@ def cmd_preflight(cfg: Config, args: list[str]) -> int:
                 die(f"preflight: unknown option {arg}")
     if cli_args and codex not in ("1", "gemini"):
         die("preflight: -- <args> goes with --codex or --gemini (the args a Codex or Gemini CLI worker will run with)")
-    stale = own_checkout(cfg, ["preflight", *args])
-    if stale:
-        cli.say(f"PREFLIGHT REFUSED {box}: {stale}")
-        return 1
     done = run_preflight(cfg, box, codex, probe, cross, cli_args=cli_args)
     if done.unreachable:
         cli.say(not_reached(done, "PREFLIGHT", box))
