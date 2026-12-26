@@ -1208,7 +1208,7 @@ test_interim_reads_that_fail_hold_it_with_a_note() {
   WORKFLOWS_JSON=$(workflows_json '[{"id":1,"name":"ci"},{"id":2,"name":"nightly"}]')
   run_base --interim
   assert_eq "$BASE_RC" 4 "an undated tip holds the interim over a newcomer ($BASE_OUTPUT)"
-  assert_contains "$BASE_OUTPUT" "(no interim verdict for ci: nightly may run on push and has no run on $BRANCH, and the tip's age could not be read)" \
+  assert_contains "$BASE_OUTPUT" "(no interim verdict for ci: nightly may run on push and has no run on $BRANCH, and the tip's age could not be read" \
     "saying the age could not be read"
 }
 

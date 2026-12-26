@@ -46,6 +46,7 @@ and its TSV is read the way the shell's ``IFS=$'\\t' read`` read it (``shtext.ta
 the column-shifting that read does on an empty field is part of what the placeholders guard.
 """
 
+import math
 import re
 import shlex
 import sys
@@ -283,6 +284,8 @@ class RunSignal:
     # one part of a reason that moves with the clock alone, so a wait leaves it out when it asks
     # whether its reason changed (ludics#2023).
     age: str = ""
+    # On a 4 that the run-creation grace alone holds: the whole second (``Clock.now``) at which it is over (ludics#2107).
+    grace_ends: int | None = None
     # On a 1: the ids of the red runs counted, in the run list's order (``Gate.red_runs``).
     red_ids: list[str] = field(default_factory=lambda: list[str]())
     # On a 1: one report line per red run whose job list was not read, which ``red`` does not count:
@@ -1182,6 +1185,7 @@ class Gate:
                 f" {fmt_age(grace)} run-creation grace (SHIP_PR_BASE_ABSENT_GRACE), so a run"
                 f" may still appear{unproven}",
                 age=fmt_age(age),
+                grace_ends=None if age is None else math.floor(now) + grace - age,
             )
         return RunSignal(
             0,
@@ -1567,14 +1571,16 @@ class Gate:
         return isinstance(result, GhOk) and result.stdout == "dirty"
 
     def _pause(self, pr: str, deadline: int, last_pause: int | None, changed: bool,
-               reason: str = "retrying an unread build signal") -> int:
-        """Sleep up to the deadline and return the nominal pause for the next backoff step."""
+               reason: str = "retrying an unread build signal", until: int | None = None) -> int:
+        """Sleep up to the deadline, or up to ``until`` where that is sooner, and return the nominal
+        pause for the next backoff step."""
         budget = self.session.budget
         cap = budget.build_cap if budget is not None else self.config.checks_interval
         if (self.verdict == "pending" or self.settling()) and self.check_queued == 0:
             cap = min(cap, 2 * self.config.checks_interval)
         sleep_for = pause(self.config.checks_interval, cap, last_pause, changed)
-        nap = min(sleep_for, max(0, deadline - self.clock.now()))
+        ends = deadline if until is None else min(deadline, until)
+        nap = min(sleep_for, max(0, ends - self.clock.now()))
         sleep_for_poll(self.clock, nap, backed_off=sleep_for > self.config.checks_interval,
                        subject=f"build gate for {shlex.quote(f'{self.repo}#{pr}')}", reason=reason)
         return sleep_for
@@ -1649,6 +1655,7 @@ class Gate:
                 budget.waited = False
             stopped = False
             runless = False
+            grace_ends: int | None = None
             self.run_state = ""
             self._round_runs = None
             self._superseded_runs.clear()
@@ -1708,6 +1715,7 @@ class Gate:
                         run_why = f"no check run matches --check {shlex.quote(self.select)} yet — {sig.reason}"
                         run_topic = sig.topic
                         run_holds = sig.holds
+                        grace_ends = sig.grace_ends
                         self.check_lines += run_holds
                         self.check_holds = run_holds
                     case _:
@@ -1766,6 +1774,7 @@ class Gate:
                             self.check_holds = run_holds
                             stopped = sig.stopped
                             runless = sig.runless
+                            grace_ends = sig.grace_ends
                     case _:
                         if self.run_waived and self.verdict in ("green", "absent"):
                             self.verdict = "waived"
@@ -1940,7 +1949,11 @@ class Gate:
                 reason = "waiting for the remaining build checks to settle"
             else:
                 reason = "the build verdict is pending"
-            last_pause = self._pause(pr, deadline, last_pause, sig != last_sig, reason)
+            #
+            # A round the run-creation grace alone holds is read again no later than its end: what holds
+            # it is then over, and a backoff step past it held a head for nothing (ludics#2107).
+            last_pause = self._pause(pr, deadline, last_pause, sig != last_sig, reason,
+                                     until=None if keep else grace_ends)
             last_sig = sig
         note = f" ({self.check_green} build check(s) have passed so far)" if self.check_green > 0 else ""
         head = f"build signal {repo}#{pr} @{sha[:8]}"

@@ -1338,6 +1338,40 @@ test_an_approval_landing_during_the_final_poll_drops_the_verdict() {
     "the nudge that would have cleared it is not recommended"
 }
 
+# ludics#2107: the quiet window's own exit, with no verdict to drop. Its final poll read the bare 👍
+# and the exit still printed the last loop round's state, so only a re-armed watch said "approved".
+test_a_quiet_window_ends_on_the_state_its_final_poll_read() {
+  local threads want rc
+  for threads in 0 1; do
+    reset_fixture
+    want="approved (👍 from"
+    if [[ "$threads" = 1 ]]; then
+      schedule threads 1 "[$(review_thread 4053098120 false a.sh 'codex[bot]' "$H2")]"
+      want="BUT 1 review thread(s) still UNRESOLVED"
+    fi
+    # Round 1 is the loop's one poll, round 2 the window's final one.
+    schedule reactions 2 "[$(head_thumb)]"
+    run_watch 0,0,0 5 1
+    assert_eq "$WATCH_RC" 0 "an approval behind the final poll is something to act on (threads: $threads)"
+    assert_contains "$WATCH_OUT" "$want" "and it is what the exit reports (threads: $threads)"
+    assert_not_contains "$WATCH_OUT" "no reviewer activity about" "not a quiet window (threads: $threads)"
+    assert_not_contains "$WATCH_OUT" "review EXPECTED" "nor the older state (threads: $threads)"
+    assert_contains "$(tail -n 1 <<<"$WATCH_OUT")" "watermark: " "the watermark is still the last line (threads: $threads)"
+  done
+  # Any other newer state is a quiet window that names it: here the reviewer's 👀.
+  reset_fixture
+  schedule reactions 2 "[$(reaction eyes "$(clock_at -5)")]"
+  run_watch 0,0,0 5 1
+  assert_eq "$WATCH_RC" 1 "a review that only started is a quiet window"
+  assert_contains "$WATCH_OUT" "no reviewer activity about" "said as one"
+  assert_contains "$WATCH_OUT" "status: reviewing" "with the state the final poll read"
+  # The control: nothing lands, and the exit is the one it was.
+  reset_fixture
+  run_watch 0,0,0 5 1
+  assert_eq "$WATCH_RC" 1 "control: a quiet window is quiet"
+  assert_contains "$WATCH_OUT" "review EXPECTED" "control: on the state that stands"
+}
+
 # Any other move of the state falsifies the verdict too, and the honest report is a quiet window:
 # a round announcing itself (👀) between the poll and the print is not "no review is coming".
 test_a_state_that_moved_drops_the_verdict_as_quiet() {
@@ -3894,6 +3928,7 @@ tests=(
   test_a_final_poll_that_did_not_answer_withholds_the_verdict
   test_a_withheld_verdict_quotes_the_final_poll_s_error
   test_an_approval_landing_during_the_final_poll_drops_the_verdict
+  test_a_quiet_window_ends_on_the_state_its_final_poll_read
   test_a_state_that_moved_drops_the_verdict_as_quiet
   test_a_state_that_could_not_be_re_read_withholds_the_verdict
   test_a_body_that_quotes_an_item_header_is_not_an_item
