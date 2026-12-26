@@ -757,7 +757,7 @@ class _Round:
     inconsistent: list[str] = field(default_factory=lambda: [])
     # An older run in flight at the tip under its workflow's newer stopped run (#1929).
     under_stop: bool = False
-    # How many such runs may still supersede their workflow's verdict at the tip: no wait settles over them (#2107).
+    # How many such runs are newer than any judged run of their workflow at the tip: no wait settles over them (#2107).
     stop_waits: int = 0
 
     @property
@@ -2471,7 +2471,7 @@ class Wait:
                     f" is running now at {tip[:8]})\n" for r in active)
                 rnd.under_stop = rnd.under_stop or bool(active)
                 if not released:
-                    own = judged_run(raw, f.wfid, tip) if vsha == tip else None
+                    own = judged_run(raw, f.wfid, tip)
                     rnd.stop_waits += len(active) if own is None else sum(raw.index(r) < raw.index(own) for r in active)
             # #1489: the tip's newest run of the workflow, completed and cancelled (two pushes raced
             # into its concurrency group), with nothing later in flight and no judged run of the tip

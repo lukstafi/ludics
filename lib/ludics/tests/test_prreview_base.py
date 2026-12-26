@@ -1667,6 +1667,14 @@ class AdvisoryStopped(unittest.TestCase):
                 rc, out, err, _ = base_run(world(C, listing), ["main", *flags], clock=clock)
                 self.assertEqual((rc, sum(clock.slept)), (code, 900 if name == "it never ends" else 0), out + err)
                 self.assertIn("(older run ", out)
+        # Another commit's success between: that is the fold's verdict, and the tip's own is still the newer.
+        between: dict[str, object] = {**passed, "head_sha": B, "id": 8}
+        for name, rows, slept in (("newer than the tip's own success", (stop, between, {**going, "id": 7}, {**passed, "id": 6}), 900),
+                                  ("older than it: the stopped tip's grace ends the wait", (stop, between, passed, {**going, "id": 6}), 300)):
+            with self.subTest(name):
+                clock = FakeClock()
+                rc, out, err, _ = base_run(world(C, runs(*rows)), ["main", "--wait=900"], clock=clock)
+                self.assertEqual((rc, sum(clock.slept)), (4, slept), out + err)
 
     def test_the_tips_own_red_is_reported_under_another_commits_newer_green(self) -> None:
         """ludics#2107: a branch reset to a commit whose own run failed read green (plain), or as no verdict
