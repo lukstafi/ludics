@@ -8817,7 +8817,15 @@ slotreq() { # <id> <kind> [standing] [host] -> a reservation payload file on hos
   printf '%s' "$TMP/slot-$1.json"
 }
 BGR="$HERE/bg-run.sh"
-bgkill() { local f; for f in pid cpid; do [ -s "$1/$f" ] && kill -9 "$(head -n 1 "$1/$f")" 2>/dev/null; done; }
+# bgkill <run directory>: end the run if it is still going. By `stop`, which checks each recorded
+# pid's start time: most callers come after the run has ended, when its pid may be another process's
+# (#2031). `stop` exits 1 where there was nothing to end, 2 where it left a live run alone.
+bgkill() {
+  local said
+  [ -s "$1/pid" ] || return 0
+  said=$(BG_RUN_STOP_GRACE=1 "$BGR" stop "$1" 2>&1)
+  [ $? -lt 2 ] || ko "could not end the run in $1: $said"
+}
 printf '#!/bin/sh\nexit 1\n' > "$TMP/no-python"; chmod +x "$TMP/no-python"
 
 section "execution slot" && {
@@ -9298,6 +9306,20 @@ if held "$bgd/log" "inside slot 1 of 1, held by an enclosing batch"; then
   expect "...and then it is free" 0 "slot 1 of 1" -- "${FWS[@]}" execution slot --wait 0 -- echo after-nested-bg
 else ko "the nested --bg batch did not run inside the enclosing slot: $(cat "$bgd/log" 2>/dev/null)"; fi
 bgkill "$bgd"
+# bgkill itself: it ends a live run, and leaves alone a process that merely holds a recorded pid now,
+# told by its start time (a ps-style token, which is read alike on Linux and macOS). The KILL a
+# signal-by-pid would send shows in the bystander's own wait status, 137 for the TERM's 143.
+bgd=$("$BGR" spawn "$TMP/slot-bg-kill" -- sleep 45)
+bgkill "$bgd"
+expect "bgkill ends a live run" 7 STOPPED -- "$BGR" wait "$bgd" --within 0
+sleep 45 &
+bystander=$!
+mkdir "$TMP/slot-bg-reused"
+printf '%s\n' "$bystander" ThuJan100:00:001970 | tee "$TMP/slot-bg-reused/pid" > "$TMP/slot-bg-reused/cpid"
+bgkill "$TMP/slot-bg-reused"
+kill -TERM "$bystander" 2>/dev/null; wait "$bystander" 2>/dev/null; src=$?
+[ "$src" -eq 143 ] && ok "...and spares a process that only holds a recorded pid" ||
+  ko "bgkill signalled a process that only holds a recorded pid (its status: $src)"
 # THE LOST RESULT (ludics#1926): a batch that exits 0 having filled the volume of its run directory
 # leaves no exit status there, and the caller's wait says why.
 small_volume "$TMP/slot-full"; src=$?
