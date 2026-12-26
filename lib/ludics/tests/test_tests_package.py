@@ -206,6 +206,9 @@ class T(unittest.TestCase):
         stripped = {k: v for k, v in os.environ.items() if not k.startswith("SHIP_PR_")}
         dirs = [budget_dir(os.environ), budget_dir(stripped)]
         print(json.dumps([[d, os.path.exists(os.path.join(d, "planted"))] for d in dirs]))
+        if os.environ["PROBE_ISOLATED"]:  # state for the run's exit to remove, as a budget writer leaves
+            os.makedirs(dirs[0])
+            open(os.path.join(dirs[0], "written"), "w").close()
 """
 
 
