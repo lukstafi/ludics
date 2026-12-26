@@ -287,8 +287,9 @@ case "$1" in -h | --help)
 esac
 # SIGINT ignored on entry (Exit, in the header): no shell can undo it for the suite, nor trap INT for
 # the cleanup. A child inherits the ignore, so it outlives its own INT exactly then.
+# BASH_ENV is emptied for it: a startup file may print.
 # shellcheck disable=SC2016 # expanded by the inner bash
-[ -z "$("$BASH" -c 'kill -INT $$; echo ignored' 2>/dev/null)" ] \
+[ -z "$(BASH_ENV='' "$BASH" -c 'kill -INT $$; echo ignored' 2>/dev/null)" ] \
   || die "SIGINT is ignored here (a script's \`&\` does that), and the suite would inherit it, so its result would not be the base's: nothing ran. Start the helper in the foreground, or through issue-wave/scripts/bg-run.sh"
 # Git's repository-local variables (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ... as `git rev-parse
 # --local-env-vars` lists them; a hook or staged-file tool exports them) are cleared before any
@@ -970,6 +971,7 @@ SUITE_TMP=
 WT=
 ADMIN=
 child=
+HELD_PIDS=
 stopped= # the status of a run the helper stopped: 124 or 123
 teepid=
 inner_pid=
@@ -1619,7 +1621,8 @@ trap 'exit 143' TERM HUP
 # watchdog's own sleep would outlive it when it is stopped early, and it is one more process for every
 # exit path to account for. The poll counts its own sleeps, so it fires no earlier than the timeout.
 # Only a table that was read says that the suite runs or has ended: a deadline without one, or 25 polls
-# in a row, is no result. KILL then, with no grace: nothing could tell when it is over.
+# in a row, is no result. KILL then, with no grace, since nothing could tell when it is over, and to all
+# that the last good sample saw.
 if [ "$TIMEOUT" -gt 0 ] || [ "$MEMORY" -gt 0 ]; then
   polls=0
   unread=0
@@ -1636,7 +1639,8 @@ if [ "$TIMEOUT" -gt 0 ] || [ "$MEMORY" -gt 0 ]; then
     else
       unread=$((unread + 1))
       if [ -n "$late" ] || [ "$unread" -ge 25 ]; then
-        kill -KILL -- "-$child" 2>/dev/null
+        # shellcheck disable=SC2086 # one pid per word
+        kill -KILL -- "-$child" $HELD_PIDS 2>/dev/null
         wait "$child" 2>/dev/null
         child=
         die "cannot read the process table (ps), so neither the timeout nor the memory limit can be kept: $rel was stopped, and its run is no result"

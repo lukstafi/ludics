@@ -702,6 +702,10 @@ else
   ko "the helper started by a script's &: rc=$rc -- $out"
 fi
 worktrees_clean "after a start with SIGINT ignored"
+printf 'echo loaded\n' >"$TMP/bash-env.sh"
+out=$(cd "$R/scripts" && BASH_ENV="$TMP/bash-env.sh" RUN_AGAINST_BASE_DIR="$HTMP" "$RAB" --command -- true 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ]; then ok "...and a BASH_ENV file that prints is no ignored SIGINT"; else ko "a BASH_ENV file that prints: rc=$rc -- $out"; fi
 # This suite's lines up to its first case, under an ignored INT: a copy that starts ends at once, by
 # the foot check, instead of running every case again, this one included.
 { sed '/^pass=0$/,$d' "$HERE/test-run-against-base.sh" && printf '}\n'; } >"$TMP/int-ignored.sh"
@@ -2726,13 +2730,30 @@ no_ps_refused "one past it that ignores TERM" --command --timeout 1 -- sh -c 'tr
 # With no limit to keep the run has its result, and what it left in the group is still stopped.
 rm -f "$TMP/orphan.pid"
 # shellcheck disable=SC2016 # expanded by the inner sh
-no_ps --command -- sh -c 'trap "" TERM; sleep 30 & echo "$!" >"$1"' - "$TMP/orphan.pid"
+no_ps --command -- sh -c 'trap "" TERM; sleep 60 & echo "$!" >"$1"' - "$TMP/orphan.pid"
 opid=$(cat "$TMP/orphan.pid" 2>/dev/null)
 if [ "$rc" -eq 0 ] && [ -n "$opid" ] && case $(ps -o stat= -p "$opid" 2>/dev/null) in '' | Z*) true ;; *) false ;; esac then
   ok "...and an orphan that ignores TERM is still stopped after the grace"
 else
   ko "an orphan with no process table: rc=$rc, orphan ${opid:-never started} -- $out"
   [ -z "$opid" ] || kill -KILL "$opid" 2>/dev/null
+fi
+# A process of a session of its own, seen before the table could no longer be read, is stopped as well.
+mkdir "$TMP/lost-ps"
+printf '#!/bin/sh\n[ "$1" != -A ] || [ ! -e %q ] || exit 1\nexec %q "$@"\n' "$TMP/lost-ps/now" "$(type -P ps)" >"$TMP/lost-ps/ps"
+chmod +x "$TMP/lost-ps/ps"
+rm -f "$TMP/grow.pid"
+# shellcheck disable=SC2016 # expanded by the inner sh
+out=$(cd "$R/scripts" && PATH="$TMP/lost-ps:$PATH" RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$RAB" --command --timeout 60 -- \
+  sh -c 'python3 "$1" "$2" 40 --own-session & while [ ! -s "$2" ]; do sleep 0.1; done; sleep 2; : >"$3"; wait' - "$TMP/grow.py" "$TMP/grow.pid" "$TMP/lost-ps/now" 2>&1)
+rc=$?
+gpid=$(cat "$TMP/grow.pid" 2>/dev/null)
+if [ "$rc" -eq 125 ] && grep -qF 'cannot read the process table (ps)' <<<"$out" \
+  && [ -n "$gpid" ] && case $(ps -o stat= -p "$gpid" 2>/dev/null) in '' | Z*) true ;; *) false ;; esac then
+  ok "...and so is one of a session of its own, seen before the table was lost"
+else
+  ko "a process seen before the table was lost: rc=$rc, process ${gpid:-never started} -- $out"
+  [ -z "$gpid" ] || kill -KILL "$gpid" 2>/dev/null
 fi
 # The limit holds until the group is gone: here a TERM cleanup fills the memory, after the suite's own
 # end or its timeout. It would be done inside the grace, so only the limit can stop it.
