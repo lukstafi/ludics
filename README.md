@@ -729,9 +729,9 @@ It also checks that `.github/ship-pr-merge-build` names every Ubuntu unit shard 
 `--foreign-env`, which CI's shards pass, runs the tests under the settings an execution leg
 forwards, each naming a box no fixture has, and under a `TMPDIR` that is a link, as on macOS
 (#2035): add it to `--modules` to reproduce a shard that is red only in CI.
-Every run gives its tests a scratch polling-budget directory in place of this box's, and refuses a
-temp directory inside a checkout, exit 2, before loading anything (#2117). A module run by
-`scripts/py -m unittest` has neither.
+Every run refuses a temp directory inside a checkout, exit 2, before loading anything (#2117); a
+module run by `scripts/py -m unittest` does not. Either way `ludics.tests` gives the tests a scratch
+polling-budget directory in place of this box's.
 It prints `--- <seconds>s: <module>` after each loaded module suite,
 using a monotonic clock. A module's final class/module teardown is counted in the next module's
 line, and the last module's in none. Imports and `load_tests` are excluded. All modules still
