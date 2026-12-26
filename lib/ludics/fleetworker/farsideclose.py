@@ -93,6 +93,14 @@ THE GATES, in order; the first that fails keeps the worktree, and says why.
     be one valid ``--regenerable`` value (no inline ``#`` comment, no extra words). Any read error
     (including a missing object in a partial clone), wrong mode, NUL/CR byte or line outside this
     grammar returns ``KEPT`` naming the file, ref and reason, removing and trimming nothing.
+  - A REPOSITORY INSIDE (ludics#2100). No git repository stands below the top: its commits may be nowhere
+    else, and git's status does not show a ``.git`` made over tracked files. One is any ``.git`` (a linked
+    worktree's or a submodule's file too, and whatever it holds), or any directory holding ``HEAD``,
+    ``objects`` and ``refs`` (a bare one), tracked or not, so a project that tracks such a fixture has its
+    worktrees kept. Looked for by a walk of the whole tree, ignored directories included, but not in the
+    ``--regenerable`` directories the gate above matched, from either source: the project declared those
+    rebuildable, and dune writes a ``.git`` of its own into every ``_build``. A tree the walk could not read
+    whole is kept.
   - HEAD exactly matches a concluded record's observed_sha for this wave and row's nonempty
     worker, execution host and exact checkout (trailing slash ignored), or is on a remote branch.
     Only full lowercase object IDs qualify. Requested/resolved revisions express intent, not an
@@ -113,10 +121,7 @@ unjudged: what stands there is unknown, not none.
 Every gate above applies to each, the two near-side ones a path can
 fail (a row not done names it, an outstanding record) read again for its own path, but three:
   - its uncommitted paths do not keep it: they are why it was set aside, and the verdict names them.
-    A git repository inside it does, since its commits may be nowhere else: any ``.git`` below its top (a
-    linked worktree's file too, whose detached commits its own HEAD alone holds), and any directory holding ``HEAD``, ``objects`` and ``refs`` (a bare one), tracked or not, looked for by a walk of
-    the whole tree, ignored directories included, since git's status shows only some of them. A tree the
-    walk could not read whole is kept;
+    A git repository among them does (A REPOSITORY INSIDE);
   - it must carry both of leg.WORKTREE's marks, the second naming this placement as where a leg moved it
     from, and be on no branch;
   - its HEAD is also proven by being the commit the mark names, the last one a leg checked out there, so
@@ -127,7 +132,7 @@ left dirty was never set aside: it is KEPT for a person, as any dirty one.
 
 THE VERDICTS, one line per word on stdout, ``FARSIDE <verdict> <box>:<path> (<task>): <why>``:
   REMOVED       every gate passed; ``git worktree remove``, never ``--force`` but for SET ASIDE, so a locked worktree
-                or one with initialized submodules is git's to refuse (KEPT, in git's words)
+                or one that had submodules is git's to refuse (KEPT, in git's words)
   TRIMMED       every gate passed but the last (the remote does not hold HEAD, or could not be
                 asked), and ``--regenerable`` directories were there: they alone were removed, and
                 the worktree stays, with its commits
@@ -306,18 +311,6 @@ if [ "$aside" = 1 ]; then
   marked=$(cat "$wdir/$leg_mark") || kept "cannot read the leg's mark on it"
   ! on_branch "$wt" || kept "a branch is checked out there"
   [ ! -e "$wdir/modules" ] || kept "it holds a submodule's repository"
-  # Its own commits go with a repository (SET ASIDE), so the walk's own exit closes the listing, as below.
-  nested="" walked=""
-  while IFS= read -r -d '' e; do
-    case "$e" in
-      "$wt/.git") ;;
-      find=*) walked=${e#find=} ;;
-      */HEAD) if [ -d "${e%/HEAD}/objects" ] && [ -d "${e%/HEAD}/refs" ]; then nested=${nested:-${e%/HEAD}}; fi ;;
-      *) nested=${nested:-${e%/*}} ;;
-    esac
-  done < <(LC_ALL=C find "$wt" \( -iname .git -o -name HEAD \) -print0 2>/dev/null; printf 'find=%s\0' "$?")
-  [ -z "$nested" ] || kept "a git repository of its own is in it: $(printf '%q' "$nested")"
-  [ "$walked" = 0 ] || kept "cannot look through all of it for a git repository of its own (find exit ${walked:-none})"
   state="set aside by a leg, with ${named:-no uncommitted path}" force=(--force)
 elif [ -n "$dirty" ]; then
   kept "$named"
@@ -392,6 +385,25 @@ while IFS= read -r -d '' e; do
   if [ -n "$hit" ]; then regen+=("${p%/}"); shown+=("$(printf '%q' "${p%/}")"); else other+=("$(printf '%q' "$p")"); fi
 done < <(git -C "$wt" status --porcelain -z --ignored=traditional --untracked-files=normal --ignore-submodules=none 2>/dev/null; printf 'status=%s\0' "$?")
 [ "$listed" = 0 ] || kept "cannot list its ignored paths (git status exit ${listed:-none})"
+# A REPOSITORY INSIDE (the header), said before the ignored data it may stand in, whose line asks for a
+# --regenerable. `-path` takes a glob, so each regenerable directory is escaped: it prunes itself alone.
+skip=()
+for r in ${regen[@]+"${regen[@]}"}; do
+  g=$(printf '%s/%s.' "$wt" "$r" | LC_ALL=C sed 's/[][*?\\]/\\&/g')
+  skip+=(-path "${g%.}" -prune -o)
+done
+# Its own commits go with a repository, so the walk's own exit closes the listing, as above.
+nested="" walked=""
+while IFS= read -r -d '' e; do
+  case "$e" in
+    "$wt/.git") ;;
+    find=*) walked=${e#find=} ;;
+    */HEAD) if [ -d "${e%/HEAD}/objects" ] && [ -d "${e%/HEAD}/refs" ]; then nested=${nested:-${e%/HEAD}}; fi ;;
+    *) nested=${nested:-${e%/*}} ;;
+  esac
+done < <(LC_ALL=C find "$wt" ${skip[@]+"${skip[@]}"} \( -iname .git -o -name HEAD \) -print0 2>/dev/null; printf 'find=%s\0' "$?")
+[ -z "$nested" ] || kept "a git repository of its own is in it: $(printf '%q' "$nested")"
+[ "$walked" = 0 ] || kept "cannot look through all of it for a git repository of its own (find exit ${walked:-none})"
 [ "${#other[@]}" -eq 0 ] || kept "ignored data that --regenerable does not name: ${other[*]:0:3}$([ "${#other[@]}" -le 3 ] || printf ' and %s more' "$((${#other[@]} - 3))")"
 head=$(git -C "$wt" rev-parse --verify -q 'HEAD^{commit}') || kept "cannot read HEAD"
 # Exact registry evidence is sufficient even after a rebase removed the old remote branch tip.

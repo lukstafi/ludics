@@ -217,52 +217,132 @@ class Far(Fixture):
                 self.assertIn(why, said)
                 self.assertTrue((wt / "stray").exists())
 
-    def test_a_repository_inside_a_worktree_set_aside_keeps_it_with_its_only_commits(self) -> None:
-        def init(at: Path, *how: str) -> Path:
-            self.git(self.tmp, "init", "-q", *how, str(at))
-            return at
+    def init(self, at: Path, *how: str) -> Path:
+        self.git(self.tmp, "init", "-q", *how, str(at))
+        return at
 
+    def tracked(self, wt: Path, name: str) -> Path:
+        (wt / name).mkdir(parents=True)
+        (wt / name / "f").write_text("x\n")
+        self.git(wt, "add", "-f", name)
+        return wt / name
+
+    def only(self, at: Path) -> str:
+        """A commit that the repository at ``at`` alone holds."""
+        tree = self.git(at, "hash-object", "-t", "tree", "-w", "/dev/null").strip()
+        only = self.git(at, "commit-tree", tree, "-m", "only here").strip()
+        self.git(at, "update-ref", "refs/heads/only", only)
+        return only
+
+    def shapes(self) -> list[Callable[[Path], Path]]:
+        """The ways a repository stands inside a worktree, each given the worktree and returning the repository."""
         def clone(wt: Path) -> Path:
-            return init(wt / "a clone")
+            return self.init(wt / "a clone")
 
         def staged(wt: Path) -> Path:
             self.git(clone(wt), "commit", "-q", "--allow-empty", "-m", "so that it can be added")
-            self.git(wt, "add", "a clone")
+            self.git(wt, "add", "-f", "a clone")
             return wt / "a clone"
 
         def over_tracked_files(wt: Path) -> Path:
-            (wt / "dir").mkdir()
-            (wt / "dir" / "f").write_text("x\n")
-            self.git(wt, "add", "dir")
-            return init(wt / "dir")
+            return self.init(self.tracked(wt, "dir"))
 
         def bare(wt: Path) -> Path:
-            return init(wt / "backup.git", "--bare")
+            return self.init(wt / "backup.git", "--bare")
 
         def ignored(wt: Path) -> Path:
-            return init(wt / "_build" / "deps" / "x")
+            return self.init(wt / "_build" / "deps" / "x")
 
         def ignored_bare(wt: Path) -> Path:
-            return init(wt / "_build" / "cache", "--bare")
+            return self.init(wt / "_build" / "cache", "--bare")
 
         def separate(wt: Path) -> Path:
-            return init(wt / "s", f"--separate-git-dir={wt / 'elsewhere'}")
+            return self.init(wt / "s", f"--separate-git-dir={wt / 'elsewhere'}")
 
         def linked(wt: Path) -> Path:  # its git directory is the outer repository's, outside the tree
             self.git(wt, "worktree", "add", "-q", "--detach", str(wt / "linked"))
             return wt / "linked"
 
-        for n, shape in enumerate((clone, staged, over_tracked_files, bare, ignored, ignored_bare, separate, linked)):
+        return [clone, staged, over_tracked_files, bare, ignored, ignored_bare, separate, linked]
+
+    def kept_for_its_repository(self, wt: Path, at: Path, *regenerable: str, observed: str = "", aside: bool = False) -> None:
+        only = self.only(at)
+        verdict, why = self.close(wt, *regenerable, observed=observed, aside=aside)
+        self.assertEqual(verdict, "KEPT", why)
+        self.assertIn("a git repository of its own is in it: ", why)
+        self.assertEqual(self.git(at, "rev-parse", "refs/heads/only").strip(), only)
+
+    def test_a_repository_inside_a_worktree_set_aside_keeps_it_with_its_only_commits(self) -> None:
+        for n, shape in enumerate(self.shapes()):
             with self.subTest(shape=shape.__name__):
                 wt, _ = self.left(f"n{n}")
+                self.kept_for_its_repository(wt, shape(wt), aside=True)
+
+    def test_a_repository_inside_an_ordinary_worktree_keeps_it_with_its_only_commits(self) -> None:
+        # What git would show is committed or ignored, so that no earlier gate keeps the tree.
+        (self.co / ".git" / "info" / "exclude").write_text("*\n")
+        for n, shape in enumerate(self.shapes()):
+            with self.subTest(shape=shape.__name__):
+                wt = self.worktree(f"n{n}", build=False)
                 at = shape(wt)
-                tree = self.git(at, "hash-object", "-t", "tree", "-w", "/dev/null").strip()
-                only = self.git(at, "commit-tree", tree, "-m", "only here").strip()
-                self.git(at, "update-ref", "refs/heads/only", only)
-                verdict, why = self.close(wt, "_build", aside=True)
-                self.assertEqual(verdict, "KEPT")
-                self.assertIn("a git repository of its own is in it: ", why)
-                self.assertEqual(self.git(at, "rev-parse", "refs/heads/only").strip(), only)
+                self.git(wt, "commit", "-q", "--allow-empty", "-m", "outer")
+                self.assertEqual(self.git(wt, "status", "--porcelain"), "")
+                self.kept_for_its_repository(wt, at, observed=self.git(wt, "rev-parse", "HEAD").strip())
+
+    def test_a_repository_over_tracked_files_is_found_wherever_its_git_directory_is(self) -> None:
+        def separate(wt: Path, at: Path) -> None:
+            self.init(at, f"--separate-git-dir={wt / '_build' / 'elsewhere'}")
+
+        def linked(wt: Path, at: Path) -> None:
+            self.git(wt, "worktree", "add", "-q", "--detach", str(wt / "linked"))
+            (wt / "linked" / ".git").rename(at / ".git")
+            shutil.rmtree(wt / "linked")
+
+        cases: list[Callable[[Path, Path], object]] = [lambda wt, at: self.init(at), separate, linked]
+        for n, make in enumerate(cases):
+            for unproven in (False, True):  # with HEAD unproven it would be trimmed, which is no KEPT either
+                with self.subTest(case=n, unproven=unproven):
+                    wt = self.worktree(f"o{n}{unproven}")
+                    at = self.tracked(wt, "deep/dir")
+                    self.git(wt, "commit", "-q", "-m", "outer")
+                    make(wt, at)
+                    head = "" if unproven else self.git(wt, "rev-parse", "HEAD").strip()
+                    self.kept_for_its_repository(wt, at, "_build", observed=head)
+                    self.assertTrue((wt / "_build" / "default" / "o").exists())
+
+    def test_a_repository_inside_a_regenerable_directory_goes_with_it(self) -> None:
+        for aside in (False, True):
+            with self.subTest(aside=aside):
+                wt = self.left("w")[0] if aside else self.worktree("w")
+                self.init(wt / "_build" / "deps" / "x")
+                self.init(wt / "_build" / "cache", "--bare")
+                (wt / "_build" / ".git").touch()  # as dune writes one into its sandbox directory
+                self.assertEqual(self.close(wt, "_build", aside=aside)[0], "REMOVED")
+                self.assertFalse(wt.exists())
+
+    def test_a_regenerable_directory_hides_no_repository_beside_it_whatever_its_path_holds(self) -> None:
+        # The walk leaves a directory out by a glob: these paths, read as one, would match the other's too.
+        for n, (named, beside) in enumerate((("x*", "xyz"), ("x?z", "xyz"), ("x[y]z", "xyz"), ("x\\yz", "xyz"))):
+            with self.subTest(named=named):
+                wt = self.worktree(f"g[{n}]*")
+                self.tracked(wt, named)
+                at = self.tracked(wt, f"{beside}/_build")
+                self.git(wt, "commit", "-q", "-m", "outer")
+                head = self.git(wt, "rev-parse", "HEAD").strip()
+                self.init(wt / named / "_build" / "clone")
+                verdict, why = self.close(wt, "**/_build", dry=True, observed=head)
+                self.assertEqual(verdict, "WOULD-REMOVE", why)
+                self.init(at)
+                self.kept_for_its_repository(wt, at, "**/_build", observed=head)
+
+    @unittest.skipIf(os.geteuid() == 0, "root opens every directory")
+    def test_a_directory_the_walk_cannot_read_keeps_the_worktree(self) -> None:
+        wt = self.worktree("w")
+        (wt / "shut").mkdir(mode=0)
+        self.addCleanup((wt / "shut").chmod, 0o700)
+        self.assertEqual(self.close(wt, "_build"),
+                         ("KEPT", "cannot look through all of it for a git repository of its own (find exit 1)"))
+        self.assertTrue((wt / "_build" / "default" / "o").exists())
 
     def test_a_worktree_whose_name_is_anothers_and_a_number_is_not_taken_with_it(self) -> None:
         # `w` closes while a run still holds `w.1`, whose name and set-aside trees are not `w`'s.
