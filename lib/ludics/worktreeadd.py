@@ -18,8 +18,9 @@ once, with git's words:
 - the new worktree is not there: a post-checkout hook can fail an ``add`` that made it.
 - where a new branch was asked for, there is none of that name, or it is at the commit asked for. git
   makes the branch, refusing a name that is taken, before it reads the other worktrees, and leaves it
-  when it dies there: so it is this ``add``'s, and the next try checks it out, since git would refuse
-  to make it twice. One that has moved is another's by now.
+  when it dies there: so it is this ``add``'s, and it is deleted (if it is still at that commit, one
+  step of ``update-ref``) for the next try to make again. One that has moved is another's by now.
+  Checking it out instead would take whatever commit it was moved to meanwhile.
 Not covered: the same read by another git command (``worktree list``, ``branch -d``).
 """
 
@@ -74,16 +75,17 @@ def worktree_add(checkout: str, path: str, rev: str, *, new_branch: str = "", de
         # Absence is asked last: a worktree's removal may take the file at any point before the read ends.
         return not os.path.exists(file)
 
+    ref = f"refs/heads/{new_branch}"
     how = ["-b", new_branch] if new_branch else ["--detach"] if detach else []
     for left in reversed(range(TRIES)):
         done = git(*config, "worktree", "add", "--quiet", *how, "--", path, rev)
         if (done.rc == 0 or left == 0 or os.path.lexists(os.path.join(checkout, path, ".git"))
                 or not half_written(done.stderr)):
             return done
-        if new_branch and (made := tip(f"refs/heads/{new_branch}")):
-            if made != tip(rev):
+        if new_branch and tip(ref):
+            at = tip(rev)  # never empty below: update-ref would take that for any commit
+            if not at or git("update-ref", "-d", ref, at).rc != 0:
                 return done
-            how, rev = [], new_branch
         time.sleep(PAUSE)
     raise AssertionError("unreachable: the last try returns")
 
@@ -101,7 +103,7 @@ half_written() {
   { [ -f "$file" ] && cat -- "$file" >/dev/null 2>&1; } || [ ! -e "$file" ]
 }
 worktree_add() {
-  local co="$1" wt="$2" rev="$3" new="${4:-}" made="" said="" rc=0 left=""" + str(TRIES) + r"""
+  local co="$1" wt="$2" rev="$3" new="${4:-}" at="" said="" rc=0 left=""" + str(TRIES) + r"""
   if [ -n "$new" ]; then
     set -- -b "$new" -- "$wt" "$rev"
   else
@@ -111,9 +113,9 @@ worktree_add() {
     rc=0; left=$((left - 1))
     said=$(LANGUAGE=C git -C "$co" worktree add --quiet "$@" </dev/null 2>&1) || rc=$?
     [ "$rc" != 0 ] && [ "$left" -gt 0 ] && [ ! -e "$wt/.git" ] && half_written "$co" "$said" || break
-    if [ -n "$new" ] && made=$(git -C "$co" rev-parse --verify --quiet "refs/heads/$new^{commit}"); then
-      [ "$made" = "$(git -C "$co" rev-parse --verify --quiet "$rev^{commit}")" ] || break
-      set -- -- "$wt" "$new"
+    if [ -n "$new" ] && git -C "$co" show-ref --verify --quiet "refs/heads/$new"; then
+      at=$(git -C "$co" rev-parse --verify --quiet "$rev^{commit}") &&
+        git -C "$co" update-ref -d "refs/heads/$new" "$at" 2>/dev/null || break
     fi
     sleep """ + str(PAUSE) + r"""
   done
