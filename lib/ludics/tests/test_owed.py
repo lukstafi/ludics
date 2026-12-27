@@ -2,6 +2,7 @@
 
 import ast
 import contextlib
+import json
 import os
 import re
 import shlex
@@ -386,7 +387,7 @@ class SideBySide(unittest.TestCase):
     def test_several_suites_are_one_command_and_one_is_as_it_was(self) -> None:
         def select(*paths: str) -> list[str]:
             done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", *paths], cwd=str(ROOT))
-            return [line for line in done.stdout.splitlines() if not line.startswith("#")]
+            return [line for line in done.stdout.splitlines() if not line.startswith(("#", owed.UNIT_RUN))]
 
         cleanup = "ship-pr/scripts/test-post-merge-cleanup.sh"
         self.assertEqual(select("scripts/test-py.sh"), [f"{BASH} scripts/test-py.sh"])
@@ -585,6 +586,80 @@ class CommentsOnly(unittest.TestCase):
         ):
             with self.subTest(old=old):
                 self.assertIn(FLEET, self.select(path, old, new))
+
+    def test_which_lines_of_a_shell_file_are_comments(self) -> None:
+        for name, text in (
+            ("the header", "#!/bin/sh\n# one\nx\n"), ("a block", "if x; then\n  # one\n  y\nfi\n"), ("a function", "f() {\n# one\nx\n}\n"),
+            ("a pipe", "x |\n# one\ny\n"), ("a list", "a=(\n# one\nx)\n"),  # not one in a $( ), which Bash 3.2 does not parse
+            ("after a here-document", "cat <<E\nt\nE\n# one\n"), ("the end", "x\n# one"),
+        ):
+            with self.subTest(name):
+                self.assertTrue(owed.same_commands(text, text.replace("# one", "# two\n\n\t# three")))
+                self.assertTrue(owed.same_commands(text, text.replace("# one", "")))  # a deletion, and next an insertion
+                self.assertTrue(owed.same_commands(text.replace("# one", ""), text))
+                self.assertFalse(owed.same_commands(text, text.replace("# one", "z")))
+        for name, text in (
+            ("a here-document", "cat <<E\n# one\nE\n"), ("a quoted one", "cat <<'E'\nt\n# one\nE\n"), ("its last line", "cat <<'# one'\n# one\n"),
+            ("one in a substitution", "x=$(cat <<E\n# one\nE\n)\n"), ("a string", "x='\n# one\n'\n"), ("another", 'x="\n# one\n"\n'),
+            ("a default", "x=${y:-\n# one\n}\n"), ("backquotes", "x=`\n# one\n`\n"), ("a continued line", "x a\\\n# one\ny\n"),
+            ("line 1", "#!/bin/sh # one\nx\n"), ("after code", "x  # one\n"), ("past an error", "x)\n# one\n"), ("a string never closed", "x='\n# one\n"),
+        ):
+            with self.subTest(name):
+                self.assertFalse(owed.same_commands(text, text.replace("# one", "# two")))
+        self.assertFalse(owed.same_commands("cat <<E\nt\nE\n", "cat <<E\n\nt\nE\n"))  # a blank line of a text
+
+    def test_a_shell_comment_owes_the_runs_that_may_read_the_file(self) -> None:
+        review = "ship-pr/scripts/test-pr-review-"
+        for path, still, left_out in (
+            ("scripts/py", {"scripts/test-py.sh", "scripts/test-check-scratch-dirs.sh", "scripts/test-preflight.sh"},
+             {FLEET, review + "lib.sh", "issue-wave/scripts/test-fleet-execution.py"}),
+            # The base library also writes a suite that sources this one, by its name.
+            (review + "lib.sh", {review + name for name in ("lib.sh", "base-lib.sh", "base-red.sh")}, {review + "merge.sh"}),
+            (review + "merge.sh", {review + "merge.sh"}, set[str]()),
+            # Not in RUN_ONLY, and the launcher suite reads its own text.
+            ("issue-wave/scripts/fleet-worker.sh", {FLEET, review + "merge.sh"}, set[str]()), (FLEET, {FLEET}, set[str]()),
+        ):
+            with self.subTest(path):
+                comment, code = (self.select(path, "# one\nx\n", new) for new in ("# two\nx\n", "# one\ny\n"))
+                self.assertLessEqual(still, comment.keys())
+                self.assertFalse(left_out & comment.keys())
+                self.assertLessEqual(still | left_out, code.keys())
+
+    def test_no_suite_said_to_run_a_file_applies_a_text_tool_to_it(self) -> None:
+        """A floor under RUN_ONLY, whose entries are a reading: a use on one line, by the file's own name."""
+        mapping = suitemap.read_suite_map(Report(actions=False), self.tree)
+        assert mapping is not None
+        tool = r"\b(?:cat|grep|sed|awk|head|tail|diff|cmp|wc|cksum|shasum|sha256sum|sort)\b[^|;&>]*"
+        for path, patterns in owed.RUN_ONLY.items():
+            line = {run[0] for run in mapping[path]}
+            name = re.escape("/".join(path.split("/")[-2:]))
+            reads = re.compile(rf"{tool}{name}(?![\w.-])|<\s*\S*{name}(?![\w.-])|{name}\S*\.(?:read_|open)|open\([^)]*{name}")
+            for planted in (f'grep -q x "$ROOT/{path}"', f'while read -r l; do :; done <"$ROOT/{path}"', f'(ROOT / "{path}").read_text()'):
+                self.assertRegex(planted, reads)
+            for pattern in patterns:
+                suites = [suite for suite in line if fnmatchcase(suite, pattern)]
+                self.assertTrue(suites, pattern)
+                for suite in suites:
+                    code = [text for text in (self.tree.read(suite) or "").split("\n") if not text.lstrip().startswith("#")]
+                    self.assertEqual([text for text in code if reads.search(text)], [], suite)
+
+    def test_a_change_to_which_files_a_file_names_owes_this_module(self) -> None:
+        farside = "lib/ludics/fleetworker/farside.py"
+        for path, old, new, want in (
+            (FLEET, "x\n", f"x {farside}\n", True), (FLEET, f"x {farside}\n", "x\n", True),  # #2227's own case
+            (FLEET, f"x {farside}\n", f"y\nz {farside}\n", False), (FLEET, "x\n", f"x\n# {farside}\n", False),
+            (FLEET, "x farside.py\n", f"x {farside}\n", False),  # the same file in other words
+            (FLEET, "x\n", "x lib/ludics/m.py other/farside.py\n", False), (FLEET, "x\n", "x scripts/py\n", False),
+            ("lib/ludics/cli.py", "x = 1\n", "x = 'farside.py'\n", True), ("lib/ludics/cli.py", "x = 1\n", '"""farside.py"""\nx = 1\n', False),
+            ("scripts/run-suites.sh", "x\n", f"x {farside}\n", True), ("README.md", "x\n", f"x {farside}\n", False),
+        ):
+            with self.subTest(path=path, new=new), patch.object(owed.Change, "sources", return_value=(old, new)):
+                self.assertEqual(owed.renames(owed.Change(path, ("a", "b")), self.tree), want)
+        with patch.object(Tree, "read", return_value="x\n"):  # no two versions to compare, and no name left
+            self.assertTrue(owed.renames(owed.Change(FLEET), self.tree))
+        with patch.object(owed.Change, "sources", return_value=("x\n", f"x {farside}\n")):
+            selected, notes, _ = owed.owe([owed.Change("scripts/wake-lab.sh", ("a", "b"))], self.tree, {"scripts/wake-lab.sh": []})
+        self.assertEqual((selected, notes), ({owed.OWN_TEST: set()}, ["# test_owed judges which files scripts/wake-lab.sh names"]))
 
     def test_who_names_a_file(self) -> None:
         for text, named in (
@@ -848,6 +923,7 @@ class CommittedRange(unittest.TestCase):
         try:
             target.write_text(text + "# edit\n", encoding="utf-8")
             dirty, named = select(), select("--head", "main")
+            refused, carried = select("--carry", "main"), select("--head", "HEAD", "--carry", "main")
             git(self.tmp, "add", path)
             staged = select()
             # The index alone holds the edit now, and `git diff HEAD` would say nothing.
@@ -859,6 +935,9 @@ class CommittedRange(unittest.TestCase):
         self.assertEqual((clean.stdout, named.stdout), ("", ""))
         for done in (dirty, staged, undone):
             self.assertEqual((done.rc, done.stdout), (clean.rc, f"# uncommitted changes were not read, in {path}\n"))
+        # A verdict beside the edit read as one of it, and the same call voided the run once it was committed.
+        self.assertEqual((refused.rc, refused.stdout, carried.rc), (2, "", 0))
+        self.assertIn(f"there are uncommitted changes in {path}: commit them", refused.stderr)
 
     def test_merge_build_without_its_neighbours(self) -> None:
         shards = f"{BASH} python3 scripts/test-python-shards.py"
@@ -908,6 +987,10 @@ class Inputs(unittest.TestCase):
         for part in owed.SECTION_READS:
             self.assertTrue([name for name in sections if part in name], part)
 
+    def test_pyright_reads_lib_alone(self) -> None:
+        settings = json.loads((ROOT / "pyrightconfig.json").read_text(encoding="utf-8"))
+        self.assertEqual((settings["include"], settings["executionEnvironments"]), (["lib"], [{"root": "lib"}]))
+
     def test_a_carry_note_quotes_the_suite(self) -> None:
         tree, name = Tree(str(ROOT)), "scripts/test-choice[1]'s.sh"
         for changed, head, tail in ((["LICENSE"], ["void"], [",", "which", "reads", "LICENSE"]), ([], ["still", "counts"], [])):
@@ -926,6 +1009,8 @@ class Inputs(unittest.TestCase):
             (FLEET, "the real checkout under the README's install loops", "after-merge/SKILL.md", True),
             (FLEET, "gemini workers", "after-merge/SKILL.md", True), (FLEET, "board", "after-merge/SKILL.md", False),
             (FLEET, "board", BASH, True), (owed.PYRIGHT, "", BASH, False), (owed.PYRIGHT, "", "lib/ludics/cli.py", True),
+            (owed.PYRIGHT, "", "scripts/run-python-tests.py", False), (owed.PYRIGHT, "", "lib/ludics/README.md", False),
+            (owed.PYRIGHT, "", "pyrightconfig.json", True),
             (review + "lib.sh", "", "lib/ludics/proc.py", True), (review + "lib.sh", "", "lib/ludics/fleetworker/board.py", False),
             (review + "merge.sh", "", "lib/ludics/fleetworker/board.py", True),
             (review + "merge.sh", "", review + "lib.sh", True), (review + "merge.sh", "", review + "watch.sh", False),

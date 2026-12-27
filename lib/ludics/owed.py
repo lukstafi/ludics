@@ -53,13 +53,30 @@ whose code names it. Code is a Python string that is no docstring, the module of
 a shell line that is no comment. A reader that finds the file by a glob is not seen: those are the lint guards, preflight's
 to run at every push, and unit modules, whose full run is CI's. cijobs.py does not narrow by this.
 
+A shell file has the same rule for an edit confined to its comment lines, which are (closed):
+- a line that is blank, or whose first character past blanks is `#`, but for a `#!` line 1;
+- in a run of such lines whose first one bash reads as a command: with `( ;; )` in its place, `bash -n`
+  must report a syntax error at that very line. In a here-document or a quoted string it reports none;
+- and not after a line that ends in a backslash, which the first one may continue.
+A comment after code on its line is code, and so is whatever bash cannot tell. An added or deleted
+comment line moves the line numbers bash prints, and that is not looked at. The words of a shell file that
+name another do not say whether it is run or read, so what such an edit still owes is not read from them:
+- of a file in RUN_ONLY, each run of its line but the suites listed there;
+- of a suite, itself, each suite that sources it and names it in a line beside, and those that source such a one;
+- of any other shell file, the launcher suite among them, all that another edit owes.
+
+A changed file of the checkout that may name others, as that rule reads them (a suite, a module, a script), also
+owes test_owed when the Python files its code names are not the same ones as before, or when no two versions were
+compared: its cases hold live files to the runs that may read them as text.
+
 --carry SHA says of each owed run whether its green at SHA still counts, by whole file, and prints
 the commands of the void ones alone. A run is void when it reads a path that differs between SHA and
 the head or, where the base moved, between the two merge bases. It reads its own file, what the printed
 command runs before the suite, what INPUTS and SECTION_READS record, and every path whose line in the map selects it. A
 run INPUTS leaves out reads every path, and so does each unit module. A CI-only suite gets no verdict,
 since CI runs it at each head. It cannot tell whether SHA had
-a green, of a clean tree. Otherwise this reports selection only, never coverage.
+a green, of a clean tree. It judges commits, so with --head left out it refuses (exit 2) tracked files that have
+uncommitted changes. Otherwise this reports selection only, never coverage.
 """
 
 import ast
@@ -67,7 +84,7 @@ import functools
 import os
 import re
 import shlex
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
@@ -157,6 +174,14 @@ SECTION_READS: dict[str, tuple[str, ...]] = {
     "section call listing": ("scripts/check-silent-setup.sh",),
     "section leftover check": ("scripts/check-silent-setup.sh",),
 }
+SHELL = (".sh", "/py")
+# The suites whose every use of a shell file runs or copies it, their modules' uses included, by a reading
+# of each: its comments cannot reach their verdict. One that is not listed, a new one say, stays owed.
+RUN_ONLY: dict[str, tuple[str, ...]] = {
+    "scripts/py": (FLEET, "issue-wave/scripts/test-fleet-execution.py", "issue-wave/scripts/test-cache-misses.py",
+                   PR_REVIEW, "ship-pr/scripts/test-post-merge-cleanup.sh"),
+}
+OWN_TEST = UNITS + "test_owed.py"
 
 
 def git(*args: str) -> str:
@@ -435,11 +460,48 @@ def guards(tree: Tree, path: str) -> list[str]:
             if any(fnmatchcase(path, spec) for spec in " ".join(row[2:]).split())]
 
 
+def comment_runs(source: str) -> tuple[list[str], list[tuple[int, int]]]:
+    """The lines that are neither blank nor start with `#`, and before each, and at the end, the run of
+    the others, as its first line and the one past its last."""
+    code: list[str] = []
+    runs: list[tuple[int, int]] = []
+    start = 0
+    lines = source.split("\n")
+    for i, line in enumerate(lines):
+        if line.strip(" \t")[:1] not in ("", "#") or (i == 0 and line.startswith("#!")):
+            code.append(line)
+            runs.append((start, i))
+            start = i + 1
+    return code, [*runs, (start, len(lines))]
+
+
+def is_comment(lines: list[str], at: int) -> bool:
+    """Whether bash reads the line as one where a command may start (the module docstring's rule)."""
+    if at and lines[at - 1].endswith("\\"):
+        return False
+    text = "\n".join([*lines[:at], "( ;; )", *lines[at + 1:]]).encode("latin1")
+    parsed = proc.run_tool("bash", ["--noprofile", "--norc", "-n"], stdin=text, env={"PATH": os.defpath})
+    return bool(re.match(rf".*: line {at + 1}: syntax error near unexpected token `(\(|;;)'", parsed.stderr))
+
+
+def same_commands(old: str, new: str) -> bool:
+    """Whether two versions of a shell file differ in comment lines alone."""
+    (code, before), (new_code, after) = comment_runs(old), comment_runs(new)
+    if code != new_code:
+        return False
+    was, now = old.split("\n"), new.split("\n")
+    changed = [(one, two) for one, two in zip(before, after, strict=True) if was[slice(*one)] != now[slice(*two)]]
+    return all(is_comment(lines, start) for one, two in changed
+               for lines, (start, end) in ((was, one), (now, two)) if start != end)
+
+
 def comments_only(change: Change) -> bool:
-    """Whether the two versions of a Python file are the same code."""
-    if not change.blobs or not change.path.endswith(".py"):
+    """Whether the two versions of a Python or shell file are the same code."""
+    if not change.blobs or not change.path.endswith((".py", *SHELL)):
         return False
     old, new = change.sources()
+    if not change.path.endswith(".py"):
+        return same_commands(old, new)
     shebangs = {text.split("\n", 1)[0] if text.startswith("#!") else "" for text in (old, new)}
     try:
         trees = {ast.dump(ast.parse(text.encode("latin1"))) for text in (old, new)}
@@ -467,23 +529,48 @@ def spoken(path: str, text: str) -> Iterator[str]:
             yield node.value.id + ".py"
 
 
-def names(tree: Tree, reader: str, path: str) -> bool:
-    """Whether the reader's code names the file, by its base name and any directory written before it."""
+def spells(texts: Iterable[str], path: str) -> bool:
+    """Whether one of the texts names the file, by its base name and any directory written before it."""
     folder, _, name = path.rpartition("/")
     spelled = re.compile(rf"(?:([\w.-]*)/)?(?<![\w.-]){re.escape(name)}(?![\w-])")
     return any(match[1] in (None, "", ".", "..", folder.rpartition("/")[2])
-               for text in spoken(reader, tree.read(reader) or "") for match in spelled.finditer(text))
+               for text in texts for match in spelled.finditer(text))
+
+
+def names(tree: Tree, reader: str, path: str) -> bool:
+    return spells(spoken(reader, tree.read(reader) or ""), path)
+
+
+def readers(tree: Tree) -> dict[str, str]:
+    """The files beside the suites whose code may name another one, each with its key in the map. Not
+    preflight.sh, which names files as the triggers of the guards it runs."""
+    known = set(sm.suites(tree))
+    keys = {f"{sm.PACKAGE}/{module}": module for module in sm.modules(tree)}
+    return keys | {script: script for script in tree.files("scripts/*", "*/scripts/*", "*/hooks/*")
+                   if script.endswith((".py", *SHELL)) and script not in known and script != PREFLIGHT}
+
+
+def renames(change: Change, tree: Tree) -> bool:
+    """Whether the Python files that the changed file's code names may be other ones than before."""
+    others = {*sm.suites(tree), *readers(tree)}
+    if change.path not in others:
+        return False
+    if not change.blobs:
+        return True
+    old, new = change.sources()
+    before, after = ({word for text in spoken(change.path, version) for word in re.findall(r"[\w./-]+", text)}
+                     for version in (old, new))
+    moved = before ^ after  # few words, where a suite's own are many
+    return any(spells(moved, path) and spells(before, path) != spells(after, path)
+               for path in others if path.endswith(".py") and path != change.path)
 
 
 def read_as_text(path: str, line: list[tuple[str, ...]], tree: Tree, mapping: sm.SuiteMap) -> list[tuple[str, ...]]:
-    """The runs of the file's line that may read it as text (the module docstring's rule). preflight.sh
-    names files too, but as the triggers of the guards it runs."""
-    known = set(sm.suites(tree))
+    """The runs of the file's line that may read it as text (the module docstring's rule)."""
+    if path in RUN_ONLY:
+        return [run for run in line if not any(fnmatchcase(run[0], suite) for suite in RUN_ONLY[path])]
     suites = {run[0] for run in line if names(tree, run[0], path)}
-    keys = {f"{sm.PACKAGE}/{module}": module for module in sm.modules(tree)}
-    keys |= {script: script for script in tree.files("scripts/*", "*/scripts/*", "*/hooks/*")
-             if script.endswith((".py", ".sh", "/py")) and script not in known and script != PREFLIGHT}
-    for reader, key in keys.items():
+    for reader, key in readers(tree).items():
         if reader != path and names(tree, reader, path):
             if key not in mapping:  # nothing says which suites run this reader
                 return line
@@ -491,14 +578,25 @@ def read_as_text(path: str, line: list[tuple[str, ...]], tree: Tree, mapping: sm
     return [run for run in line if run[0] in suites]
 
 
+def source_line(library: str) -> re.Pattern[str]:
+    return re.compile(rf"""(?m)^[ \t]*(?:source|\.)[ \t]+["']?(?:[^\s"']*/)?{re.escape(library.rpartition("/")[2])}(?=["'\s]|$)""")
+
+
 def sourcing(tree: Tree, library: str) -> list[str]:
     """The suites whose own lines source this one, or source one that does."""
     texts = {suite: tree.read(suite) or "" for suite in sm.suites(tree) if suite.endswith(".sh")}
     found = [library]
     for one in found:
-        line = re.compile(rf"""(?m)^[ \t]*(?:source|\.)[ \t]+["']?(?:[^\s"']*/)?{re.escape(one.rpartition("/")[2])}(?=["'\s]|$)""")
+        line = source_line(one)
         found += [suite for suite, text in texts.items() if suite not in found and line.search(text)]
     return found[1:]
+
+
+def rereading(tree: Tree, library: str) -> list[str]:
+    """Of the suites that source this one, those that also name it beside that line, and each that sources such a one."""
+    found = [suite for suite in sourcing(tree, library)
+             if spells(spoken(suite, source_line(library).sub("", tree.read(suite) or "")), library)]
+    return [*dict.fromkeys([*found, *(suite for one in found for suite in sourcing(tree, one))])]
 
 
 @functools.cache
@@ -638,14 +736,16 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
     line: list[tuple[str, ...]] = []
     key = sm.TEMPLATES if path.startswith(sm.TEMPLATES) else path
     module = path.removeprefix(sm.PACKAGE + "/")
-    quiet = comments_only(change)
+    # Of any other shell file nothing says which suites only run it.
+    quiet = (path.endswith(".py") or path in RUN_ONLY or path in known - {FLEET}) and comments_only(change)
     if path == FLEET and path in known:
         selected, why = fleet_sections(change, tree)
         listed = shlex.join([u(name) for name in selected])
         notes.append(f"# {FLEET} changed: {listed}" if selected else f"# {FLEET} changed: all sections, {why}")
         line = [(path, *selected)]
     elif path in known:
-        line = [] if quiet else [(path,), *((suite,) for suite in sourcing(tree, path))]
+        if not (quiet and path.endswith(".py")):
+            line = [(path,), *((suite,) for suite in (rereading if quiet else sourcing)(tree, path))]
         if fnmatchcase(path, PR_REVIEW):
             at = cuts(tree, SKILL_SCRIPTS, "PR_REVIEW_HOSTILE_CUTS")
             line.append((HOSTILE_RUNNER, f"{sum(cut <= path.rpartition('/')[2] for cut in at)}/{len(at) + 1}"))
@@ -731,6 +831,9 @@ def owe(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, lis
             add(runs, path, *args)
         if not selected:
             bare.append(change.path)
+        if renames(change, tree):
+            add(runs, OWN_TEST)
+            result.append(f"# test_owed judges which files {shell_quote(u(change.path))} names")
     if any(reads(PYRIGHT, "", change.path) for change in diff):
         add(runs, PYRIGHT)
     return runs, result, bare
@@ -806,8 +909,11 @@ def run(args: list[str]) -> int:
         unread = sorted({path for against in (["--cached", "HEAD"], []) for path in
                          git("diff", "--name-only", "-z", *against, "--").split("\0")[:-1]})
         if unread:
-            cli.say(f"# uncommitted changes were not read, in {shell_quote(u(lat(unread[0])))}"
-                    + (f" and {len(unread) - 1} more" if len(unread) > 1 else ""))
+            where = shell_quote(u(lat(unread[0]))) + (f" and {len(unread) - 1} more" if len(unread) > 1 else "")
+            if since:
+                cli.exit_with(2, f"--carry judges commits, and there are uncommitted changes in {where}:"
+                                 " commit them, or leave them out with --head HEAD")
+            cli.say(f"# uncommitted changes were not read, in {where}")
     for line in commands(diff, tree, mapping, since):
         cli.say(line)
     return 0

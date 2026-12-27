@@ -321,7 +321,7 @@ over a rebase or added commits alike, as the wave brief's *Which green counts* s
 (`issue-wave/templates/shared/landing.md`; the review checkpoint applies the same rule). So either
 edit also voids the green of every other run the PR owes that reads the edited file.
 Add `--carry SHA`, the commit of an earlier green, to have `owed` say so of each owed run and print
-the commands of the void ones alone.
+the commands of the void ones alone. It judges commits, so commit first: it refuses uncommitted changes.
 
 From the checkout root, `scripts/py -m ludics.owed --base origin/main` prints the union for
 the committed diff from the merge base to HEAD. Add `--head REF` to inspect another tip against
@@ -336,8 +336,9 @@ next. The unit modules are one `run-python-tests.py --modules` command. The suit
 last, as one `scripts/run-bash32.sh --jobs` command that runs them side by side (#217), after the
 launcher's own commands, each made to fit a slot: a pair of shards of a whole run, or as many selected
 sections as fit by the times in `test-fleet-worker.sh`'s `--jobs` table (#2181). A section missing
-from that table has a command of its own. An edit to Python comments alone
-owes only the runs that may read the file as text. The notes name uncovered paths for a person to
+from that table has a command of its own. An edit to comments alone, of a Python file, `scripts/py` or a shell suite,
+owes only the runs that may read the file as text. For `scripts/py` those are the ones that `RUN_ONLY` in `owed.py` does not
+list; add a shell file there once its suites have been read. The notes name uncovered paths for a person to
 assess, where two versions of a module that has parts first differ outside them, and uncommitted
 changes, which are not read. See `owed.py` for the exact boundaries.
 `scripts/py -m ludics.bash5 <pr>` joins that list with the jobs that ran it at the PR's head and prints
