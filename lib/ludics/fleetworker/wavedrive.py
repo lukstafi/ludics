@@ -1170,9 +1170,9 @@ def read_queue(wave: Wave) -> tuple[dict[str, int], list[Queued]] | str | None:
         if unknown := unknown_keys(item, ("task", *NATIVE_KEYS) if native else (*QUEUED_REQUIRED, *QUEUED_OPTIONAL)):
             # A HELD ENTRY (the header). Others name it by its task id, so that must still read.
             if not isinstance(name, str) or not TASK.fullmatch(name) or any(q.task == name for q in tasks):
-                return f"{what} {NO_TASK}"
+                return f"{what} {NO_TASK}; it has unknown key(s) {unknown}"
             if name in later:
-                return f"{what} {OUT_OF_ORDER}"
+                return f"{what} {OUT_OF_ORDER}; it has unknown key(s) {unknown}"
             tasks.append(Queued(name, "", "", (), "", (), "", "", native, unknown=f"its queue entry has unknown key(s) {unknown}"
                                 f" ({'a native' if native else 'an'} entry {takes})"))
             continue
@@ -3543,7 +3543,7 @@ class Driver:
             if why.startswith(OWN_CHECKOUT):
                 if why != own_told:
                     self.tell(slot, LAUNCH, f"every queued launch is refused until this checkout is repaired, and no box is shut for it"
-                                            f" (each task is tried again every {RETRY} s): {said[:300]}")
+                                            f" (each task is tried again every {RETRY} s): {why}")  # whole: it names the checkout
                 self.own_told = why
                 # No try of the task's own: its first refusal past this one is still told.
                 return self.note(slot, LAUNCH, "launch", "retry", said[:300], tries=0, next=until, launch_id=launch_id)

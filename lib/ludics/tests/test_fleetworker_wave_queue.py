@@ -1270,6 +1270,17 @@ class Queue(DriveCase):
             self.clock += wavedrive.RETRY
             self.assertTrue(told("t50", "2 local changes"), "...as after one that started a worker and left a NOTE")
 
+    def test_an_own_checkout_refusal_names_the_whole_checkout_whatever_the_workers_name(self) -> None:
+        self.queue({"task": "t50", "profile": "sol"})
+        checkout = "/srv/" + "deep/" * 80 + "ludics"
+        self.rc["wave launch"] = 1
+        self.out["wave launch"] = (f"LAUNCH REFUSED far/{'w' * 235}-50: the coordinator's own checkout {checkout} is not at main, and the"
+                                   " box was not asked: REFRESH FAILED mac: main does not fast-forward\n")
+        with self.world():
+            self.once()
+        self.assertEqual(len(self.attention()), 1)
+        self.assertIn(f"{checkout} is not at main, and the box was not asked: REFRESH FAILED mac: main does not fast-forward", self.attention()[0])
+
     def refused_preparation(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})
         self.rc["wave launch"] = 1
@@ -2648,11 +2659,12 @@ class Queue(DriveCase):
             self.assertEqual(self.once()[1], "", "no queue file: nothing is launched")
             for tasks, capacity, why in (([{"profile": "sol"}], None, "takes task, profile and optionally host, hosts, legs,"),
                                          # A HELD ENTRY's own task id is still read, as others name it.
-                                         ([{**good, "task": "5x", "extra": 1}], None, "is no task id"),
-                                         ([{"extra": 1}], None, "is no task id"),
+                                         ([{**good, "task": "5x", "extra": 1}], None, 'or is queued twice; it has unknown key(s) "extra"'),
+                                         ([{"taks": "t50", "profile": "sol"}], None, 'or is queued twice; it has unknown key(s) "taks"'),
+                                         ([good, {**good, "extra": 1}], None, 'or is queued twice; it has unknown key(s) "extra"'),
                                          ([{**good, "extra": 1}, good], None, "is queued twice"),
                                          ([{"task": "t49", "profile": "sol", "after": ["t50"]}, {**good, "extra": 1}], None,
-                                          "is queued after a task that waits on it"),
+                                          'prerequisites are above it; it has unknown key(s) "extra"'),
                                          # THE PLACEMENT AT LAUNCH: one named box, a list of them, or neither.
                                          ([{**good, "hosts": ["mac"]}], None, "hosts is a nonempty list of distinct box names, in place of host"),
                                          ([{"task": "t50", "profile": "sol", "hosts": list[str]()}], None, "hosts is a nonempty list"),
