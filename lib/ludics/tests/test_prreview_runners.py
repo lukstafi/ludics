@@ -848,6 +848,9 @@ class CancelledRecovery(MergeRecovery):
         for runs in ([self.DISPATCH], [run_row()]):
             with self.subTest(event=runs[0].split("\t")[3]):
                 gh = FakeGh()
+                # Pushed past the run-creation grace: inside it a dispatch alone judges no head (ludics#2210).
+                gh.on("pulls/7", ".updated_at", out="h1\t2025-12-31T00:00:00Z\tb1\ttopic\to/r\t-")
+                gh.on("activity?ref=refs/heads/topic", out="h1\t2025-12-31T00:00:00Z")
                 self.cancelled(gh, runs=runs)
                 run_read(gh, "100", out="completed\tcancelled\t1")
                 rc, recovery, _clock = self.run_gate(gh, 7200, waive=True)

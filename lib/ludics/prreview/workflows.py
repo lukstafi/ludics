@@ -90,6 +90,8 @@ WORKFLOW_DIR = ".github/workflows/"
 # Ends each refusal over a changed workflow file: a run after the change starts a range without it.
 CLEARED_BY = "the proven workflow's next push run, or a full manual run of it, clears this"
 HEAD_INERT_EVENTS = ("workflow_call", "merge_group")
+# What starts a run with no push and no pull request event behind it: a person, or the clock.
+HAND_EVENTS = ("workflow_dispatch", "schedule")
 # The rows ``range_files`` asks a compare for. GitHub serves them though it documents 100; a shorter
 # page costs the walk nothing but the commits' own parents.
 COMPARE_PAGE = 250
@@ -590,12 +592,15 @@ class Reads:
         return (last == "none" or self.check_apps(last) == []) and self.check_apps(base) == []
 
 
-def head_within_paths_ignore(reads: Reads, pr: str, head: str, base: str, ref: str) -> str | None:
+def head_within_paths_ignore(
+    reads: Reads, pr: str, head: str, base: str, ref: str, inert: tuple[str, ...] = (),
+) -> str | None:
     """``head_within_paths_ignore``: the names of the workflows that explain why NO run can be
     created for this PR head (the settle line's PATHS_IGNORE_WHY), or None when that is not
     established -- every trigger of every workflow is inert here, unreachable, or a
     ``pull_request`` whose paths-ignore covers every commit from the merge base up, and the head,
-    the base and the head ref were the same at the end of the read as at its start."""
+    the base and the head ref were the same at the end of the read as at its start. ``inert``: events
+    whose runs the caller does not wait for, beside those no head ever waits for."""
     repo = reads.repo
     if not head or re.search(r"[^0-9a-f]", head):
         return None
@@ -667,7 +672,7 @@ def head_within_paths_ignore(reads: Reads, pr: str, head: str, base: str, ref: s
                     return None
                 if not paths_ignore_covers(pats, rfiles):
                     return None
-            elif ev not in HEAD_INERT_EVENTS:
+            elif ev not in HEAD_INERT_EVENTS and ev not in inert:
                 return None
         why = f"{why}, {wname}" if why else wname
     if not why:

@@ -37,6 +37,14 @@ with skipped checks, which the ordinary fold counts as green. #1930 decided to l
 gated repositories had no such workflow, and a path-filtered build skips jobs legitimately, so
 skipped jobs alone cannot refuse a replacement. Reconsider when a gated workflow runs on labels.
 
+RUNS STARTED BY HAND (ludics#2210). A dispatch can finish on a commit before it is pushed to the
+PR's branch, so its green says nothing about the runs the push creates. An open PR's head whose
+every judged run is of ``HAND_EVENTS`` is therefore judged by them only once no run of the PR's own
+can still appear: past the run-creation grace, or sooner where the paths-ignore recognition says
+none can be created. Until then it is the 4 of a head inside the grace. Boundary: any run of another
+event, a push's included, ends the question, as does a closed PR; a red, in-flight or stopped run
+decides first, whatever started it; and a matched ``--check`` still reads no run at all.
+
 The shell's comments above each of those functions carry the incident history and every review
 round's reason; read them there before changing a rule here. What changed in the port is the
 mechanism only: the globals the shell threaded through command substitutions (VERDICT, CHECK_*,
@@ -66,7 +74,7 @@ from ludics.prreview.pushlog import read_push
 from ludics.prreview.jobsteps import diagnostic as step_diagnostic
 from ludics.prreview.runners import HeadRun, Idle, Orphan, Recover, Stop, Wait, report_line, scan
 from ludics.prreview.shtext import herestring_lines, is_digits, placeholder, tab_fields
-from ludics.prreview.workflows import RecognitionLimits, Reads, head_within_paths_ignore
+from ludics.prreview.workflows import HAND_EVENTS, RecognitionLimits, Reads, head_within_paths_ignore
 
 DEFAULT_ADVISORY = knobs.DEFAULT_ADVISORY
 ADVISORY_FILE = ".github/ship-pr-advisory-checks"
@@ -232,6 +240,7 @@ class JudgedRun:
     concl: str
     suite: str
     inflight: bool
+    event: str
 
 
 def unread_run_line(run: JudgedRun, failure: str) -> str:
@@ -916,7 +925,7 @@ class Gate:
                 if key in seen:
                     continue
                 seen.add(key)
-            yield JudgedRun(run.rid, run.name, run.conclusion, run.suite, inflight)
+            yield JudgedRun(run.rid, run.name, run.conclusion, run.suite, inflight, run.event)
 
     def _judge_red_run(self, rid: str, suite: str) -> RedRunJudgement:
         """A completed red run, judged in the one order ``run_signal`` and ``checkless_reds`` share:
@@ -961,7 +970,9 @@ class Gate:
         inflight_runs: list[JudgedRun] = []
         cancelled_runs: list[tuple[JudgedRun, RunKey]] = []
         runs = nogo = 0
+        by_hand = True
         for run in self._judged_runs():
+            by_hand = by_hand and run.event in HAND_EVENTS
             if run.inflight:
                 inflight_runs.append(run)
                 continue
@@ -1101,6 +1112,7 @@ class Gate:
                 stopped=True,
                 holds=holds,
             )
+        run_verdict: RunSignal | None = None
         if checks > 0 and runs > 0:
             if released > 0 or stopped_released > 0:
                 parts = [f"{released} of them still running, but only advisory jobs"] if released else []
@@ -1114,7 +1126,10 @@ class Gate:
                 )
             else:
                 reason = f"{runs} workflow run(s) for this head are finished and judged"
-            return RunSignal(0, 0, waived_runs, reason)
+            run_verdict = RunSignal(0, 0, waived_runs, reason)
+            # RUNS STARTED BY HAND (the header) answer for an open PR once its own can no longer appear.
+            if closed_at or not by_hand:
+                return run_verdict
         # THE GRACE'S CLOCK (ludics#2034): the fresher of the head's push and the PR's updated_at,
         # which also moves when a PR is opened or reopened over an old push, and a run is created then.
         # A closed PR's head was pushed before it closed, so closed_at stands in for a push that does
@@ -1127,12 +1142,19 @@ class Gate:
         push_failure: Unread = "unusable" if push.failed is None else self._failure_of(push.failed)
         arrived = push.at or closed_at
         age = freshest_age(arrived, pr_at, now=now)
-        if runs > 0:
+        if run_verdict is not None:
+            seen_text = f"all {runs} judged workflow run(s) for this head were started by hand or on a schedule"
+        elif runs > 0:
             seen_text = f"{runs} workflow run(s) for this head finished and left no build check behind"
         else:
             seen_text = "no workflow run exists for this head"
         grace = self.config.absent_grace
         past = arrived != "" and age is not None and age >= grace
+        if run_verdict is not None:
+            reads = Reads(self.session, repo, self.config.limits, self.is_advisory)
+            # Another run by hand is no run to wait for, so here its trigger is inert.
+            if past or head_within_paths_ignore(reads, pr, sha, base_sha, head_ref, HAND_EVENTS) is not None:
+                return run_verdict
         # The paths-ignore recognition is asked for a run-less head inside the grace, and past it
         # for one with no check either -- the ABSENT head (ludics#1658). Past the grace the clock
         # alone used to settle that head whatever its paths, so an Actions outage, in which a
@@ -1693,13 +1715,15 @@ class Gate:
             self.check_holds = ""
             if self.select and self.check_total == 0:
                 # A selection that matches no check run yet asks the run list one question: can a
-                # matching run still appear? A run in flight, or a run-less head inside the
-                # creation grace, holds (rc 4). Anything else -- every run finished (stopped ones
-                # included: only a re-run creates checks for them), or past the grace with none --
+                # matching run still appear? A run in flight, or a head inside the creation grace with
+                # no run, or none but runs started by hand, holds (rc 4). Anything else -- every run
+                # finished (stopped ones included: only a re-run creates checks for them), or past the
+                # grace with none --
                 # means it cannot, and a selection that matches nothing is a refusal, never green
                 # and never ABSENT. The fold's count goes in as 1 so a
                 # finished run list answers at once rather than waiting the grace out: the grace
-                # is for a run not yet created, and finished runs have created their checks.
+                # is for a run not yet created, and finished runs have created their checks. Runs
+                # started by hand alone do wait it out: the PR's own may still bring the check.
                 sig = self.run_signal(sha, pr_at, 1, base_sha, head_ref, pr, head_repo, closed_at)
                 if sig.rc == 3:
                     ended = self._runs_unread(
