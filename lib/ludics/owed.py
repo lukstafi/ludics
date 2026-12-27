@@ -6,7 +6,8 @@ and suitemap.FILES over exact suite paths, section substrings or argument-free
 globs, and for a path these leave uncovered the triggers that
 `scripts/preflight.sh guards` prints. No other Markdown or call graph is inferred. Also select edited suites
 themselves, with each suite that sources an edited one by a line `source "...name"` or `. "...name"`, itself or
-through another, and, for a lib/ file, a note on the unit modules, whose full run is CI's, with pyright unless it is Markdown, and ahead of those the option
+through another, and, for a lib/ file, a note on the unit modules, whose full run is CI's, with pyright for a file its INPUTS
+entry holds, and ahead of those the option
 classification for any prreview/ path, whether or not its options changed.
 Report every otherwise uncovered path: a *.py below lib/ludics/tests/ that is no
 test_*.py is a helper of the unit modules alone (test_owed.py holds every suite
@@ -145,7 +146,7 @@ INPUTS: dict[str, tuple[str, ...]] = {
                 "ship-pr/scripts/test-pr-review-base-lib.sh", "scripts/py", *CODE),
     "scripts/test-py.sh": (*TOP, "lib/ludics/fleetworker/*", "lib/ludics/prreview/*"),
     HOSTILE_RUNNER: ("ship-pr/scripts/*.sh", "scripts/py", "lib/*", SKILL_SCRIPTS),  # which holds the cuts
-    PYRIGHT: ("*.py", "pyrightconfig.json"),
+    PYRIGHT: ("lib/*.py*", "pyrightconfig.json"),  # its `include` is lib, where a stub would count too
 }
 # What some launcher sections read beside that, by a substring of the section's name.
 SECTION_READS: dict[str, tuple[str, ...]] = {
@@ -730,7 +731,7 @@ def owe(diff: list[Change], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, lis
             add(runs, path, *args)
         if not selected:
             bare.append(change.path)
-    if any(change.path.startswith("lib/") and not change.path.endswith(".md") for change in diff):
+    if any(reads(PYRIGHT, "", change.path) for change in diff):
         add(runs, PYRIGHT)
     return runs, result, bare
 
