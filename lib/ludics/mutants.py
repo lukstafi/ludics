@@ -397,19 +397,35 @@ def target(mutant: Mutant) -> str:
     return ", ".join(code(edit.file) for edit in mutant.edits)
 
 
-def table(mutants: list[Mutant], verdicts: list[Verdict], heading: str) -> list[str]:
-    rows = [heading, "", "| # | mutant | in | must fail | verdict | red line |", "|---|---|---|---|---|---|"]
+def table(mutants: list[Mutant], verdicts: list[Verdict], heading: str, against: str = "") -> list[str]:
+    column = " against |" if against else ""
+    rows = [
+        heading,
+        "",
+        f"| # | mutant | in | must fail | verdict | red line |{column}",
+        f"|---|---|---|---|---|---|{'---|' if against else ''}",
+    ]
     for k, (mutant, verdict) in enumerate(zip(mutants, verdicts, strict=True), 1):
         # A sed line's mutant is its `<file>: <expression>`, which is code; a spec's name is prose.
         name = prose(mutant.name) if mutant.red else code(mutant.name)
         red = "<br>".join(map(code, mutant.red))
         quoted = "<br>".join(code(clipped(line)) for line in verdict.quoted)
-        rows.append(f"| {k} | {name} | {target(mutant)} | {red} | {prose(verdict.text)} | {quoted} |")
+        ran_at = f" {against} |" if against else ""
+        rows.append(f"| {k} | {name} | {target(mutant)} | {red} | {prose(verdict.text)} | {quoted} |{ran_at}")
     return rows
 
 
-def report(directory: Path, pattern: str, armed: set[int], heading: str, statuses: list[int]) -> tuple[list[str], int]:
-    """The batch's lines and its exit status: 125 on a refusal, else 1 on a survivor or a miss."""
+def fitting(jobs: int, limit: int, memory: int) -> int:
+    """How many of so many runs fit the memory at that limit each, and one at least: a batch runs that much
+    without ``--jobs``, whatever the box."""
+    return min(jobs, max(1, memory // limit))
+
+
+def report(
+    directory: Path, pattern: str, armed: set[int], heading: str, statuses: list[int], against: str = ""
+) -> tuple[list[str], int]:
+    """The batch's lines and its exit status: 125 on a refusal, else 1 on a survivor or a miss. ``against``:
+    what each row says that its run was made against, when the batch asks for that column."""
     mutants = read_plan(directory)
     spec = bool(mutants[0].red)
     unmutated = set(red_lines((directory / "mutant.0").read_bytes(), pattern)) if spec else set[str]()
@@ -430,7 +446,7 @@ def report(directory: Path, pattern: str, armed: set[int], heading: str, statuse
     kinds = ["killed", "survived", *(["missed"] if spec else []), "refused"]
     count = tally(verdicts, kinds)
     lines.append(f"run-against-base: batch: {count}")
-    lines += ["", *table(mutants, verdicts, f"{heading}: {count}."), ""]
+    lines += ["", *table(mutants, verdicts, f"{heading}: {count}.", against), ""]
     found = {verdict.kind for verdict in verdicts}
     return lines, 125 if "refused" in found else 1 if found & {"survived", "missed"} else 0
 
@@ -441,7 +457,9 @@ def report(directory: Path, pattern: str, armed: set[int], heading: str, statuse
 def main(argv: list[str]) -> int:
     """``spec <dir> <file> <checkout>``, ``lines <dir> <label>...``: write the plan; ``spec``
     prints the names. ``check <dir> <tree>``, ``apply <dir> <k> <tree>``. ``report <dir> <red ERE>
-    <timeout or cap> <memory limit> <heading> <status>...``, a limit of 0 being none. A refusal is printed on stdout, exit 3."""
+    <timeout or cap> <memory limit> <against> <heading> <status>...``, a limit of 0 being none and an empty
+    ``against`` no such column. ``fit <dir> <jobs> <memory limit>`` prints how many of them fit this box's
+    physical memory, in MiB. A refusal is printed on stdout, exit 3."""
     cast(io.TextIOWrapper, sys.stdout).reconfigure(errors="surrogateescape")
     verb, directory, rest = argv[0], Path(argv[1]), argv[2:]
     try:
@@ -456,9 +474,12 @@ def main(argv: list[str]) -> int:
                 check_all(read_plan(directory), rest[0])
             case "apply":
                 apply(read_plan(directory)[int(rest[0]) - 1], rest[1])
+            case "fit":
+                memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") >> 20
+                print(fitting(int(rest[0]), int(rest[1]), memory))
             case "report":
                 armed = {status for status, limit in ((124, rest[1]), (123, rest[2])) if limit != "0"}
-                lines, status = report(directory, rest[0], armed, rest[3], [int(s) for s in rest[4:]])
+                lines, status = report(directory, rest[0], armed, rest[4], [int(s) for s in rest[5:]], rest[3])
                 print("\n".join(lines))
                 return status
             case _:

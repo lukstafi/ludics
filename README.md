@@ -438,7 +438,8 @@ with it (its process group: TERM, then KILL after a grace). Started with SIGINT 
 script's `&` starts a program, it refuses (125; #2108): the suite would inherit that and fail for it. It is a suite run, so wrap it in
 `~/.claude/skills/issue-wave/scripts/fleet-worker.sh execution slot` like any other, in your
 transport's form (`executions.md`, *Which form a caller uses*).
-`scripts/test-run-against-base.sh` pins it against a scratch repo. Its options come right after
+`scripts/test-run-against-base.sh` pins it against a scratch repo; it takes section names, so a
+mutant of one part runs that part's cases (`--list` prints them; #2183). The helper's options come right after
 the suite path, in any order (ludics-lite#501), or before it (#1449); the first other word after
 the suite path, and everything after it, is the suite's. There is no `--` separator in suite mode
 (`--` belongs in `--command [options] -- <program> [args...]`): passing a bare `--` as any
@@ -488,6 +489,12 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   `MISSED`, and exits 1 as a survivor does. With no timeout given, a mutant is stopped after 5 times
   what the run with no mutant took, 60 s at least (`--timeout 0` lifts that; #2027). The closed list
   of forms, with an example of each kind, is the head of `lib/ludics/mutants.py`.
+- `--jobs <n>` (#2183) runs up to `<n>` mutants of either batch side by side, after the one run with
+  no mutant, for the same verdicts in one table, whose rows then name the commit each ran against:
+  `scripts/run-against-base.sh --jobs 4 --mutants <spec>.toml <suite-path> [suite args...]`. It goes
+  before the suite path (or before the command form's `--`): after the path it is the suite's own
+  word. The count is lowered, and the batch says so, to what fits the box's memory at the limit of
+  each mutant, so a suite that needs little takes a lower `RUN_AGAINST_BASE_MEMORY` to go wider.
 
 In the run's tree the copies come first, then the reverts, then the mutations, whatever the
 flags' order. A plain base run warns when every file the branch changes is carried into it (#501):
