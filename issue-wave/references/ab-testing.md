@@ -29,12 +29,12 @@ What keeps it a comparison:
   reading.
 - **A worker keeps its model.** Switching mid-task would leave neither arm's reading of the task.
 
-`wave prep` checks the assignment and prints a NOTE for a worker that is off its issue's arm: a
-profile of another kind, or of the arm's kind with another model or effort, or with either
-unnamed, gemini's effort excepted (`waveprep.py`, THE ISSUE-NUMBER SPLIT). For an approved reassignment,
+`wave prep` prints a NOTE for a worker off its issue's arm: another kind, model or effort. A second
+says when the arm or worker leaves model or effort unnamed (gemini's effort excepted), so `wave ab`
+drops the row from that arm (`waveprep.py`, THE ISSUE-NUMBER SPLIT). For an approved reassignment,
 pass `--reassignment-reason <reason>` to prep or give the CLI entry in `queue.json` a
-`reassignment_reason`. It marks the row as `reassignment_reason=<reason>` and suppresses the NOTE.
-The field also appears in `status --json`. The driver carries the approval from the prep manifest across stale
+`reassignment_reason`. It marks the row `reassignment_reason=<reason>` and suppresses both NOTEs.
+The field appears in `status --json`. The driver carries the approval from the prep manifest across stale
 re-prep and restart when the issue or source, effective profile and host match and any queue
 reason agrees. Legacy preps need the reason explicitly in the queue. If the driver reports a
 conflict, reconcile the inputs, use `wave unprep` if the task is still prepared, then prep at the
