@@ -113,7 +113,7 @@
 # step moved out of its group (setsid, a `set -m` job) is that step's own to end, here as when a
 # signal to the group ends the serial run. The run lasts as long as its
 # longest step at least, and shellcheck takes every CPU whatever N is (PREFLIGHT_SHELLCHECK_JOBS
-# bounds it). --one-step, one STEP alone with run_step's own status, is how --jobs starts each.
+# bounds it).
 #
 # --root DIR judges DIR instead of this script's own checkout. It is how scripts/test-preflight.sh
 # puts a defective tree in front of each assertion; nothing else needs it.
@@ -137,8 +137,8 @@
 # the exit status alone, under --as-ci too.
 #
 # AN EDIT DURING A RUN. The body is one brace group, so the run goes on with the text it started
-# with, and --jobs starts its steps from a copy of this script. The scripts the steps run are read
-# as each step starts.
+# with, and a step under --jobs, which is a new process, runs the functions and tables this shell has
+# already read. The scripts the steps run are read as each step starts.
 #
 # `steps` prints "name<TAB>command<TAB>tool" per step (`-` for one implemented here, an empty tool
 # for one that needs nothing beyond this shell), `globs` the file-list
@@ -667,7 +667,6 @@ AS_CI=
 GUARDS_MODE=
 BASE_REF=origin/main
 JOBS=1
-ONE_STEP=
 WANTED=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -708,10 +707,6 @@ while [ "$#" -gt 0 ]; do
     esac
     JOBS=$2
     shift 2
-    ;;
-  --one-step)
-    ONE_STEP=1
-    shift
     ;;
   -*) die "unknown option: $1" ;;
   *)
@@ -774,23 +769,6 @@ for name in ${WANTED[@]+"${WANTED[@]}"}; do
   step_command "$name" >/dev/null || guard_field "$name" 2 >/dev/null ||
     die "no such step: $name (run 'preflight.sh steps' or 'preflight.sh guards')"
 done
-
-if [ -n "$ONE_STEP" ]; then
-  [ "${#WANTED[@]}" -eq 1 ] || die "--one-step needs exactly one STEP or GUARD"
-  run_step "${WANTED[0]}"
-  exit "$?"
-fi
-
-# Each step under --jobs is a new process that reads this script again, so it reads a copy, taken
-# before the git calls below can leave time for an edit. A copy cut short by a writer could pass
-# every step with nothing run: its last line says whether it is whole.
-if [ "$JOBS" -gt 1 ]; then
-  SBS=$(mktemp -d "${TMPDIR:-/tmp}/preflight-jobs.XXXXXX") || die "no scratch directory for --jobs"
-  SBS=$(CDPATH= cd "$SBS" && pwd -P) || die "no scratch directory for --jobs"
-  trap 'rm -rf "${SBS:?}"' EXIT
-  { cp "$SELF" "$SBS/preflight.sh" && [ "$(tail -n 1 "$SBS/preflight.sh")" = '}' ]; } ||
-    die "--jobs got no whole copy of $(printf '%q' "$SELF"): is it being rewritten? Run this again"
-fi
 
 if [ "${#WANTED[@]}" -eq 0 ]; then
   for entry in "${STEPS[@]}"; do WANTED+=("${entry%%:*}"); done
@@ -937,10 +915,16 @@ run_side_by_side() {
   local runner="${SELF%/*}/run-suites.sh" name line i pid rc
   local lines=()
   [ -x "$runner" ] || die "--jobs needs $runner, which is not there or not executable"
+  SBS=$(mktemp -d "${TMPDIR:-/tmp}/preflight-jobs.XXXXXX") || die "no scratch directory for --jobs"
+  SBS=$(CDPATH= cd "$SBS" && pwd -P) || die "no scratch directory for --jobs"
+  trap 'rm -rf "${SBS:?}"' EXIT
+  # What run_step needs, from this shell's memory: this script's file may have been edited since it was
+  # read. A file cut short does not parse or lacks a function, and the step fails.
+  { declare -p STEPS GUARDS GLOBS FILES JQ_MINOR REQUIRE_TOOLS ROOT && declare -f; } >"$SBS/step.sh" ||
+    die "cannot write $SBS/step.sh for --jobs"
   for name in "${WANTED[@]}"; do
-    line="$(printf 'bash %q --root %q --one-step' "$SBS/preflight.sh" "$ROOT")"
-    [ -z "$REQUIRE_TOOLS" ] || line="$line --require-tools"
-    lines+=("$line $(printf '%q' "$name")")
+    line=$(printf '%q -c %q preflight %q %q' "$BASH" 'set -uo pipefail; . "$1" && run_step "$2"' "$SBS/step.sh" "$name")
+    lines+=("$line")
   done
   # In the background, so that a signal to this shell can be passed on while it waits. Under job
   # control, because a plain `&` would start every step with SIGINT ignored, which no step can undo

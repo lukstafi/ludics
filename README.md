@@ -386,7 +386,7 @@ runs, `preflight.sh globs` the file list every sweep here is spelled from, and a
 alone (`preflight.sh shellcheck`) while you iterate. `--as-ci` exports `GITHUB_ACTIONS=true` for
 the run, so a refusal prints the `::error file=` annotation the lint job prints and every step
 script sees the variable CI sets: a control that reads it by accident goes red at your prompt
-instead of on the push (PR #275). `git add` a new file before the run: the sweeps read tracked files
+instead of on the push (PR #275). `git add` a new file before the run: most sweeps read tracked files
 only, and an untracked one that is not ignored is a named `head: WARN` (ludics#2184). The workflow calls this script for those steps, so the two
 cannot drift, and `scripts/test-preflight.sh` pins that they have not.
 

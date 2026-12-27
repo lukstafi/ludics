@@ -400,7 +400,13 @@ if git -C "$T" init -q >/dev/null 2>&1 && git -C "$T" add -A >/dev/null 2>&1 &&
     && ok "...beside an uncommitted edit, each has its line and the summary names head once" \
     || ko "an untracked file beside an uncommitted edit -- $head_out"
   git -C "$T" checkout -q -- scripts/ok.sh
-  rm "$T/scripts/new one.sh" "$T/scripts/zz.sh"
+  rm "$T/scripts/new one.sh"
+  # A TMPDIR in the judged tree: the scratch of --jobs is no file of the caller's.
+  expect "...and with TMPDIR in the tree, --jobs names the caller's file, not its own scratch" \
+    0 'head: WARN (scripts/zz.sh is untracked and not ignored (1 such file(s)' -- env TMPDIR="$T" "$PF" --root "$T" --jobs 2 syntax modes
+  rm "$T/scripts/zz.sh"
+  expect_line "...nor warns when there is none" \
+    0 'preflight: 2 passed, 0 failed, 0 skipped' -- env TMPDIR="$T" "$PF" --root "$T" --jobs 2 syntax modes
   printf '# edited\n' >>"$T/scripts/ok.sh"
   expect "an uncommitted edit to a tracked file warns, naming it" \
     0 'head: WARN (scripts/ok.sh differs from HEAD' -- "$PF" --root "$T" syntax
@@ -608,7 +614,7 @@ serial_rc=$?
 [ "$serial_rc" -eq "$side_rc" ] && [ "$(sed 's/ in .*//' <<<"$serial")" = "$(sed 's/ in .*//' <<<"$side")" ] \
   && ok "...and its output is the serial run's, in the serial order" \
   || ko "--jobs 5 and the serial run differ: exit $side_rc and $serial_rc -- $side -- $serial"
-# PATH without the tool: the two verdicts --one-step hands back beside a pass and a failure.
+# PATH without the tool: the two verdicts a step hands back under --jobs beside a pass and a failure.
 if [ -x /usr/bin/env ] && ! PATH=/usr/bin:/bin command -v pwsh >/dev/null; then
   expect "a skipped step under --jobs is a skip, named in the summary" 0 '1 passed, 0 failed, 1 skipped (powershell)' \
     -- env PATH=/usr/bin:/bin "$PF" --root "$T" --jobs 2 syntax powershell
@@ -701,26 +707,27 @@ midrun midrun_plain plain
 [ ! -e "$T/rewritten" ] && [ "$midrun_sets" -gt 1 ] \
   && ok "...while without the group the same rewrite runs the steps again" \
   || ko "negative control: without the group, exit $midrun_rc, $midrun_sets set(s) -- $midrun_out"
-# Under --jobs the steps are new processes. The rewrite comes with the run's first git call, before
-# any step starts, and leaves a script that fails.
+# Under --jobs the steps are new processes. Here the first git call and the first mktemp, both before
+# any step starts, each leave a whole script whose `modes` step fails.
 tree midrun_jobs
-mkdir -p "$TMP/midrun_jobs_bin" "$TMP/midrun_git" "$TMP/midrun_cp"
+mkdir -p "$TMP/midrun_jobs_bin" "$TMP/midrun_shims"
 cp "$PF" "$HERE/run-suites.sh" "$TMP/midrun_jobs_bin/"
-printf '#!/usr/bin/env bash\necho "exit 9" >"%s"\nexec "%s" "$@"\n' "$TMP/midrun_jobs_bin/preflight.sh" "$(command -v git)" \
-  >"$TMP/midrun_git/git"
-printf '#!/usr/bin/env bash\n: >"$2"\n' >"$TMP/midrun_cp/cp"
-chmod +x "$TMP/midrun_git/git" "$TMP/midrun_cp/cp"
+sed 's/^step_modes() {$/step_modes() { return 9;/' "$PF" >"$TMP/midrun_jobs_bin/revised"
+for tool in git mktemp; do
+  printf '#!/usr/bin/env bash\ncat "%s" >"%s"\n: >"%s"\nexec "%s" "$@"\n' "$TMP/midrun_jobs_bin/revised" \
+    "$TMP/midrun_jobs_bin/preflight.sh" "$TMP/midrun_jobs_bin/met.$tool" "$(command -v "$tool")" >"$TMP/midrun_shims/$tool"
+  chmod +x "$TMP/midrun_shims/$tool"
+done
 expect "...and --jobs steps that start after the rewrite still run the script the run began with" \
-  0 '2 passed, 0 failed, 0 skipped' -- env PATH="$TMP/midrun_git:$PATH" "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 syntax modes
-[ "$(cat "$TMP/midrun_jobs_bin/preflight.sh")" = 'exit 9' ] \
-  && ok "...which that run had rewritten" || ko "the --jobs run did not rewrite its script, so the case above proves nothing"
-expect "...and a copy caught empty by a writer is refused, not run as steps that pass" \
-  2 '--jobs got no whole copy of' -- env PATH="$TMP/midrun_cp:$PATH" "$PF" --root "$T" --jobs 2 syntax modes
+  0 '2 passed, 0 failed, 0 skipped' -- env PATH="$TMP/midrun_shims:$PATH" "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 syntax modes
+[ -e "$TMP/midrun_jobs_bin/met.git" ] && [ -e "$TMP/midrun_jobs_bin/met.mktemp" ] \
+  && ok "...which was rewritten at its first git call and at its first mktemp" \
+  || ko "the --jobs run called no git or no mktemp shim, so the case above proves nothing"
+expect "...by a revision that fails" 1 'modes: FAIL (exit 9)' -- "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 syntax modes
 
 for bad in 0 2x 08 '' 1000; do
   expect "--jobs $(printf '%q' "$bad") is refused" 2 '--jobs takes a whole number from 1 to 999' -- "$PF" --root "$T" --jobs "$bad" syntax
 done
-expect "--one-step takes one step" 2 '--one-step needs exactly one' -- "$PF" --root "$T" --one-step syntax modes
 
 # --- the refusal's two spellings ---------------------------------------------------------------
 
