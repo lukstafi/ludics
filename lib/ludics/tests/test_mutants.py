@@ -47,6 +47,7 @@ class Spec(Case):
         self.assertEqual(two.red, ["test_one", "test_two"])
         self.assertEqual(old.paths, ["lib/ludics/fleetworker", "lib/ludics/proc.py"])
         self.assertRegex(old.rev, "^[0-9a-f]{40}$")
+        self.assertEqual([one.args, two.args, old.args], [None, None, ["-k", "test_the_finding"]])
         mutants.write_plan([one, two, old], self.dir)
         self.assertEqual(mutants.read_plan(self.dir), [one, two, old])
 
@@ -69,6 +70,10 @@ class Spec(Case):
             'name = "a"\nred = "t"\nfrom = "no-such"\npaths = ["f"]\n': "no such commit: no-such",
             'name = "a"\nred = "t"\nfrom = "HEAD\\u0000"\npaths = ["f"]\n': "from holds a NUL",
             'name = "a"\nred = "t"\nfrom = "HEAD"\npaths = ["f\\u0000"]\n': "paths holds a NUL",
+            good + 'args = "one two"\n': "args must be a list of strings",
+            good + "args = [1]\n": "a word of args must be a string",
+            good + 'args = ["a\\nb"]\n': "a word of args must be one line",
+            good + 'args = ["a\\u0000"]\n': "a word of args holds a NUL",
         }.items():
             with self.subTest(what), self.assertRaises(Refused) as caught:
                 spec(f"[[mutant]]\n{bad}[[mutant]]\n{good.replace('"a"', '"b"')}[[mutant]]\nname = 3\n")
@@ -83,6 +88,41 @@ class Spec(Case):
         with self.assertRaises(Refused) as caught:  # the first, bad for another reason, has the name too
             spec(f"[[mutant]]\n{good.replace('"t"', '""')}[[mutant]]\n{good}")
         self.assertRegex(str(caught.exception), r"^\[1\] 'a': red .*\n\[2\] 'a': its name is an earlier mutant's$")
+
+    def test_each_shape_takes_args_and_a_barred_first_word_is_refused(self) -> None:
+        repo = Repo.make(self.dir / "repo")
+        for shape in (
+            'file = "f"\nold = "x"\nnew = "y"',
+            'edits = [{ file = "f", old = "x", new = "y" }]',
+            'from = "HEAD"\npaths = ["f"]',
+        ):
+            source = f'[[mutant]]\nname = "a"\nred = "t"\n{shape}\nargs = '
+            with self.subTest(shape):
+                self.assertEqual(spec(source + '["", "a b", "--base"]', str(repo))[0].args, ["", "a b", "--base"])
+                self.assertEqual(spec(source + "[]", str(repo))[0].args, [])
+                self.assertEqual(spec(source + '["--base"]', str(repo))[0].args, ["--base"])
+                with self.refused(r"^\[1\] 'a': args starts with --base, which"):
+                    mutants.read_spec(f'{source}["--base"]'.encode(), str(repo), barred="-- --base")
+
+    def test_the_plan_gives_each_mutant_its_list_and_the_first_one_that_has_it(self) -> None:
+        table = '[[mutant]]\nname = "{}"\nred = "t"\nfile = "f"\nold = "x"\nnew = "y"\n{}\n'
+        file = self.dir / "m.toml"
+        none: dict[str, bytes] = {}
+        some = {"args.1": b"b\0", "args.2": b"a b\0\0", "args.4": b""}
+        for own, ids, files in (
+            (["", ""], "1\n1\n", none),
+            (['args = ["b"]', "", 'args = ["a b", ""]', "args = []", 'args = ["b"]'], "1\n2\n2\n4\n1\n", some),
+        ):
+            file.write_text("".join(table.format(k, args) for k, args in enumerate(own)))
+            for verb in ("spec", str(file), "/", "", "a b", ""), ("lists",):
+                ran = subprocess.run(
+                    [sys.executable, "-I", "-X", "utf8", mutants.__file__, verb[0], str(self.dir), *verb[1:]],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+            self.assertEqual(ran.stdout, ids)
+            self.assertEqual({path.name: path.read_bytes() for path in self.dir.glob("args.*")}, files)
 
     def test_a_file_that_is_no_spec(self) -> None:
         for source, what in (("a file s/x/y/", "not TOML"), ("", r"no \[\[mutant\]\]"), ("x = 1", "key x")):
@@ -430,6 +470,31 @@ class Report(Case):
         added = {"|": " c0ffee and uncommitted edits |", "| #": " against |", "|--": "---|"}
         want = [line + added.get(line[:3], added["|"]) if line.startswith("|") else line for line in plain]
         self.assertEqual((lines, status), (want, 1))
+
+    def test_a_mutant_is_compared_with_the_run_that_had_its_own_arguments(self) -> None:
+        edit = Edit("f", "x", "y")
+        plan = [Mutant(name, ["t"], [edit], args=args) for name, args in (("a", ["one"]), ("b", []), ("c", ["one"]))]
+        (self.dir / "mutant.0.2").write_text("FAIL: t of all\n")
+        runs = (1, "FAIL: t of all\n"), (1, "FAIL: t of all\n"), (1, "FAIL: t of one\n")
+        lines, status = self.report(plan, *runs, unmutated="FAIL: t of one\n")
+        self.assertEqual(status, 1)
+        self.assertIn("run-against-base: batch: 1 killed, 0 survived, 2 missed, 0 refused, of 3; missed: [2] [3]", lines)
+
+    def test_the_arguments_are_a_column_once_a_mutant_has_its_own(self) -> None:
+        edit = Edit("f", "x", "y")
+        plan = [Mutant("a", ["t"], [edit], args=["-k", "a b|c", "d\ne"]), Mutant("b", ["t"], [edit], args=[])]
+        (self.dir / "mutant.0.2").write_text("")
+        self.report(plan, (1, "FAIL: t\n"), (0, ""))
+        lines, _ = mutants.report(self.dir, RED, set(), "At X", [1, 0], "c0ffee")
+        self.assertEqual(
+            [line for line in lines if line.startswith("|")],
+            [
+                "| # | mutant | in | must fail | verdict | red line | arguments | against |",
+                "|---|---|---|---|---|---|---|---|",
+                r"| 1 | a | `f` | `t` | killed, exit 1, 1 red | `FAIL: t` | `-k 'a b\|c' 'd e'` | c0ffee |",
+                "| 2 | b | `f` | `t` | SURVIVED, exit 0 |  | none | c0ffee |",
+            ],
+        )
 
     def test_as_many_runs_as_fit_the_memory_and_none_where_one_does_not(self) -> None:
         for jobs, memory, fit in (4, 32768, 4), (5, 32768, 4), (4, 32767, 3), (4, 8192, 1), (4, 8191, 0), (1, 8191, 0):

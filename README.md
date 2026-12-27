@@ -488,7 +488,11 @@ plus the `--command` form to pass a literal `--` or a helper option name verbati
   fails without the named red line (a build error, a filter matching no test), or that the timeout or the memory limit stopped, is
   `MISSED`, and exits 1 as a survivor does. With no timeout given, a mutant is stopped after 5 times
   what the run with no mutant took, 60 s at least (`--timeout 0` lifts that; #2027). The closed list
-  of forms, with an example of each kind, is the head of `lib/ludics/mutants.py`.
+  of forms, with an example of each kind, is the head of `lib/ludics/mutants.py`. A mutant's optional
+  `args = ["<section>"]` replaces the command line's suite arguments for it (in the command form, all
+  the words after the program): each distinct list has its own run with no mutant, and so its own cap
+  and its own lines that were red already (#2238). With no suite arguments, a batch says as it starts
+  that the whole suite runs for every mutant.
 - `--check-mutants <spec>.toml` (#2238), in place of `--mutants` in the same command, applies every
   mutant of the spec, each to a copy of the run's tree, and runs nothing: exit 0 when all apply, else
   125 with every one that does not named, so a spec is right before it is pushed for a leg.

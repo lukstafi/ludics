@@ -108,6 +108,9 @@
 #     whose name stands anywhere in the helper's own text (#2238);
 #   - --check-mutants names every mutant of a spec that does not apply, one spelled wrongly included,
 #     with 125, says so with 0 when all do, and runs nothing either way (#2238);
+#   - a spec's mutant with `args` runs with these in place of the command line's, and each distinct list
+#     has its own run with no mutant, cap and lines already red; one whose first word the helper would
+#     take is refused; a batch with no suite arguments says that the whole suite runs (#2238);
 #   - this suite runs the sections it is given and refuses a name that matches none, reads nothing a
 #     BASH_ENV file prints, and ends the helpers it runs when it is stopped itself (#2183).
 #
@@ -163,6 +166,7 @@ SECTIONS=(
   "mutants (signals)"
   "mutants (table)"
   "mutants (spec)"
+  "mutants (arguments)"
   "mutants (memory limit)"
   "mutants (TMPDIR)"
   "mutants (spec refusals)"
@@ -2885,6 +2889,139 @@ if [ "$rc" -eq 0 ] && ! grep -qF 'is stopped after' <<<"$out" && ! grep -qF 'run
 else
   ko "--timeout 0 with a spec: rc=$rc -- $out"
 fi
+}
+# ---- a mutant's own suite arguments (#2238) ----------------------------------------------------------
+section "mutants (arguments)" && {
+# A suite of parts: `slow` takes three seconds more than the others, and `noisy` prints a red line of its
+# own while it passes, which `loud` does not. ARGC shows an empty word.
+cat >"$R/scripts/test-parts.sh" <<'EOF'
+#!/usr/bin/env bash
+. "$(dirname "$0")/lib.sh"
+echo "ARGC=$# ARGS=[$*]"
+[ "${1-}" != slow ] || sleep 3
+[ "${1-}" != noisy ] || echo "FAIL: add 2 3"
+[ "$(add 2 3)" = 5 ] || { echo "FAIL: add 2 3"; echo "0 passed, 1 failed"; exit 1; }
+echo "1 passed, 0 failed"
+EOF
+chmod +x "$R/scripts/test-parts.sh"
+arg_mutant() { # NAME [ARGS-LINE]
+  printf '%s\n' '[[mutant]]' "name = \"$1\"" 'red = "add 2 3"' 'file = "scripts/lib.sh"' 'old = "$1 + $2"' 'new = "$1 - $2"' "${2-}"
+}
+{
+  arg_mutant "its own" 'args = ["noisy", "a  b", ""]'
+  arg_mutant "the command line's"
+  arg_mutant "the same as the first" 'args = ["noisy", "a  b", ""]'
+  arg_mutant "none" 'args = []'
+  arg_mutant "the command line's, spelled out" 'args = ["slow"]'
+} >"$TMP/m.toml"
+batch_lines() { grep -E '^(ARGC|run-against-base: batch: \[[0-9]/)' <<<"$out"; }
+args_run() { # ARGS...: the batch, with a cap's floor that hides nothing
+  out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_CAP_FLOOR=1 "$RAB" "$@" 2>&1)
+  rc=$?
+}
+checked=': every mutant is checked against this tree, and it must pass'
+want_runs=$(printf '%s\n' \
+  "run-against-base: batch: [0/5] no mutant (arguments: noisy a\\ \\ b '')$checked" 'ARGC=3 ARGS=[noisy a  b ]' \
+  "run-against-base: batch: [0/5] no mutant (arguments: slow)$checked" 'ARGC=1 ARGS=[slow]' \
+  "run-against-base: batch: [0/5] no mutant (no arguments)$checked" 'ARGC=0 ARGS=[]' \
+  'run-against-base: batch: [1/5] its own' 'ARGC=3 ARGS=[noisy a  b ]' \
+  "run-against-base: batch: [2/5] the command line's" 'ARGC=1 ARGS=[slow]' \
+  'run-against-base: batch: [3/5] the same as the first' 'ARGC=3 ARGS=[noisy a  b ]' \
+  'run-against-base: batch: [4/5] none' 'ARGC=0 ARGS=[]' \
+  "run-against-base: batch: [5/5] the command line's, spelled out" 'ARGC=1 ARGS=[slow]')
+args_run test-parts.sh --also test-parts.sh --mutants "$TMP/m.toml" slow
+if [ "$(batch_lines)" = "$want_runs" ]; then
+  ok "each distinct list of arguments has one run with no mutant, before the first mutant, and each mutant runs with its own"
+else
+  ko "runs of a spec with args: rc=$rc, want $want_runs -- $out"
+fi
+if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: 3 killed, 0 survived, 2 missed, 0 refused, of 5; missed: [1] [3]' <<<"$out"; then
+  ok "...a line that one list's run printed red already is no mutant's of that list, and still kills those of another"
+else
+  ko "red lines of a spec with args: rc=$rc -- $out"
+fi
+# Each mutant's cap is five times its own list's run: the slow list's is no other's.
+took_cap=$(sed -nE 's/^run-against-base: batch: the run with no mutant \(.*\) took ([0-9]+)s, so each mutant \(.*\) is stopped after ([0-9]+)s .*/\1 \2/p' <<<"$out")
+caps=$(awk '{ print $2 }' <<<"$took_cap" | tr '\n' ' ')
+read -r cap1 cap2 cap4 <<<"$caps"
+ran=$(sed -nE 's/^run-against-base: timeout: ([0-9]+)s$/\1/p' <<<"$out" | tr '\n' ' ')
+if [ -z "$(awk '$2 != 5 * $1' <<<"$took_cap")" ] && [ -n "$cap4" ] && [ "$cap2" -gt "$cap1" ] && [ "$cap2" -gt "$cap4" ] \
+  && [ "$ran" = "$cap1 $cap2 $cap1 $cap4 $cap2 " ]; then
+  ok "...and each mutant's cap is a multiple of its own list's run"
+else
+  ko "caps of a spec with args: [$took_cap], ran under [$ran] -- $out"
+fi
+if grep -qxF '| # | mutant | in | must fail | verdict | red line | arguments |' <<<"$out" \
+  && [ "$(sed -nE 's/^\| [1-5] \|.*\| ([^|]*) \|$/\1/p' <<<"$out")" = "$(printf '%s\n' "\`noisy 'a  b' ''\`" '`slow`' "\`noisy 'a  b' ''\`" none '`slow`')" ]; then
+  ok "...and the table names each one's arguments"
+else
+  ko "table of a spec with args -- $out"
+fi
+whole='run-against-base: batch: with no suite arguments, the whole suite runs for'
+if [ "$(grep -cF "$whole" <<<"$out")" -eq 1 ] && grep -qF "$whole [4];" <<<"$out"; then
+  ok "...and only the mutant with no arguments is said to run the whole suite"
+else
+  ko "the whole suite, for one mutant -- $out"
+fi
+serial=$(grep -E '^run-against-base: batch: (\[[0-9]\] |[0-9]+ killed)' <<<"$out")
+RUN_AGAINST_BASE_MEMORY=100 args_run --jobs 3 test-parts.sh --also test-parts.sh --mutants "$TMP/m.toml" slow
+if [ "$rc" -eq 1 ] && [ "$(grep -E '^run-against-base: batch: (\[[0-9]\] |[0-9]+ killed)' <<<"$out")" = "$serial" ] \
+  && [ "$(grep -c '^ARGC=3 ' <<<"$out") $(grep -c '^ARGC=1 ' <<<"$out") $(grep -c '^ARGC=0 ' <<<"$out")" = "3 3 2" ]; then
+  ok "...and side by side the runs and the report are the same"
+else
+  ko "--jobs with args: rc=$rc, want $serial -- $out"
+fi
+# A list whose own run fails with no mutant ends the batch before any mutant, those of another list too.
+{
+  arg_mutant "fine" 'args = ["one"]'
+  arg_mutant "broken" 'args = ["--rc124"]'
+} >"$TMP/m.toml"
+run_rab test-toy.sh --mutants "$TMP/m.toml" one
+spec_refusal "a batch one of whose lists fails with no mutant" 'the run with no mutant (arguments: --rc124) fails, exit 124'
+# In the command form the list is all that follows the program, an option name first or not.
+{
+  arg_mutant "one" 'args = ["--base", "x"]'
+  arg_mutant "two"
+} >"$TMP/m.toml"
+run_rab --command --also test-parts.sh --mutants "$TMP/m.toml" -- ./test-parts.sh y z
+if [ "$rc" -eq 0 ] && [ "$(grep '^ARGC' <<<"$out" | tr '\n' ' ')" = 'ARGC=2 ARGS=[--base x] ARGC=2 ARGS=[y z] ARGC=2 ARGS=[--base x] ARGC=2 ARGS=[y z] ' ] \
+  && grep -qF 'Mutants of `the command ./test-parts.sh` at ' <<<"$out" && ! grep -qF "$whole" <<<"$out"; then
+  ok "in the command form a mutant's list replaces the words after the program"
+else
+  ko "args in the command form: rc=$rc -- $out"
+fi
+# Every option that the helper reads after a suite path would be taken from the suite's own list.
+own=$("$RAB" --help | grep -oE '^  --[a-z-]+' | tr -d ' ' | grep -vxF -e --jobs; printf '%s\n' --mutants --)
+n=0
+for word in $own; do
+  n=$((n + 1))
+  arg_mutant "$word" "args = [\"$word\", \"x\"]"
+done >"$TMP/m.toml"
+run_rab test-toy.sh --check-mutants "$TMP/m.toml"
+if [ "$rc" -eq 125 ] && [ "$n" -ge 10 ] && [ "$(grep -cE "^\[[0-9]+\] '(--[a-z-]*)': args starts with \1, which" <<<"$out")" -eq "$n" ]; then
+  ok "a list that starts with an option of the helper, or --, is refused, and --check-mutants names each"
+else
+  ko "args that start with one of [$own]: rc=$rc -- $out"
+fi
+arg_mutant "a" 'args = ["one"]' >"$TMP/m.toml"
+run_rab test-toy.sh --check-mutants "$TMP/m.toml"
+if [ "$rc" -eq 0 ] && grep -qF ', 1 in all; nothing ran' <<<"$out"; then ok "...and it accepts a good list"; else ko "--check-mutants with args: rc=$rc -- $out"; fi
+# The line about the whole suite, for a batch of either form (the other two are above).
+printf '%s\n' 'lib.sh s/+/-/' >"$BM"
+arg_mutant "a" >"$TMP/m.toml"
+for spec in "$BM" "$TMP/m.toml"; do
+  run_rab test-toy.sh --mutants "$spec"
+  first=$(grep -nF 'batch: [' <<<"$out" | head -n 1 | cut -d: -f1)
+  said=$(grep -nF "$whole every mutant;" <<<"$out" | cut -d: -f1)
+  run_rab test-toy.sh --mutants "$spec" one
+  if [ -n "$said" ] && [ "$said" -lt "$first" ] && ! grep -qF "$whole" <<<"$out" && ! grep -qF '| arguments |' <<<"$out"; then
+    ok "a batch of ${spec##*/} with no suite arguments says first that the whole suite runs, and one with some does not"
+  else
+    ko "the whole suite, ${spec##*/}: said at line ${said:-none}, first run at ${first:-none} -- $out"
+  fi
+done
+rm -f "$R/scripts/test-parts.sh"
+worktrees_clean "after a spec with args"
 }
 section "mutants (memory limit)" && {
 # A mutant that fills the memory is stopped and named (#2108). This one holds 300 MiB, in a session of

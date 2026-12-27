@@ -155,6 +155,14 @@
 # several, or paths as an earlier commit had them, each mutant with the test it must turn red. Its
 # closed list of forms and its boundary are the head of lib/ludics/mutants.py. A spec's batch first
 # runs the tree with no mutant, where each mutant is checked to apply and the command must pass.
+# ARGUMENTS (#2238): a spec's mutant may give the suite's arguments itself, `args = ["one", "-v"]`, in
+# place of the command line's: the words after the suite path and the options, or in the command form
+# all those after the program. Each distinct list, the command line's among them when a mutant has it,
+# gets a run with no mutant, all of them before the first mutant; a mutant's cap and the lines that were
+# red already are those of its own list's run. The table then has a column more, `arguments`, before
+# `against`. In the suite form a list that starts with `--`, or an option that the helper reads after a
+# suite path, is refused, as the command line could not give it either; and a batch, of either form of
+# file, says as it starts for which mutants the suite has no arguments, so that all of it runs.
 # THE CAP (#2027): with no timeout given, by the flag or the variable, each mutant of a spec is
 # stopped after 5 times what the run with no mutant took, and never before 60 s
 # (RUN_AGAINST_BASE_CAP_FLOOR), as --timeout would stop it; the batch prints the seconds. An explicit
@@ -378,6 +386,8 @@ case "$1" in
   shift
   ;;
 esac
+# The options that are the helper's after a suite path too, so that no suite gets one as its first word.
+OWN_OPTIONS="--base --also --mutate --revert --timeout --tally --mutants --check-mutants --red"
 base=
 TIMEOUT=${RUN_AGAINST_BASE_TIMEOUT:-}
 TIMEOUT_GIVEN=$TIMEOUT
@@ -834,8 +844,8 @@ else
       *) cmd_run=("./$suite_arg") ;;
       esac
     fi
-    case "${1-}" in
-    --base | --also | --mutate | --revert | --timeout | --tally | --mutants | --check-mutants | --red)
+    case " $OWN_OPTIONS " in
+    *" ${1-} "*)
       # Dropping `--` would let the helper consume the suite's own leading option; use --command
       # to pass it verbatim (with $TOP/scripts/py so lib/ commands work from any subdirectory).
       fixed=("$SELF" --command ${LEAD[@]+"${LEAD[@]}"} ${OPTS[@]+"${OPTS[@]}"} --also "$suite_arg" -- "${cmd_run[@]}" ${@+"$@"})
@@ -1316,6 +1326,9 @@ batch_python() {
   MUTANTS_PY=$("$here/py" -c 'import sys; print(sys.executable)') \
     || die "a batch needs the Python that $here/py looks for (see above)"
 }
+# NOT_FIRST: the words that a mutant's `args` may not start with, as the command line's cannot.
+NOT_FIRST=
+[ -n "$CMD_MODE" ] || NOT_FIRST="-- $OWN_OPTIONS"
 # The mutant batch: one run of this helper per mutant, each with its own worktree and cleanup,
 # from the one commit resolved above, with the --revert commits as resolved above too (a moving
 # ref or a later commit reaches none of them; the carried files are each run's, see the header). Its output is shown live and kept for the report; the report is the header's BOUNDARY
@@ -1352,18 +1365,41 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   batch_python
   { cp -p "$0" "$SCRATCH/helper" && cp "$here/../lib/ludics/mutants.py" "$SCRATCH/mutants.py"; } \
     || die "cannot copy $0 and its lib/ludics/mutants.py for the batch's runs"
-  first=1
   if [ -n "$BM_SPEC" ]; then
-    first=0
-    names=$(mutants "$SCRATCH" spec "$MUTANTS_FILE" "$TOP") \
+    names=$(mutants "$SCRATCH" spec "$MUTANTS_FILE" "$TOP" "$NOT_FIRST" "$@") \
       || die "--mutants: $(printf '%q' "$MUTANTS_FILE") is refused, and nothing ran:"$'\n'"$names"
     while IFS= read -r line; do BM_NAME+=("$line"); done <<<"$names"
   else
     mutants "$SCRATCH" lines "${BM_NAME[@]}" || die "cannot write the batch's plan"
   fi
   nm=${#BM_NAME[@]}
+  # BM_LIST: for each mutant, the first one with the same suite arguments, by whose number that list's run
+  # with no mutant, its cap (BM_CAP) and its words go. The words are in args.<number>, each ended by a NUL,
+  # when any mutant of the spec has `args`; there is no such file otherwise, and the command line's are every run's.
+  BM_LIST=()
+  BM_CAP=()
+  names=$(mutants "$SCRATCH" lists) || die "cannot read the batch's plan"
+  while IFS= read -r line; do BM_LIST+=("$line"); done <<<"$names"
+  [ ! -e "$SCRATCH/args.1" ] || [ -z "$CMD_MODE" ] || what="the command $(printf '%q' "$cmd_word")"
   say "batch: $nm mutant(s) of $what against $base ($short), one run each; the report follows the last"
   [ -z "$SNAP_NOTE" ] || say "batch: $SNAP_NOTE"
+  # The whole suite for each mutant is seldom what was meant (#2238). What a command runs is not known here.
+  if [ -z "$CMD_MODE" ]; then
+    whole=
+    n=0
+    k=1
+    while [ "$k" -le "$nm" ]; do
+      f="$SCRATCH/args.${BM_LIST[$((k - 1))]}"
+      if [ -e "$f" ]; then [ -s "$f" ]; else [ $# -gt 0 ]; fi || {
+        whole="$whole [$k]"
+        n=$((n + 1))
+      }
+      k=$((k + 1))
+    done
+    [ "$n" -lt "$nm" ] || whole=" every mutant"
+    [ "$n" -eq 0 ] \
+      || say "batch: with no suite arguments, the whole suite runs for$whole; to run some of its tests alone, name them after the suite path, or in the \`args\` of a spec's mutant"
+  fi
   BM_AGAINST=
   if [ "${#LEAD[@]}" -gt 0 ]; then
     [ "$BM_JOBS" -le "$nm" ] || BM_JOBS=$nm
@@ -1379,10 +1415,17 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     [ -z "$SNAPSHOT" ] || [ "$sha" = "$head" ] || BM_AGAINST="$head and uncommitted edits"
   fi
   BM_RC=()
-  run_of() { # <k> [suite args...]: sets run
-    local k=$1
-    shift
-    run=("${common[@]}" --timeout "$cap")
+  run_of() { # <k> <its list> [suite args...]: sets run, and BM_SHOWN, how a line names the list if there may be several
+    local k=$1 l=$2 word
+    shift 2
+    BM_SHOWN=
+    if [ -e "$SCRATCH/args.$l" ]; then
+      set --
+      while IFS= read -r -d '' word; do set -- "$@" "$word"; done <"$SCRATCH/args.$l" || die "cannot read mutant [$l]'s arguments"
+      BM_SHOWN=" (no arguments)"
+      [ $# -eq 0 ] || BM_SHOWN=" (arguments: $(shell_join "$@"))"
+    fi
+    run=("${common[@]}" --timeout "${BM_CAP[$l]:-$TIMEOUT}")
     [ -n "$BM_SPEC" ] || run+=(--mutate "${BM_ARG[$((k - 1))]}" "${BM_EXPR[$((k - 1))]}")
     if [ -n "$CMD_MODE" ]; then run=(--command "${run[@]}" -- "$cmd_word" "$@"); else run=("$suite_abs" "${run[@]}" "$@"); fi
   }
@@ -1403,13 +1446,18 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     inner_pids[$1]=$!
     set +m
   }
-  cap=$TIMEOUT
-  k=$first
+  # A spec's runs with no mutant are k=0, one for each list; l is the run's list.
+  k=1
+  l=1
+  [ -z "$BM_SPEC" ] || k=0
   while [ "$k" -le "$nm" ]; do
     [ "$k" -eq 0 ] || [ "${#LEAD[@]}" -eq 0 ] || break
-    run_of "$k" "$@"
+    [ "$k" -eq 0 ] || l=${BM_LIST[$((k - 1))]}
+    run_of "$k" "$l" "$@"
+    log="$SCRATCH/mutant.$k"
+    [ "$k" -gt 0 ] || [ "$l" -eq 1 ] || log="$log.$l"
     if [ "$k" -eq 0 ]; then
-      say "batch: [0/$nm] no mutant: every mutant is checked against this tree, and it must pass"
+      say "batch: [0/$nm] no mutant$BM_SHOWN: every mutant is checked against this tree, and it must pass"
     else
       say "batch: [$k/$nm] ${BM_NAME[$((k - 1))]}"
     fi
@@ -1418,7 +1466,7 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     pending=
     trap 'pending=130' INT
     trap 'pending=143' TERM HUP
-    tee "$SCRATCH/mutant.$k" <"$SCRATCH/fifo" &
+    tee "$log" <"$SCRATCH/fifo" &
     teepid=$!
     began=$SECONDS
     start_run "$k" "$SCRATCH/fifo"
@@ -1440,24 +1488,30 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
     [ "$tee_rc" = 0 ] || die "capturing mutant [$k]'s output failed (tee: $tee_rc); the batch has no report"
     if [ "$k" -gt 0 ]; then
       BM_RC+=("$inner_rc")
-    elif [ "$inner_rc" -ne 0 ]; then
-      die "batch: the run with no mutant $([ "$inner_rc" -eq 125 ] && printf 'was refused' || printf '%s' "fails, exit $inner_rc") (see above): no mutant was run, since none would be its own failure's cause"
-    elif [ -z "$TIMEOUT_GIVEN" ]; then
+      k=$((k + 1))
+      continue
+    fi
+    [ "$inner_rc" -eq 0 ] \
+      || die "batch: the run with no mutant$BM_SHOWN $([ "$inner_rc" -eq 125 ] && printf 'was refused' || printf '%s' "fails, exit $inner_rc") (see above): no mutant was run, since none would be its own failure's cause"
+    if [ -z "$TIMEOUT_GIVEN" ]; then
       # SECONDS counts whole seconds, so the run may have taken one more than the difference.
       took=$((SECONDS - began + 1))
       cap=$(((4 + BM_JOBS) * took))
       [ "$cap" -ge "$CAP_FLOOR" ] || cap=$CAP_FLOOR
       [ "$cap" -gt 0 ] || cap=1
-      say "batch: the run with no mutant took ${took}s, so each mutant is stopped after ${cap}s (--timeout <s> sets another limit, 0 none)"
+      BM_CAP[l]=$cap
+      say "batch: the run with no mutant$BM_SHOWN took ${took}s, so each mutant$BM_SHOWN is stopped after ${cap}s (--timeout <s> sets another limit, 0 none)"
     fi
-    k=$((k + 1))
+    l=$((l + 1))
+    while [ "$l" -le "$nm" ] && [ "${BM_LIST[$((l - 1))]}" -ne "$l" ]; do l=$((l + 1)); done
+    [ "$l" -le "$nm" ] || k=1
   done
   # --jobs: the runs write straight to their logs, with no fifo, since nothing of them is shown live. A
   # log that cannot be opened is refused here; what the suite writes is captured in the run itself,
   # whose helper refuses a capture that failed, or that an escaped process holds.
   while [ "$k" -le "$nm" ] || [ "${#inner_pids[@]}" -gt 0 ]; do
     while [ "$k" -le "$nm" ] && [ "${#inner_pids[@]}" -lt "$BM_JOBS" ]; do
-      run_of "$k" "$@"
+      run_of "$k" "${BM_LIST[$((k - 1))]}" "$@"
       pending=
       trap 'pending=130' INT
       trap 'pending=143' TERM HUP
@@ -1479,7 +1533,8 @@ if [ -n "$MUTANTS_FILE" ] && [ -z "$CHECK_ONLY" ]; then
   done
   # The report's heading says what the table is evidence for: the tree, and the run that shows it.
   [ -n "$SNAPSHOT" ] || tree="$base ($sha), with the files carried in from $tree"
-  mutants "$SCRATCH" report "$RED" "$cap" "$MEMORY" "$BM_AGAINST" \
+  # Whether there is a cap, not which: every list has one, or none has.
+  mutants "$SCRATCH" report "$RED" "${BM_CAP[1]:-$TIMEOUT}" "$MEMORY" "$BM_AGAINST" \
     "Mutants of \`$what\` at $tree${BG_RUN_DIR:+, run \`$BG_RUN_DIR\`}" "${BM_RC[@]}"
   exit "$?"
 fi
@@ -1620,7 +1675,7 @@ if [ -n "$CHECK_ONLY" ]; then
   batch_python
   [ -z "$SNAP_NOTE" ] || say "$SNAP_NOTE"
   at="$base ($(git -C "$TOP" rev-parse --short "$sha"))"
-  why=$(mutants "$here/../lib/ludics" try "$MUTANTS_FILE" "$TOP" "$WT") \
+  why=$(mutants "$here/../lib/ludics" try "$MUTANTS_FILE" "$TOP" "$WT" "$NOT_FIRST") \
     || die "--check-mutants: not every mutant of $(printf '%q' "$MUTANTS_FILE") applies to $at, and nothing ran:"$'\n'"$why"
   say "check: every mutant of $(printf '%q' "$MUTANTS_FILE") applies to $at, $why in all; nothing ran"
   exit 0
