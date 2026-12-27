@@ -32,6 +32,7 @@ SCHEDULED_GUARDS = {
     "macos-weekly": "${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}",
 }
 SUITE_MAP_GUARD = {"suite-map-weekly": "${{ !cancelled() && github.event_name == 'schedule' && needs.judge.result != 'success' }}"}
+RECORDED_TIMES_GUARD = {"recorded-times-weekly": "${{ !cancelled() && github.event_name != 'pull_request' && needs.compare.result != 'success' }}"}
 
 
 def reporter(text, name):
@@ -40,7 +41,7 @@ def reporter(text, name):
     assert len(jobs) == 1, "expected exactly one report job"
     job = jobs[0]
     guards = re.findall(r"^    if: (.*)$", job, re.M)
-    expected = {**GUARDS, **SCHEDULED_GUARDS, **SUITE_MAP_GUARD}[name]
+    expected = {**GUARDS, **SCHEDULED_GUARDS, **SUITE_MAP_GUARD, **RECORDED_TIMES_GUARD}[name]
     assert guards == [expected], f"{name}: reporter guard drifted: {guards}"
     runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", job, re.M)
     if name == "base-watch-reusable":
@@ -251,6 +252,68 @@ class SuiteMapReport(unittest.TestCase):
         self.assertIn("\n    needs: judge\n", text)
         self.assertIn("\n    needs: trace\n", text)
         self.assertEqual(text.count("\n    if: ${{ !cancelled() }}\n"), 1)
+
+
+class RecordedTimesReport(unittest.TestCase):
+    """recorded-times-weekly.yml (ludics#2192): the compare step's text and status, then the issue."""
+
+    TEXT = (ROOT / ".github/workflows/recorded-times-weekly.yml").read_text()
+
+    def compare(self, rc, extra=""):
+        """The compare step over a stand-in scripts/py: its exit status, the text it hands on, and
+        what it ran."""
+        [block] = re.findall(r"^        run: \|\n((?:          .*\n)+)", self.TEXT.split("\n  report:\n")[0], re.M)
+        shell = "".join(line[10:] + "\n" for line in block.splitlines())
+        if extra:
+            changed = shell.replace('} >"$RUNNER_TEMP/report"', extra + '\n} >"$RUNNER_TEMP/report"')
+            self.assertNotEqual(changed, shell)
+            shell = changed
+        with tempfile.TemporaryDirectory(prefix="recorded-times-") as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            stub = root / "scripts/py"
+            stub.write_text(f"#!/bin/sh\necho \"$@\" >>calls\necho 't.test_owed: recorded 2.2 s'\nexit {rc}\n")
+            stub.chmod(0o755)
+            env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(root / "out"))
+            done = subprocess.run(["bash", "-e", "-c", shell], env=env, cwd=tmp, capture_output=True, text=True, timeout=10)
+            first, *lines = (root / "out").read_text().splitlines()
+            self.assertEqual(first, f"report<<{lines[-1]}")
+            return done.returncode, "\n".join(lines[:-1]).rstrip("\n"), (root / "calls").read_text().splitlines()
+
+    def test_a_stale_record_or_no_comparison_reaches_the_issue(self):
+        shell = reporter(self.TEXT, "recorded-times-weekly")
+        for rc, last in ((1, "t.test_owed: recorded 2.2 s"), (2, "No comparison was made (exit 2).")):
+            status, report, calls = self.compare(rc)
+            self.assertEqual((status, calls), (1, ["scripts/python-timings.py --recent 10 --stale"]))
+            self.assertIn("MODULE_TIMINGS", report.splitlines()[0])
+            self.assertEqual(report.splitlines()[-1:], [last], report)
+            for existing in ("", "123"):
+                with self.subTest(rc=rc, existing=existing):
+                    lookup, post = run_reporter(shell, "", existing, report=report)
+                    self.assertEqual(lookup[:2], ["issue", "list"])
+                    self.assertEqual(lookup[lookup.index("--state") + 1], "open")
+                    self.assertEqual(post[:3], ["issue", "comment", existing] if existing else ["issue", "create", "--repo"])
+                    if not existing:
+                        self.assertIn(post[post.index("--title") + 1], lookup[lookup.index("--search") + 1])
+                    body = post[post.index("--body") + 1]
+                    self.assertIn(f"\n~~~text\n{report}\n~~~", body)
+                    self.assertIn("https://example.invalid/fixture/repository/actions/runs/42", body)
+        self.assertIn("printed nothing", run_reporter(shell, "", "", report="")[1][-1])
+
+    def test_a_second_report_joins_and_neither_hides_the_other(self):
+        for rc, second, status in ((0, "true", 0), (0, "false", 1), (1, "true", 1)):
+            with self.subTest(rc=rc, second=second):
+                got, report, _ = self.compare(rc, f'compare "Launcher sections" {second}')
+                self.assertEqual(got, status)
+                self.assertEqual([line[:9] for line in report.splitlines() if line.startswith("## ")], ["## Unit t", "## Launch"])
+                self.assertEqual(report.count("Nothing is far off."), (rc == 0) + (second == "true"))
+
+    def test_only_the_job_without_a_checkout_can_write(self):
+        compare, report = self.TEXT.split("\n  report:\n")
+        self.assertNotIn(": write", compare)
+        self.assertIn("\n      actions: read\n", compare)
+        self.assertIn("\n      issues: write\n", report)
+        self.assertNotIn("uses:", report)
 
 
 class RepeatInputs(unittest.TestCase):

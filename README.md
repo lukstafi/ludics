@@ -747,12 +747,16 @@ in a shard does not turn the check red (#1632).
 
 Run `scripts/py scripts/python-timings.py --recent 5` to check the cuts against five recent
 green main pushes, or supply run IDs instead of `--recent 5` to repeat a sample. This reads
-GitHub Actions via `gh` (with `--allow-escape-sequences` for job logs). Choose runs with the
-checkout's module set, especially after a split. The report prints a replacement
+GitHub Actions via `gh` (with `--allow-escape-sequences` for job logs). A module's median is over
+the runs that ran it, and each run whose modules differ from the checkout's is printed with the
+difference: after a split, choose runs from after it. The report prints a replacement
 `MODULE_TIMINGS` table of medians rounded to tenths, the changes, and the headroom verdict
 using those same values. It suggests contiguous cuts for the same shard count, minimizing the
 largest load, then the next largest and so on. It edits nothing. Exit 0 means the current cuts
 pass, 1 means they fail even if the suggestion passes, and 2 means no usable report.
+With `--stale` it prints only the modules whose record is far off CI's median, and the current cut
+where it fails at those medians. `.github/workflows/recorded-times-weekly.yml` runs that weekly and
+opens or extends one issue (#2192); its header says how a report over other records joins it.
 
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every push to `main` and, for the jobs its change reaches, on
