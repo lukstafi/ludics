@@ -3270,6 +3270,31 @@ for jsig in TERM INT; do
   fi
   worktrees_clean "after $jsig with two runs going"
 done
+# A TERM to the helper's group just after the live capture's reader is forked ends that reader, so the
+# helper itself may not wait for one. A DEBUG trap puts the signal there.
+cat >"$TMP/launch-env.sh" <<'EOF'
+trap 'if [ "$BASH_COMMAND" = "began=\$SECONDS" ]; then sleep 0.3; : >"$LAUNCH_AT"; kill -TERM 0; sleep 0.3; fi' DEBUG
+EOF
+mkdir "$TMP/launch-tmp"
+printf '%s\n' 'lib.sh s/$/ # 1/' >"$BM"
+set -m
+(cd "$R/scripts" && BASH_ENV="$TMP/launch-env.sh" LAUNCH_AT="$TMP/launch.at" RUN_AGAINST_BASE_DIR="$TMP/launch-tmp" RUN_AGAINST_BASE_GRACE=1 \
+  exec "$RAB" --mutants "$BM" test-toy.sh) >"$TMP/launch.out" 2>&1 &
+jpid=$!
+set +m
+for i in $(seq 1 200); do
+  case $(ps -o stat= -p "$jpid" 2>/dev/null) in '' | Z*) break ;; esac
+  sleep 0.1
+done
+kill -KILL -- "-$jpid" 2>/dev/null
+wait "$jpid"
+jrc=$?
+if [ -e "$TMP/launch.at" ] && [ "$jrc" -eq 143 ] && [ -z "$(ls -A "$TMP/launch-tmp")" ]; then
+  ok "a TERM to the group as a plain batch starts a run ends the helper, and nothing is left: exit 143"
+else
+  ko "TERM as a run starts: $([ -e "$TMP/launch.at" ] || echo "never sent, ")rc=$jrc, scratch [$(ls -A "$TMP/launch-tmp")] -- $(cat "$TMP/launch.out")"
+fi
+worktrees_clean "after TERM as a run starts"
 unset RUN_AGAINST_BASE_MEMORY
 }
 

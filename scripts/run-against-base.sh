@@ -1335,11 +1335,15 @@ if [ -n "$MUTANTS_FILE" ]; then
   # ignored, a disposition nothing it starts could trap or reset, so without it every mutant run
   # would run its suite with INT ignored -- and a case that signals a child of its own would go
   # red on every mutant alike, hiding the survivors (it did, in this helper's own batch).
-  # Its output is this function's own, opened by the caller: a failure to open it in the background job
-  # would be the status of a run that never started.
-  start_run() { # <k>: the run in the background, in inner_pids; its caller defers signals
+  # A log is this function's own output, opened by the caller: a failure to open it in the background job
+  # would be the status of a run that never started. A fifo is opened in that job: the open waits for
+  # tee, which a signal to this group may have ended, and here it would hold the deferred signal too.
+  start_run() { # <k> [<fifo>]: the run in the background, in inner_pids; its caller defers signals
     set -m
-    RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1 </dev/null &
+    {
+      [ -z "${2:-}" ] || exec >"$2" || exit 125
+      RUN_AGAINST_BASE_SELF="$SELF" RUN_AGAINST_BASE_MUTANT=${BM_SPEC:+$1} RUN_AGAINST_BASE_PYTHON="$MUTANTS_PY" exec "$BASH" "$SCRATCH/helper" "${run[@]}" 2>&1
+    } </dev/null &
     inner_pids[$1]=$!
     set +m
   }
@@ -1361,7 +1365,7 @@ if [ -n "$MUTANTS_FILE" ]; then
     tee "$SCRATCH/mutant.$k" <"$SCRATCH/fifo" &
     teepid=$!
     began=$SECONDS
-    start_run "$k" >"$SCRATCH/fifo" || die "cannot open the capture of mutant [$k]; the batch has no report"
+    start_run "$k" "$SCRATCH/fifo"
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
     [ -z "$pending" ] || exit "$pending"
