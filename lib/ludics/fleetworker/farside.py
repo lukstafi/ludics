@@ -1592,11 +1592,11 @@ if [ -f "$d/meta" ] && [ "$replace" != 1 ]; then
 fi
 if [ -z "$cwd" ]; then
   repo=$(expand_tilde "$repo")
-  # Resolved from here, where the caller's path was read: `git -C "$repo"` would read a relative
-  # "$repo-worktrees" from inside the checkout (ludics#2241). -P is how git enters it.
+  # A relative path is any directory of the checkout, and `git -C "$repo"` would read a relative
+  # "$repo-worktrees" from inside it: the worktree goes beside the checkout's root (ludics#2241).
   case $repo in
     /* | [A-Za-z]:[/\\]*) ;;
-    *) abs=$(cd -P -- "./$repo" 2>/dev/null && pwd -P) && [ -n "$abs" ] || refuse "cannot enter $repo"
+    *) abs=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) && [ -n "$abs" ] || refuse "no git checkout at $repo"
        repo=$abs ;;
   esac
   cwd="$repo-worktrees/$name"

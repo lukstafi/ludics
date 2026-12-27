@@ -23,7 +23,7 @@ from unittest import mock
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import cli, worktreeadd
 from ludics.postmergecleanup import system
-from ludics.postmergecleanup.cleanup import Cleanup, path_has_no_link_component
+from ludics.postmergecleanup.cleanup import Cleanup, fetch, path_has_no_link_component
 from ludics.postmergecleanup.options import Options as DefaultOptions
 from ludics.postmergecleanup.options import Parsed, UsageError, parse_options, usage_text
 from ludics.postmergecleanup.shellquote import bash_q, utf8_locale
@@ -472,6 +472,18 @@ class Reservations(unittest.TestCase):
         self.assertEqual(tip.stdout.strip(), later)
         with mock.patch("tempfile.TemporaryFile", side_effect=OSError):  # no space: it still fetches, once
             self.assertEqual(self.cleanup.remote_base_still_integrates(), "")
+
+    def test_a_fetchs_status_outlives_words_that_cannot_be_read(self) -> None:
+        self.cleanup.origin_push_url = os.path.join(self.top, "none")
+        for step in ("seek", "read"):
+            with self.subTest(step), tempfile.TemporaryFile() as real:
+                file = mock.MagicMock(wraps=real)
+                file.__enter__.return_value = file
+                file.__exit__.return_value = None
+                getattr(file, step).side_effect = OSError
+                with mock.patch("tempfile.TemporaryFile", return_value=file):
+                    self.assertEqual(fetch(self.cleanup.main, self.cleanup.origin_push_url), 128)
+                getattr(file, step).assert_called_once()
 
     def test_a_listing_that_fails_otherwise_is_refused_at_once_in_gits_words(self) -> None:
         said = io.StringIO()

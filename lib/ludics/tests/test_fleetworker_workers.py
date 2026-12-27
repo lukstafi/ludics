@@ -2257,6 +2257,7 @@ exec "$REAL_TMUX" -f /dev/null "$@"
     def test_a_relative_repo_gets_its_worktree_beside_it(self) -> None:
         root = Path(os.path.realpath(self.dir))
         want = self.commit(root / "repo", "base")
+        (root / "repo/src").mkdir()
         (root / "links").mkdir()
         (root / "links/repo").symlink_to(root / "repo")
         (root / "links/git").symlink_to(root / "repo/.git")
@@ -2269,13 +2270,15 @@ exec "$REAL_TMUX" -f /dev/null "$@"
                                   cwd=where, env=env, capture_output=True, text=True, timeout=30)
 
         for name, repo, where in (("name", "repo", root), ("dot", ".", root / "repo"), ("link", "repo", root / "links"),
-                                  ("up", "../repo", root / "links"), ("parent", "links/git/..", root), ("absolute", str(root / "repo"), root / "links")):
+                                  ("up", "../repo", root / "links"), ("parent", "links/git/..", root),
+                                  ("sub", "repo/src", root), ("subdot", ".", root / "repo/src"),
+                                  ("absolute", str(root / "repo"), root / "links")):
             with self.subTest(name):
                 done = prepared(name, repo, where)
                 self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, [str(root / "repo-worktrees" / name)]), done)
-        self.assertEqual(sorted(os.listdir(root / "repo")), [".git"], "nothing is made inside the checkout")
+        self.assertEqual(sorted(os.listdir(root / "repo")), [".git", "src"], "nothing is made inside the checkout")
         done = prepared("none", "none", root)
-        self.assertEqual((done.returncode, done.stdout), (1, "LAUNCH REFUSED far/none: cannot enter none\n"))
+        self.assertEqual((done.returncode, done.stdout), (1, "LAUNCH REFUSED far/none: no git checkout at none\n"))
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root enters any directory")
     def test_a_checkout_that_cannot_be_entered_starts_nothing(self) -> None:

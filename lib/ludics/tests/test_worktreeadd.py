@@ -199,7 +199,7 @@ class Fetch(Repo):
         return self.git("rev-parse", "refs/remotes/origin/main")
 
     def test_one_that_met_an_empty_commondir_is_made_once_more(self) -> None:
-        for name, after in (("empty", ":"), ("gone", 'rm -rf "$half"')):
+        for name, after in (("empty", ":"), ("gone", 'rm -rf "$half"'), ("a blank line last", "echo >&2")):
             with self.subTest(name), half_made_worktree(self.repo, of="fetch", after=after) as calls:
                 self.assertEqual((self.fetch(), len(calls())), (0, 2))
                 self.assertEqual(self.tip(), self.later)

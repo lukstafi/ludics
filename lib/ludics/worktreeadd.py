@@ -18,7 +18,8 @@ once, with git's words:
   The reason is not read: an empty file sets no errno. The tries ask for untranslated messages
   (LANGUAGE=C, which leaves the locale to hooks and filters), and an ``add`` for ``--quiet``, so that
   nothing else is in it. A fetch dies of it in its check of what it received, and says so in one more
-  line, ``error: <url> did not send all necessary objects``, which may follow.
+  line, ``error: <url> did not send all necessary objects``, which may follow, as may blank lines at
+  the end (git 2.43 leaves one there).
 - that file, looked up in the checkout's own repository, can be read now, or is gone again.
 - of an ``add``, the new worktree is not there: a post-checkout hook can fail an ``add`` that made it.
 - of an ``add`` asked for a new branch, there is none of that name, or it is at the commit asked for. git
@@ -45,7 +46,7 @@ TRIES = 5
 FETCH_TRIES = 2
 PAUSE = 0.5
 _HALF_WRITTEN = re.compile(r"fatal: failed to read (?:[^\n]*/)?worktrees/([^/\n]+)/commondir: [^\n]*"
-                           r"(?:\nerror: [^\n]* did not send all necessary objects)?\n?")
+                           r"(?:\nerror: [^\n]* did not send all necessary objects)?\n*")
 
 type Run = Callable[[Sequence[str], Mapping[str, str]], proc.Completed]
 
@@ -77,11 +78,11 @@ def _half_written(checkout: str, said: str, environ: Mapping[str, str], run: Run
 
 def git_again(checkout: str, *args: str, tries: int = TRIES, run: Run = _run) -> proc.Completed:
     """``git args`` in ``checkout``, a ``worktree list`` or (``tries=FETCH_TRIES``) a ``fetch``: the last
-    try's result. ``run`` starts that command, for a caller that has its own way to."""
+    try's result. ``run`` is ``worktree_add``'s."""
     environ = _untranslated(None)
     for left in reversed(range(tries)):
         done = run(["-C", checkout, *args], environ)
-        if done.rc == 0 or left == 0 or not _half_written(checkout, done.stderr, environ, _run):
+        if done.rc == 0 or left == 0 or not _half_written(checkout, done.stderr, environ, run):
             return done
         time.sleep(PAUSE)
     raise AssertionError("unreachable: the last try returns")

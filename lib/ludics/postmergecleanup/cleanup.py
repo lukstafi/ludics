@@ -122,20 +122,26 @@ def _run(args: Sequence[str], env: Mapping[str, str]) -> Completed:
 def fetch(checkout: str, *args: str) -> int:
     """``git fetch args``'s status, git's words passed on. Tried once more over another ``worktree add``'s
     half-made worktree (worktreeadd.py). Its words go to a file: a fetch left running when the helper is
-    stopped would die writing to a pipe the helper had read, its ref lock left behind."""
+    stopped would die writing to a pipe the helper had read, its ref lock left behind. Words that cannot be
+    kept, read or passed on are lost and the status is not: a caller past the topic's deletion has it to
+    restore."""
     def run(words: Sequence[str], env: Mapping[str, str]) -> Completed:
+        if "fetch" not in words:  # the predicate's own read
+            return _run(words, env)
         try:
             file = tempfile.TemporaryFile()
-        except OSError:  # one plain try: a caller past the topic's deletion has it to restore
+        except OSError:
             return Completed(git(*words, env=env).rc, "", "")
         with file as said:
             rc = git(*words, err=said, env=env).rc
-            said.seek(0)
-            return Completed(rc, "", decode(said.read()))
+            try:
+                said.seek(0)
+                return Completed(rc, "", decode(said.read()))
+            except OSError:
+                return Completed(rc, "", "")
 
     done = git_again(checkout, "fetch", *args, tries=FETCH_TRIES, run=run)
-    sys.stderr.write(done.stderr)
-    sys.stderr.flush()
+    cli.diagnose(done.stderr)
     return done.rc
 
 
@@ -1290,8 +1296,7 @@ class Cleanup:
             done = git_again(self.main, "worktree", "list", "--porcelain", "-z", run=_run)
         finally:
             removed = system.unlink(snapshot)
-        sys.stderr.write(done.stderr)
-        sys.stderr.flush()
+        cli.diagnose(done.stderr)
         if done.rc != 0:
             fail("could not inspect registered worktrees")
         if not removed:
