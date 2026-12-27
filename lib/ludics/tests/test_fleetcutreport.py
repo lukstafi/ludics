@@ -5,7 +5,9 @@ capped job did not finish is charged, the rule and its exit status, and the chec
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -54,10 +56,11 @@ class Report(unittest.TestCase):
         self.runs: dict[int, list[dict[str, Any]]] = {}
         self.logs: dict[int, str] = {}
         self.caps: dict[str, int] = {}
+        self.cuts: dict[str, str] = {}
         self.calls: list[tuple[str, ...]] = []
 
     def job(self, run: int, row: int, times: Times, *, beside: int = 10, conclusion: str = "success",
-            begun: tuple[str, int] | None = None, total: int = 2, sha: str = "head", macos: bool = False) -> None:
+            begun: tuple[str, float] | None = None, total: int = 2, sha: str = "head", macos: bool = False) -> None:
         """One job of the run, with the sections it finished, then the one it had begun when it ended."""
         at, lines = 0, ["\x1b[31mnoise\x1b[0m", "--- 999s: load"]
         for name, seconds in times:
@@ -66,8 +69,9 @@ class Report(unittest.TestCase):
             lines += [f"{clock(at, '.1234567')} PASS: --- 5s: no section line", f"{clock(at, '.1234567')} --- {seconds}s: {name}"]
         if begun:
             lines.append(f"{clock(at, '.1234567')} --- {begun[0]}")
-            at += begun[1]
-            lines.append(f"{clock(at, '.1234567')} ##[error]The operation was canceled.")
+            taken = round(begun[1] * 10**7) + 1234567
+            lines.append(f"{clock(at + taken // 10**7, f'.{taken % 10**7:07}')} ##[error]The operation was canceled.")
+            at += int(begun[1])
         number = len(self.logs) + 1
         self.logs[number] = "\n".join(lines) + "\n"
         name = f"bash 3.2 suites, fleet launcher shard {row} of {total} (macos)" if macos else f"fleet launcher, shard {row} of {total} (ubuntu)"
@@ -92,7 +96,8 @@ class Report(unittest.TestCase):
             path, sha = endpoint.split("/contents/")[1].split("?ref=")
             if path == owed.FLEET:
                 return suite(RECORDS)
-            return self.workflow(path).replace("timeout-minutes: 10", f"timeout-minutes: {self.caps.get(sha, 10)}")
+            return self.workflow(path).replace("timeout-minutes: 10", f"timeout-minutes: {self.caps.get(sha, 10)}").replace(
+                "CUTS: slot (one)", f"CUTS: {self.cuts.get(sha, 'slot (one)')}")
         self.assertIn("filter=all", endpoint)
         jobs = self.runs[int(endpoint.split("/")[-2])]
         return json.dumps([{"jobs": jobs[:1]}, {"jobs": [*jobs[1:], {"name": "lint", "conclusion": "success"}]}])
@@ -216,6 +221,52 @@ class Report(unittest.TestCase):
         self.assertIn("FLEET_WORKER_TEST_CUTS: slot (one)\n", out)
         self.assertEqual(out.count("row 0 of 2: p90 400 s"), 2)
         self.assertNotIn("OVER", out)
+
+    def test_a_list_is_chosen_by_the_p90s_that_are_held_against_the_cap(self) -> None:
+        # Cut after `load`, the rows take 310 and 400.02 s, and 400.02 s needs 11 minutes. After `wave` it
+        # is 400 and 310.02 s, and both fit 10. To a tenth of a second the two lists are the same.
+        self.cuts["old"] = "slot"
+        self.job(1, 0, [("load", 300), ("wave", 90)], begun=("slot (one)", 200.02), conclusion="cancelled", sha="old")
+        self.job(1, 1, [("slot", 100)], sha="old")
+        status, out = self.cli("skill-scripts.yml", "1")
+        self.assertEqual(status, 0)
+        self.assertIn("FLEET_WORKER_TEST_CUTS: slot (one)\n", out)
+        self.assertNotIn("OVER", out)
+        self.assertIn("row 1 of 2: p90 400 s, max 400 s (1 runs), needs 11 min, cap 10: OVER",
+                      self.cli("skill-scripts.yml", "1", "--cuts", "wave")[1])
+
+    def test_no_list_is_more_even_than_the_suggested_one(self) -> None:
+        chance = random.Random(1649)
+        for case in range(300):
+            names = [f"s{i}" for i in range(chance.randint(3, 7))]
+            usual = {name: chance.randrange(50, 300, 10) for name in names}
+            runs: list[Any] = []
+            for number in range(chance.randint(1, 4)):
+                run = cut.Run()
+                at = chance.randint(1, len(names) - 1)
+                for row in (names[:at], names[at:]):
+                    how = chance.choice(("green", "failed", "capped", "green")) if number else "green"
+                    if how == "failed":
+                        run.lost.update(row)
+                        continue
+                    run.done.update({name: usual[name] + chance.choice((0, 0, 10)) for name in row})
+                    if how == "green":
+                        run.beside.append(10.0)
+                        run.jobs.append((row, sum(run.done[name] for name in row) + 10.0))
+                    else:
+                        del run.done[row[-1]]
+                        run.partial[row[-1]] = usual[row[-1]] + chance.choice((0.02, 0.04, -0.03))
+                        run.at_cap.append((set(row), sum(usual[name] for name in row) + 10.0))
+                runs.append(run)
+            charged = cut.charges(names, runs, {})
+            count = chance.randint(2, len(names))
+
+            def p90s(cuts: list[str]) -> list[float]:
+                return sorted((cut.row_p90(row, runs, charged)[0] for row in cut.rows_of(names, cuts)), reverse=True)
+
+            with self.subTest(case=case):
+                self.assertEqual(p90s(cut.most_even(names, count, runs, charged)),
+                                 min(p90s(list(cuts)) for cuts in itertools.combinations(names[1:], count - 1)))
 
     def test_a_job_that_is_no_row_of_its_commits_cuts_is_refused(self) -> None:
         self.green(1)

@@ -5,8 +5,9 @@
 
 WORKFLOW is skill-scripts.yml or macos-weekly.yml. THE CAPS (skill-scripts.yml's header): a cap is at
 least max(5, ceil(1.5 x p90)) minutes, by the nearest rank. The rows are the checkout's cut list, or
---cuts, a list to try. The report ends with the list for that many rows, or for --rows, whose p90s,
-read the same way, are the most even.
+--cuts, a list to try. The report ends with the list for that many rows, or for --rows, whose p90s are
+the most even: the very p90s that are held against the cap. A list with a row that no run times is
+given only when every list has one.
 
 HOW A ROW IS TIMED. One sample per run: its sections' times in that run, plus what the run's jobs took
 beside their sections; where one job ran exactly these sections, that job's whole time. So an unchanged
@@ -238,16 +239,30 @@ def samples(row: list[str], runs: list[Run], charged: dict[str, float]) -> list[
     return found
 
 
+def row_p90(row: list[str], runs: list[Run], charged: dict[str, float]) -> tuple[float, list[float]]:
+    """The p90 that a row is judged by and a list is chosen by, infinite without a sample; and the samples."""
+    times = samples(row, runs, charged)
+    return nearest_p90(times) if times else float("inf"), times
+
+
+def most_even(sections: list[str], count: int, runs: list[Run], charged: dict[str, float]) -> list[str]:
+    """The cuts for that many rows whose heaviest p90 is least, then the next heaviest, and so on."""
+    @cache
+    def load(start: int, end: int) -> float:
+        return row_p90(sections[start:end], runs, charged)[0]
+
+    return [sections[at] for at in timings.partition(len(sections), count, load)]
+
+
 def print_rows(rows: list[list[str]], runs: list[Run], charged: dict[str, float], cap: int, over_only: bool = False) -> int:
     """A line per row. The exit status: 3 when one breaks the rule, or 2 when one has no sample."""
     broken = unknown = False
     for i, row in enumerate(rows):
-        times = samples(row, runs, charged)
+        p90, times = row_p90(row, runs, charged)
         if not times:
             print(f"row {i} of {len(rows)}: no sample in these runs ({shlex.quote(row[0])} to {shlex.quote(row[-1])})")
             unknown = True
             continue
-        p90 = nearest_p90(times)
         over = minutes(p90) > cap
         broken |= over
         if over or not over_only:
@@ -341,13 +356,7 @@ def report(args: argparse.Namespace) -> int:
     count = args.rows or len(rows)
     if count > len(sections):
         raise ValueError(f"{count} rows are more than the suite's {len(sections)} sections")
-
-    @cache
-    def load(start: int, end: int) -> float:
-        times = samples(sections[start:end], runs, charged)
-        return round(nearest_p90(times), 1) if times else float("inf")
-
-    suggested = [sections[at] for at in timings.partition(len(sections), count, load)]
+    suggested = most_even(sections, count, runs, charged)
     print(f"Most even list for {count} rows:\n  {CUTS}: {'|'.join(suggested)}")
     print_rows(rows_of(sections, suggested), runs, charged, now.cap)
     return status
