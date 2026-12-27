@@ -63,6 +63,8 @@ class Repo(unittest.TestCase):
         self.work = os.path.join(self.dir, "work")
         self.clone = os.path.join(self.dir, "clone")
         git(self.clone, "config", "remote.origin.url", self.remote)
+        for repo in (self.work, self.clone):  # an index names its files by inode: without this each reads as changed
+            git(repo, "update-index", "-q", "--refresh")
         self.cwd = os.getcwd()
         os.environ["FLEET_LOCAL_BOX"] = "not-a-fleet-box"
         # The build history (buildhistory.py) goes here, never in the box's own state.
