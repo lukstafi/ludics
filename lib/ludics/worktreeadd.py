@@ -144,7 +144,7 @@ half_written() {
 # After farside.HELPERS, for its ``bounded``. Both tries share the one bound, which is all that a caller's
 # lock wait allows for. Git's words are dropped, as the callers' lines name the failure.
 FETCH_ORIGIN = HALF_WRITTEN + r"""# fetch_origin <checkout> <seconds>: `git fetch -q origin`, tried once more on another add's empty
-# commondir alone; the last try's status, 124 when the seconds ran out.
+# commondir alone; the last try's status, 124 when a try was ended as the seconds ran out.
 fetch_origin() {
   local said rc=0 end=$((SECONDS + $2)) left
   said=$(bounded "$2" env LANGUAGE=C git -C "$1" fetch -q origin) || rc=$?

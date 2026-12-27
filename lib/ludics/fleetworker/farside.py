@@ -1595,7 +1595,7 @@ if [ -z "$cwd" ]; then
   # Resolved from here, where the caller's path was read: `git -C "$repo"` would read a relative
   # "$repo-worktrees" from inside the checkout (ludics#2241). -P is how git enters it.
   case $repo in
-    /*) ;;
+    /* | [A-Za-z]:[/\\]*) ;;
     *) abs=$(cd -P -- "./$repo" 2>/dev/null && pwd -P) && [ -n "$abs" ] || refuse "cannot enter $repo"
        repo=$abs ;;
   esac

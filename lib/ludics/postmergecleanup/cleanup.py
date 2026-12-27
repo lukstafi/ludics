@@ -124,7 +124,11 @@ def fetch(checkout: str, *args: str) -> int:
     half-made worktree (worktreeadd.py). Its words go to a file: a fetch left running when the helper is
     stopped would die writing to a pipe the helper had read, its ref lock left behind."""
     def run(words: Sequence[str], env: Mapping[str, str]) -> Completed:
-        with tempfile.TemporaryFile() as said:
+        try:
+            file = tempfile.TemporaryFile()
+        except OSError:  # one plain try: a caller past the topic's deletion has it to restore
+            return Completed(git(*words, env=env).rc, "", "")
+        with file as said:
             rc = git(*words, err=said, env=env).rc
             said.seek(0)
             return Completed(rc, "", decode(said.read()))

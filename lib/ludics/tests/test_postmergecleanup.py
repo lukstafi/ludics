@@ -470,6 +470,8 @@ class Reservations(unittest.TestCase):
                 self.assertEqual(len(calls()), 2)
         tip = subprocess.run(["git", "-C", main, "rev-parse", "refs/remotes/origin/main"], check=True, capture_output=True, text=True)
         self.assertEqual(tip.stdout.strip(), later)
+        with mock.patch("tempfile.TemporaryFile", side_effect=OSError):  # no space: it still fetches, once
+            self.assertEqual(self.cleanup.remote_base_still_integrates(), "")
 
     def test_a_listing_that_fails_otherwise_is_refused_at_once_in_gits_words(self) -> None:
         said = io.StringIO()
