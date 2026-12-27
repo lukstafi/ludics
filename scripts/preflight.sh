@@ -113,7 +113,8 @@
 # step moved out of its group (setsid, a `set -m` job) is that step's own to end, here as when a
 # signal to the group ends the serial run. The run lasts as long as its
 # longest step at least, and shellcheck takes every CPU whatever N is (PREFLIGHT_SHELLCHECK_JOBS
-# bounds it). --one-step, one STEP alone with run_step's own status, is how --jobs starts each.
+# bounds it). --one-step, one STEP alone with run_step's own status, is how a --jobs run that began
+# before ludics#2184 starts each step, from whatever script the checkout holds by then.
 #
 # --root DIR judges DIR instead of this script's own checkout. It is how scripts/test-preflight.sh
 # puts a defective tree in front of each assertion; nothing else needs it.
@@ -130,8 +131,15 @@
 # round to exactly that (#841). When the judged root is a git work tree whose tracked files
 # differ from HEAD, staged or not, the run prints `head: WARN` naming the first such file and
 # says so in the summary, leaving the exit status alone; under --as-ci, which runs as CI judges,
-# it is `head: FAIL`, since an actions/checkout is HEAD. Untracked files are not a difference:
-# the push carries none of them either.
+# it is `head: FAIL`, since an actions/checkout is HEAD. An untracked file is no such difference, but
+# the steps that sweep tracked files pass over it, so a clean run says nothing about a new file
+# that is committed next: PR #2154 passed `mac-addresses` that way (ludics#2184). When there
+# is one that git does not ignore, a `head: WARN` of its own names the first, shell-quoted, and leaves
+# the exit status alone, under --as-ci too.
+#
+# AN EDIT DURING A RUN. The body is one brace group, so the run goes on with the text it started
+# with, and a step under --jobs, which is a new process, runs the functions and tables this shell has
+# already read. The scripts the steps run are read as each step starts.
 #
 # `steps` prints "name<TAB>command<TAB>tool" per step (`-` for one implemented here, an empty tool
 # for one that needs nothing beyond this shell), `globs` the file-list
@@ -143,6 +151,9 @@
 
 set -uo pipefail
 
+# One brace group, so an edit to this file during a run cannot resume the shell at a shifted offset
+# (scripts/check-parse-guards.sh says how).
+{
 # Every pathspec this script hands git -- the file list's `*.sh`, the guard triggers -- means git's
 # default reading, a `*` that crosses `/`. These variables change that reading for every git call:
 # under GIT_LITERAL_PATHSPECS `*.md` is a file named `*.md`, so a guard trigger matched nothing and
@@ -877,6 +888,19 @@ if [ "${head_toplevel:-}" = "$ROOT" ] && git rev-parse --verify --quiet HEAD >/d
     warned_names="$warned_names head"
   fi
 fi
+if [ "${head_toplevel:-}" = "$ROOT" ]; then
+  new_file=
+  new_count=0
+  while IFS= read -r -d '' path; do
+    [ -n "$new_file" ] || new_file=$path
+    new_count=$((new_count + 1))
+  done < <(git ls-files -z --others --exclude-standard)
+  if [ "$new_count" -gt 0 ]; then
+    printf 'preflight: head: WARN (%s is untracked and not ignored (%d such file(s); git status -uall lists them), and the steps below that sweep tracked files do not read it: git add what the push is to carry, then run this again)\n' \
+      "$(printf '%q' "$new_file")" "$new_count"
+    case " $warned_names " in *' head '*) ;; *) warned_names="$warned_names head" ;; esac
+  fi
+fi
 
 count_verdict() { # count_verdict <name> <run_step's status>
   case "$2" in
@@ -903,14 +927,17 @@ run_side_by_side() {
   local runner="${SELF%/*}/run-suites.sh" name line i pid rc
   local lines=()
   [ -x "$runner" ] || die "--jobs needs $runner, which is not there or not executable"
-  for name in "${WANTED[@]}"; do
-    line="$(printf '%q --root %q --one-step' "$SELF" "$ROOT")"
-    [ -z "$REQUIRE_TOOLS" ] || line="$line --require-tools"
-    lines+=("$line $(printf '%q' "$name")")
-  done
   SBS=$(mktemp -d "${TMPDIR:-/tmp}/preflight-jobs.XXXXXX") || die "no scratch directory for --jobs"
   SBS=$(CDPATH= cd "$SBS" && pwd -P) || die "no scratch directory for --jobs"
   trap 'rm -rf "${SBS:?}"' EXIT
+  # What run_step needs, from this shell's memory: this script's file may have been edited since it was
+  # read. A file cut short does not parse or lacks a function, and the step fails.
+  { declare -p STEPS GUARDS GLOBS FILES JQ_MINOR REQUIRE_TOOLS ROOT && declare -f; } >"$SBS/step.sh" ||
+    die "cannot write $SBS/step.sh for --jobs"
+  for name in "${WANTED[@]}"; do
+    line=$(printf '%q -c %q preflight %q %q' "$BASH" 'set -uo pipefail; . "$1" && run_step "$2"' "$SBS/step.sh" "$name")
+    lines+=("$line")
+  done
   # In the background, so that a signal to this shell can be passed on while it waits. Under job
   # control, because a plain `&` would start every step with SIGINT ignored, which no step can undo
   # and scripts/test-run-against-base.sh refuses.
@@ -970,5 +997,6 @@ if [ -n "$STOPPED" ]; then
   exit 130
 fi
 [ -z "$NO_SCOPE" ] || exit 2
-[ "$failed" -eq 0 ] || exit 1
-exit 0
+[ "$failed" -eq 0 ]
+exit "$?"
+}

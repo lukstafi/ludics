@@ -379,11 +379,34 @@ if git -C "$T" init -q >/dev/null 2>&1 && git -C "$T" add -A >/dev/null 2>&1 &&
   head_out=$("$PF" --root "$T" syntax 2>&1)
   grep -qF 'head:' <<<"$head_out" && ko "a tree equal to HEAD drew a head verdict -- $head_out" \
     || ok "a tree equal to HEAD draws no head verdict"
-  printf '# x\n' >"$T/scripts/untracked.sh"
+  # The sweeps read tracked files only, so a new file they pass over is named (ludics#2184).
+  printf '*.log\n' >"$T/.git/info/exclude"
+  printf '# x\n' >"$T/scripts/run.log"
   head_out=$("$PF" --root "$T" syntax 2>&1)
-  grep -qF 'head:' <<<"$head_out" && ko "an untracked file drew a head verdict -- $head_out" \
-    || ok "...nor does an untracked file, which the push does not carry either"
-  rm "$T/scripts/untracked.sh"
+  grep -qF 'head:' <<<"$head_out" && ko "an ignored file drew a head verdict -- $head_out" \
+    || ok "...nor does an untracked file that git ignores"
+  printf '# x\n' >"$T/scripts/new one.sh"
+  printf '# x\n' >"$T/scripts/zz.sh"
+  expect "an untracked file that is not ignored warns, naming the first, shell-quoted" \
+    0 'preflight: head: WARN (scripts/new\ one.sh is untracked and not ignored (2 such file(s)' -- "$PF" --root "$T" syntax
+  expect "...and the summary says so, leaving the exit status alone" \
+    0 '1 passed, 0 failed, 0 skipped; warned: head' -- "$PF" --root "$T" syntax
+  expect "...under --as-ci as well" \
+    0 '1 passed, 0 failed, 0 skipped; warned: head' -- "$PF" --as-ci --root "$T" syntax
+  printf '# edited\n' >>"$T/scripts/ok.sh"
+  head_out=$("$PF" --root "$T" syntax 2>&1)
+  [ "$(grep -cF 'preflight: head: WARN (' <<<"$head_out")" = 2 ] &&
+    grep -qx 'preflight: 1 passed, 0 failed, 0 skipped; warned: head' <<<"$head_out" \
+    && ok "...beside an uncommitted edit, each has its line and the summary names head once" \
+    || ko "an untracked file beside an uncommitted edit -- $head_out"
+  git -C "$T" checkout -q -- scripts/ok.sh
+  rm "$T/scripts/new one.sh"
+  # A TMPDIR in the judged tree: the scratch of --jobs is no file of the caller's.
+  expect "...and with TMPDIR in the tree, --jobs names the caller's file, not its own scratch" \
+    0 'head: WARN (scripts/zz.sh is untracked and not ignored (1 such file(s)' -- env TMPDIR="$T" "$PF" --root "$T" --jobs 2 syntax modes
+  rm "$T/scripts/zz.sh"
+  expect_line "...nor warns when there is none" \
+    0 'preflight: 2 passed, 0 failed, 0 skipped' -- env TMPDIR="$T" "$PF" --root "$T" --jobs 2 syntax modes
   printf '# edited\n' >>"$T/scripts/ok.sh"
   expect "an uncommitted edit to a tracked file warns, naming it" \
     0 'head: WARN (scripts/ok.sh differs from HEAD' -- "$PF" --root "$T" syntax
@@ -591,7 +614,7 @@ serial_rc=$?
 [ "$serial_rc" -eq "$side_rc" ] && [ "$(sed 's/ in .*//' <<<"$serial")" = "$(sed 's/ in .*//' <<<"$side")" ] \
   && ok "...and its output is the serial run's, in the serial order" \
   || ko "--jobs 5 and the serial run differ: exit $side_rc and $serial_rc -- $side -- $serial"
-# PATH without the tool: the two verdicts --one-step hands back beside a pass and a failure.
+# PATH without the tool: the two verdicts a step hands back under --jobs beside a pass and a failure.
 if [ -x /usr/bin/env ] && ! PATH=/usr/bin:/bin command -v pwsh >/dev/null; then
   expect "a skipped step under --jobs is a skip, named in the summary" 0 '1 passed, 0 failed, 1 skipped (powershell)' \
     -- env PATH=/usr/bin:/bin "$PF" --root "$T" --jobs 2 syntax powershell
@@ -652,10 +675,71 @@ out=$(cat "$TMP/late.out")
 [ "$rc" -eq 130 ] && has_line 'preflight: 2 passed, 0 failed, 0 skipped' "$out" \
   && ok "a signal as the summary prints is exit 130 as well" \
   || ko "a TERM at the summary: exit $rc -- $out"
+
+# --- the script rewritten in place during a run (ludics#2184) -----------------------------------
+#
+# midrun NAME [plain]: a run of a copy of preflight.sh whose first step rewrites that copy, once,
+# through its inode. The rewrite puts a comment of exactly the length that moves `passed=0` to the
+# offset where a shell with no brace group comes back after its steps, so that shell runs them all
+# again; `plain` strips the group, and is the control. test-check-parse-guards.sh rewrites
+# the script under --help; this is a run with steps.
+midrun() {
+  local copy="$TMP/$1/scripts/preflight.sh" shift_by
+  tree "$1"
+  chmod -x "$T/scripts/ok.sh"
+  if [ "${2:-}" = plain ]; then sed -e '/^{$/d' -e '$d' "$PF" >"$copy"; else cat "$PF" >"$copy"; fi
+  shift_by=$(sed -n '/^passed=0$/,/^if \[ -n "\$skipped_names" \]; then$/p' "$copy" | sed '$d' | wc -c)
+  { head -n 1 "$copy"; printf '#%*s\n' "$((shift_by - 2))" ''; tail -n +2 "$copy"; } >"$T/rewritten"
+  printf '#!/usr/bin/env bash\n[ ! -e rewritten ] || { cat rewritten >scripts/preflight.sh && rm rewritten; }\n' \
+    >"$T/scripts/check-jq-shapes.sh"
+  chmod +x "$copy" "$T/scripts/check-jq-shapes.sh"
+  midrun_out=$("$copy" --root "$T" jq-shapes modes 2>&1)
+  midrun_rc=$?
+  midrun_sets=$(grep -c '^preflight: jq-shapes: PASS$' <<<"$midrun_out")
+}
+midrun midrun_group
+# The rewrite is spent, so this run of the same copy is the one with no edit in it.
+midrun_want=$("$T/scripts/preflight.sh" --root "$T" jq-shapes modes 2>&1)
+[ ! -e "$T/rewritten" ] && [ "$midrun_rc" -eq 1 ] && [ "$midrun_sets" -eq 1 ] && [ "$midrun_out" = "$midrun_want" ] \
+  && ok "rewritten in place during a run, the script prints one set of results and exits as they say" \
+  || ko "a rewrite during a run: exit $midrun_rc, $midrun_sets set(s) of results -- $midrun_out"
+midrun midrun_plain plain
+[ ! -e "$T/rewritten" ] && [ "$midrun_sets" -gt 1 ] \
+  && ok "...while without the group the same rewrite runs the steps again" \
+  || ko "negative control: without the group, exit $midrun_rc, $midrun_sets set(s) -- $midrun_out"
+# Under --jobs the steps are new processes. Here the first git call and the first mktemp, both before
+# any step starts, each leave a whole script whose `modes` step fails.
+tree midrun_jobs
+mkdir -p "$TMP/midrun_jobs_bin" "$TMP/midrun_shims"
+cp "$PF" "$HERE/run-suites.sh" "$TMP/midrun_jobs_bin/"
+sed 's/^step_modes() {$/step_modes() { return 9;/' "$PF" >"$TMP/midrun_jobs_bin/revised"
+for tool in git mktemp; do
+  printf '#!/usr/bin/env bash\ncat "%s" >"%s"\n: >"%s"\nexec "%s" "$@"\n' "$TMP/midrun_jobs_bin/revised" \
+    "$TMP/midrun_jobs_bin/preflight.sh" "$TMP/midrun_jobs_bin/met.$tool" "$(command -v "$tool")" >"$TMP/midrun_shims/$tool"
+  chmod +x "$TMP/midrun_shims/$tool"
+done
+expect "...and --jobs steps that start after the rewrite still run the script the run began with" \
+  0 '2 passed, 0 failed, 0 skipped' -- env PATH="$TMP/midrun_shims:$PATH" "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 syntax modes
+[ -e "$TMP/midrun_jobs_bin/met.git" ] && [ -e "$TMP/midrun_jobs_bin/met.mktemp" ] \
+  && ok "...which was rewritten at its first git call and at its first mktemp" \
+  || ko "the --jobs run called no git or no mktemp shim, so the case above proves nothing"
+expect "...by a revision that fails" 1 'modes: FAIL (exit 9)' -- "$TMP/midrun_jobs_bin/preflight.sh" --root "$T" --jobs 2 syntax modes
+
 for bad in 0 2x 08 '' 1000; do
   expect "--jobs $(printf '%q' "$bad") is refused" 2 '--jobs takes a whole number from 1 to 999' -- "$PF" --root "$T" --jobs "$bad" syntax
 done
+
+# A --jobs run that began with an older script starts its later steps as `<script> --root <tree>
+# [--require-tools] --one-step <step>`, from the script as it then is, and reads run_step's status.
 expect "--one-step takes one step" 2 '--one-step needs exactly one' -- "$PF" --root "$T" --one-step syntax modes
+tree one_step
+chmod -x "$T/scripts/ok.sh"
+jq_shim jq-1.7.1
+expect "...and hands back that step's own verdict: a pass" 0 'syntax: PASS' -- "$PF" --root "$T" --one-step syntax
+expect "...a failure" 1 'modes: FAIL (exit 1)' -- "$PF" --root "$T" --one-step modes
+expect "...a warning" 4 'jq-version: WARN' -- env PATH="$TMP/jqshim:$PATH" "$PF" --root "$T" --one-step jq-version
+expect "...which --require-tools makes a failure" 1 'jq-version: FAIL' \
+  -- env PATH="$TMP/jqshim:$PATH" "$PF" --root "$T" --require-tools --one-step jq-version
 
 # --- the refusal's two spellings ---------------------------------------------------------------
 

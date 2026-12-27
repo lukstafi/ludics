@@ -99,7 +99,8 @@ esac
 # be editing it. The other four run for minutes to hours from the checkout that serves them -- a
 # `fleet-worker.sh attach` or lock wait, a `bg-run.sh start` supervising a `pr-review.sh watch`, a
 # `wake-lab.sh --wait`, a `wait-for.sh` -- while a deploy can land a merged change in that
-# checkout (ludics-lite#437). The list is explicit rather than a glob because the shape is not
+# checkout (ludics-lite#437). preflight.sh runs for minutes in the very worktree that is being edited
+# (ludics#2184). The list is explicit rather than a glob because the shape is not
 # free -- a script that runs and exits in a second has no window to be edited in -- so each entry
 # is a decision. `--also-guarded` prints it, one repo-relative path per line, for the fixture
 # suite, which rewrites every entry in place under a running copy.
@@ -110,6 +111,7 @@ ALSO_GUARDED=(
   scripts/wake-lab.sh
   wait-and-proceed/scripts/wait-for.sh
   scripts/run-against-base.sh
+  scripts/preflight.sh
 )
 if [ "${1:-}" = --also-guarded ]; then
   printf '%s\n' "${ALSO_GUARDED[@]}"

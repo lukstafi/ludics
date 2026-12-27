@@ -386,7 +386,8 @@ runs, `preflight.sh globs` the file list every sweep here is spelled from, and a
 alone (`preflight.sh shellcheck`) while you iterate. `--as-ci` exports `GITHUB_ACTIONS=true` for
 the run, so a refusal prints the `::error file=` annotation the lint job prints and every step
 script sees the variable CI sets: a control that reads it by accident goes red at your prompt
-instead of on the push (PR #275). The workflow calls this script for those steps, so the two
+instead of on the push (PR #275). `git add` a new file before the run: most sweeps read tracked files
+only, and an untracked one that is not ignored is a named `head: WARN` (ludics#2184). The workflow calls this script for those steps, so the two
 cannot drift, and `scripts/test-preflight.sh` pins that they have not.
 
 It also runs CI's small-guards suites, as its *guards* (`preflight.sh guards` lists them), because
@@ -638,7 +639,8 @@ by a sibling takes the same shape: the `[ "${BASH_SOURCE[0]}" = "$0" ] || return
 the foot is reached, so the caller survives with the definitions it came for. The long-running
 non-test scripts in `ALSO_GUARDED` (`fleet-worker.sh`, `bg-run.sh`, `wake-lab.sh`, `wait-for.sh`)
 take the shape too, because they run for hours from the checkout a deploy updates (ludics-lite#437),
-and so does `run-against-base.sh`, which runs a suite for as long as the suite takes.
+and so do `run-against-base.sh`, which runs a suite for as long as the suite takes, and
+`preflight.sh`, which runs for minutes in the worktree being edited (ludics#2184).
 What corrupts such a run is a writer that rewrites the file in place, through its inode (`cp` over
 it, a `>` redirection, `rsync --inplace`); a git fast-forward does not, since checkout replaces the
 file and a running shell keeps reading the old inode. `test-check-parse-guards.sh` rewrites each
