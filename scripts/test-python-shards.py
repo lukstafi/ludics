@@ -213,16 +213,22 @@ class Timings(unittest.TestCase):
         right = {"t.test_a": 70.0, "t.test_b": 20.0, "t.test_c": 3.0}
         self.assertEqual(lines(right), (0, []))
         half = "t.test_a: recorded 35.0 s, takes 70.0 s in CI (median of 1)"
-        self.assertEqual(lines(right | {"t.test_a": 35.0}), (1, [half]))
+        self.assertEqual(lines(right | {"t.test_a": 35.0}), (3, [half]))
         self.assertEqual(lines(right | {"t.test_b": 60.0}),
-                         (1, ["t.test_b: recorded 60.0 s, takes 20.0 s in CI (median of 1)"]))
+                         (3, ["t.test_b: recorded 60.0 s, takes 20.0 s in CI (median of 1)"]))
         # The ratio itself counts, though 1.5 x 2.2 is a little over 3.3 in binary.
         self.assertTrue(timings.far_off(2.2, 3.3))
+        # Twice a small record is, though less than that is not.
+        self.logs[12] = self.logs[12].replace("3.000", "1.000")
+        self.assertEqual(lines(right | {"t.test_c": 0.5}),
+                         (3, ["t.test_c: recorded 0.5 s, takes 1.0 s in CI (median of 1)"]))
+        self.assertEqual(lines(right | {"t.test_c": 0.6}), (0, []))
+        self.logs[12] = self.logs[12].replace("1.000", "3.000")
         # A slow runner's 1.3, and a module of rounding size, are not news.
         self.assertEqual(lines(right | {"t.test_a": 53.9, "t.test_c": 2.1}), (0, []))
         # Without a record, only a module over its 5 s charge is: t.test_c takes 3 s.
         self.assertEqual(lines({"t.test_a": 70.0}),
-                         (1, ["t.test_b: no record, charged 5.0 s, takes 20.0 s in CI (median of 1)"]))
+                         (3, ["t.test_b: no record, charged 5.0 s, takes 20.0 s in CI (median of 1)"]))
         self.assertEqual(lines(right | {"t.test_a": 35.0}, "--recent", "3")[1],
                          ["t.test_a: recorded 35.0 s, takes 70.0 s in CI (median of 3)"])
 
@@ -238,9 +244,17 @@ class Timings(unittest.TestCase):
     def test_stale_names_a_cut_that_fails_at_ci_s_times(self):
         """Records each under the ratio, whose sum still takes a shard past its headroom."""
         rc, report = self.cli("32", "--stale", records={"t.test_a": 50.0, "t.test_b": 35.0, "t.test_c": 3.0})
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 3)
         self.assertNotIn("recorded", report)
         self.assertIn("The current cut fails at CI's medians: insufficient shard headroom", report)
+
+    def test_stale_puts_its_findings_before_a_bounded_list_of_other_modules(self):
+        added = "".join(f"{self.stamp}--- 1.000s: old.test_{i}\n" for i in range(60))
+        self.logs[12] = self.logs[12].replace("1 modules", "61 modules") + added
+        rc, report = self.cli("32", "--stale", records={"t.test_a": 35.0, "t.test_b": 50.0, "t.test_c": 3.0})
+        self.assertEqual(rc, 3)
+        self.assertTrue(report.startswith("t.test_a: recorded 35.0 s"), report)
+        self.assertTrue(report.endswith("  32 also ran old.test_0 old.test_1 old.test_10 and 57 more\n"), report)
 
     def test_suggestion_breaks_ties_by_next_heaviest(self):
         names = list("abcd")

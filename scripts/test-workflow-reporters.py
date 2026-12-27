@@ -32,7 +32,7 @@ SCHEDULED_GUARDS = {
     "macos-weekly": "${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}",
 }
 SUITE_MAP_GUARD = {"suite-map-weekly": "${{ !cancelled() && github.event_name == 'schedule' && needs.judge.result != 'success' }}"}
-RECORDED_TIMES_GUARD = {"recorded-times-weekly": "${{ !cancelled() && github.event_name != 'pull_request' && needs.compare.result != 'success' }}"}
+RECORDED_TIMES_GUARD = {"recorded-times-weekly": "${{ !cancelled() && github.event_name != 'pull_request' && (needs.compare.result != 'success' || needs.compare.outputs.stale == 'true') }}"}
 
 
 def reporter(text, name):
@@ -259,9 +259,9 @@ class RecordedTimesReport(unittest.TestCase):
 
     TEXT = (ROOT / ".github/workflows/recorded-times-weekly.yml").read_text()
 
-    def compare(self, rc, extra=""):
-        """The compare step over a stand-in scripts/py: its exit status, the text it hands on, and
-        what it ran."""
+    def compare(self, rc, extra="", lines=1):
+        """The compare step over a stand-in scripts/py that prints ``lines`` findings: its exit status,
+        its stale output, the text it hands on, and what it ran."""
         [block] = re.findall(r"^        run: \|\n((?:          .*\n)+)", self.TEXT.split("\n  report:\n")[0], re.M)
         shell = "".join(line[10:] + "\n" for line in block.splitlines())
         if extra:
@@ -272,19 +272,24 @@ class RecordedTimesReport(unittest.TestCase):
             root = Path(tmp)
             (root / "scripts").mkdir()
             stub = root / "scripts/py"
-            stub.write_text(f"#!/bin/sh\necho \"$@\" >>calls\necho 't.test_owed: recorded 2.2 s'\nexit {rc}\n")
+            stub.write_text(f"#!/bin/sh\necho \"$@\" >>calls\nyes 't.test_owed: recorded 2.2 s' | head -n {lines}\nexit {rc}\n")
             stub.chmod(0o755)
             env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(root / "out"))
             done = subprocess.run(["bash", "-e", "-c", shell], env=env, cwd=tmp, capture_output=True, text=True, timeout=10)
-            first, *lines = (root / "out").read_text().splitlines()
-            self.assertEqual(first, f"report<<{lines[-1]}")
-            return done.returncode, "\n".join(lines[:-1]).rstrip("\n"), (root / "calls").read_text().splitlines()
+            stale, first, *report = (root / "out").read_text().splitlines()
+            self.assertEqual(first, f"report<<{report[-1]}")
+            return done.returncode, stale, "\n".join(report[:-1]).rstrip("\n"), (root / "calls").read_text().splitlines()
 
     def test_a_stale_record_or_no_comparison_reaches_the_issue(self):
         shell = reporter(self.TEXT, "recorded-times-weekly")
-        for rc, last in ((1, "t.test_owed: recorded 2.2 s"), (2, "No comparison was made (exit 2).")):
-            status, report, calls = self.compare(rc)
-            self.assertEqual((status, calls), (1, ["scripts/python-timings.py --recent 10 --stale"]))
+        # A stale record leaves the job green, for the pull requests it runs on: its output opens the
+        # issue. A comparison that was not made, a crash's exit 1 included, is a red job.
+        for rc, want, last in ((3, (0, "stale=true"), "t.test_owed: recorded 2.2 s"),
+                               (2, (1, "stale=false"), "No comparison was made (exit 2)."),
+                               (1, (1, "stale=false"), "No comparison was made (exit 1).")):
+            status, stale, report, calls = self.compare(rc)
+            self.assertEqual((status, stale), want)
+            self.assertEqual(calls, ["scripts/python-timings.py --recent 10 --stale"])
             self.assertIn("MODULE_TIMINGS", report.splitlines()[0])
             self.assertEqual(report.splitlines()[-1:], [last], report)
             for existing in ("", "123"):
@@ -301,12 +306,26 @@ class RecordedTimesReport(unittest.TestCase):
         self.assertIn("printed nothing", run_reporter(shell, "", "", report="")[1][-1])
 
     def test_a_second_report_joins_and_neither_hides_the_other(self):
-        for rc, second, status in ((0, "true", 0), (0, "false", 1), (1, "true", 1)):
+        for rc, second, want in ((0, "true", (0, "stale=false")), (0, "sh -c 'exit 3'", (0, "stale=true")),
+                                 (3, "true", (0, "stale=true")), (3, "false", (1, "stale=true"))):
             with self.subTest(rc=rc, second=second):
-                got, report, _ = self.compare(rc, f'compare "Launcher sections" {second}')
-                self.assertEqual(got, status)
+                *got, report, _ = self.compare(rc, f'compare "Launcher sections" {second}')
+                self.assertEqual(tuple(got), want)
                 self.assertEqual([line[:9] for line in report.splitlines() if line.startswith("## ")], ["## Unit t", "## Launch"])
                 self.assertEqual(report.count("Nothing is far off."), (rc == 0) + (second == "true"))
+
+    def test_a_report_past_its_limit_leaves_the_next_one_whole(self):
+        *_, report, _ = self.compare(3, "compare Launcher echo 'row 3: over its cap'", lines=2000)
+        self.assertIn("\nCut here. ", report)
+        self.assertLess(len(report), 21000)
+        self.assertIn("\n## Launcher\nrow 3: over its cap\n", report)
+
+    def test_it_runs_weekly_and_hands_on_what_it_found(self):
+        [events] = re.findall(r"^on:\n(.*?)^permissions:", self.TEXT, re.M | re.S)
+        self.assertRegex(events, r"(?m)^  schedule:\n(?:    #.*\n)*    - cron: '\d+ \d+ \* \* \d'\n")
+        self.assertIn("\n    needs: compare\n", self.TEXT)
+        for output in ("report", "stale"):
+            self.assertIn(f"\n      {output}: ${{{{ steps.compare.outputs.{output} }}}}\n", self.TEXT)
 
     def test_only_the_job_without_a_checkout_can_write(self):
         compare, report = self.TEXT.split("\n  report:\n")

@@ -757,6 +757,7 @@ pass, 1 means they fail even if the suggestion passes, and 2 means no usable rep
 With `--stale` it prints only the modules whose record is far off CI's median, and the current cut
 where it fails at those medians. `.github/workflows/recorded-times-weekly.yml` runs that weekly and
 opens or extends one issue (#2192); its header says how a report over other records joins it.
+There, exit 3 means that something is far off.
 
 The GitHub Actions workflow in `.github/workflows/skill-scripts.yml` runs the shell suites and
 shared Python fixtures on Ubuntu, on every push to `main` and, for the jobs its change reaches, on

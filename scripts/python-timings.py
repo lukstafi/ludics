@@ -15,8 +15,9 @@ unknown-flag diagnostic. Never replay log text or write the table or cuts.
 
 --stale prints only what is wrong with the records, for
 .github/workflows/recorded-times-weekly.yml: each module far_off() names, and
-the current cut where it fails at CI's medians. Exit 0 means neither, 1 means
-either, 2 means no comparison was made.
+the current cut where it fails at CI's medians. What the runs were comes after
+that, with at most three names per difference. Exit 0 means neither, 3 means
+either, and anything else (2, or 1 from a crash) that no comparison was made.
 
 Read python-unit's literal part list and watchdog in skill-scripts.yml (no
 general YAML or PYTHON_TEST_CUTS overrides), the runner's default cuts,
@@ -82,8 +83,8 @@ ROW = re.compile(STAMP + r"--- ([0-9]+\.[0-9]{3})s: (\w+(?:\.\w+)*)$", re.M)
 
 
 # A record this far from CI's median is stale. The ratio is above the 1.3 between a slow runner and a
-# median one, and a record half the measured time is past it. The seconds leave out the modules whose
-# time is mostly rounding; what many small ones add up to shows in the headroom verdict.
+# median one. The seconds leave out the modules whose time is mostly rounding, but not one that takes
+# twice its record; what many small ones add up to shows in the headroom verdict.
 FAR_OFF_RATIO = 1.5
 FAR_OFF_SECONDS = 1.0
 
@@ -171,7 +172,10 @@ def suggest(modules: list[str], table: dict[str, float], count: int) -> list[str
 
 
 def far_off(recorded: float, measured: float) -> bool:
-    """Whether the longer time is FAR_OFF_RATIO times the shorter one and FAR_OFF_SECONDS above it."""
+    """Whether the longer time is FAR_OFF_RATIO times the shorter one and FAR_OFF_SECONDS above it,
+    or the measured one is at least twice a record above 0."""
+    if 0 < 2 * recorded <= measured:
+        return True
     low, high = sorted((recorded, measured))
     return round(high - FAR_OFF_RATIO * low, 6) >= 0 and round(high - low, 6) >= FAR_OFF_SECONDS
 
@@ -214,11 +218,16 @@ def report(ids: list[int], stale_only: bool = False) -> int:
             table[name] = float(round(median(samples), 1))
         elif name in old:
             table[name] = old[name]
-    print("Green main runs:", *ids)
-    for run_id, run in zip(ids, runs):
-        for label, names in (("did not run", set(modules) - set(run)), ("also ran", set(run) - set(modules))):
-            if names:
-                print(f"  {run_id} {label} {shlex.join(sorted(names))}")
+
+    def print_runs(limit: int | None = None) -> None:
+        print("Green main runs:", *ids)
+        for run_id, run in zip(ids, runs):
+            for label, names in (("did not run", set(modules) - set(run)), ("also ran", set(run) - set(modules))):
+                if names:
+                    shown = sorted(names)[:limit]
+                    more = f" and {len(names) - len(shown)} more" if len(shown) < len(names) else ""
+                    print(f"  {run_id} {label} {shlex.join(shown)}{more}")
+
     if stale_only:
         found = stale(table, runs)
         try:
@@ -226,8 +235,10 @@ def report(ids: list[int], stale_only: bool = False) -> int:
         except ValueError as error:
             print(f"The current cut fails at CI's medians: {error}")
             found = True
-        return 1 if found else 0
+        print_runs(limit=3)
+        return 3 if found else 0
 
+    print_runs()
     print("MODULE_TIMINGS: dict[str, float] = {")
     for name, seconds in table.items():
         print(f'    "{name}": {seconds:.1f},')
@@ -264,7 +275,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("runs", type=int, nargs="*", help="distinct green main push run IDs")
     parser.add_argument("--recent", type=int, help="use the N most recent green main pushes")
     parser.add_argument("--stale", action="store_true",
-                        help="print only the records far off CI's times, exit 1 on any")
+                        help="print only the records far off CI's times, exit 3 on any")
     args = parser.parse_args(argv)
     if bool(args.runs) == (args.recent is not None):
         parser.error("give run IDs or --recent N")
