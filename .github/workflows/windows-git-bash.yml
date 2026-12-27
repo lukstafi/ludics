@@ -53,9 +53,9 @@ jobs:
     # Seventeen rows since ludics#1649. The cap allows a p90 of 1000 s, and of eleven rows three were
     # over it in the full runs of 2026-12-25 to 12-27: row 0 (part 2 of the watch suite beside
     # cleanup's part 1) at up to 1515 s, cancelled at the cap (ludics#2216), checks-absent whole at
-    # 1156 and merge's part 2 at 1154. In dispatch 52063353954, with merge in three parts and status
-    # whole, the rows' jobs took 426 to 911 s. One step's time varies about twofold between runs
-    # (cleanup's part 1: 241 to 538 s), so leave a row that much room.
+    # 1156 and merge's part 2 at 1154. In dispatch 52065562992 the rows' jobs took 319 to 778 s.
+    # One step's time varies about twofold between runs (cleanup's part 1: 241 to 538 s), so leave a
+    # row that much room.
     # A new suite joins the row it fits in, or a new row: add its index to the matrix,
     # whose size the proof step checks against the rows the conditions name.
     timeout-minutes: 25
