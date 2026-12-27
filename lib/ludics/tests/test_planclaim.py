@@ -20,6 +20,7 @@ import unittest
 import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics import planclaim
 from ludics.tests.fake import git_warning_once, half_made_worktree
+from ludics.tests.madeonce import copied
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 SCRIPT = os.path.join(ROOT, "issue-planning", "scripts", "plan.sh")
@@ -52,25 +53,46 @@ os.execv(real, ["git", *argv])
 '''
 
 
+ENV = {**os.environ, **{f"GIT_{role}_{what}": said for role in ("AUTHOR", "COMMITTER")
+                        for what, said in (("NAME", "t"), ("EMAIL", "t@example.com"))}}
+
+
+def git(where: str, *args: str, env: dict[str, str] | None = None) -> str:
+    return subprocess.run(["git", "-C", where, *args], env=env or ENV, check=True, stdin=subprocess.DEVNULL,
+                          capture_output=True, encoding="utf-8").stdout.strip()
+
+
+def write(where: str, path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(os.path.join(where, path)), exist_ok=True)
+    with open(os.path.join(where, path), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def world(top: str) -> None:
+    """The origin, what seeded it, and the clones of boxes a and b."""
+    origin, seed = os.path.join(top, "hub.git"), os.path.join(top, "seed")
+    git(top, "init", "-q", "--bare", "-b", "main", origin)
+    git(top, "init", "-q", "-b", "main", seed)
+    write(seed, PLAN, "top\n\n\n\nmiddle\n\n\n\nend\n")
+    write(seed, "plans/y.md", "one\n")
+    git(seed, "add", ".")
+    git(seed, "commit", "-qm", "init")
+    git(seed, "push", "-q", origin, "main")
+    for name in ("a", "b"):
+        os.mkdir(os.path.join(top, name))
+        git(top, "clone", "-q", origin, os.path.join(top, name, "self-improve"))
+
+
 class PlanCase(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="ludics-planclaim.")
         self.addCleanup(scratch.cleanup)
         self.top = os.path.realpath(scratch.name)
-        self.env = {**os.environ, "TMPDIR": self.top}
-        for role in ("AUTHOR", "COMMITTER"):
-            self.env |= {f"GIT_{role}_NAME": "t", f"GIT_{role}_EMAIL": "t@example.com"}
+        self.env = {**ENV, "TMPDIR": self.top}
         # Not "origin.git": git takes a remote it does not know for a path, and would find that one here.
         self.origin = os.path.join(self.top, "hub.git")
-        self.git(self.top, "init", "-q", "--bare", "-b", "main", self.origin)
-        seed = os.path.join(self.top, "seed")
-        self.git(self.top, "init", "-q", "-b", "main", seed)
-        self.write(seed, PLAN, "top\n\n\n\nmiddle\n\n\n\nend\n")
-        self.write(seed, "plans/y.md", "one\n")
-        self.git(seed, "add", ".")
-        self.git(seed, "commit", "-qm", "init")
-        self.git(seed, "push", "-q", self.origin, "main")
-        self.a, self.b = self.box("a"), self.box("b")
+        copied(world, self.top)
+        self.a, self.b = os.path.join(self.top, "a"), os.path.join(self.top, "b")
         self.message = os.path.join(self.top, "message")
         with open(self.message, "w", encoding="utf-8") as f:
             f.write("Plan x\n\n#7 landed\n\nPlans-checked: 2026-12-26T10:00:00Z\n")
@@ -78,22 +100,13 @@ class PlanCase(unittest.TestCase):
     # --- the scratch world ---
 
     def git(self, where: str, *args: str, env: dict[str, str] | None = None) -> str:
-        return subprocess.run(["git", "-C", where, *args], env=env or self.env, check=True, stdin=subprocess.DEVNULL,
-                              capture_output=True, encoding="utf-8").stdout.strip()
-
-    def box(self, name: str) -> str:
-        home = os.path.join(self.top, name)
-        os.mkdir(home)
-        self.git(self.top, "clone", "-q", self.origin, self.repo(home))
-        return home
+        return git(where, *args, env=env or self.env)
 
     def repo(self, home: str) -> str:
         return os.path.join(home, "self-improve")
 
     def write(self, where: str, path: str, text: str) -> None:
-        os.makedirs(os.path.dirname(os.path.join(where, path)), exist_ok=True)
-        with open(os.path.join(where, path), "w", encoding="utf-8") as f:
-            f.write(text)
+        write(where, path, text)
 
     def read(self, where: str, path: str = PLAN) -> str:
         with open(os.path.join(where, path), encoding="utf-8") as f:

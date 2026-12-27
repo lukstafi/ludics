@@ -23,10 +23,27 @@ from ludics.fleetworker import farsideclose, leg
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.farside import HELPERS
 from ludics.fleetworker.transport import UNREACHABLE, Done
+from ludics.tests.madeonce import copied
 
 BASH = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash") or "bash"  # 3.2 on macOS
 ROOT = Path(leg.__file__).resolve().parents[3]
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def git(where: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(where), *args], check=True, env=ENV, capture_output=True, text=True).stdout
+
+
+def made(directory: str) -> None:
+    tmp = Path(directory)
+    remote, co = tmp / "r.git", tmp / "co"
+    git(tmp, "init", "-q", "--bare", "-b", "main", str(remote))
+    git(tmp, "init", "-q", "-b", "main", str(co))
+    git(co, "remote", "add", "origin", str(remote))
+    (co / ".gitignore").write_text("_build/\n*.log\n")
+    git(co, "add", "-A")
+    git(co, "commit", "-q", "-m", "a")
+    git(co, "push", "-q", "origin", "main")
 
 
 class Fixture(unittest.TestCase):
@@ -38,16 +55,10 @@ class Fixture(unittest.TestCase):
         self.tmp = Path(tmp.name).resolve()
         self.state = self.tmp / "state"
         self.remote, self.co = self.tmp / "r.git", self.tmp / "co"
-        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.remote))
-        self.git(self.tmp, "init", "-q", "-b", "main", str(self.co))
-        self.git(self.co, "remote", "add", "origin", str(self.remote))
-        (self.co / ".gitignore").write_text("_build/\n*.log\n")
-        self.git(self.co, "add", "-A")
-        self.git(self.co, "commit", "-q", "-m", "a")
-        self.git(self.co, "push", "-q", "origin", "main")
+        copied(made, str(self.tmp))
 
     def git(self, where: Path, *args: str) -> str:
-        return subprocess.run(["git", "-C", str(where), *args], check=True, env=ENV, capture_output=True, text=True).stdout
+        return git(where, *args)
 
     def worktree(self, name: str, *, build: bool = True) -> Path:
         path = self.tmp / name

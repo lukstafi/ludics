@@ -17,6 +17,7 @@ from ludics.fleetworker import assign, wavedrive, waveunprep
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.transport import Done
 from ludics.tests.fake import Answer, When
+from ludics.tests.madeonce import copied
 from ludics.tests.test_fleetworker_assign import refuse_real_steps
 
 
@@ -87,15 +88,19 @@ def make_repo(repo: str, origin: str, message: str) -> None:
     git("-C", repo, "push", "-q", "origin", "main")
 
 
+def _project(d: str) -> str:
+    repo = os.path.join(d, "repo")
+    make_repo(repo, os.path.join(d, "origin.git"), "init")
+    return git("-C", repo, "rev-parse", "HEAD")
+
+
 class WaveDirCase(unittest.TestCase):
     """A scratch project checkout with its origin, a wave directory and its wave file."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         d = self.dir = os.path.realpath(self.tmp.name)
-        repo = os.path.join(d, "repo")
-        make_repo(repo, os.path.join(d, "origin.git"), "init")
-        self.base = git("-C", repo, "rev-parse", "HEAD")
+        self.base = copied(_project, d)
         self.wavedir = os.path.join(d, "state", "wv")
         os.makedirs(os.path.join(self.wavedir, "tasks"))
         self.path = os.path.join(self.wavedir, "wave.json")
