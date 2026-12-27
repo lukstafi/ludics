@@ -841,14 +841,65 @@ class RepoFromCwd(unittest.TestCase):
         ok = proc.Completed(0, "", "")
         failed = proc.Completed(1, "", "boom")
         self.assertEqual(core.repo_from_cwd(runner(proc.Completed(0, "a/b\n", ""), failed)), "a/b")
-        for url, want in (
-            ("https://github.com/o/r.git\n", "o/r"),
-            ("git@github.com:o/r\n", "o/r"),
-            ("https://gitlab.com/o/r.git\n", None),
-            ("https://github.com/o\n", None),
+        for url in (
+            "https://github.com/o/r.git",
+            "https://github.com/o/r",
+            "https://github.com/o/r/",
+            "https://GitHub.com:443/o/r.git",
+            "https://user:token@github.com/o/r.git",
+            "ssh://git@github.com/o/r.git",
+            "ssh://github.com:22/o/r",
+            "git@github.com:o/r.git",
+            "git@github.com:o/r",
+            "org-1@GITHUB.COM:/o/r.git",
+            "github.com:o/r.git",
         ):
-            got = core.repo_from_cwd(runner(failed, proc.Completed(0, url, "")))
-            self.assertEqual(got, want, url)
+            with self.subTest(url=url), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(core.repo_from_cwd(runner(failed, proc.Completed(0, url + "\n", ""))), "o/r")
+                self.assertEqual(err.getvalue(), "")
+        self.assertEqual(
+            core.repo_from_cwd(runner(failed, proc.Completed(0, "git@github.com:o-1/r.git.x_y.git\n", ""))),
+            "o-1/r.git.x_y")
+
+        for url in (
+            # Another server's, whatever its URL holds.
+            "https://gitlab.com/o/r.git",
+            "https://notgithub.com/o/r.git",
+            "https://mirror.example.com/github.com/o/r.git",
+            "https://github.com.example.com/o/r.git",
+            "https://github.com@example.com/o/r.git",
+            "https://example.com\\@github.com/o/r.git",
+            "https://example.com?@github.com/o/r.git",
+            "https://token@example.com/github.com/o/r.git",
+            "ssh://git@example.com/github.com/o/r.git",
+            "git@notgithub.com:o/r.git",
+            "https://g\u0131thub.com/o/r.git",
+            "git@g\u0131thub.com:o/r.git",
+            "ssh://example.com%2Fuser@github.com/o/r.git",
+            "ssh://[example.com]@github.com/o/r.git",
+            "[example.com]@github.com:o/r.git",
+            "git@example.com:github.com/o/r.git",
+            "/srv/mirrors/github.com/o/r.git",
+            # Forms that are not read.
+            "work:o/r.git",
+            "git@github.com-work:o/r.git",
+            "ssh://git@ssh.github.com:443/o/r.git",
+            "ssh://git@github.com:2222/o/r.git",
+            "https://github.com:8443/o/r.git",
+            "https://www.github.com/o/r.git",
+            "http://github.com/o/r.git",
+            "git://github.com/o/r.git",
+            # github.com, and no repository.
+            "https://github.com/o",
+            "https://github.com/o/r/tree",
+            "https://github.com//r",
+            "git@github.com:r.git",
+            "",
+        ):
+            with self.subTest(url=url), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertIsNone(core.repo_from_cwd(runner(failed, proc.Completed(0, url + "\n", ""))))
+                self.assertIn("--repo owner/name", err.getvalue())
+                self.assertNotIn("token", err.getvalue())
         self.assertIsNone(core.repo_from_cwd(runner(ok, failed)))
 
     def test_gh_is_asked_of_github_com_whatever_server_it_defaults_to(self) -> None:
