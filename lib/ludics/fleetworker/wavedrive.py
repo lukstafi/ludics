@@ -81,7 +81,9 @@ forms holds, or the turn goes to the re-prompt or attention path:
   review    a line that is exactly ``REVIEW_REQUEST <pr> <40-hex sha>``, wherever it stands
             (ludics#1967: a worker that added a sentence after it waited for a review nobody started),
             and after it only prose: no line that starts with a handoff token. The same line twice is
-            two markers
+            two markers. ``<pr>`` is a closed list: ``<n>``, ``#<n>``, or the pull request's link
+            (#2258), whole and with nothing after its number:
+            ``https://github.com/<owner>/<repo>/pull/<n>``
   confirm   likewise, ``CONFIRM_REQUEST <pr> <40-hex sha>``
   handback  the first line starts with the word ``HANDBACK``
 Two of them in one message (including a later ``HANDBACK`` line beside another marker) is attention. Unrecognised messages are named by the last
@@ -213,7 +215,9 @@ THE ANSWERS:
             the driver. On restart the same round runs without ``--again``, recovering its saved reply
             if already posted. Every other unsuccessful end is attention. ``--again`` is passed
             when the ledger holds an answered review of the same PR, kind and head in an earlier
-            turn: a new request from the worker is a new round (wavereview.py).
+            turn: a new request from the worker is a new round (wavereview.py). A link to a pull
+            request outside the wave's ``repository`` (compared as GitHub does, without case) is
+            attention, naming both repositories: ``wave review`` would read the number in the wave's.
   handback  the PR is the row's ``pr``, else the first ``/pull/<n>`` outside the excluded blocks. The message
             is saved as ``handbacks/<task>.md`` and the task closed with ``board close``, which
             verifies the merge on GitHub itself. Without a PR, each exact ``RUN /absolute/path``
@@ -885,8 +889,8 @@ from ludics.fleetworker.execution import field, listing, record_list
 # THE HANDOFF GRAMMAR, the one farside.LOG_LAST_RESULT's gemini prefix guard is generated from (#1760).
 from ludics.fleetworker.handoff import FENCE_TAIL, MARKER_FENCE, MARKER_QUOTE, MARKER_TOKENS, handoff_token
 from ludics.fleetworker.stalltree import Hold, Tree, busy_for, busy_step, in_slot, load_busy, own_hold, parse_slots, parse_tree, save_busy
-from ludics.fleetworker.wave import (DELIVER, LAUNCH, USAGE, WAKE, WINDOW, WORD, Wave, acquire_startup_lock, clock_step, load_quiet, load_wave,
-                                     parse_wave, read_jsonl, save_quiet, shim, turn_label as label, unknown_keys, utc_now)
+from ludics.fleetworker.wave import (DELIVER, LAUNCH, REPOSITORY, USAGE, WAKE, WINDOW, WORD, Wave, acquire_startup_lock, clock_step, load_quiet,
+                                     load_wave, parse_wave, read_jsonl, save_quiet, shim, turn_label as label, unknown_keys, utc_now)
 from ludics.fleetworker.wavebrief import write_atomically
 from ludics.fleetworker.wavelaunch import PLAN_GATE_WAITING, Record, read_manifest, read_wave_launch_status
 from ludics.fleetworker.waveprep import (
@@ -987,7 +991,7 @@ SERVED = ("codex", "claude", "gemini")
 STREAM = re.compile(r" stream: ([0-9]+) events, ([0-9]+)s quiet, last=(\S*)")
 WORKTREE = re.compile(r" \| head=([0-9a-f]{4,}) [^|]*?\bdirty=([0-9]+) branch=(\S*) \|")
 REGISTRY_WAIT = 60.0  # A STALL's registry read: an anchor that answers ssh and hangs is unread past this
-ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST #?([1-9][0-9]*) ([0-9a-f]{40})")
+ASK = re.compile(r"(REVIEW|CONFIRM)_REQUEST (?:#?|https://github\.com/(" + REPOSITORY.pattern + r")/pull/)([1-9][0-9]*) ([0-9a-f]{40})")
 RESULT = re.compile(r"EXECUTION_RESULT (\{.*\})")
 PULL = re.compile(r"/pull/([1-9][0-9]*)")
 SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -1370,6 +1374,7 @@ class Turn:
     why: str = ""  # other, reconciled: what the turn is, for the attention line
     pr: str = ""
     sha: str = ""
+    repository: str = ""  # review, confirm: the <owner>/<repo> of a link; "" for a bare number, which is the wave's
     results: tuple[str, ...] = ()
     markerless: bool = False
     request_text: str = ""  # the assign input when it differs from the saved final
@@ -1441,7 +1446,8 @@ def classify(message: str) -> Turn:
     for n, line in enumerate(lines):
         if ask := ASK.fullmatch(line):
             asked = n
-            found.append(Turn("review" if ask.group(1) == "REVIEW" else "confirm", pr=ask.group(2), sha=ask.group(3)))
+            found.append(Turn("review" if ask.group(1) == "REVIEW" else "confirm", pr=ask.group(3), sha=ask.group(4),
+                              repository=ask.group(2) or ""))
     if handoff_token(positioned[0] or "") == "HANDBACK":
         pull = PULL.search("\n".join(lines))
         found.append(Turn("handback", pr=pull.group(1) if pull else ""))
@@ -1867,6 +1873,9 @@ class Driver:
                 self.assign(worker, turn, message, last)
             case "result":
                 self.conclude(worker, turn, message, what)
+            case "review" | "confirm" if what.repository and what.repository.casefold() != self.wave.repository.casefold():
+                self.attention(worker, turn, what.kind, f"the {what.kind} marker links pull request {what.pr} of {what.repository},"
+                                                        f" and this wave's repository is {self.wave.repository}: no review started", message)
             case "review" | "confirm":
                 self.review(worker, turn, what)
             case "handback":

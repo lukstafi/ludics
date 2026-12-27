@@ -1289,6 +1289,34 @@ class Drive(DriveCase):
                 self.assertIn("confirm answered: decision=findings", self.once()[1])
         self.assertEqual(self.attention(), [])
 
+    def test_a_marker_that_links_the_waves_pull_request_is_answered_as_its_number_is(self) -> None:
+        """ludics#2258. GitHub reads an owner and a repository without case, so the driver does too."""
+        with self.world():
+            for turn, (word, link, kind) in enumerate((("REVIEW", "https://github.com/o/staging/pull/7", "at-open"),
+                                                       ("CONFIRM", "https://github.com/O/Staging/pull/7", "confirm"))):
+                self.resumes, self.message = turn, f"The PR is open.\n\n{word}_REQUEST {link} {A}\n"
+                out = self.once()[1]
+                self.assertEqual(self.calls[1], ["bg-run.sh", "spawn", f"{self.wavedir}/logs/drive-runs", "--", wavedrive.shim(self.cfg),
+                                                 "--lease-status", "wave", "review", self.path, "t42", "7", A, "--kind", kind, "--issue", "42"])
+                self.assertIn(f"{word.lower()} reviewing: wave review {kind} of #7 at {A[:8]} started in {self.runs}", out)
+                self.review_log("findings", kind)
+                self.assertIn(f"{word.lower()} answered: decision=findings", self.once()[1])
+        self.assertEqual(self.attention(), [])
+
+    def test_a_marker_that_links_another_repositorys_pull_request_is_the_coordinators(self) -> None:
+        """ludics#2258: its number is another pull request in the wave's repository. The issues' repository is no exception."""
+        with self.world():
+            for turn, (word, repository) in enumerate((("REVIEW", "o/other"), ("CONFIRM", "o/up"))):
+                self.resumes, self.message = turn, f"{word}_REQUEST https://github.com/{repository}/pull/7 {A}\n"
+                kind = word.lower()
+                out = self.once()[1]
+                self.assertEqual(self.calls, [["log", "far", "w1-42", "--last-result"]])
+                self.assertIn(f"DRIVE ATTENTION t42 turn {turn} session={self.session}: the {kind} marker links pull request 7 of"
+                              f" {repository}, and this wave's repository is o/staging: no review started", out)
+                self.assertEqual(self.ledger()[-1], (turn, kind, "attention"))
+                self.assertEqual((self.once()[1], self.calls), ("", []))
+        self.assertEqual(len(self.attention()), 2)
+
     def test_a_review_that_ends_unreadable_or_not_at_all_is_handed_up(self) -> None:
         self.message = f"REVIEW_REQUEST 7 {A}\n"
         with self.world():
