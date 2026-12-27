@@ -9934,9 +9934,10 @@ expect "...where a probe with no Python >= 3.12 to judge the marker still answer
 expect "...as does a slot nested a level deeper, through a shell" 0 "^deeper$" -- \
   "${FWS[@]}" execution hold --request hold-measure -- sh -c '"$1" execution slot -- "$1" execution slot -- echo deeper' _ "$FW"
 # The slot inside its measurement's hold runs in the hold's process group, not one of its own, so
-# the hold's group kill reaches everything it started (ludics-lite#566).
+# the hold's group kill reaches everything it started (ludics-lite#566). The sleep's output leaves
+# expect's pipe, here and in THE NESTED SLOT's cases: a survivor holding it would be waited out unseen.
 expect "a measurement hold's --deadline ends a grandchild that the slot inside it started" 124 "EXECUTION HOLD testbox: --deadline 2s reached" -- \
-  "${FWS[@]}" execution hold --request hold-measure --deadline 2 -- "$FW" execution slot -- bash -c "sleep ${GM}10 & wait"
+  "${FWS[@]}" execution hold --request hold-measure --deadline 2 -- "$FW" execution slot -- bash -c "sleep ${GM}10 >/dev/null 2>&1 & wait"
 swept 10 && ok "...leaving no sleep behind" || ko "the hold's deadline missed the nested slot's grandchild: $(pgrep -fl "$(gmre 10)")"
 "${FWS[@]}" execution hold --request hold-measure -- sleep 30 > "$TMP/hold-m0.log" 2>&1 &
 m0=$!
@@ -10314,10 +10315,10 @@ swept 9 || ko "the guarded deadline left its sleep running: $(pgrep -fl "$(gmre 
 # THE NESTED SLOT runs in its enclosing slot's process group: a group of its own would leave its
 # tree to the inner wrapper's own reaping, out of the outer group kill's reach.
 expect "an outer slot's --deadline ends a grandchild started under a nested slot" 124 "EXECUTION SLOT testbox: --deadline 2s reached" -- \
-  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 -- bash -c "sleep ${GM}5 & wait"
+  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 -- bash -c "sleep ${GM}5 >/dev/null 2>&1 & wait"
 swept 5 && ok "...leaving no sleep behind" || ko "the outer deadline missed the nested slot's grandchild: $(pgrep -fl "$(gmre 5)")"
 expect "...and one started under a nested slot with a later deadline of its own" 124 "EXECUTION SLOT testbox: --deadline 2s reached" -- \
-  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 --deadline 600 -- bash -c "sleep ${GM}6 & wait"
+  "${FWS[@]}" execution slot --wait 0 --deadline 2 -- "$FW" execution slot --wait 0 --deadline 600 -- bash -c "sleep ${GM}6 >/dev/null 2>&1 & wait"
 swept 6 && ok "...which the inner wrapper ends when the outer group kill reaches it" || ko "the nested deadline's group outlived the outer deadline: $(pgrep -fl "$(gmre 6)")"
 # A signalled wrapper (a harness stopping the task, a Ctrl-C) ends its group, then dies of the
 # signal, so its caller reads the status it read when the batch was the pid it signalled.
