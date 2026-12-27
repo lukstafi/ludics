@@ -2640,7 +2640,7 @@ class Queue(DriveCase):
         good = {"task": "t50", "profile": "sol", "host": "far"}
         with self.world():
             self.assertEqual(self.once()[1], "", "no queue file: nothing is launched")
-            for tasks, capacity, why in (([{"task": "t50"}], None, "takes task, profile and optionally host, hosts, legs,"),
+            for tasks, capacity, why in (([{"profile": "sol"}], None, "takes task, profile and optionally host, hosts, legs,"),
                                          # A HELD ENTRY's own task id is still read, as others name it.
                                          ([{**good, "task": "5x", "extra": 1}], None, "is no task id"),
                                          ([{"extra": 1}], None, "is no task id"),
@@ -2734,6 +2734,7 @@ class Queue(DriveCase):
         def entry(task: str, **more: Any) -> dict[str, Any]:
             return {"task": task, "profile": "sol", "host": "far", **more}
 
+        self.state = "RUNNING"
         # The held entry's box has no capacity: nothing but its task id is read.
         rest = [entry("t51", after=["t50"]), entry("t52", after=["t51"]), entry("t53")]
         self.queue(entry("t50", host="rog", only_when=1, budget=2), *rest, capacity={"far": 9})
