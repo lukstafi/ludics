@@ -3035,9 +3035,20 @@ class LongRangePathFilterCache(unittest.TestCase):
         overrides = file_overrides or {}
         for idx, sha in enumerate(commits):
             files = overrides.get(sha, [{"filename": f"src/mod_{idx}.ml"}])
-            answers[f"repos/o/r/commits/{sha}?per_page=100"] = json.dumps(
-                {"parents": [{"sha": commits[idx - 1] if idx else base_sha}], "files": files})
+            answers.update(self._commit_answers(sha, commits[idx - 1] if idx else base_sha, files))
         return answers
+
+    @staticmethod
+    def _commit_answers(sha: str, parent: str, files: Sequence[dict[str, str]], *, served: int | None = None,
+                        size: int = 100) -> dict[str, Answer]:
+        """A commit's file list as GitHub serves it, in pages of ``size``: all of them under
+        --paginate, or only the first ``served``, and the page after them by its number."""
+        pages = [json.dumps({"parents": [{"sha": parent}], "files": files[i:i + size]})
+                 for i in range(0, max(len(files), 1), size)]
+        served = served or len(pages)
+        none = json.dumps({"parents": [{"sha": parent}], "files": []})
+        return {f"repos/o/r/commits/{sha}?per_page=100": "\n".join(pages[:served]),
+                f"repos/o/r/commits/{sha}?per_page=100&page={served + 1}": (*pages, none)[served]}
 
     def _merges_world(self, total: int, merges: int, *, judged: str = A,
                       page: int = 250, file_overrides: dict[int, str] | None = None,
@@ -3143,7 +3154,7 @@ class LongRangePathFilterCache(unittest.TestCase):
             # 5) Escaped lone surrogate in files triggers UnicodeEncodeError in digest: treat as miss.
             with open(self._cache_file(state, commits[6]), "w", encoding="utf-8") as f:
                 f.write(
-                    f'{{"v":2,"sha":"{commits[6]}","parent":"{commits[5]}","files":["src/\\ud800.ml"],'
+                    f'{{"v":3,"sha":"{commits[6]}","parent":"{commits[5]}","files":["src/\\ud800.ml"],'
                     f'"sha256":"{"0" * 64}"}}\n'
                 )
             # 6) Symlink pointing at a valid JSON file: must neither be trusted nor replaced.
@@ -3295,20 +3306,23 @@ class LongRangePathFilterCache(unittest.TestCase):
         self.assertEqual((reads.range_refusal, reads.range_capped), (refused, False))
 
     def test_a_commit_whose_list_proves_nothing_stops_the_proof_by_name(self) -> None:
-        # ludics#2037: the reason is new, the bound is not: 299 files prove the range, 300 stop it.
+        # ludics#2111: GitHub may cut a list at 3,000 files, so 2,999 prove the range and 3,000 stop it.
         commits = self._chain(5)
         at = commits[2]
         cleared = ("; the proven workflow's next push run, or a full manual run of it, clears this (a merge touching"
                    " that workflow's own paths starts a push run)")
         none = f"GitHub lists no changed file for {at[:8]}, so nothing shows that a path filter excludes it"
-        wide = f"{at[:8]} changed 300 files or more, too many for this proof to take as whole"
-        for count, refused in ((0, none), (299, ""), (300, wide)):
+        wide = f"{at[:8]} changed 3000 files or more, too many for this proof to take as whole"
+        for count, refused in ((0, none), (299, ""), (300, ""), (394, ""), (2999, ""), (3000, wide)):
             with self.subTest(count=count), tempfile.TemporaryDirectory() as state:
                 # Renames: a list one short of the limit is twice as many paths, and is still cached.
                 files = [{"filename": f"src/{i}.ml", "previous_filename": f"old/{i}.ml"} for i in range(count)]
                 answers = self._range_world(commits, file_overrides={at: files})
-                rc, out, err, _ = base_run(answers, ["main", "--snapshot"], state=state)
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
                 self.assertEqual(rc, 4 if refused else 0, out + err)
+                # A full last page is no end: the one after it is asked for, unless the count refuses.
+                self.assertEqual(gh.asked.count(f"repos/o/r/commits/{at}?per_page=100&page={count // 100 + 1}"),
+                                 count == 300)
                 if refused:
                     self.assertIn(f"path-filter proof for Lean\\ proofs not attempted: {refused}{cleared}", out)
                     # A PR is told why, and is sent for no push run.
@@ -3319,6 +3333,77 @@ class LongRangePathFilterCache(unittest.TestCase):
                 _, _, _, again = base_run(answers, ["main", "--snapshot"], state=state)
                 self.assertEqual(self._commit_reads(again.asked),
                                  [f"repos/o/r/commits/{at}?per_page=100"] if refused else [])
+
+    def test_a_list_read_without_its_further_pages_never_passes_as_whole(self) -> None:
+        # What each answer leaves out is a file inside the filter, so taking it as whole is a false green.
+        commits = self._chain(3)
+        at = commits[1]
+        files = [*({"filename": f"src/{i}.ml"} for i in range(449)), {"filename": "lean/Proof.lean"}]
+        cut = f"commit {at[:8]} could not be read (its file list may lack some of its pages); reading again may answer"
+        page = f"repos/o/r/commits/{at}?per_page=100"
+        whole = self._commit_answers(at, commits[0], files)[page]
+        assert isinstance(whole, str)
+        docs = whole.split("\n")
+        short = json.dumps({"parents": [{"sha": commits[0]}], "files": files[:50]})
+        for name, answers in (
+            ("the first page alone", self._commit_answers(at, commits[0], files, served=1)),
+            ("the last page missing", self._commit_answers(at, commits[0], files, served=4)),
+            ("one default page of 300", self._commit_answers(at, commits[0], files, served=1, size=300)),
+            ("a short page before the last", {page: "\n".join([docs[0], short, short])}),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as state:
+                world = {**self._range_world(commits), **answers}
+                rc, out, err, _ = base_run(world, ["main", "--snapshot"], state=state)
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn(f"path-filter proof for Lean\\ proofs not attempted: {cut}", out)
+                self.assertFalse(os.path.exists(self._cache_file(state, at)), "nor is it kept for a later proof")
+        # The page past a full one is a read like any other: one that fails proves nothing, and is named.
+        for lost in ((1, "gh: Not Found (HTTP 404)"), "", json.dumps({"parents": [{"sha": commits[0]}]})):
+            with self.subTest(lost=lost):
+                world = {**self._range_world(commits, file_overrides={at: files[:200]}), f"{page}&page=3": lost}
+                rc, out, err, _ = base_run(world, ["main", "--snapshot"])
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn(f"commit {at[:8]} could not be read", out)
+
+    def test_an_older_checkouts_entry_is_read_again_as_its_list_may_be_cut(self) -> None:
+        # Version 2 was written from any list of under 300 files, a first page alone included.
+        commits = self._chain(3)
+        at = commits[1]
+        files = [*({"filename": f"src/{i}.ml"} for i in range(449)), {"filename": "lean/Proof.lean"}]
+        answers = self._range_world(commits, file_overrides={at: files})
+        for kept in (100, 200):
+            with self.subTest(kept=kept), tempfile.TemporaryDirectory() as state:
+                dest = self._cache_file(state, at)
+                os.makedirs(os.path.dirname(dest))
+                cut = [f["filename"] for f in files[:kept]]
+                digest = hashlib.sha256(json.dumps([2, at, commits[0], cut], separators=(",", ":")).encode()).hexdigest()
+                with open(dest, "w", encoding="utf-8") as f:
+                    json.dump({"v": 2, "sha": at, "parent": commits[0], "files": cut, "sha256": digest}, f)
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
+                self.assertEqual(rc, 4, out + err)
+                self.assertNotIn("outside the paths filter", out)
+                self.assertIn(f"repos/o/r/commits/{at}?per_page=100", gh.asked)
+
+    def test_a_wide_commits_pages_count_against_the_read_cap(self) -> None:
+        commits = self._chain(4)
+        files = [{"filename": f"src/{i}.ml"} for i in range(250)]
+        answers = self._range_world(commits, file_overrides={commits[2]: files})
+        with tempfile.TemporaryDirectory() as state:
+            for reads, code in ((2, 4), (2, 0)):  # the tip and 3 pages, past the cap of 3; then the rest
+                rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state,
+                                            knobs={"LUDICS_PR_IGNORE_MAX_COMMITS": "3"})
+                self.assertEqual((rc, len(self._commit_reads(gh.asked))), (code, reads), out + err)
+
+    def test_a_list_too_long_for_the_cache_is_read_again(self) -> None:
+        commits = self._chain(2)
+        for width, kept in ((60, True), (400, False)):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as state:
+                files = [{"filename": f"src/{i:0{width}}.ml"} for i in range(2999)]
+                answers = self._range_world(commits, file_overrides={commits[0]: files})
+                for asked in (2, 0 if kept else 1):
+                    rc, out, err, gh = base_run(answers, ["main", "--snapshot"], state=state)
+                    self.assertEqual((rc, len(self._commit_reads(gh.asked))), (0, asked), out + err)
+                self.assertEqual(os.path.exists(self._cache_file(state, commits[0])), kept)
 
     def test_a_wait_that_settles_on_the_grace_names_the_cap(self) -> None:
         # One read a round, so the walk each round takes up again (below) is still short at the grace.
@@ -3335,8 +3420,11 @@ class LongRangePathFilterCache(unittest.TestCase):
         compare = f"repos/o/r/compare/{A}...{commits[-1]}?per_page=250"
         middle = f"repos/o/r/commits/{commits[1]}?per_page=100"
         lost = (1, "gh: Not Found (HTTP 404)")
+        page = json.dumps({"parents": [{"sha": commits[0]}], "files": [{"filename": "src/x.ml"}]})
         for name, endpoint, bad in (("a commit", middle, lost), ("the compare", compare, lost),
-                                    ("a commit answered as none", middle, "")):
+                                    ("a commit answered as none", middle, ""),
+                                    ("a commit's list with a gap", middle, f"{page}\n{page}"),
+                                    ("a page with no file array", middle, page.replace("files", "file"))):
             for kept in (False, True):
                 with self.subTest(name, state=kept), tempfile.TemporaryDirectory() as state:
                     answers = self._range_world(commits)

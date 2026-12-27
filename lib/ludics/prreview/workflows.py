@@ -13,23 +13,26 @@ read the way the shell read it (see ``shtext``). The two YAML readers were check
 shell's awk programs on 6,000 generated workflow texts, each read four ways: identical answers.
 
 COMMIT FILE-LIST CACHE (ludics#1948). A commit's changed file list and its first parent are
-immutable, so ``commit_files`` caches valid API answers (0 < count < 300, a full first-parent SHA)
+immutable, so ``commit_files`` caches valid API answers (WIDE AND EMPTY COMMITS, a full first-parent SHA)
 under the ship-pr state directory
 (``session.budget.dir`` when non-empty) at ``commit-files/<sha[:2]>/<sha>.json``, keyed by full
 40-char lowercase hex commit SHA, with no expiry. Only valid JSON objects
-``{"v": 2, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 600,
+``{"v": 3, "sha": "<sha>", "parent": "<sha>", "files": ["..."], "sha256": "<hex>"}`` (0 < len < 6000,
 each entry a non-empty string with no NUL/CR/LF/TAB, no duplicate keys, and ``sha256`` matching the
-SHA-256 of canonical ``[v, sha, parent, files]``) are trusted; any other content (a version 1 entry,
-which has no parent, included), truncation, checksum mismatch, or read error is treated as absent and
-re-read from GitHub. Cache failures never change a verdict.
+SHA-256 of canonical ``[v, sha, parent, files]``) are trusted; any other content, truncation, checksum
+mismatch, or read error is treated as absent and re-read from GitHub. So is an entry of another version,
+which a checkout of another age wrote: version 1 has no parent, and version 2 was written without a
+check that the list was whole (WIDE AND EMPTY COMMITS). Cache failures never change a verdict. ``MAX_CACHED_PATHS`` fits the longest list
+accepted, with both names of every rename. An entry past ``MAX_COMMIT_CACHE_BYTES`` (such a list at
+some 170 bytes a name) is not written, and each process reads that commit again.
 
 LONG RANGES (ludics#1950). A merge-commit repository adds several commits per first-parent step, so
 the range's total says little about the proof's cost. ``range_files`` asks for one compare page: a
 range it lists whole is walked on its rows, any other on each commit's own first parent.
-``ignore_max_commits`` bounds the commit reads one walk sends to GitHub; a cached commit costs none,
-nor does one this process has read, so a walk the cap or a failed read stopped goes further the next
-time. Reaching the judged commit by first parents is what proves the range; the cap only stops the
-proof, and says so.
+``ignore_max_commits`` bounds the commit reads one walk sends to GitHub, each page of a wide commit's list
+counted as one (a commit begun is read whole); a cached commit costs none, nor does one this process has
+read, so a walk the cap or a failed read stopped goes further the next time. Reaching the judged commit
+by first parents is what proves the range; the cap only stops the proof, and says so.
 
 GitHub runs a workflow for a push of more than 1000 commits whatever its path filter says, and such a
 run may not be listed yet, so a range of more than 1000 is refused: a shorter one holds no such push.
@@ -39,12 +42,15 @@ or a push that fast-forwarded the branch from a merge's second parent, is not se
 
 WIDE AND EMPTY COMMITS (ludics#2037). A commit with ``MAX_COMMIT_FILES`` listed files or more stops the
 proof, and so does one with none, which gives a filter nothing to be compared with. Either refusal names
-the commit. The bound is this proof's own, not GitHub's: 300 files is what an unpaginated read of a wide
-commit answers, so a list cut there is never taken as whole. GitHub's path filter reads the first 3,000
-files of a diff
+the commit. The bound is GitHub's: its path filter reads the first 3,000 files of a diff
 (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons)
-and its commit endpoint lists no more, with nothing to mark a list cut there. A higher bound turns
-refusals of ``base``, ``checks`` and ``merge`` into greens, so it is a decision about verdicts.
+and its commit endpoint lists no more, with nothing to mark a list cut there. So 2,999 files are a whole
+list and 3,000 may not be. The maintainer decided to accept every whole one (ludics#2111).
+
+A shorter list is whole only when its pages show it, since a read that lost its further pages looks like
+a narrower commit. Every page but the last holds ``COMMIT_PAGE`` files and the last one fewer; after a
+full last page the next is asked for, and must list none. Any other list is a failed read, which proves
+nothing and may be asked again. A commit of n files costs n // 100 + 1 requests, 30 at most.
 
 DESTINATION-KIND BOUNDARY (closed list) for ``commit-files/<sha[:2]>/<sha>.json``:
   - absent path: creates real ``commit-files`` and ``<sha[:2]>`` directories (refusing symlinked
@@ -97,10 +103,11 @@ COMPARE_PAGE = 250
 FILTERED_PUSH_MAX = 1000
 
 COMMIT_CACHE_DIR = "commit-files"
-COMMIT_CACHE_VERSION = 2
+COMMIT_CACHE_VERSION = 3
 MAX_COMMIT_CACHE_BYTES = 1_048_576
-MAX_COMMIT_FILES = 300  # WIDE AND EMPTY COMMITS
-MAX_CACHED_PATHS = 600
+MAX_COMMIT_FILES = 3000  # WIDE AND EMPTY COMMITS
+COMMIT_PAGE = 100  # the most files GitHub serves a page of a commit's list for
+MAX_CACHED_PATHS = 2 * MAX_COMMIT_FILES
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -183,11 +190,21 @@ class Reads:
         self.range_failed = ""
         # The commits this process has read, for a second walk of a wait with no state directory.
         self._commits: dict[str, CommitFiles] = {}
+        # What was wrong with ``commit_files``' last answer when it is None though GitHub answered.
+        self.commit_unread = ""
+        # The pages of commits' file lists read so far, which ``range_files``' cap counts.
+        self._commit_pages = 0
         # The workflow files the most recent ``range_files`` call saw changed, each with the
         # newest commit that changed it.
         self.range_edits: dict[str, str] = {}
         # ``check_apps``'s answers, by commit.
         self._apps: dict[str, list[str] | None] = {}
+
+    @property
+    def range_unproven(self) -> str:
+        """Why the most recent ``range_files`` call proved nothing, for a reader: its refusal, or the
+        read that failed, or ""."""
+        return self.range_refusal or (f"{self.range_failed}; reading again may answer" if self.range_failed else "")
 
     def _commit_cache_paths(self, sha: str) -> tuple[str, str, str] | None:
         budget = self.session.budget
@@ -315,6 +332,8 @@ class Reads:
             encoded = payload.encode("utf-8")
         except UnicodeEncodeError:
             return
+        if len(encoded) > MAX_COMMIT_CACHE_BYTES:
+            return
         fd = -1
         tmp = ""
         try:
@@ -395,32 +414,58 @@ class Reads:
                 return False
         return False
 
+    def _commit_rows(self, sha: str, page: int = 0) -> str | None:
+        """The rows of every page of the commit's file list, or of the one named."""
+        return self.read(
+            [
+                "api",
+                *([] if page else ["--paginate"]),
+                f"repos/{self.repo}/commits/{sha}?per_page={COMMIT_PAGE}" + (f"&page={page}" if page else ""),
+                "--jq",
+                # Each page opens with the parent, on a row no file can have: its name is empty. A page
+                # with no file array is no empty one: jq fails on it, and so does the read.
+                '["", (.parents[0].sha // "")],\n'
+                '          (.files[] | [.filename, (.previous_filename // "")]) | @tsv',
+            ]
+        )
+
     def commit_files(self, sha: str) -> CommitFiles | str | None:
         """The commit's files and first parent as GitHub has them, kept for ``_read_commit_cache``;
         or, for a list that proves nothing (WIDE AND EMPTY COMMITS), a line saying so; or None when
-        the read failed or answered no commit."""
-        raw = self.read(
-            [
-                "api",
-                "--paginate",
-                f"repos/{self.repo}/commits/{sha}?per_page=100",
-                "--jq",
-                # Each page opens with the parent, on a row no file can have: its name is empty.
-                '["", (.parents[0].sha // "")],\n'
-                '          (.files[]? | [.filename, (.previous_filename // "")]) | @tsv',
-            ]
-        )
+        the read failed or did not answer the whole list (``commit_unread``)."""
+        self.commit_unread = "it answered no commit"
+        raw = self._commit_rows(sha)
         if raw is None:
             return None
-        rows = nonempty_lines(raw)
-        parents = [row[1:] for row in rows if row.startswith("\t")]
-        named = [row for row in rows if not row.startswith("\t")]
+        parents: list[str] = []
+        named: list[str] = []
+        pages: list[int] = []  # how many files each lists
+        for row in nonempty_lines(raw):
+            if row.startswith("\t"):
+                parents.append(row[1:])
+                pages.append(0)
+            elif not pages:
+                return None
+            else:
+                named.append(row)
+                pages[-1] += 1
         if not parents:
             return None
+        self._commit_pages += len(pages)
         if not named:
             return f"GitHub lists no changed file for {sha[:8]}, so nothing shows that a path filter excludes it"
         if len(named) >= MAX_COMMIT_FILES:
             return f"{sha[:8]} changed {MAX_COMMIT_FILES} files or more, too many for this proof to take as whole"
+        whole = all(n == COMMIT_PAGE for n in pages[:-1]) and pages[-1] <= COMMIT_PAGE
+        if whole and pages[-1] == COMMIT_PAGE:
+            beyond = self._commit_rows(sha, len(pages) + 1)
+            if not beyond:
+                return None
+            self._commit_pages += 1
+            whole = all(row.startswith("\t") for row in nonempty_lines(beyond))
+        if not whole:
+            self.commit_unread = "its file list may lack some of its pages"
+            return None
         commit = CommitFiles(parents[0], nonempty_lines("\n".join(named).replace("\t", "\n")))
         self._commits[sha] = commit
         self._write_commit_cache(sha, commit)
@@ -479,7 +524,7 @@ class Reads:
         parents = {cols[0]: cols[1] for cols in listed} if len(listed) == n else None
         sha = tip
         steps = 0
-        reads = 0
+        read_before = self._commit_pages
         out: list[str] = []
         while sha != vsha:
             steps += 1
@@ -487,20 +532,19 @@ class Reads:
                 return None
             commit = self._read_commit_cache(sha)
             if commit is None:
-                if reads >= cap:
+                if self._commit_pages - read_before >= cap:
                     self.range_refusal = (
                         f"the cap of {cap} commit reads ({ENV_IGNORE_MAX_COMMITS}) stopped it at {sha[:8]}, in a range"
                         f" of {n} commits; reading again resumes from the commits cached so far{cleared}{started}")
                     self.range_capped = True
                     return None
-                reads += 1
                 answer = self.commit_files(sha)
                 if isinstance(answer, str):
                     self.range_refusal = f"{answer}{cleared}{started}"
                     return None
                 if answer is None:
                     self.range_failed = (f"commit {sha[:8]} could not be read"
-                                         f" ({self.session.err_line() or 'it answered no commit'})")
+                                         f" ({self.session.err_line() or self.commit_unread})")
                     return None
                 commit = answer
             parent = commit.parent if parents is None else parents.get(sha, "")

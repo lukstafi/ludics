@@ -1149,10 +1149,9 @@ class Base:
         unproven = f"path-filter proof for {shell_quote(name)} not attempted: "
         files = self.reads.range_files(vsha, tip, trigger.path)
         if files is None:
-            if failed := self.reads.range_failed:
-                return FilterResult(None, f"{unproven}{failed}; reading again may answer", final=False)
-            why = self.reads.range_refusal
-            return FilterResult(None, unproven + why if why else "", final=bool(why) and not self.reads.range_capped)
+            why = self.reads.range_unproven
+            return FilterResult(None, unproven + why if why else "",
+                                final=bool(self.reads.range_refusal) and not self.reads.range_capped)
         reason = None
         if patterns is not None:
             # The file reader returns @tsv fields. An escaped name cannot prove a non-match.

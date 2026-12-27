@@ -491,7 +491,7 @@ gh() {
   # merge's own reads, answered plainly: the base branch's tip (the drift read's anchor), the
   # repository's default branch, the commit series and the review threads.
   "repos/$REPO/commits/main") response='{"sha":"7171717171717171717171717171717171717171"}' ;;
-  "repos/$REPO/commits/"*) response=$(jq -cn --argjson f "$FILES_JSON" '{files:$f}') ;;
+  "repos/$REPO/commits/"*) response=$(printf '%s' "$FILES_JSON" | gh_fixture_commit '{}') ;;
   "repos/$REPO") response='{"default_branch":"main"}' ;;
   "repos/$REPO/pulls/7/commits?per_page=100")
     response=$(jq -cn --arg s "$HEAD_SHA" '[{sha:$s, commit:{message:"A commit."}}]')
@@ -774,22 +774,35 @@ test_a_recognition_the_read_cap_stopped_says_so() {
   done
 }
 
-# A commit of 300 files or more proves nothing, on both sides of the grace, and is named (#2037).
+# A commit of 3,000 files or more proves nothing, on both sides of the grace, and is named (#2037). One of
+# fewer clears the head (#2111), and then a --check no run can match any more is refused inside the grace
+# too, as the clock alone has it refused past the grace.
 test_a_recognition_a_wide_commit_stopped_names_it() {
-  local age
+  local age count held
   for age in 5 1800; do
     reset_fixture
     PUSH_AGE=$age
+    held=4
+    [ "$age" = 5 ] || held=2
     WORKFLOW_YAML="$DOCS_IGNORED_YAML"
-    FILES_JSON=$(jq -cn '[range(300) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
+    FILES_JSON=$(jq -cn '[range(3000) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
+    run_checks --check '^build$'
+    assert_eq "$GATE_RC" "$held" "nor does it end a selection's wait inside the grace (age $age: $GATE_OUTPUT)"
     run_gate
-    assert_eq "$GATE_RC" 4 "a list of 300 files clears nothing (age $age: $GATE_OUTPUT)"
-    assert_contains "$GATE_OUTPUT" "does not clear it (${HEAD_SHA:0:8} changed 300 files or more" \
+    assert_eq "$GATE_RC" 4 "a list of 3,000 files clears nothing (age $age: $GATE_OUTPUT)"
+    assert_contains "$GATE_OUTPUT" "does not clear it (${HEAD_SHA:0:8} changed 3000 files or more" \
       "the commit is named (age $age)"
     assert_not_contains "$GATE_OUTPUT" "push run" "and no push run is asked for, which clears no PR (age $age)"
-    FILES_JSON=$(jq -cn '[range(299) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
-    run_gate
-    assert_eq "$GATE_RC" 0 "a list of 299 is whole (age $age: $GATE_OUTPUT)"
+    for count in 300 2999; do
+      FILES_JSON=$(jq -cn --argjson n "$count" '[range($n) | {filename: ("docs/f" + (. | tostring) + ".md")}]')
+      run_gate
+      assert_eq "$GATE_RC" 0 "a list of $count is whole (age $age: $GATE_OUTPUT)"
+      run_checks --check '^build$'
+      assert_eq "$GATE_RC" 2 "a selection matching nothing is refused at $count (age $age: $GATE_OUTPUT)"
+      assert_contains "$GATE_OUTPUT" "none can still appear" "saying why (age $age)"
+    done
+    run_merge
+    assert_eq "$MERGE_RC" 0 "merge takes a head of 2,999 files (age $age: $MERGE_OUTPUT)"
   done
 }
 

@@ -502,8 +502,7 @@ gh() {
   "repos/$REPO/commits/"*)
     sha=${FIXTURE_ENDPOINT#*/commits/}
     sha=${sha%%\?*}
-    response=$(jq -cn --argjson f "$(files_of "$sha")" --argjson m "$(keyed META_ "$sha" "$COMMIT_META")" \
-      '$m + {files: $f}')
+    response=$(files_of "$sha" | gh_fixture_commit "$(keyed META_ "$sha" "$COMMIT_META")")
     ;;
   *) bail "unexpected fixture endpoint: $FIXTURE_ENDPOINT" ;;
   esac

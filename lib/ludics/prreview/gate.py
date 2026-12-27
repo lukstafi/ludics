@@ -1174,8 +1174,8 @@ class Gate:
             if past:
                 assert age is not None
                 return self._absent_past_grace(reads, sha, base_sha, age, grace, waived_runs)
-            if reads.range_refusal:
-                unproven = f"; the paths-ignore recognition does not clear it ({reads.range_refusal})"
+            if reads.range_unproven:
+                unproven = f"; the paths-ignore recognition does not clear it ({reads.range_unproven})"
             elif checks == 0 and reads.unanswered is None and self._no_workflow(sha, base_sha) is True:
                 # The grace waits for a run to be created, and here none can be (ludics#2023). It is
                 # also all the time another app's check gets to appear, so that is asked too. Any read
@@ -1300,7 +1300,7 @@ class Gate:
             )
         if none:
             return RunSignal(0, 0, waived_runs, self._absent_no_workflow(age))
-        because = f" ({reads.range_refusal})" if reads.range_refusal else ""
+        because = f" ({reads.range_unproven})" if reads.range_unproven else ""
         return RunSignal(
             4,
             0,

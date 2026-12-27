@@ -1658,7 +1658,7 @@ push run this read does not judge, #1951), and each commit's files are read acro
 that endpoint serves 300 at a time by default. The cases pin both directions
 — a source file in the range, a source change reverted inside it, a workflow file changed inside
 it, a judged commit that is not an ancestor, a merge reached through its second parent, a range
-past the commit cap or only partly in hand, a file list of 300 (one default page), a
+past the commit cap or only partly in hand, a file list of 3,000 (the most GitHub serves), a
 filter pattern the translation does not carry, a workflow file naming no filter, a workflow with
 no run history whose filter nobody read — each costing the grace rather than a settle, and the tip
 re-confirm, since a settle for an older verdict must not be handed to a tip that moved under the

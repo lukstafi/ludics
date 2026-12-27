@@ -795,6 +795,17 @@ gh_fixture_answer() {
   fi
 }
 
+# One commit's answer as GitHub serves it, in pages of 100 files and never past the 3,000th: every page
+# under --paginate, else the one its endpoint names. The files come on stdin: thousands of them are past
+# the command line Windows allows (ludics#2111).
+gh_fixture_commit() { # <the commit's other fields, a JSON object>; stdin: its files, a JSON array
+  local page=1
+  case "$FIXTURE_ENDPOINT" in *"&page="*) page=${FIXTURE_ENDPOINT##*&page=} ;; esac
+  jq -c --argjson m "$1" --argjson page "$page" --arg all "$FIXTURE_PAGINATE" '.[:3000] as $f
+    | (if $all == "" then ($page - 1) * 100 else range(0; [($f | length), 1] | max; 100) end) as $i
+    | $m + {files: $f[$i:$i + 100]}'
+}
+
 # --- review threads (ludics-lite#289) --------------------------------------------------------
 # One thread as the reviewThreads connection serves it: isResolved, the path, and the first
 # comment's ids, author and commits — the fields pr-review.sh's open-thread read asks for. Both ids,

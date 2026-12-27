@@ -1012,6 +1012,32 @@ class GateLoop(unittest.TestCase):
         self.assertIn(f"recognition did not finish: the cap of 1 commit reads (LUDICS_PR_IGNORE_MAX_COMMITS) stopped"
                       f" it at {below[:8]}, in a range of 2 commits", self.out.getvalue())
 
+    def test_a_commit_read_without_all_its_pages_is_named_on_both_sides_of_the_grace(self) -> None:
+        # ludics#2111: the page past a full one lists files, so the first read had lost some.
+        head, base = "a" * 40, "b" * 40
+        for age in (5, 3600):
+            with self.subTest(age=age):
+                gh = FakeGh()
+                gh.on("pulls/7", ".updated_at", out=f"{head}\t2026-01-01T00:00:00Z\t{base}\ttopic\to/r\t-")
+                gh.on("pulls/7", out=f"{head}\t{base}\ttopic")
+                gh.on(f"commits/{head}/check-runs", out="")
+                gh.on(f"actions/runs?head_sha={head}", out="")
+                gh.on(f"compare/{base}...{head}?per_page=250", out=f"1\n0\n{head}\t{base}")
+                gh.on(f"compare/{base}...{head}", out=base)
+                gh.on("pulls?state=closed", out="d" * 40)
+                gh.on(f"commits/{'d' * 40}/check-runs", out="1\nci\tgithub-actions")
+                gh.on("actions/workflows?per_page=100", "--jq .total_count", out="1")
+                gh.on("actions/workflows?per_page=100", out="1\n1\tci\tactive")
+                gh.on(f"commits/{head}?per_page=100&page=2", out=f"\t{base}\nsrc/x.ml\t")
+                gh.on(f"commits/{head}?per_page=100", out="\n".join([f"\t{base}", *(f"docs/{i}.md\t" for i in range(100))]))
+                gh.on("activity?ref=refs/heads/topic", out=f"{head}\t2026-01-01T00:00:00Z")
+                gate = make_gate(gh, FakeClock(t=1767225600.0 + age))
+                self.out.truncate(0)
+                self.out.seek(0)
+                self.assertEqual(gate.check("7", 0), 4, self.out.getvalue())
+                self.assertIn(f"does not clear it (commit {head[:8]} could not be read (its file list may lack some of"
+                              " its pages); reading again may answer)", self.out.getvalue())
+
     def test_a_cancelled_job_of_an_advisory_workflow_does_not_hold_the_gate(self) -> None:
         # ludics-lite#785: the check is named for its job (build), the list for its workflow; the
         # run's check suite (2) ties the two together. Without the workflow named, it holds.
