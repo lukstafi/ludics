@@ -61,7 +61,7 @@ class Fixtures(unittest.TestCase):
         self.assertIn(f"|{t.HEAD}|", read(*key("failed")), "the head a failure names")
 
     def test_a_word_reads_as_the_commit_it_is_stamped_with(self) -> None:
-        """ludics#2232's two shapes: another commit's verdict over a failed run, and the head's own
+        """ludics#2232's two shapes first: another commit's verdict over a failed run, and the head's own
         under a review of it, each beside the neighbour it must not take along."""
         for combination, want in (
             (key("failed", eyes="1000", word="other verdict 550"), "failed"),
@@ -70,9 +70,22 @@ class Fixtures(unittest.TestCase):
             (key("none", review="head 150", word="verdict 120"), "approved"),
             (key("none", "400", "head 150", word="verdict 150"), "idle"),
             (key("none", "400", "head 150", word="verdict 120"), "approved"),
+            # ludics#2272's: findings in a comment, a rerun under an older 👍, another commit's late review.
+            (key("none", word="verdict 200, findings 150"), "idle"),
+            (key("none", word="findings 150, verdict 150"), "idle"),
+            (key("none", word="findings 150, verdict 120"), "approved"),
+            (key("completed, no record", eyes="120", word="verdict 200, findings 300 edited 60"), "idle"),
+            (key("completed, no record", "400", eyes="120", word="findings 150, verdict 150"), "idle"),
+            (key("completed, no record", "400", eyes="120", word="verdict 150, findings 150"), "idle"),
+            (key("none", word="findings 150"), "idle"),
+            (key("none", "400", "head 150", eyes="50"), "reviewing"),
+            (key("completed, clean", "400", "head 150", eyes="120"), "idle"),
+            (key("none", review="head 150, other 120"), "idle"),
+            (key("none", review="other 60"), "expected"),
         ):
             with self.subTest(combination):
-                self.assertIn(combination[4], grid.WORDS)
+                for value, axis in zip(combination[1:5], (grid.THUMBS, grid.EYES, grid.REVIEWS, grid.WORDS)):
+                    self.assertIn(value, axis)
                 got = grid._reading(*combination)  # pyright: ignore[reportPrivateUsage]
                 self.assertEqual(got.partition("|")[0], want, got)
 

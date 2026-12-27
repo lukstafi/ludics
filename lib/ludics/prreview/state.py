@@ -31,8 +31,13 @@ each state's meaning in brief and what to do on it):
   head's 👍 that lands after the push, with no such record, reads as this head's.
 - A no-findings verdict comment from the reviewer ("Didn't find any major issues") stamped with
   the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row, and
-  not over a record of unresolved findings on it either, nor over a review of it since (ludics#2232):
-  it can be an earlier round's on that head.
+  not over a record of unresolved findings on it either, nor over findings on it since: a review of
+  it (ludics#2232) or a comment stamped with it (ludics#2272). It can be an earlier round's on that head.
+- Findings on the head are a review of it or a comment of findings stamped with it, alike, and
+  ``_head_findings_at`` dates the newest (ludics#2272). What the reviewer says later of another commit
+  does not hide them: with nothing newer about the head and no newer 👀, it reads ``idle``. They
+  outrank an older 👍, and a rerun's 👀 newer than both is in flight over that 👍 too
+  (``_rerun_in_flight``).
 - The app does not always put the 👍 up (ludics-lite#439), so a clean round is also read off the
   summary's newest Code Review row in exactly the ``✅ **Completed**`` shape, naming the head,
   newer than the 👀, with the reviewer silent since that 👀 (a findings round submits its review
@@ -697,20 +702,33 @@ def _unresolved_recorded(comments: list[Json], rev: str, head_sha: str) -> str:
     return f"{rev}'s summary records unresolved findings for head {_short(head_sha)}"
 
 
-def _head_findings(comments: list[Json], reviews: list[Json], rev: str, head_sha: str) -> bool:
-    """Has the reviewer posted findings about this exact head: a (substantive) review of it, or a
-    comment stamped with it that is not a no-findings verdict?"""
-    if _review_of_head_at(reviews, rev, head_sha):
-        return True
-    return any(
-        _stamped_with_head(c, rev, head_sha) and not _NO_FINDINGS.search(body_of(c)) for c in comments
-    )
+def _head_findings_at(comments: list[Json], reviews: list[Json], rev: str, head_sha: str) -> str:
+    """When the reviewer last posted findings about this exact head: a (substantive) review of it, or
+    a comment stamped with it that is not a no-findings verdict, dated by its last edit as a verdict
+    is. "" when it has not."""
+    return newest(_review_of_head_at(reviews, rev, head_sha), *(
+        jstr(alt(alt(idx(c, "updated_at"), idx(c, "created_at")), "")) for c in comments
+        if _stamped_with_head(c, rev, head_sha) and not _NO_FINDINGS.search(body_of(c))
+    ))
+
+
+def _rerun_in_flight(comments: list[Json], reviews: list[Json], rev: str, head_sha: str, eyes_at: str) -> bool:
+    """Is the 👀 a round still going: newer than every review and comment of the reviewer's and every
+    edit of one, and not older than a Completed or Failed row on this head, which ended it?
+    Fail-closed for the 👍 path, its one caller: a rerun that ended leaves the head ``idle`` there,
+    whatever it ended as."""
+    said = [idx(r, "submitted_at") for r in reviews if login_is(r, rev)]
+    said += [alt(idx(c, "updated_at"), idx(c, "created_at"))
+             for c in comments if login_is(c, rev) and not _is_summary(c)]
+    _kind, done_at, done_sha = _done_row(comments, rev)
+    ended_at = done_at if done_sha and head_sha.startswith(done_sha) else ""
+    return bool(eyes_at) and eyes_at > newest(jstr(alt(jmax(said), "")), ended_at)
 
 
 def _said_about_head(comments: list[Json], reviews: list[Json], rev: str, head_sha: str) -> bool:
     """Has the reviewer said anything about this exact head: a (substantive) review of it, or a
     comment that is not the summary stamped with it, findings or a no-findings verdict alike
-    (ludics#1387)? Unlike ``_head_findings``, a clean verdict counts: an older one for this head
+    (ludics#1387)? Unlike ``_head_findings_at``, a clean verdict counts: an older one for this head
     under a newer verdict for another is still this head's."""
     if _review_of_head_at(reviews, rev, head_sha):
         return True
@@ -719,7 +737,7 @@ def _said_about_head(comments: list[Json], reviews: list[Json], rev: str, head_s
 
 def _stamped_with_head(c: Json, rev: str, head_sha: str) -> bool:
     """Is this the reviewer's comment, not the summary, whose last ``REVIEWED_COMMIT_RE`` stamp
-    names this head (a prefix of it)? The one test ``_head_findings`` and ``_said_about_head`` tie
+    names this head (a prefix of it)? The one test ``_head_findings_at`` and ``_said_about_head`` tie
     a comment to a head by."""
     if not login_is(c, rev) or _is_summary(c):
         return False
@@ -815,9 +833,11 @@ def status_state(ctx: Ctx, pr: str) -> State:
             kind, ev_at, running_unread, row_sha = _evidence(comments, reviews, rev, head.sha)
             given = _row_gives_thumb(comments, rev, head.sha)
             recorded = _unresolved_recorded(comments, rev, head.sha)
-            # A verdict in the second of a review of the head is read as the newer of the two, and is
-            # not known to be (ludics#2232): it does not hand the head to a 👍 from before both.
-            tied = kind == "verdict" and to_second(_review_of_head_at(reviews, rev, head.sha)) == ev_at
+            # A verdict in the second of findings on the head may be read as the newer of the two, and
+            # is not known to be (ludics#2232): the findings stand over a 👍 from before both.
+            found = kind == "findings" or (
+                kind == "verdict" and to_second(_head_findings_at(comments, reviews, rev, head.sha)) == ev_at)
+            rerun = comments_loaded and _rerun_in_flight(comments, reviews, rev, head.sha, eyes_at)
         except JqError:
             return unknown(mstate, "the current-head review evidence did not parse")
         if running_unread != 0:
@@ -833,7 +853,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 if age is not None and age >= grace_stall:
                     return State("stalled", age, mstate, detail)
                 return State("reviewing", age, mstate, detail)
-            if kind == "findings":
+            if found and not rerun:
                 return State(
                     "idle", age_of(ev_at, ctx.clock.time()), mstate,
                     f"{rev} posted findings for head {_short(head.sha)} at {ev_at}",
@@ -845,7 +865,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
                 # The record names the head and its findings, the 👍 no commit (ludics#2193). A clean
                 # rerun on the head rewrites the record seconds before its 👍, so this 👍 is not one's.
                 stale_note = f"the 👍 at {plus_at} is no approval, since {recorded}"
-            elif tied and ev_at > plus_at:
+            elif found and ev_at > plus_at:
                 stale_note = f"the 👍 at {plus_at} is no approval, since {rev} reviewed head {_short(head.sha)} at {ev_at}"
             elif not given:
                 stale_note = _not_an_approval(ctx, head, plus_at)
@@ -924,12 +944,20 @@ def status_state(ctx: Ctx, pr: str) -> State:
         verd_at, verd_sha = "", ""
     if not _after_nudge(fail_at, nudge_at):
         fail_at, fail_ref, fail_kind = "", "", ""
-    last_spoke = newest(rev_at, com_at, stale_plus_at)
 
     if head is None:
         head = state_head_read(ctx, pr)
         mstate = head.mstate
     head_sha = head.sha
+
+    # Read once, for every arm below (ludics#2272). ``com_at`` dates the comments by their creation:
+    # findings edited since are the reviewer's word of the edit's time, so they count beside it.
+    try:
+        found_at = _head_findings_at(comments, reviews, rev, head_sha) if head_sha else ""
+    except JqError:
+        return unknown(mstate, "the reviewer's findings for the head did not parse")
+    found_since = found_at if _after_nudge(found_at, nudge_at) else ""
+    last_spoke = newest(rev_at, com_at, stale_plus_at, found_since)
 
     # ludics-lite#586: a 👀 is a level, and one left up by an older head's stuck round is no measure
     # of this head's round. The summary's newest Code Review row, Running on this head, newer than
@@ -968,19 +996,16 @@ def status_state(ctx: Ctx, pr: str) -> State:
 
     # A verdict names the commit and not the round: one from before a rerun that found something
     # stays in the feed, so the record outranks it as it does the 👍 (ludics#2193), here and in the
-    # verdict arm below. So does the rerun's own review, whose findings may stand only in its body
-    # (ludics#2232); in the verdict's own second the two have no order, and the verdict proves nothing.
+    # verdict arm below. So do the rerun's own findings, a review whose body alone may hold them
+    # (ludics#2232) or a comment (ludics#2272); in the verdict's own second the two have no order, and
+    # the verdict proves nothing.
     try:
         against = _unresolved_recorded(comments, rev, head_sha)
     except JqError:
         return unknown(mstate, "the summary's review-state record did not parse")
     if verd_sha and head_sha.startswith(verd_sha):
-        try:
-            rev_head_at = _review_of_head_at(reviews, rev, head_sha)
-        except JqError:
-            return unknown(mstate, "the reviews feed did not parse for the verdict's head")
-        if not against and rev_head_at and to_second(rev_head_at) >= to_second(verd_at):
-            against = f"{rev} reviewed head {_short(head_sha)} at {rev_head_at}"
+        if not against and found_at and to_second(found_at) >= to_second(verd_at):
+            against = f"{rev} reviewed head {_short(head_sha)} at {found_at}"
         if against:
             note = f"the no-findings verdict at {verd_at} is no approval, since {against}"
             stale_note = f"{stale_note}; {note}" if stale_note else note
@@ -1040,18 +1065,14 @@ def status_state(ctx: Ctx, pr: str) -> State:
         and (not eyes_at or eyes_at < head_state.at)
         and (not last_spoke or last_spoke < head_state.at)
         and _after_nudge(head_state.at, nudge_at)
+        and not found_at
     ):
-        try:
-            head_findings = _head_findings(comments, reviews, rev, head_sha)
-        except JqError:
-            return unknown(mstate, "the reviewer's findings for the head did not parse")
-        if not head_findings:
-            return State(
-                "approved", None, mstate,
-                f"{rev}'s summary records head {_short(head_sha)}'s Code Review completed with no"
-                f" unresolved findings, Completed at {head_state.at}, with nothing posted since (no 👍 was"
-                " given)",
-            )
+        return State(
+            "approved", None, mstate,
+            f"{rev}'s summary records head {_short(head_sha)}'s Code Review completed with no"
+            f" unresolved findings, Completed at {head_state.at}, with nothing posted since (no 👍 was"
+            " given)",
+        )
 
     ended = "Failed" if done_kind == "failed" else (
         "Completed with no findings recorded (its state record's has_any_findings and"
@@ -1075,19 +1096,13 @@ def status_state(ctx: Ctx, pr: str) -> State:
                     at for at, shas in commented
                     if not shas or any(map(head_sha.startswith, shas)) or not _before_arrival(at, floor)
                 ))
-                spoke = newest(min(com_at, kept), *(
+                spoke = newest(min(com_at, kept), found_at, *(
                     at for at, sha in reviewed if sha == head_sha or not _before_arrival(at, floor)
                 ))
                 if not (not spoke or spoke < eyes_at):
                     ended = ""
             else:
-                if not (not last_spoke or last_spoke < done_at):
-                    ended = ""
-                try:
-                    rev_head_at = _review_of_head_at(reviews, rev, head_sha)
-                except JqError:
-                    return unknown(mstate, "the reviews feed did not parse for the failed run's head")
-                if rev_head_at:
+                if found_at or not (not last_spoke or last_spoke < done_at):
                     ended = ""
         else:
             ended = ""
@@ -1167,13 +1182,12 @@ def status_state(ctx: Ctx, pr: str) -> State:
     ):
         floor = _arrival_floor(ctx, head) if _pushed_at(ctx, head) else ""
         try:
-            head_findings = _head_findings(comments, reviews, rev, head_sha)
             asked = _requests(comments, rev)
         except JqError:
             return unknown(mstate, "the reviewer's findings or the requests for the head did not parse")
         on_head = _request_floor(ctx, head) if floor else ""
         if (
-            floor and floor < bare_at and not head_findings and not any(ge(a, bare_at) for a in asked)
+            floor and floor < bare_at and not found_at and not any(ge(a, bare_at) for a in asked)
             and (not plus or _before_arrival(plus_at, on_head))
         ):
             req_before = jstr(alt(jmax([a for a in asked if ge(a, on_head) and lt(a, bare_at)]), ""))
@@ -1235,11 +1249,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
         ):
             fail_head = f"after head {_short(head_sha)}'s push at {pushed}"
     if fail_head:
-        try:
-            rev_head_at = _review_of_head_at(reviews, rev, head_sha)
-        except JqError:
-            return unknown(mstate, "the reviews feed did not parse for the failed head")
-        if not rev_head_at or fail_at > rev_head_at:
+        if not found_at or fail_at > found_at:
             # ludics-lite#792: split as the Failed row is. A request at or after the failure
             # answers it (the round it asks for is due, as `run` reads it); one on this head before
             # it makes this a failure AGAIN (`env-again`, `git-again`), which `watch` hands back
@@ -1272,9 +1282,11 @@ def status_state(ctx: Ctx, pr: str) -> State:
             f"{rev} posted a no-findings verdict for head {_short(head_sha)} at {verd_at}",
         )
 
-    if rev_sha == head_sha:
+    # Not the newest review's commit: a late review of an older commit says nothing of this one
+    # (ludics#2272). Findings from before a pending request are what it asks to have looked at again.
+    if found_since:
         return State(
-            "idle", age_of(last_spoke, ctx.clock.time()), mstate, f"{rev} reviewed head {_short(head_sha)} at {rev_at}"
+            "idle", age_of(last_spoke, ctx.clock.time()), mstate, f"{rev} reviewed head {_short(head_sha)} at {found_at}"
         )
 
     # ludics#1443: a watch started with no watermark at all (``ctx.no_watermark``) reads every

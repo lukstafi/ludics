@@ -17,8 +17,7 @@ the two files are not the same grid.
 
 BOUNDARY: a reading is the whole of ``State`` (token, age, mergeability, detail, head), its times
 written as seconds before the grid's own clock. What no axis has is not read: two summaries, a
-comment of findings, an initialization failure, a receipt naming no commit, a read that fails (but
-the push's), an earlier poll's push. ``nudge_read`` and ``watch`` are not run. A change to an arm that reads
+comment naming no commit, an initialization failure, a read that fails (but the push's), an earlier poll's push. ``nudge_read`` and ``watch`` are not run. A change to an arm that reads
 one of those adds its axis, or shows it in a case of its own. The fixtures are ``test_prreview_readers``'s of the
 same tree, so a base that lacks one fails loudly."""
 
@@ -67,16 +66,24 @@ ROWS: dict[str, tuple[str, str, dict[str, Json] | None] | None] = {
 _STATUS = {_DONE: "completed", _FAILED: "failed", _RUNNING: "running"}
 # Seconds ago, around the row's 100, the push's 500 and the stall's 2400.
 THUMBS = ("none", "900", "700", "600", "500", "400", "50")
-EYES = ("none", "5000", "1000", "800", "650", "450", "50")
+EYES = ("none", "5000", "1000", "800", "650", "450", "120", "50")
 REVIEWS = {
-    "none": None, "head 150": (t.HEAD, 150), "other 950": (OTHER, 950), "other 620": (OTHER, 620),
-    "other 500": (OTHER, 500), "other 60": (OTHER, 60),
+    "none": (), "head 150": ((t.HEAD, 150),), "other 950": ((OTHER, 950),), "other 620": ((OTHER, 620),),
+    "other 500": ((OTHER, 500),), "other 60": ((OTHER, 60),),
+    "head 150, other 120": ((t.HEAD, 150), (OTHER, 120)),
 }
-# A verdict is the head's; an "other verdict" is stamped with another commit.
+# A verdict is the head's, and so is a comment of findings; an "other verdict" is stamped with another
+# commit. Two words are two comments, in the feed's order; "findings 300 edited 60" is one, made and edited.
 WORDS = (
     "none", "request 550", "request 300", "request 40", "verdict 200", "verdict 150", "verdict 120", "verdict 60",
-    "other verdict 550", "other verdict 300",
+    "other verdict 550", "other verdict 300", "findings 150", "verdict 200, findings 150",
+    "findings 150, verdict 150", "verdict 150, findings 150", "findings 150, verdict 120",
+    "verdict 200, findings 300 edited 60",
 )
+_SAID = {
+    "verdict": ("Didn't find any major issues.", t.HEAD), "other verdict": ("Didn't find any major issues.", OTHER),
+    "findings": ("two issues.", t.HEAD),
+}
 PUSHES = ("read", "unread")
 PENDING = ("-", "8")
 
@@ -93,20 +100,23 @@ def _summary(row: tuple[str, str, dict[str, Json] | None]) -> Json:
 
 def _reading(row: str, thumb: str, eyes: str, review: str, word: str, push: str, pending: str) -> str:
     comments: list[Json] = []
-    kind, _, ago = word.rpartition(" ")
-    if kind == "request":
-        comments.append(t.comment(9, t.iso(int(ago)), "@codex review", login="me"))
-    elif kind:
-        sha = t.HEAD if kind == "verdict" else OTHER
-        comments.append(t.comment(9, t.iso(int(ago)), (
-            f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{sha[:10]}`")))
-    summary, given = ROWS[row], REVIEWS[review]
+    for at, one in enumerate(word.split(", "), 9):
+        made, _, edited = one.partition(" edited ")
+        kind, _, ago = made.rpartition(" ")
+        if kind == "request":
+            comments.append(t.comment(at, t.iso(int(ago)), "@codex review", login="me"))
+        elif kind:
+            said, sha = _SAID[kind]
+            comments.append({**t.comment(at, t.iso(int(ago)), (
+                f"Codex Review: {said}\n\n**Reviewed commit:** `{sha[:10]}`")),
+                **({"updated_at": t.iso(int(edited))} if edited else {})})
+    summary = ROWS[row]
     if summary is not None:
         comments.append(_summary(summary))
     gh = t.feeds(
         reactions=[t.reaction(content, t.iso(int(at)))
                    for content, at in (("+1", thumb), ("eyes", eyes)) if at != "none"],
-        comments=comments, reviews=[] if given is None else [t.review(5, given[0], t.iso(given[1]))],
+        comments=comments, reviews=[t.review(5 + i, sha, t.iso(ago)) for i, (sha, ago) in enumerate(REVIEWS[review])],
         head_at=t.iso(PUSHED), pushed_at=t.iso(PUSHED) if push == "read" else "yesterday", created=t.iso(9000))
     with contextlib.redirect_stderr(io.StringIO()):
         got = state.status_state(t.ctx(gh, None if pending == "-" else int(pending)), "7")

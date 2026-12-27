@@ -870,8 +870,7 @@ class NudgeRead(unittest.TestCase):
             ("in it, with a fraction", [review(5, HEAD, iso(200)[:-1] + ".5Z")], None, "idle"),
             ("from before the verdict", [review(5, HEAD, iso(300))], None, "approved"),
             ("of another commit, since", [review(5, other, iso(150))], 400, "approved"),
-            ("of the head, then of another", [review(5, HEAD, iso(150)), review(6, other, iso(120))], None,
-             "expected"),
+            ("of the head, then of another", [review(5, HEAD, iso(150)), review(6, other, iso(120))], None, "idle"),
         ):
             with self.subTest(name):
                 verdict = comment(2, iso(200), (
@@ -879,9 +878,6 @@ class NudgeRead(unittest.TestCase):
                 got = run_state(feeds(reactions=[] if eyes is None else [reaction("eyes", iso(eyes))],
                                       comments=[verdict], reviews=reviews, head_at=iso(500), created=iso(9000)))
                 self.assertEqual(got.tok, want, got.detail)
-                if want == "expected":
-                    self.assertIn(f"the no-findings verdict at {iso(200)} is no approval, since {REV} reviewed"
-                                  f" head aaaaaaa at {iso(150)}", got.detail)
         # Nor does the verdict hide a review of its own second from an older 👍.
         for said, eyes, want in ((200, None, "idle"), (150, None, "idle"), (120, None, "approved"),
                                  (150, 50, "reviewing")):
@@ -893,6 +889,117 @@ class NudgeRead(unittest.TestCase):
                                       reviews=[review(5, HEAD, iso(150)[:-1] + ".5Z")], head_at=iso(500),
                                       created=iso(9000)))
                 self.assertEqual(got.tok, want, got.detail)
+
+    def test_a_findings_comment_on_the_head_counts_as_a_review_of_it(self) -> None:
+        """ludics#2272: findings stamped with the head in a comment approved it under an older verdict
+        comment, and with none it read as not reviewed, or as a failed run to request again."""
+        def said(at: int, body: str, sha: str = HEAD, edited: int | None = None, id: int = 2) -> Json:
+            word = comment(id, iso(at), f"Codex Review: {body}\n\n**Reviewed commit:** `{sha[:10]}`")
+            return word if edited is None else {**word, "updated_at": iso(edited)}
+        clean, two, other = "Didn't find any major issues.", "two issues.", "b" * 40
+        verdict = said(200, clean, id=3)
+        failed = comment(5, iso(100), (
+            "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+            f'| 📝 **Code Review** | ⚠️ **Failed** <relative-time datetime="{iso(100)}">x</relative-time>'
+            f" | `{HEAD[:7]}` | New commits |"))
+        done = {**failed, "body": str(failed["body"]).replace("⚠️ **Failed**", "✅ **Completed**")}
+        for name, comments, plus, eyes, want in (
+            ("since the verdict", [verdict, said(150, two)], None, None, "idle"),
+            ("since it, over an older 👀", [verdict, said(150, two)], None, 400, "idle"),
+            ("since it, under a newer 👀", [verdict, said(150, two)], None, 50, "reviewing"),
+            # In one second the two have no order, whichever the feed lists first.
+            ("in its second, listed after", [verdict, said(200, two)], None, None, "idle"),
+            ("in its second, listed before", [said(200, two), verdict], None, None, "idle"),
+            ("in its second, under an older 👍", [said(200, two), verdict], 400, None, "idle"),
+            ("edited since it", [said(300, two, edited=150), verdict], None, None, "idle"),
+            ("from before it", [said(300, two), verdict], None, None, "approved"),
+            ("on another commit, since it", [verdict, said(150, two, other)], None, None, "approved"),
+            ("with no verdict", [said(150, two)], None, None, "idle"),
+            ("before a failed run", [said(150, two), failed], None, None, "idle"),
+            ("on another commit, before one", [said(150, two, other), failed], None, None, "failed"),
+            # An edit since the 👀 is a word since it: it ends the round, whatever the row says.
+            ("edited since the 👀", [said(300, two, edited=60), verdict], None, 120, "idle"),
+            ("edited since the row Completed", [said(300, two, edited=60), verdict, done], None, 120, "idle"),
+            ("edited since the row Failed", [said(300, two, edited=60), verdict, failed], None, 120, "idle"),
+            ("edited before the 👀", [said(300, two, edited=150), verdict], None, 120, "reviewing"),
+            ("edited before a clean rerun", [said(300, two, edited=150), verdict, done], None, 120, "approved"),
+            ("edited before a failed rerun", [said(300, two, edited=150), failed], None, 120, "failed"),
+        ):
+            with self.subTest(name):
+                got = run_state(feeds(reactions=[reaction(c, iso(at)) for c, at in (("+1", plus), ("eyes", eyes)) if at],
+                                      comments=comments, head_at=iso(500), created=iso(9000)))
+                self.assertEqual(got.tok, want, got.detail)
+
+    def test_a_later_review_of_another_commit_hides_no_review_of_the_head(self) -> None:
+        """ludics#2272: only the newest review's commit was compared with the head."""
+        mine, theirs = review(5, HEAD, iso(150)), review(6, "b" * 40, iso(120))
+        request = comment(9, iso(130), "@codex review", login="me")
+        for name, reviews, comments, want in (
+            ("the head's, then another's", [mine, theirs], [], "idle"),
+            ("both in one second", [mine, review(6, "b" * 40, iso(150))], [], "idle"),
+            ("another's alone", [theirs], [], "expected"),
+            ("a request between the two", [mine, theirs], [request], "nudged"),
+        ):
+            with self.subTest(name):
+                got = run_state(feeds(comments=comments, reviews=reviews, head_at=iso(500), created=iso(9000)), 8)
+                self.assertEqual(got.tok, want, got.detail)
+                if want == "idle":
+                    self.assertEqual(got.detail, f"{REV} reviewed head aaaaaaa at {iso(150)}")
+
+    def test_an_older_thumb_hides_no_rerun_after_findings(self) -> None:
+        """ludics#2272: the 👍 path returned on findings newer than the 👍 with a newer 👀 unread. The
+        rerun is over once its row on the head ends or the reviewer speaks, and nothing approves there."""
+        clean = "Codex Review: Didn't find any major issues."
+        def row(status: str, sha: str) -> Json:
+            return comment(5, iso(100), (
+                "<!-- codex-pull-request-review-summary -->\n| Review | Status | Commit | Trigger |\n"
+                f'| 📝 **Code Review** | {status} <relative-time datetime="{iso(100)}">x</relative-time>'
+                f" | `{sha[:7]}` | Manual request |"))
+        done, broke = "✅ **Completed**", "⚠️ **Failed**"
+        for name, eyes, comments, later, want in (
+            ("a newer 👀", 50, [], [], "reviewing"),
+            ("an older 👀", 200, [], [], "idle"),
+            ("one in the findings' second", 150, [], [], "idle"),
+            ("a newer 👀 than the row's end", 50, [row(done, HEAD)], [], "reviewing"),
+            ("the row Completed since", 120, [row(done, HEAD)], [], "idle"),
+            ("the row Failed since", 120, [row(broke, HEAD)], [], "idle"),
+            ("a receipt since", 120, [comment(2, iso(60), clean)], [], "idle"),
+            ("a findings comment edited since", 120, [{**comment(2, iso(300), (
+                f"Codex Review: two issues.\n\n**Reviewed commit:** `{HEAD[:10]}`")), "updated_at": iso(60)}], [],
+             "idle"),
+            ("a review of another commit since", 120, [], [review(6, "b" * 40, iso(60))], "idle"),
+        ):
+            for plus in (400, 600):
+                with self.subTest(name, plus=plus):
+                    got = run_state(feeds(reactions=[reaction("+1", iso(plus)), reaction("eyes", iso(eyes))],
+                                          comments=comments, reviews=[review(5, HEAD, iso(150)), *later],
+                                          head_at=iso(500), created=iso(9000)))
+                    self.assertEqual(got.tok, want, got.detail)
+                    # No rerun: the line is the findings', as it was.
+                    self.assertEqual("posted findings for head aaaaaaa at" in got.detail, want == "idle", got.detail)
+        # Findings in a verdict's second stand as findings alone do, whichever the feed lists first.
+        def said(id: int, body: str) -> Json:
+            return comment(id, iso(150), f"Codex Review: {body}\n\n**Reviewed commit:** `{HEAD[:10]}`")
+        two, none = said(2, "two issues."), said(3, "Didn't find any major issues.")
+        for status, eyes, want in ((done, 120, "idle"), (broke, 120, "idle"), (done, 50, "reviewing"),
+                                   (broke, 50, "reviewing")):
+            for name, comments, reviews in (("verdict last", [two, none], []), ("findings last", [none, two], []),
+                                            ("a review", [none], [review(5, HEAD, iso(150))])):
+                with self.subTest("in one second", status=status, eyes=eyes, listed=name):
+                    got = run_state(feeds(reactions=[reaction("+1", iso(400)), reaction("eyes", iso(eyes))],
+                                          comments=[*comments, row(status, HEAD)], reviews=reviews,
+                                          head_at=iso(500), created=iso(9000)))
+                    self.assertEqual(got.tok, want, got.detail)
+        # With the comments unread, whether the rerun ended is not known, and the findings stand.
+        unread = feeds(reactions=[reaction("+1", iso(400)), reaction("eyes", iso(50))],
+                       reviews=[review(5, HEAD, iso(150))], head_at=iso(500), created=iso(9000))
+        unread.down = {endpoint for endpoint in unread.answers if "issues/7/comments" in endpoint}
+        self.assertTrue(unread.down)
+        self.assertEqual(run_state(unread).tok, "idle")
+        # Up longer than a round takes, it is the stall it is with no 👍.
+        got = run_state(feeds(reactions=[reaction("+1", iso(4000)), reaction("eyes", iso(3000))],
+                              reviews=[review(5, HEAD, iso(3500))], head_at=iso(5000), created=iso(9000)))
+        self.assertEqual(got.tok, "stalled", got.detail)
 
     def test_an_earlier_head_s_thumb_over_an_older_eyes_leaves_the_run_failed(self) -> None:
         """ludics#2174: the 👀 bounds the run, and an earlier head's 👍 after it is no word of the
@@ -1331,7 +1438,7 @@ class SummaryStateRecord(unittest.TestCase):
         self.assertEqual(run_state(feeds(comments=[rec], reviews=[later])).tok, "expected",
                          "a review posted after the record, whatever its head")
         stamped = comment(2, "2026-10-18T16:20:00Z", f"A finding.\n\n**Reviewed commit:** `{HEAD[:10]}`")
-        self.assertEqual(run_state(feeds(comments=[stamped, rec])).tok, "expected",
+        self.assertEqual(run_state(feeds(comments=[stamped, rec])).tok, "idle",
                          "a findings comment stamped with the head")
         eyes = reaction("eyes", "2026-10-18T16:30:00Z")
         self.assertEqual(run_state(feeds(comments=[rec], reactions=[eyes])).tok, "stalled",
@@ -1700,7 +1807,7 @@ class BrokenReads(unittest.TestCase):
             f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{HEAD[:10]}`"))])
         self.assertEqual(run_state(verdict).tok, "approved", "control: the fixture reaches the verdict's read")
         self.assert_unknown(self.broken(verdict, "_review_of_head_at"),
-                            "the reviews feed did not parse for the verdict's head")
+                            "the reviewer's findings for the head did not parse")
 
     def test_the_failed_head_read_refuses(self) -> None:
         body = ("Codex Review: Something went wrong. Try again later by commenting “@codex review”.\n\n"
@@ -1708,7 +1815,13 @@ class BrokenReads(unittest.TestCase):
         failed = feeds(comments=[comment(1, "2026-09-01T01:00:00Z", body)])
         self.assertEqual(run_state(failed).tok, "failed", "control: the fixture reaches the failed-head read")
         self.assert_unknown(self.broken(failed, "_review_of_head_at"),
-                            "the reviews feed did not parse for the failed head")
+                            "the reviewer's findings for the head did not parse")
+        # A findings comment from before the failure leaves it standing; one edited since does not.
+        for edited, want in (("2026-09-01T00:30:00Z", "failed"), ("2026-09-01T01:30:00Z", "idle")):
+            with self.subTest(edited=edited):
+                word = {**comment(2, "2026-09-01T00:20:00Z", (
+                    f"Codex Review: two issues.\n\n**Reviewed commit:** `{HEAD[:10]}`")), "updated_at": edited}
+                self.assertEqual(run_state(feeds(comments=[word, comment(1, "2026-09-01T01:00:00Z", body)])).tok, want)
 
     def test_the_completed_row_read_refuses(self) -> None:
         head = "fc6ff6a" + "0" * 33
