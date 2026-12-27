@@ -975,12 +975,39 @@ def pr_arg(arg: str, repo: str, session: "GhSession | None" = None) -> PrTarget:
     return PrTarget(target, ref.num)
 
 
+# The origin URLs that name a github.com repository. The list is closed, and any other URL names none,
+# because the name is then read on github.com, where another server's `o/r` is somebody else's:
+#
+#   https://[user[:password]@]github.com[:443]/<owner>/<name>
+#   ssh://[user@]github.com[:22]/<owner>/<name>
+#   [user@]github.com:[/]<owner>/<name>              (scp)
+#
+# each with an optional `.git` and then an optional `/` at its end. The host is read in any ASCII
+# letter case (Unicode's folding would let a dotless i in). An ssh user need not be `git`, as GitHub
+# gives some organizations their own, but it is plain letters, digits and `._-`: git decodes an ssh
+# URL before it looks for the host, and takes a host in brackets, so a `%2F` or a `[` there can name
+# another server.
+# Not read: another port, http:// and git://, ssh.github.com or any other subdomain, and an ssh host
+# alias, whose server only ssh's configuration knows.
+_GITHUB_ORIGIN = re.compile(
+    r"""
+    (?: https:// (?: [A-Za-z0-9._~%!$&'()*+,;=:-]+ @ )? (?ai:github\.com) (?: :443 )? /
+      | ssh:// (?: [A-Za-z0-9._-]+ @ )? (?ai:github\.com) (?: :22 )? /
+      | (?: [A-Za-z0-9._-]+ @ )? (?ai:github\.com) : /?
+    )
+    (?P<owner> [A-Za-z0-9_-]+ ) / (?P<name> [A-Za-z0-9._-]+? ) (?: \.git )? /?
+    """,
+    re.VERBOSE,
+)
+
+
 def repo_from_cwd(
     run: Callable[[str, Sequence[str]], proc.Completed] = github_tool,
     budget: "Budget | None" = None,
 ) -> str | None:
     """``repo_from_cwd``, for ``base`` and ``checkout_pr``'s proof: ``gh repo view`` (it honours gh-resolved), then the
-    origin remote, which answers locally when GraphQL is down. None when neither names one.
+    origin remote (``_GITHUB_ORIGIN``), which answers locally when GraphQL is down. None when neither
+    names one, with a line on stderr when there is an origin and it is not one of those forms.
 
     ``gh repo view`` is not the session's call, so it passes the polling budget's gate itself. A
     hold, or a quota refusal of the view, is exit 3 and never a reason to fall back to the remote,
@@ -1010,15 +1037,13 @@ def repo_from_cwd(
     done = run("git", ["remote", "get-url", "origin"])
     if done.rc != 0:
         return None
-    url = proc.substitution(done.stdout)
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    if not re.search(r"github\.com[:/]", url):
+    named = _GITHUB_ORIGIN.fullmatch(proc.substitution(done.stdout))
+    if named is None:
+        # The URL itself stays out of the line: an https one can carry a token.
+        warn("the origin remote is no github.com URL in the https, ssh or scp form (an ssh host alias is",
+             "not looked up), so it names no repository here. Name it with --repo owner/name.")
         return None
-    url = url.split("github.com", 1)[1]
-    if url[:1] in (":", "/"):
-        url = url[1:]
-    return url if "/" in url else None
+    return f"{named['owner']}/{named['name']}"
 
 
 # --- feeds ----------------------------------------------------------------------------------------
