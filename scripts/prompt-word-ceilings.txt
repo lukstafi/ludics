@@ -4,62 +4,90 @@
 # */SKILL.md, routines/*/SKILL.md, */references/*.md and routines/*/references/*.md (dotted
 # reference files too) needs one, and a file over its ceiling fails check-prompts.
 #
-# A blank line stands between entries, so that branches changing neighbouring ceilings rebase onto
-# each other without a conflict (#1732); check-prompts refuses two entries on adjacent lines.
+# Each entry stands between a comment that names its file and a blank line, the last entry's
+# included, so that a branch changing a ceiling merges with one that changes, adds or drops the
+# entry next to it (#1732, #2190); check-prompts refuses an entry without either.
 #
 # A PR may lower a line. Raising one shows in the diff, and the review checkpoint quotes it: cut
 # or move words first, and say why in the PR when that is not enough. The ceilings started at each
 # file's size on #1479's base. `scripts/check-prompts.sh --ceilings` prints this file with every
 # line at its file's size today; write it to another file and move that over this one.
 
+# after-merge/SKILL.md
 974 after-merge/SKILL.md
 
+# cross-coordinator/SKILL.md
 1284 cross-coordinator/SKILL.md
 
+# issue-planning/SKILL.md
 2623 issue-planning/SKILL.md
 
+# issue-wave/SKILL.md
 13369 issue-wave/SKILL.md
 
+# ocannl-sweep/SKILL.md
 7305 ocannl-sweep/SKILL.md
 
+# ship-pr/SKILL.md
 14463 ship-pr/SKILL.md
 
+# wait-and-proceed/SKILL.md
 730 wait-and-proceed/SKILL.md
 
+# routines/ocannl-ci-red-triage/SKILL.md
 2321 routines/ocannl-ci-red-triage/SKILL.md
 
+# issue-wave/references/ab-judging.md
 1132 issue-wave/references/ab-judging.md
 
+# issue-wave/references/ab-testing.md
 1110 issue-wave/references/ab-testing.md
 
+# issue-wave/references/app-claude.md
 1627 issue-wave/references/app-claude.md
 
+# issue-wave/references/cli-antigravity.md
 552 issue-wave/references/cli-antigravity.md
 
+# issue-wave/references/cli-claude.md
 2879 issue-wave/references/cli-claude.md
 
+# issue-wave/references/cli-codex.md
 419 issue-wave/references/cli-codex.md
 
+# issue-wave/references/coordinator-kit.md
 5394 issue-wave/references/coordinator-kit.md
 
+# issue-wave/references/executions.md
 10784 issue-wave/references/executions.md
 
+# issue-wave/references/integration-loop.md
 3805 issue-wave/references/integration-loop.md
 
+# issue-wave/references/linux-boxes.md
 466 issue-wave/references/linux-boxes.md
 
+# issue-wave/references/native-antigravity.md
 753 issue-wave/references/native-antigravity.md
 
+# issue-wave/references/native-claude.md
 4078 issue-wave/references/native-claude.md
 
+# issue-wave/references/native-codex.md
 974 issue-wave/references/native-codex.md
 
+# issue-wave/references/native-workers.md
 2282 issue-wave/references/native-workers.md
 
+# issue-wave/references/paired-planning.md
 2071 issue-wave/references/paired-planning.md
 
+# issue-wave/references/post-wave.md
 1488 issue-wave/references/post-wave.md
 
+# issue-wave/references/separate-codex.md
 2217 issue-wave/references/separate-codex.md
 
+# issue-wave/references/wsl-boxes.md
 213 issue-wave/references/wsl-boxes.md
+

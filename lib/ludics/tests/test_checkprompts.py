@@ -597,7 +597,7 @@ class EntryTest(unittest.TestCase):
             rc, out = self.run_checker()
             self.assertEqual(rc, 1, out)
             self.assertIn("FAIL: scripts/prompt-word-ceilings.txt: missing word-ceiling register", out)
-            self.write("scripts/prompt-word-ceilings.txt", "12 alpha/SKILL.md\n")
+            self.write("scripts/prompt-word-ceilings.txt", "# alpha/SKILL.md\n12 alpha/SKILL.md\n\n")
             rc, out = self.run_checker()
             self.assertEqual(rc, 0, out)
             self.assertIn("within its word ceiling in scripts/prompt-word-ceilings.txt", out)
