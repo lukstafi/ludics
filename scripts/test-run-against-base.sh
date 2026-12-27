@@ -3067,6 +3067,8 @@ worktrees_clean "after --mutants cases"
 
 section "mutants (side by side)" && {
 # ---- --jobs (#2183) --------------------------------------------------------------------------------
+# 100 MiB a mutant, since the default does not fit every box; a case about the memory sets its own.
+export RUN_AGAINST_BASE_MEMORY=100
 # Each run marks that it is there and waits for two marks, so the first two mutants pass that wait only
 # side by side; the most that ever stood there at once is what a third, held back, would raise. Under the
 # plain batch the wait is off.
@@ -3111,7 +3113,7 @@ red = "add 2 3"
 from = "main"
 paths = ["scripts/lib.sh"]
 EOF
-# jobs_run ARGS...: the batch over that spec, with 100 MiB a mutant, which any box holds three of.
+# jobs_run ARGS...: the batch over that spec.
 JOBS_WAIT='' JOBS_MEMORY=100
 jobs_run() {
   rm -rf "$TMP/jobs-at"
@@ -3184,7 +3186,7 @@ else
   ko "--jobs over the memory: rc=$rc -- $out"
 fi
 # The cap has room for the run beside it: 6 times the unmutated run's time where a plain batch has 5.
-out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_CAP_FLOOR=1 RUN_AGAINST_BASE_MEMORY=100 \
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_CAP_FLOOR=1 \
   "$RAB" --jobs 2 --command --mutants "$TMP/jobs.toml" -- true 2>&1)
 read -r took cap <<<"$(sed -nE 's/^run-against-base: batch: the run with no mutant took ([0-9]+)s, so each mutant is stopped after ([0-9]+)s .*/\1 \2/p' <<<"$out")"
 if [ -n "$cap" ] && [ "$cap" -eq $((6 * took)) ]; then ok "--jobs 2 gives each mutant one time more before its cap"; else ko "the cap under --jobs 2: ${cap:-none} for ${took:-none}s -- $out"; fi
@@ -3217,7 +3219,7 @@ fi
 worktrees_clean "after a log that cannot be made"
 # Under noclobber a log opened twice is refused the second time: the survivor must run, and survive.
 printf '%s\n' 'lib.sh s/$/ # quiet/' >"$BM"
-out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=100 "$BASH" -C "$RAB" --jobs 1 --mutants "$BM" test-toy.sh one 2>&1)
+out=$(cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 "$BASH" -C "$RAB" --jobs 1 --mutants "$BM" test-toy.sh one 2>&1)
 rc=$?
 if [ "$rc" -eq 1 ] && grep -qxF 'run-against-base: batch: 0 killed, 1 survived, 0 refused, of 1; survived: [1]' <<<"$out" && grep -qxF 'ARGS=[one]' <<<"$out"; then
   ok "under noclobber a mutant's run starts, and a survivor survives"
@@ -3240,7 +3242,7 @@ for jsig in TERM INT; do
   printf '%s\n' 'lib.sh s/$/ # 1/' 'lib.sh s/$/ # 2/' 'lib.sh s/$/ # 3/' >"$BM"
   set -m
   # shellcheck disable=SC2016 # expanded by the inner sh
-  (cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 RUN_AGAINST_BASE_MEMORY=100 exec "$RAB" --jobs 2 --command --mutants "$BM" -- \
+  (cd "$R/scripts" && RUN_AGAINST_BASE_DIR="$HTMP" RUN_AGAINST_BASE_GRACE=1 exec "$RAB" --jobs 2 --command --mutants "$BM" -- \
     sh -c 'trap "" TERM; echo "$$" >"$1/$$"; while :; do sleep 1; done' - "$TMP/jobs-pids") >"$TMP/jobs.out" 2>&1 &
   jpid=$!
   set +m
@@ -3268,6 +3270,7 @@ for jsig in TERM INT; do
   fi
   worktrees_clean "after $jsig with two runs going"
 done
+unset RUN_AGAINST_BASE_MEMORY
 }
 
 # ---- --revert: the head with one committed change undone (ludics-lite#765) ---------------------
