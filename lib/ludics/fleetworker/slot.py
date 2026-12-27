@@ -329,8 +329,14 @@ with any of them itself, so the line tells, not the number):
 # bare -- exactly as it runs on macOS, or on a Linux host with no systemd-inhibit at all.
 # No `--no-ask-password`: systemd-inhibit gained it in v257, so 255 (Ubuntu 24.04) and 256 reject
 # it as an unknown option, which would turn every hold there into the unguarded path (PR #323
-# review, round 1). It is not needed either: the helper's stdio are pipes, so systemd-inhibit has
-# no terminal to start a polkit agent on, and a denial comes back at once.
+# review, round 1). It is not needed either: the helper runs in a session of its own (`setsid` in
+# the middle process), which has no controlling terminal, so the agent systemd-inhibit starts finds
+# no /dev/tty to ask on and a denial comes back at once. Pipes for its stdio are not enough: the
+# agent opens /dev/tty itself, and in the caller's session that is the caller's terminal
+# (ludics#2140). There it asks for a password, and where the caller is a background process group
+# of that terminal (an agent tool's pty) its change of the terminal's mode has the kernel stop the
+# whole group with SIGTTOU, this process included, so HOLD_WAIT never ran out. A signal to the
+# caller's group no longer reaches the helper; the lifetime pipe alone ends it.
 #
 # macOS (ludics#538). A Mac has no logind, and since wake-lab.sh can put the MacBook to sleep from
 # the coordinator, a run there needs the same guard. Where no systemd-inhibit resolves, the helper
@@ -883,8 +889,8 @@ class Guard(NamedTuple):
 
 def start_guard(box: str, guard: Guard, why: str) -> None:
     """Take the sleep:idle block inhibitor (on macOS, caffeinate's sleep assertions) in a
-    double-forked helper reading a lifetime pipe whose write end the command inherits; report HELD,
-    or run bare under a WARNING."""
+    double-forked helper, in a session of its own, reading a lifetime pipe whose write end the
+    command inherits; report HELD, or run bare under a WARNING."""
     inhibitor, mac = guard
     if len(why) > 160:  # one line of `systemd-inhibit --list` and of `wake-lab.sh status`
         why = why[:157] + "..."  # before --why is built: a long command must not overflow its argv
@@ -899,6 +905,7 @@ def start_guard(box: str, guard: Guard, why: str) -> None:
     ready_r, ready_w = os.pipe()
     middle = os.fork()
     if middle == 0:
+        os.setsid()  # no terminal for the inhibitor's password agent (THE GUARD above)
         helper = os.fork()
         if helper == 0:
             try:
