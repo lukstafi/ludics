@@ -62,7 +62,7 @@ import ast
 import os
 import re
 import shlex
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
@@ -531,6 +531,10 @@ def launcher(tree: Tree) -> list[str]:
     return [command for i in range(0, len(shards), SIDE) for command in bash32(shards[i:i + SIDE])]
 
 
+def owed_sections(args: set[str], sections: Collection[str]) -> list[str]:
+    return [section for section in sections if any(arg in section for arg in args)]
+
+
 def batches(chosen: list[str], times: dict[str, int]) -> list[list[str]]:
     """The recorded sections in batches of at most BATCH_SECONDS, as the launcher's --jobs splits each:
     the longest section left goes to the part with the least."""
@@ -551,7 +555,7 @@ def launcher_sections(tree: Tree, args: set[str]) -> list[str]:
     times = {name: int(seconds) for name, seconds in RECORDED.findall(tree.read(FLEET) or "")}
     if not times:
         cli.exit_with(2, f"found no recorded section time in {FLEET}")
-    chosen = [name for name in listed if any(arg in name for arg in args)]
+    chosen = owed_sections(args, listed)
     alone = [name for name in chosen if name not in times]
     notes = [f"# {FLEET} records no time for these, so each has a command of its own: {shlex.join(map(u, alone))}"] if alone else []
     # By exact name: "execution leg" as a plain argument would run five more sections.
