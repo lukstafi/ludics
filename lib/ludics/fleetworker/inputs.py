@@ -11,6 +11,7 @@ Like merge-build, merge-tree needs Git >= 2.38 and may add objects to the object
 """
 
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from ludics import agy, proc
@@ -37,16 +38,19 @@ class Uncompared:
     why: str
 
 
-def git(checkout: str, *args: str) -> proc.Completed:
+def git(checkout: str, *args: str, timeout: float | None = None, index: str = "") -> proc.Completed:
+    """``timeout`` replaces the command's own bound; ``index`` is a private index file to use."""
     return proc.run_tool("git", ["-C", checkout, *args], stdin=subprocess.DEVNULL,
-                         env={**agy.environment(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0"},
-                         timeout=FETCH_TIMEOUT if args[0] == "fetch" else 60)
+                         env={**agy.environment(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0",
+                              **({"GIT_INDEX_FILE": index} if index else {})},
+                         timeout=timeout or (FETCH_TIMEOUT if args[0] == "fetch" else 60))
 
 
-def have(checkout: str, sha: str) -> bool:
-    """Only a commit itself counts: peeling a tag would compare a different object."""
+def have(checkout: str, sha: str, left: Callable[[], float] | None = None) -> bool:
+    """Only a commit itself counts: peeling a tag would compare a different object. ``left`` gives the
+    seconds a caller with one budget for several commands still has."""
     def commit() -> bool:
-        obj = git(checkout, "cat-file", "-t", sha)
+        obj = git(checkout, "cat-file", "-t", sha, timeout=left and left())
         return obj.rc == 0 and obj.stdout.strip() == "commit"
 
     if not SHA40.fullmatch(sha):
@@ -54,7 +58,7 @@ def have(checkout: str, sha: str) -> bool:
     if commit():
         return True
     fetched = git(checkout, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
-                  "origin", sha)
+                  "origin", sha, timeout=left and left())
     return fetched.rc == 0 and commit()
 
 

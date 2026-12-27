@@ -59,22 +59,28 @@ NO_SLOT = "no slot there is known to come free"
 FLOOR = 60  # seconds a held slot is expected to stay held, at least
 
 
-def command_of(block: Mapping[str, Any]) -> str:
-    """The request's command as the batch log spells it, '' when it has no kind (the header)."""
+def literal_argv(block: Mapping[str, Any]) -> list[str] | None:
+    """The runner's words where no shell can change them (the header's first condition), else None."""
     runner: object = block.get("runner")
     if isinstance(runner, list):
-        command = shlex.join(cast(list[str], runner))
-    elif isinstance(runner, str):
-        # Blanks are the words' separators only where nothing is quoted: inside a quoted word they are its own.
-        spelled = runner.strip(" \t") if "'" in runner else " ".join(re.split(r"[ \t]+", runner.strip(" \t")))
-        try:
-            command = shlex.join(shlex.split(spelled))
-        except ValueError:
-            return ""
-        if command != spelled:
-            return ""
-    else:
+        return cast(list[str], runner)
+    if not isinstance(runner, str):
+        return None
+    # Blanks are the words' separators only where nothing is quoted: inside a quoted word they are its own.
+    spelled = runner.strip(" \t") if "'" in runner else " ".join(re.split(r"[ \t]+", runner.strip(" \t")))
+    try:
+        words = shlex.split(spelled)
+    except ValueError:
+        return None
+    return words if shlex.join(words) == spelled else None
+
+
+def command_of(block: Mapping[str, Any]) -> str:
+    """The request's command as the batch log spells it, '' when it has no kind (the header)."""
+    words = literal_argv(block)
+    if words is None:
         return ""
+    command = shlex.join(words)
     options = cast(list[str], block.get("leg_options", []))
     if "--file" in options or "--control" in options or len(command) >= batchlog.COMMAND_WIDTH:
         return ""

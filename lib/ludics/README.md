@@ -146,6 +146,8 @@ fleetworker/wavetimes.py   `board times`: a wave's slot waiting, idle slot time 
                            times, from the batch logs, the board, the registry and GitHub (ludics#2055)
 fleetworker/runtimes.py    THE EXPECTED FINISH: when a run would end on a box, from its batch log and its
                            slots (assign.py's THE RANKING orders a need's boxes by it; ludics#2055)
+fleetworker/mergecheck.py  THE MERGE CHECK: a project's own answer, at the requested commit, whether a run could
+                           count for a merge (assign.py asks it before it reserves; ludics#2257)
 ```
 
 A script other than `pr-review.sh` gets a sibling package, `lib/ludics/<script>/`, run as
@@ -1723,6 +1725,11 @@ fleetworker/assign.py fleetworker/placement.py
     lib/ludics/tests/test_fleetworker_wave_queue.py
     lib/ludics/tests/test_fleetworker_wave_review.py
     lib/ludics/tests/test_fleetworker_wave_stall.py
+
+fleetworker/mergecheck.py
+    issue-wave/scripts/test-fleet-worker.sh "execution assign"
+    lib/ludics/tests/test_fleetworker_assign.py
+    lib/ludics/tests/test_fleetworker_wave_queue.py
 
 fleetworker/runtimes.py
     issue-wave/scripts/test-fleet-worker.sh "execution assign" board "execution windows-witness" "execution leg"

@@ -1158,6 +1158,7 @@ class BackendPin(unittest.TestCase):
         self.assertEqual(why, ".github/fleet-leg line 2 is not one the fleet reads (slot-plan q): pin-flag <option>,"
                               " pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>,"
                               " one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits),"
+                              " one merge-check <need> <shell command> a need,"
                               f" requires-grammar <N> as the first of them (this reader reads grammar {grammar.VERSION}), a # comment or a blank line")
 
 
@@ -1183,6 +1184,21 @@ class GrammarFloor(unittest.TestCase):
         for value in ("1\nrun-writes-gib 1", "-1", "1234567890", "1 extra", "1.5", "1\0", ""):
             with self.subTest(value=value):
                 self.assertTrue(leg.disk_policy(header + "run-writes-gib " + value).problem)
+
+    def test_a_merge_check_is_one_shell_command_for_each_need(self) -> None:
+        """mergecheck.py's THE DECLARATION: the rest of the line as written, and a leg that reads it does nothing with it."""
+        header = "requires-grammar 7\n"
+        text = header + " merge-check\tcc-full   tools/c.sh  \"$@\" || exit 2; echo 'a  b' \nmerge-check cc x cc\npin-flag --b\n"
+        self.assertEqual(leg.merge_checks(text), {"cc-full": "tools/c.sh  \"$@\" || exit 2; echo 'a  b'", "cc": "x cc"})
+        self.assertEqual(leg.disk_policy(text), leg.DiskPolicy())
+        self.assertEqual(self.pin(text)[0], 0)
+        self.assertEqual(leg.merge_checks("pin-flag --b\n"), {})
+        self.assertIn("open it with requires-grammar 7", leg.disk_policy("merge-check cc x").problem)
+        for line in ("merge-check", "merge-check cc", "merge-check -x y", "merge-check a/b y", "merge-check cc x\r",
+                     "merge-check cc x\nmerge-check cc y"):
+            with self.subTest(line=line):
+                self.assertIn("is not one the fleet reads (merge-check", leg.disk_policy(header + line).problem)
+                self.assertEqual(leg.merge_checks(header + line), {})
 
     def test_the_pin_renders_this_checkouts_version_and_table(self) -> None:
         since = " ".join(f"{d}={v}" for d, v in sorted(grammar.FLEET_LEG_SINCE.items()))

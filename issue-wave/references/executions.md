@@ -605,19 +605,20 @@ running the leg again or calling it never started. What the caller decides and r
   name given here.
   - **The grammar floor** (`lib/ludics/grammar.py`, #936; also `.github/ship-pr-merge-build`): a
     directive newer than grammar 1 needs the file to open with `requires-grammar <N>`. An older
-    caller refuses on that floor, naming `refresh`, whose line shows `grammar=<n>`. Write the
-    header only once every caller shows `grammar=1` or later: an earlier one refuses the header.
+    caller refuses the file, so add it once every caller's `refresh` shows that `grammar=<n>`.
   - `slot-plan <path>` (THE SLOT PLAN): lets a correctness leg that declares neither `--cpu` nor
     `--gpu` take its slot `--cpu` when the project can tell its runs hold no GPU.
   - `run-report <path>` (THE RUN REPORT): after each run that started, the leg prints the
-    project's own report of it, the last 200 lines, between `EXECUTION LEG <box>: run report ...`
-    and `end of the run report`, so nobody reads the runner's log over ssh.
+    project's report, the last 200 lines, between `EXECUTION LEG <box>: run report ...`
+    and `end of the run report`.
   - `fail-lines <shell command>` (THE FAILING LINES): after nonzero exit, the leg copies the
     project's failing lines between `EXECUTION LEG <box>: failing lines ...` and `end of the
     failing lines`, marking truncation. Both reporting hooks get the runner's
     `FLEET_LEG_RUN_RECORD` path on the main run only.
   - `owed-record <path>` (THE OWED RECORD, THE RECEIPT POINTER): after a clean main run that
     exited 0, the project's hook may publish that run's receipt.
+  - `merge-check <need> <shell command>` (`mergecheck.py`, grammar 7): `execution assign` asks it
+    before reserving a run with that `needs`; its exit 1 is the worker's `EXECUTION_REFUSED`.
   - `min-free-gib <GiB>` and `run-writes-gib <GiB>` (*The free-space floor* below).
 
   The exit status of a report, a failing-lines command or an owed-record hook never changes the

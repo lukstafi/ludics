@@ -122,6 +122,8 @@ THE ANSWERS:
             fails, and read only when its ``exit`` is the call's) says what its unstick did.
             Exit ``LEASE_LOST_STATUS`` (6) ends the driver. All lease-gated verbs now report loss
             by status (#1259), retiring the lease-refusal regex for diagnostics and review logs.
+            Exit 0 whose status names ``refused`` blocks is the project's own check (assign.py's THE CHECK
+            BEFORE THE SLOT): nothing was assigned, the worker was told why, and the turn is answered.
             A block an earlier call dispatched (assign's ``ASSIGN ALREADY`` line: a driver that died
             before it resumed the worker) is not assigned again, so its text is not in this call's message. Exit 0
             with no message printed means every block was such: the worker is resumed with that
@@ -1269,9 +1271,9 @@ UNSTICK_OUTCOMES = ("landed", "failed", "not-asked", "nothing-assigned", "messag
 def assign_status(path: str, rc: int) -> dict[str, Any] | None:
     """``execution assign``'s status file (assign.py, THE STATUS), its known fields read fail-closed: None unless it
     is one object with its four fields and, optionally, ``asleep`` (absent: none), ``alternates`` (absent:
-    false), ``windows`` and ``queued`` (absent: none), its ``exit`` this call's status, its ``unstick`` a known outcome, its ``tally`` single lines,
+    false), ``windows``, ``queued`` and ``refused`` (absent: none), its ``exit`` this call's status, its ``unstick`` a known outcome, its ``tally`` single lines,
     its ``lease_lost`` a single line, its ``asleep`` distinct single-line box names, its
-    ``alternates`` a boolean, its ``queued`` single-line request ids and its ``windows`` each a ``request`` id, a ``pending``
+    ``alternates`` a boolean, its ``queued`` and ``refused`` single-line request ids and its ``windows`` each a ``request`` id, a ``pending``
     boolean, whole ``left`` seconds and single-line ``facts``. A key it does not know, there or in a window, is
     ignored (ludics#2032): assign runs from the served checkout, which can be newer than a running driver."""
     try:
@@ -1292,9 +1294,10 @@ def assign_status(path: str, rc: int) -> dict[str, Any] | None:
         return None
     if type(status.setdefault("alternates", False)) is not bool:
         return None
-    queued: Any = status.setdefault("queued", [])
-    if not isinstance(queued, list) or not all(isinstance(i, str) and i and "\n" not in i for i in cast(list[Any], queued)):
-        return None
+    for key in ("queued", "refused"):
+        ids: Any = status.setdefault(key, [])
+        if not isinstance(ids, list) or not all(isinstance(i, str) and i and "\n" not in i for i in cast(list[Any], ids)):
+            return None
     windows = record_list(status.setdefault("windows", []))
     if windows is None or not all(w.keys() >= {"request", "pending", "left", "facts"} and isinstance(w["request"], str)
                                   and type(w["pending"]) is bool and type(w["left"]) is int
@@ -2192,6 +2195,9 @@ class Driver:
             return self.attention(worker, turn, "request", f"the worker was resumed with part of its assignments ({out}): an"
                                   f" earlier call had dispatched {', '.join(earlier)} and its message is not in this one; send"
                                   f" the worker those assignments{counted}", message)
+        if done.rc == 0 and status is not None and status["refused"]:
+            return self.note(worker, turn, "request", "answered", "nothing assigned: the project's merge-check refuses"
+                             f" {', '.join(status['refused'])}, and the worker was told why with {out}{counted}")
         if done.rc == 0:
             return self.note(worker, turn, "request", "answered", f"assigned and resumed with {out}{counted}")
         if done.rc == 1 and status is not None and status["queued"] and not earlier:

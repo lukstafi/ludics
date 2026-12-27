@@ -322,6 +322,8 @@ grammar, a fail-closed allowlist: blank lines, ``#`` comment lines, and
   - ``run-report <path>``, at most one: THE RUN REPORT below;
   - ``owed-record <path>``, at most one: THE OWED RECORD below;
   - ``fail-lines <shell command>``, at most one, the rest of the line (no CR): THE FAILING LINES below;
+  - ``merge-check <need> <shell command>``, at most one for a need (one plain word), the rest of the line
+    (no CR): what ``execution assign`` asks before it reserves (mergecheck.py). No leg runs it;
   - ``min-free-gib <GiB>``, at most one, decimal digits only: THE FREE-SPACE FLOOR above;
   - ``run-writes-gib <GiB>``, at most one, 1 to 9 decimal digits: THE FREE-SPACE FLOOR above;
   - ``requires-grammar <N>``, at most one, the first line that is not blank or a comment: THE
@@ -735,6 +737,7 @@ NOT_HOME = r"""not_home() {
 # pin_asks (the file's pins, the asks with `<backend>` for the value), pin_plan (its slot-plan path,
 # or empty), pin_floor and pin_writes (its disk settings, or empty), pin_report (its run-report path, or empty),
 # pin_owed (its owed-record path, or empty), pin_fail (its fail-lines command, or empty),
+# pin_checks (its merge-checks, a `<need> <command>` line each, or empty),
 # and pin_any (a pin the argv satisfies) and pin_other (the first one naming another backend
 # than pin_target, as `<how>`).
 # THE GRAMMAR FLOOR (grammar.py, ludics#936): FLEET_LEG_GRAMMAR is this reader's version and
@@ -750,9 +753,10 @@ PIN = f"""FLEET_LEG_GRAMMAR={grammar.VERSION} FLEET_LEG_SINCE='{" ".join(f"{d}={
   printf '%s' "$text"
 }
 pin_grammar() {
-  local text="$1" raw d w extra good n=0 sp cr previous need="" first=1 since s
-  sp=" $(printf '\t')" cr=$(printf '\r')
-  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail=""
+  local text="$1" raw d w extra good n=0 sp cr nl previous need="" first=1 since s
+  sp=" $(printf '\t')" cr=$(printf '\r') nl='
+'
+  pin_flags="" pin_envs="" pin_asks="" pin_plan="" pin_report="" pin_owed="" pin_floor="" pin_writes="" pin_fail="" pin_checks=""
   while IFS= read -r raw || [ -n "$raw" ]; do
     n=$((n + 1))
     d="" w="" extra=""
@@ -793,9 +797,13 @@ pin_grammar() {
       # THE FAILING LINES: the rest of the line, as written, is one shell command (no CR, as no
       # other line takes one).
       fail-lines) case "$raw" in *"$cr"*) ;; *) [ -n "$w" ] && [ -z "$pin_fail" ] && good=1 extra="" ;; esac ;;
+      merge-check)
+        case "$w" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) ;;
+          *) case "$raw$nl$pin_checks" in *"$cr"*|*"$nl$w "*) ;; *) [ -z "$extra" ] || good=1 extra="" ;; esac ;;
+        esac ;;
     esac
     if [ -z "$good" ] || [ -n "$extra" ]; then
-      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits), requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
+      printf '%s' ".github/fleet-leg line $n is not one the fleet reads ($d${w:+ $w}${extra:+ $extra}): pin-flag <option>, pin-env <NAME>, one slot-plan <path in the worktree>, one run-report <path in the worktree>, one owed-record <path in the worktree>, one fail-lines <shell command>, one min-free-gib <GiB>, one run-writes-gib <GiB> (1-9 digits), one merge-check <need> <shell command> a need, requires-grammar <N> as the first of them (this reader reads grammar $FLEET_LEG_GRAMMAR), a # comment or a blank line"
       return 1
     fi
     since=1
@@ -815,6 +823,8 @@ pin_grammar() {
       # The line less its leading blanks, the key, the blanks after it and its trailing blanks.
       fail-lines) pin_fail=${raw#"${raw%%[!$sp]*}"}; pin_fail=${pin_fail#fail-lines}; pin_fail=${pin_fail#"${pin_fail%%[!$sp]*}"}
         pin_fail=${pin_fail%"${pin_fail##*[!$sp]}"} ;;
+      merge-check) s=${raw#*"$d"}; s=${s#*"$w"}; s=${s#"${s%%[!$sp]*}"}
+        pin_checks="$pin_checks$w ${s%"${s##*[!$sp]}"}$nl" ;;
     esac
   done <<FLEET_LEG_PIN
 $text
@@ -856,7 +866,7 @@ pin_scan() {
   done
 }
 backend_pin() {
-  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_any="" pin_other="" pin_target="" hint="" e
+  local text="$1" gpu="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_any="" pin_other="" pin_target="" hint="" e
   shift 2
   pin_grammar "$text" || return 1
   [ "$gpu" = 1 ] && [ -n "$pin_flags$pin_envs" ] || return 0
@@ -886,7 +896,7 @@ backend_pin() {
   return 1
 }
 backend_pin_to() {
-  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_any="" pin_other=""
+  local text="$1" pin_target="$2" pin_flags pin_envs pin_asks pin_plan pin_report pin_owed pin_floor pin_writes pin_fail pin_checks pin_any="" pin_other=""
   shift 2
   pin_grammar "$text" || return 1
   if [ -z "$pin_flags$pin_envs" ]; then
@@ -1086,6 +1096,16 @@ def disk_policy(text: str) -> DiskPolicy:
         return DiskPolicy(problem=read.stdout or read.stderr or f"cannot parse .github/fleet-leg (exit {read.rc})")
     floor, writes = read.stdout.split(":")
     return DiskPolicy(floor, int(writes or "0"))
+
+
+def merge_checks(text: str) -> dict[str, str]:
+    """The ``merge-check`` command of each need that a ``.github/fleet-leg`` declares (mergecheck.py), by the
+    leg's own grammar; none from a file it refuses, whose problem ``disk_policy`` says."""
+    if "merge-check" not in text or "\0" in text:
+        return {}
+    script = PIN + 'pins=$(cat) && pin_grammar "$pins" >&2 || exit 1\nprintf "%s" "$pin_checks"\n'
+    read = proc.run_tool("bash", ["-c", script], stdin=text.encode("utf-8", "surrogateescape"), timeout=30)
+    return {need: command for need, _, command in (line.partition(" ") for line in read.stdout.split("\n") if line)} if read.rc == 0 else {}
 
 
 def disk_claims(records: Sequence[dict[str, Any]], host: str, request: str, sent: int = 0) -> str:

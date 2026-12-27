@@ -6111,6 +6111,28 @@ FLEET_LEG_MIN_FREE_GIB=1 FLEET_SKILLS_REPO="$TMP/dispatcher" as_run "$(as_base s
 [ "$rc" -eq 1 ] && [ -z "$msg" ] && grep -q "^ASSIGN NO ROOM as-disk testbox: .*need 1999999998 GiB" <<<"$said" &&
   grep -q "no box took it (no room: testbox)" <<<"$said" && [ -z "$(state_as as-disk)" ] &&
   ok "a disk-short box is passed over before reserving, counting the launching run" || ko "placement disk budget: $rc $msg $said"
+# ludics#2257, THE CHECK BEFORE THE SLOT: the project's merge-check, from its file, refuses one form of a run.
+printf 'requires-grammar 7\nmerge-check cc tools/count.sh "$@"\n' > "$as_repo/.github/fleet-leg" && mkdir -p "$as_repo/tools" &&
+  printf '#!/bin/sh\n[ "$2" = full ] || { echo "count: $2 is no full run"; exit 1; }\n' > "$as_repo/tools/count.sh" &&
+  chmod +x "$as_repo/tools/count.sh" && git -C "$as_repo" add -A && git -C "$as_repo" commit -qm "merge check" &&
+  git -C "$as_repo" update-ref refs/remotes/origin/main HEAD && as_count=$(git -C "$as_repo" rev-parse HEAD) || ko "could not stage the merge check (setup)"
+as_counted() { # <request id> <runner word> [block fields]
+  as_run "$(as_base subagent)" "$(as_msg "$1" "$(as_block "$1" testbox correctness "$as_count" \
+    '{"runner":["run","'"$2"'"],"needs":"cc","clone":"/srv/proj","checkout":"/srv/wt-'"$1"'"'"${3:-}"'}')")" --wave "$TMP/as-wave.json"
+}
+as_counted as-part part
+[ "$rc" -eq 0 ] && grep -q '^EXECUTION_REFUSED as-part: ' <<<"$msg" && grep -qx '    count: part is no full run' <<<"$msg" &&
+  ! grep -q '^EXECUTION_ASSIGNED' <<<"$msg" && [ -z "$(state_as as-part)" ] &&
+  ok "a run the project's merge-check refuses is reserved nowhere, and its message is the check's words" || ko "a refused run (rc=$rc): $msg -- $said"
+as_counted as-full full
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-full' <<<"$msg" && [ "$(state_as as-full)" = launching ] &&
+  ok "...one it accepts is assigned" || ko "an accepted run (rc=$rc): $msg -- $said"
+fixture_done as-full
+as_counted as-part part ',"merge_evidence":false'
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-part' <<<"$msg" && [ "$(state_as as-part)" = launching ] &&
+  ok "...and so is the refused one, under its own id, once its block says it is no merge evidence" || ko "an unchecked run (rc=$rc): $msg -- $said"
+fixture_done as-part
+git -C "$as_repo" rm -qr tools && git -C "$as_repo" commit -qm "no merge check" || ko "could not remove the merge check (setup)"
 # ludics#1475, THE PROBE: a block whose box does not answer ssh is not reserved or dispatched; the
 # call says ASLEEP, exits 1 (retryable) and names the box in its status for the driver to wake.
 asleep=$(as_msg asleep "$(as_block as-y testbox correctness "$asha" '{"command":"tools/test-run.sh run y"}')" \

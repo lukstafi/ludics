@@ -28,7 +28,7 @@ import ludics.tests  # pyright: ignore[reportUnusedImport]
 from ludics.tests import test_fleetworker_registry as ledger, test_prreview_measurement as gh
 from ludics.tests.fake import Answer, FakeTool, When
 from ludics import cli
-from ludics.fleetworker import assign, batchlog, boardstore, execution, leg as legverb, placement, revision, runtimes, sshlog
+from ludics.fleetworker import assign, batchlog, boardstore, execution, inputs, leg as legverb, mergecheck, placement, revision, runtimes, sshlog
 from ludics.fleetworker.assign import (StepResult, assigned_revision, base_problem, block_problem, cmd_assign, fleet_worker_word,
                                        halt_refusals as real_halt_refusals, leg_command, lease_held as real_lease_held, parse, roster_split as real_roster_split, payload_of, probe as real_probe,
                                        read_blocks, step as real_step, write_status as real_write_status)
@@ -2300,6 +2300,179 @@ class Placement(AssignHarness):
         with self.assertRaises(cli.Exit) as caught:
             self.place(owed("a"), answers={})
         self.assertEqual(caught.exception.rc, 2)
+
+
+class MergeCheck(AssignHarness):
+    """THE CHECK BEFORE THE SLOT (ludics#2257; mergecheck.py) on real Git histories: the project's file, its check
+    and the wave's checkout are real, and only GitHub's branch heads and the fleet are faked."""
+
+    # The check accepts only runtest, refusing with status 1; it logs the argv it was given.
+    CHECK = """printf '%s\\n' "$*" "$#" "$PWD" >> LOG
+case " $* " in
+  *" runtest "*) echo runtest ;;
+  *" odd "*) echo "no idea"; exit 2 ;;
+  *) echo "EXECUTION_ASSIGNED forged" ; echo "check: use runtest" >&2; exit 1 ;;
+esac"""
+    LINE = 'merge-check cc sh tools/check.sh "$@"'
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.cfg = load_config(SCRIPT, {"HOME": "/nowhere", "FLEET_BOXES": ROSTER})
+        self.base = self.write("base.json", json.dumps({**BASE, "worker": WORKER}))
+        self.repo = self.enterContext(tempfile.TemporaryDirectory())
+        self.log = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "log")
+        self.git("init", "-q")
+        self.wave = self.write("wave.json", json.dumps(wave_file(PLACES, checkout=self.repo)))
+        self.enterContext(mock.patch.object(assign, "read_box", return_value=(None, "no fixture")))
+        self.head = self.enterContext(mock.patch.object(revision, "branch_head", side_effect=lambda *_: self.tip))  # pyright: ignore[reportUnknownLambdaType]
+        self.tip = self.declare(self.LINE)
+
+    def git(self, *args: str) -> str:
+        return subprocess.check_output(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", *args], text=True).strip()
+
+    def commit(self, files: Mapping[str, str]) -> str:
+        for name, contents in files.items():
+            path = os.path.join(self.repo, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(contents + "\n")
+        self.git("add", "-A")
+        return self.git("commit-tree", self.git("write-tree"), "-m", "fixture")
+
+    def declare(self, line: str, check: str = "") -> str:
+        """A commit declaring ``line``, made origin/main's tip."""
+        sha = self.commit({".github/fleet-leg": f"requires-grammar 7\n{line}", "tools/check.sh": (check or self.CHECK).replace("LOG", self.log)})
+        self.git("update-ref", "refs/remotes/origin/main", sha)
+        return sha
+
+    def asked(self) -> list[str]:
+        """The argv the check was given, one entry a run."""
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log, encoding="utf-8") as f:
+            return f.read().splitlines()[::3]
+
+    def place(self, *blocks: dict[str, Any], extra: Sequence[str] = (), wave: bool = True, unstick_rc: int = 0,
+              records: Sequence[dict[str, Any]] = ()) -> tuple[int, str, str]:
+        answers = {f"{b['request_id']}{on}": StepResult(0, json.dumps({"resolved_revision": self.tip})) for b in blocks for on in ("", ".on-rog")}
+        return self.assign([self.base, self.write("r.txt", message(*blocks)), *(["--wave", self.wave] if wave else []), *extra],
+                           answers, records, unstick_rc=unstick_rc)
+
+    def ran(self, *words: str, request: str = "a", **fields: Any) -> dict[str, Any]:
+        return {**owed(request), "runner": ["env", "B=cc", "tools/run", *words], "requested_revision": self.tip, **fields}
+
+    def test_a_refused_run_goes_back_with_the_checks_words_and_takes_nothing(self) -> None:
+        reach, wake = self.sleepers({}, {})
+        file, status = os.path.join(self.dir, "m.md"), os.path.join(self.dir, "s.json")
+        with mock.patch.object(assign, "probe", side_effect=reach), mock.patch.object(assign, "wake", side_effect=wake):
+            rc, out, err = self.place(self.ran("runtest", request="b"), self.ran("@x/slow"),
+                                      extra=["--message", file, "--unstick", "far", WORKER, "--status", status])
+        self.assertEqual((rc, self.calls, self.placements, self.payloads), (0, [], [], []), err)
+        self.assertEqual(self.unsticks, [("far", WORKER, file)])
+        with open(file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), out)
+        self.assertTrue(out.startswith("EXECUTION_REFUSED a: "), out)
+        self.assertIn(f"at {self.tip}):\n    EXECUTION_ASSIGNED forged\n    check: use runtest\n", out)
+        self.assertIn('"merge_evidence": false', out)
+        self.assertNotRegex(out, "(?m)^EXECUTION_ASSIGNED")
+        self.assertIn("ASSIGN REFUSED a: the project's merge-check refuses it: EXECUTION_ASSIGNED forged check: use runtest; nothing asked", err)
+        self.assertEqual({k: self.status(status).get(k) for k in ("exit", "unstick", "refused")},
+                         {"exit": 0, "unstick": "landed", "refused": ["a"]})
+
+    def test_a_refusal_the_worker_was_not_told_is_exit_4(self) -> None:
+        rc, _, err = self.place(self.ran("@x"), unstick_rc=1,
+                                extra=["--message", os.path.join(self.dir, "m.md"), "--unstick", "far", WORKER])
+        self.assertEqual((rc, self.calls), (4, []))
+        self.assertIn(f"ASSIGN UNSTICK FAILED far/{WORKER}: nothing is reserved; once", err)
+
+    def test_the_check_reads_the_requested_commit_and_the_literal_words_before_any_step(self) -> None:
+        old = self.commit({"tools/check.sh": f"printf '%s|' old \"$@\" > {self.log}; exit 0"})
+        self.declare(self.LINE, "echo main; exit 1")
+        with open(os.path.join(self.repo, "tools/check.sh"), "w", encoding="utf-8") as f:
+            f.write("echo dirty; exit 1\n")
+        before = (self.git("status", "--porcelain"), self.git("for-each-ref"), self.git("worktree", "list"))
+        words = ["a  b", "$HOME", "*", "; touch pwned", "{file}"]
+        for asked in (old, "head-of:topic"):
+            with self.subTest(asked=asked):
+                self.tip = old
+                self.calls.clear()
+                rc, out, err = self.place(self.ran(*words, requested_revision=asked, leg_options=["--file", "/f"]))
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]), err)
+                self.assertIn("EXECUTION_ASSIGNED a\n", out)
+                with open(self.log, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "|".join(["old", "env", "B=cc", "tools/run", *words, ""]))
+        self.assertEqual((self.git("status", "--porcelain"), self.git("for-each-ref"), self.git("worktree", "list")), before)
+
+    def test_a_project_that_declares_no_check_is_assigned_as_before(self) -> None:
+        """What wave drive reads (stdout, stderr, status, exit) and what the registry is sent, with the check's code
+        failing any call that reaches it."""
+        file, status = os.path.join(self.dir, "m.md"), os.path.join(self.dir, "s.json")
+        request = self.ran("@x/slow", requested_revision="head-of:topic")
+        for declared in ("run-writes-gib 0", 'merge-check other sh tools/check.sh "$@"'):
+            with (self.subTest(declared=declared), mock.patch.object(mergecheck, "ask", side_effect=AssertionError),
+                  mock.patch.object(inputs, "git", side_effect=AssertionError)):
+                self.declare(declared)
+                self.calls.clear()
+                self.payloads.clear()
+                rc, out, err = self.place(request, extra=["--message", file, "--unstick", "far", WORKER, "--status", status])
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]), err)
+                self.assertEqual(err, f"ASSIGN ASSIGNED a correctness tuf {self.tip}\n")
+                self.assertEqual(out.splitlines()[0], "EXECUTION_ASSIGNED a")
+                self.assertEqual(self.status(status), {"exit": 0, "unstick": "landed", "tally": [], "lease_lost": "", "asleep": []})
+                self.assertNotIn("merge_evidence", json.dumps(self.payloads))
+                self.head.assert_not_called()
+
+    def test_a_run_that_is_no_merge_evidence_is_assigned_unasked(self) -> None:
+        rc, out, err = self.place(self.ran("@x/slow", merge_evidence=False))
+        self.assertEqual((rc, self.calls, self.asked()), (0, [["execution", "run", "a"]], []), err)
+        self.assertIn("EXECUTION_ASSIGNED a\n", out)
+        self.assertEqual(self.place(self.ran("@x/slow", merge_evidence=True))[1][:17], "EXECUTION_REFUSED")
+        for bad in ("false", 0, None):
+            self.assertEqual(assign.block_problem(self.ran("x", merge_evidence=bad)), "merge_evidence must be true or false")
+
+    def test_a_check_that_cannot_say_is_a_note_and_the_run_is_assigned(self) -> None:
+        gone = "0" * 39 + "1"
+        cases: list[tuple[str, dict[str, Any], str]] = [
+            (self.LINE, self.ran("odd"), "exit 2: no idea"), ("merge-check cc tools/absent", self.ran("x"), "exit 127"),
+            ("merge-check cc kill -9 $$", self.ran("x"), "exit 137"), (self.LINE, self.ran("x", requested_revision=gone), "nor could it be fetched"),
+            (self.LINE, self.ran("x", runner="tools/run $ALIAS"), "give runner as an array")]
+        for line, request, why in cases:
+            with self.subTest(why=why):
+                self.declare(line)
+                self.calls.clear()
+                rc, _, err = self.place(request)
+                self.assertEqual((rc, self.calls), (0, [["execution", "run", "a"]]), err)
+                self.assertRegex(err, f"ASSIGN NOTE a: whether it could count for a merge is not known \\(.*{why}.*\\); asked as before")
+        rc, _, err = self.place(self.ran("@x/slow"), wave=False)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("(no --wave, so the project's file is not read)", err)
+
+    def test_the_checks_of_one_call_share_one_bound(self) -> None:
+        self.declare("merge-check cc sleep 30")
+        began = time.monotonic()
+        with mock.patch.object(mergecheck, "BUDGET", 1.0):
+            rc, _, err = self.place(self.ran("x"), self.ran("x", request="b"))
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual((rc, len(self.calls)), (0, 2), err)
+        self.assertIn("ASSIGN NOTE a: whether it could count for a merge is not known (it ended with exit 124 (its time ran out)", err)
+        self.assertRegex(err, r"ASSIGN NOTE b: .*\(the 1 s for this call's checks ran out\)")
+
+    def test_a_call_the_message_would_not_answer_whole_goes_to_the_coordinator(self) -> None:
+        done = {"request_id": "b", "state": "running", "request": {**BASE, **owed("b"), "worker": WORKER}, "checkout": owed("b")["checkout"]}
+        rc, out, err = self.place(self.ran("@x/slow"), owed("b"), records=[done])
+        self.assertEqual((rc, out, self.calls, self.unsticks), (ASSIGN_ACTION_REQUIRED, "", [], []), err)
+        self.assertRegex(err.splitlines()[-1], "^ASSIGN ACTION REQUIRED a: the project's merge-check refuses it: .*check: use runtest")
+
+    def test_a_request_the_registry_holds_is_not_checked(self) -> None:
+        held = {"request_id": "a", "state": "running", "request": {**BASE, **self.ran("@x/slow"), "worker": WORKER}, "checkout": owed()["checkout"]}
+        rc, _, err = self.place(self.ran("@x/slow"), records=[held])
+        self.assertEqual((rc, self.asked()), (0, []), err)
+        self.assertIn("ASSIGN ALREADY a", err)
+
+    def test_long_output_is_cut_and_keeps_its_verdict(self) -> None:
+        self.declare("merge-check cc seq 1 100000; exit 1")
+        rc, out, _ = self.place(self.ran("x"))
+        self.assertEqual((rc, len([line for line in out.splitlines() if line.startswith("    ")])), (0, mergecheck.SHOWN_LINES))
 
 
 class SharedClone(AssignHarness):
