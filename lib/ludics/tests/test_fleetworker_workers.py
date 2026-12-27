@@ -2259,6 +2259,7 @@ exec "$REAL_TMUX" -f /dev/null "$@"
         want = self.commit(root / "repo", "base")
         (root / "links").mkdir()
         (root / "links/repo").symlink_to(root / "repo")
+        (root / "links/git").symlink_to(root / "repo/.git")
         env = {**os.environ, "STATE": self.dir, "BOX": "far", "BOX_IS_LOCAL": "0", "TMUX_SOCKET": self.sock,
                "CDPATH": str(root / "links")}
 
@@ -2268,7 +2269,7 @@ exec "$REAL_TMUX" -f /dev/null "$@"
                                   cwd=where, env=env, capture_output=True, text=True, timeout=30)
 
         for name, repo, where in (("name", "repo", root), ("dot", ".", root / "repo"), ("link", "repo", root / "links"),
-                                  ("up", "../repo", root / "links"), ("absolute", str(root / "repo"), root / "links")):
+                                  ("up", "../repo", root / "links"), ("parent", "links/git/..", root), ("absolute", str(root / "repo"), root / "links")):
             with self.subTest(name):
                 done = prepared(name, repo, where)
                 self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, [str(root / "repo-worktrees" / name)]), done)
