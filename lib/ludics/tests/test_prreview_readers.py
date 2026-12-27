@@ -840,6 +840,24 @@ class NudgeRead(unittest.TestCase):
                     head_at=iso(500), created=iso(9000)))
                 self.assertEqual(got.tok, want, got.detail)
 
+    def test_unresolved_findings_on_the_head_outrank_a_verdict_comment_on_it(self) -> None:
+        """Review of #2206: a clean round's verdict comment stays in the feed when a rerun on the same
+        head finds something, and approved over the record, with a late 👍 or without one."""
+        for said, late, eyes in ((300, None, None), (300, 50, None), (60, None, None), (300, None, 400)):
+            for unresolved, want in ((True, "expected"), (False, "approved")):
+                with self.subTest(said=said, late=late, eyes=eyes, unresolved=unresolved):
+                    verdict = comment(2, iso(said), (
+                        f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{HEAD[:10]}`"))
+                    got = run_state(feeds(
+                        reactions=[reaction(c, iso(at)) for c, at in (("+1", late), ("eyes", eyes)) if at],
+                        comments=[verdict, state_summary(1, iso(100), state_record(unresolved=unresolved))],
+                        head_at=iso(500), created=iso(9000)))
+                    self.assertEqual(got.tok, want, got.detail)
+                    if unresolved:
+                        self.assertIn(f"the no-findings verdict at {iso(said)} is no approval, since {REV}'s"
+                                      " summary records unresolved findings for head aaaaaaa", got.detail)
+                        self.assertEqual("the 👍 at" in got.detail, late is not None, got.detail)
+
     def test_an_earlier_head_s_thumb_over_an_older_eyes_leaves_the_run_failed(self) -> None:
         """ludics#2174: the 👀 bounds the run, and an earlier head's 👍 after it is no word of the
         reviewer's inside it. One that may be this head's still is."""

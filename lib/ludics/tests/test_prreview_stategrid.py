@@ -23,7 +23,7 @@ def key(row: str, thumb: str = "none", review: str = "none") -> grid.Combination
 class Fixtures(unittest.TestCase):
     def test_each_row_reads_as_the_shape_it_is_named_for(self) -> None:
         """A row the readers do not parse would be the same reading on both sides, whatever changed."""
-        got: dict[str, tuple[str, object]] = {}
+        got: dict[str, tuple[str, object, bool]] = {}
         for name, row in grid.ROWS.items():
             comments: list[Json] = [] if row is None else [grid._summary(row)]  # pyright: ignore[reportPrivateUsage]
             kind = state._done_row(comments, t.REV)[0]  # pyright: ignore[reportPrivateUsage]
@@ -32,21 +32,22 @@ class Fixtures(unittest.TestCase):
             if state._head_running_row(comments, t.REV, t.HEAD)[1]:  # pyright: ignore[reportPrivateUsage]
                 kind = "running"
             record = state.summary_state(comments, t.REV)
-            got[name] = kind, "-" if record is None else (record.sha[0], record.unresolved)
+            unrecorded = state._findings_unrecorded(comments, t.REV)  # pyright: ignore[reportPrivateUsage]
+            got[name] = kind, "-" if record is None else (record.sha[0], record.unresolved), unrecorded
         self.assertEqual(got, {
-            "none": ("", "-"),
-            "completed, no record": ("completed", "-"),
-            "completed, clean": ("completed", ("a", False)),
-            "completed, unresolved": ("completed", ("a", True)),
-            "completed, null": ("completed", ("a", None)),
-            "completed, unresolved null": ("completed", ("a", None)),
-            "completed, no commit": ("no commit", "-"),
-            "completed, no commit, no record": ("", "-"),
-            "completed, another head": ("completed", ("b", True)),
-            "failed, no record": ("failed", "-"),
-            "failed": ("failed", ("a", None)),
-            "failed, another head": ("failed", "-"),
-            "running": ("running", ("a", None)),
+            "none": ("", "-", False),
+            "completed, no record": ("completed", "-", False),
+            "completed, clean": ("completed", ("a", False), False),
+            "completed, unresolved": ("completed", ("a", True), False),
+            "completed, null": ("completed", ("a", None), True),
+            "completed, unresolved null": ("completed", ("a", None), False),
+            "completed, no commit": ("no commit", "-", True),
+            "completed, no commit, no record": ("", "-", False),
+            "completed, another head": ("completed", ("b", True), False),
+            "failed, no record": ("failed", "-", False),
+            "failed": ("failed", ("a", None), True),
+            "failed, another head": ("failed", "-", False),
+            "running": ("running", ("a", None), True),
         })
 
     def test_a_reading_is_the_whole_state_dated_from_the_grid_s_clock(self) -> None:

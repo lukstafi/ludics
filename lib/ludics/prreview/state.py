@@ -30,7 +30,8 @@ each state's meaning in brief and what to do on it):
   commit, and a clean round rewrites it before the app puts up the 👍. Residual, stated: an earlier
   head's 👍 that lands after the push, with no such record, reads as this head's.
 - A no-findings verdict comment from the reviewer ("Didn't find any major issues") stamped with
-  the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row.
+  the head (its ``Reviewed commit:`` footer) approves the head without a 👍 or a Completed row, and
+  not over a record of unresolved findings on it either: it can be an earlier round's on that head.
 - The app does not always put the 👍 up (ludics-lite#439), so a clean round is also read off the
   summary's newest Code Review row in exactly the ``✅ **Completed**`` shape, naming the head,
   newer than the 👀, with the reviewer silent since that 👀 (a findings round submits its review
@@ -685,6 +686,15 @@ def head_summary_state(comments: list[Json], rev: str, head_sha: str) -> Summary
     return st
 
 
+def _unresolved_recorded(comments: list[Json], rev: str, head_sha: str) -> str:
+    """What the state record says when it is about exactly this head and has unresolved findings,
+    else "". No 👍 and no verdict approves the head over it: only a round that rewrites the record."""
+    st = head_summary_state(comments, rev, head_sha)
+    if st is None or st.unresolved is not True:
+        return ""
+    return f"{rev}'s summary records unresolved findings for head {_short(head_sha)}"
+
+
 def _head_findings(comments: list[Json], reviews: list[Json], rev: str, head_sha: str) -> bool:
     """Has the reviewer posted findings about this exact head: a (substantive) review of it, or a
     comment stamped with it that is not a no-findings verdict?"""
@@ -802,7 +812,7 @@ def status_state(ctx: Ctx, pr: str) -> State:
         try:
             kind, ev_at, running_unread, row_sha = _evidence(comments, reviews, rev, head.sha)
             given = _row_gives_thumb(comments, rev, head.sha)
-            record = head_summary_state(comments, rev, head.sha)
+            recorded = _unresolved_recorded(comments, rev, head.sha)
         except JqError:
             return unknown(mstate, "the current-head review evidence did not parse")
         if running_unread != 0:
@@ -826,13 +836,10 @@ def status_state(ctx: Ctx, pr: str) -> State:
         if head.sha:
             if row_sha and not head.sha.startswith(row_sha):
                 stale_note = f"the 👍 at {plus_at} is for {_short(row_sha)}, per {rev}'s summary"
-            elif record is not None and record.unresolved is True:
+            elif recorded:
                 # The record names the head and its findings, the 👍 no commit (ludics#2193). A clean
                 # rerun on the head rewrites the record seconds before its 👍, so this 👍 is not one's.
-                stale_note = (
-                    f"the 👍 at {plus_at} is no approval, since {rev}'s summary records unresolved"
-                    f" findings for head {_short(head.sha)}"
-                )
+                stale_note = f"the 👍 at {plus_at} is no approval, since {recorded}"
             elif not given:
                 stale_note = _not_an_approval(ctx, head, plus_at)
         else:
@@ -951,6 +958,18 @@ def status_state(ctx: Ctx, pr: str) -> State:
         if age is not None and age >= grace_stall:
             return State("stalled", age, mstate, detail)
         return State("reviewing", age, mstate, detail)
+
+    # A verdict names the commit and not the round: one from before a rerun that found something
+    # stays in the feed, so the record outranks it as it does the 👍 (ludics#2193), here and in the
+    # verdict arm below.
+    try:
+        recorded = _unresolved_recorded(comments, rev, head_sha)
+    except JqError:
+        return unknown(mstate, "the summary's review-state record did not parse")
+    if recorded and verd_sha and head_sha.startswith(verd_sha):
+        note = f"the no-findings verdict at {verd_at} is no approval, since {recorded}"
+        stale_note = f"{stale_note}; {note}" if stale_note else note
+        verd_at, verd_sha = "", ""
 
     if verd_sha and head_sha and (not eyes_at or verd_at > eyes_at) and head_sha.startswith(verd_sha):
         return State(

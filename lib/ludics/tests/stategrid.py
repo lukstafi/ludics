@@ -72,7 +72,7 @@ REVIEWS = {
     "none": None, "head 150": (t.HEAD, 150), "other 950": (OTHER, 950), "other 620": (OTHER, 620),
     "other 500": (OTHER, 500), "other 60": (OTHER, 60),
 }
-WORDS = ("none", "request 550", "request 300", "request 40", "verdict 120")
+WORDS = ("none", "request 550", "request 300", "request 40", "verdict 120", "verdict 60")
 PUSHES = ("read", "unread")
 PENDING = ("-", "8")
 
