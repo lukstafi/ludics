@@ -16,8 +16,10 @@ from ludics.tests import stategrid as grid
 from ludics.tests import test_prreview_readers as t
 
 
-def key(row: str, thumb: str = "none", review: str = "none") -> grid.Combination:
-    return (row, thumb, "none", review, "none", "read", "-")
+def key(
+    row: str, thumb: str = "none", review: str = "none", eyes: str = "none", word: str = "none",
+) -> grid.Combination:
+    return (row, thumb, eyes, review, word, "read", "-")
 
 
 class Fixtures(unittest.TestCase):
@@ -57,6 +59,22 @@ class Fixtures(unittest.TestCase):
         self.assertIn("the 👍 at <600s ago> is not from after head aaaaaaa's push at <500s ago>",
                       read(*key("none", "600")))
         self.assertIn(f"|{t.HEAD}|", read(*key("failed")), "the head a failure names")
+
+    def test_a_word_reads_as_the_commit_it_is_stamped_with(self) -> None:
+        """ludics#2232's two shapes: another commit's verdict over a failed run, and the head's own
+        under a review of it, each beside the neighbour it must not take along."""
+        for combination, want in (
+            (key("failed", eyes="1000", word="other verdict 550"), "failed"),
+            (key("failed", eyes="1000", word="other verdict 300"), "expected"),
+            (key("none", review="head 150", word="verdict 200"), "idle"),
+            (key("none", review="head 150", word="verdict 120"), "approved"),
+            (key("none", "400", "head 150", word="verdict 150"), "idle"),
+            (key("none", "400", "head 150", word="verdict 120"), "approved"),
+        ):
+            with self.subTest(combination):
+                self.assertIn(combination[4], grid.WORDS)
+                got = grid._reading(*combination)  # pyright: ignore[reportPrivateUsage]
+                self.assertEqual(got.partition("|")[0], want, got)
 
 
 class Compare(unittest.TestCase):

@@ -72,7 +72,11 @@ REVIEWS = {
     "none": None, "head 150": (t.HEAD, 150), "other 950": (OTHER, 950), "other 620": (OTHER, 620),
     "other 500": (OTHER, 500), "other 60": (OTHER, 60),
 }
-WORDS = ("none", "request 550", "request 300", "request 40", "verdict 120", "verdict 60")
+# A verdict is the head's; an "other verdict" is stamped with another commit.
+WORDS = (
+    "none", "request 550", "request 300", "request 40", "verdict 200", "verdict 150", "verdict 120", "verdict 60",
+    "other verdict 550", "other verdict 300",
+)
 PUSHES = ("read", "unread")
 PENDING = ("-", "8")
 
@@ -89,12 +93,13 @@ def _summary(row: tuple[str, str, dict[str, Json] | None]) -> Json:
 
 def _reading(row: str, thumb: str, eyes: str, review: str, word: str, push: str, pending: str) -> str:
     comments: list[Json] = []
-    kind, _, ago = word.partition(" ")
+    kind, _, ago = word.rpartition(" ")
     if kind == "request":
         comments.append(t.comment(9, t.iso(int(ago)), "@codex review", login="me"))
-    elif kind == "verdict":
+    elif kind:
+        sha = t.HEAD if kind == "verdict" else OTHER
         comments.append(t.comment(9, t.iso(int(ago)), (
-            f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{t.HEAD[:10]}`")))
+            f"Codex Review: Didn't find any major issues.\n\n**Reviewed commit:** `{sha[:10]}`")))
     summary, given = ROWS[row], REVIEWS[review]
     if summary is not None:
         comments.append(_summary(summary))
