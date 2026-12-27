@@ -136,7 +136,8 @@ RECORDED = re.compile(r'(?m)^ +"([^"\n]+)"\) seconds=([0-9]+) ;;$')
 # Seconds of each suite a Mac runs, but the launcher's, whose table is its own: the slowest recent green on
 # mac-studio at two jobs, or macos-weekly.yml's step where no leg ran it. Several numbers are a suite printed
 # as so many parts of SHIP_PR_TEST_SHARD, since it alone may come near BATCH_SECONDS: one number for each.
-# To renew one, read the `PASS [n] (exit 0, Ns) <command>` lines that end the log of a printed command.
+# To renew one, read the `PASS [n] (exit 0, Ns) <command>` lines that end the log of a printed command. One of a
+# single suite prints none: run it as `scripts/run-bash32.sh --jobs 1 '<suite>'`, or take the weekly step.
 # recorded-times-weekly.yml names those far off, missing or left over.
 MAC_SECONDS: dict[str, tuple[int, ...]] = {
     "issue-wave/scripts/test-bg-run.sh": (84,),
