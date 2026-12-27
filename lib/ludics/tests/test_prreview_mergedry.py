@@ -285,6 +285,7 @@ class DryRun(Repo):
                 self.assertEqual(said[-1], f"{lead}{rc}, run directory {run}")
                 self.assertEqual(sum(line.startswith("pr-review.sh: ") for line in said) > 0, rc != 0, said)
                 Path(run, "rc").write_text(f"{rc}\n")
+                Path(run, "cpid").write_text("1\n")
                 self.assertEqual(runevidence.evidence(run), (said[-1], True))
         done = self.dry(*pair, "--config", self.config("command true\ninput *.sh\n"))
         self.assertNotIn("merge-build --recheck-only: head", done.stdout + done.stderr)
