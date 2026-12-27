@@ -499,8 +499,9 @@ jobs:
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, ' fleet-worker ') }}
     runs-on: ubuntu-latest
     # A matrix since ludics#974, seven contiguous ranges since #1649, cut again in #2165. #2202
-    # shortened the sections: the longest row needs 16 minutes at most by scripts/fleet-cut-report.py
-    # over 52056587213, 52059417921 and 52061567286, and no list for seven rows has a shorter one.
+    # shortened the sections: by scripts/fleet-cut-report.py over its five CI runs, 52036924053 to
+    # 52059417921, the rows take 365 to 543 s, the longest needs 14 minutes, and no list for seven
+    # rows is much more even.
     # The cap is 22 so that the section watchdog below has time to report a hang, after a row's last
     # section too; it also meets THE CAPS up to a p90 of 880s.
     # A section nearing its 510s watchdog is split (ludics#1662, #1649), not given a longer one.
@@ -525,10 +526,10 @@ jobs:
         uses: ./.github/actions/setup-tmux
       - name: Exercise the fleet launcher against the local box
         # The suite's per-section watchdog (ludics-lite#640), tighter than its 600 s default so a
-        # hang still fails by name inside this job's cap. The slowest section took 231 s in the
+        # hang still fails by name inside this job's cap. The slowest section took 195 s in the
         # runs measured above. A hang after a row's last section, in the setup or the suite's exit
-        # cleanup, restarts the watchdog at that section's end: by 629 s in the longest row, so the
-        # timeout expires by 1139 s of the 1320. The report comes after that: the supervisor polls
+        # cleanup, restarts the watchdog at that section's end: by 543 s in the longest row, so the
+        # timeout expires by 1053 s of the 1320. The report comes after that: the supervisor polls
         # once a second, and first stops the run's process group, with 5 s of grace (WATCH_GRACE)
         # for what ignores TERM.
         env:
