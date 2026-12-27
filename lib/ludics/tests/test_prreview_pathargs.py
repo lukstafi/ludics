@@ -10,13 +10,13 @@ a tuple of them too). Every literal it finds must be classified below, as a path
 with the pr-review.sh subcommands that reach it) or not (``NOT_PATHS``), and nothing classified may
 be missing from the scan: a new option fails this suite until a reader says which it is. Not read:
 an option spelled any other way (a table, a regex, argparse); a positional path (``body``'s and
-``scan``'s file, the table's ``body:`` and ``scan:`` rows); and where an option's value flows -- whether the Python opens it is the
+``scan``'s file and ``run-evidence``'s directories, the table's ``body:``, ``scan:`` and ``run-evidence:`` rows); and where an option's value flows -- whether the Python opens it is the
 classification's, made by whoever adds the option.
 
 THE TABLE is read from ``py_native_args``'s body in pr-review.sh: each ``case`` pattern
 ``<sub>:<option>`` or ``<sub>:<option>=*``, ``|``-joined. A path option must be there for each of its
 subcommands, and its ``=*`` form exactly when the Python accepts ``<option>=``; nothing else but the
-``body:`` and ``scan:`` rows may be.
+``body:``, ``scan:`` and ``run-evidence:`` rows may be.
 """
 
 import ast
@@ -48,7 +48,7 @@ PATHS: dict[tuple[str, str], tuple[str, ...]] = {
 }
 
 # The subcommands whose path is a positional word, converted by its own rows (the header).
-POSITIONAL = ("body", "scan")
+POSITIONAL = ("body", "scan", "run-evidence")
 
 NOT_PATHS: frozenset[tuple[str, str]] = frozenset({
     ("__main__.py", "--repo"), ("__main__.py", "--repo="),

@@ -42,8 +42,9 @@ checkpoint, and a second when the first is blocking — or, when task acceptance
    `merge-build --recheck-only` of *Requests* on the head you will name, and send the request only on
    its exit 0. It runs the project's merge guard on the merged tree, where `merge` could otherwise
    refuse a head already cleared: two changes can each fit a limit and exceed it together. The
-   reviewer does not see your turn: before the request, put the check's head, fetched base SHA, exit
-   status and run directory on the PR.
+   reviewer does not see your turn: before the request, put on the PR what
+   `~/.claude/skills/ship-pr/scripts/pr-review.sh run-evidence <run dir>...` prints for that check and
+   for each run the PR cites, and supply every fact it names as `MISSING`.
 
    `pr-review.sh merge` reads the checkpoint's posts on the PR and refuses a head no confirm has
    cleared, naming this step.

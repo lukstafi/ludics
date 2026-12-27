@@ -1392,6 +1392,8 @@ outside comments, dune's `;` comments and strings, and each form it gives up on 
 the merge call, to a checkpoint's hold, and to a base that moves after it. It also exercises
 `merge-build --plan-only` with an owed run before and after a record admits it, a config with no plan line, and a malformed verdict. The plan-only
 unit case refuses any slot probe. `merge-build --recheck-only` (#1963) is run on a clash the plan would hide behind an owed run.
+Its closing line (#2275) is read back by `run-evidence`, which `lib/ludics/tests/test_prreview_runevidence.py` runs on
+a real slot batch's log and the launcher suite's leg section on a real leg's.
 The lease takeover case checks that `merge` logs acquisition and acknowledged release around
 the refreshed build. The two merge turn cases (#1921) check that the first build already holds the lease,
 taken over from a dead holder, and that a merge with no build takes and returns it. The `Turns` cases of

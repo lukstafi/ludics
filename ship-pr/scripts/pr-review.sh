@@ -332,7 +332,14 @@
 #                                          # --recheck-only builds with the config's `recheck` command
 #                                          # before a long owed run (#1963) or a confirm, after its
 #                                          # `guard` where merge would run that (#2030): 0 also where
-#                                          # neither is there to run.
+#                                          # neither is there to run. Its last line states the check
+#                                          # for the PR (#2275).
+#   pr-review.sh run-evidence <run dir>...
+#                                          # the line a PR owes for each bg-run.sh directory of a slot
+#                                          # batch, a leg or a merge-build --recheck-only: command,
+#                                          # exit status, commit, tree at start; MISSING names each
+#                                          # fact the log lacks (#2275; see prreview/runevidence.py).
+#                                          # It prints only. Exit 0 nothing missing, 1 something is.
 #   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
 #                                          # read each box's lease support, anchor identity, and
 #                                          # recognizable in-flight ship-pr merge processes
@@ -841,6 +848,7 @@ cmd_rerun() { py_forward call rerun "$@"; }
 cmd_advisory_reds() { py_forward call advisory-reds "$@"; }
 cmd_merge() { py_forward call merge "$@"; }
 cmd_merge_build() { py_forward call merge-build "$@"; }
+cmd_run_evidence() { py_forward call run-evidence "$@"; }
 cmd_lease_preflight() { py_forward call lease-preflight "$@"; }
 cmd_base() { py_forward call base "$@"; }
 cmd_reply() { py_forward call reply "$@"; }
@@ -896,7 +904,7 @@ py_native_path() {
 }
 
 # <subcommand> <args...>: PY_ARGS, the same words with the ones the Python takes as paths in
-# native form -- `body`'s file and `scan`'s (but `-`, and counting no flag), and the path options
+# native form -- `body`'s file, `scan`'s (but `-`, and counting no flag), `run-evidence`'s, and the path options
 # below -- which MSYS would have rewritten had py_forward not turned its rewriting off. lib/ludics/tests/test_prreview_pathargs.py
 # checks this table against the options the Python parsers take (ludics#756).
 py_native_args() {
@@ -920,7 +928,7 @@ py_native_args() {
       reply:--body-file=* | comment:--body-file=*) a="--body-file=$(py_native_path "${a#--body-file=}")" ;;
       body:- | body:--allow-close | scan:- | scan:--plain) ;;
       body:*) pos=$((pos + 1)) && { [ "$pos" -ne 2 ] || a=$(py_native_path "$a"); } ;;
-      scan:*) a=$(py_native_path "$a") ;;
+      scan:* | run-evidence:*) a=$(py_native_path "$a") ;;
       esac
     fi
     PY_ARGS+=("$a")
@@ -1031,7 +1039,7 @@ main() {
     esac
   fi
   case "${1:-}" in
-  poll | watch | status | rounds | checks | rerun | advisory-reds | merge | merge-build | lease-preflight | base | reply | resolve | comment | body | scan | retry | local-review)
+  poll | watch | status | rounds | checks | rerun | advisory-reds | merge | merge-build | run-evidence | lease-preflight | base | reply | resolve | comment | body | scan | retry | local-review)
     py_usage "$@"
     py_forward exec "$@"
     ;;
@@ -1044,6 +1052,8 @@ main() {
                                              # a dry run: no PR read, no fetch, no merge
                                              # --plan-only reports the plan before the build slot
                                              # --recheck-only runs only the config's due guard and recheck
+  pr-review.sh run-evidence <run dir>...     # the line a PR owes for each run (a slot batch, a leg, a
+                                             # merge-build --recheck-only), and what its log lacks
   pr-review.sh lease-preflight <owner/repo> [--boxes <box> ...]
                                              # compare served readers, anchor directories, and in-flight merges
   pr-review.sh local-review <base> [--out <dir>] [-C <dir>]  # the local Codex review before the
