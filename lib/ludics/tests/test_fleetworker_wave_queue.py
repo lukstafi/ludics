@@ -1263,6 +1263,11 @@ class Queue(DriveCase):
             self.clock += wavedrive.RETRY
             refused("t50", own + "2 local changes")
             self.assertIn("2 local changes", self.tick(driver), "a checkout refused again after a launch got past it is told again")
+            self.rc, self.out = {"wave launch": 3}, {"wave launch": "WAVE LAUNCH t51: launched far/w1-51 worktree /w standing x\n"}
+            self.assertIn("DRIVE ATTENTION t51 launch: wave launch exit 3", self.tick(driver))
+            self.clock += wavedrive.RETRY
+            refused("t50", own + "2 local changes")
+            self.assertIn("2 local changes", self.tick(driver), "...as after one that started a worker and left a NOTE")
 
     def refused_preparation(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})

@@ -706,7 +706,7 @@ by hand past the capacities put 8 workers on a box of 4.
               shuts its box the same way, untold beside the retry's own line. Not so one for the
               coordinator's own checkout (preflight.py's THE COORDINATOR'S CHECKOUT, ludics#2179): it
               says nothing of the box, which was not asked. It shuts none and is told once for all
-              tasks, until its reason changes or a launch gets past it (in memory).
+              tasks, until its reason changes or a launch ends otherwise (in memory).
 A WAKE FOR A LAUNCH (ludics#1862). Only after every awake place fails, try one box with
 room whose probe exited 4 for want of an answer, in THE CHOICE's order.
 Use THE WAKE's endpoint, roster, lease,
@@ -3526,13 +3526,13 @@ class Driver:
                               launch_id=launch_id)
                 raise
         said = (substitution(done.out).splitlines() or [f"wave launch exit {done.rc}"])[-1]
+        own_told, self.own_told = self.own_told, ""  # kept by the same refusal alone: after any other end it is told again
         if done.rc == 0:
             # PAIRED PLANNING (the header): the planner reads the tree the worker launched from. A driver
             # stopped before it started leaves none, and the worker's PLAN_READY is then unpaired attention.
             # A task prepared before this tick launches the brief its row records, whatever the entry says.
             mode = row.get("planning", "") if row is not None else queued.mode
             planner = self.start_planner(slot, queued, mode, record.base if record is not None else sha.strip()) if mode in PAIRED else ""
-            self.own_told = ""
             return self.note(slot, LAUNCH, "launch", "answered", said + planner, launch_id=launch_id)
         gate = PRESTART.search(said) or PRESTART.search(self.err)
         if done.rc == 1 and gate:
@@ -3541,13 +3541,12 @@ class Driver:
             refusal = said.startswith("LAUNCH REFUSED ")
             why = said.partition(": ")[2] if refusal else ""  # past the label, which names the task's worker
             if why.startswith(OWN_CHECKOUT):
-                if why != self.own_told:
+                if why != own_told:
                     self.tell(slot, LAUNCH, f"every queued launch is refused until this checkout is repaired, and no box is shut for it"
                                             f" (each task is tried again every {RETRY} s): {said[:300]}")
                 self.own_told = why
                 # No try of the task's own: its first refusal past this one is still told.
                 return self.note(slot, LAUNCH, "launch", "retry", said[:300], tries=0, next=until, launch_id=launch_id)
-            self.own_told = ""
             tries = int(last.get("tries", 0)) + 1 if last is not None and last.get("status") == "retry" else 1
             if tries == 1:
                 self.tell(slot, LAUNCH, f"the queued launch was refused and is tried again every {RETRY} s: {said[:300]}")
