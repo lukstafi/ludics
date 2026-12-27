@@ -774,6 +774,7 @@ shellquote.py
     lib/ludics/tests/test_agecheck.py
     lib/ludics/tests/test_planclaim.py
     lib/ludics/tests/test_prreview_mergeline.py
+    lib/ludics/tests/test_suitetrace.py
 
 agecheck.py
     lib/ludics/tests/test_agecheck.py
