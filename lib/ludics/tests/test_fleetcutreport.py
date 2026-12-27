@@ -72,7 +72,7 @@ class Report(unittest.TestCase):
         self.logs[number] = "\n".join(lines) + "\n"
         name = f"bash 3.2 suites, fleet launcher shard {row} of {total} (macos)" if macos else f"fleet launcher, shard {row} of {total} (ubuntu)"
         self.runs.setdefault(run, []).append({
-            "id": number, "name": name, "conclusion": conclusion, "status": "completed", "head_sha": sha, "steps": [{}],
+            "id": number, "name": name, "conclusion": conclusion, "status": "completed", "head_sha": sha,
             "started_at": clock(0), "completed_at": clock(at + beside)})
 
     def green(self, run: int, times: dict[str, int] | None = None, **more: Any) -> None:
@@ -166,6 +166,29 @@ class Report(unittest.TestCase):
         self.assertEqual(self.rows("skill-scripts.yml", "1"),
                          (3, ["p90 605 s, max 605 s (1 runs)", "p90 210 s, max 210 s (1 runs)"]))
 
+    def test_a_job_that_reached_its_cap_after_its_last_section_takes_its_whole_time(self) -> None:
+        self.caps["head"] = 10
+        self.job(1, 0, [("load", 100), ("wave", 200)], beside=310, conclusion="cancelled")
+        self.job(1, 1, [("slot (one)", 100), ("slot", 100)])
+        want = (3, ["p90 610 s, max 610 s (1 runs)", "p90 210 s, max 210 s (1 runs)"])
+        self.assertEqual(self.rows("skill-scripts.yml", "1"), want)
+        self.green(1)
+        self.assertEqual(self.rows("skill-scripts.yml", "1"), want)
+        # Before a first section, no row is known to have taken that time.
+        self.job(2, 0, [], beside=600, conclusion="cancelled")
+        self.job(2, 1, [("slot (one)", 100), ("slot", 100)])
+        _, out = self.cli("skill-scripts.yml", "1", "2")
+        self.assertIn("row 0 of 2: p90 610 s, max 610 s (1 runs)", out)
+        self.assertIn("  2 not timed: fleet launcher, shard 0 of 2 (ubuntu) (at its cap, before a section)", out)
+
+    def test_the_suggested_list_weighs_an_unfinished_section_by_its_charge(self) -> None:
+        self.caps["head"] = 10
+        self.job(1, 0, [("load", 100)], begun=("wave", 10), beside=490, conclusion="cancelled")
+        self.job(1, 1, [("slot (one)", 100), ("slot", 100)])
+        _, out = self.cli("skill-scripts.yml", "1", "--rows", "3")
+        self.assertIn("  200 s, 200 s: wave\n", out)
+        self.assertIn("FLEET_WORKER_TEST_CUTS: wave|slot (one)\n", out)
+
     def test_a_job_stopped_before_its_own_commits_cap_times_nothing(self) -> None:
         self.green(1)
         self.caps["old"] = 20
@@ -186,6 +209,9 @@ class Report(unittest.TestCase):
         _, out = self.cli("skill-scripts.yml", "1", launcher=launcher)
         self.assertIn("row 0 of 2: p90 440 s", out)
         self.assertIn("In no run, so charged: new 70 s, newer 60 s\n", out)
+        # A job that times nothing takes no sample from a row whose missing sections no run has.
+        self.job(1, 1, [("slot (one)", 5)], conclusion="failure")
+        self.assertIn("row 1 of 3: p90 140 s", self.cli("skill-scripts.yml", "1", "--cuts", "new|slot (one)", launcher=launcher)[1])
 
     def test_stale_prints_the_broken_rows_alone(self) -> None:
         self.green(1)
@@ -197,18 +223,29 @@ class Report(unittest.TestCase):
             "row 0 of 2", "Cut again, by `scripts/py scripts/fleet-cut-report.py skill-scripts.yml --recent 1`.", "Runs"])
 
     def test_stale_holds_the_recorded_seconds_against_the_newest_mac_run(self) -> None:
-        # Every section takes 1.5 times its record but one, which a change made as long as the rest.
-        self.green(1, {"load": 900}, macos=True)
-        self.green(2, {"load": 150, "wave": 150, "slot (one)": 150, "slot": 150}, macos=True)
+        self.green(1, {"slot": 900}, macos=True)
+        self.green(2, {"load": 200, "wave": 80, "slot (one)": 29, "slot": 60}, macos=True)
         launcher = suite(RECORDS | {"gone": 5})
         status, out = self.cli("macos-weekly.yml", "2", "1", "--stale", launcher=launcher, workflow=WORKFLOW.replace(": 10", ": 40"))
         self.assertEqual((status, out.splitlines()), (3, [
             "gone: recorded, and no section of the suite",
-            "wave: recorded 200 s, takes 150 s in CI, where the median section takes 1.50 times its record",
+            "wave: recorded 200 s, takes 80 s in CI",
+            "'slot (one)': recorded 100 s, takes 29 s in CI",
             "Runs: 2 1"]))
-        self.assertEqual(self.cli("macos-weekly.yml", "2", "--stale", launcher=suite({**RECORDS, "wave": 100}))[0], 0)
-        status, out = self.cli("macos-weekly.yml", "2", "--stale", launcher=suite({"load": 100, "wave": 100, "slot": 100}))
-        self.assertEqual((status, out.splitlines()[0]), (3, "'slot (one)': no record, takes 150 s in CI"))
+        # A newer run that never started a job is not the one compared.
+        self.runs[3] = [{"id": 9, "name": "bash 3.2 suites, fleet launcher shard 0 of 2 (macos)", "conclusion": None,
+                         "status": "queued", "completed_at": None}]
+        self.assertEqual(self.cli("macos-weekly.yml", "--recent", "3", "--stale", launcher=launcher,
+                                  workflow=WORKFLOW.replace(": 10", ": 40"))[0], 3)
+        fresh = {"load": 120, "wave": 100, "slot (one)": 10, "slot": 24}  # slot (one) is past the ratio, and only 19 s off
+        self.assertEqual(self.cli("macos-weekly.yml", "2", "--stale", launcher=suite(fresh | {"slot": 40})), (0, "Runs: 2\n"))
+        self.assertIn("slot: recorded 24 s, takes 60 s in CI\n",
+                      self.cli("macos-weekly.yml", "2", "--stale", launcher=suite(fresh))[1])
+        status, out = self.cli("macos-weekly.yml", "2", "--stale", launcher=suite({"load": 120, "wave": 50, "slot": 40}))
+        self.assertEqual((status, out.splitlines()), (3, [
+            "'slot (one)': no record, takes 29 s in CI",
+            "The 3 sections with both: recorded 210 s, take 340 s in CI",
+            "Runs: 2"]))
 
     def test_no_comparison_is_exit_2(self) -> None:
         self.green(1)
@@ -216,6 +253,9 @@ class Report(unittest.TestCase):
         for args, more, said in (
             (["skill-scripts.yml"], {}, "give run IDs or --recent N"),
             (["skill-scripts.yml", "1", "1"], {}, "run IDs are distinct"),
+            (["skill-scripts.yml", "--recent", "0"], {}, "every number is positive"),
+            (["skill-scripts.yml", "1", "--rows", "0"], {}, "every number is positive"),
+            (["skill-scripts.yml", "1", "--rows", "5"], {}, "5 rows are more than the suite's 4 sections"),
             (["skill-scripts.yml", "1"], {"workflow": WORKFLOW.replace("    timeout-minutes: 10\n", "")}, empty),
             (["skill-scripts.yml", "1"], {"workflow": WORKFLOW.replace("[0, 1]", "[0, 1, 2]")}, "has 3 rows for a list of 2"),
             (["skill-scripts.yml", "1", "--cuts", "slot|wave"], {}, "in the suite's order: 'slot|wave'"),
@@ -238,8 +278,11 @@ class Report(unittest.TestCase):
 
     def test_recent_passes_over_a_run_that_started_no_job(self) -> None:
         self.green(1)
-        self.runs[2] = [{"id": 9, "name": "fleet launcher, shard 0 of 2 (ubuntu)", "conclusion": "cancelled", "steps": []}]
-        self.assertEqual(self.cli("skill-scripts.yml", "--recent", "2", "--stale"), (0, "Runs: 1\n"))
+        self.runs[2] = [{"id": 9, "name": "fleet launcher, shard 0 of 2 (ubuntu)", "conclusion": "cancelled",
+                         "head_sha": "head", "started_at": clock(0), "completed_at": clock(0)}]
+        self.caps["head"] = 10
+        self.assertEqual(self.cli("skill-scripts.yml", "--recent", "2", "--stale"),
+                         (0, "Runs: 1\n  2 timed no launcher job\n"))
         [listed] = [call for call in self.calls if call[:2] == ("run", "list")]
         self.assertEqual(listed[listed.index("--branch") + 1], "main")
 

@@ -59,7 +59,8 @@ name: skill scripts
 # line), and the sharded jobs' in ludics#974's. Re-measure with `gh run view <id> --json jobs`
 # rather than trusting a figure written here; `scripts/py scripts/fleet-cut-report.py` does it for
 # the fleet launcher's rows, here and in macos-weekly.yml, prints the most even cuts, and weekly
-# reports a row that breaks the rule (recorded-times-weekly.yml, ludics#1649).
+# reports a row that breaks the rule (recorded-times-weekly.yml, ludics#1649). It times a moved cut
+# by its sections' sum in each run, not by the sum of their p90s.
 
 on:
   pull_request:

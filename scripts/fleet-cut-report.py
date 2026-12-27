@@ -10,15 +10,16 @@ least max(5, ceil(1.5 x p90)) minutes, by the nearest rank. The rows are the che
 HOW A ROW IS TIMED. One sample per run: its sections' times in that run, plus what the run's jobs took
 beside their sections; where one job ran exactly these sections, that job's whole time. So an unchanged
 cut is read from its own jobs, and a tried one from the same runs as the current one: runners differ by
-1.3 times, so times of different runs are no comparison. Of a section's attempts in one run, the
-slowest counts.
+1.3 times, so times of different runs are no comparison, and a sum of the sections' own p90s would add
+up the slowest runner of each. Of a section's attempts in one run, the slowest counts.
 
 WHICH JOBS COUNT. A green one, and one cancelled at the cap its own commit gave it: leaving that out
 would leave out the slowest runs. A section that such a job did not finish is not 0 s. It is charged
-its slowest time in the other runs, or what it had taken when that is more. So is a section that a run
-did not have, new since; one that no run finished is charged its record in the launcher's table, or that
-table's 60 s, and is named. Any other job (failed, or stopped before its cap) times nothing: its run
-is no sample for a row that needs a section of it.
+its slowest time in the other runs, or what it had taken when that is more, and the row that has all of
+such a job's sections takes at least the job's whole time. A section that a run did not have, new
+since, is charged too; one that no run finished costs its record in the launcher's table, or that
+table's 60 s, and one that no run has is named. Any other job (failed, stopped before its cap, or
+before its first section) times nothing: its run is no sample for a row that needs a section of it.
 
 --stale prints only what is wrong, for .github/workflows/recorded-times-weekly.yml: the rows that
 break the rule, then, on macos-weekly.yml, what is wrong with the launcher's table, whose seconds are
@@ -42,7 +43,6 @@ import json
 from pathlib import Path
 import re
 import shlex
-from statistics import median
 import subprocess
 import sys
 
@@ -63,6 +63,10 @@ WORKFLOWS = {Path(path).name: path for path in (SKILL_SCRIPTS, MACOS_WEEKLY)}
 JOB = "fleet-worker"
 CUTS = "FLEET_WORKER_TEST_CUTS"
 UNMEASURED = 60.0  # the launcher table's own `*)` arm
+# The table's seconds are mac-studio's, two parts side by side, and CI's Mac runs one: of fresh records
+# single sections were off by up to 2.1 times, and all of them together hardly.
+RECORD_RATIO = 2.5
+RECORD_SECONDS = 30
 BEGUN = re.compile(timings.STAMP + r"--- (?![0-9]+s: )(.+)$", re.M)
 ENDED = re.compile(timings.STAMP + r"--- ([0-9]+)s: (.+)$", re.M)
 
@@ -118,6 +122,7 @@ class Run:
     cut_off: set[str] = field(default_factory=set)  # the sections whose seconds are up to the cap only
     jobs: list[tuple[list[str], float]] = field(default_factory=list)  # a green job's sections and whole time
     beside: list[float] = field(default_factory=list)  # what a green job took beside its sections
+    at_cap: list[tuple[set[str], float]] = field(default_factory=list)  # a capped job's sections and whole time
     capped: list[str] = field(default_factory=list)
     untimed: list[str] = field(default_factory=list)
 
@@ -138,14 +143,13 @@ def read_run(run_id: int, workflow: str, job_name: "re.Pattern[str]") -> Run:
     run = Run()
     timed = []
     for job in (job for page in pages for job in page["jobs"]):
-        if not job_name.fullmatch(job["name"]) or job["conclusion"] == "skipped" or not job["steps"]:
+        if not job_name.fullmatch(job["name"]) or job["conclusion"] == "skipped":
             continue
         seconds = stamp(job["completed_at"]) - stamp(job["started_at"]) if job["completed_at"] else 0
         if job["conclusion"] == "success":
             timed.append((job, seconds))
         elif job["conclusion"] in ("cancelled", "timed_out") and seconds >= 60 * cap_at(job["head_sha"], workflow):
             timed.append((job, seconds))
-            run.capped.append(job["name"])
         else:
             run.untimed.append(f"{job['name']} ({job['conclusion'] or job['status']})")
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -164,6 +168,11 @@ def read_run(run_id: int, workflow: str, job_name: "re.Pattern[str]") -> Run:
             continue
         # The one that had begun and not ended. Its suite prints nothing else of this form.
         begun = [(match[1], match.start()) for match in BEGUN.finditer(log) if match[1] not in names]
+        if not names and not begun:
+            run.untimed.append(f"{job['name']} (at its cap, before a section)")
+            continue
+        run.capped.append(job["name"])
+        run.at_cap.append(({*names, *(name for name, _ in begun)}, seconds))
         if begun:
             last = re.findall(timings.STAMP, log, re.M)[-1]
             name, at = begun[-1]
@@ -179,19 +188,24 @@ def charges(sections: list[str], runs: list[Run], records: dict[str, int]) -> di
                       default=float(records.get(name, UNMEASURED))) for name in sections}
 
 
+def cost(name: str, run: Run, charged: dict[str, float]) -> float:
+    """The section's time in the run, with the charge where the run did not finish it."""
+    took = run.seconds.get(name, 0)
+    return took if name in run.seconds and name not in run.cut_off else max(took, charged[name])
+
+
 def samples(row: list[str], runs: list[Run], charged: dict[str, float]) -> list[float]:
     """The row's time in each run that is a sample for it."""
     most = max(beside for run in runs for beside in run.beside)
     found: list[float] = []
     for run in runs:
+        # Of the sections this run lacks, one that another run has may be its untimed job's.
+        if run.untimed and any(name not in run.seconds and any(name in other.seconds for other in runs) for name in row):
+            continue
         whole = [seconds for names, seconds in run.jobs if names == row]
-        missing = [name for name in row if name not in run.seconds]
-        if whole and not run.cut_off & set(row):
-            found.append(max(whole))
-        elif len(missing) < len(row) and not (missing and run.untimed):
-            took = sum(max(run.seconds.get(name, 0), charged[name] if name in run.cut_off or name in missing else 0)
-                       for name in row)
-            found.append(took + max(run.beside, default=most))
+        took = max(whole) if whole and not run.cut_off & set(row) else (
+            sum(cost(name, run, charged) for name in row) + max(run.beside, default=most))
+        found.append(max([took, *(seconds for names, seconds in run.at_cap if names <= set(row))]))
     return found
 
 
@@ -222,15 +236,16 @@ def print_stale_records(records: dict[str, int], sections: list[str], run: Run) 
     for name in (name for name in sections if name not in records):
         print(f"{shlex.quote(name)}: no record" + (f", takes {took[name]:.0f} s in CI" if name in took else ""))
         found = True
-    shared = {name: seconds for name, seconds in records.items() if seconds and name in took}
-    if not shared:
-        return found
-    scale = median(took[name] / seconds for name, seconds in shared.items())
-    print_scale = f"where the median section takes {scale:.2f} times its record"
-    for name, seconds in shared.items():
-        if timings.far_off(scale * seconds, took[name]):
-            print(f"{shlex.quote(name)}: recorded {seconds} s, takes {took[name]:.0f} s in CI, {print_scale}")
+    shared = [name for name in records if name in took]
+    for name in shared:
+        low, high = sorted((float(records[name]), took[name]))
+        if high >= RECORD_RATIO * low and high - low >= RECORD_SECONDS:
+            print(f"{shlex.quote(name)}: recorded {records[name]} s, takes {took[name]:.0f} s in CI")
             found = True
+    recorded, measured = sum(records[name] for name in shared), sum(took[name] for name in shared)
+    if timings.far_off(recorded, measured):
+        print(f"The {len(shared)} sections with both: recorded {recorded} s, take {measured:.0f} s in CI")
+        found = True
     return found
 
 
@@ -269,6 +284,9 @@ def report(args: argparse.Namespace) -> int:
     def print_runs() -> None:
         print("Runs:", *(run_id for run_id, run in read.items() if run.seconds))
         for run_id, run in read.items():
+            if not run.seconds:
+                print(f"  {run_id} timed no launcher job")
+                continue
             for label, names in (("reached its cap", run.capped), ("not timed", run.untimed)):
                 for name in names:
                     print(f"  {run_id} {label}: {name}")
@@ -279,18 +297,21 @@ def report(args: argparse.Namespace) -> int:
     if args.stale:
         if broken:
             print(f"Cut again, by `scripts/py scripts/fleet-cut-report.py {args.workflow} --recent {len(ids)}`.")
-        # The newest run alone, as the older weekly ones are of other code.
-        stale = path == MACOS_WEEKLY and print_stale_records(records, sections, read[max(ids)])
+        # The newest run with times alone, as the older weekly ones are of other code.
+        newest = read[max(run_id for run_id, run in read.items() if run.seconds)]
+        stale = path == MACOS_WEEKLY and print_stale_records(records, sections, newest)
         print_runs()
         return 3 if broken or stale else 0
     print_runs()
     table: dict[str, float] = {}
     print("Sections (p90 and longest):")
     for name in sections:
-        times = [run.seconds[name] for run in runs if name in run.seconds] or [charged[name]]
+        times = [cost(name, run, charged) for run in runs if name in run.seconds] or [charged[name]]
         table[name] = nearest_p90(times)
         print(f"  {table[name]:.0f} s, {max(times):.0f} s: {name}")
     count = args.rows or len(rows)
+    if count > len(sections):
+        raise ValueError(f"{count} rows are more than the suite's {len(sections)} sections")
     suggested = timings.suggest(sections, table, count)
     print(f"Most even list for {count} rows:\n  {CUTS}: {'|'.join(suggested)}")
     print_rows(rows_of(sections, suggested), runs, charged, now.cap)
@@ -308,7 +329,8 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if bool(args.runs) == (args.recent is not None):
         parser.error("give run IDs or --recent N")
-    if len(set(args.runs)) != len(args.runs) or min([args.recent or 1, args.rows or 1, *args.runs]) < 1:
+    if len(set(args.runs)) != len(args.runs) or any(
+            number is not None and number < 1 for number in (args.recent, args.rows, *args.runs)):
         parser.error("run IDs are distinct, and every number is positive")
     try:
         return report(args)
