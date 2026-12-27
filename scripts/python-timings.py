@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Report refreshed Ubuntu module medians, headroom and contiguous cuts (#1845).
+"""Report refreshed Ubuntu module medians, headroom and contiguous cuts (#1845), or stale records (#2192).
 
 Boundary: green skill scripts pushes to lukstafi/ludics main only. Read the
 numbered Ubuntu python-unit jobs and their raw gh api logs, accepting only
 timestamped runner headers and whole three-decimal timing rows. Require one
-complete shard set and exactly the checkout's module population per run.
-Cuts may move. A split can reuse a module name for much less work, so refuse
-mixed populations instead of blending the old and new timings. Changes within
-a module are up to the caller's choice of runs. Ignore other log lines and
-jobs. Retry without --allow-escape-sequences only on gh's exact unknown-flag
-diagnostic. Never replay log text or write the table or cuts.
+complete shard set per run. Cuts may move and modules may come and go: a
+module's median is over the runs that ran it, a module the checkout lacks is
+left out, and one that no run ran keeps its record. A split can reuse a module
+name for much less work, and the times alone do not show it, so each run whose
+modules differ from the checkout's is printed with the difference. That, and
+changes within a module, are up to the caller's choice of runs. Ignore other
+log lines and jobs. Retry without --allow-escape-sequences only on gh's exact
+unknown-flag diagnostic. Never replay log text or write the table or cuts.
+
+--stale prints only what is wrong with the records, for
+.github/workflows/recorded-times-weekly.yml: each module far_off() names, and
+the current cut where it fails at CI's medians. What the runs were comes after
+that, with at most three names per difference. Exit 0 means neither, 3 means
+either, and anything else (2, or 1 from a crash) that no comparison was made.
 
 Read python-unit's literal part list and watchdog in skill-scripts.yml (no
 general YAML or PYTHON_TEST_CUTS overrides), the runner's default cuts,
@@ -17,6 +25,7 @@ MODULE_TIMINGS and module paths. No test imports or individual case timings.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import importlib.util
 import json
@@ -73,6 +82,13 @@ HEADER = re.compile(STAMP + r"Python shard ([0-9]+)/([0-9]+): ([0-9]+) modules$"
 ROW = re.compile(STAMP + r"--- ([0-9]+\.[0-9]{3})s: (\w+(?:\.\w+)*)$", re.M)
 
 
+# A record this far from CI's median is stale. The ratio is above the 1.3 between a slow runner and a
+# median one. The seconds leave out the modules whose time is mostly rounding, but not one that takes
+# twice its record; what many small ones add up to shows in the headroom verdict.
+FAR_OFF_RATIO = 1.5
+FAR_OFF_SECONDS = 1.0
+
+
 def gh(*args: str) -> str:
     return subprocess.run(
         ["gh", *args], check=True, capture_output=True, encoding="utf-8", errors="replace",
@@ -101,7 +117,7 @@ def recent_runs(count: int) -> list[int]:
     return [run["databaseId"] for run in runs]
 
 
-def read_run(run_id: int, modules: list[str]) -> dict[str, Decimal]:
+def read_run(run_id: int) -> dict[str, Decimal]:
     run = json.loads(gh(
         "run", "view", str(run_id), "--repo", REPO,
         "--json", "workflowName,headBranch,event,conclusion,jobs",
@@ -121,8 +137,9 @@ def read_run(run_id: int, modules: list[str]) -> dict[str, Decimal]:
         raise ValueError(f"run {run_id}: missing or duplicate python-unit shards")
 
     samples = {}
-    for index, _, job_id in jobs:
-        log = job_log(job_id)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        logs = list(pool.map(job_log, [job_id for _, _, job_id in jobs]))
+    for (index, _, job_id), log in zip(jobs, logs):
         rows = ROW.findall(log)
         if not rows or HEADER.findall(log) != [(str(index), str(total), str(len(rows)))]:
             raise ValueError(f"run {run_id} job {job_id}: missing or inconsistent shard header or timings")
@@ -130,9 +147,6 @@ def read_run(run_id: int, modules: list[str]) -> dict[str, Decimal]:
             if name in samples:
                 raise ValueError(f"run {run_id}: duplicate timing for {shlex.quote(name)}")
             samples[name] = Decimal(seconds)
-    if set(samples) != set(modules):
-        changed = sorted(set(samples) ^ set(modules))
-        raise ValueError(f"run {run_id}: different module set ({shlex.join(changed)}), choose compatible runs")
     return samples
 
 
@@ -157,21 +171,79 @@ def suggest(modules: list[str], table: dict[str, float], count: int) -> list[str
     return [modules[i] for i in starts[1:]]
 
 
-def report(ids: list[int]) -> int:
+def far_off(recorded: float, measured: float) -> bool:
+    """Whether the longer time is FAR_OFF_RATIO times the shorter one and FAR_OFF_SECONDS above it,
+    or the measured one is at least twice a record above 0."""
+    if 0 < 2 * recorded <= measured:
+        return True
+    low, high = sorted((recorded, measured))
+    return round(high - FAR_OFF_RATIO * low, 6) >= 0 and round(high - low, 6) >= FAR_OFF_SECONDS
+
+
+def stale(table: dict[str, float], runs: list[dict[str, Decimal]]) -> bool:
+    """Print each module whose record, or whose charge for having none, is far off CI's median."""
+    found = False
+    for name, seconds in table.items():
+        count = sum(name in run for run in runs)
+        recorded = shards.MODULE_TIMINGS.get(name)
+        if not count:
+            continue
+        if recorded is None:
+            # A quick new module is what the charge allows for.
+            if seconds < shards.UNRECORDED_MODULE_SECONDS or not far_off(shards.UNRECORDED_MODULE_SECONDS, seconds):
+                continue
+            was = f"no record, charged {shards.UNRECORDED_MODULE_SECONDS:.1f} s"
+        elif far_off(recorded, seconds):
+            was = f"recorded {recorded:.1f} s"
+        else:
+            continue
+        found = True
+        print(f"{shlex.quote(name)}: {was}, takes {seconds:.1f} s in CI (median of {count})")
+    return found
+
+
+def report(ids: list[int], stale_only: bool = False) -> int:
     parts, cuts, watchdog = workflow_python_unit()
     modules = shards.modules(ROOT / "lib")
     if parts != list(range(len(cuts) + 1)):
         raise ValueError("workflow matrix does not match the checked-in cuts")
     shards.select(modules, cuts, f"0/{len(parts)}")
-    runs = [read_run(i, modules) for i in ids]
-    table = {name: float(round(median(run[name] for run in runs), 1)) for name in modules}
-    print("Green main runs:", *ids)
+    runs = [read_run(i) for i in ids]
+    if not any(name in run for run in runs for name in modules):
+        raise ValueError("no run ran a module of this checkout")
+    old = shards.MODULE_TIMINGS
+    table: dict[str, float] = {}
+    for name in modules:
+        if samples := [run[name] for run in runs if name in run]:
+            table[name] = float(round(median(samples), 1))
+        elif name in old:
+            table[name] = old[name]
+
+    def print_runs(limit: int | None = None) -> None:
+        print("Green main runs:", *ids)
+        for run_id, run in zip(ids, runs):
+            for label, names in (("did not run", set(modules) - set(run)), ("also ran", set(run) - set(modules))):
+                if names:
+                    shown = sorted(names)[:limit]
+                    more = f" and {len(names) - len(shown)} more" if len(shown) < len(names) else ""
+                    print(f"  {run_id} {label} {shlex.join(shown)}{more}")
+
+    if stale_only:
+        found = stale(table, runs)
+        try:
+            shards.check_headroom(modules, cuts, watchdog, table)
+        except ValueError as error:
+            print(f"The current cut fails at CI's medians: {error}")
+            found = True
+        print_runs(limit=3)
+        return 3 if found else 0
+
+    print_runs()
     print("MODULE_TIMINGS: dict[str, float] = {")
     for name, seconds in table.items():
         print(f'    "{name}": {seconds:.1f},')
     print("}")
     print("Changes (recorded -> median seconds):")
-    old = shards.MODULE_TIMINGS
     for name in sorted(old.keys() | table.keys()):
         if old.get(name) != table.get(name):
             print(f"  {shlex.quote(name)}: {old.get(name, 'new')} -> {table.get(name, 'removed')}")
@@ -190,7 +262,7 @@ def report(ids: list[int]) -> int:
         return True
 
     passed = verdict("Current cut", cuts)
-    suggested = suggest(modules, table, len(parts))
+    suggested = suggest(modules, dict.fromkeys(modules, shards.UNRECORDED_MODULE_SECONDS) | table, len(parts))
     print("Suggested python-test-cuts.txt:")
     for cut in suggested:
         print(cut)
@@ -202,6 +274,8 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("runs", type=int, nargs="*", help="distinct green main push run IDs")
     parser.add_argument("--recent", type=int, help="use the N most recent green main pushes")
+    parser.add_argument("--stale", action="store_true",
+                        help="print only the records far off CI's times, exit 3 on any")
     args = parser.parse_args(argv)
     if bool(args.runs) == (args.recent is not None):
         parser.error("give run IDs or --recent N")
@@ -211,7 +285,7 @@ def main(argv: list[str]) -> int:
         ids = args.runs or recent_runs(args.recent)
         if len(ids) != len(set(ids)) or min(ids) < 1:
             parser.error("run IDs must be distinct and positive")
-        return report(ids)
+        return report(ids, args.stale)
     except subprocess.CalledProcessError as error:
         parser.error(f"{error}: {error.stderr!r}")
     except (ValueError, OSError) as error:

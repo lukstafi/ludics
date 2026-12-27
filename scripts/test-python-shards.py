@@ -112,11 +112,11 @@ class Timings(unittest.TestCase):
         self.assertEqual(args[2], f"repos/lukstafi/ludics/actions/jobs/{job}/logs")
         return self.logs[job].replace("70.045", self.seconds)
 
-    def cli(self, *args):
+    def cli(self, *args, records={"t.test_a": 5.0, "t.test_b": 50.0}):
         out = io.StringIO()
         with mock.patch.object(timings, "workflow_python_unit", return_value=([0, 1], [self.names[2]], 200)), \
                 mock.patch.object(shards, "modules", return_value=self.names), \
-                mock.patch.object(shards, "MODULE_TIMINGS", {"t.test_a": 5.0, "t.test_b": 50.0}), \
+                mock.patch.object(shards, "MODULE_TIMINGS", records), \
                 contextlib.redirect_stdout(out):
             rc = timings.main(list(args))
         return rc, out.getvalue()
@@ -166,17 +166,95 @@ class Timings(unittest.TestCase):
                              ("workflowName", "other"), ("conclusion", "failure")):
             with self.subTest(field=field), mock.patch.dict(self.run_info, {field: value}), \
                     self.assertRaisesRegex(ValueError, "push to main"):
-                timings.read_run(32, self.names)
+                timings.read_run(32)
         for jobs in (self.run_info["jobs"][:-1], self.run_info["jobs"] * 2):
             with mock.patch.dict(self.run_info, jobs=jobs), self.assertRaisesRegex(ValueError, "shards"):
-                timings.read_run(32, self.names)
+                timings.read_run(32)
         for before, after, error in (
             ("1 modules", "2 modules", "header"), ("3.000", "3x000", "timings"),
-            ("t.test_c", "t.test_b", "duplicate timing"), ("t.test_c", "t.test_old", "module set"),
+            ("t.test_c", "t.test_b", "duplicate timing"),
         ):
             with self.subTest(after=after), mock.patch.dict(self.logs, {12: self.logs[12].replace(before, after)}), \
                     self.assertRaisesRegex(ValueError, error):
-                timings.read_run(32, self.names)
+                timings.read_run(32)
+
+    def test_runs_with_other_modules_are_read_and_named(self):
+        """--recent across an added module (t.test_c, first in run 33) and a removed one (#2192)."""
+        shard, fake = self.logs[12], self.fake_gh
+
+        def fetch(*args):
+            if args[:2] == ("run", "view"):
+                self.logs[12] = shard if args[2] == "33" else shard.replace("t.test_c", "t.test_old")
+            return fake(*args)
+
+        with mock.patch.object(timings, "gh", fetch):
+            rc, report = self.cli("--recent", "3")
+        self.assertEqual(rc, 1)
+        self.assertIn("Green main runs: 31 32 33\n  31 did not run t.test_c\n  31 also ran t.test_old\n  32 did", report)
+        self.assertNotIn("  33 ", report)
+        self.assertIn('    "t.test_a": 70.0,\n    "t.test_b": 50.0,\n    "t.test_c": 3.0,\n}', report)
+
+    def test_a_module_no_run_ran_keeps_its_record_or_its_charge(self):
+        self.logs[11] = self.logs[11].replace("50.000", "10.000")
+        self.logs[12] = self.logs[12].replace("t.test_c", "t.test_old")
+        for records, printed, planned in (({"t.test_c": 9.0}, True, 9.0), ({}, False, 5.0)):
+            with self.subTest(records=records):
+                rc, report = self.cli("31", records=records)
+                self.assertEqual((rc, '    "t.test_c": 9.0,' in report), (0, printed), report)
+                self.assertIn(f"shard 1/2: {planned}s", report)
+
+    def test_stale_names_a_record_half_the_measured_time(self):
+        def lines(records, *runs):
+            rc, report = self.cli(*(runs or ("32",)), "--stale", records=records)
+            self.assertNotIn("MODULE_TIMINGS", report)
+            return rc, [line for line in report.splitlines() if line.startswith("t.test_")]
+
+        self.logs[11] = self.logs[11].replace("50.000", "20.000")
+        right = {"t.test_a": 70.0, "t.test_b": 20.0, "t.test_c": 3.0}
+        self.assertEqual(lines(right), (0, []))
+        half = "t.test_a: recorded 35.0 s, takes 70.0 s in CI (median of 1)"
+        self.assertEqual(lines(right | {"t.test_a": 35.0}), (3, [half]))
+        self.assertEqual(lines(right | {"t.test_b": 60.0}),
+                         (3, ["t.test_b: recorded 60.0 s, takes 20.0 s in CI (median of 1)"]))
+        # The ratio itself counts, though 1.5 x 2.2 is a little over 3.3 in binary.
+        self.assertTrue(timings.far_off(2.2, 3.3))
+        # Twice a small record is, though less than that is not.
+        self.logs[12] = self.logs[12].replace("3.000", "1.000")
+        self.assertEqual(lines(right | {"t.test_c": 0.5}),
+                         (3, ["t.test_c: recorded 0.5 s, takes 1.0 s in CI (median of 1)"]))
+        self.assertEqual(lines(right | {"t.test_c": 0.6}), (0, []))
+        self.logs[12] = self.logs[12].replace("1.000", "3.000")
+        # A slow runner's 1.3, and a module of rounding size, are not news.
+        self.assertEqual(lines(right | {"t.test_a": 53.9, "t.test_c": 2.1}), (0, []))
+        # Without a record, only a module over its 5 s charge is: t.test_c takes 3 s.
+        self.assertEqual(lines({"t.test_a": 70.0}),
+                         (3, ["t.test_b: no record, charged 5.0 s, takes 20.0 s in CI (median of 1)"]))
+        self.assertEqual(lines(right | {"t.test_a": 35.0}, "--recent", "3")[1],
+                         ["t.test_a: recorded 35.0 s, takes 70.0 s in CI (median of 3)"])
+
+    def test_runs_of_no_module_here_are_no_comparison(self):
+        for job in self.logs:
+            self.logs[job] = self.logs[job].replace("t.test_", "old.test_")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as error:
+            self.cli("31", "--stale", records=dict.fromkeys(self.names, 1.0))
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("no run ran a module of this checkout", err.getvalue())
+
+    def test_stale_names_a_cut_that_fails_at_ci_s_times(self):
+        """Records each under the ratio, whose sum still takes a shard past its headroom."""
+        rc, report = self.cli("32", "--stale", records={"t.test_a": 50.0, "t.test_b": 35.0, "t.test_c": 3.0})
+        self.assertEqual(rc, 3)
+        self.assertNotIn("recorded", report)
+        self.assertIn("The current cut fails at CI's medians: insufficient shard headroom", report)
+
+    def test_stale_puts_its_findings_before_a_bounded_list_of_other_modules(self):
+        added = "".join(f"{self.stamp}--- 1.000s: old.test_{i}\n" for i in range(60))
+        self.logs[12] = self.logs[12].replace("1 modules", "61 modules") + added
+        rc, report = self.cli("32", "--stale", records={"t.test_a": 35.0, "t.test_b": 50.0, "t.test_c": 3.0})
+        self.assertEqual(rc, 3)
+        self.assertTrue(report.startswith("t.test_a: recorded 35.0 s"), report)
+        self.assertTrue(report.endswith("  32 also ran old.test_0 old.test_1 old.test_10 and 57 more\n"), report)
 
     def test_suggestion_breaks_ties_by_next_heaviest(self):
         names = list("abcd")

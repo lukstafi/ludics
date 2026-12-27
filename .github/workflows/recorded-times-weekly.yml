@@ -1,0 +1,120 @@
+name: recorded times
+
+# The unit shards' headroom check adds up times recorded in scripts/run-python-tests.py, and nothing
+# in a pull request compares them with CI's. A record that has gone stale lets the check pass a shard
+# that then reaches its watchdog on main (ludics#2192). So once a week CI's times are held against the
+# records, and one issue names those far off. scripts/python-timings.py's header has what is compared,
+# and its FAR_OFF_* constants the threshold.
+#
+# TO ADD A REPORT over other recorded times, add a `compare` line to the step below. Its command
+# prints what is wrong with the records, the findings first, and exits 0 for nothing, 3 for something
+# and anything else for no comparison made. Its text joins the same issue.
+#
+# A stale record does not turn the job red: it is news about main's records, and would hold every pull
+# request that this runs on. Only a comparison that was not made does. It runs on a pull request that
+# changes this file or that script, which opens no issue. It is no push run, so `pr-review.sh base`
+# does not read it.
+
+on:
+  schedule:
+    # Sundays, after suite-map-weekly.yml (08:41) and clear of the daily workflows.
+    - cron: '17 10 * * 0'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/recorded-times-weekly.yml
+      - scripts/python-timings.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recorded-times-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    name: recorded times against CI's
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      report: ${{ steps.compare.outputs.report }}
+      stale: ${{ steps.compare.outputs.stale }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Hold each record against CI's times
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=0
+          stale=false
+          # Each report has its own limit, so that none crowds out the next: an issue holds 65536
+          # characters, three reports of this size.
+          limit=20000
+          compare() {
+            local title=$1 rc=0 text="$RUNNER_TEMP/text"
+            shift
+            printf '## %s\n' "$title"
+            "$@" >"$text" 2>&1 || rc=$?
+            head -c "$limit" "$text"
+            if [ "$(wc -c <"$text")" -gt "$limit" ]; then
+              printf '\nCut here. The whole report is in the log of the run.\n'
+              cat "$text" >&2
+            fi
+            case $rc in
+              0) echo "Nothing is far off." ;;
+              3) stale=true ;;
+              *) failed=1; echo "No comparison was made (exit $rc)." ;;
+            esac
+            echo
+          }
+          {
+            compare "Unit test modules: MODULE_TIMINGS in scripts/run-python-tests.py (refresh: scripts/py scripts/python-timings.py --recent 10)" \
+              scripts/py scripts/python-timings.py --recent 10 --stale
+          } >"$RUNNER_TEMP/report"
+          cat "$RUNNER_TEMP/report"
+          delim="RECORDED_TIMES_$(openssl rand -hex 16)"
+          {
+            echo "stale=$stale"
+            printf 'report<<%s\n' "$delim"
+            cat "$RUNNER_TEMP/report"
+            printf '\n%s\n' "$delim"
+          } >>"$GITHUB_OUTPUT"
+          exit "$failed"
+
+  report:
+    name: report stale recorded times
+    # One open issue, not one per week. No checkout, since this job's token can write.
+    needs: compare
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && (needs.compare.result != 'success' || needs.compare.outputs.stale == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Two at once, from different refs too, could each find no open issue and open one.
+    concurrency: recorded-times-report
+    permissions:
+      issues: write
+    steps:
+      - name: Open or extend the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ needs.compare.outputs.report }}
+        run: |
+          set -eo pipefail
+          title="recorded times: CI's times are far off the records"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          report=${REPORT:-The comparison printed nothing, so no record was compared.}
+          details=$(printf '%s\n\n~~~text\n%s\n~~~' "$run_url" "$report")
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Still far off on $(date -u +%Y-%m-%d), at $GITHUB_SHA: $details"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The \`recorded-times-weekly.yml\` run compared the records at $GITHUB_SHA with CI's recent times. Refresh the records it names, with the command beside each heading, and close this. $details"
+          fi
