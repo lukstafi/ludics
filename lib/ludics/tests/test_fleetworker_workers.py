@@ -139,10 +139,11 @@ class OwnCheckout(unittest.TestCase):
         return ["local", name, "--target-repo", "o/r", "--kind", "codex", "--brief", self.brief, "--cwd", "/checkout",
                 "--status", os.path.join(self.dir, f"{name}.json")]
 
-    def call(self, cfg: Config, verb: str, args: list[str], refresh: Done) -> tuple[int, str, Any, Any]:
-        """The verb over a refresh that answered ``refresh``: its exit, stdout, and the refresh and exec mocks."""
+    def call(self, cfg: Config, verb: str, args: list[str], refresh: Done, replaced: Any = Replaced) -> tuple[int, str, Any, Any]:
+        """The verb over a refresh that answered ``refresh`` and an exec that raises ``replaced``: its exit,
+        stdout, and the refresh and exec mocks."""
         run = workers.cmd_launch if verb == "launch" else preflight.cmd_preflight
-        with (patch.object(preflight, "run_on", return_value=refresh) as far, patch.object(os, "execv", side_effect=Replaced) as execv,
+        with (patch.object(preflight, "run_on", return_value=refresh) as far, patch.object(os, "execv", side_effect=replaced) as execv,
               patch.object(signal, "signal"), patch.object(workers, "anchor_gate", return_value=7) as anchor,
               patch.object(workers, "run_on") as box,
               contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO())):
@@ -199,6 +200,12 @@ class OwnCheckout(unittest.TestCase):
                     with open(os.path.join(self.dir, f"{name}.json"), encoding="utf-8") as f:
                         status = json.load(f)
                     self.assertEqual((status["exit"], status["outcome"]), (1, "pre-start"))
+
+    def test_a_checkout_that_cannot_start_the_command_again_is_named_as_every_own_checkout_refusal_is(self) -> None:
+        """wavedrive.py tells a launch refused for this checkout by ``OWN_CHECKOUT`` (ludics#2179)."""
+        rc, out, _, _ = self.call(self.config(), "launch", self.spec("w"), Done(0, ""), OSError(13, "Permission denied"))
+        self.assertEqual((rc, out), (1, f"LAUNCH REFUSED local/w: {preflight.OWN_CHECKOUT}{self.dir} was refreshed, and the command"
+                                        f" cannot start again from it: {self.shim} (Permission denied)\n"))
 
     def test_the_refresh_waits_out_a_preflight_holding_the_lock_here(self) -> None:
         cfg = self.config(FLEET_BOXES="box a b", FLEET_PROBE_TIMEOUT="11", FLEET_FETCH_TIMEOUT="13")
