@@ -24,6 +24,7 @@ from ludics.tests import test_fleetworker_tiprun as tt
 from ludics.fleetworker.config import load_config
 from ludics.fleetworker.loopstatement import HEARTBEAT, Event, Statement
 from ludics.fleetworker.transport import Done
+from ludics.tests.madeonce import copied
 from ludics.tests.wave_harness import SCRIPT, captured, wave_data
 
 REPO = "o/staging"
@@ -132,6 +133,28 @@ def run_rec(n: int, state: str, verdict: str | None = None, sha: str = "", *, in
     return r
 
 
+def chain(directory: str) -> dict[str, str]:
+    """root - G - M1 (merges side S) - M2 - R: the chain a red at R walks. The commit of each name."""
+    origin = os.path.join(directory, "origin")
+    for d in (origin, os.path.join(directory, "reader")):
+        os.makedirs(d)
+        git(d, "init", "-q")
+    sha: dict[str, str] = {}
+    for name in ("root", "G"):
+        git(origin, "commit", "-q", "--allow-empty", "-m", f"{name} landed")
+        sha[name] = git(origin, "rev-parse", "HEAD")
+    git(origin, "checkout", "-q", "-b", "side")
+    git(origin, "commit", "-q", "--allow-empty", "-m", "side work")
+    sha["S"] = git(origin, "rev-parse", "HEAD")
+    git(origin, "checkout", "-q", "-")
+    git(origin, "merge", "-q", "--no-ff", "-m", "Merge pull request #11 from o/side", "side")
+    sha["M1"] = git(origin, "rev-parse", "HEAD")
+    for name in ("M2", "R"):
+        git(origin, "commit", "-q", "--allow-empty", "-m", f"{name} landed")
+        sha[name] = git(origin, "rev-parse", "HEAD")
+    return sha
+
+
 class Case(unittest.TestCase):
     """A repository with a first-parent history, a fake GitHub over it, and the driver around it."""
 
@@ -140,23 +163,7 @@ class Case(unittest.TestCase):
         self.dir = self.tmp.name
         self.origin = os.path.join(self.dir, "origin")
         self.scratch = os.path.join(self.dir, "reader")
-        for d in (self.origin, self.scratch):
-            os.makedirs(d)
-            git(d, "init", "-q")
-        # root - G - M1 (merges side S) - M2 - R: the chain a red at R walks.
-        self.sha: dict[str, str] = {}
-        for name in ("root", "G"):
-            git(self.origin, "commit", "-q", "--allow-empty", "-m", f"{name} landed")
-            self.sha[name] = git(self.origin, "rev-parse", "HEAD")
-        git(self.origin, "checkout", "-q", "-b", "side")
-        git(self.origin, "commit", "-q", "--allow-empty", "-m", "side work")
-        self.sha["S"] = git(self.origin, "rev-parse", "HEAD")
-        git(self.origin, "checkout", "-q", "-")
-        git(self.origin, "merge", "-q", "--no-ff", "-m", "Merge pull request #11 from o/side", "side")
-        self.sha["M1"] = git(self.origin, "rev-parse", "HEAD")
-        for name in ("M2", "R"):
-            git(self.origin, "commit", "-q", "--allow-empty", "-m", f"{name} landed")
-            self.sha[name] = git(self.origin, "rev-parse", "HEAD")
+        self.sha = copied(chain, self.dir).copy()
         self.gh = FakeGitHub(self.origin)
         self.gh.clock = lambda: self.now
         self.path = os.path.join(self.dir, "wave.json")

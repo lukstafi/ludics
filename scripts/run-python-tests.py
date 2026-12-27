@@ -52,6 +52,16 @@ touches the caller's environment. Closed list of what it changes, for this proce
     macOS. A run the watchdog ends leaves them behind.
 A tree whose lib/ has no such list fails at the import, before any test.
 
+Every such run also gives the programs its tests start compiled modules (#2276). scripts/py runs
+Python with -B, and a checkout other than ~/ludics keeps none (lib/ludics/bytecode.py), so each start
+compiled every module it imports, the larger part of a short command's time. kept_bytecode fills a new
+directory under the temp directory, removed with the run, and names it in PYTHONPYCACHEPREFIX; --all
+fills one for all its children. A module of the package is read from it only while its source hashes
+as it did (a checked-hash .pyc), so an edit runs, and a copy of the package elsewhere, whose path
+differs, is compiled at each start as before. The standard library's modules are in it too, since the
+variable turns Python away from their own __pycache__. A tree without the package gets none, and
+after a fill that fails, or takes more than FILL_SECONDS, the run compiles at each start.
+
 Headroom check (check_headroom / --check-headroom): sums each shard's recorded
 Ubuntu baseline seconds, scales by SLOW_RUNNER_SCALE (1.4, from the slow Ubuntu
 runner ratio measured in #1336), and refuses when any shard leaves less than
@@ -535,6 +545,59 @@ FOREIGN_FORMS = {
 }
 
 
+# Run by a second interpreter, so that this one imports nothing of the package. The package's modules are
+# compiled first, by hash, so that no import writes a .pyc of one that is checked by time alone; a compile
+# that fails fails the fill. The imports are for the standard library's .pyc, which no test edits.
+FILL_BYTECODE = """\
+import importlib, py_compile, sys
+from pathlib import Path
+lib = Path(sys.argv[1])
+sys.path.insert(0, str(lib))
+paths = [path for path in sorted((lib / "ludics").rglob("*.py")) if "tests" not in path.relative_to(lib).parts]
+for path in paths:
+    py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+for path in paths:
+    parts = path.relative_to(lib).with_suffix("").parts
+    if parts[-1] == "__main__":
+        continue
+    try:
+        importlib.import_module(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    except Exception:
+        pass  # for the module's own tests to report
+"""
+
+
+FILL_SECONDS = 60  # a fill takes about 1.5; it runs before the tests' watchdog is armed
+
+
+@contextmanager
+def kept_bytecode(lib: Path) -> Iterator[None]:
+    """Compiled modules for the programs the tests start (the module docstring)."""
+    if not (lib / "ludics" / "__init__.py").is_file():
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix="ludics-tests-bytecode.", ignore_cleanup_errors=True) as directory:
+        env = {name: value for name, value in os.environ.items() if name != "PYTHONDONTWRITEBYTECODE"}
+        env["PYTHONPYCACHEPREFIX"] = os.path.realpath(directory)
+        no_path = ["-P"] if sys.version_info >= (3, 11) else []
+        try:
+            subprocess.run([sys.executable, "-X", "utf8", *no_path, "-c", FILL_BYTECODE, str(lib)], env=env, check=True,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=FILL_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            yield
+            return
+        before = os.environ.get("PYTHONPYCACHEPREFIX")
+        os.environ["PYTHONPYCACHEPREFIX"] = env["PYTHONPYCACHEPREFIX"]
+        try:
+            yield
+        finally:
+            if before is None:
+                del os.environ["PYTHONPYCACHEPREFIX"]
+            else:
+                os.environ["PYTHONPYCACHEPREFIX"] = before
+
+
 @contextmanager
 def foreign_env() -> Iterator[None]:
     """--foreign-env (the module docstring). Restores nothing: the run is the process's last act."""
@@ -707,7 +770,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as error:
             parser.error(str(error))
         sys.path.insert(0, str(root))
-        with foreign_env() if args.foreign_env else nullcontext():
+        # --all has filled the one its children, which carry a token, inherit.
+        with kept_bytecode(root) if args.token is None else nullcontext(), \
+                foreign_env() if args.foreign_env else nullcontext():
             return 0 if run_modules(selected, args.token).wasSuccessful() else 1
 
     try:
@@ -718,7 +783,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.all:
         try:
             all_modules = modules(root)
-            return run_all_shards(all_modules, cuts, foreign=args.foreign_env)
+            select(all_modules, cuts, f"0/{len(cuts) + 1}")  # a bad cut refuses before anything is spawned
+            with kept_bytecode(root):
+                return run_all_shards(all_modules, cuts, foreign=args.foreign_env)
         except ValueError as error:
             print(f"run-python-tests.py: {error}", file=sys.stderr)
             return 1
@@ -758,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
     index, total = map(int, args.shard[0].split("/"))
     record(f"Python shard {index}/{total}: {len(selected)} modules")
     sys.path.insert(0, str(root))
-    with foreign_env() if args.foreign_env else nullcontext():
+    with kept_bytecode(root), foreign_env() if args.foreign_env else nullcontext():
         return 0 if run_modules(selected).wasSuccessful() else 1
 
 

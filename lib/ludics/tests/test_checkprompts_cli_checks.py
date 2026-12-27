@@ -2150,14 +2150,18 @@ class CeilingsTest(Case):
 
     # The registers are the ones --ceilings prints, so the form under test is the one the tool writes.
     def test_a_branch_adding_or_dropping_an_entry_rebases_with_its_neighbours_change(self) -> None:
-        def register(held: dict[str, int]) -> str:
+        @functools.cache  # most of the cases below share the registers they compare
+        def printed(*held: tuple[str, int]) -> str:
             root = tempfile.mkdtemp(dir=self.root)
             write(os.path.join(root, CEILINGS), "# ceilings\n\n")
-            for name, n in held.items():
+            for name, n in held:
                 write(os.path.join(root, name, "SKILL.md"), "word " * n + "\n")
             result = run(CP, "--ceilings", root)
             self.assertEqual(result.rc, 0, result.out)
             return result.out
+
+        def register(held: dict[str, int]) -> str:
+            return printed(*sorted(held.items()))
 
         def apart(text: str) -> str:
             """``text`` in #1732's form, a blank line between entries: the control."""
