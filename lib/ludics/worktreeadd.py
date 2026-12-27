@@ -120,12 +120,12 @@ half_written() {
 branch_kept() {
   local ref="refs/heads/$2" at
   if git -C "$1" symbolic-ref --quiet "$ref" >/dev/null 2>&1; then
-    echo "$ref is a symbolic ref by now, which is not deleted"
+    printf '%s\n' "$ref is a symbolic ref by now, which is not deleted"
   elif git -C "$1" show-ref --verify --quiet "$ref"; then
     if at=$(git -C "$1" rev-parse --verify --quiet "$3^{commit}"); then
-      at=$(git -C "$1" update-ref --no-deref -d "$ref" "$at" 2>&1) || echo "${at:-$ref was not deleted}"
+      at=$(git -C "$1" update-ref --no-deref -d "$ref" "$at" 2>&1) || printf '%s\n' "${at:-$ref was not deleted}"
     else
-      echo "$ref is not deleted: $3 names no commit by now"
+      printf '%s\n' "$ref is not deleted: $3 names no commit by now"
     fi
   fi
 }
