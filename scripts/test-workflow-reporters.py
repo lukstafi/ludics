@@ -313,6 +313,7 @@ class RecordedTimesReport(unittest.TestCase):
         self.assertNotIn(": write", compare)
         self.assertIn("\n      actions: read\n", compare)
         self.assertIn("\n      issues: write\n", report)
+        self.assertIn("\n    concurrency: recorded-times-report\n", report)
         self.assertNotIn("uses:", report)
 
 

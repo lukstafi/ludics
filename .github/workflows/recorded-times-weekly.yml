@@ -26,7 +26,6 @@ on:
 permissions:
   contents: read
 
-# Two runs at once could each find no open issue and open one.
 concurrency:
   group: recorded-times-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -84,6 +83,8 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.compare.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Two at once, from different refs too, could each find no open issue and open one.
+    concurrency: recorded-times-report
     permissions:
       issues: write
     steps:

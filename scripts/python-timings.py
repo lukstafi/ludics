@@ -173,7 +173,7 @@ def suggest(modules: list[str], table: dict[str, float], count: int) -> list[str
 def far_off(recorded: float, measured: float) -> bool:
     """Whether the longer time is FAR_OFF_RATIO times the shorter one and FAR_OFF_SECONDS above it."""
     low, high = sorted((recorded, measured))
-    return high >= FAR_OFF_RATIO * low and round(high - low, 1) >= FAR_OFF_SECONDS
+    return round(high - FAR_OFF_RATIO * low, 6) >= 0 and round(high - low, 6) >= FAR_OFF_SECONDS
 
 
 def stale(table: dict[str, float], runs: list[dict[str, Decimal]]) -> bool:
@@ -205,6 +205,8 @@ def report(ids: list[int], stale_only: bool = False) -> int:
         raise ValueError("workflow matrix does not match the checked-in cuts")
     shards.select(modules, cuts, f"0/{len(parts)}")
     runs = [read_run(i) for i in ids]
+    if not any(name in run for run in runs for name in modules):
+        raise ValueError("no run ran a module of this checkout")
     old = shards.MODULE_TIMINGS
     table: dict[str, float] = {}
     for name in modules:

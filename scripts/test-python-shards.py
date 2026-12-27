@@ -216,6 +216,8 @@ class Timings(unittest.TestCase):
         self.assertEqual(lines(right | {"t.test_a": 35.0}), (1, [half]))
         self.assertEqual(lines(right | {"t.test_b": 60.0}),
                          (1, ["t.test_b: recorded 60.0 s, takes 20.0 s in CI (median of 1)"]))
+        # The ratio itself counts, though 1.5 x 2.2 is a little over 3.3 in binary.
+        self.assertTrue(timings.far_off(2.2, 3.3))
         # A slow runner's 1.3, and a module of rounding size, are not news.
         self.assertEqual(lines(right | {"t.test_a": 53.9, "t.test_c": 2.1}), (0, []))
         # Without a record, only a module over its 5 s charge is: t.test_c takes 3 s.
@@ -223,6 +225,15 @@ class Timings(unittest.TestCase):
                          (1, ["t.test_b: no record, charged 5.0 s, takes 20.0 s in CI (median of 1)"]))
         self.assertEqual(lines(right | {"t.test_a": 35.0}, "--recent", "3")[1],
                          ["t.test_a: recorded 35.0 s, takes 70.0 s in CI (median of 3)"])
+
+    def test_runs_of_no_module_here_are_no_comparison(self):
+        for job in self.logs:
+            self.logs[job] = self.logs[job].replace("t.test_", "old.test_")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as error:
+            self.cli("31", "--stale", records=dict.fromkeys(self.names, 1.0))
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("no run ran a module of this checkout", err.getvalue())
 
     def test_stale_names_a_cut_that_fails_at_ci_s_times(self):
         """Records each under the ratio, whose sum still takes a shard past its headroom."""
