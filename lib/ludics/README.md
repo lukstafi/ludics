@@ -668,6 +668,7 @@ cli.py proc.py
     lib/ludics/tests/test_checkbidi.py
     lib/ludics/tests/test_checkmkdir.py
     lib/ludics/tests/test_checkpspipe.py
+    lib/ludics/tests/test_postmergecleanup.py
     lib/ludics/tests/test_trackedfiles.py
     lib/ludics/tests/test_agecheck.py
     lib/ludics/tests/test_planclaim.py
