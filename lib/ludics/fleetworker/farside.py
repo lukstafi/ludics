@@ -1329,7 +1329,12 @@ for sibling in $cross; do
   if [ "$crc" -eq 124 ]; then cross_down="$cross_down $sibling(no answer in ${cross_timeout}s)"; continue; fi
   if said=$(ssh_refused "$crc" "$err"); then cross_unnamed="$cross_unnamed $sibling(ssh: $said)"; continue; fi
   if said=$(ssh_denied "$err"); then
-    note "no non-interactive ssh to $sibling from $BOX: $(printf '%s' "$said" | cut -c1-100) (provision the key, ludics-lite#57)"
+    # A changed host key may be another machine answering, so its advice puts the check before the repair.
+    case "$said" in
+      'Host key verification failed.') advice="compare the host key $sibling presents with the one read on that box itself, and only if they match correct its known_hosts entry on $BOX" ;;
+      *) advice="provision the key" ;;
+    esac
+    note "no non-interactive ssh to $sibling from $BOX: $(printf '%s' "$said" | cut -c1-100) ($advice, ludics-lite#57)"
   else cross_down="$cross_down $sibling"; fi
 done
 # GitHub credential (ludics-lite#360): a worker on this box pushes and opens its PR with this
