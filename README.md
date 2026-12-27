@@ -54,9 +54,8 @@ The loop skips `routines/`, whose contents are cloud-routine prompts rather than
 Routines and Lab script sections. It skips `lib/` too: that is the Python package the scripts
 run through `scripts/py` (ludics-lite#403), reached from the checkout, never as a skill, and
 `docs/`, which holds the design decisions ledger. Rerun the loop after adding a skill. The
-preflight below refuses a box that lacks a skill's link, except `cross-coordinator`'s, which only the
-box of that session needs, `issue-planning`'s, which only a box that plans needs, and
-`ocannl-sweep`'s, which only the lab host needs. Replace
+preflight below refuses a box that lacks the link of a skill a worker needs (`worker_skills` in
+`lib/ludics/fleetworker/farside.py`), and one whose link to any skill points elsewhere. Replace
 any pre-existing real directory in `~/.claude/skills/` by hand first, and diff it against this
 copy, since a divergent local edit may be a fix worth keeping.
 
@@ -952,8 +951,9 @@ tree-rooted path in a backticked span exists, as does the heading a `.md` path f
 `, *Heading*` names; no line holds a step a PR retired from SKILL.md's *The brief*; and no part in
 `shared/`, which every worker kind's brief renders, names a runtime (#1631; the lists and the
 boundary are in its `brieftemplate` module's header). It holds every `SKILL.md` and
-`references/*.md` to a word ceiling, one line a file in `scripts/prompt-word-ceilings.txt`, a
-blank line between entries so that sibling branches' edits merge (#1732), counted as
+`references/*.md` to a word ceiling, one line a file in `scripts/prompt-word-ceilings.txt`,
+each between a comment naming its file and a blank line so that sibling branches' edits merge
+(#1732, #2190), counted as
 `LC_ALL=C wc -w` counts (#1479): a file over its line, or with none, is refused, so a PR that
 adds words cuts or moves others, or raises its line where the diff shows it. Its CLI suite — split across
 `lib/ludics/tests/test_checkprompts_cli.py` and `lib/ludics/tests/test_checkprompts_cli_checks.py`

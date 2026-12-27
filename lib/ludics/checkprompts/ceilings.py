@@ -22,20 +22,22 @@ The boundary is a fail-closed allowlist. What this reads, and nothing else:
   blank in it is written as it is. Any other line is refused by its number. So is a second line
   for one path, and a line whose path is not a prompt file the first item reads (a file that
   moved, a ``wc`` total, a ``./`` spelling, a trailing blank, a file outside the patterns).
-  An entry on the line right after another entry is refused too (#1732): git merges two changes
-  only with an unchanged line between them, so the line between entries (a blank one, as
-  ``--ceilings`` prints it) is what lets two branches change neighbouring ceilings and rebase onto
-  each other cleanly. Two branches that change one entry still conflict, and so may a branch that
-  adds or drops an entry with one that changes its neighbour.
+  Each entry stands between two lines of its own, as ``--ceilings`` prints it: the comment
+  ``# <path>`` right above it and a blank line right below it, the last entry's included. An entry
+  without either is refused (#1732, #2190). Git merges two changes only with an unchanged line
+  between them. The comment is that line for an entry added or dropped above, since no two of them
+  are alike, and the blank line is it for one added or dropped below; so a branch that changes a
+  ceiling merges with one that changes, adds or drops its neighbour. Two branches that change one
+  entry, or add different ones at one place, still conflict.
   A prompt file whose path opens with a blank or holds a line break has no line that could spell
   it, so it is refused by name, to be renamed.
 
 THE REGISTER AT SIZE (``check-prompts.sh --ceilings [root]``, #1553): ``register_at_size`` prints
 the register the first item's files need at their sizes today, so lowering lines after a trim is
 one command and its globs are this check's. It prints the register's opening lines up to its first
-entry (its comment and blank lines) verbatim, then one ``<words> <path>`` line per prompt file, a
-blank line between two, in ``PATTERNS`` order, each pattern's matches byte-sorted: the order this
-register was made in. A
+entry (its comment and blank lines, less the comment that names that entry) verbatim, then one
+``<words> <path>`` line per prompt file between its two lines, in ``PATTERNS`` order, each pattern's
+matches byte-sorted: the order this register was made in. A
 line over its file's ceiling today prints the file's size, a raise for the diff to show (and the
 review checkpoint to quote, ``ceiling_raises`` below). A path no register line could spell, or a
 file that cannot be read, is refused by name (as ``printf %q`` writes it) with exit 1, and so is a register that exists and is
@@ -78,6 +80,11 @@ def words(text: str) -> int:
     return sum(1 for _ in WORD.finditer(text))
 
 
+def name_line(rel: str) -> str:
+    """The comment that stands right above ``rel``'s entry."""
+    return f"# {rel}"
+
+
 def ceilings_of(text: str) -> dict[str, int]:
     """The register's entries, path to ceiling: the first ``ENTRY`` line of each path, nothing else."""
     found: dict[str, int] = {}
@@ -117,6 +124,9 @@ def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
     lines: list[str] = []
     for line in records(text or ""):
         if not SKIPPED.fullmatch(line):
+            first = ENTRY.fullmatch(line)
+            if first is not None and lines[-1:] == [name_line(first.group(2))]:
+                lines.pop()
             break
         lines.append(line)
     refused: list[str] = []
@@ -129,9 +139,7 @@ def register_at_size(tree: Tree) -> tuple[list[str], list[str]]:
         elif body is None:
             refused.append(f"{shell_quote(u(rel))}: cannot be read to count its words")
         else:
-            if entries:
-                entries.append("")
-            entries.append(f"{words(body)} {rel}")
+            entries += [name_line(rel), f"{words(body)} {rel}", ""]
     return lines + entries, refused
 
 
@@ -148,8 +156,8 @@ def check_ceilings(report: Report, tree: Tree, *, required: bool) -> None:
     known = set(files)
     ceiling: dict[str, int] = {}
     bad = False
-    entry_at = 0  # the last entry's line number
-    for n, line in enumerate(records(text), 1):
+    lines = records(text)
+    for n, line in enumerate(lines, 1):
         if SKIPPED.fullmatch(line):
             continue
         m = ENTRY.fullmatch(line)
@@ -157,11 +165,6 @@ def check_ceilings(report: Report, tree: Tree, *, required: bool) -> None:
             report.ko(CEILINGS, f"line {n}: not '<ceiling> <path>' (a decimal word count, blanks, the path)")
             bad = True
             continue
-        if entry_at and entry_at == n - 1:
-            report.ko(CEILINGS, f"line {n}: no blank line between this entry and the one above, so two branches"
-                                " that change them would conflict: add one")
-            bad = True
-        entry_at = n
         rel = m.group(2)
         if rel in ceiling:
             report.ko(CEILINGS, f"line {n}: a second ceiling for {rel}")
@@ -171,6 +174,15 @@ def check_ceilings(report: Report, tree: Tree, *, required: bool) -> None:
             bad = True
         else:
             ceiling[rel] = int(m.group(1))
+            # `lines` is 0-based: the line above entry n is lines[n - 2], the one below it lines[n].
+            if n < 2 or lines[n - 2] != name_line(rel):
+                report.ko(CEILINGS, f"line {n}: the line right above this entry is not '{name_line(rel)}', so a branch"
+                                    " that adds or drops the entry above would conflict with one that changes this one: add it")
+                bad = True
+            if n >= len(lines) or lines[n].strip(WS):
+                report.ko(CEILINGS, f"line {n}: no blank line right below this entry, so a branch that adds or drops"
+                                    " the entry below would conflict with one that changes this one: add it")
+                bad = True
     for rel in files:
         if rel[:1] in WS or "\n" in rel:
             # A register line could not spell it: the blank run after the count would take it.
@@ -184,7 +196,8 @@ def check_ceilings(report: Report, tree: Tree, *, required: bool) -> None:
             continue
         have = words(body)
         if rel not in ceiling:
-            report.ko(rel, f"has no word ceiling in {CEILINGS}: add the line '{have} {rel}', between blank lines")
+            report.ko(rel, f"has no word ceiling in {CEILINGS}: add the line '{have} {rel}', between the line"
+                           f" '{name_line(rel)}' and a blank line")
             bad = True
         elif have > ceiling[rel]:
             report.ko(

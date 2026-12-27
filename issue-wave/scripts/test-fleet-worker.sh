@@ -1626,38 +1626,50 @@ expect "...and the codex preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --codex --no-probe
 expect "...and the native-gemini preflight" 0 "PREFLIGHT OK" -- \
   env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --native-gemini --no-probe
-# The skills only the cross-coordinator's box, a planning box or the lab host needs: the preflight passes without their link, and holds one that
-# is there to this checkout.
-unlinked_ok="cross-coordinator issue-planning ocannl-sweep"
-for s in $unlinked_ok; do
-  grep -Fqx -- "$s" <<<"$tree_skills" || ko "$s, whose link the preflight may miss, is no skill of the tree"
+# The skills a worker needs, stated here as well so that one dropped from the preflight's list shows.
+# Every other skill's link may be missing, and is held to this checkout when it is there; the scratch
+# skills are ones no worker runs, landed with no change to the preflight (ludics#2190). One's name is
+# two needed names with a blank between, the other's is a glob and a regular expression.
+worker_skills=(after-merge issue-wave ship-pr wait-and-proceed)
+scratch_skills=("ship-pr wait-and-proceed" "plans[2]")
+for s in "${scratch_skills[@]}"; do
+  mkdir "$real_home/ludics/$s" && echo "# $s" > "$real_home/ludics/$s/SKILL.md" &&
+    ln -s "$real_home/ludics/$s" "$real_home/.claude/skills/$s" || ko "could not write the scratch skill $s (setup, not the launcher)"
+done
+git -C "$real_home/ludics" add -A && git -C "$real_home/ludics" commit -q -m "new skills" && git -C "$real_home/ludics" push -q origin main ||
+  ko "could not land the scratch skills (setup, not the launcher)"
+other_skills=()
+while IFS= read -r s; do
+  for needed in "${worker_skills[@]}"; do [ "$s" != "$needed" ] || continue 2; done
+  other_skills+=("$s")
+done <<EOF
+$tree_skills
+EOF
+for s in ${other_skills[@]+"${other_skills[@]}"} "${scratch_skills[@]}"; do
+  s_re=$(sed 's/[][\\.*^$]/\\&/g' <<<"$s")   # expect matches a regular expression
   rm "$real_home/.claude/skills/$s"
   expect "a box without $s's link passes the claude preflight" 0 "PREFLIGHT OK" -- \
     env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
   ln -sfn "$real_home/ludics/ship-pr" "$real_home/.claude/skills/$s"
-  expect "...while one linked to another skill refuses" 1 "skills/$s -> .*/ship-pr (not " -- \
+  expect "...while one linked to another skill refuses" 1 "skills/$s_re -> .*/ship-pr (not " -- \
     env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
   ln -sfn "$real_home/ludics/gone" "$real_home/.claude/skills/$s"
-  expect "...and so does a dangling one" 1 "skills/$s -> missing/not a link" -- \
+  expect "...and so does a dangling one" 1 "skills/$s_re -> missing/not a link" -- \
     env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe
   ln -sfn "$real_home/ludics/$s" "$real_home/.claude/skills/$s"
 done
 unverified_skills=""
-while IFS= read -r s; do
-  [ -n "$s" ] || continue
-  case " $unlinked_ok " in *" $s "*) continue ;; esac
+for s in "${worker_skills[@]}"; do
   rm "$real_home/.claude/skills/$s"
   missing_out=$(env -u FLEET_SKILLS_REPO HOME="$real_home" "$FW" preflight testbox --no-probe 2>&1); missing_rc=$?
   if [ "$missing_rc" -ne 1 ] || ! grep -Fq ".claude/skills/$s -> missing" <<<"$missing_out"; then
     unverified_skills="$unverified_skills $s"
   fi
   ln -sfn "$real_home/ludics/$s" "$real_home/.claude/skills/$s"
-done <<EOF
-$tree_skills
-EOF
+done
 [ -z "$unverified_skills" ] \
-  && ok "production preflight refuses every other skill link derived from the tree when it is missing" \
-  || ko "production preflight did not refuse these missing derived skill links:$unverified_skills"
+  && ok "production preflight refuses the missing link of each skill a worker needs" \
+  || ko "production preflight did not refuse these missing links of skills a worker needs:$unverified_skills"
 }
 section_left   # here, so the shared setup below is not timed as this section
 
@@ -2997,18 +3009,17 @@ expect "launch runs the preflight on the box and refuses a dirty served tree" 1 
   "$FW" launch testbox w1 --target-repo example/project --kind claude --brief "$brief" --repo "$proj" --branch claude/w1
 git -C "$repo" checkout -q -- .
 # ludics#2113: the served checkout the launcher itself runs from, one commit behind a new top-level
-# skill that this HOME does not link and only the new preflight exempts. The dispatcher copy is made
-# a served checkout of its own, with an origin; $HOME's links point at it for these cases alone.
+# skill that this HOME does not link and that only the old preflight requires. The dispatcher copy is
+# made a served checkout of its own, with an origin; $HOME's links point at it for these cases alone.
 own="$TMP/own skills"; ownup="$TMP/own-up"
 link_skills() { # <checkout>
   local s
   for s in issue-wave ship-pr wait-and-proceed after-merge; do ln -sfn "$1/$s" "$HOME/.claude/skills/$s"; done
 }
-own_lands() { # <skill>: the origin gains a top-level skill, exempt in the preflight of the same commit
-  # Found by the exemption itself: the fixture reads that one line, wherever the preflight's text lives.
-  local far; far=$(grep -rl --include='*.py' 'issue-planning|ocannl-sweep' "$ownup/lib/ludics") && [ -f "$far" ] || ko "no one file exempts a skill (setup)"
+own_lands() { # <skill>: the origin gains a top-level skill, off the preflight's list in the same commit
   mkdir "$ownup/$1" && echo "# $1" > "$ownup/$1/SKILL.md" &&
-    sed "s/issue-planning|ocannl-sweep/$1|&/" "$far" > "$TMP/own-far" && ! cmp -s "$TMP/own-far" "$far" && cat "$TMP/own-far" > "$far" &&
+    sed "s/^\(worker_skills=.*\) $1/\1/" "$ownup/$own_far" > "$TMP/own-far" && ! cmp -s "$TMP/own-far" "$ownup/$own_far" &&
+    cat "$TMP/own-far" > "$ownup/$own_far" &&
     git -C "$ownup" add -A && git -C "$ownup" commit -q -m "$1" && git -C "$ownup" push -q origin main || ko "could not land $1 (setup)"
 }
 own_behind() { [ "$(git -C "$own" rev-parse HEAD)" = "$(git -C "$ownup" rev-parse HEAD~1)" ] || ko "the served checkout is not one commit behind (setup)"; }
@@ -3017,6 +3028,10 @@ OWN=(env FLEET_SKILLS_REPO="$own" "$own/issue-wave/scripts/fleet-worker.sh")
 cp -R "$TMP/dispatcher" "$own" && for s in issue-wave ship-pr wait-and-proceed after-merge; do
   mkdir -p "$own/$s" && echo "# $s" > "$own/$s/SKILL.md" || ko "could not write the served $s (setup)"
 done
+# Found by the list itself: the fixture edits that one line, wherever the preflight's text lives.
+own_far=$(cd "$own" && grep -rl --include='*.py' '^worker_skills=(' lib/ludics) && [ -f "$own/$own_far" ] || ko "no one file lists the skills a worker needs (setup)"
+sed 's/^\(worker_skills=(.*\))$/\1 fresh-skill fresher-skill freshly-skill freshest-skill)/' "$own/$own_far" > "$TMP/own-far" &&
+  ! cmp -s "$TMP/own-far" "$own/$own_far" && cat "$TMP/own-far" > "$own/$own_far" || ko "could not list the skills to land (setup)"
 git init -q --bare -b main "$TMP/own.git" && git -C "$own" init -q -b main && git -C "$own" add -A && git -C "$own" commit -q -m served &&
   git -C "$own" remote add origin "$TMP/own.git" && git -C "$own" push -q -u origin main && git clone --no-local -q "$TMP/own.git" "$ownup" ||
   ko "could not stage the coordinator's served checkout (setup)"

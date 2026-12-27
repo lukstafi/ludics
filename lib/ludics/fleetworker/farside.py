@@ -1167,14 +1167,19 @@ if [ $? -eq 2 ]; then echo "PREFLIGHT REFUSED $BOX: no skills checkout at $repo"
 # directory of THIS checkout - compared as resolved paths, so neither a link through `..` nor two
 # links swapped within the checkout can pass. Deriving this set from SKILL.md keeps a new skill
 # from falling outside preflight while the README's top-level install glob starts serving it.
-# A skill no worker runs is named in the `case`: its link may be missing, so that landing it stops
-# no launch on a box where nobody has rerun the README's loop, but a link that is there is held as any other.
+# Only a skill in `worker_skills` must have its link: a brief names issue-wave's scripts by that path,
+# and a worker's CLI discovers `cli_skills`. Any other skill's link may be missing, so that landing one
+# stops no launch on a box where nobody has rerun the README's loop, but a link that is there is held.
+# Names are compared whole: a skill's name may hold a blank.
+cli_skills=(ship-pr wait-and-proceed after-merge)
+worker_skills=(issue-wave "${cli_skills[@]}")
+worker_needs() { local w; for w in "${worker_skills[@]}"; do [ "$w" != "$1" ] || return 0; done; return 1; }
 canon=$(cd "$repo" && pwd -P)
 resolved() { [ -L "$1" ] && (cd -P "$1" 2>/dev/null && pwd -P); }
 for skill_dir in "$repo"/*; do
   [ -f "$skill_dir/SKILL.md" ] || continue
   s=${skill_dir##*/}
-  case "$s" in cross-coordinator|issue-planning|ocannl-sweep) [ -e "$HOME/.claude/skills/$s" ] || [ -L "$HOME/.claude/skills/$s" ] || continue ;; esac
+  worker_needs "$s" || [ -e "$HOME/.claude/skills/$s" ] || [ -L "$HOME/.claude/skills/$s" ] || continue
   t=$(resolved "$HOME/.claude/skills/$s")
   [ "$t" = "$canon/$s" ] || note "~/.claude/skills/$s -> ${t:-missing/not a link} (not $repo/$s)"
 done
@@ -1187,7 +1192,7 @@ case "$codex" in
      else tmux_ok=1; fi ;;
 esac
 if [ "$codex" = 1 ] || [ "$codex" = native ]; then
-  for s in ship-pr wait-and-proceed after-merge; do
+  for s in "${cli_skills[@]}"; do
     t=$(resolved "$HOME/.codex/skills/$s")
     [ "$t" = "$canon/$s" ] || note "~/.codex/skills/$s -> ${t:-missing/not a link} (README's Codex loop not run)"
   done
@@ -1198,7 +1203,7 @@ if [ "$codex" = 1 ] || [ "$codex" = native ]; then
     # below, in tmux, once the tmux checks have passed.
   fi
 elif [ "$codex" = gemini ] || [ "$codex" = native-gemini ]; then
-  for s in ship-pr wait-and-proceed after-merge; do
+  for s in "${cli_skills[@]}"; do
     t=$(resolved "$HOME/.gemini/config/skills/$s")
     [ "$t" = "$canon/$s" ] || note "~/.gemini/config/skills/$s -> ${t:-missing/not a link} (README's Antigravity loop not run)"
   done
