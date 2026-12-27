@@ -89,6 +89,7 @@ FILES = (
     "scripts/prompt-word-ceilings.txt",
     "scripts/python-test-cuts.txt",
     "scripts/python-timings.py",
+    "scripts/fleet-cut-report.py",
     "scripts/run-python-tests.py",
     "scripts/run-against-base.sh",
     "scripts/run-bash32.sh",

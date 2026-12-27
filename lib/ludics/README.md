@@ -424,6 +424,7 @@ scripts/wake-lab-idle.sh
     lib/ludics/tests/test_localci.py
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_bash5.py
+    lib/ludics/tests/test_fleetcutreport.py
 
 .github/workflows/api-contract.yml .github/workflows/base-watch-reusable.yml
 .github/workflows/recorded-times-weekly.yml .github/workflows/suite-map-weekly.yml
@@ -444,6 +445,7 @@ scripts/wake-lab-idle.sh
     lib/ludics/tests/test_owed.py
     lib/ludics/tests/test_prreview_base.py
     lib/ludics/tests/test_suitetrace.py
+    lib/ludics/tests/test_fleetcutreport.py
 
 ship-pr/scripts/run-pr-review-hostile.sh
     ship-pr/scripts/test-pr-review-hostile.py
@@ -553,8 +555,15 @@ ship-pr/SKILL.md
 scripts/prompt-word-ceilings.txt
     lib/ludics/tests/test_checkprompts_cli_checks.py
 
-scripts/python-test-cuts.txt scripts/python-timings.py
+scripts/python-test-cuts.txt
     scripts/test-python-shards.py
+
+scripts/python-timings.py
+    scripts/test-python-shards.py
+    lib/ludics/tests/test_fleetcutreport.py
+
+scripts/fleet-cut-report.py
+    lib/ludics/tests/test_fleetcutreport.py
 
 scripts/run-python-tests.py
     scripts/test-python-shards.py
@@ -630,15 +639,18 @@ owed.py
     lib/ludics/tests/test_cijobs.py
     lib/ludics/tests/test_bash5.py
     lib/ludics/tests/test_suitetrace.py
+    lib/ludics/tests/test_fleetcutreport.py
 
 cijobs.py
     lib/ludics/tests/test_cijobs.py
     lib/ludics/tests/test_localci.py
     lib/ludics/tests/test_bash5.py
     lib/ludics/tests/test_suitetrace.py
+    lib/ludics/tests/test_fleetcutreport.py
 
 bash5.py
     lib/ludics/tests/test_bash5.py
+    lib/ludics/tests/test_fleetcutreport.py
 
 suitetrace.py
     lib/ludics/tests/test_suitetrace.py

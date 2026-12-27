@@ -368,8 +368,8 @@ jobs:
         run: |
           set -eo pipefail
           suite_title="Git Bash suite failed"
-          # Even twelve stalled reads (jobs and eleven rows) leave over two
-          # minutes of the five-minute job for the issue lookup and post.
+          # Even sixteen stalled reads (jobs and fifteen rows) leave over 100
+          # seconds of the five-minute job for the issue lookup and post.
           read_details() {
             timeout -k 2 10 gh api --paginate "$1"
           }

@@ -307,7 +307,9 @@ class RecordedTimesReport(unittest.TestCase):
                                (1, (1, "stale=false"), "No comparison was made (exit 1).")):
             status, stale, report, calls = self.compare(rc)
             self.assertEqual((status, stale), want)
-            self.assertEqual(calls, ["scripts/python-timings.py --recent 10 --stale"])
+            self.assertEqual(calls, ["scripts/python-timings.py --recent 10 --stale",
+                                     "scripts/fleet-cut-report.py skill-scripts.yml --recent 10 --stale",
+                                     "scripts/fleet-cut-report.py macos-weekly.yml --recent 3 --stale"])
             self.assertIn("MODULE_TIMINGS", report.splitlines()[0])
             self.assertEqual(report.splitlines()[-1:], [last], report)
             for existing in ("", "123"):
@@ -323,19 +325,19 @@ class RecordedTimesReport(unittest.TestCase):
                     self.assertIn("https://example.invalid/fixture/repository/actions/runs/42", body)
         self.assertIn("printed nothing", run_reporter(shell, "", "", report="")[1][-1])
 
-    def test_a_second_report_joins_and_neither_hides_the_other(self):
+    def test_another_report_joins_and_none_hides_another(self):
         for rc, second, want in ((0, "true", (0, "stale=false")), (0, "sh -c 'exit 3'", (0, "stale=true")),
                                  (3, "true", (0, "stale=true")), (3, "false", (1, "stale=true"))):
             with self.subTest(rc=rc, second=second):
-                *got, report, _ = self.compare(rc, f'compare "Launcher sections" {second}')
+                *got, report, _ = self.compare(rc, f'compare "Launch times" {second}')
                 self.assertEqual(tuple(got), want)
-                self.assertEqual([line[:9] for line in report.splitlines() if line.startswith("## ")], ["## Unit t", "## Launch"])
-                self.assertEqual(report.count("Nothing is far off."), (rc == 0) + (second == "true"))
+                self.assertEqual([line[:9] for line in report.splitlines() if line.startswith("## ")], ["## Unit t", "## Fleet ", "## Fleet ", "## Launch"])
+                self.assertEqual(report.count("Nothing is far off."), 3 * (rc == 0) + (second == "true"))
 
     def test_a_report_past_its_limit_leaves_the_next_one_whole(self):
         *_, report, _ = self.compare(3, "compare Launcher echo 'row 3: over its cap'", lines=2000)
         self.assertIn("\nCut here. ", report)
-        self.assertLess(len(report), 21000)
+        self.assertLess(len(report), 62000)  # three reports, in an issue that holds 65536
         self.assertIn("\n## Launcher\nrow 3: over its cap\n", report)
 
     def test_it_runs_weekly_and_hands_on_what_it_found(self):
