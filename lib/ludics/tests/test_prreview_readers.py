@@ -967,6 +967,8 @@ class NudgeRead(unittest.TestCase):
                                           comments=comments, reviews=[review(5, HEAD, iso(150)), *later],
                                           head_at=iso(500), created=iso(9000)))
                     self.assertEqual(got.tok, want, got.detail)
+                    # No rerun: the line is the findings', as it was.
+                    self.assertEqual("posted findings for head aaaaaaa at" in got.detail, want == "idle", got.detail)
         # With the comments unread, whether the rerun ended is not known, and the findings stand.
         unread = feeds(reactions=[reaction("+1", iso(400)), reaction("eyes", iso(50))],
                        reviews=[review(5, HEAD, iso(150))], head_at=iso(500), created=iso(9000))
