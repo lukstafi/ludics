@@ -7299,10 +7299,11 @@ if [ "$(id -u)" = 0 ]; then echo "SKIP: root opens every directory (the control'
   chmod 700 "$lwt/shut" && rm -rf "${lwt:?}/shut" || ko "could not remove the main run's shut directory"
 fi
 # Each run carries the leg's --deadline; the wrapper holding both runs carries none, so a main run
-# that spends most of it leaves the control its own: 2 s each under 3, which one bound over both would cut.
+# that spends most of it leaves the control its own: 6 s each under 11, which one bound over both would
+# cut, and which leaves each run 5 s for its start on a busy box.
 expect "a controlled leg gives each run the whole --deadline" 0 "control failed as required (exit 3)" -- \
-  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" --deadline 3 -- \
-  sh -c 'sleep 2; if [ -e broken ]; then exit 3; fi; exit 0'
+  leg --request leg-a --rev claude/topic --checkout "$lco" --worktree "$lwt" --control "$TMP/break.patch" --deadline 11 -- \
+  sh -c 'sleep 6; if [ -e broken ]; then exit 3; fi; exit 0'
 expect "the checkout spelled another way is still no worktree to move" 1 "is --checkout" -- \
   leg --request leg-a --rev main --checkout "$lwt" --worktree "$lwt/." -- tools/check.sh
 n=$(batches)
