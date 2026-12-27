@@ -6,9 +6,10 @@
 cijobs.py skips a job of skill-scripts.yml on a pull request when no line of the suite map
 (lib/ludics/README.md) sends the changed module there, so a line that is too short hides a broken
 change until main's push run. owed.py picks from the same lines the suites and launcher sections a
-worker runs before a push (#2103). ``run`` runs each suite of the skippable jobs on a traced clone of HEAD
-and writes one JSON file per run into OUT; ``judge`` holds this checkout's map against them and names
-each line that misses a job, and each run a line leaves out. .github/workflows/suite-map-weekly.yml runs both.
+worker runs before a push (#2103). ``run`` runs each suite of the skippable jobs, and each unit module
+(#2182), on a traced clone of HEAD and writes one JSON file per run into OUT; ``judge`` holds this
+checkout's map against them and names each line that misses a job, and each run a line leaves out.
+.github/workflows/suite-map-weekly.yml runs both.
 
 THE TRACE. HOOK is appended to the clone's ``lib/ludics/__init__.py``, so each interpreter that
 imports the package records from its start, in whatever copy of it a suite makes and under whatever
@@ -17,6 +18,14 @@ call), except while a module is being imported, and each module file that packag
 (registry.py and boardstore.py are sent to a box that way). A trace of file opens alone cannot serve:
 every fleet verb imports nearly all of fleetworker/, so it would send every such module to every job
 that runs a verb.
+
+THE FILES. A run also records which tracked files of its clone were read, by their access times: each is
+set back before the run, and a read moves it. That costs the suite nothing, where a system-call trace
+slows it several times over. It shows reads through a link and by any program, a copy of the file among
+them, and a file the run replaced or removed counts as read. Not seen: a read of the commit rather
+than the file (``git show``, ``git clone``), and of a file that git ignores or a suite makes. The modified time
+is set back with it, so git's own index stays fresh and its ``status`` reads no file. Refused (exit 2): a
+file system that keeps no access times, or where ``cp`` or Python's copy shares the blocks and reads nothing.
 
 THE BOUNDARY (closed). ``judge`` counts a module as run by a job when, in a suite of that job,
 - a function of the module was called, or its file was opened as text; or
@@ -35,7 +44,8 @@ Not seen, and so never reported:
   ``owed.CONFIG_PARTS``, which narrow only an added field and take its reader's line too;
 - the lines of ``FILES`` and of the templates, which name no module;
 - a line that names more than runs, and a job that has the suite's job but not its section;
-- the jobs that run for every change below lib/ (PACKAGE_JOBS), and .ps1 suites, which run no Python.
+- the jobs that run for every change below lib/ (PACKAGE_JOBS), and .ps1 suites, which run no Python;
+- the suites of the jobs that run on every head (the guards' own), which no line sends anywhere in CI.
 
 THE LEFT OUT. ``judge`` also prints a LEFT OUT line for each line of the map whose module or part a run
 reaches, by the same two rules, and which does not select that run: a suite, or one section of it. What nearly
@@ -45,6 +55,17 @@ reads (lib/ludics/README.md); without exactly one the map is invalid, exit 2. A 
 shared setup. The share is of all the suite's sections, so when one was not traced to a pass, what is shared is
 unknown: a NOT REPORTED line names the suite, and none of its sections is. These lines change no exit status,
 as each such suite's job is judged above.
+
+A unit module is left out only of a line whose module it tests, by one of two rules: it reaches the module and
+an import statement of its own names it, or it reaches a name that at most FEW unit modules reach, the one
+number of the map's section that FEW reads. The rest reach it through another module's code, as nearly all
+of them reach cli.py: a break there shows in many of them, and CI runs all of them for any change below lib/.
+With a unit module that was not traced to a pass, how many reach a name is unknown, and a NOT REPORTED line
+stands for them all.
+
+THE READS. ``owed --carry`` lets a green stand by ``owed.INPUTS`` and ``owed.SECTION_READS``. A NOT AN INPUT
+line names each file a run read that would not void its green: the table has no entry for it, and no line of
+the map sends the file to the run. It changes no exit status either.
 
 THE VERDICT. ``judge`` exits 0 only when every suite was traced, each ended 0, and no line misses a
 job; 1 when a line does; 2 when a trace is missing, unreadable, of a suite that failed, or of a commit
@@ -66,11 +87,12 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -80,12 +102,17 @@ from typing import cast
 
 from ludics import cijobs, cli, fs, owed, proc, trackedfiles
 from ludics.checkprompts import suitemap as sm
+from ludics.checkprompts.bytes_view import lat, u
 from ludics.checkprompts.tree import Report, Tree
+from ludics.shellquote import shell_quote
 
 USAGE = "usage: scripts/py -m ludics.suitetrace (run OUT [--row I/N] [--jobs K] | judge OUT)"
 KNOB = re.compile(r"(?:.*_)?TEST_.*")  # as SHIP_PR_TEST_CASES, TEST_FLEET_WORKER_WATCH
 CUTS = "FLEET_WORKER_TEST_CUTS"  # the launcher's own cut list, which selects a section by its exact name
 SHARE = re.compile(r"Shared setup is what at least ([1-9][0-9]*)/([1-9][0-9]*) of a suite's sections reach\.")
+FEW = re.compile(r"A unit module is listed for what at most ([1-9][0-9]*) unit modules reach, and for what it imports\.")
+UNIT_MODULES = "the unit modules"
+OLD = 1_000_000_000  # the time each file of a clone is set back to; any past time does
 TEXT = "(text)"  # the name recorded for a module file opened as text
 PROBE = ("-m", "ludics.cijobs", "--paths", "README.md")
 PROBED = "cijobs.py"
@@ -129,14 +156,23 @@ def _suite_trace(hits: str) -> None:
             if path.startswith(here) and not importing(sys._getframe(1)):
                 note(path, "(text)")
 
-    monitoring.use_tool_id(4, "suitetrace")
-    monitoring.register_callback(4, monitoring.events.PY_START, start)
-    monitoring.set_events(4, monitoring.events.PY_START)
+    # Two: test_suitetrace.py traces copies of a package that carries this hook already.
+    tool = next((free for free in (4, 3) if monitoring.get_tool(free) is None), None)
+    if tool is None:
+        return
+    monitoring.use_tool_id(tool, "suitetrace")
+    monitoring.register_callback(tool, monitoring.events.PY_START, start)
+    monitoring.set_events(tool, monitoring.events.PY_START)
     sys.addaudithook(audit)
 
 
 _suite_trace(@HITS@)
 '''
+
+
+def shown(path: str) -> str:
+    """A path of the tree in a printed line: one word, on that line alone."""
+    return shell_quote(u(path))
 
 
 @dataclass(frozen=True)
@@ -150,13 +186,25 @@ class Item:
 
     @property
     def title(self) -> str:
+        """The run's name in its trace, the same under any locale."""
         return f"{self.suite} {self.section!r}" if self.section else self.suite
+
+    @property
+    def shown(self) -> str:
+        """Its name in a printed line, as shell_quote spells a path."""
+        return shown(self.suite) + (f" {self.section!r}" if self.section else "")
 
     @property
     def stem(self) -> str:
         return self.suite.replace("/", "%") + (f"%{self.index}" if self.section else "")
 
+    @property
+    def unit(self) -> bool:
+        return self.suite.startswith(owed.UNITS)
+
     def command(self) -> tuple[list[str], dict[str, str]]:
+        if self.unit:
+            return ["scripts/py", "scripts/run-python-tests.py", "--modules", Path(u(self.suite)).stem], {}
         prefix = ["python3"] if self.suite.endswith(".py") else []
         if not self.section:
             return [*prefix, self.suite], {}
@@ -166,10 +214,11 @@ class Item:
 
 def items(tree: Tree, jobs: cijobs.Jobs) -> list[Item]:
     found: list[Item] = []
-    for suite in sorted({suite for own in jobs.suites.values() for suite in own if not suite.endswith(".ps1")}):
+    units = {suite for suite in sm.suites(tree) if suite.startswith(owed.UNITS)}
+    for suite in sorted(units | {suite for own in jobs.suites.values() for suite in own if not suite.endswith(".ps1")}):
         names = sm.sections(tree, suite)
         if isinstance(names, str):
-            cli.exit_with(2, f"cannot read the sections of {suite}: {names}")
+            cli.exit_with(2, f"cannot read the sections of {shown(suite)}: {names}")
         found += [Item(suite, name, i, tuple(names)) for i, name in enumerate(names)] if names else [Item(suite)]
     return found
 
@@ -205,6 +254,45 @@ def recorded(hits: Path) -> dict[str, list[str]]:
     return dict(reached)
 
 
+def tracked(clone: Path) -> list[str]:
+    return [name for name in git("ls-files", "-z", cwd=str(clone)).split("\0")[:-1]
+            if (clone / name).is_file() and not (clone / name).is_symlink()]
+
+
+def set_back(clone: Path, names: list[str]) -> None:
+    """Make a later read of each file show in its access time (THE FILES)."""
+    # Setting a time changes the inode, which alone would make git read the file again.
+    git("config", "core.trustctime", "false", cwd=str(clone))
+    for _ in range(2):  # the refresh after the first reads every file, as its modified time moved
+        for name in names:
+            os.utime(clone / name, (OLD, OLD))
+        git("update-index", "-q", "--refresh", cwd=str(clone))
+
+
+def was_read(clone: Path, names: list[str]) -> list[str]:
+    def at(path: Path) -> float | None:
+        try:
+            return path.lstat().st_atime
+        except OSError:
+            return None
+    return [name for name in names if at(clone / name) != OLD]
+
+
+def times_tell(scratch: Path) -> bool:
+    """Whether a read shows in this directory's volume, and a copy, which shared blocks make without one."""
+    path, copy = scratch / "probe", scratch / "probe.copy"
+    path.write_text("x", encoding="utf-8")
+
+    def shows(use: Callable[[], object]) -> bool:
+        copy.unlink(missing_ok=True)
+        os.utime(path, (OLD, OLD))
+        use()
+        return was_read(scratch, [path.name]) == [path.name]
+
+    return (shows(path.read_bytes) and shows(lambda: shutil.copyfile(path, copy))
+            and shows(lambda: proc.run_tool("cp", [str(path), str(copy)])))
+
+
 def outputs(item: Item, out: Path) -> tuple[Path, Path]:
     return out / (item.stem + ".log"), out / (item.stem + ".json")
 
@@ -223,16 +311,20 @@ def trace(commit: str, out: Path, item: Item) -> int:
         for path in hits.iterdir():
             path.unlink()
         argv, env = item.command()
+        names = tracked(clone)
+        set_back(clone, names)
+        if was_read(clone, names) or not times_tell(Path(scratch)):
+            cli.exit_with(2, "access times do not tell which files were read in", str(clone))
         log, record = outputs(item, Path(fresh))
         with log.open("wb") as printed:
             began = time.monotonic()
             rc = subprocess.run(argv, cwd=clone, env={**environment(), **env}, stdin=subprocess.DEVNULL,
                                 stdout=printed, stderr=subprocess.STDOUT, check=False).returncode
-        record.write_text(json.dumps({"commit": commit, "title": item.title, "rc": rc, "reached": recorded(hits)},
-                                     indent=1) + "\n", encoding="utf-8")
+        record.write_text(json.dumps({"commit": commit, "title": item.title, "rc": rc, "reached": recorded(hits),
+                                      "files": was_read(clone, names)}, indent=1) + "\n", encoding="utf-8")
         for made, name in zip((log, record), outputs(item, out), strict=True):
             os.replace(made, name)
-    cli.say(f"rc={rc} {time.monotonic() - began:.0f}s {item.title}")
+    cli.say(f"rc={rc} {time.monotonic() - began:.0f}s {item.shown}")
     return rc
 
 
@@ -249,7 +341,7 @@ def run_items(chosen: list[Item], out: Path, jobs: int) -> int:
         codes = list(pool.map(partial(trace, commit, out), chosen))
     failed = [item for item, rc in zip(chosen, codes, strict=True) if rc]
     for item in failed:
-        cli.say(f"FAILED {item.title}: {outputs(item, out)[0]}")
+        cli.say(f"FAILED {item.shown}: {shell_quote(str(outputs(item, out)[0]))}")
     return 1 if failed else 0
 
 
@@ -361,6 +453,7 @@ class Trace:
     commit: str
     rc: int
     called: dict[str, set[str]]
+    files: list[str]
 
 
 def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
@@ -372,21 +465,24 @@ def read_trace(item: Item, out: Path, modules: set[str]) -> Trace | str:
     except (OSError, ValueError) as e:
         return f"no trace: {e}"
     match record:
-        case {"commit": str(commit), "title": item.title, "rc": int(rc), "reached": dict()}:
+        case {"commit": str(commit), "title": item.title, "rc": int(rc), "reached": dict(), "files": list()}:
             reached = cast(dict[str, dict[str, object]], record)["reached"]
+            files = cast(dict[str, list[object]], record)["files"]
         case _:
             return "its trace is not of this run"
+    if not all(isinstance(name, str) for name in files):
+        return "its trace of the files is no list of names"
     called: dict[str, set[str]] = {}
     for module, functions in reached.items():
         if module.startswith("tests/") or module.endswith("__init__.py"):
             continue
         if module not in modules:
-            return f"its trace names {module}, which is no module of this checkout"
+            return f"its trace names {shell_quote(module)}, which is no module of this checkout"
         if not isinstance(functions, list) or not all(isinstance(one, str) for one in cast(list[object], functions)):
-            return f"its trace of {module} is no list of names"
+            return f"its trace of {shell_quote(module)} is no list of names"
         # A nested function, a lambda or a comprehension is its outermost function's.
         called[module] = {function.split(".<locals>")[0] for function in cast(list[str], functions)}
-    return Trace(item, commit, rc, called)
+    return Trace(item, commit, rc, called, [lat(cast(str, name)) for name in files])
 
 
 @dataclass
@@ -437,51 +533,81 @@ def gaps(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap,
         for key, names in lines_reached(reached, sources, mapping):
             for job in needed - jobs.running({run[0] for run in mapping[key]}):
                 found[key, job].names |= names
-                found[key, job].titles.add(item.title)
+                found[key, job].titles.add(item.shown)
     return [f"{key}: its line misses {job}, which runs {some(gap.names)} (in {some(gap.titles)})"
             for (key, job), gap in sorted(found.items())]
 
 
-def left_out(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap, share: Fraction) -> dict[str, Gap]:
-    """THE LEFT OUT: each line of the map that leaves out a run, with those runs. All of a suite's sections, or none."""
-    sections = Counter((item.suite, module, name) for item, reached in runs if item.section
+def left_out(runs: list[tuple[Item, Reach]], sources: Sources, mapping: sm.SuiteMap, share: Fraction, few: int,
+             imports: Mapping[str, Collection[str]]) -> dict[str, Gap]:
+    """THE LEFT OUT: each line of the map that leaves out a run, with those runs. All of a suite's sections, or
+    none, and all of the unit modules, or none."""
+    reaching = Counter((item.suite if item.section else "", module, name) for item, reached in runs if item.section or item.unit
                        for module, names in reached.items() for name in names)
+
+    def names_line(item: Item, module: str, name: str) -> bool:
+        if item.section:
+            return reaching[item.suite, module, name] < share * len(item.names)
+        return not item.unit or reaching["", module, name] <= few or owed.dotted(module) in imports[item.suite]
+
     found: dict[str, Gap] = defaultdict(Gap)
     for item, reached in runs:
-        own = {module: {name for name in names
-                        if not item.section or sections[item.suite, module, name] < share * len(item.names)}
-               for module, names in reached.items()}
+        own = {module: {name for name in names if names_line(item, module, name)} for module, names in reached.items()}
         for key, names in lines_reached(own, sources, mapping):
             if not any(suite == item.suite and (not args or any(arg in item.section for arg in args))
                        for suite, *args in mapping[key]):
                 found[key].names |= names
-                found[key].titles.add(item.title)
+                found[key].titles.add(item.shown)
     return found
 
 
-def shared_setup(tree: Tree) -> Fraction:
+def said(tree: Tree, form: re.Pattern[str], what: str) -> re.Match[str]:
+    """The one line of this form in the map's section."""
     text = ("\n" + (tree.read(sm.README) or "")).partition("\n" + sm.HEADING + "\n")[2].partition("\n## ")[0]
-    found = [match for line in text.split("\n") if (match := SHARE.fullmatch(line))]
+    found = [match for line in text.split("\n") if (match := form.fullmatch(line))]
     if len(found) != 1:
-        cli.exit_with(2, f"want one line in {sm.README} that says what is shared setup, found {len(found)} (suitetrace.py, SHARE)")
-    return Fraction(int(found[0][1]), int(found[0][2]))
+        cli.exit_with(2, f"want one line in {sm.README} that says what is {what}, found {len(found)} (suitetrace.py, THE LEFT OUT)")
+    return found[0]
+
+
+def shared_setup(tree: Tree) -> Fraction:
+    share = said(tree, SHARE, "shared setup")
+    return Fraction(int(share[1]), int(share[2]))
+
+
+def not_inputs(traces: list[Trace], tree: Tree, mapping: sm.SuiteMap) -> dict[str, set[str]]:
+    """THE READS: each file that a run read and that would not void its green, with those runs."""
+    found: dict[str, set[str]] = defaultdict(set)
+    # A unit module, and a suite without an entry, is taken to read every path.
+    unlisted = [(one.item, path) for one in traces if not one.item.unit for path in one.files
+                if not owed.reads(one.item.suite, one.item.section, path)]
+    selected = {path: owed.select(owed.Change(path), [], tree, mapping)[0] for path in sorted({path for _, path in unlisted})}
+    for item, path in unlisted:
+        if not owed.voids(item.suite, item.section, path, selected[path]):
+            found[path].add(item.shown)
+    return found
 
 
 def judge(out: Path, tree: Tree) -> int:
     mapping = sm.read_suite_map(Report(actions=False), tree)
     if mapping is None:
         cli.exit_with(2, "invalid suite map, nothing judged")
-    share = shared_setup(tree)
+    share, few = shared_setup(tree), int(said(tree, FEW, "listed of the unit modules")[1])
     jobs = cijobs.read_jobs(tree)
     sources = Sources(tree)
     read = [(item, read_trace(item, out, set(sources.of))) for item in items(tree, jobs)]
     traces = [one for _, one in read if isinstance(one, Trace)]
     runs = [(one.item, reach(one, sources)) for one in traces]
     missed = gaps(runs, sources, mapping, jobs)
-    short = Counter(item.suite for item, one in read if item.section and (isinstance(one, str) or one.rc))
-    left = left_out([run for run in runs if run[0].suite not in short], sources, mapping, share)
-    unknown = [f"{item.title}: {one}" for item, one in read if isinstance(one, str)]
-    unknown += [f"{one.item.title}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
+    # By suite, and the unit modules together: how many reach a name is known of all of them or not at all.
+    short = Counter(UNIT_MODULES if item.unit else item.suite for item, one in read
+                    if (item.section or item.unit) and (isinstance(one, str) or one.rc))
+    whole = [run for run in runs if (UNIT_MODULES if run[0].unit else run[0].suite) not in short]
+    left = left_out(whole, sources, mapping, share, few,
+                    {item.suite: owed.imported(tree.read(item.suite) or "") for item, _ in whole if item.unit})
+    unlisted = not_inputs(traces, tree, mapping)
+    unknown = [f"{item.shown}: {one}" for item, one in read if isinstance(one, str)]
+    unknown += [f"{one.item.shown}: it exited {one.rc}, so its trace may be short" for one in traces if one.rc]
     for commit in sorted({one.commit for one in traces}):
         # Markdown aside, so a corrected map is judged by the trace that found it short.
         if proc.run_tool("git", ["diff", "--quiet", commit, "--", ".", ":(exclude)*.md"],
@@ -490,9 +616,13 @@ def judge(out: Path, tree: Tree) -> int:
     for line in missed + ["NOT JUDGED " + line for line in unknown]:
         cli.say(line)
     for suite, count in sorted(short.items()):
-        cli.say(f"NOT REPORTED {suite}: {count} of its sections not traced to a pass, so which runs its lines leave out is unknown")
+        what = "of them" if suite == UNIT_MODULES else "of its sections"
+        cli.say(f"NOT REPORTED {suite if suite == UNIT_MODULES else shown(suite)}: {count} {what} not traced to a pass, so which runs the map leaves out is unknown")
     for key, gap in sorted(left.items()):
         cli.say(f"LEFT OUT {key}: {', '.join(sorted(gap.titles))} (reached by {some(gap.names)})")
+    for path, titles in sorted(unlisted.items()):
+        cli.say(f"NOT AN INPUT {shown(path)}: read by {', '.join(sorted(titles))}")
+    cli.say(f"{len(unlisted)} files read that owed.INPUTS gives no entry")
     cli.say(f"{sum(len(gap.titles) for gap in left.values())} runs left out by {len(left)} lines of the suite map")
     cli.say(f"{len(missed)} missing jobs in the suite map, {len(traces)} of {len(read)} runs traced")
     return 1 if missed else 2 if unknown else 0

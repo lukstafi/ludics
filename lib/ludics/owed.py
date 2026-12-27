@@ -674,14 +674,19 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
     return runs, notes
 
 
+def voids(suite: str, section: str, path: str, selected: Runs) -> bool:
+    """Whether a change to the path voids the run's green, given what the map selects for the path."""
+    args = selected.get(suite)
+    return args is not None and (not args or any(arg in section for arg in args)) or reads(suite, section, path)
+
+
 def carry(runs: Runs, sha: str, changed: list[str], tree: Tree, mapping: sm.SuiteMap) -> tuple[Runs, list[str]]:
     """The runs whose green at sha is void, and a note on each owed run."""
     by_map = {path: select(Change(path), [], tree, mapping)[0] for path in changed}
 
     def why(suite: str, section: str) -> str:
         for path in changed:
-            args = by_map[path].get(suite)
-            if args is not None and (not args or any(arg in section for arg in args)) or reads(suite, section, path):
+            if voids(suite, section, path, by_map[path]):
                 return path
         return ""
 

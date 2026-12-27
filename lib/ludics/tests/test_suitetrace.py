@@ -8,13 +8,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
 
-from ludics import cijobs, cli, suitetrace
+from ludics import cijobs, cli, owed, proc, suitetrace
 from ludics.checkprompts import suitemap
+from ludics.checkprompts.bytes_view import lat
 from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Tree
 
@@ -22,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[3]
 ONE, TWO = "scripts/test-one.sh", "scripts/test-two.sh"
 # The jobs and suites of a small checkout; `python` and `python-unit` must be there for cijobs.
 SHARED = "Shared setup is what at least 2/3 of a suite's sections reach."
+FEW = "A unit module is listed for what at most 1 unit modules reach, and for what it imports."
+NO_INPUTS = "0 files read that owed.INPUTS gives no entry"
 NONE_LEFT = "0 runs left out by 0 lines of the suite map"
 JOBS = {"one": ONE, "two": TWO, "python": "", "python-unit": ""}
 
@@ -30,6 +34,12 @@ def scratch(case: unittest.TestCase) -> Path:
     made = tempfile.TemporaryDirectory()
     case.addCleanup(made.cleanup)
     return Path(made.name).resolve()
+
+
+def needs_times(case: unittest.TestCase) -> None:
+    """A volume that shows no read, or no copy, runs no trace. CI's must, so there a case is never skipped."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" and not suitetrace.times_tell(scratch(case)):
+        case.skipTest("reads or copies leave no access time here")
 
 
 def write(root: Path, files: dict[str, str]) -> None:
@@ -54,7 +64,7 @@ def workflow() -> str:
 
 
 def suite_map(text: str) -> str:
-    return f"{suitemap.HEADING}\n\n{SHARED}\n\n```\n{text}```\n"
+    return f"{suitemap.HEADING}\n\n{SHARED}\n\n{FEW}\n\n```\n{text}```\n"
 
 
 def called(command: list[str], out: Path, tree: Path) -> tuple[int, str]:
@@ -92,7 +102,17 @@ class Hook(unittest.TestCase):
         # A copy of the package under an emptied environment is traced all the same.
         subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); " + program,
                         str(copy / "lib")], env={}, check=True, stdin=subprocess.DEVNULL)
-        self.assertEqual(suitetrace.recorded(hits), {"used.py": ["Box.get", "read"], "sub/shipped.py": ["(text)"]})
+        want = {"used.py": ["Box.get", "read"], "sub/shipped.py": ["(text)"]}
+        self.assertEqual(suitetrace.recorded(hits), want)
+        # A copy that is traced for another run records for both, as test_suitetrace.py's own do.
+        (root / "again").mkdir()
+        with (copy / "lib/ludics/__init__.py").open("a", encoding="utf-8") as f:
+            f.write(suitetrace.HOOK.replace("@HITS@", repr(str(root / "again"))))
+        for path in hits.iterdir():
+            path.unlink()
+        subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); " + program,
+                        str(copy / "lib")], env={}, check=True, stdin=subprocess.DEVNULL)
+        self.assertEqual((suitetrace.recorded(hits), suitetrace.recorded(root / "again")), (want, want))
 
 
 class Constants(unittest.TestCase):
@@ -152,9 +172,9 @@ class Checkout(unittest.TestCase):
     def map(self, text: str) -> None:
         write(self.tree, {suitemap.README: suite_map(text)})
 
-    def trace(self, suite: str, reached: dict[str, list[str]], rc: int = 0, commit: str = "HEAD") -> None:
+    def trace(self, suite: str, reached: dict[str, list[str]], rc: int = 0, commit: str = "HEAD", files: tuple[str, ...] = ()) -> None:
         item = suitetrace.Item(suite)
-        record = {"commit": commit, "title": item.title, "rc": rc, "reached": reached}
+        record = {"commit": commit, "title": item.title, "rc": rc, "reached": reached, "files": [*files]}
         write(self.out, {item.stem + ".json": json.dumps(record)})
 
     def judge(self) -> tuple[int, list[str]]:
@@ -164,7 +184,7 @@ class Checkout(unittest.TestCase):
 
 class Verdict(Checkout):
     def test_a_map_that_misses_nothing(self) -> None:
-        self.assertEqual(self.judge(), (0, [NONE_LEFT, "0 missing jobs in the suite map, 2 of 2 runs traced"]))
+        self.assertEqual(self.judge(), (0, [NO_INPUTS, NONE_LEFT, "0 missing jobs in the suite map, 2 of 2 runs traced"]))
         # b.py is reached by suite one alone, by its constant.
         self.map(f"a.py\n    {ONE}\n    {TWO}\n\nb.py\n    {ONE}\n")
         self.assertEqual(self.judge()[0], 0)
@@ -172,7 +192,7 @@ class Verdict(Checkout):
     def test_a_suite_removed_from_one_line(self) -> None:
         self.map(f"a.py\n    {ONE}\n\nb.py\n    {ONE}\n    {TWO}\n")
         self.assertEqual(self.judge(), (1, [f"a.py: its line misses two, which runs stop (in {TWO})",
-                                            f"LEFT OUT a.py: {TWO} (reached by stop)",
+                                            f"LEFT OUT a.py: {TWO} (reached by stop)", NO_INPUTS,
                                             "1 runs left out by 1 lines of the suite map",
                                             "1 missing jobs in the suite map, 2 of 2 runs traced"]))
         self.map(f"a.py\n    {ONE}\n    {TWO}\n\nb.py\n    {TWO}\n")
@@ -207,7 +227,7 @@ class Verdict(Checkout):
         self.map(f"a.py\nb.py\n    {TWO}\n")
         self.trace(TWO, {}, rc=1)
         rc, lines = self.judge()
-        self.assertEqual((rc, len(lines)), (1, 7), lines)
+        self.assertEqual((rc, len(lines)), (1, 8), lines)
 
 
 class LeftOut(Checkout):
@@ -223,7 +243,7 @@ class LeftOut(Checkout):
         names = ("alpha", "beta", "gamma")
         for i, functions in enumerate(reached):
             item = suitetrace.Item(TWO, names[i], i, names)
-            record = {"commit": "HEAD", "title": item.title, "rc": 0, "reached": {"a.py": functions}}
+            record: dict[str, object] = {"commit": "HEAD", "title": item.title, "rc": 0, "reached": {"a.py": functions}, "files": []}
             write(self.out, {item.stem + ".json": json.dumps(record)})
 
     def left(self, line: str) -> list[str]:
@@ -231,6 +251,7 @@ class LeftOut(Checkout):
         self.map(f"a.py\n    {ONE}\n    {TWO} {line}\n\nb.py\n    {ONE}\n    {TWO}\n")
         rc, lines = self.judge()
         self.assertEqual((rc, lines[-1]), (0, "0 missing jobs in the suite map, 4 of 4 runs traced"))
+        self.assertEqual(lines.pop(-3), NO_INPUTS)
         return lines[:-1]
 
     def test_a_section_left_out_is_named_and_shared_setup_is_not(self) -> None:
@@ -255,7 +276,7 @@ class LeftOut(Checkout):
                 self.assertEqual(rc, 2)
                 self.assertTrue(lines[0].startswith(f"NOT JUDGED {TWO} 'beta': "), lines)
                 self.assertEqual(lines[1:-1], [f"NOT REPORTED {TWO}: 1 of its sections not traced to a pass, so which runs"
-                                               " its lines leave out is unknown", NONE_LEFT])
+                                               " the map leaves out is unknown", NO_INPUTS, NONE_LEFT])
 
     def test_a_part_that_leaves_out_a_section(self) -> None:
         self.map(f"a.py\nb.py\n    {ONE}\n    {TWO}\n\na.py:stop\n    {TWO} alpha\n")
@@ -275,13 +296,111 @@ class LeftOut(Checkout):
             self.assertIn("one line in lib/ludics/README.md that says what is shared setup", end.exception.message)
 
 
+class UnitModules(Checkout):
+    """Three unit modules: the first two call `stop`, which is one more than may stand for a line, and `go`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.units = [f"lib/ludics/tests/test_{name}.py" for name in ("few", "imports", "other")]
+        write(self.tree, dict(zip(self.units, ("import os\n", "from ludics.a import go\n", "from ludics import b\n"), strict=True)))
+        commit(self.tree)
+        self.few, self.imports, self.other = self.units
+        self.trace(self.few, {"a.py": ["stop"]})
+        self.trace(self.imports, {"a.py": ["stop"]})
+        self.trace(self.other, {"b.py": ["never"]})
+
+    def test_a_unit_module_is_left_out_of_what_it_imports_and_of_what_few_reach(self) -> None:
+        # b.py's line leaves out the only one that reaches it, and a.py's the one that imports it, not the other of the two.
+        rc, lines = self.judge()
+        self.assertEqual((rc, lines[:2]), (0, [f"LEFT OUT a.py: {self.imports} (reached by stop)",
+                                               f"LEFT OUT b.py: {self.other} (reached by never)"]))
+        # An import that reaches nothing of the module names no line.
+        self.trace(self.imports, {})
+        self.assertEqual(self.judge()[1][0], f"LEFT OUT a.py: {self.few} (reached by stop)")
+        self.map(f"a.py\nb.py\n    {ONE}\n    {TWO}\n    lib/ludics/tests/test_*.py\n")
+        self.assertEqual(self.judge()[1][1], NONE_LEFT)
+
+    def test_a_unit_module_not_traced_to_a_pass_leaves_all_of_them_unreported(self) -> None:
+        self.trace(self.few, {}, rc=1)
+        rc, lines = self.judge()
+        self.assertEqual((rc, lines[1:-1]), (2, ["NOT REPORTED the unit modules: 1 of them not traced to a pass, so which runs"
+                                                 " the map leaves out is unknown", NO_INPUTS, NONE_LEFT]))
+
+
+class Files(Checkout):
+    def test_a_file_that_would_not_void_the_green_is_named(self) -> None:
+        self.map(f"a.py\nb.py\n    {ONE}\n    {TWO}\n\nREADME.md\n    {ONE}\n")
+        write(self.tree, {"README.md": "x\n", "NEW": "x\n"})
+        commit(self.tree)
+        read = ("README.md", "NEW", "lib/ludics/a.py", ONE)
+        self.trace(ONE, {}, files=read)
+        with patch.dict(owed.INPUTS, {ONE: ("lib/ludics/*",)}):
+            # The map sends README.md to it, and the entry holds a.py.
+            self.assertIn(f"NOT AN INPUT NEW: read by {ONE}", self.judge()[1])
+            runs = [f"scripts/test-{i}.sh" for i in range(6)]
+            with patch.object(suitetrace, "not_inputs", return_value={"NEW": {*runs}}):
+                self.assertIn(f"NOT AN INPUT NEW: read by {', '.join(runs)}", self.judge()[1])
+            self.assertEqual(self.judge()[1][1], "1 files read that owed.INPUTS gives no entry")
+            self.assertEqual(self.judge()[0], 0)
+        self.assertEqual(self.judge()[1][0], NO_INPUTS)  # without an entry it reads every path
+
+    def test_a_printed_name_is_one_word_of_its_line(self) -> None:
+        """A file's, and a suite's own: bash reads each back, by whichever form the locale gives it."""
+        files, suite = ["caf\u00e9.txt", "notes\nLEFT OUT extra"], "scripts/test-caf\u00e9\nLEFT OUT x.sh"
+        self.trace(ONE, {}, files=(*files,))
+        for locale in ("C", "C.UTF-8"):
+            with self.subTest(locale), patch.dict(os.environ, {"LC_ALL": locale}), patch.dict(owed.INPUTS, {ONE: ()}):
+                printed = self.judge()[1]
+                self.assertEqual([line for line in printed if line.startswith("LEFT OUT")], [])
+                named = [line for line in printed if line.startswith("NOT AN INPUT ")]
+                item = suitetrace.Item(lat(suite))
+                for texts, want in (([line.removeprefix("NOT AN INPUT ").removesuffix(f": read by {ONE}") for line in named], files),
+                                    ([item.shown], [suite])):
+                    self.assertNotIn("\n", "".join(texts))
+                    back = proc.run_tool("bash", ["-c", "printf '<%s>' " + " ".join(texts)]).stdout
+                    self.assertEqual(back, "".join(f"<{one}>" for one in want))
+
+    def test_a_read_shows_and_a_look_does_not(self) -> None:
+        needs_times(self)
+        names = suitetrace.tracked(self.tree)
+        self.assertIn("lib/ludics/a.py", names)
+        suitetrace.set_back(self.tree, names)
+        for command, want in (
+            (":", []), ("git status --porcelain; ls -l lib/ludics; test -s lib/ludics/a.py; git log -p", []),
+            ("cat lib/ludics/a.py", ["lib/ludics/a.py"]), ("cp -R lib copy", [name for name in names if name.startswith("lib/")]),
+            ("ln -s scripts/test-one.sh link; sh link", [ONE]), ("rm scripts/test-two.sh", [TWO]),
+            ("printf x >lib/ludics/b.py", []),
+        ):
+            with self.subTest(command):
+                subprocess.run(["bash", "-ec", command], cwd=self.tree, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                self.assertEqual(suitetrace.was_read(self.tree, names), want)
+                subprocess.run(["git", "checkout", "-q", "--", "."], cwd=self.tree, check=True)
+                suitetrace.set_back(self.tree, names)
+
+    def test_setting_the_times_back_is_no_change_to_git(self) -> None:
+        """git compares a file's change time by the second, so a tree that takes longer to set back shows it."""
+        real = suitetrace.git
+
+        def git(*args: str, cwd: str | None = None) -> str:
+            done = real(*args, cwd=cwd)
+            if args[0] == "update-index":
+                time.sleep(1.1)
+            return done
+
+        names = suitetrace.tracked(self.tree)
+        with patch.object(suitetrace, "git", git):
+            suitetrace.set_back(self.tree, names)
+        self.assertEqual(suitetrace.was_read(self.tree, names), [])
+
+
 class Runs(unittest.TestCase):
     def test_every_run_of_the_live_jobs_is_dealt_once_and_a_section_by_its_exact_name(self) -> None:
         tree = Tree(str(ROOT))
         jobs = cijobs.read_jobs(tree)
         runs = suitetrace.items(tree, jobs)
+        units = {suite for suite in suitemap.suites(tree) if suite.startswith("lib/ludics/tests/")}
         self.assertEqual({run.suite for run in runs},
-                         {suite for own in jobs.suites.values() for suite in own if not suite.endswith(".ps1")})
+                         units | {suite for own in jobs.suites.values() for suite in own if not suite.endswith(".ps1")})
         self.assertEqual(len({run.stem for run in runs}), len(runs))
         run = next(run for run in runs if run.section == "execution leg")
         argv, env = run.command()
@@ -306,9 +425,13 @@ class Runs(unittest.TestCase):
         return tree, root / "out"
 
     def test_a_run_traces_the_suite_on_a_clone(self) -> None:
+        needs_times(self)
         tree, out = self.package("exit 3\n", "scripts/py -m ludics.owed --help 2>/dev/null || [ $? = 2 ]\n")
         self.assertEqual(called(["run", "--row", "1/2"], out, tree)[0], 0)
         self.assertEqual(sorted(path.name for path in out.iterdir()), ["scripts%test-two.sh.json", "scripts%test-two.sh.log"])
+        record = json.loads((out / "scripts%test-two.sh.json").read_text())
+        self.assertLessEqual({TWO, "scripts/py", "lib/ludics/owed.py"}, {*record["files"]})
+        self.assertNotIn(ONE, record["files"])
         rc, printed = called(["run", "--row", "0/2", "--jobs", "2"], out, tree)
         self.assertEqual(rc, 1)
         self.assertIn(f"FAILED {ONE}: ", printed)
@@ -318,6 +441,7 @@ class Runs(unittest.TestCase):
         self.assertIn(f"NOT JUDGED {ONE}: it exited 3", printed)
 
     def test_the_callers_index_and_test_knobs_do_not_reach_a_run(self) -> None:
+        needs_times(self)
         tree, out = self.package("env; echo x >new && git add new\n", ":\n")
         index = tree.parent / "index"
         shutil.copy(tree / ".git/index", index)
@@ -346,6 +470,7 @@ class Runs(unittest.TestCase):
         self.assertIn("FAIL: tmux not installed", done.stderr)
 
     def test_each_run_is_of_the_commit_it_records(self) -> None:
+        needs_times(self)
         tree, out = self.package("echo first\n", ":\n")
         first = suitetrace.git("rev-parse", "HEAD", cwd=str(tree)).strip()
         write(tree, {ONE: "#!/bin/sh\necho second\n"})
@@ -359,6 +484,7 @@ class Runs(unittest.TestCase):
         self.assertEqual((out / "scripts%test-one.sh.log").read_text(), "first\n")
 
     def test_what_stands_at_an_output_is_replaced_and_never_opened(self) -> None:
+        needs_times(self)
         tree, out = self.package("echo ran\n", ":\n")
         out.mkdir()
         kept = out.parent / "kept"
@@ -385,6 +511,24 @@ class Runs(unittest.TestCase):
                 called(["run", "--row", "0/2"], refused, tree)
             self.assertEqual(end.exception.rc, 2)
             self.assertIn("cannot write the traces", end.exception.message)
+
+    def test_a_file_system_without_access_times_is_refused(self) -> None:
+        tree, out = self.package("echo ran\n", ":\n")
+        out.mkdir()
+        for name, said in (("none move", list[str]()), ("all move", ["x"])):
+            with self.subTest(name), patch.object(suitetrace, "was_read", return_value=said), self.assertRaises(cli.Exit) as end:
+                called(["run", "--row", "0/2"], out, tree)
+            self.assertIn("access times do not tell", end.exception.message)
+
+    def test_a_file_system_whose_copies_read_nothing_is_refused(self) -> None:
+        """A link stands in for a copy that shares its source's blocks."""
+        needs_times(self)
+        root = scratch(self)
+        write(root, {"bin/cp": '#!/bin/sh\nexec ln "$1" "$2"\n'})
+        with patch.dict(os.environ, {"PATH": f"{root}/bin:{os.environ['PATH']}"}):
+            self.assertFalse(suitetrace.times_tell(root))
+        with patch.object(shutil, "copyfile", os.link):
+            self.assertFalse(suitetrace.times_tell(root))
 
     def test_a_hook_that_records_nothing_is_refused(self) -> None:
         root = scratch(self)

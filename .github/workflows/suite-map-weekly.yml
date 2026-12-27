@@ -4,16 +4,19 @@ name: suite map
 # skill-scripts.yml a pull request skips, and nothing in a pull request can show that a line is too
 # short: the suite it leaves out is the one that did not run. So once a week every suite of the
 # skippable jobs runs on a copy of main that records which functions it calls, and `judge` names each
-# line that misses a job (ludics#2036). lib/ludics/suitetrace.py's header has the method, what it does
-# not see, and the verdict: green only when every suite was traced to a pass and no line misses a job.
+# line that misses a job (ludics#2036). It also names each run a line leaves out, each unit module among
+# them, and each file a suite read that `owed --carry` does not know of (ludics#2182).
+# lib/ludics/suitetrace.py's header has the method, what it does not see, and the verdict: green only
+# when every suite was traced to a pass and no line misses a job.
 #
 # It also runs on a pull request that changes the tracer or this file, whose only full test it is.
 # It is no push run, so `pr-review.sh base` does not read it; the `report` job is what a red weekly
-# run has for a reader.
+# run has for a reader, and a green one that names gaps, which no exit status counts.
 #
 # THE SHAPE. skill-scripts.yml's THE CAPS hold here too: 30 minutes at most, a p90 target of 20. Its
 # jobs take about 107 minutes for these suites once each (the hostile and CRLF passes repeat suites and
-# are not run again), so six rows with two runs at a time leave each well below that. The runs are dealt
+# are not run again), and the traced unit modules about 35, so eight rows with two runs at a time leave
+# each well below that. The runs are dealt
 # to the rows one by one, so a new suite or launcher section needs no edit here.
 
 on:
@@ -41,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: [0, 1, 2, 3, 4, 5]
+        row: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,6 +72,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       report: ${{ steps.judge.outputs.report }}
+      gaps: ${{ steps.judge.outputs.gaps }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -84,6 +88,7 @@ jobs:
           cat "$RUNNER_TEMP/report"
           delim="SUITE_MAP_$(openssl rand -hex 16)"
           {
+            printf 'gaps=%s\n' "$(grep -cE '^(LEFT OUT|NOT AN INPUT) ' "$RUNNER_TEMP/report")"
             printf 'report<<%s\n' "$delim"
             head -c 20000 "$RUNNER_TEMP/report"
             printf '\n%s\n' "$delim"
@@ -91,10 +96,10 @@ jobs:
           exit "$rc"
 
   report:
-    name: report a red weekly trace
-    # One open issue, not one per week. No checkout, since this job's token can write.
+    name: report a red weekly trace, or the gaps of a green one
+    # One open issue for each of the two, not one per week. No checkout, since this job's token can write.
     needs: judge
-    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.judge.result != 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'schedule' && (needs.judge.result != 'success' || needs.judge.outputs.gaps != '0') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -104,16 +109,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPORT: ${{ needs.judge.outputs.report }}
+          RESULT: ${{ needs.judge.result }}
         run: |
           set -eo pipefail
-          title="suite map: the weekly trace is red"
+          if [ "$RESULT" = success ]; then
+            title="suite map: the weekly trace names gaps"
+            still="More gaps, or the same ones,"
+            what="The scheduled \`suite-map-weekly.yml\` run is green at $GITHUB_SHA and names gaps. For a LEFT OUT line, add the run to that line of the map in \`lib/ludics/README.md\`. For a NOT AN INPUT line, add the file to the suite's entry of \`INPUTS\` or \`SECTION_READS\` in \`lib/ludics/owed.py\`. \`lib/ludics/suitetrace.py\` says what each line means."
+          else
+            title="suite map: the weekly trace is red"
+            still="Still red"
+            what="The scheduled \`suite-map-weekly.yml\` run is red at $GITHUB_SHA. For a line that misses a job, add a suite of that job to it in \`lib/ludics/README.md\`; \`lib/ludics/suitetrace.py\` says how to repeat the trace."
+          fi
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           report=${REPORT:-The judge printed nothing, so no line was judged.}
           details=$(printf '%s\n\n~~~text\n%s\n~~~' "$run_url" "$report")
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "Still red on $(date -u +%Y-%m-%d): $details"
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$still on $(date -u +%Y-%m-%d): $details"
           else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
-              --body "The scheduled \`suite-map-weekly.yml\` run is red at $GITHUB_SHA. For a line that misses a job, add a suite of that job to it in \`lib/ludics/README.md\`; \`lib/ludics/suitetrace.py\` says how to repeat the trace. $details"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$what $details"
           fi
