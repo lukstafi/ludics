@@ -46,27 +46,16 @@ jobs:
     name: Git Bash suites, ship-pr, row ${{ strategy.job-index }} of ${{ strategy.job-total }} (windows)
     if: ${{ !inputs.case && !inputs.repeat }}
     runs-on: windows-latest
-    # Rows since ludics#515. As one job the suites outgrew any cap: 90 minutes cancelled every
-    # scheduled run from 2026-11-03 to 12-05 but two, and THE CAPS (skill-scripts.yml's header)
-    # allow 30 at most. Each row runs the steps whose condition names its strategy.job-index, and
-    # the rows are balanced on the steps' minutes in dispatch 47525221214, the first run in rows:
-    # cleanup 15.8; lib 15.0, base-lib 0.5; base-drift 2.4, base-red 1.0, base-settle 1.4,
-    # base-verdict 1.5, base-pushless 4.7, rounds 0.7 (11.7); checks-absent 13.0; the merge suite
-    # in two SHIP_PR_TEST_SHARD parts, 13.7 and 13.3 (19-27 whole on the nights of 12-01..12-05);
-    # status 12.9; the watch suite (below); reply 2.5, retry 2.8, budget 3.3 and the Python fixtures, 4.0
-    # (12.6); api-contract 12.9. The rows' jobs took 13.2-19.2 minutes, the 19.2 the lib suite's
-    # row while base-drift and base-red shared it; ceil(1.5 x 16.1) = 25 for the slowest row
-    # then, cleanup's. Since ludics#1529 the lib suite's renamed-copy control, which ran every
-    # case twice (453 s), runs on POSIX only, and cleanup runs in two SHIP_PR_TEST_SHARD parts,
-    # rows 0 and 10. In that PR's dispatch 47693329029 cleanup's parts took 7.1 and 6.5 and the
-    # lib suite 7.4, and the rows' jobs 6.8-16.7 minutes, the 16.7 the watch suite's row;
-    # 25 stays. Since ludics#1550 row 10 also runs test-cache-misses.py, 0.2 minutes in
-    # dispatch 47705224765. The api-contract suite is alone in row 9, whole again: its doctored
-    # cases run only the sections they read (ludics#1639), and the three parts ludics#1661 had cut
-    # it into took 4.5 minutes together in dispatch 51649366497 and 8.5 in nightly 51715764988.
-    # The watch suite, 11.8-21.5 minutes whole on the nights of 12-18..12-25, runs in two
-    # SHIP_PR_TEST_SHARD parts, rows 7 and 0: cleanup's part 1 took 4.3-7.7 on those nights. The
-    # parts took 14.6 and 11.3 in dispatch 51738313998, whose rows' jobs took 6.8-18.2.
+    # Rows since ludics#515: as one job the suites outgrew any cap, and THE CAPS (skill-scripts.yml's
+    # header) allow 30 minutes at most. Each row runs the steps whose condition names its
+    # strategy.job-index, and a suite too long for a row runs in SHIP_PR_TEST_SHARD parts. The lib
+    # suite's renamed-copy control, which runs every case twice, is POSIX's only (ludics#1529).
+    # Fifteen rows since ludics#1649. The cap allows a p90 of 1000 s, and of eleven rows three were
+    # over it in the full runs of 2026-12-25 to 12-27: row 0 (part 2 of the watch suite beside
+    # cleanup's part 1) at up to 1515 s, cancelled at the cap (ludics#2216), checks-absent whole at
+    # 1156 and merge's part 2 at 1154. In dispatch 52063353954 the rows' jobs took 426 to 812 s, the
+    # longest the watch suite's part 2. One step's time varies about twofold between runs (cleanup's
+    # part 1: 241 to 538 s), so leave a row that much room.
     # A new suite joins the row it fits in, or a new row: add its index to the matrix,
     # whose size the proof step checks against the rows the conditions name.
     timeout-minutes: 25
