@@ -1256,6 +1256,32 @@ class Build(Repo):
             with self.assertRaisesRegex(mergebuild.CloneUnread, r"list the remotes of .* \(git: no answer in 2s\)\.$"):
                 mergebuild.remotes_of(self.clone, "owner/repo")
 
+    def test_a_timeout_is_the_cause_past_what_git_said_before_it(self) -> None:
+        """ludics#2235."""
+        head, _ = self.sides("keep", "seam() { :; }")
+        real, path = mergebuild._git, shutil.which("git")  # pyright: ignore[reportPrivateUsage]
+        assert path is not None
+        for verb, says in (("fetch", "fetching its head and main from "), ("ls-remote", "could not be read back after the fetch"),
+                           ("merge-tree", "git could not compute the merge of "), ("checkout", "could not be checked out (")):
+            def bounded(args: list[str], cwd: str, *, verb: str = verb, **kw: Any) -> Any:
+                if verb in args:
+                    kw["timeout"] = 1
+                return real(args, cwd, **kw)
+
+            with self.subTest(verb=verb), FakeTool("git") as fake, mock.patch.object(mergebuild, "_git", bounded):
+                Path(fake.dir, "git").write_text(
+                    f"#!/bin/sh\nfor a; do\n  [ \"$a\" != {verb} ] || {{ printf 'warning: first' >&2; exec sleep 60; }}\ndone\n"
+                    f'exec {shlex.quote(os.path.abspath(path))} "$@"\n', encoding="utf-8")
+                rc, out = self.build(head)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn(says, out)
+                self.assertIn("(git: no answer in 1s", out)  # a line of its own
+                self.assertNotIn("warning: first", out)
+        with failing_git("fetch", status=128, said="ssh: no route to host\nfatal: Could not read from remote repository.\n"):
+            rc, out = self.build(head)
+        self.assertEqual(rc, 3, out)
+        self.assertIn(" failed (ssh: no route to host), so the merge commit was not built.", out)
+
     def test_a_textual_conflict_is_refused(self) -> None:
         head, _ = self.sides("keep", "seam() { :; }")
         # A second PR head that rewrites the first line too: the merge cannot be made.

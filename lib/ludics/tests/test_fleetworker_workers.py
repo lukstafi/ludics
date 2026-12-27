@@ -50,7 +50,7 @@ from ludics.fleetworker.workers import feeder_wait_ok, preflight_note, valid_nam
 from ludics.fleetworker.transport import UNREACHABLE, Done
 from ludics.prreview.core import Json, JsonStreamError, json_docs, json_stream
 from ludics.prreview.jqsem import JqError, jstr, tojson
-from ludics.tests.fake import half_made_worktree
+from ludics.tests.fake import git_warning_once, half_made_worktree
 
 SCRIPT = "/repo/issue-wave/scripts/fleet-worker.sh"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -220,6 +220,35 @@ class OwnCheckout(unittest.TestCase):
             done = subprocess.run(["bash", "-s", "--", *words], input="BOX=box\n" + farside.FRESHNESS + stub + script,
                                   capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout), (0, f"wait {want}\n"), done.stderr)
+
+    def test_a_served_checkout_git_does_not_read_whole_is_not_refreshed(self) -> None:
+        """ludics#2235: git lists no change of a directory it cannot open, and exits 0."""
+        origin, repo = os.path.join(self.dir, "origin"), os.path.join(self.dir, "served tree")
+        commit = ["git", "-C", origin, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "more"]
+        subprocess.run(["git", "init", "-q", "-b", "main", origin], check=True)
+        subprocess.run(commit, check=True)
+        subprocess.run(["git", "clone", "-q", origin, repo], check=True)
+        subprocess.run(commit, check=True)
+        script = f"STATE={shlex.quote(self.dir)}\nSKILLS_REPO={shlex.quote(repo)}\nBOX=box\n" + farside.HELPERS + farside.FRESHNESS + farside.REFRESH
+        bash = "/bin/bash" if os.path.exists("/bin/bash") else "bash"  # 3.2 on macOS
+
+        def refresh() -> tuple[int, str]:
+            done = subprocess.run([bash, "-s", "--", "13"], input=script, capture_output=True, text=True)
+            return done.returncode, done.stdout + done.stderr
+
+        with git_warning_once() as reads:
+            self.assertEqual(refresh(), (1, f"REFRESH FAILED box: git status warned in {repo} (cannot scan the served tree: git exit 0:"
+                                            " warning: could not open directory 'shut/') -- never reset; repair it by hand,"
+                                            " then run fleet-worker.sh preflight box\n"))
+            self.assertEqual(reads(), 1)
+            rc, said = refresh()
+        self.assertEqual(rc, 0, said)
+        self.assertIn("(fast-forwarded from ", said)
+        with open(os.path.join(repo, ".git", "index"), "wb") as f:
+            f.write(b"not an index")
+        rc, said = refresh()
+        self.assertEqual(rc, 1)
+        self.assertIn(f"git status failed in {repo} (cannot scan the served tree: git exit 128: ", said)
 
     def test_the_served_checkout_under_another_spelling_is_refreshed(self) -> None:
         # Any second name of the directory stands in for the other capitals a case-insensitive volume

@@ -191,7 +191,8 @@ def run(args: list[str]) -> int:
     if merge_base == head:
         _refuse(f"HEAD {head[:8]} has no commit beyond {quoted_base}'s merge base: there is nothing to review.")
     status = run_git(["status", "--porcelain", "--untracked-files=no"], root)
-    if status.rc != 0:
+    # Of a directory it cannot open git lists no change, and exits 0 (ludics#2235).
+    if status.rc != 0 or status.stderr.strip():
         _refuse(f"git could not read the checkout's status in {root} ({first_line(status)}).")
     if status.stdout.strip():
         _refuse(

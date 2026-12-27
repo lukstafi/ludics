@@ -13,7 +13,7 @@ from ludics import bash5, owed, proc
 from ludics.checkprompts import suitemap
 from ludics.checkprompts.registers import SKILL_SCRIPTS
 from ludics.checkprompts.tree import Tree
-from ludics.tests.fake import Answer, FakeTool, When
+from ludics.tests.fake import Answer, FakeTool, When, git_warning_once
 
 ROOT = Path(__file__).resolve().parents[3]
 GUARDS, HELPERS = "small guards (ubuntu)", "fleet helpers (ubuntu)"
@@ -199,6 +199,14 @@ class Command(unittest.TestCase):
         with open(Path(self.tmp) / "README.md", "a", encoding="utf-8") as f:
             f.write("more\n")
         self.refused(self.ask(head, (WAKE, "success")), "uncommitted changes", rc=2)
+
+    def test_a_checkout_git_does_not_read_whole_is_no_clean_one(self) -> None:
+        head = self.edit("scripts/test-wake-lab.sh")
+        checks = ((GUARDS, "success"), (WAKE, "success"))
+        with git_warning_once() as reads:
+            self.refused(self.ask(head, *checks), "did not read the whole of this checkout (warning: could not open directory 'shut/')", rc=2)
+            self.assertEqual(reads(), 1)
+            self.assertEqual(self.ask(head, *checks).rc, 0)
 
     def test_a_read_github_did_not_answer(self) -> None:
         self.refused(self.ask(self.edit("scripts/test-wake-lab.sh"), fail="HTTP 500: broken\n"), "nothing was judged", rc=3)

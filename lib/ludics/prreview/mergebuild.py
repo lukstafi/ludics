@@ -1141,6 +1141,10 @@ def _clone_read(args: list[str], cwd: str) -> _Supervised:
 
 
 def _first_line(done: proc.Completed) -> str:
+    """The first nonblank line a call said (stderr first), or its exit status. Of one that timed out, the
+    supervisor's own line, which is the last: git may have warned before it stopped answering (ludics#2235)."""
+    if isinstance(done, _Supervised) and done.timed_out:
+        return done.stderr.splitlines()[-1].strip()
     for text in (done.stderr, done.stdout):
         for line in text.splitlines():
             if line.strip():
@@ -1149,12 +1153,10 @@ def _first_line(done: proc.Completed) -> str:
 
 
 def _cause(done: _Supervised) -> str:
-    """Why a git call failed, past any warning or trace (``GIT_TRACE2``) git wrote before it: the
-    supervisor's own line, which is the last, when it timed out; git's ``fatal:`` line at its fatal exit;
-    else the first line."""
-    said = [line.strip() for line in done.stderr.splitlines() if line.strip()]
-    if done.timed_out:
-        return said[-1]
+    """Why a git call failed, past any warning or trace (``GIT_TRACE2``) git wrote before it: git's
+    ``fatal:`` line at its fatal exit, else ``_first_line``. Not for a fetch, where ssh's line before
+    git's ``fatal:`` often says more."""
+    said = [line.strip() for line in done.stderr.splitlines()]
     return next((line for line in said if done.rc == 128 and line.startswith("fatal: ")), _first_line(done))
 
 
@@ -1498,9 +1500,11 @@ def _supervised(
                 out, err = child.communicate(timeout=5)
             except (subprocess.TimeoutExpired, ValueError):
                 out, err = b"", b""
+            said = proc.decode(err or b"")
+            if said and not said.endswith("\n"):  # the bound can cut a line short
+                said += "\n"
             return _Supervised(
-                124, proc.decode(out or b""), proc.decode(err or b"") + f"{argv[0]}: no answer in {bound:g}s\n",
-                timed_out=True,
+                124, proc.decode(out or b""), said + f"{argv[0]}: no answer in {bound:g}s\n", timed_out=True,
             )
         if end_group:
             _end_group(child)
@@ -3293,5 +3297,5 @@ def run_git(args: list[str], cwd: str) -> proc.Completed:
 
 
 def first_line(done: proc.Completed) -> str:
-    """The first nonblank line a call said (stderr first), or its exit status."""
+    """``_first_line``, for the other modules' git calls."""
     return _first_line(done)

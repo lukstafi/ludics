@@ -16,7 +16,7 @@ from unittest import mock
 
 from ludics import cli, proc
 from ludics.prreview import localreview
-from ludics.tests.fake import Answer, FakeTool, failing_git
+from ludics.tests.fake import Answer, FakeTool, failing_git, git_warning_once
 
 LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 ROOT = os.path.dirname(LIB)
@@ -206,6 +206,13 @@ class Refusals(Checkout):
             f.write("dirty\n")
         with FakeTool("codex") as codex:
             self.assert_refused(self.review(), codex, "uncommitted changes")
+
+    def test_a_checkout_git_does_not_read_whole_is_refused(self) -> None:
+        with FakeTool("codex") as codex, git_warning_once() as reads:
+            codex.script(self.verdict_answer())
+            self.assert_refused(self.review(), codex, f"status in {self.work} (warning: could not open directory 'shut/').")
+            self.assertEqual(reads(), 1)
+            self.assertEqual(self.review()[0], 0)
 
     def test_an_untracked_file_is_not_read(self) -> None:
         with open(os.path.join(self.work, "scratch.txt"), "w", encoding="utf-8") as f:
