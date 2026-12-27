@@ -26,8 +26,13 @@
 # main: the shell suites (test-*.sh, which drive the shims end to end), strict pyright
 # (it needs npx and the network, and CI runs it on every PR head), the rest of lint and Python
 # clashes across paths only ONE side changed (the default `same-input` trigger).
+#
+# The timeout (#2269). A passing build on a shared mac-studio has taken 1163 s, too near the default
+# 1200. 1800 is the most that still runs as a short batch (config.py's SHORT_BOUND), and it is the
+# ceiling of a CI job here: a run that outgrows it is split or made faster, not given more.
 requires-grammar 4
 command scripts/py scripts/run-python-tests.py --all
+timeout 1800
 input lib/*.py
 merge-ref-job skill-scripts.yml python unit tests, shard 0 of 13 (ubuntu)
 merge-ref-job skill-scripts.yml python unit tests, shard 1 of 13 (ubuntu)
