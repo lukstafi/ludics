@@ -33,8 +33,11 @@ the whole file. A # note says only what was computed here: for a whole selection
 file that has parts, the old and new line where the versions first differ outside them,
 never which edit that was. One fixed note names the suites that judge the checkout.
 The suites a Mac runs under Bash 3.2 are one command of run-bash32.sh, side by side when
-there are several (#217). A whole launcher run is apart from them, as its shards at the cuts of
-macos-weekly.yml, SIDE to a command, since it alone is past a slot's 20 minutes (#2102). The unit
+there are several (#217). The launcher is apart from them, in commands that each fit a slot's 20
+minutes: a whole run as its shards at the cuts of macos-weekly.yml, SIDE to a command (#2102), and
+selected sections by the seconds the launcher records for its own --jobs, each by its exact name in
+one command (#2181). A section with no record has a command of its own, and a note says so. The
+other suites have no recorded times, so nothing says that their command fits. The unit
 modules are one command. A line that ends in a backslash goes on in the next one. A changed
 ship-pr/scripts/test-pr-review-*.sh also names the shard of the hostile runner that holds it, at
 the cuts of skill-scripts.yml. Each cut list is the one NAME: value line of its workflow.
@@ -99,7 +102,12 @@ UNCOMPARED = "no two versions were compared, as with --paths, a new file or a mo
 OPTIONS = ["# quick first check for a new pr-review option:",
            "scripts/py -m unittest ludics.tests.test_prreview_pathargs"]
 USAGE = "usage: scripts/py -m ludics.owed (--base REF [--head REF] [--carry SHA] | --paths PATH ...)"
-SIDE = 2  # run-python-tests.py's JOBS, the shards one command runs at once
+SIDE = 2  # run-python-tests.py's JOBS, the shards or launcher parts one command runs at once
+# What a command of launcher sections may take by the recorded times. The rest of a slot's 1200 s is for a
+# box slower than the recorded one, and for the setup that each part runs first.
+BATCH_SECONDS = 900
+# An arm of the launcher's table. Its `*)` arm is a guess for the sections without one, and no record.
+RECORDED = re.compile(r'(?m)^ +"([^"\n]+)"\) seconds=([0-9]+) ;;$')
 PYRIGHT = "npx --yes pyright@1.1.414"
 # Past the tests' own 600 s, which one shard fits and the longest list of the map does not.
 UNIT_RUN = "env LUDICS_TEST_WATCHDOG=1200 scripts/py scripts/run-python-tests.py --modules"
@@ -523,6 +531,34 @@ def launcher(tree: Tree) -> list[str]:
     return [command for i in range(0, len(shards), SIDE) for command in bash32(shards[i:i + SIDE])]
 
 
+def batches(chosen: list[str], times: dict[str, int]) -> list[list[str]]:
+    """The recorded sections in batches of at most BATCH_SECONDS, as the launcher's --jobs splits each:
+    the longest section left goes to the part with the least."""
+    result: list[tuple[list[str], list[int]]] = []
+    for name in sorted((name for name in chosen if name in times), key=lambda name: -times[name]):
+        if not any(min(parts) + times[name] <= BATCH_SECONDS for _, parts in result):
+            result.append(([], [0] * SIDE))
+        batch, parts = next((one for one in result if min(one[1]) + times[name] <= BATCH_SECONDS), result[-1])
+        batch.append(name)
+        parts[parts.index(min(parts))] += times[name]
+    return [sorted(batch, key=chosen.index) for batch, _ in result]
+
+
+def launcher_sections(tree: Tree, args: set[str]) -> list[str]:
+    """The selected sections of the launcher suite as commands that each fit a slot."""
+    listed = sm.sections(tree, FLEET)
+    assert isinstance(listed, list)  # the map's check read them
+    times = {name: int(seconds) for name, seconds in RECORDED.findall(tree.read(FLEET) or "")}
+    if not times:
+        cli.exit_with(2, f"found no recorded section time in {FLEET}")
+    chosen = [name for name in listed if any(arg in name for arg in args)]
+    alone = [name for name in chosen if name not in times]
+    notes = [f"# {FLEET} records no time for these, so each has a command of its own: {shlex.join(map(u, alone))}"] if alone else []
+    # By exact name: "execution leg" as a plain argument would run five more sections.
+    return [*notes, *(f"{BASH32} {FLEET} {JOBS} " + " ".join(quoted(u("--exact=" + name)) for name in batch)
+                      for batch in [*batches(chosen, times), *([name] for name in alone)])]
+
+
 # A run's path and its arguments, none for the whole suite.
 type Runs = dict[str, set[str]]
 
@@ -650,7 +686,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
     units = [path for path in sorted(runs) if path.startswith(UNITS)]
     if units:
         result.append(" ".join([UNIT_RUN, *(shlex.quote(u(path[len(UNITS):-3])) for path in units)]))
-    whole: list[str] = []
+    fleet: list[str] = []
     mac: list[str] = []
     for path, args in sorted(runs.items()):
         if path in units or path == PYRIGHT:
@@ -663,16 +699,16 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
         if "macos" not in platforms:
             result.append(f"# CI on {', '.join(platforms)}: " + shell_quote(u(path)))
             continue
-        if path == FLEET and not args:
-            whole = launcher(tree)
+        if path == FLEET:
+            fleet = launcher_sections(tree, args) if args else launcher(tree)
             continue
-        words = [quoted(u(path)), *([JOBS] if path == FLEET else []), *sorted(quoted(u(arg)) for arg in args)]
+        words = [quoted(u(path)), *sorted(quoted(u(arg)) for arg in args)]
         if path.endswith(".py"):
             words.insert(0, "python3")
         elif path == "ship-pr/scripts/test-post-merge-cleanup.sh":
             words.insert(0, "env SHIP_PR_TEST_JOBS=4")
         mac.append(" ".join(words))
-    result += [*whole, *bash32(mac)]
+    result += [*fleet, *bash32(mac)]
     return [*result, SWEEP_NOTE, CARRIED_NOTE if since else CARRY_NOTE] if diff else result
 
 

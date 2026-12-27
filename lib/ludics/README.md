@@ -326,8 +326,10 @@ hunks (whole files). The one directory key, `issue-wave/templates/`, covers ever
 The files that are no module and may have a line are `FILES` in `checkprompts/suitemap.py`.
 A `#` line is a note, every other line a command, and a line that ends in a backslash goes on in the
 next. The unit modules are one `run-python-tests.py --modules` command. The suites a Mac runs come
-last, as one `scripts/run-bash32.sh --jobs` command that runs them side by side (#217), after a whole
-launcher run, whose shards take a command per pair to fit a slot. An edit to Python comments alone
+last, as one `scripts/run-bash32.sh --jobs` command that runs them side by side (#217), after the
+launcher's own commands, each made to fit a slot: a pair of shards of a whole run, or as many selected
+sections as fit by the times in `test-fleet-worker.sh`'s `--jobs` table (#2181). A section missing
+from that table has a command of its own. An edit to Python comments alone
 owes only the runs that may read the file as text. The notes name uncovered paths for a person to
 assess, where two versions of a module that has parts first differ outside them, and uncommitted
 changes, which are not read. See `owed.py` for the exact boundaries.
