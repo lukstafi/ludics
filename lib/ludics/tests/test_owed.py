@@ -629,8 +629,7 @@ class CommittedRange(unittest.TestCase):
                 f"{BASH} scripts/test-wake-lab-linux.sh",
                 f"{BASH} scripts/test-wake-lab.sh"]),
             (".github/workflows/macos-weekly.yml", [
-                "scripts/py -m unittest ludics.tests.test_localci",
-                "scripts/py -m unittest ludics.tests.test_prreview_base",
+                *(f"scripts/py -m unittest ludics.tests.test_{name}" for name in ("bash5", "localci", "owed", "prreview_base")),
                 "# CI on ubuntu: scripts/test-workflow-reporters.py",
                 *launch("shard selection"),
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),

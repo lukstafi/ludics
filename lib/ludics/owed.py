@@ -27,7 +27,7 @@ used there. Require one modified mapped module with a direct .name load in
 its new blob. Include that module's whole line. This does not look through
 getattr, infer receiver types or search unchanged files for other readers.
 No alias or import resolution there. A note names the unit modules whose import statements name a
-changed module and which its own line leaves out: a gap in the map, or an import that tests nothing of it.
+changed module and which its whole line leaves out: a gap in the map, or an import that tests nothing of it.
 The fixture register marks CI-only runs.
 Fleet sections require suitecalls' exact column-zero headers in SECTIONS order
 and a standalone closing } completing the group under bash -n. Everything
@@ -515,11 +515,11 @@ def importers(tree: Tree, module: str) -> list[str]:
         except (SyntaxError, ValueError):
             found.append(suite)
             continue
-        names = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
+        imported = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
         for node in nodes:
             if isinstance(node, ast.ImportFrom):
-                names |= {str(node.module), *(f"{node.module}.{alias.name}" for alias in node.names)}
-        if dotted in names:
+                imported |= {str(node.module), *(f"{node.module}.{alias.name}" for alias in node.names)}
+        if dotted in imported:
             found.append(suite)
     return found
 
@@ -645,9 +645,9 @@ def select(change: Change, diff: list[Change], tree: Tree, mapping: sm.SuiteMap)
             if module in keys and any(k.startswith(module + ":") for k in mapping):
                 notes.append(f"# whole file {path}: {why_whole(change, module, mapping)}")
             line = [run for part in keys for run in mapping[part]]
-            named = {run[0] for run in [*mapping[module], *line]}
-            if missing := [suite[len(UNITS):-3] for suite in importers(tree, module) if suite not in named]:
-                notes.append(f"# these import {path} {IMPORT_NOTE} {' '.join(missing)}")
+            # A part's line is narrower on purpose.
+            if module in keys and (missing := {*importers(tree, module)} - {run[0] for run in line}):
+                notes.append(f"# these import {path} {IMPORT_NOTE} {' '.join(suite[len(UNITS):-3] for suite in sorted(missing))}")
     elif path.startswith(UNITS) and path.endswith(".py") and not path.startswith(UNITS + "test_"):
         notes.append(f"# only unit modules import helper {shell_quote(u(path))}, and CI runs them all")
     elif not path.startswith(sm.PACKAGE + "/") and (due := guards(tree, path)):
@@ -725,7 +725,7 @@ def commands(diff: list[Change], tree: Tree, mapping: sm.SuiteMap,
         runs, notes = carry(runs, *since, tree, mapping)
         result += notes
     if any(change.path.startswith(sm.PACKAGE + "/prreview/") for change in diff) and (since is None or since[1]):
-        result += OPTIONS
+        result = [*OPTIONS, *result]
     if PYRIGHT in runs:
         result.append(PYRIGHT)
     if package:
