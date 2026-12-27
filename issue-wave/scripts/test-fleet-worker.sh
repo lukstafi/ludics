@@ -6317,6 +6317,18 @@ as_place as-untimed
   grep -qx "placed: testbox (request as-untimed; the first box of need cc's order; no recorded time of this command there)" <<<"$msg" &&
   ok "...and one without goes by the project's order, saying so" || ko "placement without a time (rc=$rc): $msg -- $said"
 fixture_done as-untimed.on-testbox
+# ludics#2247, THE LEG WITH ONE BOX: the same run, with a leg assigned to testbox that names no need.
+as_run "$(as_base subagent)" "$(as_msg metal "$(as_block as-metal testbox correctness "$asha" '{"command":"true"}')")"
+[ "$rc" -eq 0 ] && [ "$(state_as as-metal)" = launching ] || ko "could not assign the leg with one box (setup, rc=$rc): $said"
+as_place as-beside
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-beside.on-other' <<<"$msg" &&
+  grep -q '^placed: other (request as-beside; asked last: testbox (leg as-metal waits there and can run on no other box)' <<<"$msg" &&
+  ok "...and leaves the box where a leg that can run nowhere else waits, saying so" || ko "beside a leg with one box (rc=$rc): $msg -- $said"
+fixture_done as-metal
+as_place as-again
+[ "$rc" -eq 0 ] && grep -qx 'EXECUTION_ASSIGNED as-again.on-testbox' <<<"$msg" && ! grep -q 'asked last' <<<"$msg$said" &&
+  ok "...where another placed run moves nothing" || ko "beside a placed run (rc=$rc): $msg -- $said"
+fixture_done as-beside.on-other; fixture_done as-again.on-testbox
 # ludics#1476: THE TRIAGE BASE under a halt -- the owner's assignment admitted as the halt's triage,
 # everyone else's refused, and after the lift the owner's assignments are ordinary ones.
 "$FW" halt "cc red at abc, owner w869t" >/dev/null || ko "could not halt (setup)"

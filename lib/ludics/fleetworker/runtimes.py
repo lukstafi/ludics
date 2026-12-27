@@ -219,6 +219,13 @@ def minutes(value: float) -> str:
     return f"{value / 60:.0f} min" if value >= 600 or value == 0 else f"{value / 60:.1f} min"
 
 
+def planned_cpu(passes: Sequence[batchlog.Batch]) -> bool:
+    """Whether a run whose request does not say is a cpu one, by a kind's passes on a box. A leg's ``kind`` there is
+    ``cpu`` only when the project's slot plan answered so (leg.py, THE SLOT PLAN). With no pass, or one that was not
+    cpu, it is a gpu run, as a leg whose plan names no kind is."""
+    return bool(passes) and all(batch.kind == "cpu" for batch in passes)
+
+
 def estimate(box: Box, clone: str, command: str, cap: int, slots_of: Callable[[bool], Sequence[int]], cpu: bool | None,
              pending: Iterable[bool | None]) -> Estimate | str:
     """This run's estimate, or why there is none: ``NO_TIME``, no counted pass, or ``NO_SLOT``. ``slots_of`` gives the
@@ -230,7 +237,7 @@ def estimate(box: Box, clone: str, command: str, cap: int, slots_of: Callable[[b
         return NO_TIME
     run = median(map(seconds, counted))
     if cpu is None:
-        cpu = all(batch.kind == "cpu" for batch in counted)
+        cpu = planned_cpu(counted)
     mine = slots_of(cpu)
     waits = wait(box, cap, mine, [mine if one is None else slots_of(one) for one in pending], run)
     return Estimate(len(counted), run, waits) if math.isfinite(waits) else NO_SLOT

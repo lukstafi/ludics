@@ -1638,6 +1638,18 @@ class PlacedRequest(RegistryCase):
             self.assertEqual(rc, status, "a reserved placed run is never dispatched, a stale caller's listing notwithstanding")
             self.assertIn("a.on-rog is a run placed for a and is reserved, not dispatched", err)
 
+    def test_a_movable_mark_is_kept_and_no_part_of_a_retry(self) -> None:
+        plain = request("a", worker="w-1", execution_host="rog")
+        rc, record, err = self.call("reserve", {**plain, "movable": True}, boxes=self.BOXES)
+        self.assertEqual((rc, record["movable"], "movable" in record["request"]), (0, True, False), err)
+        rc, record, err = self.call("run", plain, boxes=self.BOXES)
+        self.assertEqual((rc, record["state"], record["movable"]), (0, "launching", True), err)
+        for value, extra in ((False, {}), ("yes", {}), (True, {"standing": True}), (True, {"kind": "measurement"})):
+            with self.subTest(value=value, extra=extra):
+                rc, _, err = self.call("run", {**request("b", worker="w-1", execution_host="rog", **extra), "movable": value}, boxes=self.BOXES)
+                self.assertEqual(rc, 1)
+                self.assertIn("movable, true or absent, marks a non-standing correctness run", err)
+
     def test_its_shape(self) -> None:
         cases: tuple[tuple[str, dict[str, object], str], ...] = (("-x", {}, "placed_for must be the request id"),
                                      ("A.ON-ROG", {}, "so it is another request id"),
