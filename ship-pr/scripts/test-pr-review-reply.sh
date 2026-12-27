@@ -18,6 +18,8 @@
 #     the case with a negative control on either side — the first id failing DOES say nothing was
 #     posted — because a progress note that is always the same says nothing at all;
 #   - a body argument that is one option-shaped word (`--help`) gets the usage, and no write (#1739);
+#   - a body argument that is an existing file's path is refused with no write, naming --body-file
+#     (#2226);
 #   - a body mentioning '@codex' refuses before any write, `comment`'s bare nudge aside, since any
 #     mention is an instruction to the connector (ludics-lite#472).
 #
@@ -1433,6 +1435,54 @@ test_an_option_shaped_body_is_the_usage() {
   assert_eq "$(cat "$BODIES/comment")" $'--help\n\n_🤖 Addressed by an automated coding agent_' "as written"
 }
 
+# `comment <pr> reply.md`, typed as `body <pr> <file>` is, published the path on PRs #2208 and #2214
+# (#2226). A body argument that is an existing file's path is refused, and posts nothing. The path is
+# relative, as it was there: Git Bash's absolute ones are past the refusal's boundary.
+test_a_file_s_path_as_the_comment_is_refused() {
+  reset_fixture
+  body_file "The body."
+  CWD_CHECKOUT="$TEST_ROOT"
+  run_cmd_from_cwd cmd_comment example/repo#7 new-body.md
+  assert_eq "$RC" 2 "a comment that is a file's path is refused ($ERR)"
+  assert_contains "$ERR" "pass --body-file new-body.md" "and says how to post what the file holds"
+  assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing"
+  # The control: the command the refusal names posts the file's text.
+  run_cmd_from_cwd cmd_comment example/repo#7 --body-file new-body.md
+  assert_eq "$RC" 0 "the file through --body-file posts ($ERR)"
+  assert_contains "$(cat "$BODIES/comment")" "The body." "as its text"
+}
+
+test_a_file_s_path_as_the_reply_is_refused() {
+  reset_fixture
+  body_file "The body."
+  CWD_CHECKOUT="$TEST_ROOT"
+  run_cmd_from_cwd cmd_reply example/repo#7 900+901 new-body.md
+  assert_eq "$RC" 2 "a reply that is a file's path is refused ($ERR)"
+  assert_contains "$ERR" "pass --body-file new-body.md" "and says how to post what the file holds"
+  assert_eq "$(cat "$REQUEST_LOG")" "" "and posts nothing, to no thread"
+  # The control: the command the refusal names posts the file's text.
+  run_cmd_from_cwd cmd_reply example/repo#7 900 --body-file new-body.md
+  assert_eq "$RC" 0 "the file through --body-file posts ($ERR)"
+  assert_contains "$(posted_to 900)" "The body." "as its text"
+}
+
+test_a_body_that_is_no_file_s_path_posts() {
+  local body
+  body_file "The body."
+  for body in Done. "$BODY_FILE.absent" "See $BODY_FILE" "$BODY_FILE"$'\nholds the answer.'; do
+    reset_fixture
+    run_cmd cmd_comment "$body"
+    assert_eq "$RC" 0 "a comment that is no file's path posts: $body ($ERR)"
+    assert_eq "$(cat "$BODIES/comment")" "$body"$'\n\n_🤖 Addressed by an automated coding agent_' \
+      "as written: $body"
+    reset_fixture
+    run_cmd cmd_reply 900 "$body"
+    assert_eq "$RC" 0 "and so does a reply: $body ($ERR)"
+    assert_eq "$(posted_to 900)" "$body"$'\n\n_🤖 Addressed by an automated coding agent_' \
+      "as written: $body"
+  done
+}
+
 # --- an '@codex' mention in a body (ludics-lite#472) ---------------------------------------------
 
 # The body #465 posted, in small: a rebuttal QUOTING the nudge to explain the re-request rule. The
@@ -1918,6 +1968,9 @@ tests=(
   test_comment_exits_stay_apart
   test_comment_invocation_errors_send_nothing
   test_an_option_shaped_body_is_the_usage
+  test_a_file_s_path_as_the_comment_is_refused
+  test_a_file_s_path_as_the_reply_is_refused
+  test_a_body_that_is_no_file_s_path_posts
   test_an_unreadable_comment_is_told_apart_by_its_status
   test_an_unreadable_reply_is_told_apart_by_its_status
   test_an_unreadable_body_edit_is_told_apart_by_its_status

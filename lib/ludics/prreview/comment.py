@@ -19,7 +19,8 @@ is the one body that passes without it (``reply.mention_refusal``). ``--body-fil
 body read from a file instead of the positional one -- exactly one of the two -- held to what
 ``reply.read_body_file`` says, the mention guard reading its text as it reads an argument. A
 positional body that is one option-shaped word (``--help``) is refused with the usage
-(``reply.option_refusal``, #1739).
+(``reply.option_refusal``, #1739), and one that is an existing file's path is pointed at
+``--body-file`` (``reply.path_refusal``, #2226).
 
 ``--coordinator <model>`` (#1069) is a wave coordinator's post on an issue or a PR: the body ends
 with the footer ``(Posted by the wave coordinator, <model>)`` on a line of its own, after one blank
@@ -53,6 +54,7 @@ from ludics.prreview.reply import (
     body_file_arg,
     mention_refusal,
     option_refusal,
+    path_refusal,
     read_body_file,
 )
 
@@ -143,6 +145,7 @@ def run(session: GhSession, args: list[str]) -> int:
         if blank(body):
             die("comment: the body is empty; there is nothing to post")
         option_refusal(USAGE, body)
+        path_refusal("comment", body)
     if not allow_mention:
         mention_refusal("comment", body)
     if model is None:
