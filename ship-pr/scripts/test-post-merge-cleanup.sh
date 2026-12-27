@@ -3476,6 +3476,8 @@ test_shared_private_namespace_roots_preserved() {
     '  for arg in "$@"; do printf " <%s>" "$arg" >&2; done' \
     '  printf "\n" >&2' \
     '}' \
+    '# Untraced: a word on a status stderr is a warning of git, which cleanup refuses (ludics#2191).' \
+    '[ "$3" != status ] || exec "$REAL_GIT" "$@"' \
     'trace invoke "$@"' \
     'case "$2" in' \
     '*.ship-pr-recovery.*/worktree)' \

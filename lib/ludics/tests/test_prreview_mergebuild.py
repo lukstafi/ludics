@@ -1229,7 +1229,8 @@ class Build(Repo):
                 self.assertEqual((unread.exception.rc, unread.exception.message),
                                  (3, f"git could not say which checkout {outside} is in (timed out)."))
         Path(outside, ".git").write_text(f"gitdir: {self.dir}/gone\n", encoding="utf-8")
-        with self.assertRaisesRegex(mergebuild.CloneUnread, "not a git repository: "):
+        # Git 2.55 says "not a git repository: (null)" of it, 2.56 "gitfile does not point to a valid repository".
+        with self.assertRaisesRegex(mergebuild.CloneUnread, "outside is in \\(fatal: (not a git repository: |gitfile )"):
             mergebuild.clone_of("owner/repo", outside)
         Path(self.clone, ".git", "config").write_text("[core\n", encoding="utf-8")
         with self.assertRaisesRegex(mergebuild.CloneUnread, "bad config"):

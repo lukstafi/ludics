@@ -1173,7 +1173,7 @@ def remotes_of(root: str, repo: str, hooks: str | None = None) -> list[tuple[str
 # git's words, in its own language (LC_ALL), for a directory that is in no checkout: outside every
 # repository, or in one with no work tree there. Its exit, 128, is that of every other fatal error too
 # (a repository of another user's, a config it cannot read, a worktree's .git file that names a git
-# directory no longer there: "not a git repository: ..."), so any other words are a failed read.
+# directory no longer there), so any other words are a failed read.
 _NO_CHECKOUT = ("fatal: not a git repository (or any ", "fatal: this operation must be run in a work tree")
 
 
