@@ -1240,34 +1240,35 @@ class Queue(DriveCase):
         def refused(task: str, why: str) -> None:
             self.rc, self.out = {"wave launch": 1}, {"wave launch": f"LAUNCH REFUSED far/w1-{task[1:]}: {why}\n"}
 
+        def told(task: str, why: str) -> bool:
+            """Whether one tick raised it: the retry's own line, which is no attention, quotes the refusal every time."""
+            refused(task, own + why)
+            return f"DRIVE ATTENTION {task} launch: every queued launch is refused until this checkout is repaired" in self.tick(driver)
+
         with self.world():
-            refused("t50", own + "main does not fast-forward")
-            self.assertIn("/srv/ludics is not at main", self.tick(driver))
+            self.assertTrue(told("t50", "main does not fast-forward"))
+            self.assertIn("/srv/ludics is not at main", self.attention()[0])
             self.assertEqual((self.placed(), driver.shut), (["far"], {}))
             self.manifest("t50", "far", B)
             self.rows = [row("t50", state="pending")]
-            refused("t51", own + "main does not fast-forward")
-            self.assertNotIn("ATTENTION", self.tick(driver), "one checkout is told once, whichever task meets it")
+            self.assertFalse(told("t51", "main does not fast-forward"), "one checkout is told once, whichever task meets it")
             self.assertEqual((self.placed(), driver.shut), (["far"], {}), "the box stays open to the next task")
             self.manifest("t51", "far", B)
             self.rows.append(row("t51", state="pending"))
             self.assertEqual((self.tick(driver), self.launched()), ("", []), "each task still waits for its own retry, and none moves")
             self.assertEqual(len(self.attention()), 1)
             self.clock += wavedrive.RETRY
-            refused("t50", own + "2 local changes")
-            self.assertIn("2 local changes", self.tick(driver), "another reason is told")
+            self.assertTrue(told("t50", "2 local changes"), "another reason is told")
             refused("t51", "preflight: no claude login")
             self.assertIn("DRIVE ATTENTION t51 launch: the queued launch was refused and is tried again", self.tick(driver),
                           "t51's first refusal of its own is told, though its launch was refused before")
             self.assertEqual(list(driver.shut), ["far"], "a box's own refusal shuts it as before")
             self.clock += wavedrive.RETRY
-            refused("t50", own + "2 local changes")
-            self.assertIn("2 local changes", self.tick(driver), "a checkout refused again after a launch got past it is told again")
+            self.assertTrue(told("t50", "2 local changes"), "a checkout refused again after a launch got past it is told again")
             self.rc, self.out = {"wave launch": 3}, {"wave launch": "WAVE LAUNCH t51: launched far/w1-51 worktree /w standing x\n"}
             self.assertIn("DRIVE ATTENTION t51 launch: wave launch exit 3", self.tick(driver))
             self.clock += wavedrive.RETRY
-            refused("t50", own + "2 local changes")
-            self.assertIn("2 local changes", self.tick(driver), "...as after one that started a worker and left a NOTE")
+            self.assertTrue(told("t50", "2 local changes"), "...as after one that started a worker and left a NOTE")
 
     def refused_preparation(self) -> None:
         self.queue({"task": "t50", "profile": "sol"})
@@ -2751,10 +2752,13 @@ class Queue(DriveCase):
             self.assertIn('DRIVE ATTENTION t50 launch: its queue entry has unknown key(s) "budget", "only_when"', out)
             self.assertNotIn("DRIVE QUEUE REFUSED", out)
             self.assertEqual([c[3] for c in self.launched()], ["t53", "t53"], "what does not wait for it goes on")
+            self.assertEqual(len(self.attention()), 1, "and nothing else is said of it")
             self.rows = [row("t53")]
             self.assertEqual((self.tick(driver), self.launched()), ("", []), "told once")
             self.queue(entry("t50", budget=2), *rest, capacity={"far": 9})
             self.assertIn('unknown key(s) "budget"', self.tick(driver), "another set of keys is told")
+            self.queue(entry("t50", budget=2), capacity={"rog": 1})
+            self.assertEqual(self.tick(driver), "", "with no box open to it, it still refuses no file")
             self.queue(entry("t50"), *rest, capacity={"far": 9})
             self.assertNotIn("ATTENTION", self.tick(driver))
             self.assertEqual([c[3] for c in self.launched()], ["t50", "t50"], "a corrected entry is launched")
