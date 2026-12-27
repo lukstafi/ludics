@@ -35,6 +35,20 @@ def scratch(case: unittest.TestCase) -> Path:
     return Path(made.name).resolve()
 
 
+def reads_show() -> bool:
+    """Whether a read moves a file's access time, where the temporary files are."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "file")
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (suitetrace.OLD, suitetrace.OLD))
+        path.read_bytes()
+        return path.stat().st_atime != suitetrace.OLD
+
+
+# A volume mounted noatime runs no trace. CI's must, so there a case is never skipped.
+traced = unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") == "true" or reads_show(), "reads leave no access time here")
+
+
 def write(root: Path, files: dict[str, str]) -> None:
     for name, text in files.items():
         path = root / name
@@ -330,10 +344,14 @@ class Files(Checkout):
         with patch.dict(owed.INPUTS, {ONE: ("lib/ludics/*",)}):
             # The map sends README.md to it, and the entry holds a.py.
             self.assertIn(f"NOT AN INPUT NEW: read by {ONE}", self.judge()[1])
+            runs = [f"scripts/test-{i}.sh" for i in range(6)]
+            with patch.object(suitetrace, "not_inputs", return_value={"NEW": {*runs}}):
+                self.assertIn(f"NOT AN INPUT NEW: read by {', '.join(runs)}", self.judge()[1])
             self.assertEqual(self.judge()[1][1], "1 files read that owed.INPUTS gives no entry")
             self.assertEqual(self.judge()[0], 0)
         self.assertEqual(self.judge()[1][0], NO_INPUTS)  # without an entry it reads every path
 
+    @traced
     def test_a_read_shows_and_a_look_does_not(self) -> None:
         names = suitetrace.tracked(self.tree)
         self.assertIn("lib/ludics/a.py", names)
@@ -397,6 +415,7 @@ class Runs(unittest.TestCase):
         commit(tree)
         return tree, root / "out"
 
+    @traced
     def test_a_run_traces_the_suite_on_a_clone(self) -> None:
         tree, out = self.package("exit 3\n", "scripts/py -m ludics.owed --help 2>/dev/null || [ $? = 2 ]\n")
         self.assertEqual(called(["run", "--row", "1/2"], out, tree)[0], 0)
@@ -412,6 +431,7 @@ class Runs(unittest.TestCase):
         self.assertIn("owed.py: its line misses two, which runs ", printed)
         self.assertIn(f"NOT JUDGED {ONE}: it exited 3", printed)
 
+    @traced
     def test_the_callers_index_and_test_knobs_do_not_reach_a_run(self) -> None:
         tree, out = self.package("env; echo x >new && git add new\n", ":\n")
         index = tree.parent / "index"
@@ -440,6 +460,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("FAIL: tmux not installed", done.stderr)
 
+    @traced
     def test_each_run_is_of_the_commit_it_records(self) -> None:
         tree, out = self.package("echo first\n", ":\n")
         first = suitetrace.git("rev-parse", "HEAD", cwd=str(tree)).strip()
@@ -453,6 +474,7 @@ class Runs(unittest.TestCase):
             suitetrace.trace(first, out, suitetrace.Item(ONE))
         self.assertEqual((out / "scripts%test-one.sh.log").read_text(), "first\n")
 
+    @traced
     def test_what_stands_at_an_output_is_replaced_and_never_opened(self) -> None:
         tree, out = self.package("echo ran\n", ":\n")
         out.mkdir()

@@ -596,7 +596,7 @@ def judge(out: Path, tree: Tree) -> int:
     for key, gap in sorted(left.items()):
         cli.say(f"LEFT OUT {key}: {', '.join(sorted(gap.titles))} (reached by {some(gap.names)})")
     for path, titles in sorted(unlisted.items()):
-        cli.say(f"NOT AN INPUT {path}: read by {some(titles)}")
+        cli.say(f"NOT AN INPUT {path}: read by {', '.join(sorted(titles))}")
     cli.say(f"{len(unlisted)} files read that owed.INPUTS gives no entry")
     cli.say(f"{sum(len(gap.titles) for gap in left.values())} runs left out by {len(left)} lines of the suite map")
     cli.say(f"{len(missed)} missing jobs in the suite map, {len(traces)} of {len(read)} runs traced")
