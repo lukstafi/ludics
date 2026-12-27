@@ -113,7 +113,8 @@
 # step moved out of its group (setsid, a `set -m` job) is that step's own to end, here as when a
 # signal to the group ends the serial run. The run lasts as long as its
 # longest step at least, and shellcheck takes every CPU whatever N is (PREFLIGHT_SHELLCHECK_JOBS
-# bounds it).
+# bounds it). --one-step, one STEP alone with run_step's own status, is how a --jobs run that began
+# before ludics#2184 starts each step, from whatever script the checkout holds by then.
 #
 # --root DIR judges DIR instead of this script's own checkout. It is how scripts/test-preflight.sh
 # puts a defective tree in front of each assertion; nothing else needs it.
@@ -667,6 +668,7 @@ AS_CI=
 GUARDS_MODE=
 BASE_REF=origin/main
 JOBS=1
+ONE_STEP=
 WANTED=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -707,6 +709,10 @@ while [ "$#" -gt 0 ]; do
     esac
     JOBS=$2
     shift 2
+    ;;
+  --one-step)
+    ONE_STEP=1
+    shift
     ;;
   -*) die "unknown option: $1" ;;
   *)
@@ -769,6 +775,12 @@ for name in ${WANTED[@]+"${WANTED[@]}"}; do
   step_command "$name" >/dev/null || guard_field "$name" 2 >/dev/null ||
     die "no such step: $name (run 'preflight.sh steps' or 'preflight.sh guards')"
 done
+
+if [ -n "$ONE_STEP" ]; then
+  [ "${#WANTED[@]}" -eq 1 ] || die "--one-step needs exactly one STEP or GUARD"
+  run_step "${WANTED[0]}"
+  exit "$?"
+fi
 
 if [ "${#WANTED[@]}" -eq 0 ]; then
   for entry in "${STEPS[@]}"; do WANTED+=("${entry%%:*}"); done

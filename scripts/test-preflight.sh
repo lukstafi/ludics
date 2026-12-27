@@ -729,6 +729,18 @@ for bad in 0 2x 08 '' 1000; do
   expect "--jobs $(printf '%q' "$bad") is refused" 2 '--jobs takes a whole number from 1 to 999' -- "$PF" --root "$T" --jobs "$bad" syntax
 done
 
+# A --jobs run that began with an older script starts its later steps as `<script> --root <tree>
+# [--require-tools] --one-step <step>`, from the script as it then is, and reads run_step's status.
+expect "--one-step takes one step" 2 '--one-step needs exactly one' -- "$PF" --root "$T" --one-step syntax modes
+tree one_step
+chmod -x "$T/scripts/ok.sh"
+jq_shim jq-1.7.1
+expect "...and hands back that step's own verdict: a pass" 0 'syntax: PASS' -- "$PF" --root "$T" --one-step syntax
+expect "...a failure" 1 'modes: FAIL (exit 1)' -- "$PF" --root "$T" --one-step modes
+expect "...a warning" 4 'jq-version: WARN' -- env PATH="$TMP/jqshim:$PATH" "$PF" --root "$T" --one-step jq-version
+expect "...which --require-tools makes a failure" 1 'jq-version: FAIL' \
+  -- env PATH="$TMP/jqshim:$PATH" "$PF" --root "$T" --require-tools --one-step jq-version
+
 # --- the refusal's two spellings ---------------------------------------------------------------
 
 tree annotation
