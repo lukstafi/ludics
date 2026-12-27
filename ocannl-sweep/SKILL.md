@@ -305,10 +305,10 @@ results. Read the results from the history file instead.
 **A split sweep.** Where boxes come free one after another, run the same command in parts, all at one
 `<ref>`, each naming its units with `--only <unit>` (repeatable):
 
-- `... sweep.sh --only '?' --ref <ref>` tests nothing: it refuses the name and prints the `known:`
-  units, the list the sweep has to cover. Every `cc` and `metal` unit, the `cc-*` and `metal-*`
-  variants included, is this Mac's, `cuda` is rog's, `multidev_cc` minix's, and `hip` is both
-  minix's and tuf's: `--only hip` always runs on both, so wait until both are free.
+- `... sweep.sh --only '?:?' --ref <ref>` tests nothing: it refuses the name and prints the `known:`
+  units, each as `<box>:<unit>`, the list to cover. `--only` takes that form or the bare name:
+  `--only tuf:hip` runs on tuf alone, `--only hip` on minix and tuf. A `<ref>` from before 2026-12-27
+  knows bare names only: count hip twice.
 - One sweep runs at a time on this host (`another sweep is running` otherwise), so a part starts when
   the last has ended. Put all the boxes that are free now into one part: their lanes run side by side.
 - Each part does steps 1 and 2 again, its own wake, extraction, holds and `unhold` included, at the
@@ -446,17 +446,19 @@ what every report lists, never one part's own. A run with fewer than two backend
 Streaks span several sweeps (gh-ocannl-2424). After writing a skip or bypass report, the sweep runs
 `tools/sweep-streaks.sh` over the saved reports and prints `coverage streaks: <result> --
 <stamp>-streaks.txt`. With an ALERT it then prints one indented `  STREAK: ` line per streak of at
-least three consecutive reports. The line shapes are:
+least three consecutive sweeps. The line shapes are:
 
 - `STREAK: skipped on every box (<n> consecutive sweeps): <claim>`
 - `... skipped on every known backend ...`
 - `... unit at 100% bypass ...: <unit> (...)`
 - `... UNVERIFIED bypassed claim ...: <claim> (...)`
 
-A streak is news at every sweep it persists, not only the one where it appears, because it is
-coverage that silently stopped. Each part of a split sweep writes a report, so an `UNVERIFIED` streak
-may be three parts of one sweep: when any sweep it spans was split, count the commits its
-`*-bypass-rates.txt` reports name in their first lines, and leave it when they are fewer than three.
+A streak is news at every sweep it persists, because it is coverage that silently stopped.
+Consecutive reports at one commit count as one sweep. A run checks only the kinds of report it wrote:
+in a split sweep, the last part with a skip report decides the skip streaks, the last with bypass rates
+the others. Skip streaks grow only if one part completed all five backends (or required boxes). A report
+whose `.tsv` has no `commit` row (before 2026-12-27) counts alone: when an `UNVERIFIED` streak spans one,
+count the commits its `*-bypass-rates.txt` name in their first lines, and leave it below three.
 Keep ONE standing issue per streak, which the CI-red triage routine reads:
 
 1. For each `STREAK:` line, search open ahrefs/ocannl issues for its claim or unit text:
@@ -504,8 +506,8 @@ you do with them:
 ## 4. Coverage
 
 The sweep is complete when every unit of its list was tested at `<ref>`: every unit of the header's
-`lanes:` line, or, over the parts of a split one, every `known:` unit, with hip twice, on minix and
-on tuf (and less the policy units, when a run says `policy units left out`). A unit was tested when
+`lanes:` line, or, over the parts of a split one, every `known:` unit (less the policy units, when a
+run says `policy units left out`). A unit was tested when
 its row says `pass`, `fail` or `timeout` with `target` = `<all>` and `execution` = `forced`, and its
 record names neither `vm-replaced` nor `suspended`. `slow` is 1 for the five backends and 0 for the
 variants, whose suites have no slow part. Everything else is **uncovered**: no row, `skip`, `gate`,
@@ -518,10 +520,9 @@ each, give:
 - its last covering row in the history (when, commit, outcome), by the same test, `pass` or not, from
   the box that runs it NOW, normalizing only the historical renames of the same box (`local` →
   `m4-max`, `rog` → `rog-nv`): it says how long the backend has gone without;
-- the command that would cover it as a part of its own at `<ref>` once its box is back (for one hip
-  unit, `--only hip` runs the other again). Run it
-  yourself only when the box came back while you were still at work, or when you are asked to; step
-  1's retry budget still holds.
+- the command that would cover it as a part of its own at `<ref>` once its box is back, with the name
+  `known:` gives it (a bare `hip` needs both its boxes). Run it yourself only when the box came back
+  while you were still at work, or when you are asked to; step 1's retry budget still holds.
 
 For cuda, hip or multidev_cc also report the step-1 outcome for its box: woken and swept; machine
 reachable but the configured guest or native Linux endpoint unreachable when the unit probed it; or
