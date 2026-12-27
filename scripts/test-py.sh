@@ -208,8 +208,9 @@ caches=$(find "$TMP/served/lib" -name __pycache__ 2>/dev/null)
 listing() { (cd "$1" && find . -exec ls -ldni {} + && find . -type f -exec cksum {} +) 2>&1; }
 mkdir "$TMP/home" && copy_served "$TMP/home/ludics" || ko "could not copy the served checkout (setup, not the wrapper)"
 kept="$TMP/home/.cache/ludics/bytecode"
+python=$("$PY" -c 'import sys; print(sys.executable)') # the built-in list looks below HOME too
 served_run() {
-  (unset PYTHONDONTWRITEBYTECODE; HOME="$TMP/home" "$TMP/home/ludics/scripts/py" -c \
+  (unset PYTHONDONTWRITEBYTECODE; HOME="$TMP/home" LUDICS_PY_CANDIDATES="$python" "$TMP/home/ludics/scripts/py" -c \
     'import ludics.fleetworker.farside, ludics.prreview; print("ran")' 2>&1)
 }
 before=$(listing "$TMP/home/ludics")

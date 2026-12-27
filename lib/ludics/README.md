@@ -842,6 +842,8 @@ grammar.py
 
 bytecode.py
     scripts/test-py.sh
+    issue-wave/scripts/test-fleet-worker.sh usage
+    issue-wave/scripts/test-cache-misses.py
     lib/ludics/tests/test_bytecode.py
 
 bgrun.py

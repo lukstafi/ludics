@@ -134,20 +134,30 @@ class Served(unittest.TestCase):
 
     def test_a_cache_directory_others_can_write_or_that_is_no_directory_is_not_used(self) -> None:
         self.plant('print("kept")')
-        for mode in (0o770, 0o702):
-            with self.subTest(oct(mode)):
-                self.cache.chmod(mode)
+        for level in (self.cache, *self.cache.parents[:3]):
+            for mode in (0o770, 0o702):
+                with self.subTest(level.name, mode=oct(mode)):
+                    level.chmod(mode)
+                    self.expect()
+            level.chmod(0o700)
+            self.expect("kept")
+            with self.subTest(level.name, at="a symlink"):
+                moved = self.top / "moved"
+                level.rename(moved)
+                level.symlink_to(moved)
                 self.expect()
-        self.cache.chmod(0o700)
-        self.expect("kept")
-        moved = self.top / "moved"
-        self.cache.rename(moved)
-        self.cache.symlink_to(moved)
+                level.unlink()
+                level.write_text("in the way")
+                self.expect()
+                self.assertEqual(level.read_text(), "in the way")
+                level.unlink()
+                moved.rename(level)
+
+    def test_a_symlink_into_the_checkout_makes_nothing_there(self) -> None:
+        (self.home / ".cache").mkdir(mode=0o700)
+        (self.home / ".cache" / "ludics").symlink_to(self.home / "ludics")
         self.expect()
-        self.cache.unlink()
-        self.cache.write_text("in the way")
-        self.expect()
-        self.assertEqual(self.cache.read_text(), "in the way")
+        self.assertEqual([p.name for p in (self.home / "ludics").iterdir()], ["lib"])
 
     def test_a_directory_or_file_of_another_user_is_not_used(self) -> None:
         self.plant('print("kept")')
@@ -193,11 +203,13 @@ class Served(unittest.TestCase):
 
     def test_a_name_left_by_a_killed_start_is_taken_over(self) -> None:
         self.cache.mkdir(mode=0o700, parents=True)
-        left = self.cache / f"ludics.probe.{os.getpid()}"
-        left.write_bytes(b"left" * 10000)
+        left, linked = self.cache / f"ludics.probe.{os.getpid()}", self.top / "linked"
+        linked.write_bytes(b"left" * 10000)
+        os.link(linked, left)
         store, source = bytecode.Store(str(self.cache)), self.module.read_bytes()
         store.save("ludics.probe", str(self.module), source, compile(source, str(self.module), "exec"))
         self.assertFalse(left.exists())
+        self.assertEqual(linked.read_bytes(), b"left" * 10000)
         self.assertIsNotNone(store.load("ludics.probe", str(self.module), source))
 
     def test_a_failure_reads_the_same_from_a_kept_file(self) -> None:

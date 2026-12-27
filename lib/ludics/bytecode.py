@@ -14,18 +14,19 @@ A FILE IS USED ONLY WHEN IT IS THIS SOURCE'S. It opens with a hash over the inte
 module's path, its source as read at this start, and the compiled code. So a stale file, one cut short or
 garbled, and another build's are each a miss, with no modification time read: Python's own check would
 take an edit within the second that keeps the size, and would end the start on a garbled file. The hash
-finds accidents. Against another user stand the directory and the file, which must both belong to this
+finds accidents. Against another user stand the directories and the file, which must all belong to this
 user and be writable by nobody else.
 
 A MISS IS A START WITHOUT THE CACHE: the source is compiled, and nothing is printed whatever went wrong
 with the cache. One text differs: the traceback of a module that does not compile names this loader too.
 
-DESTINATIONS (closed). A directory of the path that is absent is made, 0700. The last one must be a real
-directory as above; a symlink there, or anything else, means no cache. A module's file is written whole
-beside its name, under this process's pid, and renamed over it, so two starts that write at once each
-leave a whole file. The rename replaces a regular file, a symlink itself, a FIFO, a socket or a device,
-and a read opens only a regular file. A directory in the way stays, and its module is compiled at each
-start. After one failed write (a full disk, a read-only home) the start writes no more.
+DESTINATIONS (closed). Each directory from ``.cache`` down is made, 0700, when absent, and must be a real
+directory as above: a symlink, which could lead back into the checkout, or anything else means no cache.
+A module's file is written whole to a new file beside its name, named by this process's pid, and renamed
+over it, so two starts that write at once each leave a whole file. What a killed start left under the
+pid's name is unlinked first, never opened. The rename replaces a regular file, a symlink itself, a FIFO,
+a socket or a device, and a read opens only a regular file. A directory in the way stays, and its module
+is compiled at each start. After one failed write (a full disk, a read-only home) the start writes no more.
 """
 
 import marshal
@@ -33,6 +34,7 @@ import os
 import stat
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
 from importlib.machinery import ModuleSpec, PathFinder, SourceFileLoader
 from importlib.util import source_hash
 from types import CodeType, ModuleType
@@ -50,12 +52,12 @@ def directory(home: str) -> str | None:
     for part in (".cache", "ludics", "bytecode", str(sys.implementation.cache_tag)):
         path = os.path.join(path, part)
         if not os.path.lexists(path):
-            try:
+            with suppress(FileExistsError):  # another start made it
                 os.mkdir(path, 0o700)
-            except FileExistsError:
-                pass  # another start made it
-    st = os.lstat(path)
-    return path if stat.S_ISDIR(st.st_mode) and ours(st) else None
+        st = os.lstat(path)
+        if not (stat.S_ISDIR(st.st_mode) and ours(st)):
+            return None
+    return path
 
 
 class Store:
@@ -87,8 +89,9 @@ class Store:
         body = marshal.dumps(code)
         new = f"{self.file(name)}.{os.getpid()}"
         try:
-            # Not O_EXCL: a start killed here leaves this name, and a later one with its pid takes it over.
-            fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with suppress(FileNotFoundError):  # a start killed below leaves it
+                os.unlink(new)
+            fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 with open(fd, "wb") as f:
                     f.write(self.seal(path, source, body) + body)
