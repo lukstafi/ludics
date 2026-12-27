@@ -311,55 +311,55 @@ if [ -n "$JOBS" ]; then
   if [ "${#JOBS}" -gt "${#count}" ] || [ "$JOBS" -gt "$count" ]; then JOBS=$count; fi
   weights=() totals=() parts=()
   for ((i=0; i<JOBS; i++)); do totals[i]=0; done
-  # Serial seconds on GitHub's Ubuntu runner (run 52036924053, #2202). An unmeasured section gets one
-  # typical minute.
+  # Seconds on mac-studio under Bash 3.2, two parts side by side (#2202): the commands ludics.owed plans
+  # by this table. An unmeasured section gets one typical minute.
   for name in "${ordered[@]}"; do
     case "$name" in
-      "the real checkout under the README's install loops") seconds=42 ;;
-      "base gate") seconds=38 ;;
-      "coordinator lease") seconds=31 ;;
-      "preflight (probes, reach, slots and box tools)") seconds=58 ;;
-      "preflight (GitHub and git credentials)") seconds=54 ;;
-      "preflight (CLI probes, served checkout and skill links)") seconds=65 ;;
-      "preflight (tmux server environment)") seconds=58 ;;
+      "the real checkout under the README's install loops") seconds=66 ;;
+      "base gate") seconds=45 ;;
+      "coordinator lease") seconds=34 ;;
+      "preflight (probes, reach, slots and box tools)") seconds=66 ;;
+      "preflight (GitHub and git credentials)") seconds=63 ;;
+      "preflight (CLI probes, served checkout and skill links)") seconds=77 ;;
+      "preflight (tmux server environment)") seconds=68 ;;
       "load") seconds=1 ;;
-      "launch / attach / status / log with a project repo and --repo/--branch") seconds=103 ;;
-      "failure verdicts") seconds=71 ;;
-      "unstick") seconds=161 ;;
-      "unstick (locks, ownership and retries)") seconds=137 ;;
-      "codex workers") seconds=78 ;;
-      "gemini workers") seconds=118 ;;
+      "launch / attach / status / log with a project repo and --repo/--branch") seconds=162 ;;
+      "failure verdicts") seconds=102 ;;
+      "unstick") seconds=209 ;;
+      "unstick (locks, ownership and retries)") seconds=184 ;;
+      "codex workers") seconds=155 ;;
+      "gemini workers") seconds=136 ;;
       "log --last-result (fixture streams)") seconds=7 ;;
-      "halt") seconds=39 ;;
-      "board") seconds=67 ;;
-      "execution run and conclude --from-run") seconds=79 ;;
-      "execution conclude --from-bg-run") seconds=38 ;;
-      "execution tip-run") seconds=142 ;;
-      "execution revisions resolve") seconds=32 ;;
-      "execution assign") seconds=57 ;;
-      "execution windows-witness") seconds=20 ;;
-      "execution conclude --standing-handback") seconds=71 ;;
-      "execution leg") seconds=112 ;;
-      "execution leg (pins, files, slot plan)") seconds=64 ;;
-      "execution leg (reports, owed record, failing lines)") seconds=70 ;;
-      "execution leg (under bg-run, over ssh, stops, holds)") seconds=54 ;;
-      "execution leg (windows, floor, close-out)") seconds=69 ;;
-      "execution leg (gate)") seconds=66 ;;
-      "prs (the supervision read)") seconds=17 ;;
-      "last-pushed") seconds=1 ;;
-      "sibling-scan (a new scan on the open sibling heads)") seconds=3 ;;
-      "refresh (execution-only boxes)") seconds=26 ;;
-      "execution slot pipeline warning") seconds=2 ;;
-      "execution slot") seconds=75 ;;
-      "execution slot (sleep guard, holds, windows, groups)") seconds=97 ;;
-      "fixture copy") seconds=1 ;;
-      "wave kit") seconds=145 ;;
-      "wave kit (queue waits, lease loss, deliveries)") seconds=110 ;;
-      "usage") seconds=13 ;;
-      "section call listing") seconds=1 ;;
-      "shard selection") seconds=2 ;;
-      "section leftover check") seconds=9 ;;
-      "section watchdog") seconds=40 ;;
+      "halt") seconds=40 ;;
+      "board") seconds=68 ;;
+      "execution run and conclude --from-run") seconds=91 ;;
+      "execution conclude --from-bg-run") seconds=53 ;;
+      "execution tip-run") seconds=179 ;;
+      "execution revisions resolve") seconds=35 ;;
+      "execution assign") seconds=62 ;;
+      "execution windows-witness") seconds=22 ;;
+      "execution conclude --standing-handback") seconds=83 ;;
+      "execution leg") seconds=163 ;;
+      "execution leg (pins, files, slot plan)") seconds=79 ;;
+      "execution leg (reports, owed record, failing lines)") seconds=87 ;;
+      "execution leg (under bg-run, over ssh, stops, holds)") seconds=64 ;;
+      "execution leg (windows, floor, close-out)") seconds=151 ;;
+      "execution leg (gate)") seconds=184 ;;
+      "prs (the supervision read)") seconds=45 ;;
+      "last-pushed") seconds=2 ;;
+      "sibling-scan (a new scan on the open sibling heads)") seconds=18 ;;
+      "refresh (execution-only boxes)") seconds=48 ;;
+      "execution slot pipeline warning") seconds=5 ;;
+      "execution slot") seconds=130 ;;
+      "execution slot (sleep guard, holds, windows, groups)") seconds=165 ;;
+      "fixture copy") seconds=4 ;;
+      "wave kit") seconds=267 ;;
+      "wave kit (queue waits, lease loss, deliveries)") seconds=254 ;;
+      "usage") seconds=31 ;;
+      "section call listing") seconds=2 ;;
+      "shard selection") seconds=5 ;;
+      "section leftover check") seconds=24 ;;
+      "section watchdog") seconds=110 ;;
       *) seconds=60 ;;
     esac
     weights+=("$seconds")
