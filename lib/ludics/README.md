@@ -351,7 +351,7 @@ functions they call, and names each line that misses a job (#2036). It runs week
 `.github/workflows/suite-map-weekly.yml`; what it does not see is in its header.
 It also prints each suite and launcher section that a line leaves out though it reaches the module
 (#2103), and its exit status does not count those. After an ordinary edit, a new test say, trace that
-one run in seconds: `run OUT --only <suite>`, then `judge OUT --only <suite>`.
+suite alone, by its path: `run OUT --only <suite>`, then `judge OUT --only <suite>`. A unit module takes seconds.
 So give a module the suites of every job that runs its code, not only of its own command:
 `merge` loads the fleet configuration, and `prs` reads a merge build's lock. Give it each launcher
 section that reaches it, but for what the suite's setup reaches in nearly every one:

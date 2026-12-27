@@ -327,8 +327,8 @@ class UnitModules(Checkout):
                                                  " the map leaves out is unknown", NO_INPUTS, NONE_LEFT]))
 
 
-class OneRun(UnitModules):
-    """The report on a run by itself, as a worker traces the one they changed."""
+class OneSuite(UnitModules):
+    """The report on a suite by itself, as a worker traces the one they changed."""
 
     def only(self, name: str) -> tuple[int, list[str]]:
         rc, printed = called(["judge", "--only", name], self.out, self.tree)
@@ -346,7 +346,7 @@ class OneRun(UnitModules):
         self.assertEqual(self.judge()[0], 2)
         self.assertEqual(self.only(self.few)[0], 2)  # its own trace is missing
 
-    def test_a_suite_is_judged_whole_and_its_section_is_not(self) -> None:
+    def test_a_suite_is_judged_with_each_of_its_sections(self) -> None:
         self.map(f"a.py\n    {ONE}\n\nb.py\n    {ONE}\n    {TWO}\n")
         want = (1, [f"a.py: its line misses two, which runs stop (in {TWO})", f"LEFT OUT a.py: {TWO} (reached by stop)", NO_INPUTS,
                     "1 runs left out by 1 lines of the suite map", "1 missing jobs in the suite map, 1 of 1 runs traced"])
@@ -358,27 +358,33 @@ class OneRun(UnitModules):
             write(self.out, {item.stem + ".json": json.dumps({"commit": "HEAD", "title": item.title, "rc": 0, "files": [],
                                                               "reached": {"a.py": ["go", "stop"][i:i + 1]}})})
         self.map(f"a.py\n    {ONE}\n    {TWO} beta\n\nb.py\n    {ONE}\n    {TWO}\n")
-        rc, lines = self.only(f"{TWO} 'al pha'")
-        self.assertEqual((rc, lines[0], lines[-1]), (0, "MAYBE LEFT OUT, by how many other runs reach the same: a.py",
-                                                     "0 missing jobs in the suite map, 1 of 1 runs traced"))
-        # With each of its sections traced, what is shared setup is known.
-        self.assertEqual(self.only(TWO)[1][0], f"LEFT OUT a.py: {TWO} 'al pha' (reached by go)")
+        rc, lines = self.only(TWO)
+        self.assertEqual((rc, lines[0], lines[-1]), (0, f"LEFT OUT a.py: {TWO} 'al pha' (reached by go)",
+                                                     "0 missing jobs in the suite map, 2 of 2 runs traced"))
 
-    def test_every_name_the_report_prints_is_read_back(self) -> None:
-        names = ("caf\u00e9", "a\tb", "it's", "plain")
-        items = [suitetrace.Item(lat(TWO), lat(name), i, tuple(map(lat, names))) for i, name in enumerate(names)]
-        for item in items:
-            with self.subTest(item.shown):
-                self.assertEqual(suitetrace.named(items, item.shown), [item])
-        self.assertEqual(suitetrace.named(items, f"{TWO} 'caf\u00e9'"), items[:1])  # as the suite spells it
-        self.assertEqual(suitetrace.named(items, TWO), items)
-
-    def test_a_name_that_is_no_run_is_refused(self) -> None:
-        for name in ("scripts/test-gone.sh", f"{ONE} usage", "test_few", "", "'"):
+    def test_only_the_path_of_a_suite_selects_and_it_selects_every_section(self) -> None:
+        # The first prints as the second is spelled, and the last two share a name.
+        names, accented = ("caf\u00e9", "caf\u00c3\u00a9", "dup", "dup"), "scripts/test-caf\u00e9 x.sh"
+        items = [suitetrace.Item(lat(suite), lat(name), i, tuple(map(lat, names)))
+                 for suite in (TWO, accented) for i, name in enumerate(names)] + [suitetrace.Item(ONE)]
+        for suite, own in ((TWO, items[:4]), (accented, items[4:8]), (ONE, items[8:])):
+            self.assertEqual(suitetrace.of_suite(items, suite), own)
+        spelled = {f"{TWO} {name}" for name in names} | {f"{TWO} '{name}'" for name in names} | {item.shown for item in items[:4]}
+        for name in sorted(spelled | {*names, "scripts/test-gone.sh", f"{ONE} usage", f"'{ONE}'", "scripts", "test_few", "", "'"}):
             with self.subTest(name), self.assertRaises(cli.Exit) as end:
-                self.only(name)
+                suitetrace.of_suite(items, name)
             self.assertEqual(end.exception.rc, 2)
-            self.assertIn("no traced run is named", end.exception.message)
+            self.assertIn("is not the path of a traced suite", end.exception.message)
+
+    def test_both_commands_refuse_a_section(self) -> None:
+        write(self.tree, {TWO: '#!/bin/sh\nSECTIONS=(\n"gamma"\n)\n'})
+        commit(self.tree)
+        self.assertIn("1 runs traced", self.only(TWO)[1][-1])  # it has the section
+        for args in (["judge", "--only", f"{TWO} 'gamma'"], ["run", "--only", f"{TWO} 'gamma'"]):
+            with self.subTest(args[0]), self.assertRaises(cli.Exit) as end:
+                called(args, self.out, self.tree)
+            self.assertEqual(end.exception.rc, 2)
+            self.assertIn("is not the path of a traced suite", end.exception.message)
 
 
 class Files(Checkout):
