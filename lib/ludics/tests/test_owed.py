@@ -27,13 +27,16 @@ WHOLE = ('"""', '"""Edited. ')  # a module's docstring is no part, so the module
 
 def runs(printed: str) -> list[str]:
     """The printed lines, with each suite of a command of several as the line that runs it alone: a
-    unit module, a suite of the side-by-side command, and the launcher once for all its shards."""
+    unit module, a suite of the side-by-side command, a section of the launcher, and the launcher
+    once for all its shards."""
     lines: list[str] = []
     shards: list[str] = []
     for line in printed.replace(" \\\n", " ").splitlines():
         words = shlex.split(line) if line.startswith((BASH + " --jobs ", owed.UNIT_RUN)) else []
         if line.startswith(owed.UNIT_RUN):
             lines += [f"scripts/py -m unittest ludics.tests.{name}" for name in words[len(owed.UNIT_RUN.split()):]]
+        elif line.startswith(LAUNCH + " "):
+            lines += [f"{LAUNCH} {owed.quoted(name)}" for name in shlex.split(line.removeprefix(LAUNCH))]
         elif words and " --shard " in words[3]:
             shards += [suite.rsplit(" ", 1)[1] for suite in words[3:]]
             lines += [LAUNCH] if len(shards) == int(shards[-1].split("/")[1]) else []
@@ -42,6 +45,17 @@ def runs(printed: str) -> list[str]:
     if shards != [f"{i}/{len(shards)}" for i in range(len(shards))]:
         raise AssertionError(shards)
     return lines
+
+
+def launch(*selectors: str) -> list[str]:
+    """The lines of ``runs`` for the launcher sections that the selectors match, in the launcher's order."""
+    names = suitemap.sections(Tree(str(ROOT)), FLEET)
+    assert isinstance(names, list)
+    return [f"{LAUNCH} {owed.quoted('--exact=' + name)}" for name in names if any(one in name for one in selectors)]
+
+
+def launched(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith(LAUNCH)]
 
 
 def git(cwd: str, *args: str) -> None:
@@ -73,10 +87,8 @@ class Selections(unittest.TestCase):
     def test_1797_preflight(self) -> None:
         lines = self.select("lib/ludics/fleetworker/preflight.py")
         self.assertIn(f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py", lines)
-        fleet = [shlex.split(line)[2:] for line in lines if line.startswith(f"{BASH} {FLEET}")]
-        self.assertEqual(len(fleet), 1)
-        self.assertTrue({"preflight", "refresh", "the real checkout", "launch /", "execution", "wave kit"}
-                        <= set(fleet[0]))
+        self.assertLessEqual({*launch("preflight", "refresh", "the real checkout", "launch /", "execution", "wave kit")},
+                             {*lines})
 
     def test_1803_reply_and_comment(self) -> None:
         lines = self.select("lib/ludics/prreview/reply.py", "lib/ludics/prreview/comment.py",
@@ -96,10 +108,10 @@ class Selections(unittest.TestCase):
             return [f"scripts/py -m unittest ludics.tests.test_{name}" for name in names]
 
         for path, want in (
-            ("lib/ludics/prreview/gate.py", [*reviews, f'{LAUNCH} "prs ("', shards]),
-            ("lib/ludics/prreview/ere.py", [*reviews, f'{LAUNCH} "prs ("', shards]),
-            ("lib/ludics/prreview/images.py", [*reviews, f'{LAUNCH} "prs ("', shards, contract]),
-            ("lib/ludics/prreview/checkruns.py", [*reviews, f'{LAUNCH} "prs (" usage', shards, contract, misses]),
+            ("lib/ludics/prreview/gate.py", [*reviews, *launch("prs ("), shards]),
+            ("lib/ludics/prreview/ere.py", [*reviews, *launch("prs ("), shards]),
+            ("lib/ludics/prreview/images.py", [*reviews, *launch("prs ("), shards, contract]),
+            ("lib/ludics/prreview/checkruns.py", [*reviews, *launch("prs (", "usage"), shards, contract, misses]),
             ("ship-pr/scripts/pr-review.sh", [*reviews, *units(*(f"prreview_{name}" for name in (
                 "base", "body", "localreview", "merge", "mergebuild", "parity", "pathargs", "scan", "watch", "writers")))]),
             ("issue-wave/scripts/fleet-worker.sh", [fleet, execution, misses, reviews[1], *units(
@@ -117,7 +129,7 @@ class Selections(unittest.TestCase):
             ("scripts/check-prompts.sh", units("checkprompts_cli", "checkprompts_cli_checks")),
             ("scripts/check-mac-addresses.sh", [f"{BASH} scripts/test-preflight.sh"]),
             ("issue-planning/SKILL.md", units("agecheck", "planclaim", "checkprompts_cli")),
-            ("scripts/check-silent-setup.sh", [f'{LAUNCH} "section call listing" "section leftover check"',
+            ("scripts/check-silent-setup.sh", [*launch("section call listing", "section leftover check"),
                                                f"{BASH} scripts/test-preflight.sh"]),
             ("scripts/guard-import-closure.py", [f"{BASH} scripts/test-preflight.sh"]),
             ("lib/ludics/README.md", ["scripts/py -m unittest ludics.tests.test_owed"]),
@@ -247,7 +259,7 @@ class Selections(unittest.TestCase):
 
     def test_guards_templates_and_uncovered(self) -> None:
         lines = self.select("issue-wave/templates/shared/landing.md", "bad\nname")
-        self.assertIn(f'{LAUNCH} "wave kit"', lines)
+        self.assertEqual(launched(lines), launch("wave kit"))
         for name in ("fleetworker_wave", "fleetworker_wavecritiques", "fleetworker_waveabjudge",
                      "fleetworker_board", "checkprompts_cli_checks"):
             self.assertIn("scripts/py -m unittest ludics.tests.test_" + name, lines)
@@ -299,6 +311,89 @@ class SideBySide(unittest.TestCase):
         self.assertEqual(select("scripts/test-py.sh", cleanup, "scripts/test-python-shards.py"), [
             f"{BASH} {owed.JOBS} \\", "  scripts/test-py.sh \\", "  'python3 scripts/test-python-shards.py' \\",
             f"  'env SHIP_PR_TEST_JOBS=4 {cleanup}'"])
+
+
+class SlotSized(unittest.TestCase):
+    """The commands of selected launcher sections, as the launcher itself reads their arguments (#2181)."""
+
+    SLOT = 1200
+
+    def batches(self, module: str, cwd: str) -> list[list[str]]:
+        """The sections each printed command runs, by the launcher's own --list."""
+        done = proc.run_tool("scripts/py", ["-m", "ludics.owed", "--paths", f"lib/ludics/{module}"], cwd=cwd)
+        self.assertEqual(done.rc, 0, done.stderr)
+        result: list[list[str]] = []
+        for line in done.stdout.replace(" \\\n", " ").splitlines():
+            if not line.startswith(BASH):
+                continue
+            commands = shlex.split(line)[3:] if line.startswith(f"{BASH} --jobs ") else [line.removeprefix(BASH)]
+            for command in commands:
+                if FLEET in command:
+                    listed = proc.run_tool("bash", ["-c", command + " --list"], cwd=cwd)
+                    self.assertEqual(listed.rc, 0, listed.stderr)
+                    result.append(listed.stdout.splitlines())
+        return result
+
+    def check(self, module: str, cwd: str) -> list[list[str]]:
+        tree = Tree(cwd)
+        source = tree.read(FLEET) or ""
+        times = {name: int(seconds) for name, seconds in re.findall(r'"(.+)"\) seconds=(\d+)', source)}
+        mapping, names = suitemap.read_suite_map(Report(actions=False), tree), suitemap.sections(tree, FLEET)
+        assert mapping is not None and isinstance(names, list)
+        selectors = [arg for run in mapping[module] if run[0] == FLEET for arg in run[1:]]
+        batches = self.batches(module, cwd)
+        self.assertCountEqual([name for batch in batches for name in batch],
+                              [name for name in names if any(one in name for one in selectors)])
+        for batch in batches:
+            if any(name not in times for name in batch):
+                self.assertEqual(len(batch), 1, batch)
+                continue
+            parts = [0, 0]
+            for seconds in sorted((times[name] for name in batch), reverse=True):
+                parts[parts.index(min(parts))] += seconds
+            self.assertLessEqual(max(parts), self.SLOT, batch)
+        return batches
+
+    def test_the_live_records(self) -> None:
+        for module in ("fleetworker/slot.py", "fleetworker/registry.py"):
+            with self.subTest(module):
+                self.check(module, str(ROOT))
+
+    def test_long_records_and_a_missing_one(self) -> None:
+        """Records under which neither selection fits one slot, whatever the live ones become."""
+        text = (ROOT / FLEET).read_text(encoding="utf-8")
+        text, dropped = re.subn(r'(?m)^ +"board"\) seconds=\d+ ;;\n', "", text)
+        text, raised = re.subn(r"(\) seconds=)\d+", r"\g<1>400", text)
+        self.assertEqual(dropped, 1)
+        self.assertGreater(raised, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT, tmp, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules"))
+            (Path(tmp) / FLEET).write_text(text, encoding="utf-8")
+            for module in ("fleetworker/slot.py", "fleetworker/registry.py"):
+                with self.subTest(module):
+                    self.assertIn(["board"], self.check(module, tmp))
+
+    def test_batches(self) -> None:
+        limit = owed.BATCH_SECONDS
+        for times, want in (
+            ({"a": limit, "b": limit, "c": 1}, [["a", "b"], ["c"]]),
+            ({"a": 1, "b": limit, "c": limit - 1}, [["a", "b", "c"]]),  # in the launcher's order, not by length
+            ({"a": limit + 1, "b": limit, "c": 1}, [["a", "b"], ["c"]]),  # one that never fits runs all the same
+            ({}, []),
+        ):
+            with self.subTest(times=times):
+                self.assertCountEqual(owed.batches([*times], times), want)
+
+    def test_a_launcher_with_no_record_is_refused(self) -> None:
+        with patch.object(Tree, "read", return_value='SECTIONS=(\n  "a"\n)\n'), self.assertRaises(cli.Exit):
+            owed.launcher_sections(Tree(str(ROOT)), {"a"})
+
+    def test_the_note_names_the_sections_without_a_record(self) -> None:
+        source = 'SECTIONS=(\n  "a (b)"\n  "c"\n)\n      "c") seconds=5 ;;\n      *) seconds=60 ;;\n'
+        with patch.object(Tree, "read", return_value=source):
+            lines = owed.launcher_sections(Tree(str(ROOT)), {"a", "c"})
+        self.assertEqual(lines, [f"# {FLEET} records no time for these, so each has a command of its own: 'a (b)'",
+                                 f"{LAUNCH} --exact=c", f'{LAUNCH} "--exact=a (b)"'])
 
 
 class ReaderParts(unittest.TestCase):
@@ -355,7 +450,7 @@ class ReaderParts(unittest.TestCase):
         ):
             with self.subTest(module=module):
                 lines = self.select({f"fleetworker/{module}.py": (before, after)})
-                self.assertIn(f"{LAUNCH} {' '.join(sorted(map(owed.quoted, sections)))}", lines)
+                self.assertCountEqual(launched(lines), launch(*sections))
                 self.assertEqual(f"{BASH} python3 issue-wave/scripts/test-fleet-execution.py" in lines,
                                  module == "registry")
 
@@ -474,13 +569,15 @@ class CommittedRange(unittest.TestCase):
                 "scripts/py -m unittest ludics.tests.test_localci",
                 "scripts/py -m unittest ludics.tests.test_prreview_base",
                 "# CI on ubuntu: scripts/test-workflow-reporters.py",
-                f'{LAUNCH} "shard selection"',
+                *launch("shard selection"),
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
             ("ship-pr/scripts/pr-review-api-contract.sh", [
                 f"{BASH} ship-pr/scripts/test-pr-review-api-contract.sh"]),
         ):
             with self.subTest(path):
-                self.assertEqual(self.select(path, "\n", "\n# edit\n"), [*want, owed.SWEEP_NOTE, owed.CARRY_NOTE])
+                # The note on sections without a recorded time goes with the launcher's table.
+                lines = [line for line in self.select(path, "\n", "\n# edit\n") if "records no time for these" not in line]
+                self.assertEqual(lines, [*want, owed.SWEEP_NOTE, owed.CARRY_NOTE])
 
     def test_a_whole_file_names_what_forced_it(self) -> None:
         transport, config = "lib/ludics/fleetworker/transport.py", "lib/ludics/fleetworker/config.py"
@@ -535,7 +632,7 @@ class CommittedRange(unittest.TestCase):
         ):
             with self.subTest(name):
                 lines = self.select(path, *assignment(path, name))
-                self.assertIn(f"{LAUNCH} {' '.join(sorted(map(owed.quoted, sections)))}", lines)
+                self.assertCountEqual(launched(lines), launch(*sections))
                 self.assertEqual(execution in lines, name == "DEFAULT_SLOTS")
                 for unit in units:
                     self.assertIn(f"scripts/py -m unittest ludics.tests.test_fleetworker_{unit}", lines)
@@ -630,7 +727,7 @@ class CommittedRange(unittest.TestCase):
         self.assertIn(f"# void {execution}, which reads {runner}", notes)
         [fleet] = [note for note in notes if FLEET in note]
         self.assertRegex(fleet, rf"^# void .*'wave kit'.*, which reads {runner}$")
-        self.assertLessEqual({f'{LAUNCH} "wave kit"', f"{BASH} python3 {execution}"}, {*lines})
+        self.assertLessEqual({*launch("wave kit"), f"{BASH} python3 {execution}"}, {*lines})
         notes, lines = self.carried(["lib/ludics/proc.py"], [owed.MACOS_WEEKLY])
         [fleet] = [note for note in notes if FLEET in note]
         self.assertRegex(fleet, rf"^# void .* 'fixture copy' .*, which reads {owed.MACOS_WEEKLY}$")
@@ -703,13 +800,13 @@ class CommittedRange(unittest.TestCase):
 
     def test_a_part_that_runs_at_import(self) -> None:
         lines = self.select("lib/ludics/prreview/knobs.py", *assignment("lib/ludics/prreview/knobs.py", "PICKUP"))
-        self.assertIn(f"{LAUNCH} usage", lines)
+        self.assertEqual(launched(lines), launch("usage"))
         self.assertIn(f"{BASH} python3 issue-wave/scripts/test-cache-misses.py", lines)
         self.assertFalse([line for line in lines if line.startswith("# whole file")])
 
     def test_one_part(self) -> None:
         lines = self.select("lib/ludics/fleetworker/execution.py", 'BATCH_SLOT_WAIT = "1800"', 'BATCH_SLOT_WAIT = "2400"')
-        self.assertIn(f'{LAUNCH} "execution assign" "execution slot" "wave kit"', lines)
+        self.assertCountEqual(launched(lines), launch("execution assign", "execution slot", "wave kit"))
 
 
 class Inputs(unittest.TestCase):

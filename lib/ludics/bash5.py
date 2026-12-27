@@ -143,10 +143,6 @@ def span(text: str) -> str:
     return "`" + text.replace("|", "\\|") + "`"
 
 
-def owed_sections(args: set[str], sections: Collection[str]) -> list[str]:
-    return [section for section in sections if any(arg in section for arg in args)]
-
-
 def unit_module(suite: str) -> str:
     return suite.removeprefix("lib/").removesuffix(".py").replace("/", ".")
 
@@ -176,7 +172,7 @@ def place(suite: str, args: set[str], plan: Plan, sections: Collection[str], cut
     if suite != owed.FLEET or not args:
         return [(span(u(suite)), plan.jobs(suite))]
     parts: dict[int | None, list[str]] = {}
-    for section in owed_sections(args, sections):
+    for section in owed.owed_sections(args, sections):
         parts.setdefault(plan.sections.get(section) if cut else None, []).append(section)
     return [(f"{span(u(suite))}: {', '.join(span(u(one)) for one in some)}", plan.jobs(suite, i)) for i, some in parts.items()]
 
@@ -209,7 +205,7 @@ def parted(suite: str, args: set[str], plan: Plan, head: Plan) -> list[int | Non
 
 def held(suite: str, args: set[str], plan: Plan, sections: Collection[str]) -> tuple[bool, list[str], set[str]]:
     """What of the run the plan has, and in which jobs, whatever its shards."""
-    return (suite in plan.paths, [section for section in owed_sections(args, sections) if section in plan.sections],
+    return (suite in plan.paths, [section for section in owed.owed_sections(args, sections) if section in plan.sections],
             {job.template for _, jobs in place(suite, args, plan, sections, cut=False) for job in jobs})
 
 
